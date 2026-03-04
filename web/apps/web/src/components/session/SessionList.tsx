@@ -7,16 +7,16 @@ export function SessionList({ sessions }: { sessions: SessionInfo[] }) {
   const { createSession, activeSessionId, setActiveSession } = useSession()
 
   return (
-    <div className="flex flex-col">
+    <div className="flex flex-col pt-1">
       <button
         type="button"
         onClick={() => createSession()}
-        className="mx-2 mt-2 flex items-center gap-1.5 rounded-md border border-dashed px-3 py-1.5 text-sm text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))]"
+        className="mx-2 mt-1.5 flex items-center gap-2 rounded-md border border-dashed border-[hsl(var(--border))] px-3 py-2 text-sm text-[hsl(var(--muted-foreground))] transition-all hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--primary))]"
       >
-        <Plus size={14} />
+        <Plus size={13} />
         New Session
       </button>
-      <div className="mt-2 flex flex-col gap-0.5 px-1">
+      <div className="mt-2 flex flex-col gap-0.5 px-1.5">
         {sessions.map((session) => (
           <SessionListItem
             key={session.id}

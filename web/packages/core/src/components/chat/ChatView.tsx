@@ -9,7 +9,7 @@ export function ChatView({ sessionId }: { sessionId: string }) {
   const sessionStatus = session?.status
 
   return (
-    <div className="flex flex-1 flex-col overflow-hidden">
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <MessageList
         messages={messages}
         streamingText={streamingText}

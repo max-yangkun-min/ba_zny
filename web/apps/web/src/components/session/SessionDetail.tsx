@@ -1,20 +1,19 @@
 import type { SessionInfo } from "@agent/core"
-import { StatusBadge } from "../common/StatusBadge"
+import { FolderOpen } from "lucide-react"
 
 export function SessionDetail({ session }: { session: SessionInfo }) {
+  const dirPath = `workspace/${session.id}/`
+
   return (
-    <div className="p-3 text-sm">
-      <div className="mb-2 flex items-center gap-2">
-        <StatusBadge status={session.status} />
-        <span className="text-xs text-[hsl(var(--muted-foreground))]">
-          {session.id.slice(0, 8)}
-        </span>
+    <div className="px-3 py-2.5">
+      <div className="flex items-center gap-1.5 text-[hsl(var(--muted-foreground))]">
+        <FolderOpen size={12} />
+        <span className="truncate font-mono text-[11px]">{dirPath}</span>
       </div>
       {session.intent && (
-        <p className="mb-1 text-xs text-[hsl(var(--muted-foreground))]">{session.intent}</p>
-      )}
-      {session.plan_summary && (
-        <p className="text-xs text-[hsl(var(--muted-foreground))]">{session.plan_summary}</p>
+        <p className="mt-1 truncate text-xs text-[hsl(var(--muted-foreground))]">
+          {session.intent}
+        </p>
       )}
     </div>
   )
