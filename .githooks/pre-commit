@@ -1,12 +1,12 @@
 #!/bin/sh
 
 # Stash unstaged changes to avoid committing unintended work-in-progress
-STASH_NAME="pre-commit-$(date +%s)"
-git stash push -q --keep-index -m "$STASH_NAME"
-STASHED=$?
+STASH_COUNT_BEFORE=$(git stash list | wc -l)
+git stash push -q --keep-index -m "pre-commit-hook"
+STASH_COUNT_AFTER=$(git stash list | wc -l)
 
 cleanup() {
-  if [ "$STASHED" -eq 0 ]; then
+  if [ "$STASH_COUNT_AFTER" -gt "$STASH_COUNT_BEFORE" ]; then
     git stash pop -q
   fi
 }
