@@ -1,0 +1,31 @@
+#!/bin/sh
+
+# --- Python: ruff format + lint ---
+PYTHON_STAGED=$(git diff --cached --name-only --diff-filter=ACM -- '*.py')
+if [ -n "$PYTHON_STAGED" ]; then
+  echo "[pre-commit] Formatting Python files with ruff..."
+  uv run ruff format $PYTHON_STAGED
+  git add $PYTHON_STAGED
+
+  echo "[pre-commit] Linting Python files with ruff..."
+  uv run ruff check --fix $PYTHON_STAGED
+  git add $PYTHON_STAGED
+
+  # Final lint check (fail if unfixable issues remain)
+  uv run ruff check $PYTHON_STAGED || exit 1
+fi
+
+# --- TypeScript: biome format + tsc ---
+TS_STAGED=$(git diff --cached --name-only --diff-filter=ACM -- 'web/*.ts' 'web/*.tsx')
+if [ -n "$TS_STAGED" ]; then
+  echo "[pre-commit] Formatting TypeScript files with biome..."
+  cd web
+  pnpm biome check --write $( echo "$TS_STAGED" | sed 's|^web/||' )
+  cd ..
+  git add $TS_STAGED
+
+  echo "[pre-commit] Type-checking with tsc..."
+  cd web
+  pnpm typecheck || exit 1
+  cd ..
+fi
