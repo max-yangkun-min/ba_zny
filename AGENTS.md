@@ -1,0 +1,177 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## 常用命令
+
+```bash
+# Python 依赖安装 (UV workspace, Python 3.12+)
+uv sync
+
+# TUI 交互模式
+python -m blade_agent.tui --workspace ./workspace --skills ./agent_env/skills
+# 单次 prompt 模式
+python -m blade_agent.tui --prompt "your prompt here"
+
+# Server (FastAPI + Socket.IO, port 8927)
+uvicorn blade_agent.server.app:create_app --factory --reload --port 8927
+
+# Web 前端 (Vite, port 5927, 自动代理 /api 和 /socket.io 到 8927)
+cd web && pnpm install && pnpm dev
+
+# 测试
+uv run pytest
+uv run pytest tests/test_tasks.py              # 单个文件
+uv run pytest tests/test_tasks.py::test_name   # 单个用例
+
+# Lint
+uv run ruff check core/src/ tui/src/ server/src/ tests/
+cd web && pnpm lint                             # Biome
+cd web && pnpm typecheck                        # TypeScript
+```
+
+## 架构
+
+UV workspace monorepo，4 个顶层模块通过 namespace package `blade_agent` 共享命名空间：
+
+```
+core  ←── tui    (Terminal UI, prompt_toolkit)
+  ↑
+  └── server (FastAPI + Socket.IO)
+            ↕ REST + WebSocket
+        web  (React 19 + Vite, pnpm monorepo)
+```
+
+**core** (`blade-agent-core`) -- 无上游依赖
+- `Engine`: 顶层协调器，管理 session、skill、MCP、hooks
+- `agent_loop()`: 核心 LLM/tool 循环 -- 调用 LLM → 解析 tool calls → 执行 → 累积历史 → 重复
+- `executor/`: fork (并行子 agent)、background (后台任务)、tasks (任务追踪)、compaction (上下文压缩)
+- `SkillRegistry`: 技能语义搜索 (SiliconFlow embedding + ClawhHub)
+- `McpRegistry`: MCP server 生命周期管理
+- `SessionIndex`: SQLite 存储 session 元数据和对话日志
+
+**tui** (`blade-agent-tui`) -- 依赖 core
+- `python -m blade_agent.tui` 入口
+- REPL 命令: `/help`, `/load`, `/save`, `/rewind`, `/checkpoint`, `/clear`
+- ESC 中断运行中的 agent loop
+
+**server** (`blade-agent-server`) -- 依赖 core
+- `create_app()` 工厂函数，REST routes + Socket.IO 实时流
+- JWT 认证 (`auth.py`)，路由: `/api/auth/*`, `/api/sessions/*`, `/api/tasks/*`
+
+**web** (pnpm monorepo)
+- `packages/core` (`@agent/core`): Zustand stores、API client、Chat 组件、Arktype schemas
+- `apps/web` (`@agent/web`): Vite + React 19 + Tailwind CSS 4
+
+## 关键约定
+
+- Python namespace packages: `core/src/blade_agent/core/`, `tui/src/blade_agent/tui/`, `server/src/blade_agent/server/` -- `blade_agent/` 下无 `__init__.py`
+- `.env` 从项目根目录加载 (config.py 中硬编码了相对路径)
+- Hatchling 作为 Python build backend
+- Web 端: Biome (line width 100, double quotes, no semicolons), Vite dev server 代理后端
+- 禁止直接推送到 main 分支，必须通过 PR 来更新 main 分支的代码
+
+### Git 操作与提交信息
+
+**Git 操作策略：**
+- **无需许可**: 只读操作如 `git status`, `git diff`, `git log`, `git show` 等
+- **需要用户明确指示**: 写操作如 `git add`, `git commit`, `git push`, `git merge`, `git rebase` 等
+- 不要自动执行任何 git 写操作
+- GitHub PR 描述使用 `gh pr create/edit --body-file`（或 heredoc）而非 `--body "...\n..."`，避免换行符转义问题
+
+**提交信息格式：**
+- 以下列前缀之一开头，后跟冒号: build, chore, ci, docs, feat, fix, perf, refactor, revert, style, test
+- **提交信息主体采用中文**，前缀保持英文
+- 首字母小写
+- **完成功能/任务时，自动生成提交信息（仅生成文本，不要执行 git commit 命令）**
+- **提交描述规则：**
+  - 小改动不写描述，避免描述变更细节
+  - 仅当摘要行不足以传达完整上下文时才添加描述
+  - **禁止在描述中包含 "Generated with Claude Code"、"Co-Authored-By: Claude" 或类似归属信息**
+- 可选择在前缀后的括号中包含 scope
+- 示例：
+  - `feat: 添加语义搜索支持`
+  - `fix(executor): 修复 agent loop 中的内存泄漏`
+  - `refactor(planner): 将规划逻辑拆分为独立模块`
+  - `docs: 更新安装说明`
+  - `test(tasks): 添加任务追踪单元测试`
+  - `chore: 更新依赖`
+
+常用 scope（基于项目架构）：
+- **Core 模块**: `engine`, `executor`, `llm`, `session`, `planner`, `mcp`, `skills`
+- **Executor 子模块**: `agent-loop`, `fork`, `background`, `tasks`, `compaction`
+- **Server**: `api`, `auth`, `routes`, `socketio`
+- **TUI**: `tui`, `display`, `commands`
+- **Web**: `ui`, `chat`, `stores`, `schemas`
+- **其他**: `build`, `ci`, `deps`, `config`
+
+### 分支命名
+
+- 分支名以类型前缀开头，使用 `/` 层级（例如：`feat/...`, `fix/...`, `refactor/...`）
+
+## 需求与设计工作流
+
+实现新功能时，遵循以下结构化工作流：
+
+### 1. 需求分析
+收到新需求时，先澄清问题和需求，再进行实现。
+
+### 2. 需求文档
+使用 EARS（Easy Approach to Requirements Syntax）方法论创建需求文档：
+- 保存路径: `docs/specs/YYMMDD-feature-name/requirements.md`（例如 `docs/specs/260304-semantic-search/requirements.md`）
+- **语言：所有 spec 文档（需求、设计、任务）必须用中文撰写**
+- 格式：
+
+```markdown
+# 需求文档
+
+## 简介
+
+需求的简要描述
+
+## 需求
+
+### 需求 1 - 需求名称
+
+**用户故事：** 作为 [用户类型]，我想要 [目标]，以便 [好处]
+
+#### 验收标准
+
+1. 当 <可选前提条件> 时，如果 <可选触发条件>，那么 <系统名称> 应该 <系统响应>
+2. 当选择"静音"时，笔记本电脑应该禁止所有音频输出
+3. ...
+```
+
+### 3. 技术设计
+需求确认后，创建技术设计文档：
+- 保存路径: `docs/specs/YYMMDD-feature-name/design.md`
+- **语言：用中文撰写**
+- 包含：
+  - 架构概览
+  - 技术栈与选型
+  - 数据库/API 设计
+  - 测试策略
+  - 安全考虑
+  - 适当使用 Mermaid 图表
+
+### 4. 任务拆分
+将实现拆分为具体任务：
+- 保存路径: `docs/specs/YYMMDD-feature-name/tasks.md`
+- **语言：用中文撰写**
+- 格式：
+
+```markdown
+# 实施计划
+
+- [ ] 1. 任务描述
+  - 具体子任务 1
+  - 具体子任务 2
+  - _需求：相关需求编号_
+
+- [ ] 2. 另一个任务
+  - 详细信息
+  - _需求：相关需求编号_
+```
+
+### 5. 实现
+所有文档审查确认后才开始实现。实现过程中同步更新任务状态。
