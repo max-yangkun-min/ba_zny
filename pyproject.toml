@@ -3,6 +3,16 @@ name = "blade-agent"
 version = "0.1.0"
 description = "Blade Agent - A modular AI agent framework"
 requires-python = ">=3.12"
+dependencies = [
+    "blade-agent-core",
+    "blade-agent-tui",
+    "blade-agent-server",
+]
+
+[tool.uv.sources]
+blade-agent-core = { workspace = true }
+blade-agent-tui = { workspace = true }
+blade-agent-server = { workspace = true }
 
 [tool.uv.workspace]
 members = ["core", "tui", "server"]
