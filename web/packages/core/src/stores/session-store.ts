@@ -63,11 +63,13 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       for (const raw of rawMsgs) {
         if (raw.role !== "tool") continue
         const toolCallId = (raw as Record<string, unknown>).tool_call_id as string | undefined
-        if (!toolCallId) continue
         for (let i = messages.length - 1; i >= 0; i--) {
           const msg = messages[i]
           if (msg.role === "assistant" && msg.tool_calls) {
-            const tcIdx = msg.tool_calls.findIndex((tc) => tc.id === toolCallId)
+            // Match by ID if available, otherwise fall back to first unresolved tool_call
+            const tcIdx = toolCallId
+              ? msg.tool_calls.findIndex((tc) => tc.id === toolCallId)
+              : msg.tool_calls.findIndex((tc) => tc.result == null)
             if (tcIdx >= 0) {
               msg.tool_calls[tcIdx] = { ...msg.tool_calls[tcIdx], result: raw.content }
               break
