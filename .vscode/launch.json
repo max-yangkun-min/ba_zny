@@ -1,0 +1,29 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "TUI",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "blade_agent.tui",
+      "args": ["--workspace", "./workspace", "--skills", "./agent_env/skills"],
+      "console": "integratedTerminal",
+      "justMyCode": false
+    },
+    {
+      "name": "Server",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "uvicorn",
+      "args": [
+        "blade_agent.server.app:create_app",
+        "--factory",
+        "--reload",
+        "--port",
+        "8927"
+      ],
+      "console": "integratedTerminal",
+      "justMyCode": false
+    }
+  ]
+}
