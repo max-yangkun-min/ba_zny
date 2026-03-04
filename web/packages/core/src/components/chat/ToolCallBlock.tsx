@@ -23,38 +23,53 @@ export function ToolCallBlock({ toolCall, onAnswer, answered }: Props) {
 
   const statusIcon =
     toolCall.status === "pending" ? (
-      <Loader2 size={12} className="animate-spin" />
+      <Loader2 size={11} className="animate-spin text-[hsl(var(--muted-foreground))]" />
     ) : toolCall.status === "error" ? (
-      <X size={12} className="text-red-500" />
+      <X size={11} className="text-red-400" />
     ) : (
-      <Check size={12} className="text-green-500" />
+      <Check size={11} className="text-emerald-400" />
     )
 
   return (
-    <div className="ml-4 rounded border text-xs">
+    <div className="ml-4 overflow-hidden rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] text-xs">
       <button
         type="button"
         onClick={() => setExpanded(!expanded)}
-        className="flex w-full items-center gap-1.5 px-2 py-1.5 text-left hover:bg-[hsl(var(--accent))]"
+        className="flex w-full items-center gap-1.5 rounded-t-2xl px-3 py-2 text-left font-mono transition-colors hover:bg-[hsl(var(--accent))] focus:outline-none"
       >
-        <ChevronRight size={12} className={cn("transition-transform", expanded && "rotate-90")} />
+        <ChevronRight
+          size={11}
+          className={cn(
+            "text-[hsl(var(--muted-foreground))] transition-transform",
+            expanded && "rotate-90",
+          )}
+        />
         {statusIcon}
-        <span className="font-mono font-medium">{toolCall.name}</span>
+        <span className="font-medium text-[hsl(var(--primary))]">{toolCall.name}</span>
       </button>
       {expanded && (
-        <div className="border-t px-2 py-1.5">
-          <div className="mb-1 text-[hsl(var(--muted-foreground))]">Arguments:</div>
-          <pre className="overflow-x-auto whitespace-pre-wrap rounded bg-[hsl(var(--muted))] p-2 font-mono text-[11px]">
+        <div className="border-t border-[hsl(var(--border))] px-3 py-2">
+          <div className="mb-1 text-[10px] uppercase tracking-wider text-[hsl(var(--muted-foreground))]">
+            Arguments
+          </div>
+          <pre className="overflow-x-auto whitespace-pre-wrap rounded-md bg-[hsl(var(--muted))] p-2 font-mono text-[11px] text-[hsl(var(--foreground))]">
             {formatArgs(toolCall.arguments)}
           </pre>
           {toolCall.result != null && (
             <>
-              <div className="mb-1 mt-2 text-[hsl(var(--muted-foreground))]">Result:</div>
-              <pre className="overflow-x-auto whitespace-pre-wrap rounded bg-[hsl(var(--muted))] p-2 font-mono text-[11px]">
+              <div className="mb-1 mt-3 text-[10px] uppercase tracking-wider text-[hsl(var(--muted-foreground))]">
+                Result
+              </div>
+              <pre className="overflow-x-auto whitespace-pre-wrap rounded-md bg-[hsl(var(--muted))] p-2 font-mono text-[11px] text-[hsl(var(--foreground))]">
                 {toolCall.result}
               </pre>
             </>
           )}
+        </div>
+      )}
+      {!expanded && toolCall.result != null && (
+        <div className="border-t border-[hsl(var(--border))] px-3 py-1.5 text-[hsl(var(--muted-foreground))] truncate">
+          {toolCall.result}
         </div>
       )}
     </div>

@@ -90,7 +90,7 @@ export function AskUserQuestionBlock({ data, answered, onAnswer }: Props) {
   }
 
   return (
-    <div className="ml-4 max-w-lg space-y-4 rounded-lg border bg-[hsl(var(--card))] p-4 text-sm">
+    <div className="ml-4 max-w-lg space-y-5 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 text-sm">
       {data.questions.map((q, qIdx) => (
         <QuestionCard
           key={q.question}
@@ -111,7 +111,7 @@ export function AskUserQuestionBlock({ data, answered, onAnswer }: Props) {
           type="button"
           onClick={handleSubmit}
           disabled={!allAnswered}
-          className="w-full rounded-md bg-[hsl(var(--primary))] px-4 py-2 text-xs font-medium text-[hsl(var(--primary-foreground))] transition-opacity disabled:opacity-30"
+          className="w-full rounded-lg bg-[hsl(var(--primary))] px-4 py-2 text-xs font-semibold text-[hsl(var(--primary-foreground))] transition-opacity disabled:opacity-25 hover:opacity-90"
         >
           Confirm
         </button>
@@ -145,12 +145,14 @@ function QuestionCard({
 
   return (
     <div>
-      <div className="mb-2 flex items-start gap-2">
-        <MessageSquareMore size={14} className="mt-0.5 shrink-0 text-[hsl(var(--primary))]" />
-        <span className="font-medium">{question.question}</span>
+      <div className="mb-3 flex items-start gap-2">
+        <MessageSquareMore size={13} className="mt-0.5 shrink-0 text-[hsl(var(--primary))]" />
+        <span className="text-sm font-medium text-[hsl(var(--foreground))]">
+          {question.question}
+        </span>
       </div>
 
-      <div className="flex flex-col gap-1.5 pl-[22px]">
+      <div className="flex flex-col gap-1.5 pl-5">
         {question.options.map((opt, optIdx) => {
           const isSel = selected.has(optIdx)
           return (
@@ -160,10 +162,10 @@ function QuestionCard({
               disabled={answered}
               onClick={() => onToggle(qIdx, optIdx, multi)}
               className={cn(
-                "flex items-start gap-2 rounded-md border px-3 py-2 text-left transition-all",
+                "flex items-start gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-all",
                 isSel
-                  ? "border-[hsl(var(--primary))] bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] shadow-sm"
-                  : "hover:bg-[hsl(var(--accent))]",
+                  ? "border-[hsl(var(--primary)/0.8)] bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))]"
+                  : "border-[hsl(var(--border))] hover:border-[hsl(var(--ring)/0.4)] hover:bg-[hsl(var(--accent))]",
                 answered && "cursor-default opacity-60",
               )}
             >
@@ -172,20 +174,20 @@ function QuestionCard({
                   className={cn(
                     "mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors",
                     isSel
-                      ? "border-[hsl(var(--primary-foreground))] bg-[hsl(var(--primary-foreground))]"
-                      : "border-current opacity-40",
+                      ? "border-[hsl(var(--primary-foreground)/0.6)] bg-[hsl(var(--primary-foreground)/0.2)]"
+                      : "border-[hsl(var(--border))]",
                   )}
                 >
-                  {isSel && <Check size={10} className="text-[hsl(var(--primary))]" />}
+                  {isSel && <Check size={9} className="text-[hsl(var(--primary-foreground))]" />}
                 </div>
               )}
               <div className="min-w-0">
-                <div className="text-sm font-medium">{opt.label}</div>
+                <div className="text-[13px] font-medium">{opt.label}</div>
                 {opt.description && (
                   <div
                     className={cn(
                       "mt-0.5 text-xs",
-                      isSel ? "opacity-80" : "text-[hsl(var(--muted-foreground))]",
+                      isSel ? "opacity-75" : "text-[hsl(var(--muted-foreground))]",
                     )}
                   >
                     {opt.description}
@@ -199,10 +201,10 @@ function QuestionCard({
         {/* "Other" inline input */}
         <div
           className={cn(
-            "flex items-center gap-2 rounded-md border px-3 py-2 transition-all",
+            "flex items-center gap-2 rounded-lg border px-3 py-2.5 transition-all",
             isCustom
-              ? "border-[hsl(var(--primary))] ring-1 ring-[hsl(var(--primary))]"
-              : "hover:bg-[hsl(var(--accent))]",
+              ? "border-[hsl(var(--ring)/0.6)] bg-[hsl(var(--accent))]"
+              : "border-[hsl(var(--border))] hover:border-[hsl(var(--ring)/0.3)] hover:bg-[hsl(var(--accent))]",
             answered && "cursor-default opacity-60",
           )}
         >
@@ -214,7 +216,7 @@ function QuestionCard({
             onChange={(e) => onCustomChange(qIdx, e.target.value)}
             onFocus={() => onCustomFocus(qIdx)}
             placeholder="Type your answer..."
-            className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-[hsl(var(--muted-foreground)/0.5)]"
+            className="min-w-0 flex-1 bg-transparent text-sm text-[hsl(var(--foreground))] outline-none placeholder:text-[hsl(var(--muted-foreground)/0.5)]"
           />
         </div>
       </div>

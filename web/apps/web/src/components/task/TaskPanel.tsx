@@ -16,23 +16,29 @@ export function TaskPanel({ sessionId }: { sessionId: string }) {
   const doneCount = tasks.filter((t) => t.status === "done").length
 
   return (
-    <div className="border-b">
+    <div className="border-b bg-[hsl(var(--card))]">
       <button
         type="button"
         onClick={() => setCollapsed(!collapsed)}
-        className="flex w-full items-center gap-2 px-4 py-2 text-sm hover:bg-[hsl(var(--accent))]"
+        className="flex w-full items-center gap-2 px-4 py-2.5 text-left transition-colors hover:bg-[hsl(var(--accent))]"
       >
-        <ListTodo size={14} />
-        <span className="font-medium">
-          Tasks ({doneCount}/{tasks.length})
+        <ListTodo size={13} className="text-[hsl(var(--primary))]" />
+        <span className="text-xs font-medium uppercase tracking-wide text-[hsl(var(--muted-foreground))]">
+          Tasks
+        </span>
+        <span className="text-xs text-[hsl(var(--muted-foreground))]">
+          {doneCount}/{tasks.length}
         </span>
         <ChevronDown
-          size={14}
-          className={cn("ml-auto transition-transform", collapsed && "-rotate-90")}
+          size={13}
+          className={cn(
+            "ml-auto text-[hsl(var(--muted-foreground))] transition-transform",
+            collapsed && "-rotate-90",
+          )}
         />
       </button>
       {!collapsed && (
-        <div className="flex flex-col gap-1 px-4 pb-2">
+        <div className="flex flex-col gap-0.5 px-3 pb-2">
           {tasks.map((task) => (
             <TaskItem key={task.id} task={task} />
           ))}

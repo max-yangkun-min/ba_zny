@@ -30,37 +30,37 @@ export function ChatInput({ onSend, onStop, isStreaming }: Props) {
     setInput(e.target.value)
     const el = e.target
     el.style.height = "auto"
-    el.style.height = `${Math.min(el.scrollHeight, 200)}px`
+    el.style.height = `${Math.min(el.scrollHeight, 240)}px`
   }
 
   return (
-    <div className="border-t px-4 py-3">
-      <div className="mx-auto flex max-w-3xl items-end gap-2">
+    <div className="border-t bg-[hsl(var(--background))] px-4 py-4">
+      <div className="mx-auto flex max-w-3xl items-end gap-3">
         <textarea
           ref={textareaRef}
           value={input}
           onChange={handleInput}
           onKeyDown={handleKeyDown}
           placeholder="Type a message..."
-          rows={1}
-          className="flex-1 resize-none rounded-md border bg-transparent px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-[hsl(var(--ring))]"
+          rows={2}
+          className="flex-1 resize-none rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-4 py-3 text-sm leading-relaxed text-[hsl(var(--foreground))] placeholder:text-[hsl(var(--muted-foreground))] transition-colors focus:border-[hsl(var(--ring))] focus:outline-none"
         />
         {isStreaming ? (
           <button
             type="button"
             onClick={onStop}
-            className="rounded-md bg-[hsl(var(--destructive))] p-2 text-[hsl(var(--destructive-foreground))]"
+            className="mb-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[hsl(var(--destructive))] text-[hsl(var(--destructive-foreground))] transition-opacity hover:opacity-80"
           >
-            <Square size={16} />
+            <Square size={15} />
           </button>
         ) : (
           <button
             type="button"
             onClick={handleSubmit}
             disabled={!input.trim()}
-            className="rounded-md bg-[hsl(var(--primary))] p-2 text-[hsl(var(--primary-foreground))] disabled:opacity-50"
+            className="mb-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-80 disabled:opacity-25"
           >
-            <Send size={16} />
+            <Send size={15} />
           </button>
         )}
       </div>

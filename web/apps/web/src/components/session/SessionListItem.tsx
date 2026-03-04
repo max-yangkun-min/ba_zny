@@ -15,19 +15,21 @@ export function SessionListItem({ session, active, onClick }: Props) {
       type="button"
       onClick={onClick}
       className={cn(
-        "flex w-full flex-col gap-1 rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-[hsl(var(--accent))]",
-        active && "bg-[hsl(var(--accent))]",
+        "flex w-full flex-col gap-1 rounded-md border-l-2 px-3 py-2 text-left text-sm transition-all hover:bg-[hsl(var(--accent))]",
+        active ? "border-l-[hsl(var(--primary))] bg-[hsl(var(--accent))]" : "border-l-transparent",
       )}
     >
       <div className="flex items-center gap-2">
         {session.status === "running" && (
-          <Loader2 size={12} className="animate-spin text-blue-500" />
+          <Loader2 size={11} className="shrink-0 animate-spin text-blue-400" />
         )}
-        <span className="truncate font-medium">{session.intent || "New Session"}</span>
+        <span className="truncate text-[13px] font-medium leading-snug">
+          {session.intent || "New Session"}
+        </span>
       </div>
       <div className="flex items-center gap-2">
         <StatusBadge status={session.status} />
-        <span className="text-xs text-[hsl(var(--muted-foreground))]">
+        <span className="font-mono text-[10px] text-[hsl(var(--muted-foreground))]">
           {session.id.slice(0, 8)}
         </span>
       </div>

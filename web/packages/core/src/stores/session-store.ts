@@ -44,16 +44,40 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
     onSessionChange?.(id)
     // Load chat history for this session
     sessionsApi.getSessionMessages(id).then((rawMsgs) => {
-      const messages = rawMsgs.map((m) => ({
-        role: m.role as "user" | "assistant" | "tool",
-        content: m.content ?? "",
-        tool_calls: m.tool_calls?.map((tc: Record<string, unknown>) => ({
-          id: (tc as { id: string }).id,
-          name: (tc as { function: { name: string } }).function.name,
-          arguments: (tc as { function: { arguments: string } }).function.arguments,
-          status: "done" as const,
-        })),
-      }))
+      // Build assistant/user messages, skipping tool result messages
+      const messages = rawMsgs
+        .filter((m) => m.role !== "tool")
+        .map((m) => ({
+          role: m.role as "user" | "assistant",
+          content: m.content ?? "",
+          tool_calls: (m.tool_calls as Record<string, unknown>[] | undefined)?.map((tc) => ({
+            id: (tc as { id: string }).id,
+            name: (tc as { function: { name: string } }).function.name,
+            arguments: (tc as { function: { arguments: string } }).function.arguments,
+            status: "done" as const,
+            result: undefined as string | undefined,
+          })),
+        }))
+
+      // Attach tool results to their matching tool_calls
+      for (const raw of rawMsgs) {
+        if (raw.role !== "tool") continue
+        const toolCallId = (raw as Record<string, unknown>).tool_call_id as string | undefined
+        for (let i = messages.length - 1; i >= 0; i--) {
+          const msg = messages[i]
+          if (msg.role === "assistant" && msg.tool_calls) {
+            // Match by ID if available, otherwise fall back to first unresolved tool_call
+            const tcIdx = toolCallId
+              ? msg.tool_calls.findIndex((tc) => tc.id === toolCallId)
+              : msg.tool_calls.findIndex((tc) => tc.result == null)
+            if (tcIdx >= 0) {
+              msg.tool_calls[tcIdx] = { ...msg.tool_calls[tcIdx], result: raw.content }
+              break
+            }
+          }
+        }
+      }
+
       useChatStore.getState().setMessages(id, messages)
     })
   },
