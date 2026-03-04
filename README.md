@@ -1,0 +1,111 @@
+# Blade Agent
+
+模块化 AI Agent 框架，支持 TUI / Web 双端交互，基于 LangChain + MCP 协议构建。
+
+## 架构
+
+UV workspace monorepo，4 个模块通过 namespace package `blade_agent` 共享命名空间：
+
+```
+core  <── tui    (Terminal UI)
+  ^
+  └── server (FastAPI + Socket.IO)
+            | REST + WebSocket
+        web  (React 19 + Vite)
+```
+
+| 模块 | 包名 | 说明 |
+|------|------|------|
+| `core/` | `blade-agent-core` | 核心引擎，无上游依赖。Engine 协调器、agent loop、skill/MCP 注册、session 管理 |
+| `tui/` | `blade-agent-tui` | 终端交互界面，依赖 core。基于 prompt-toolkit + rich |
+| `server/` | `blade-agent-server` | HTTP/WebSocket 服务，依赖 core。FastAPI + Socket.IO + JWT 认证 |
+| `web/` | pnpm monorepo | React 前端。`packages/core` 共享库 + `apps/web` 主应用 |
+
+## 环境要求
+
+- Python >= 3.12
+- [UV](https://docs.astral.sh/uv/) (Python 包管理)
+- Node.js >= 18 + pnpm (前端)
+
+## 快速开始
+
+```bash
+# 1. 安装 Python 依赖
+uv sync
+
+# 2. 配置环境变量
+cp .env.example .env
+# 编辑 .env，至少填写 API_KEY 和 BASE_URL
+
+# 3. 启动 TUI 模式
+uv run python -m blade_agent.tui --workspace ./workspace --skills ./agent_env/skills
+
+# 或单次 prompt 模式
+uv run python -m blade_agent.tui --prompt "your prompt here"
+```
+
+### 启动 Web 模式
+
+需要同时运行后端和前端：
+
+```bash
+# 后端 (port 8927)
+uvicorn blade_agent.server.app:create_app --factory --reload --port 8927
+
+# 前端 (port 5927，自动代理 /api 和 /socket.io 到后端)
+cd web && pnpm install && pnpm dev
+```
+
+## 开发
+
+### 测试
+
+```bash
+uv run pytest
+uv run pytest tests/test_tasks.py              # 单个文件
+uv run pytest tests/test_tasks.py::test_name   # 单个用例
+```
+
+### Lint
+
+```bash
+# Python (ruff)
+uv run ruff check core/src/ tui/src/ server/src/ tests/
+
+# TypeScript (biome + tsc)
+cd web && pnpm lint
+cd web && pnpm typecheck
+```
+
+### Pre-commit Hook
+
+项目配置了 `.githooks/pre-commit`，对暂存文件自动执行：
+
+- Python: ruff format + ruff check --fix
+- TypeScript: biome check --write + tsc 类型检查
+
+首次安装前端依赖时自动激活（`pnpm install` 会执行 `git config core.hooksPath .githooks`）。手动激活：
+
+```bash
+git config core.hooksPath .githooks
+```
+
+### 关键约定
+
+- **Namespace packages**: `blade_agent/` 目录下无 `__init__.py`，各模块路径如 `core/src/blade_agent/core/`
+- **环境变量**: `.env` 从项目根目录加载
+- **Build backend**: Hatchling
+- **前端代码风格**: Biome (line width 100, double quotes, no semicolons)
+- **Git 工作流**: 禁止直接推送 main，必须通过 PR
+
+## 环境变量
+
+| 变量 | 说明 |
+|------|------|
+| `API_KEY` | LLM provider API key |
+| `BASE_URL` | LLM API 地址 (默认 OpenRouter) |
+| `MODEL_ID` | 模型 ID |
+| `LANGFUSE_*` | Langfuse 可观测性配置 |
+| `SILICONFLOW_API_KEY` | 技能语义搜索 embedding 服务 |
+| `CLAWHUB_TOKEN` | ClawhHub 远程技能发现 |
+| `JWT_SECRET` | Server 模式 JWT 密钥 |
