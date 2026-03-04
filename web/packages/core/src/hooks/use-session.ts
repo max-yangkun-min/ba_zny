@@ -1,0 +1,22 @@
+import { useSessionStore } from "../stores/session-store"
+
+export function useSession() {
+  const sessions = useSessionStore((s) => s.sessions)
+  const activeSessionId = useSessionStore((s) => s.activeSessionId)
+  const loading = useSessionStore((s) => s.loading)
+  const fetchSessions = useSessionStore((s) => s.fetchSessions)
+  const createSession = useSessionStore((s) => s.createSession)
+  const setActiveSession = useSessionStore((s) => s.setActiveSession)
+
+  const activeSession = sessions.find((s) => s.id === activeSessionId) ?? null
+
+  return {
+    sessions,
+    activeSessionId,
+    activeSession,
+    loading,
+    fetchSessions,
+    createSession,
+    setActiveSession,
+  }
+}

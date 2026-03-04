@@ -1,0 +1,100 @@
+"""Socket.IO event handlers: chat, stop, subscribe/unsubscribe."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+
+import socketio
+
+from blade_agent.server.auth import verify_token
+from blade_agent.server.bridge import SocketBridge
+from blade_agent.server.deps import get_background_sessions, get_engine
+
+log = logging.getLogger(__name__)
+
+
+def register_handlers(sio: socketio.AsyncServer) -> None:
+    """Register all Socket.IO event handlers."""
+
+    @sio.event
+    async def connect(sid: str, environ: dict, auth: dict | None = None) -> bool | None:
+        """Authenticate on connect via JWT in auth dict."""
+        if not auth or "token" not in auth:
+            return False
+        payload = verify_token(auth["token"])
+        if not payload:
+            return False
+        await sio.save_session(sid, {"user_id": payload["sub"], "username": payload["username"]})
+        log.info("authenticated user=%s sid=%s", payload["username"], sid)
+
+    @sio.event
+    async def disconnect(sid: str) -> None:
+        pass  # background sessions keep running
+
+    @sio.on("session:subscribe")
+    async def subscribe(sid: str, data: dict) -> None:
+        session_id = data.get("session_id", "")
+        if session_id:
+            await sio.enter_room(sid, session_id)
+
+    @sio.on("session:unsubscribe")
+    async def unsubscribe(sid: str, data: dict) -> None:
+        session_id = data.get("session_id", "")
+        if session_id:
+            await sio.leave_room(sid, session_id)
+
+    @sio.on("chat:send")
+    async def chat_send(sid: str, data: dict) -> None:
+        session_id = data.get("session_id", "")
+        message = data.get("message", "")
+        if not session_id or not message:
+            await sio.emit("system:error", {"message": "Missing session_id or message"}, to=sid)
+            return
+
+        engine = get_engine()
+        bg = get_background_sessions()
+
+        # Check if session already has a running task
+        if session_id in bg and not bg[session_id].done():
+            await sio.emit(
+                "system:error", {"message": "Session already has an active chat"}, to=sid
+            )
+            return
+
+        # Set up event bridge for this session
+        bridge = SocketBridge(sio, session_id)
+        engine.set_event_handler(bridge)
+
+        async def _run() -> None:
+            try:
+                await engine.chat(session_id, message)
+            except Exception as e:
+                log.exception("engine.chat failed for session %s", session_id)
+                await sio.emit("system:error", {"message": str(e)}, room=session_id)
+            finally:
+                bg.pop(session_id, None)
+                # Notify session status + intent (may have been set from first message)
+                session = engine.get_session(session_id)
+                if session:
+                    await sio.emit(
+                        "session:status",
+                        {
+                            "session_id": session_id,
+                            "status": session.status.value,
+                            "intent": session.intent,
+                        },
+                        room=session_id,
+                    )
+
+        task = asyncio.create_task(_run())
+        bg[session_id] = task
+
+    @sio.on("chat:stop")
+    async def chat_stop(sid: str, data: dict) -> None:
+        session_id = data.get("session_id", "")
+        bg = get_background_sessions()
+        task = bg.get(session_id)
+        if task and not task.done():
+            engine = get_engine()
+            engine.stop()

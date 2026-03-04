@@ -1,0 +1,53 @@
+"""Shared dependencies: Engine singleton, background session registry, auth."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+from fastapi import HTTPException, Request
+
+from blade_agent.core.config import EngineConfig
+from blade_agent.core.engine import Engine
+
+from .auth import UserDB, verify_token
+
+# -- Singletons (populated by app factory) --
+
+_engine: Engine | None = None
+_user_db: UserDB | None = None
+_background_sessions: dict[str, asyncio.Task] = {}
+
+
+def init_deps(workspace: Path, skills_path: Path) -> None:
+    """Initialize singletons. Called once by the app factory."""
+    global _engine, _user_db
+    config = EngineConfig()
+    _engine = Engine(skills_path, workspace, config)
+    # Share the same SQLite connection as SessionIndex to avoid lock contention
+    _user_db = UserDB(workspace / ".sessions.db", conn=_engine.db_connection)
+
+
+def get_engine() -> Engine:
+    assert _engine is not None, "Engine not initialized"
+    return _engine
+
+
+def get_user_db() -> UserDB:
+    assert _user_db is not None, "UserDB not initialized"
+    return _user_db
+
+
+def get_background_sessions() -> dict[str, asyncio.Task]:
+    return _background_sessions
+
+
+def get_current_user_id(request: Request) -> str:
+    """Extract user_id from JWT in Authorization header."""
+    auth = request.headers.get("Authorization", "")
+    if not auth.startswith("Bearer "):
+        raise HTTPException(401, "Missing auth token")
+    payload = verify_token(auth[7:])
+    if not payload:
+        raise HTTPException(401, "Invalid auth token")
+    return payload["sub"]

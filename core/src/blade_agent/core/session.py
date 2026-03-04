@@ -1,0 +1,424 @@
+"""Session management: SQLite index + JSONL conversation persistence.
+
+Workspace layout:
+    workspace/
+        .sessions.db            # SQLite index (WAL mode)
+        {session_id}/
+            plan.md
+            .agent/
+                session.jsonl   # append-only conversation log
+                subagents/
+                tool-results/
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .models import SessionInfo, SessionStatus
+
+TOOL_RESULT_THRESHOLD = 10 * 1024  # 10KB
+FILE_REF_PREFIX = "__FILE__:"
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.") + f"{int(time.time() * 1000) % 1000:03d}Z"
+
+
+def _generate_id(existing: set[str]) -> str:
+    while True:
+        eid = os.urandom(4).hex()
+        if eid not in existing:
+            return eid
+
+
+# ---------------------------------------------------------------------------
+# SQLite session index
+# ---------------------------------------------------------------------------
+
+
+class SessionIndex:
+    """SQLite-backed session index at workspace/.sessions.db."""
+
+    def __init__(self, workspace: Path) -> None:
+        self._workspace = workspace
+        self._db_path = workspace / ".sessions.db"
+        workspace.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(str(self._db_path), timeout=10, check_same_thread=False)
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA busy_timeout=5000")
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS sessions (
+                id TEXT PRIMARY KEY,
+                intent TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'created',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                plan_summary TEXT
+            )
+            """
+        )
+        # Migration: add user_id column if missing
+        cols = {row[1] for row in self._conn.execute("PRAGMA table_info(sessions)").fetchall()}
+        if "user_id" not in cols:
+            self._conn.execute("ALTER TABLE sessions ADD COLUMN user_id TEXT")
+        self._conn.commit()
+
+    def create(self, session_id: str, intent: str, user_id: str | None = None) -> SessionInfo:
+        now = _now_iso()
+        self._conn.execute(
+            "INSERT INTO sessions (id, intent, status, created_at, updated_at, user_id) VALUES (?, ?, ?, ?, ?, ?)",
+            (session_id, intent, SessionStatus.CREATED.value, now, now, user_id),
+        )
+        self._conn.commit()
+        return SessionInfo(
+            id=session_id,
+            intent=intent,
+            status=SessionStatus.CREATED,
+            created_at=datetime.fromisoformat(now.replace("Z", "+00:00")),
+            updated_at=datetime.fromisoformat(now.replace("Z", "+00:00")),
+            user_id=user_id,
+        )
+
+    def update_status(self, session_id: str, status: SessionStatus, plan_summary: str | None = None) -> None:
+        now = _now_iso()
+        if plan_summary is not None:
+            self._conn.execute(
+                "UPDATE sessions SET status=?, updated_at=?, plan_summary=? WHERE id=?",
+                (status.value, now, plan_summary, session_id),
+            )
+        else:
+            self._conn.execute(
+                "UPDATE sessions SET status=?, updated_at=? WHERE id=?",
+                (status.value, now, session_id),
+            )
+        self._conn.commit()
+
+    def update_intent(self, session_id: str, intent: str) -> None:
+        now = _now_iso()
+        self._conn.execute(
+            "UPDATE sessions SET intent=?, updated_at=? WHERE id=?",
+            (intent, now, session_id),
+        )
+        self._conn.commit()
+
+    def get(self, session_id: str) -> SessionInfo | None:
+        row = self._conn.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone()
+        if not row:
+            return None
+        return self._row_to_info(row)
+
+    def list_all(self, user_id: str | None = None) -> list[SessionInfo]:
+        if user_id is not None:
+            rows = self._conn.execute(
+                "SELECT * FROM sessions WHERE user_id = ? ORDER BY created_at DESC", (user_id,)
+            ).fetchall()
+        else:
+            rows = self._conn.execute("SELECT * FROM sessions ORDER BY created_at DESC").fetchall()
+        return [self._row_to_info(r) for r in rows]
+
+    def list_resumable(self) -> list[SessionInfo]:
+        rows = self._conn.execute(
+            "SELECT * FROM sessions WHERE status IN (?, ?) ORDER BY updated_at DESC",
+            (SessionStatus.INTERRUPTED.value, SessionStatus.RUNNING.value),
+        ).fetchall()
+        return [self._row_to_info(r) for r in rows]
+
+    @staticmethod
+    def _row_to_info(row: tuple) -> SessionInfo:
+        sid, intent, status, created, updated, summary = row[:6]
+        uid = row[6] if len(row) > 6 else None
+        return SessionInfo(
+            id=sid,
+            intent=intent,
+            status=SessionStatus(status),
+            created_at=datetime.fromisoformat(created.replace("Z", "+00:00")),
+            updated_at=datetime.fromisoformat(updated.replace("Z", "+00:00")),
+            plan_summary=summary,
+            user_id=uid,
+        )
+
+    def close(self) -> None:
+        self._conn.close()
+
+
+# ---------------------------------------------------------------------------
+# JSONL conversation log (per-session)
+# ---------------------------------------------------------------------------
+
+
+class ConversationLog:
+    """Append-only JSONL log for a single session's conversation."""
+
+    def __init__(self, session_dir: Path) -> None:
+        self._session_dir = session_dir
+        self._agent_dir = session_dir / ".agent"
+        self._session_file = self._agent_dir / "session.jsonl"
+        self.entries: list[dict] = []
+        self.by_id: dict[str, dict] = {}
+        self.leaf_id: str | None = None
+        self._dir_ensured: bool = False
+
+    @property
+    def session_dir(self) -> Path:
+        return self._session_dir
+
+    @property
+    def agent_dir(self) -> Path:
+        return self._agent_dir
+
+    # ---- create ----
+
+    def create(self, session_id: str, model: str, intent: str) -> None:
+        """Write session header."""
+        self._agent_dir.mkdir(parents=True, exist_ok=True)
+        header = {
+            "type": "session",
+            "version": 1,
+            "id": session_id,
+            "timestamp": _now_iso(),
+            "model": model,
+            "intent": intent,
+        }
+        self._persist(header)
+        self.entries.append(header)
+
+    def create_subagent(self, agent_id: str, skill_name: str) -> ConversationLog:
+        """Create a child JSONL under .agent/subagents/."""
+        subagents_dir = self._agent_dir / "subagents"
+        subagents_dir.mkdir(parents=True, exist_ok=True)
+
+        child = ConversationLog.__new__(ConversationLog)
+        child._session_dir = self._session_dir
+        child._agent_dir = self._agent_dir
+        child._session_file = subagents_dir / f"agent-{agent_id}.jsonl"
+        child.entries = []
+        child.by_id = {}
+        child.leaf_id = None
+        child._dir_ensured = True  # parent already created directory
+
+        header = {
+            "type": "session",
+            "version": 1,
+            "timestamp": _now_iso(),
+            "parentSession": str(self._session_file),
+            "agentId": agent_id,
+            "skillName": skill_name,
+        }
+        child._persist(header)
+        child.entries.append(header)
+        return child
+
+    # ---- load ----
+
+    def load(self) -> bool:
+        if not self._session_file.exists():
+            return False
+        self.entries = []
+        self.by_id = {}
+        self.leaf_id = None
+        _SENTINEL = object()
+        rewind_target: object | str | None = _SENTINEL  # _SENTINEL = no rewind
+        for line in self._session_file.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            entry = json.loads(line)
+            self.entries.append(entry)
+            if entry.get("type") == "rewind":
+                # Rewind marker: target_id can be None (rewind to root)
+                rewind_target = entry.get("target_id")
+                continue
+            eid = entry.get("id")
+            if eid and entry.get("type") != "session":
+                self.by_id[eid] = entry
+                if rewind_target is _SENTINEL:
+                    # Normal mode: leaf advances
+                    self.leaf_id = eid
+                else:
+                    # Post-rewind: a new message was appended after rewind,
+                    # so the rewind is "consumed" and we advance normally again
+                    self.leaf_id = eid
+                    rewind_target = _SENTINEL
+        # If rewind is still pending (no new messages after it), apply it
+        if rewind_target is not _SENTINEL:
+            self.leaf_id = rewind_target
+        return True
+
+    def load_subagent(self, agent_id: str) -> ConversationLog | None:
+        subagent_file = self._agent_dir / "subagents" / f"agent-{agent_id}.jsonl"
+        if not subagent_file.exists():
+            return None
+        child = ConversationLog.__new__(ConversationLog)
+        child._session_dir = self._session_dir
+        child._agent_dir = self._agent_dir
+        child._session_file = subagent_file
+        child.entries = []
+        child.by_id = {}
+        child.leaf_id = None
+        child._dir_ensured = True
+        child.load()
+        return child
+
+    # ---- resume ----
+
+    def list_user_checkpoints(self) -> list[dict]:
+        """Return all user message entries as resumable checkpoints.
+
+        Excludes compaction summaries (which are synthetic user messages).
+        Returns list of {id, timestamp, content_preview, content}.
+        """
+        from .executor.compaction import COMPACTION_SUMMARY_PREFIX
+
+        checkpoints: list[dict] = []
+        for entry in self.entries:
+            if entry.get("type") != "message":
+                continue
+            msg = entry.get("message", {})
+            if msg.get("role") != "user":
+                continue
+            content = msg.get("content", "")
+            if isinstance(content, str) and COMPACTION_SUMMARY_PREFIX in content:
+                continue
+            preview = content[:80] if isinstance(content, str) else str(content)[:80]
+            checkpoints.append({
+                "id": entry["id"],
+                "timestamp": entry.get("timestamp", ""),
+                "content_preview": preview,
+                "content": content,
+            })
+        return checkpoints
+
+    def rewind_to(self, entry_id: str) -> dict:
+        """Rewind conversation to just before the given user message entry.
+
+        Sets leaf_id to the entry's parentId (so the conversation ends right
+        before that user message). Persists a rewind marker to survive restarts.
+
+        Returns the checkpoint info (id, content) for CLI to offer rerun.
+        Raises ValueError if entry_id not found or not a user message.
+        """
+        entry = self.by_id.get(entry_id)
+        if not entry:
+            raise ValueError(f"Entry '{entry_id}' not found")
+        msg = entry.get("message", {})
+        if msg.get("role") != "user":
+            raise ValueError(f"Entry '{entry_id}' is not a user message")
+
+        parent_id = entry.get("parentId")
+        self.leaf_id = parent_id
+
+        # Persist resume marker so load() respects this on restart
+        resume_entry = {
+            "type": "rewind",
+            "timestamp": _now_iso(),
+            "target_id": parent_id,
+        }
+        self._persist(resume_entry)
+        self.entries.append(resume_entry)
+
+        return {
+            "id": entry_id,
+            "content": msg.get("content", ""),
+        }
+
+    # ---- write ----
+
+    def append_message(self, message: dict) -> str:
+        eid = _generate_id(set(self.by_id.keys()))
+        entry = {
+            "type": "message",
+            "id": eid,
+            "parentId": self.leaf_id,
+            "timestamp": _now_iso(),
+            "message": self._maybe_externalize(eid, message),
+        }
+        self._persist(entry)
+        self.entries.append(entry)
+        self.by_id[eid] = entry
+        self.leaf_id = eid
+        return eid
+
+    # ---- read ----
+
+    def build_context(self) -> list[dict]:
+        if not self.entries:
+            return []
+        chain: list[dict] = []
+        visited: set[str] = set()
+        current = self.leaf_id
+        while current and current not in visited:
+            visited.add(current)
+            entry = self.by_id.get(current)
+            if not entry:
+                break
+            if entry["type"] == "message":
+                chain.append(entry)
+            current = entry.get("parentId")
+        chain.reverse()
+        return [self._maybe_internalize(e["message"]) for e in chain]
+
+    def get_pending_tool_calls(self) -> list[tuple[str, dict]]:
+        last_assistant = None
+        for entry in reversed(self.entries):
+            if entry.get("type") != "message":
+                continue
+            msg = entry["message"]
+            if msg.get("role") == "assistant" and msg.get("tool_calls"):
+                last_assistant = msg
+                break
+        if not last_assistant:
+            return []
+        answered: set[str] = set()
+        for entry in self.entries:
+            if entry.get("type") != "message":
+                continue
+            msg = entry["message"]
+            if msg.get("role") == "tool" and msg.get("tool_call_id"):
+                answered.add(msg["tool_call_id"])
+        return [(tc["id"], tc) for tc in last_assistant["tool_calls"] if tc["id"] not in answered]
+
+    def list_subagents(self) -> list[str]:
+        subagents_dir = self._agent_dir / "subagents"
+        if not subagents_dir.exists():
+            return []
+        return [f.stem.removeprefix("agent-") for f in sorted(subagents_dir.glob("agent-*.jsonl"))]
+
+    # ---- internal ----
+
+    def _persist(self, entry: dict) -> None:
+        if not self._dir_ensured:
+            self._session_file.parent.mkdir(parents=True, exist_ok=True)
+            self._dir_ensured = True
+        with open(self._session_file, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+    def _maybe_externalize(self, entry_id: str, message: dict) -> dict:
+        content = message.get("content", "")
+        if not isinstance(content, str) or len(content.encode("utf-8")) <= TOOL_RESULT_THRESHOLD:
+            return message
+        tr_dir = self._agent_dir / "tool-results"
+        tr_dir.mkdir(parents=True, exist_ok=True)
+        out_path = tr_dir / f"{entry_id}.txt"
+        out_path.write_text(content, encoding="utf-8")
+        msg_copy = dict(message)
+        msg_copy["content"] = f"{FILE_REF_PREFIX}{entry_id}.txt"
+        return msg_copy
+
+    def _maybe_internalize(self, message: dict) -> dict:
+        content = message.get("content", "")
+        if not isinstance(content, str) or not content.startswith(FILE_REF_PREFIX):
+            return message
+        filename = content[len(FILE_REF_PREFIX) :]
+        tr_path = self._agent_dir / "tool-results" / filename
+        if tr_path.exists():
+            msg_copy = dict(message)
+            msg_copy["content"] = tr_path.read_text(encoding="utf-8")
+            return msg_copy
+        return message

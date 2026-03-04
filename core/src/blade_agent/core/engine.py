@@ -1,0 +1,361 @@
+"""Engine: the single entry point for agent orchestration."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sqlite3
+import time
+from pathlib import Path
+
+from .config import EngineConfig
+from .events import EventHandler, emit
+from .executor.agent_loop import agent_loop
+from .hooks import HookContext, HookRunner
+from .executor.background import BackgroundManager
+from .executor.fork import make_fork_impl
+from .executor.tasks import TaskTracker
+from .executor.tools import (
+    build_system_prompt,
+    make_bash_tools,
+    make_builtin_tools,
+    make_plan_tool,
+    make_sync_plan_tool,
+    make_task_tools,
+)
+from .mcp_registry import McpRegistry
+from .models import SessionInfo, SessionStatus
+from .session import ConversationLog, SessionIndex
+from .skill_registry import SkillRegistry
+
+
+def _short_id() -> str:
+    import string
+    from datetime import datetime, timezone
+    chars = string.ascii_lowercase + string.digits  # a-z0-9, 36 chars
+    now = datetime.now(timezone.utc)
+    rand = "".join(chars[b % len(chars)] for b in os.urandom(4))
+    return f"{now.strftime('%m%d-%H%M')}-{rand}"
+
+
+class Engine:
+    """Core engine orchestrating agent sessions.
+
+    Usage:
+        engine = Engine(skills_path, workspace_path)
+        session_id = engine.create_session()
+        response = await engine.chat(session_id, "some message")
+    """
+
+    def __init__(
+        self,
+        skills_path: Path,
+        workspace_path: Path,
+        config: EngineConfig,
+        event_handler: EventHandler | None = None,
+    ) -> None:
+        self._skills_path = Path(skills_path)
+        self._workspace = Path(workspace_path)
+        self._config = config
+        self._event_handler = event_handler
+
+        self._registry = SkillRegistry(self._skills_path)
+        self._mcp_registry = McpRegistry([self._skills_path, self._skills_path.parent / "tools"])
+        self._index = SessionIndex(self._workspace)
+        self._client = self._config.create_client()
+
+        # Hook system: load from user + project + local settings
+        self._hook_runner = HookRunner([
+            Path.home() / ".agent" / "settings.json",
+            Path(".agent/settings.json"),
+            Path(".agent/settings.local.json"),
+        ])
+
+        # The currently running agent loop task (for cancellation)
+        self._running_task: asyncio.Task | None = None
+
+        # Per-session state (created on first chat)
+        self._task_trackers: dict[str, TaskTracker] = {}
+        self._bg_managers: dict[str, BackgroundManager] = {}
+        self._interact_counters: dict[str, int] = {}  # session-wide interaction counter
+        self._turn_counters: dict[str, int] = {}  # session-wide agent loop turn counter
+
+    @property
+    def model(self) -> str:
+        return self._config.model
+
+    def _get_task_tracker(self, session_id: str) -> TaskTracker:
+        if session_id not in self._task_trackers:
+            self._task_trackers[session_id] = TaskTracker()
+        return self._task_trackers[session_id]
+
+    def _get_bg_manager(self, session_id: str) -> BackgroundManager:
+        if session_id not in self._bg_managers:
+            self._bg_managers[session_id] = BackgroundManager()
+        return self._bg_managers[session_id]
+
+    # ---- public accessors (used by server layer) ----
+
+    @property
+    def db_connection(self) -> sqlite3.Connection:
+        """Expose the shared SQLite connection for co-located tables (e.g. users)."""
+        return self._index._conn
+
+    def set_event_handler(self, handler: EventHandler | None) -> None:
+        """Set the event handler for streaming events."""
+        self._event_handler = handler
+
+    def get_tasks(self, session_id: str) -> list[dict]:
+        """Get current tasks for a session as a list of dicts."""
+        tracker = self._task_trackers.get(session_id)
+        if not tracker:
+            return []
+        return tracker.to_dict()
+
+    def get_messages(self, session_id: str) -> list[dict]:
+        """Get conversation history for a session."""
+        session_dir = self._workspace / session_id
+        conv_log = ConversationLog(session_dir)
+        if not conv_log.load():
+            return []
+        return conv_log.build_context()
+
+    # ---- public API ----
+
+    def stop(self) -> None:
+        """Cancel the running agent loop task."""
+        if self._running_task and not self._running_task.done():
+            self._running_task.cancel()
+
+    def create_session(self, intent: str = "", user_id: str | None = None) -> str:
+        """Create a new session and return its ID."""
+        session_id = _short_id()
+        session_dir = self._workspace / session_id
+        session_dir.mkdir(parents=True, exist_ok=True)
+
+        self._index.create(session_id, intent, user_id=user_id)
+
+        conv_log = ConversationLog(session_dir)
+        conv_log.create(session_id, self.model, intent)
+
+        return session_id
+
+    async def chat(self, session_id: str, message: str) -> str:
+        """Send a message to an existing session and get a response."""
+        session_info = self._index.get(session_id)
+        if not session_info:
+            raise ValueError(f"Session '{session_id}' not found")
+
+        session_dir = self._workspace / session_id
+        conv_log = ConversationLog(session_dir)
+        conv_log.load()
+
+        # Rebuild history from log
+        history = conv_log.build_context()
+
+        # Set intent from first user message
+        if not history and not session_info.intent:
+            self._index.update_intent(session_id, message[:80])
+
+        # Append user message
+        user_msg = {"role": "user", "content": message}
+        conv_log.append_message(user_msg)
+        history.append(user_msg)
+
+        # Helicone tracing: session-wide interaction counter
+        n = self._interact_counters.get(session_id, 0)
+        self._interact_counters[session_id] = n + 1
+        msg_label = message[:30].replace("/", "-")
+        trace_name = session_id  # stable name so Helicone groups all interactions
+        trace_prefix = f"/interact-{n}:{msg_label}"
+
+        # Update status
+        self._index.update_status(session_id, SessionStatus.RUNNING)
+        emit(self._event_handler, "chat:start", session_id, message=message)
+
+        # Per-session state
+        task_tracker = self._get_task_tracker(session_id)
+        bg_manager = self._get_bg_manager(session_id)
+
+        # ChatStart hook: may reject the message before entering the agent loop
+        if self._hook_runner.has_hooks:
+            chat_ctx = HookContext(
+                history=history, session_id=session_id, cwd=str(session_dir),
+                task_tracker=task_tracker, _event_handler=self._event_handler,
+            )
+            chat_result = await self._hook_runner.check_chat_start(chat_ctx, message)
+            if chat_result.decision == "deny":
+                self._index.update_status(session_id, SessionStatus.COMPLETED)
+                return chat_result.reason
+
+        interrupted = False
+        t0 = time.monotonic()
+        try:
+            sandbox = session_dir
+            builtin_defs, builtin_impls = make_builtin_tools(self._skills_path, sandbox)
+            fork_def, fork_impl = make_fork_impl(
+                self._client, self.model,
+                self._registry, self._mcp_registry,
+                self._skills_path, sandbox,
+                event_handler=self._event_handler,
+                session_id=session_id,
+                session_path=trace_prefix,
+                session_name=trace_name,
+                conversation_log=conv_log,
+                task_tracker=task_tracker,
+                bg_manager=bg_manager,
+            )
+            plan_def, plan_impl = make_plan_tool(
+                self._registry, self._client, self.model, sandbox,
+                task_tracker=task_tracker,
+                event_handler=self._event_handler,
+                session_id=session_id,
+                session_path=trace_prefix,
+                session_name=trace_name,
+            )
+
+            # Task management tools
+            task_defs, task_impls = make_task_tools(
+                task_tracker,
+                event_handler=self._event_handler,
+                session_id=session_id,
+            )
+            sync_def, sync_impl = make_sync_plan_tool(
+                task_tracker, self._client, self.model, sandbox,
+                event_handler=self._event_handler,
+                session_id=session_id,
+            )
+
+            # Bash / TaskOutput / TaskStop tools
+            bash_defs, bash_impls = make_bash_tools(
+                bg_manager,
+                event_handler=self._event_handler,
+                session_id=session_id,
+            )
+
+            all_tool_defs = [plan_def, fork_def, sync_def] + task_defs + bash_defs + builtin_defs
+            all_builtins = {
+                **builtin_impls,
+                "Agent": fork_impl,
+                "plan": plan_impl,
+                "sync_plan_task": sync_impl,
+                **task_impls,
+                **bash_impls,
+            }
+
+            # Search skills matching user message and inject into system prompt
+            matched_skills_raw = self._registry.search(message, top_k=5)
+            matched_skills_info = [
+                {"name": s.name, "description": s.description[:100], "path": s.path}
+                for s in matched_skills_raw
+            ]
+            system_prompt = build_system_prompt(matched_skills_info)
+
+            turn_offset = self._turn_counters.get(session_id, 0)
+            self._running_task = asyncio.current_task()
+            output, _, turns_used, paused = await agent_loop(
+                self._client, self.model, system_prompt,
+                history, all_tool_defs, max_turns=50,
+                builtin_tools=all_builtins,
+                event_handler=self._event_handler,
+                session_id=session_id,
+                session_path=trace_prefix,
+                session_name=trace_name,
+                loop_name="root",
+                conversation_log=conv_log,
+                task_tracker=task_tracker,
+                bg_manager=bg_manager,
+                hook_runner=self._hook_runner if self._hook_runner.has_hooks else None,
+                turn_offset=turn_offset,
+            )
+            self._turn_counters[session_id] = turn_offset + turns_used
+
+            duration_ms = int((time.monotonic() - t0) * 1000)
+            if paused:
+                self._index.update_status(session_id, SessionStatus.WAITING_FOR_INPUT)
+                emit(self._event_handler, "chat:end", session_id,
+                     status="waiting_for_input", duration_ms=duration_ms)
+            else:
+                self._index.update_status(session_id, SessionStatus.COMPLETED)
+                emit(self._event_handler, "chat:end", session_id,
+                     status="completed", duration_ms=duration_ms)
+
+            return output
+
+        except asyncio.CancelledError:
+            interrupted = True
+            # Backfill tool results for any pending tool_calls so next
+            # chat() round can proceed without LLM API errors.
+            for tc_id, _tc in conv_log.get_pending_tool_calls():
+                conv_log.append_message({
+                    "role": "tool",
+                    "tool_call_id": tc_id,
+                    "content": '{"error": "Cancelled by user"}',
+                })
+
+            duration_ms = int((time.monotonic() - t0) * 1000)
+            self._index.update_status(session_id, SessionStatus.INTERRUPTED)
+            emit(self._event_handler, "chat:end", session_id,
+                 status="interrupted", duration_ms=duration_ms)
+            return "[interrupted by user]"
+
+        except Exception as e:
+            self._index.update_status(session_id, SessionStatus.FAILED)
+            emit(self._event_handler, "system:error", session_id,
+                 message=str(e), recoverable=False)
+            raise
+        finally:
+            self._running_task = None
+            await self._mcp_registry.stop_all()
+            # Background tasks survive user interrupt (ESC),
+            # but get cleaned up on normal/error completion.
+            if not interrupted and bg_manager.has_running():
+                await bg_manager.stop_all()
+
+    def list_checkpoints(self, session_id: str) -> list[dict]:
+        """List all user message checkpoints for a session."""
+        session_dir = self._workspace / session_id
+        conv_log = ConversationLog(session_dir)
+        if not conv_log.load():
+            return []
+        return conv_log.list_user_checkpoints()
+
+    async def rewind(self, session_id: str, checkpoint_id: str) -> dict:
+        """Rewind a session to just before the given user message checkpoint.
+
+        Returns checkpoint info {id, content}.
+        Resets task tracker, bg tracking, and turn counter.
+        """
+        session_info = self._index.get(session_id)
+        if not session_info:
+            raise ValueError(f"Session '{session_id}' not found")
+
+        session_dir = self._workspace / session_id
+        conv_log = ConversationLog(session_dir)
+        conv_log.load()
+
+        checkpoint = conv_log.rewind_to(checkpoint_id)
+
+        # Reset in-memory state for this session
+        if session_id in self._task_trackers:
+            self._task_trackers[session_id] = TaskTracker()
+        if session_id in self._bg_managers:
+            self._bg_managers[session_id].reset_tracking()
+        self._turn_counters.pop(session_id, None)
+        self._interact_counters.pop(session_id, None)
+
+        self._index.update_status(session_id, SessionStatus.INTERRUPTED)
+        emit(self._event_handler, "session:rewind", session_id,
+             checkpoint_id=checkpoint_id)
+
+        return checkpoint
+
+    def list_resumable_sessions(self) -> list[SessionInfo]:
+        """List sessions that can be resumed (interrupted or running)."""
+        return self._index.list_resumable()
+
+    def list_sessions(self, user_id: str | None = None) -> list[SessionInfo]:
+        return self._index.list_all(user_id=user_id)
+
+    def get_session(self, session_id: str) -> SessionInfo | None:
+        return self._index.get(session_id)

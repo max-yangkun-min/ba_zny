@@ -1,0 +1,41 @@
+"""Engine configuration and OpenAI client factory."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from dotenv import load_dotenv
+from openai import AsyncOpenAI
+from pydantic import AliasChoices, Field
+from pydantic_settings import BaseSettings
+
+# Load .env from project root (blade-agent/)
+# core/src/blade_agent/core/config.py -> 5 levels up to project root
+_env_path = Path(__file__).resolve().parent.parent.parent.parent.parent / ".env"
+load_dotenv(_env_path)
+
+
+class EngineConfig(BaseSettings):
+    """Configuration for the core engine.
+
+    Env vars: API_KEY, BASE_URL, MODEL_ID, HELICONE_API_KEY.
+    """
+
+    model: str = Field(default="", validation_alias=AliasChoices("MODEL_ID", "model"))
+    api_key: str = Field(validation_alias=AliasChoices("API_KEY", "api_key"))
+    base_url: str = Field(validation_alias=AliasChoices("BASE_URL", "base_url"))
+    helicone_api_key: str = Field(
+        default="",
+        validation_alias=AliasChoices("HELICONE_API_KEY", "helicone_api_key"),
+    )
+
+    def create_client(self) -> AsyncOpenAI:
+        """Create a new AsyncOpenAI client from this config."""
+        headers: dict[str, str] = {}
+        if self.helicone_api_key:
+            headers["Helicone-Auth"] = f"Bearer {self.helicone_api_key}"
+        return AsyncOpenAI(
+            base_url=self.base_url,
+            api_key=self.api_key,
+            default_headers=headers if headers else None,
+        )

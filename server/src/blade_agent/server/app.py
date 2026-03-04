@@ -1,0 +1,57 @@
+"""FastAPI + Socket.IO app factory."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import socketio
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from .deps import init_deps
+from .routes import auth, sessions, tasks
+from .socketio_handlers import register_handlers
+
+
+def create_app(
+    workspace: Path | None = None,
+    skills_path: Path | None = None,
+) -> FastAPI:
+    """Create and configure the FastAPI + Socket.IO application."""
+    if workspace is None:
+        workspace = Path("workspace")
+    if skills_path is None:
+        skills_path = Path("agent_env/skills")
+
+    # Initialize shared deps
+    init_deps(workspace, skills_path)
+
+    # Socket.IO server
+    sio = socketio.AsyncServer(
+        async_mode="asgi",
+        cors_allowed_origins="*",
+    )
+    register_handlers(sio)
+
+    # FastAPI app
+    app = FastAPI(title="Agent Server")
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    # REST routes
+    app.include_router(auth.router)
+    app.include_router(sessions.router)
+    app.include_router(tasks.router)
+
+    # Mount Socket.IO as ASGI sub-app
+    asgi_app = socketio.ASGIApp(sio, other_asgi_app=app)
+
+    # Store sio on the FastAPI app for access if needed
+    app.state.sio = sio
+
+    return asgi_app  # type: ignore[return-value]

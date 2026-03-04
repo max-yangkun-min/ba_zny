@@ -1,0 +1,3 @@
+我需要准备一个产品发布的完整方案。在准备方案的同时，请在后台运行一个数据生成脚本（用 python -c "import time; [print(f'Processing batch {i}...') or time.sleep(0.5) for i in range(5)]"）来模拟数据准备过程。
+
+请先制定计划，然后同时执行计划和后台数据准备。在过程中追踪所有任务的进度。

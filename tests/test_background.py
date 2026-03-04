@@ -1,0 +1,141 @@
+"""Tests for background task manager."""
+
+import asyncio
+
+import pytest
+
+from blade_agent.core.executor.background import BackgroundManager
+
+
+@pytest.fixture
+def bg_manager():
+    return BackgroundManager(max_output_lines=100)
+
+
+@pytest.mark.asyncio
+async def test_run_simple_command(bg_manager: BackgroundManager):
+    """Run a simple command and get output."""
+    tid = await bg_manager.run("echo hello world")
+    assert tid == "bg-1"
+
+    # Wait for completion
+    await asyncio.sleep(0.5)
+
+    status = bg_manager.get_status(tid)
+    assert status is not None
+    assert status["status"] == "done"
+    assert status["exit_code"] == 0
+
+    output = bg_manager.get_output(tid)
+    assert output is not None
+    assert "hello world" in output
+
+
+@pytest.mark.asyncio
+async def test_run_failing_command(bg_manager: BackgroundManager):
+    """Failed commands are marked as failed."""
+    tid = await bg_manager.run("exit 1")
+    await asyncio.sleep(0.5)
+
+    status = bg_manager.get_status(tid)
+    assert status["status"] == "failed"
+    assert status["exit_code"] == 1
+
+
+@pytest.mark.asyncio
+async def test_partial_output(bg_manager: BackgroundManager):
+    """Can read output while task is still running."""
+    tid = await bg_manager.run("for i in 1 2 3; do echo line-$i; sleep 0.2; done")
+    await asyncio.sleep(0.3)
+
+    # Task should still be running
+    status = bg_manager.get_status(tid)
+    assert status is not None
+
+    # Should have some output already
+    output = bg_manager.get_output(tid)
+    assert output is not None
+    assert "line-1" in output
+
+    # Wait for completion
+    await asyncio.sleep(1.0)
+    output = bg_manager.get_output(tid)
+    assert "line-3" in output
+
+
+@pytest.mark.asyncio
+async def test_drain_completed(bg_manager: BackgroundManager):
+    """Drain returns completed tasks and clears the queue."""
+    tid = await bg_manager.run("echo done")
+    await asyncio.sleep(0.5)
+
+    results = bg_manager.drain_completed()
+    assert len(results) == 1
+    assert results[0]["task_id"] == tid
+
+    # Second drain should be empty
+    results2 = bg_manager.drain_completed()
+    assert len(results2) == 0
+
+
+@pytest.mark.asyncio
+async def test_drain_skips_read_tasks(bg_manager: BackgroundManager):
+    """Drain skips tasks whose output was already read via get_output."""
+    tid = await bg_manager.run("echo already-read")
+    await asyncio.sleep(0.5)
+
+    # Agent reads output via bg_output tool
+    output = bg_manager.get_output(tid)
+    assert "already-read" in output
+
+    # Drain should skip this task since agent already consumed the output
+    results = bg_manager.drain_completed()
+    assert len(results) == 0
+
+
+@pytest.mark.asyncio
+async def test_stop_task(bg_manager: BackgroundManager):
+    """Can stop a running task."""
+    tid = await bg_manager.run("sleep 10")
+    await asyncio.sleep(0.2)
+
+    assert bg_manager.has_running()
+    result = await bg_manager.stop(tid)
+    assert "stopped" in result
+
+    status = bg_manager.get_status(tid)
+    assert status["status"] == "done"
+
+
+@pytest.mark.asyncio
+async def test_list_tasks(bg_manager: BackgroundManager):
+    """List all tasks."""
+    await bg_manager.run("echo a")
+    await bg_manager.run("echo b")
+    await asyncio.sleep(0.5)
+
+    tasks = bg_manager.list_tasks()
+    assert len(tasks) == 2
+
+
+@pytest.mark.asyncio
+async def test_custom_task_id(bg_manager: BackgroundManager):
+    """Can provide custom task IDs."""
+    tid = await bg_manager.run("echo test", task_id="my-server")
+    assert tid == "my-server"
+
+    status = bg_manager.get_status("my-server")
+    assert status is not None
+
+
+@pytest.mark.asyncio
+async def test_tail_output(bg_manager: BackgroundManager):
+    """Tail parameter limits output lines."""
+    tid = await bg_manager.run("for i in $(seq 1 10); do echo line-$i; done")
+    await asyncio.sleep(0.5)
+
+    output = bg_manager.get_output(tid, tail=3)
+    assert output is not None
+    lines = output.strip().split("\n")
+    assert len(lines) == 3
+    assert "line-10" in lines[-1]

@@ -1,0 +1,236 @@
+import { Check, MessageSquareMore } from "lucide-react"
+import { useState } from "react"
+import { cn } from "../../lib/utils"
+
+interface OptionItem {
+  label: string
+  description: string
+}
+
+interface QuestionItem {
+  question: string
+  options: OptionItem[]
+  multiSelect?: boolean
+}
+
+interface AskUserQuestionData {
+  questions: QuestionItem[]
+}
+
+interface Props {
+  data: AskUserQuestionData
+  answered: boolean
+  onAnswer: (answer: string) => void
+}
+
+export function AskUserQuestionBlock({ data, answered, onAnswer }: Props) {
+  // Per-question state: selected option indices or custom text
+  const [selections, setSelections] = useState<Map<number, Set<number>>>(new Map())
+  const [customTexts, setCustomTexts] = useState<Map<number, string>>(new Map())
+  const [usingCustom, setUsingCustom] = useState<Set<number>>(new Set())
+
+  const toggleOption = (qIdx: number, optIdx: number, multi: boolean) => {
+    if (answered) return
+    setSelections((prev) => {
+      const next = new Map(prev)
+      const current = new Set(next.get(qIdx) ?? [])
+      if (multi) {
+        if (current.has(optIdx)) current.delete(optIdx)
+        else current.add(optIdx)
+      } else {
+        current.clear()
+        current.add(optIdx)
+      }
+      next.set(qIdx, current)
+      return next
+    })
+    // Clear custom for this question
+    setUsingCustom((prev) => {
+      const next = new Set(prev)
+      next.delete(qIdx)
+      return next
+    })
+  }
+
+  const handleCustomFocus = (qIdx: number) => {
+    if (answered) return
+    setSelections((prev) => {
+      const next = new Map(prev)
+      next.delete(qIdx)
+      return next
+    })
+    setUsingCustom((prev) => new Set(prev).add(qIdx))
+  }
+
+  const setCustomText = (qIdx: number, text: string) => {
+    setCustomTexts((prev) => new Map(prev).set(qIdx, text))
+  }
+
+  const getAnswer = (qIdx: number): string | null => {
+    const q = data.questions[qIdx]
+    if (usingCustom.has(qIdx)) {
+      const text = (customTexts.get(qIdx) ?? "").trim()
+      return text || null
+    }
+    const sel = selections.get(qIdx)
+    if (!sel || sel.size === 0) return null
+    return [...sel]
+      .sort()
+      .map((i) => q.options[i].label)
+      .join(", ")
+  }
+
+  const allAnswered = data.questions.every((_, i) => getAnswer(i) !== null)
+
+  const handleSubmit = () => {
+    if (answered || !allAnswered) return
+    const parts = data.questions.map((q, i) => `- ${q.question} -> ${getAnswer(i)}`)
+    const text = `关于需要确认的问题，用户的回答如下：\n${parts.join("\n")}`
+    onAnswer(text)
+  }
+
+  return (
+    <div className="ml-4 max-w-lg space-y-4 rounded-lg border bg-[hsl(var(--card))] p-4 text-sm">
+      {data.questions.map((q, qIdx) => (
+        <QuestionCard
+          key={q.question}
+          question={q}
+          qIdx={qIdx}
+          answered={answered}
+          selected={selections.get(qIdx) ?? new Set()}
+          isCustom={usingCustom.has(qIdx)}
+          customText={customTexts.get(qIdx) ?? ""}
+          onToggle={toggleOption}
+          onCustomFocus={handleCustomFocus}
+          onCustomChange={setCustomText}
+        />
+      ))}
+
+      {!answered && (
+        <button
+          type="button"
+          onClick={handleSubmit}
+          disabled={!allAnswered}
+          className="w-full rounded-md bg-[hsl(var(--primary))] px-4 py-2 text-xs font-medium text-[hsl(var(--primary-foreground))] transition-opacity disabled:opacity-30"
+        >
+          Confirm
+        </button>
+      )}
+    </div>
+  )
+}
+
+function QuestionCard({
+  question,
+  qIdx,
+  answered,
+  selected,
+  isCustom,
+  customText,
+  onToggle,
+  onCustomFocus,
+  onCustomChange,
+}: {
+  question: QuestionItem
+  qIdx: number
+  answered: boolean
+  selected: Set<number>
+  isCustom: boolean
+  customText: string
+  onToggle: (qIdx: number, optIdx: number, multi: boolean) => void
+  onCustomFocus: (qIdx: number) => void
+  onCustomChange: (qIdx: number, text: string) => void
+}) {
+  const multi = question.multiSelect ?? false
+
+  return (
+    <div>
+      <div className="mb-2 flex items-start gap-2">
+        <MessageSquareMore size={14} className="mt-0.5 shrink-0 text-[hsl(var(--primary))]" />
+        <span className="font-medium">{question.question}</span>
+      </div>
+
+      <div className="flex flex-col gap-1.5 pl-[22px]">
+        {question.options.map((opt, optIdx) => {
+          const isSel = selected.has(optIdx)
+          return (
+            <button
+              key={opt.label}
+              type="button"
+              disabled={answered}
+              onClick={() => onToggle(qIdx, optIdx, multi)}
+              className={cn(
+                "flex items-start gap-2 rounded-md border px-3 py-2 text-left transition-all",
+                isSel
+                  ? "border-[hsl(var(--primary))] bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] shadow-sm"
+                  : "hover:bg-[hsl(var(--accent))]",
+                answered && "cursor-default opacity-60",
+              )}
+            >
+              {multi && (
+                <div
+                  className={cn(
+                    "mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors",
+                    isSel
+                      ? "border-[hsl(var(--primary-foreground))] bg-[hsl(var(--primary-foreground))]"
+                      : "border-current opacity-40",
+                  )}
+                >
+                  {isSel && <Check size={10} className="text-[hsl(var(--primary))]" />}
+                </div>
+              )}
+              <div className="min-w-0">
+                <div className="text-sm font-medium">{opt.label}</div>
+                {opt.description && (
+                  <div
+                    className={cn(
+                      "mt-0.5 text-xs",
+                      isSel ? "opacity-80" : "text-[hsl(var(--muted-foreground))]",
+                    )}
+                  >
+                    {opt.description}
+                  </div>
+                )}
+              </div>
+            </button>
+          )
+        })}
+
+        {/* "Other" inline input */}
+        <div
+          className={cn(
+            "flex items-center gap-2 rounded-md border px-3 py-2 transition-all",
+            isCustom
+              ? "border-[hsl(var(--primary))] ring-1 ring-[hsl(var(--primary))]"
+              : "hover:bg-[hsl(var(--accent))]",
+            answered && "cursor-default opacity-60",
+          )}
+        >
+          <span className="shrink-0 text-xs text-[hsl(var(--muted-foreground))]">Other:</span>
+          <input
+            type="text"
+            value={customText}
+            disabled={answered}
+            onChange={(e) => onCustomChange(qIdx, e.target.value)}
+            onFocus={() => onCustomFocus(qIdx)}
+            placeholder="Type your answer..."
+            className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-[hsl(var(--muted-foreground)/0.5)]"
+          />
+        </div>
+      </div>
+    </div>
+  )
+}
+
+export function parseAskUserQuestion(
+  toolResult: string | null | undefined,
+): AskUserQuestionData | null {
+  if (!toolResult) return null
+  try {
+    const parsed = JSON.parse(toolResult)
+    if (Array.isArray(parsed?.questions)) return parsed as AskUserQuestionData
+  } catch {
+    // not JSON
+  }
+  return null
+}
