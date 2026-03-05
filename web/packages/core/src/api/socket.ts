@@ -53,11 +53,18 @@ class AgentSocket {
       },
     )
 
-    s.on("llm:response:done", (data: { role: string; content?: string | null }) => {
-      if (this.subscribedSession) {
-        useChatStore.getState().finalizeAssistantMessage(this.subscribedSession, data)
-      }
-    })
+    s.on(
+      "llm:response:done",
+      (data: {
+        role: string
+        content?: string | null
+        tool_calls?: { id: string; function: { name: string; arguments: string } }[]
+      }) => {
+        if (this.subscribedSession) {
+          useChatStore.getState().finalizeAssistantMessage(this.subscribedSession, data)
+        }
+      },
+    )
 
     s.on("chat:end", () => {
       if (this.subscribedSession) {

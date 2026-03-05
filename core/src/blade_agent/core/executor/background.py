@@ -42,7 +42,9 @@ class BackgroundManager:
         self._completed_queue: list[str] = []  # task IDs with results to drain
         self._output_read: set[str] = set()  # task IDs whose output agent already read
 
-    async def run(self, command: str, task_id: str | None = None) -> str:
+    async def run(
+        self, command: str, task_id: str | None = None, cwd: str | None = None
+    ) -> str:
         """Start a background command. Returns task_id immediately."""
         self._counter += 1
         tid = task_id or f"bg-{self._counter}"
@@ -51,6 +53,7 @@ class BackgroundManager:
             command,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
+            cwd=cwd or None,
         )
 
         bg_task = BgTask(
@@ -82,7 +85,9 @@ class BackgroundManager:
 
             await task._process.wait()
             task.exit_code = task._process.returncode
-            task.status = BgTaskStatus.DONE if task.exit_code == 0 else BgTaskStatus.FAILED
+            task.status = (
+                BgTaskStatus.DONE if task.exit_code == 0 else BgTaskStatus.FAILED
+            )
             task.finished_at = time.monotonic()
             self._completed_queue.append(task.id)
         except Exception as e:
@@ -139,14 +144,16 @@ class BackgroundManager:
             elapsed = (task.finished_at or time.monotonic()) - task.started_at
             # Limit output to last 30 lines for injection
             output = "\n".join(task.output_lines[-30:])
-            results.append({
-                "task_id": task.id,
-                "command": task.command,
-                "status": task.status.value,
-                "exit_code": task.exit_code,
-                "elapsed_seconds": round(elapsed, 1),
-                "output_tail": output,
-            })
+            results.append(
+                {
+                    "task_id": task.id,
+                    "command": task.command,
+                    "status": task.status.value,
+                    "exit_code": task.exit_code,
+                    "elapsed_seconds": round(elapsed, 1),
+                    "output_tail": output,
+                }
+            )
         self._completed_queue.clear()
         return results
 

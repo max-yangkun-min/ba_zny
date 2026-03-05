@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import date
 from typing import TYPE_CHECKING, Any, Callable
 
 from openai import AsyncOpenAI
@@ -27,6 +28,27 @@ if TYPE_CHECKING:
     from ..session import ConversationLog
 
 MAX_TOOL_RETRIES = 3
+
+_DATE_REMINDER_TMPL = (
+    "<system-reminder>\n"
+    "# currentDate\n"
+    "Today's date is {date}.\n\n"
+    "IMPORTANT: this context may or may not be relevant to your tasks. "
+    "You should not respond to this context unless it is highly relevant to your task.\n"
+    "</system-reminder>"
+)
+
+
+def _inject_date_reminder(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """在第一条 user message 内容开头注入当前日期提示（不持久化）。"""
+    today = date.today().strftime("%Y-%m-%d")
+    reminder = _DATE_REMINDER_TMPL.format(date=today)
+    result = list(messages)
+    for i, msg in enumerate(result):
+        if msg.get("role") == "user":
+            result[i] = {**msg, "content": f"{reminder}\n{msg['content']}"}
+            break
+    return result
 
 
 def _build_fallback_summary(
@@ -151,6 +173,7 @@ async def agent_loop(
     hook_runner: HookRunner | None = None,
     turn_offset: int = 0,
     stream_id: str = "root",
+    cwd: str = "",
 ) -> tuple[str, list[dict[str, Any]], int, bool]:
     """Run the agent loop until completion or max_turns.
 
@@ -162,52 +185,76 @@ async def agent_loop(
     ``paused`` is True when AskUserQuestion was called and the loop
     is waiting for user input before continuing.
     """
-    history = [{"role": "system", "content": system_prompt}] + list(messages)
+    history = [{"role": "system", "content": system_prompt}] + _inject_date_reminder(
+        list(messages)
+    )
     builtin_tools = builtin_tools or {}
     last_text = ""
     paused = False
     fail_counts: dict[str, int] = {}
-    compaction_cfg = compaction_settings if compaction_settings is not None else CompactionSettings()
+    compaction_cfg = (
+        compaction_settings if compaction_settings is not None else CompactionSettings()
+    )
 
     actual_turns = 0
     turns_remaining = max_turns
     base_path = f"{session_path}/{loop_name}"
 
     # Hook context (shared across all hook invocations in this loop)
-    _hook_ctx = HookContext(
-        history=history,
-        session_id=session_id,
-        cwd="",
-        task_tracker=task_tracker,
-        _event_handler=event_handler,
-    ) if hook_runner else None
+    _hook_ctx = (
+        HookContext(
+            history=history,
+            session_id=session_id,
+            cwd=cwd,
+            task_tracker=task_tracker,
+            _event_handler=event_handler,
+        )
+        if hook_runner
+        else None
+    )
 
     # Outer loop: continues if follow-up messages or bg task results arrive
     while True:
         # Inner loop: normal agent turn processing
         for turn in range(turns_remaining):
             actual_turns += 1
-            emit(event_handler, "loop:turn", session_id,
-                 loop_name=loop_name, turn=turn_offset + actual_turns)
+            emit(
+                event_handler,
+                "loop:turn",
+                session_id,
+                loop_name=loop_name,
+                turn=turn_offset + actual_turns,
+            )
+
             def _on_delta(delta: Any) -> None:
-                emit(event_handler, "llm:content:delta", session_id,
-                     stream_id=stream_id,
-                     **delta.model_dump(exclude_none=True))
+                emit(
+                    event_handler,
+                    "llm:content:delta",
+                    session_id,
+                    stream_id=stream_id,
+                    **delta.model_dump(exclude_none=True),
+                )
 
             def _on_tool_call_created(tc: Any) -> None:
-                emit(event_handler, "llm:tool_call:created", session_id,
-                     **tc.model_dump(exclude_none=True))
+                emit(
+                    event_handler,
+                    "llm:tool_call:created",
+                    session_id,
+                    **tc.model_dump(exclude_none=True),
+                )
 
             assistant_msg = await chat_completion(
-                client, model, history, tool_defs,
+                client,
+                model,
+                history,
+                tool_defs,
                 session_id=session_id,
                 session_path=f"{base_path}/turn-{actual_turns - 1}",
                 session_name=session_name,
                 on_delta=_on_delta,
                 on_tool_call_created=_on_tool_call_created,
             )
-            emit(event_handler, "llm:content:done", session_id,
-                 stream_id=stream_id)
+            emit(event_handler, "llm:content:done", session_id, stream_id=stream_id)
             history.append(assistant_msg)
             if conversation_log:
                 conversation_log.append_message(assistant_msg)
@@ -215,9 +262,14 @@ async def agent_loop(
             # Compaction check
             try:
                 compaction_result = await compact(
-                    client, model, history, compaction_cfg,
-                    event_handler=event_handler, session_id=session_id,
-                    session_path=session_path, session_name=session_name,
+                    client,
+                    model,
+                    history,
+                    compaction_cfg,
+                    event_handler=event_handler,
+                    session_id=session_id,
+                    session_path=session_path,
+                    session_name=session_name,
                 )
                 if compaction_result:
                     history = apply_compaction(history, compaction_result)
@@ -232,7 +284,8 @@ async def agent_loop(
             # Single event for complete LLM response -- payload mirrors
             # ChatCompletionMessage structure (from OpenAI SDK)
             response_payload: dict[str, Any] = {
-                k: v for k, v in assistant_msg.items()
+                k: v
+                for k, v in assistant_msg.items()
                 if not k.startswith("_") and v is not None
             }
             if assistant_msg.get("_usage"):
@@ -253,8 +306,16 @@ async def agent_loop(
                 break
 
             # Split Agent (fork) vs non-Agent calls for parallel execution
-            fork_calls = [(i, tc) for i, tc in enumerate(tool_calls) if tc["function"]["name"] == "Agent"]
-            non_fork_calls = [(i, tc) for i, tc in enumerate(tool_calls) if tc["function"]["name"] != "Agent"]
+            fork_calls = [
+                (i, tc)
+                for i, tc in enumerate(tool_calls)
+                if tc["function"]["name"] == "Agent"
+            ]
+            non_fork_calls = [
+                (i, tc)
+                for i, tc in enumerate(tool_calls)
+                if tc["function"]["name"] != "Agent"
+            ]
 
             tool_results: dict[int, dict] = {}
 
@@ -269,13 +330,24 @@ async def agent_loop(
                     fn_args = {}
 
                 result = await _execute_tool(
-                    fn_name, fn_args, builtin_tools, mcp_client, tool_executor,
-                    history, hook_runner, _hook_ctx,
+                    fn_name,
+                    fn_args,
+                    builtin_tools,
+                    mcp_client,
+                    tool_executor,
+                    history,
+                    hook_runner,
+                    _hook_ctx,
                 )
-                tool_results[idx] = {"role": "tool", "tool_call_id": tc_id, "content": result}
+                tool_results[idx] = {
+                    "role": "tool",
+                    "tool_call_id": tc_id,
+                    "content": result,
+                }
 
             # Fork: parallel
             if fork_calls:
+
                 async def _run_fork(idx: int, tc: dict) -> tuple[int, dict]:
                     tc_id = tc["id"]
                     fn_args_raw = tc["function"]["arguments"]
@@ -284,9 +356,15 @@ async def agent_loop(
                     except json.JSONDecodeError:
                         fn_args = {}
                     result = await builtin_tools["Agent"](fn_args, history)
-                    return idx, {"role": "tool", "tool_call_id": tc_id, "content": result}
+                    return idx, {
+                        "role": "tool",
+                        "tool_call_id": tc_id,
+                        "content": result,
+                    }
 
-                fork_results = await asyncio.gather(*[_run_fork(idx, tc) for idx, tc in fork_calls])
+                fork_results = await asyncio.gather(
+                    *[_run_fork(idx, tc) for idx, tc in fork_calls]
+                )
                 for idx, msg in fork_results:
                     tool_results[idx] = msg
 
@@ -303,10 +381,16 @@ async def agent_loop(
                 if conversation_log:
                     conversation_log.append_message(tool_msg)
 
-                emit(event_handler, "tool:result:done", session_id,
-                     tool_call_id=tool_calls[idx]["id"],
-                     function={"name": tool_calls[idx]["function"]["name"]},
-                     content=tool_msg["content"] if isinstance(tool_msg["content"], str) else "")
+                emit(
+                    event_handler,
+                    "tool:result:done",
+                    session_id,
+                    tool_call_id=tool_calls[idx]["id"],
+                    function={"name": tool_calls[idx]["function"]["name"]},
+                    content=tool_msg["content"]
+                    if isinstance(tool_msg["content"], str)
+                    else "",
+                )
 
                 # Detect repeated failures
                 tc = tool_calls[idx]
@@ -320,7 +404,7 @@ async def agent_loop(
                         hint_msg = {
                             "role": "user",
                             "content": f"Tool {fn_name} failed {MAX_TOOL_RETRIES}x with same args. "
-                                       f"Please try different parameters or skip this step.",
+                            f"Please try different parameters or skip this step.",
                         }
                         history.append(hint_msg)
                         if conversation_log:
@@ -330,10 +414,7 @@ async def agent_loop(
                     fail_counts.pop(f"{fn_name}:{fn_args_raw}", None)
 
             # Check if AskUserQuestion was called -- pause the loop
-            if any(
-                tc["function"]["name"] == "AskUserQuestion"
-                for tc in tool_calls
-            ):
+            if any(tc["function"]["name"] == "AskUserQuestion" for tc in tool_calls):
                 paused = True
                 break
 
@@ -362,12 +443,19 @@ async def agent_loop(
                         f"Output (last lines):\n```\n{r['output_tail']}\n```"
                     )
                 parts.append("</system-notification>")
-                follow_ups.append({
-                    "role": "user",
-                    "content": "\n".join(parts),
-                })
-                emit(event_handler, "bg:tasks_completed", session_id,
-                     task_ids=task_ids, count=len(completed))
+                follow_ups.append(
+                    {
+                        "role": "user",
+                        "content": "\n".join(parts),
+                    }
+                )
+                emit(
+                    event_handler,
+                    "bg:tasks_completed",
+                    session_id,
+                    task_ids=task_ids,
+                    count=len(completed),
+                )
 
         # 2. Check external follow-up messages
         if get_follow_up_messages:

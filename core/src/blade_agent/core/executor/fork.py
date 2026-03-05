@@ -18,7 +18,12 @@ from ..tool_loader import ToolDef
 from .agent_loop import agent_loop
 from .background import BackgroundManager
 from .tasks import TaskTracker
-from .tools import EXECUTOR_SYSTEM_PROMPT, make_bash_tools, make_builtin_tools, make_task_tools
+from .tools import (
+    EXECUTOR_SYSTEM_PROMPT,
+    make_bash_tools,
+    make_builtin_tools,
+    make_task_tools,
+)
 
 if TYPE_CHECKING:
     from ..session import ConversationLog
@@ -30,14 +35,19 @@ _FILTERED_TOOLS = {"plan", "confirm_plan", "AskUserQuestion"}
 
 
 def _dump_tool_results_to_files(
-    parent_history: list[dict[str, Any]], ctx_dir: Path, sandbox_root: Path,
+    parent_history: list[dict[str, Any]],
+    ctx_dir: Path,
+    sandbox_root: Path,
 ) -> list[dict[str, str]]:
     call_map: dict[str, tuple[str, str]] = {}
     for msg in parent_history:
         if msg.get("role") != "assistant":
             continue
         for tc in msg.get("tool_calls", []):
-            call_map[tc["id"]] = (tc["function"]["name"], tc["function"].get("arguments", "{}"))
+            call_map[tc["id"]] = (
+                tc["function"]["name"],
+                tc["function"].get("arguments", "{}"),
+            )
 
     summaries: list[dict[str, str]] = []
     seq = 0
@@ -58,7 +68,9 @@ def _dump_tool_results_to_files(
         filepath.write_text(content, encoding="utf-8")
         # Use path relative to sandbox_root for clarity
         rel_path = str(filepath.relative_to(sandbox_root))
-        summaries.append({"tool_name": tool_name, "arguments": args_str, "result_file": rel_path})
+        summaries.append(
+            {"tool_name": tool_name, "arguments": args_str, "result_file": rel_path}
+        )
     return summaries
 
 
@@ -103,7 +115,9 @@ def _build_summary_message(
         lines.append("")
 
     lines.extend(["---", "", "# Your Task", ""])
-    lines.append(f"You are spawned to execute skill [{skill_name}]. Focus on this skill only.")
+    lines.append(
+        f"You are spawned to execute skill [{skill_name}]. Focus on this skill only."
+    )
     lines.append("")
 
     if task:
@@ -162,7 +176,9 @@ def make_fork_impl(
         # Save parent context to files
         ctx_dir = sandbox_root / ".agent" / "fork_ctx" / skill_meta.dir_name
         ctx_dir.mkdir(parents=True, exist_ok=True)
-        tool_summaries = _dump_tool_results_to_files(parent_history, ctx_dir, sandbox_root)
+        tool_summaries = _dump_tool_results_to_files(
+            parent_history, ctx_dir, sandbox_root
+        )
 
         skill_content = registry.get_content(skill_name)
 
@@ -177,13 +193,21 @@ def make_fork_impl(
 
         # Child gets recursive fork + builtins + task + bg tools
         child_fork_def, child_fork_impl = make_fork_impl(
-            client, model, registry, mcp_registry,
-            skills_path, sandbox_root,
-            depth=depth + 1, current_skill_dir=skill_meta.dir_name,
+            client,
+            model,
+            registry,
+            mcp_registry,
+            skills_path,
+            sandbox_root,
+            depth=depth + 1,
+            current_skill_dir=skill_meta.dir_name,
             event_handler=event_handler,
-            session_id=session_id, session_path=child_session_path,
-            session_name=session_name, conversation_log=child_log,
-            task_tracker=task_tracker, bg_manager=bg_manager,
+            session_id=session_id,
+            session_path=child_session_path,
+            session_name=session_name,
+            conversation_log=child_log,
+            task_tracker=task_tracker,
+            bg_manager=bg_manager,
         )
 
         builtin_defs, builtin_impls = make_builtin_tools(skills_path, sandbox_root)
@@ -193,7 +217,9 @@ def make_fork_impl(
         # Register task tools if tracker available
         if task_tracker:
             task_defs, task_impls = make_task_tools(
-                task_tracker, event_handler=event_handler, session_id=session_id,
+                task_tracker,
+                event_handler=event_handler,
+                session_id=session_id,
             )
             all_tool_defs.extend(task_defs)
             all_builtins.update(task_impls)
@@ -201,17 +227,24 @@ def make_fork_impl(
         # Register bash/task-output/task-stop tools if manager available
         if bg_manager:
             bash_defs, bash_impls = make_bash_tools(
-                bg_manager, event_handler=event_handler, session_id=session_id,
+                bg_manager,
+                event_handler=event_handler,
+                session_id=session_id,
+                cwd=str(sandbox_root),
             )
             all_tool_defs.extend(bash_defs)
             all_builtins.update(bash_impls)
 
         # Dynamically read PLAN.md content
         plan_file = sandbox_root / "PLAN.md"
-        plan_content = plan_file.read_text(encoding="utf-8") if plan_file.exists() else ""
+        plan_content = (
+            plan_file.read_text(encoding="utf-8") if plan_file.exists() else ""
+        )
 
         # Build child messages with pre-injected SKILL.md
-        summary_msg = _build_summary_message(skill_name, task, plan_content, tool_summaries)
+        summary_msg = _build_summary_message(
+            skill_name, task, plan_content, tool_summaries
+        )
         init_call_id = f"call_{uuid.uuid4().hex[:24]}"
 
         # Pre-inject SKILL.md via a synthetic Read call
@@ -221,16 +254,18 @@ def make_fork_impl(
             {
                 "role": "assistant",
                 "content": "",
-                "tool_calls": [{
-                    "id": init_call_id,
-                    "type": "function",
-                    "function": {
-                        "name": "Read",
-                        "arguments": json.dumps(
-                            {"file_path": skill_file_path}, ensure_ascii=False
-                        ),
-                    },
-                }],
+                "tool_calls": [
+                    {
+                        "id": init_call_id,
+                        "type": "function",
+                        "function": {
+                            "name": "Read",
+                            "arguments": json.dumps(
+                                {"file_path": skill_file_path}, ensure_ascii=False
+                            ),
+                        },
+                    }
+                ],
             },
             {"role": "tool", "tool_call_id": init_call_id, "content": skill_content},
         ]
@@ -242,12 +277,17 @@ def make_fork_impl(
         t0 = time.monotonic()
         try:
             output, _, _, _ = await agent_loop(
-                client, model, EXECUTOR_SYSTEM_PROMPT,
-                child_messages, all_tool_defs, max_turns=20,
+                client,
+                model,
+                EXECUTOR_SYSTEM_PROMPT,
+                child_messages,
+                all_tool_defs,
+                max_turns=20,
                 builtin_tools=all_builtins,
                 mcp_client=mcp_client,
                 event_handler=event_handler,
-                session_id=session_id, session_path=child_session_path,
+                session_id=session_id,
+                session_path=child_session_path,
                 session_name=session_name,
                 loop_name="run",
                 conversation_log=child_log,
@@ -255,13 +295,26 @@ def make_fork_impl(
             )
             output = output or "(no output)"
             duration_ms = int((time.monotonic() - t0) * 1000)
-            emit(event_handler, "skill:end", session_id,
-                 skill_name=skill_name, ok=True, duration_ms=duration_ms)
+            emit(
+                event_handler,
+                "skill:end",
+                session_id,
+                skill_name=skill_name,
+                ok=True,
+                duration_ms=duration_ms,
+            )
             return output
         except Exception as e:
             duration_ms = int((time.monotonic() - t0) * 1000)
-            emit(event_handler, "skill:end", session_id,
-                 skill_name=skill_name, ok=False, duration_ms=duration_ms, error=str(e))
+            emit(
+                event_handler,
+                "skill:end",
+                session_id,
+                skill_name=skill_name,
+                ok=False,
+                duration_ms=duration_ms,
+                error=str(e),
+            )
             return f"[FORK] '{skill_name}' failed: {e}"
         finally:
             if mcp_client:
@@ -274,7 +327,10 @@ def make_fork_impl(
             "type": "object",
             "properties": {
                 "skill_name": {"type": "string", "description": "Skill name"},
-                "task": {"type": "string", "description": "Task instructions for the child agent"},
+                "task": {
+                    "type": "string",
+                    "description": "Task instructions for the child agent",
+                },
             },
             "required": ["skill_name"],
         },

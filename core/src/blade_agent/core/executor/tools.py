@@ -80,7 +80,9 @@ def build_system_prompt(matched_skills: list[dict[str, str]]) -> str:
         matched_skills: list of {"name": ..., "description": ..., "path": ...}
     """
     if not matched_skills:
-        section = "## 匹配技能\n\n未匹配到相关技能。请根据用户意图直接回答或使用通用能力。"
+        section = (
+            "## 匹配技能\n\n未匹配到相关技能。请根据用户意图直接回答或使用通用能力。"
+        )
     else:
         lines = ["## 匹配技能\n"]
         lines.append(
@@ -142,16 +144,23 @@ def make_plan_tool(
         plan_counter += 1
 
         plan_md, matched_skills = await generate_plan(
-            intent, registry, client, model,
-            event_handler=event_handler, session_id=session_id,
-            session_path=plan_path, session_name=session_name,
+            intent,
+            registry,
+            client,
+            model,
+            event_handler=event_handler,
+            session_id=session_id,
+            session_path=plan_path,
+            session_name=session_name,
         )
 
         # Write to PLAN.md
         plan_file = sandbox_root / "PLAN.md"
         plan_file.write_text(plan_md, encoding="utf-8")
 
-        skills_str = ', '.join(matched_skills) if matched_skills else '无（将使用通用能力）'
+        skills_str = (
+            ", ".join(matched_skills) if matched_skills else "无（将使用通用能力）"
+        )
         return (
             "执行计划已生成并写入 PLAN.md，内容已通过系统直接展示给用户。\n"
             f"匹配技能: {skills_str}\n\n"
@@ -207,8 +216,14 @@ _SYNC_MATCH_TOOL = ToolDef(
                 "items": {
                     "type": "object",
                     "properties": {
-                        "step_index": {"type": "integer", "description": "PLAN 步骤序号（从 0 开始）"},
-                        "matched_task_id": {"type": "string", "description": "匹配的已有任务 ID，无匹配填空字符串"},
+                        "step_index": {
+                            "type": "integer",
+                            "description": "PLAN 步骤序号（从 0 开始）",
+                        },
+                        "matched_task_id": {
+                            "type": "string",
+                            "description": "匹配的已有任务 ID，无匹配填空字符串",
+                        },
                     },
                     "required": ["step_index", "matched_task_id"],
                 },
@@ -252,19 +267,29 @@ def make_sync_plan_tool(
 
         # Build plan steps summary for LLM
         plan_steps = json.dumps(
-            [{"index": i, "goal": t.goal, "skills": t.skills}
-             for i, t in enumerate(plan_tasks)],
-            ensure_ascii=False, indent=2,
+            [
+                {"index": i, "goal": t.goal, "skills": t.skills}
+                for i, t in enumerate(plan_tasks)
+            ],
+            ensure_ascii=False,
+            indent=2,
         )
 
         # Build existing tasks summary
         existing = task_tracker.tasks
         if existing:
             existing_json = json.dumps(
-                [{"id": t.id, "goal": t.goal, "skills": t.skills,
-                  "status": t.status.value}
-                 for t in existing],
-                ensure_ascii=False, indent=2,
+                [
+                    {
+                        "id": t.id,
+                        "goal": t.goal,
+                        "skills": t.skills,
+                        "status": t.status.value,
+                    }
+                    for t in existing
+                ],
+                ensure_ascii=False,
+                indent=2,
             )
         else:
             existing_json = "（无已有任务）"
@@ -272,12 +297,17 @@ def make_sync_plan_tool(
         # Step 2: Call LLM for semantic matching via function call
         messages = [
             {"role": "system", "content": _SYNC_PLAN_SYSTEM},
-            {"role": "user", "content": _SYNC_PLAN_USER.format(
-                existing_tasks=existing_json,
-                plan_steps=plan_steps,
-            )},
+            {
+                "role": "user",
+                "content": _SYNC_PLAN_USER.format(
+                    existing_tasks=existing_json,
+                    plan_steps=plan_steps,
+                ),
+            },
         ]
-        resp = await chat_completion(client, model, messages, tool_defs=[_SYNC_MATCH_TOOL])
+        resp = await chat_completion(
+            client, model, messages, tool_defs=[_SYNC_MATCH_TOOL]
+        )
 
         # Extract match result from tool call
         tool_calls = resp.get("tool_calls", [])
@@ -313,20 +343,26 @@ def make_sync_plan_tool(
                 real_id = task_tracker.next_id()
             temp_to_real[pt.id] = real_id
 
-            final_tasks.append(Task(
-                id=real_id,
-                goal=pt.goal,
-                skills=pt.skills,
-                depends_on=pt.depends_on,  # still uses temp IDs, resolved below
-            ))
+            final_tasks.append(
+                Task(
+                    id=real_id,
+                    goal=pt.goal,
+                    skills=pt.skills,
+                    depends_on=pt.depends_on,  # still uses temp IDs, resolved below
+                )
+            )
 
         # Add kept existing tasks (not matched by any plan step)
         for t in existing:
             if t.id in kept_task_ids and t.id not in step_to_existing.values():
-                final_tasks.append(Task(
-                    id=t.id, goal=t.goal, skills=t.skills,
-                    depends_on=t.depends_on,
-                ))
+                final_tasks.append(
+                    Task(
+                        id=t.id,
+                        goal=t.goal,
+                        skills=t.skills,
+                        depends_on=t.depends_on,
+                    )
+                )
 
         # Resolve temp IDs in depends_on
         for task in final_tasks:
@@ -335,8 +371,7 @@ def make_sync_plan_tool(
         # Apply to tracker (preserves status of existing tasks)
         task_tracker.replace_tasks(final_tasks)
 
-        emit(event_handler, "task:synced", session_id,
-             tasks=task_tracker.to_dict())
+        emit(event_handler, "task:synced", session_id, tasks=task_tracker.to_dict())
 
         return f"已同步 {len(final_tasks)} 个任务。\n\n{task_tracker.format_status()}"
 
@@ -374,9 +409,14 @@ def make_task_tools(
         if not goal:
             return "错误: goal 参数必填"
         task = task_tracker.create_task(goal, description)
-        emit(event_handler, "task:created", session_id,
-             task_id=task.id, goal=goal,
-             tasks=task_tracker.to_dict())
+        emit(
+            event_handler,
+            "task:created",
+            session_id,
+            task_id=task.id,
+            goal=goal,
+            tasks=task_tracker.to_dict(),
+        )
         return f"Task '{task.id}' created: {goal}\n\n{task_tracker.format_status()}"
 
     async def task_update_impl(args: dict, _history: list) -> str:
@@ -396,9 +436,14 @@ def make_task_tools(
             return f"错误: 无效的 status '{status_str}'。有效值: {valid}"
 
         msg = task_tracker.update_status(task_id, status, result_summary)
-        emit(event_handler, "task:updated", session_id,
-             task_id=task_id, status=status_str,
-             tasks=task_tracker.to_dict())
+        emit(
+            event_handler,
+            "task:updated",
+            session_id,
+            task_id=task_id,
+            status=status_str,
+            tasks=task_tracker.to_dict(),
+        )
         return f"{msg}\n\n{task_tracker.format_status()}"
 
     async def task_list_impl(args: dict, _history: list) -> str:
@@ -416,7 +461,10 @@ def make_task_tools(
                 "type": "object",
                 "properties": {
                     "goal": {"type": "string", "description": "任务目标描述"},
-                    "description": {"type": "string", "description": "任务详细说明（可选）"},
+                    "description": {
+                        "type": "string",
+                        "description": "任务详细说明（可选）",
+                    },
                 },
                 "required": ["goal"],
             },
@@ -461,6 +509,7 @@ def make_bash_tools(
     bg_manager: BackgroundManager,
     event_handler: EventHandler | None = None,
     session_id: str = "",
+    cwd: str = "",
 ) -> tuple[list[ToolDef], dict[str, Any]]:
     """Create Bash, TaskOutput, and TaskStop tool definitions and implementations."""
 
@@ -476,13 +525,22 @@ def make_bash_tools(
             return "错误: description 参数必填"
 
         if run_in_background:
-            tid = await bg_manager.run(command)
-            emit(event_handler, "bg:started", session_id,
-                 task_id=tid, command=command, description=description)
-            return json.dumps({
-                "task_id": tid,
-                "message": f"后台任务 '{tid}' 已启动: {command}",
-            }, ensure_ascii=False)
+            tid = await bg_manager.run(command, cwd=cwd or None)
+            emit(
+                event_handler,
+                "bg:started",
+                session_id,
+                task_id=tid,
+                command=command,
+                description=description,
+            )
+            return json.dumps(
+                {
+                    "task_id": tid,
+                    "message": f"后台任务 '{tid}' 已启动: {command}",
+                },
+                ensure_ascii=False,
+            )
 
         # Foreground: sync execution with timeout
         timeout_sec = timeout / 1000.0
@@ -491,24 +549,34 @@ def make_bash_tools(
                 command,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
+                cwd=cwd or None,
             )
             stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout_sec)
             output = stdout.decode("utf-8", errors="replace") if stdout else ""
-            return json.dumps({
-                "exit_code": proc.returncode,
-                "output": output,
-            }, ensure_ascii=False)
+            return json.dumps(
+                {
+                    "exit_code": proc.returncode,
+                    "output": output,
+                },
+                ensure_ascii=False,
+            )
         except asyncio.TimeoutError:
             proc.kill()
-            return json.dumps({
-                "exit_code": -1,
-                "output": f"命令超时（{timeout_sec}s）",
-            }, ensure_ascii=False)
+            return json.dumps(
+                {
+                    "exit_code": -1,
+                    "output": f"命令超时（{timeout_sec}s）",
+                },
+                ensure_ascii=False,
+            )
         except Exception as e:
-            return json.dumps({
-                "exit_code": -1,
-                "output": f"执行错误: {e}",
-            }, ensure_ascii=False)
+            return json.dumps(
+                {
+                    "exit_code": -1,
+                    "output": f"执行错误: {e}",
+                },
+                ensure_ascii=False,
+            )
 
     async def task_output_impl(args: dict, _history: list) -> str:
         task_id = args.get("task_id", "")
@@ -541,10 +609,13 @@ def make_bash_tools(
             return f"任务 '{task_id}' 不存在"
 
         output = bg_manager.get_output(task_id) or ""
-        return json.dumps({
-            **status,
-            "output": output,
-        }, ensure_ascii=False)
+        return json.dumps(
+            {
+                **status,
+                "output": output,
+            },
+            ensure_ascii=False,
+        )
 
     async def task_stop_impl(args: dict, _history: list) -> str:
         task_id = args.get("task_id", "")
@@ -560,7 +631,10 @@ def make_bash_tools(
                 "type": "object",
                 "properties": {
                     "command": {"type": "string", "description": "要执行的 shell 命令"},
-                    "description": {"type": "string", "description": "对命令的简短描述"},
+                    "description": {
+                        "type": "string",
+                        "description": "对命令的简短描述",
+                    },
                     "run_in_background": {
                         "type": "boolean",
                         "description": "是否在后台运行（默认 false）",
@@ -715,7 +789,9 @@ def make_builtin_tools(
             description="读取文件内容。支持工作目录和技能目录下的文件。",
             parameters={
                 "type": "object",
-                "properties": {"file_path": {"type": "string", "description": "文件路径"}},
+                "properties": {
+                    "file_path": {"type": "string", "description": "文件路径"}
+                },
                 "required": ["file_path"],
             },
         ),
@@ -741,11 +817,22 @@ def make_builtin_tools(
                 "type": "object",
                 "properties": {
                     "file_path": {"type": "string", "description": "文件路径"},
-                    "old_string": {"type": "string", "description": "要替换的原始内容（必须精确匹配文件中的一处）"},
+                    "old_string": {
+                        "type": "string",
+                        "description": "要替换的原始内容（必须精确匹配文件中的一处）",
+                    },
                     "new_string": {"type": "string", "description": "替换后的新内容"},
-                    "expected_checksum": {"type": "string", "description": "Read 返回的 checksum，用于防止并发冲突"},
+                    "expected_checksum": {
+                        "type": "string",
+                        "description": "Read 返回的 checksum，用于防止并发冲突",
+                    },
                 },
-                "required": ["file_path", "old_string", "new_string", "expected_checksum"],
+                "required": [
+                    "file_path",
+                    "old_string",
+                    "new_string",
+                    "expected_checksum",
+                ],
             },
         ),
         ToolDef(

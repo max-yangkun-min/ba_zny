@@ -32,6 +32,28 @@ _FLUSH_INTERVAL = 0.4  # seconds between periodic flushes
 # Color cycle for fork columns
 _FORK_COLORS = ["cyan", "green", "yellow", "magenta", "blue", "red"]
 
+# Tool name display mapping (English -> Chinese)
+_TOOL_NAME_MAP: dict[str, str] = {
+    "Bash": "执行命令",
+    "Read": "读取文件",
+    "Write": "写入文件",
+    "Edit": "编辑文件",
+    "Agent": "调用技能",
+    "AskUserQuestion": "提问用户",
+    "TaskCreate": "创建任务",
+    "TaskUpdate": "更新任务",
+    "TaskList": "任务列表",
+    "TaskOutput": "任务输出",
+    "TaskStop": "停止任务",
+    "plan": "生成计划",
+    "sync_plan_task": "同步任务",
+}
+
+
+def _display_tool_name(name: str) -> str:
+    """返回工具名称的中文展示名，未知工具保持原名。"""
+    return _TOOL_NAME_MAP.get(name, name)
+
 
 def _term_width() -> int:
     try:
@@ -48,9 +70,9 @@ class TerminalDisplay:
         self._bg_tasks: dict[str, dict[str, Any]] = {}
 
         # Streaming state
-        self._stream_buffers: dict[str, str] = {}       # stream_id -> unflushed text
+        self._stream_buffers: dict[str, str] = {}  # stream_id -> unflushed text
         self._active_streams: set[str] = set()
-        self._last_flush: dict[str, float] = {}          # stream_id -> last flush time
+        self._last_flush: dict[str, float] = {}  # stream_id -> last flush time
         self._has_streamed_text: bool = False
 
         # Tool call overwrite state
@@ -58,7 +80,7 @@ class TerminalDisplay:
 
         # Multi-column state (parallel forks only)
         self._live: Live | None = None
-        self._fork_totals: dict[str, str] = {}           # stream_id -> all text so far
+        self._fork_totals: dict[str, str] = {}  # stream_id -> all text so far
 
         # Debug: track received vs flushed chars
         self._debug_received: dict[str, int] = {}
@@ -75,7 +97,8 @@ class TerminalDisplay:
             pass
 
         elif ev == "chat:end":
-            _print(f"\n{t.tag('chat', t.green)} Done {t.dim(f'({_fmt_ms(p.get('duration_ms', 0))})')}")
+            dur = _fmt_ms(p.get("duration_ms", 0))
+            _print(f"\n{t.tag('chat', t.green)} Done {t.dim(f'({dur})')}")
 
         elif ev == "loop:turn":
             loop_name = p.get("loop_name", "")
@@ -111,32 +134,43 @@ class TerminalDisplay:
             _print(f"  {t.tag('plan', t.magenta)} Plan created")
 
         elif ev == "skill:start":
-            _print(f"  {t.tag('skill', t.blue)} Starting: {t.bold(p.get('skill_name', ''))}")
+            _print(
+                f"  {t.tag('skill', t.blue)} Starting: {t.bold(p.get('skill_name', ''))}"
+            )
         elif ev == "skill:end":
             name = p.get("skill_name", "")
             duration = t.dim(f"({_fmt_ms(p.get('duration_ms', 0))})")
             if p.get("ok"):
-                _print(f"  {t.tag('skill', t.blue)} {t.bold(name)} {t.bold_green('->')} ok {duration}")
+                _print(
+                    f"  {t.tag('skill', t.blue)} {t.bold(name)} {t.bold_green('->')} ok {duration}"
+                )
             else:
-                _print(f"  {t.tag('skill', t.blue)} {t.bold(name)} {t.bold_red('->')} FAILED {duration}")
+                _print(
+                    f"  {t.tag('skill', t.blue)} {t.bold(name)} {t.bold_red('->')} FAILED {duration}"
+                )
 
         elif ev == "system:compaction:start":
             tokens = f"~{p.get('estimated_tokens', 0):,}"
-            _print(f"  {t.tag('compaction', t.yellow)} Triggered at {t.bold(tokens)} tokens")
+            _print(
+                f"  {t.tag('compaction', t.yellow)} Triggered at {t.bold(tokens)} tokens"
+            )
         elif ev == "system:compaction:end":
             before = f"{p.get('before_tokens', 0):,}"
             after = f"~{p.get('after_tokens', 0):,}"
-            _print(f"  {t.tag('compaction', t.yellow)} {before} -> {t.bold_green(after)} tokens")
+            _print(
+                f"  {t.tag('compaction', t.yellow)} {before} -> {t.bold_green(after)} tokens"
+            )
 
         elif ev == "llm:tool_call:created":
             fn = p.get("function", {})
             tool_name = fn.get("name", "")
+            display_name = _display_tool_name(tool_name)
             # Flush any buffered stream text before printing tool line
             for sid in list(self._stream_buffers):
                 if self._stream_buffers.get(sid):
                     self._flush_single(sid)
                     _write("\n")
-            _print(f"  {t.tag('tool', t.yellow)} {t.bold(tool_name)}...")
+            _print(f"  {t.tag('tool', t.yellow)} {t.bold(display_name)}...")
             self._pending_tool_starts += 1
 
         elif ev == "llm:response:done":
@@ -148,15 +182,19 @@ class TerminalDisplay:
                 for tc in tool_calls:
                     fn = tc.get("function", {})
                     name = fn.get("name", "")
+                    display_name = _display_tool_name(name)
                     args = fn.get("arguments", "")[:60]
                     _write("\033[2K\r")
-                    _print(f"  {t.tag('tool', t.yellow)} {t.bold(name)}{t.dim(f'({args})')}")
+                    _print(
+                        f"  {t.tag('tool', t.yellow)} {t.bold(display_name)}{t.dim(f'({args})')}"
+                    )
 
         elif ev == "tool:result:done":
             fn = p.get("function", {})
             tool_name = fn.get("name", "")
+            display_name = _display_tool_name(tool_name)
             result = p.get("content", "")[:30]
-            _print(f"  {t.tag('tool', t.yellow)} {tool_name} {t.dim('->')} {result}")
+            _print(f"  {t.tag('tool', t.yellow)} {display_name} {t.dim('->')} {result}")
 
         elif ev == "llm:content:delta":
             self._handle_chunk(p)
@@ -168,7 +206,9 @@ class TerminalDisplay:
             tid = p.get("task_id", "")
             command = p.get("command", "")
             self._bg_tasks[tid] = {"command": command, "status": "running"}
-            _print(f"  {t.tag('bg', t.blue)} Started: {t.bold(tid)} {t.dim(f'({command})')}")
+            _print(
+                f"  {t.tag('bg', t.blue)} Started: {t.bold(tid)} {t.dim(f'({command})')}"
+            )
 
         elif ev == "bg:tasks_completed":
             task_ids = p.get("task_ids", [])
@@ -323,8 +363,10 @@ class TerminalDisplay:
         """Build a rich Table with one column per fork stream."""
         fork_ids = sorted(self._fork_totals)
         table = Table(
-            show_header=True, show_edge=False,
-            pad_edge=False, expand=True,
+            show_header=True,
+            show_edge=False,
+            pad_edge=False,
+            expand=True,
         )
         for i, sid in enumerate(fork_ids):
             skill_name = sid.removeprefix("fork:")
@@ -350,7 +392,8 @@ class TerminalDisplay:
         hides the toolbar area entirely and avoids rendering glitches.
         """
         running_bg = [
-            (tid, info) for tid, info in self._bg_tasks.items()
+            (tid, info)
+            for tid, info in self._bg_tasks.items()
             if info.get("status") == "running"
         ]
         if not running_bg:
@@ -366,11 +409,11 @@ class TerminalDisplay:
 
 
 _TASK_ICONS = {
-    "pending":     t.dim("[ ]"),
+    "pending": t.dim("[ ]"),
     "in_progress": t.bold_yellow("[>]"),
-    "done":        t.bold_green("[x]"),
-    "failed":      t.bold_red("[!]"),
-    "skipped":     t.dim("[-]"),
+    "done": t.bold_green("[x]"),
+    "failed": t.bold_red("[!]"),
+    "skipped": t.dim("[-]"),
 }
 
 
@@ -417,6 +460,7 @@ def _get_console():
     global _console
     if _console is None:
         from rich.console import Console
+
         _console = Console(highlight=False)
     return _console
 
@@ -430,4 +474,6 @@ def _dump_display_debug(stream_id: str, received: int, flushed: int) -> None:
         ts = time.strftime("%H:%M:%S")
         lost = received - flushed
         status = "OK" if lost == 0 else f"LOST {lost} chars!"
-        f.write(f"[{ts}] stream={stream_id}  received={received}  flushed={flushed}  {status}\n")
+        f.write(
+            f"[{ts}] stream={stream_id}  received={received}  flushed={flushed}  {status}\n"
+        )

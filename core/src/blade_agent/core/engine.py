@@ -32,6 +32,7 @@ from .skill_registry import SkillRegistry
 def _short_id() -> str:
     import string
     from datetime import datetime, timezone
+
     chars = string.ascii_lowercase + string.digits  # a-z0-9, 36 chars
     now = datetime.now(timezone.utc)
     rand = "".join(chars[b % len(chars)] for b in os.urandom(4))
@@ -60,16 +61,20 @@ class Engine:
         self._event_handler = event_handler
 
         self._registry = SkillRegistry(self._skills_path)
-        self._mcp_registry = McpRegistry([self._skills_path, self._skills_path.parent / "tools"])
+        self._mcp_registry = McpRegistry(
+            [self._skills_path, self._skills_path.parent / "tools"]
+        )
         self._index = SessionIndex(self._workspace)
         self._client = self._config.create_client()
 
         # Hook system: load from user + project + local settings
-        self._hook_runner = HookRunner([
-            Path.home() / ".agent" / "settings.json",
-            Path(".agent/settings.json"),
-            Path(".agent/settings.local.json"),
-        ])
+        self._hook_runner = HookRunner(
+            [
+                Path.home() / ".agent" / "settings.json",
+                Path(".agent/settings.json"),
+                Path(".agent/settings.local.json"),
+            ]
+        )
 
         # The currently running agent loop task (for cancellation)
         self._running_task: asyncio.Task | None = None
@@ -180,8 +185,11 @@ class Engine:
         # ChatStart hook: may reject the message before entering the agent loop
         if self._hook_runner.has_hooks:
             chat_ctx = HookContext(
-                history=history, session_id=session_id, cwd=str(session_dir),
-                task_tracker=task_tracker, _event_handler=self._event_handler,
+                history=history,
+                session_id=session_id,
+                cwd=str(session_dir),
+                task_tracker=task_tracker,
+                _event_handler=self._event_handler,
             )
             chat_result = await self._hook_runner.check_chat_start(chat_ctx, message)
             if chat_result.decision == "deny":
@@ -194,9 +202,12 @@ class Engine:
             sandbox = session_dir
             builtin_defs, builtin_impls = make_builtin_tools(self._skills_path, sandbox)
             fork_def, fork_impl = make_fork_impl(
-                self._client, self.model,
-                self._registry, self._mcp_registry,
-                self._skills_path, sandbox,
+                self._client,
+                self.model,
+                self._registry,
+                self._mcp_registry,
+                self._skills_path,
+                sandbox,
                 event_handler=self._event_handler,
                 session_id=session_id,
                 session_path=trace_prefix,
@@ -206,7 +217,10 @@ class Engine:
                 bg_manager=bg_manager,
             )
             plan_def, plan_impl = make_plan_tool(
-                self._registry, self._client, self.model, sandbox,
+                self._registry,
+                self._client,
+                self.model,
+                sandbox,
                 task_tracker=task_tracker,
                 event_handler=self._event_handler,
                 session_id=session_id,
@@ -221,7 +235,10 @@ class Engine:
                 session_id=session_id,
             )
             sync_def, sync_impl = make_sync_plan_tool(
-                task_tracker, self._client, self.model, sandbox,
+                task_tracker,
+                self._client,
+                self.model,
+                sandbox,
                 event_handler=self._event_handler,
                 session_id=session_id,
             )
@@ -231,9 +248,12 @@ class Engine:
                 bg_manager,
                 event_handler=self._event_handler,
                 session_id=session_id,
+                cwd=str(session_dir),
             )
 
-            all_tool_defs = [plan_def, fork_def, sync_def] + task_defs + bash_defs + builtin_defs
+            all_tool_defs = (
+                [plan_def, fork_def, sync_def] + task_defs + bash_defs + builtin_defs
+            )
             all_builtins = {
                 **builtin_impls,
                 "Agent": fork_impl,
@@ -254,8 +274,12 @@ class Engine:
             turn_offset = self._turn_counters.get(session_id, 0)
             self._running_task = asyncio.current_task()
             output, _, turns_used, paused = await agent_loop(
-                self._client, self.model, system_prompt,
-                history, all_tool_defs, max_turns=50,
+                self._client,
+                self.model,
+                system_prompt,
+                history,
+                all_tool_defs,
+                max_turns=50,
                 builtin_tools=all_builtins,
                 event_handler=self._event_handler,
                 session_id=session_id,
@@ -267,18 +291,29 @@ class Engine:
                 bg_manager=bg_manager,
                 hook_runner=self._hook_runner if self._hook_runner.has_hooks else None,
                 turn_offset=turn_offset,
+                cwd=str(session_dir),
             )
             self._turn_counters[session_id] = turn_offset + turns_used
 
             duration_ms = int((time.monotonic() - t0) * 1000)
             if paused:
                 self._index.update_status(session_id, SessionStatus.WAITING_FOR_INPUT)
-                emit(self._event_handler, "chat:end", session_id,
-                     status="waiting_for_input", duration_ms=duration_ms)
+                emit(
+                    self._event_handler,
+                    "chat:end",
+                    session_id,
+                    status="waiting_for_input",
+                    duration_ms=duration_ms,
+                )
             else:
                 self._index.update_status(session_id, SessionStatus.COMPLETED)
-                emit(self._event_handler, "chat:end", session_id,
-                     status="completed", duration_ms=duration_ms)
+                emit(
+                    self._event_handler,
+                    "chat:end",
+                    session_id,
+                    status="completed",
+                    duration_ms=duration_ms,
+                )
 
             return output
 
@@ -287,22 +322,34 @@ class Engine:
             # Backfill tool results for any pending tool_calls so next
             # chat() round can proceed without LLM API errors.
             for tc_id, _tc in conv_log.get_pending_tool_calls():
-                conv_log.append_message({
-                    "role": "tool",
-                    "tool_call_id": tc_id,
-                    "content": '{"error": "Cancelled by user"}',
-                })
+                conv_log.append_message(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc_id,
+                        "content": '{"error": "Cancelled by user"}',
+                    }
+                )
 
             duration_ms = int((time.monotonic() - t0) * 1000)
             self._index.update_status(session_id, SessionStatus.INTERRUPTED)
-            emit(self._event_handler, "chat:end", session_id,
-                 status="interrupted", duration_ms=duration_ms)
+            emit(
+                self._event_handler,
+                "chat:end",
+                session_id,
+                status="interrupted",
+                duration_ms=duration_ms,
+            )
             return "[interrupted by user]"
 
         except Exception as e:
             self._index.update_status(session_id, SessionStatus.FAILED)
-            emit(self._event_handler, "system:error", session_id,
-                 message=str(e), recoverable=False)
+            emit(
+                self._event_handler,
+                "system:error",
+                session_id,
+                message=str(e),
+                recoverable=False,
+            )
             raise
         finally:
             self._running_task = None
@@ -345,8 +392,12 @@ class Engine:
         self._interact_counters.pop(session_id, None)
 
         self._index.update_status(session_id, SessionStatus.INTERRUPTED)
-        emit(self._event_handler, "session:rewind", session_id,
-             checkpoint_id=checkpoint_id)
+        emit(
+            self._event_handler,
+            "session:rewind",
+            session_id,
+            checkpoint_id=checkpoint_id,
+        )
 
         return checkpoint
 

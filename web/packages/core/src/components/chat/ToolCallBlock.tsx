@@ -4,6 +4,26 @@ import { cn } from "../../lib/utils"
 import type { ToolCallInfo } from "../../schemas/message"
 import { AskUserQuestionBlock, parseAskUserQuestion } from "./AskUserQuestionBlock"
 
+const TOOL_NAME_MAP: Record<string, string> = {
+  Bash: "执行命令",
+  Read: "读取文件",
+  Write: "写入文件",
+  Edit: "编辑文件",
+  Agent: "调用技能",
+  AskUserQuestion: "提问用户",
+  TaskCreate: "创建任务",
+  TaskUpdate: "更新任务",
+  TaskList: "任务列表",
+  TaskOutput: "任务输出",
+  TaskStop: "停止任务",
+  plan: "生成计划",
+  sync_plan_task: "同步任务",
+}
+
+function displayToolName(name: string): string {
+  return TOOL_NAME_MAP[name] ?? name
+}
+
 interface Props {
   toolCall: ToolCallInfo
   onAnswer?: (answer: string) => void
@@ -45,7 +65,9 @@ export function ToolCallBlock({ toolCall, onAnswer, answered }: Props) {
           )}
         />
         {statusIcon}
-        <span className="font-medium text-[hsl(var(--primary))]">{toolCall.name}</span>
+        <span className="font-medium text-[hsl(var(--primary))]">
+          {displayToolName(toolCall.name)}
+        </span>
       </button>
       {expanded && (
         <div className="border-t border-[hsl(var(--border))] px-3 py-2">
