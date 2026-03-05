@@ -145,12 +145,11 @@ def make_fork_impl(
     bg_manager: BackgroundManager | None = None,
 ) -> tuple[ToolDef, Any]:
     """Create fork tool definition and implementation."""
-    fork_counter = 0
 
     async def fork_impl(args: dict, parent_history: list[dict[str, Any]]) -> str:
-        nonlocal fork_counter
         skill_name = args.get("skill_name", "")
         task = args.get("task", "")
+        fork_loop_name = f"{skill_name}:{uuid.uuid4().hex[:6]}"
 
         if depth >= MAX_FORK_DEPTH:
             return f"[FORK] Max depth ({MAX_FORK_DEPTH}) reached."
@@ -163,11 +162,10 @@ def make_fork_impl(
         if skill_meta.dir_name == current_skill_dir:
             return f"[FORK] Cannot fork yourself ('{skill_name}')."
 
-        fork_counter += 1
         emit(event_handler, "skill:start", session_id, skill_name=skill_name, task=task)
 
         child_session_path = f"{session_path}/skill:{skill_meta.dir_name}"
-        agent_id = f"fork-{fork_counter}-{skill_meta.dir_name}"
+        agent_id = f"fork-{skill_meta.dir_name}-{uuid.uuid4().hex[:6]}"
 
         child_log: ConversationLog | None = None
         if conversation_log:
@@ -289,7 +287,7 @@ def make_fork_impl(
                 session_id=session_id,
                 session_path=child_session_path,
                 session_name=session_name,
-                loop_name="run",
+                loop_name=fork_loop_name,
                 conversation_log=child_log,
                 stream_id=f"fork:{skill_name}",
             )

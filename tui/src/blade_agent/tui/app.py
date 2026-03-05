@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 import sys
 import termios
 import time
@@ -22,10 +23,12 @@ from .display import TerminalDisplay
 from .event_logger import EventFileLogger, MultiEventHandler
 from . import theme as t
 
-_STYLE = Style.from_dict({
-    "toolbar": "bg:#333333 #aaaaaa",
-    "toolbar.label": "bg:#444444 #00d7ff bold",
-})
+_STYLE = Style.from_dict(
+    {
+        "toolbar": "bg:#333333 #aaaaaa",
+        "toolbar.label": "bg:#444444 #00d7ff bold",
+    }
+)
 
 
 async def _watch_escape(engine: Engine) -> None:
@@ -45,7 +48,9 @@ async def _watch_escape(engine: Engine) -> None:
 
 
 async def _chat(
-    engine: Engine, session_id: str, message: str,
+    engine: Engine,
+    session_id: str,
+    message: str,
     display: TerminalDisplay | None = None,
 ) -> None:
     """Send a message and print the response. ESC interrupts the agent loop."""
@@ -67,7 +72,9 @@ async def _chat(
 
 
 async def _pick_checkpoint(
-    engine: Engine, session_id: str, args: str,
+    engine: Engine,
+    session_id: str,
+    args: str,
     prompt_session: PromptSession,
 ) -> tuple[str, str] | None:
     """Show checkpoint list and let user pick one. Returns (id, content) or None."""
@@ -114,7 +121,9 @@ async def _pick_checkpoint(
 
 
 async def _pick_session(
-    engine: Engine, args: str, prompt_session: PromptSession,
+    engine: Engine,
+    args: str,
+    prompt_session: PromptSession,
 ) -> str | None:
     """Show resumable sessions and let user pick one. Returns session_id or None."""
     sessions = engine.list_resumable_sessions()
@@ -154,7 +163,9 @@ async def _pick_session(
     return sessions[idx - 1].id
 
 
-async def _run_once(engine: Engine, prompt_arg: str, display: TerminalDisplay | None = None) -> None:
+async def _run_once(
+    engine: Engine, prompt_arg: str, display: TerminalDisplay | None = None
+) -> None:
     """Run a single prompt and exit. prompt_arg can be a file path or literal string."""
     p = Path(prompt_arg)
     message = p.read_text(encoding="utf-8").strip() if p.is_file() else prompt_arg
@@ -174,10 +185,14 @@ async def repl(engine: Engine, display: TerminalDisplay) -> None:
     print(f"\n  {t.bold_cyan('Agent CLI')}")
     print(f"  model:  {t.bold(engine.model)}")
     print(f"  skills: {t.bold(str(engine._registry.count))}")
+    if display.verbose:
+        print(f"  cwd:    {t.bold(os.getcwd())}")
     print(f"\n  {t.dim('Type a message to chat, or /help for commands.')}")
     print(f"  {t.dim('ESC to interrupt, Ctrl+C twice to exit.')}\n")
 
     current_session = engine.create_session()
+    if display.verbose:
+        print(f"  {t.tag('session')} {t.bold(current_session)}\n")
 
     def _toolbar():
         return display.get_toolbar_text()
@@ -221,6 +236,8 @@ async def repl(engine: Engine, display: TerminalDisplay) -> None:
 
         if cmd == "/new":
             current_session = engine.create_session(intent=cmd_args)
+            if display.verbose:
+                print(f"  {t.tag('session')} {t.bold(current_session)}")
             continue
 
         if cmd == "/session":
@@ -242,13 +259,18 @@ async def repl(engine: Engine, display: TerminalDisplay) -> None:
 
         if cmd == "/rewind":
             checkpoint = await _pick_checkpoint(
-                engine, current_session, cmd_args, session,
+                engine,
+                current_session,
+                cmd_args,
+                session,
             )
             if checkpoint is None:
                 continue
             cp_id, cp_content = checkpoint
             await engine.rewind(current_session, cp_id)
-            print(f"  {t.green('Rewound.')} {t.dim('Edit or press Enter to re-send:')}\n")
+            print(
+                f"  {t.green('Rewound.')} {t.dim('Edit or press Enter to re-send:')}\n"
+            )
             try:
                 edited = await session.prompt_async("> ", default=cp_content)
                 edited = edited.strip()
@@ -271,7 +293,9 @@ async def repl(engine: Engine, display: TerminalDisplay) -> None:
             continue
 
         if cmd.startswith("/"):
-            print(f"{t.yellow('Unknown command:')} {cmd}. Type {t.cyan('/help')} for available commands.")
+            print(
+                f"{t.yellow('Unknown command:')} {cmd}. Type {t.cyan('/help')} for available commands."
+            )
             continue
 
         await _chat(engine, current_session, line, display=display)
@@ -283,11 +307,27 @@ def main() -> None:
     import logging
 
     parser = argparse.ArgumentParser(description="Agent CLI")
-    parser.add_argument("--workspace", default="./workspace", help="Workspace directory")
-    parser.add_argument("--skills", default="./agent_env/skills", help="Skills directory")
-    parser.add_argument("--model", default=None, help="LLM model name (default: MODEL_ID from .env)")
-    parser.add_argument("--prompt", default=None, help="Run a single prompt (file path or string) then exit")
+    parser.add_argument(
+        "--workspace", default="./workspace", help="Workspace directory"
+    )
+    parser.add_argument(
+        "--skills", default="./agent_env/skills", help="Skills directory"
+    )
+    parser.add_argument(
+        "--model", default=None, help="LLM model name (default: MODEL_ID from .env)"
+    )
+    parser.add_argument(
+        "--prompt",
+        default=None,
+        help="Run a single prompt (file path or string) then exit",
+    )
     parser.add_argument("--debug", action="store_true", help="Enable debug logging")
+    parser.add_argument(
+        "--verbose",
+        "-v",
+        action="store_true",
+        help="Verbose output: full tool args/results, token usage, timing",
+    )
     args = parser.parse_args()
 
     logging.basicConfig(
@@ -295,11 +335,15 @@ def main() -> None:
         format="%(name)s %(levelname)s: %(message)s",
     )
 
-    display = TerminalDisplay()
+    verbose = args.verbose or os.environ.get("AGENT_VERBOSE", "").lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    display = TerminalDisplay(verbose=verbose)
     config = EngineConfig(**{"model": args.model} if args.model else {})
 
     # Event logging: set AGENT_EVENT_LOG=1 to write logs/events.log
-    import os
     if os.environ.get("AGENT_EVENT_LOG"):
         event_handler = MultiEventHandler(display, EventFileLogger())
     else:

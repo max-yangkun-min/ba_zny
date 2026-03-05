@@ -65,9 +65,14 @@ def _term_width() -> int:
 class TerminalDisplay:
     """Renders engine events to the terminal and maintains state for toolbar."""
 
-    def __init__(self) -> None:
+    def __init__(self, verbose: bool = False) -> None:
+        self.verbose = verbose
+
         # State for toolbar (persistent between chats)
         self._bg_tasks: dict[str, dict[str, Any]] = {}
+
+        # Verbose: track turn start time per loop_name for per-turn latency
+        self._turn_starts: dict[str, float] = {}
 
         # Streaming state
         self._stream_buffers: dict[str, str] = {}  # stream_id -> unflushed text
@@ -104,6 +109,8 @@ class TerminalDisplay:
             loop_name = p.get("loop_name", "")
             turn = p.get("turn", 0)
             label = f"{loop_name}:{turn}"
+            if self.verbose:
+                self._turn_starts[loop_name] = time.monotonic()
             _print(t.rule(label, _term_width()))
 
         elif ev == "plan:start":
@@ -183,17 +190,40 @@ class TerminalDisplay:
                     fn = tc.get("function", {})
                     name = fn.get("name", "")
                     display_name = _display_tool_name(name)
-                    args = fn.get("arguments", "")[:60]
+                    args_limit = None if self.verbose else 60
+                    args = (
+                        fn.get("arguments", "")
+                        if args_limit is None
+                        else fn.get("arguments", "")[:args_limit]
+                    )
                     _write("\033[2K\r")
                     _print(
                         f"  {t.tag('tool', t.yellow)} {t.bold(display_name)}{t.dim(f'({args})')}"
                     )
+            if self.verbose:
+                usage = p.get("usage", {})
+                if usage:
+                    prompt_tokens = usage.get("prompt_tokens", 0)
+                    completion_tokens = usage.get("completion_tokens", 0)
+                    total_tokens = usage.get("total_tokens", 0)
+                    loop_name = p.get("loop_name", "")
+                    turn_start = self._turn_starts.pop(loop_name, 0)
+                    elapsed = time.monotonic() - turn_start if turn_start else 0
+                    parts = [
+                        f"in={t.bold(str(prompt_tokens))}",
+                        f"out={t.bold(str(completion_tokens))}",
+                        f"total={t.bold(str(total_tokens))}",
+                    ]
+                    if elapsed > 0:
+                        parts.append(f"time={t.bold(_fmt_ms(int(elapsed * 1000)))}")
+                    _print(f"  {t.tag('tokens', t.cyan)} {t.dim(' | '.join(parts))}")
 
         elif ev == "tool:result:done":
             fn = p.get("function", {})
             tool_name = fn.get("name", "")
             display_name = _display_tool_name(tool_name)
-            result = p.get("content", "")[:30]
+            content = p.get("content", "")
+            result = content if self.verbose else content[:30]
             _print(f"  {t.tag('tool', t.yellow)} {display_name} {t.dim('->')} {result}")
 
         elif ev == "llm:content:delta":

@@ -292,7 +292,13 @@ async def agent_loop(
                 response_payload["usage"] = assistant_msg["_usage"]
             if assistant_msg.get("_finish_reason"):
                 response_payload["finish_reason"] = assistant_msg["_finish_reason"]
-            emit(event_handler, "llm:response:done", session_id, **response_payload)
+            emit(
+                event_handler,
+                "llm:response:done",
+                session_id,
+                loop_name=loop_name,
+                **response_payload,
+            )
 
             if not tool_calls:
                 if hook_runner:
