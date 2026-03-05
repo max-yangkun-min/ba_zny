@@ -31,7 +31,7 @@ interface Props {
 }
 
 export function ToolCallBlock({ toolCall, onAnswer, answered }: Props) {
-  const [expanded, setExpanded] = useState(false)
+  const [expanded, setExpanded] = useState(toolCall.status === "error")
 
   // Special rendering for AskUserQuestion
   if (toolCall.name === "AskUserQuestion" && toolCall.result) {
@@ -41,13 +41,22 @@ export function ToolCallBlock({ toolCall, onAnswer, answered }: Props) {
     }
   }
 
-  const statusIcon =
+  const statusBadge =
     toolCall.status === "pending" ? (
-      <Loader2 size={11} className="animate-spin text-[hsl(var(--muted-foreground))]" />
+      <span className="flex items-center gap-1 rounded-full bg-[hsl(var(--muted))] px-2 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
+        <Loader2 size={10} className="animate-spin" />
+        <span>Running</span>
+      </span>
     ) : toolCall.status === "error" ? (
-      <X size={11} className="text-red-400" />
+      <span className="flex items-center gap-1 rounded-full bg-red-500/10 px-2 py-0.5 text-[10px] text-red-400">
+        <X size={10} />
+        <span>Error</span>
+      </span>
     ) : (
-      <Check size={11} className="text-emerald-400" />
+      <span className="flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] text-emerald-400">
+        <Check size={10} />
+        <span>Done</span>
+      </span>
     )
 
   return (
@@ -64,7 +73,7 @@ export function ToolCallBlock({ toolCall, onAnswer, answered }: Props) {
             expanded && "rotate-90",
           )}
         />
-        {statusIcon}
+        {statusBadge}
         <span className="font-medium text-[hsl(var(--primary))]">
           {displayToolName(toolCall.name)}
         </span>
@@ -82,7 +91,14 @@ export function ToolCallBlock({ toolCall, onAnswer, answered }: Props) {
               <div className="mb-1 mt-3 text-[10px] uppercase tracking-wider text-[hsl(var(--muted-foreground))]">
                 Result
               </div>
-              <pre className="overflow-x-auto whitespace-pre-wrap rounded-md bg-[hsl(var(--muted))] p-2 font-mono text-[11px] text-[hsl(var(--foreground))]">
+              <pre
+                className={cn(
+                  "overflow-x-auto whitespace-pre-wrap rounded-md p-2 font-mono text-[11px]",
+                  toolCall.status === "error"
+                    ? "bg-red-500/5 text-red-300"
+                    : "bg-[hsl(var(--muted))] text-[hsl(var(--foreground))]",
+                )}
+              >
                 {toolCall.result}
               </pre>
             </>

@@ -78,3 +78,27 @@ body {
 .msg-animate {
   animation: msg-in 0.15s ease-out forwards;
 }
+
+/* Shimmer text effect */
+@keyframes shimmer-slide {
+  0% {
+    background-position: -200% center;
+  }
+  100% {
+    background-position: 200% center;
+  }
+}
+
+.shimmer-text {
+  background: linear-gradient(
+    90deg,
+    hsl(var(--muted-foreground)) 25%,
+    hsl(var(--foreground)) 50%,
+    hsl(var(--muted-foreground)) 75%
+  );
+  background-size: 200% auto;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: shimmer-slide 2s linear infinite;
+}

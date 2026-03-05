@@ -118,12 +118,12 @@ class Engine:
         return tracker.to_dict()
 
     def get_messages(self, session_id: str) -> list[dict]:
-        """Get conversation history for a session."""
+        """Get conversation history for a session (includes sub-loop messages for UI)."""
         session_dir = self._workspace / session_id
         conv_log = ConversationLog(session_dir)
         if not conv_log.load():
             return []
-        return conv_log.build_context()
+        return conv_log.build_context(include_sub_loops=True)
 
     # ---- public API ----
 
@@ -226,6 +226,7 @@ class Engine:
                 session_id=session_id,
                 session_path=trace_prefix,
                 session_name=trace_name,
+                conversation_log=conv_log,
             )
 
             # Task management tools

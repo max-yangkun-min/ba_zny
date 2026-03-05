@@ -37,7 +37,7 @@ def _extract_matched_skills(plan_md: str, registry: SkillRegistry) -> list[str]:
     seen: set[str] = set()
 
     # New format: [step] (skills/xxx/SKILL.md)
-    for m in re.finditer(r'\(([^)]+\.md)\)', plan_md):
+    for m in re.finditer(r"\(([^)]+\.md)\)", plan_md):
         path = m.group(1).strip()
         if path == "无":
             continue
@@ -50,7 +50,7 @@ def _extract_matched_skills(plan_md: str, registry: SkillRegistry) -> list[str]:
                 seen.add(skill_dir)
 
     # Old format: [[SkillName]]
-    for m in re.finditer(r'\[\[([^\]]+)\]\]', plan_md):
+    for m in re.finditer(r"\[\[([^\]]+)\]\]", plan_md):
         name = m.group(1).strip()
         if name not in seen and registry.has(name):
             matched.append(name)
@@ -68,6 +68,7 @@ async def generate_plan(
     session_id: str = "",
     session_path: str = "",
     session_name: str = "",
+    conversation_log: Any | None = None,
 ) -> tuple[str, list[str]]:
     """Generate plan using a ReAct sub-agent with search_skills / get_skill_content tools.
 
@@ -86,7 +87,10 @@ async def generate_plan(
         try:
             results = registry.search(query)
             return json.dumps(
-                [{"name": s.name, "description": s.description[:100], "path": s.path} for s in results],
+                [
+                    {"name": s.name, "description": s.description[:100], "path": s.path}
+                    for s in results
+                ],
                 ensure_ascii=False,
             )
         except Exception as e:
@@ -103,7 +107,12 @@ async def generate_plan(
                 content = registry.get_content(skill_name)
                 meta = registry.get(skill_name)
                 return json.dumps(
-                    {"name": meta.name, "description": meta.description, "path": meta.path, "content": content},
+                    {
+                        "name": meta.name,
+                        "description": meta.description,
+                        "path": meta.path,
+                        "content": content,
+                    },
                     ensure_ascii=False,
                 )
             # Try remote
@@ -111,11 +120,17 @@ async def generate_plan(
             if remote_meta:
                 content = registry.get_content(remote_meta.name)
                 return json.dumps(
-                    {"name": remote_meta.name, "description": remote_meta.description,
-                     "path": remote_meta.path, "content": content},
+                    {
+                        "name": remote_meta.name,
+                        "description": remote_meta.description,
+                        "path": remote_meta.path,
+                        "content": content,
+                    },
                     ensure_ascii=False,
                 )
-            return json.dumps({"error": f"Skill '{skill_name}' not found"}, ensure_ascii=False)
+            return json.dumps(
+                {"error": f"Skill '{skill_name}' not found"}, ensure_ascii=False
+            )
         except Exception as e:
             logger.error("[planner:get_skill_content] exception: %s", e)
             return json.dumps({"error": f"获取失败: {e}"}, ensure_ascii=False)
@@ -127,7 +142,10 @@ async def generate_plan(
             parameters={
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "搜索关键词（自然语言）"},
+                    "query": {
+                        "type": "string",
+                        "description": "搜索关键词（自然语言）",
+                    },
                 },
                 "required": ["query"],
             },
@@ -167,10 +185,17 @@ async def generate_plan(
         session_name=session_name,
         loop_name="planner",
         stream_id="plan",
+        conversation_log=conversation_log,
     )
 
     matched_skills = _extract_matched_skills(plan_text, registry)
-    emit(event_handler, "plan:end", session_id, skills=matched_skills, plan_md=plan_text[:500])
+    emit(
+        event_handler,
+        "plan:end",
+        session_id,
+        skills=matched_skills,
+        plan_md=plan_text[:500],
+    )
 
     return plan_text, matched_skills
 
@@ -224,7 +249,11 @@ async def analyze_intent(
     .. deprecated::
         Use :func:`generate_plan` instead.
     """
-    warnings.warn("analyze_intent is deprecated, use generate_plan instead", DeprecationWarning, stacklevel=2)
+    warnings.warn(
+        "analyze_intent is deprecated, use generate_plan instead",
+        DeprecationWarning,
+        stacklevel=2,
+    )
     emit(event_handler, "plan:analyze:start", session_id, intent=intent)
 
     skills_xml = registry.metadata_xml()
@@ -234,8 +263,12 @@ async def analyze_intent(
     ]
 
     resp = await chat_completion(
-        client, model, messages,
-        session_id=session_id, session_path=f"{session_path}/analyze", session_name=session_name,
+        client,
+        model,
+        messages,
+        session_id=session_id,
+        session_path=f"{session_path}/analyze",
+        session_name=session_name,
     )
     text = resp.get("content", "")
 
@@ -250,7 +283,13 @@ async def analyze_intent(
     if invalid:
         reasoning += f" (注意：{', '.join(invalid)} 不在注册表中，已移除)"
 
-    emit(event_handler, "plan:analyze:end", session_id, skills=valid_skills, reasoning=reasoning)
+    emit(
+        event_handler,
+        "plan:analyze:end",
+        session_id,
+        skills=valid_skills,
+        reasoning=reasoning,
+    )
     return valid_skills, reasoning
 
 
@@ -270,12 +309,21 @@ async def create_plan(
     .. deprecated::
         Use :func:`generate_plan` instead.
     """
-    warnings.warn("create_plan is deprecated, use generate_plan instead", DeprecationWarning, stacklevel=2)
+    warnings.warn(
+        "create_plan is deprecated, use generate_plan instead",
+        DeprecationWarning,
+        stacklevel=2,
+    )
     emit(event_handler, "plan:create:start", session_id, top_skills=top_skills)
 
     orchestrators = [s for s in top_skills if registry.referenced_skills(s)]
     body_skills = orchestrators if orchestrators else top_skills
-    logger.debug("top_skills=%s, orchestrators=%s, body_skills=%s", top_skills, orchestrators, body_skills)
+    logger.debug(
+        "top_skills=%s, orchestrators=%s, body_skills=%s",
+        top_skills,
+        orchestrators,
+        body_skills,
+    )
 
     skill_bodies: dict[str, str] = {}
     for skill_name in body_skills:
@@ -284,7 +332,9 @@ async def create_plan(
             skill_bodies[skill_name] = body
             logger.debug("Loaded body for '%s' (%d chars)", skill_name, len(body))
         except KeyError:
-            logger.warning("Skill '%s' not found in registry, skipping body", skill_name)
+            logger.warning(
+                "Skill '%s' not found in registry, skipping body", skill_name
+            )
 
     logger.debug("skill_bodies keys: %s", list(skill_bodies.keys()))
     skills_xml = registry.metadata_xml()
@@ -292,13 +342,19 @@ async def create_plan(
         {"role": "system", "content": PLANNER_CREATE_PLAN_SYSTEM},
         {
             "role": "user",
-            "content": planner_create_plan_user_msg(intent, top_skills, skill_bodies, skills_xml),
+            "content": planner_create_plan_user_msg(
+                intent, top_skills, skill_bodies, skills_xml
+            ),
         },
     ]
 
     resp = await chat_completion(
-        client, model, messages,
-        session_id=session_id, session_path=f"{session_path}/create", session_name=session_name,
+        client,
+        model,
+        messages,
+        session_id=session_id,
+        session_path=f"{session_path}/create",
+        session_name=session_name,
     )
     text = resp.get("content", "")
 

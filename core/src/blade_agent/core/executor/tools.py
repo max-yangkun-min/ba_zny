@@ -128,6 +128,7 @@ def make_plan_tool(
     session_id: str = "",
     session_path: str = "",
     session_name: str = "",
+    conversation_log: Any | None = None,
 ) -> tuple[ToolDef, Any]:
     """Create plan tool definition and implementation."""
     plan_counter = 0
@@ -150,13 +151,16 @@ def make_plan_tool(
             session_id=session_id,
             session_path=plan_path,
             session_name=session_name,
+            conversation_log=conversation_log,
         )
 
         # Write to PLAN.md
         plan_file = sandbox_root / "PLAN.md"
         plan_file.write_text(plan_md, encoding="utf-8")
 
-        skills_str = ", ".join(matched_skills) if matched_skills else "无（将使用通用能力）"
+        skills_str = (
+            ", ".join(matched_skills) if matched_skills else "无（将使用通用能力）"
+        )
         return (
             "执行计划已生成并写入 PLAN.md，内容已通过系统直接展示给用户。\n"
             f"匹配技能: {skills_str}\n\n"
@@ -263,7 +267,10 @@ def make_sync_plan_tool(
 
         # Build plan steps summary for LLM
         plan_steps = json.dumps(
-            [{"index": i, "goal": t.goal, "skills": t.skills} for i, t in enumerate(plan_tasks)],
+            [
+                {"index": i, "goal": t.goal, "skills": t.skills}
+                for i, t in enumerate(plan_tasks)
+            ],
             ensure_ascii=False,
             indent=2,
         )
@@ -298,7 +305,9 @@ def make_sync_plan_tool(
                 ),
             },
         ]
-        resp = await chat_completion(client, model, messages, tool_defs=[_SYNC_MATCH_TOOL])
+        resp = await chat_completion(
+            client, model, messages, tool_defs=[_SYNC_MATCH_TOOL]
+        )
 
         # Extract match result from tool call
         tool_calls = resp.get("tool_calls", [])
@@ -748,7 +757,10 @@ def make_builtin_tools(
             return f"错误: 文件未找到: {file_path}"
         current = p.read_text(encoding="utf-8")
         if _checksum(current) != expected_checksum:
-            return "错误: 文件自上次读取后已被修改。" f"请重新调用 Read('{file_path}') 获取最新的 checksum。"
+            return (
+                "错误: 文件自上次读取后已被修改。"
+                f"请重新调用 Read('{file_path}') 获取最新的 checksum。"
+            )
         normalized = current.replace("\r\n", "\n")
         old_normalized = old_string.replace("\r\n", "\n")
         count = normalized.count(old_normalized)
@@ -777,7 +789,9 @@ def make_builtin_tools(
             description="读取文件内容。支持工作目录和技能目录下的文件。",
             parameters={
                 "type": "object",
-                "properties": {"file_path": {"type": "string", "description": "文件路径"}},
+                "properties": {
+                    "file_path": {"type": "string", "description": "文件路径"}
+                },
                 "required": ["file_path"],
             },
         ),

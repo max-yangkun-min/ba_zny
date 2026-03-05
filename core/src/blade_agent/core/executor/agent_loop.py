@@ -257,7 +257,7 @@ async def agent_loop(
             emit(event_handler, "llm:content:done", session_id, stream_id=stream_id)
             history.append(assistant_msg)
             if conversation_log:
-                conversation_log.append_message(assistant_msg)
+                conversation_log.append_message(assistant_msg, loop_name=loop_name)
 
             # Compaction check
             try:
@@ -307,7 +307,9 @@ async def agent_loop(
                         deny_msg = {"role": "user", "content": stop_result.reason}
                         history.append(deny_msg)
                         if conversation_log:
-                            conversation_log.append_message(deny_msg)
+                            conversation_log.append_message(
+                                deny_msg, loop_name=loop_name
+                            )
                         continue
                 break
 
@@ -385,7 +387,7 @@ async def agent_loop(
 
                 history.append(tool_msg)
                 if conversation_log:
-                    conversation_log.append_message(tool_msg)
+                    conversation_log.append_message(tool_msg, loop_name=loop_name)
 
                 emit(
                     event_handler,
@@ -414,7 +416,9 @@ async def agent_loop(
                         }
                         history.append(hint_msg)
                         if conversation_log:
-                            conversation_log.append_message(hint_msg)
+                            conversation_log.append_message(
+                                hint_msg, loop_name=loop_name
+                            )
                         fail_counts[fail_key] = 0
                 else:
                     fail_counts.pop(f"{fn_name}:{fn_args_raw}", None)
@@ -473,7 +477,7 @@ async def agent_loop(
             for msg in follow_ups:
                 history.append(msg)
                 if conversation_log:
-                    conversation_log.append_message(msg)
+                    conversation_log.append_message(msg, loop_name=loop_name)
             # Continue with more turns (turn numbers keep incrementing)
             turns_remaining = max(max_turns - actual_turns, 5)
             continue

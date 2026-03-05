@@ -27,7 +27,10 @@ FILE_REF_PREFIX = "__FILE__:"
 
 
 def _now_iso() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.") + f"{int(time.time() * 1000) % 1000:03d}Z"
+    return (
+        datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.")
+        + f"{int(time.time() * 1000) % 1000:03d}Z"
+    )
 
 
 def _generate_id(existing: set[str]) -> str:
@@ -49,7 +52,9 @@ class SessionIndex:
         self._workspace = workspace
         self._db_path = workspace / ".sessions.db"
         workspace.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(self._db_path), timeout=10, check_same_thread=False)
+        self._conn = sqlite3.connect(
+            str(self._db_path), timeout=10, check_same_thread=False
+        )
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA busy_timeout=5000")
         self._conn.execute(
@@ -65,12 +70,17 @@ class SessionIndex:
             """
         )
         # Migration: add user_id column if missing
-        cols = {row[1] for row in self._conn.execute("PRAGMA table_info(sessions)").fetchall()}
+        cols = {
+            row[1]
+            for row in self._conn.execute("PRAGMA table_info(sessions)").fetchall()
+        }
         if "user_id" not in cols:
             self._conn.execute("ALTER TABLE sessions ADD COLUMN user_id TEXT")
         self._conn.commit()
 
-    def create(self, session_id: str, intent: str, user_id: str | None = None) -> SessionInfo:
+    def create(
+        self, session_id: str, intent: str, user_id: str | None = None
+    ) -> SessionInfo:
         now = _now_iso()
         self._conn.execute(
             "INSERT INTO sessions (id, intent, status, created_at, updated_at, user_id) VALUES (?, ?, ?, ?, ?, ?)",
@@ -86,7 +96,9 @@ class SessionIndex:
             user_id=user_id,
         )
 
-    def update_status(self, session_id: str, status: SessionStatus, plan_summary: str | None = None) -> None:
+    def update_status(
+        self, session_id: str, status: SessionStatus, plan_summary: str | None = None
+    ) -> None:
         now = _now_iso()
         if plan_summary is not None:
             self._conn.execute(
@@ -109,7 +121,9 @@ class SessionIndex:
         self._conn.commit()
 
     def get(self, session_id: str) -> SessionInfo | None:
-        row = self._conn.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone()
+        row = self._conn.execute(
+            "SELECT * FROM sessions WHERE id=?", (session_id,)
+        ).fetchone()
         if not row:
             return None
         return self._row_to_info(row)
@@ -117,10 +131,13 @@ class SessionIndex:
     def list_all(self, user_id: str | None = None) -> list[SessionInfo]:
         if user_id is not None:
             rows = self._conn.execute(
-                "SELECT * FROM sessions WHERE user_id = ? ORDER BY created_at DESC", (user_id,)
+                "SELECT * FROM sessions WHERE user_id = ? ORDER BY created_at DESC",
+                (user_id,),
             ).fetchall()
         else:
-            rows = self._conn.execute("SELECT * FROM sessions ORDER BY created_at DESC").fetchall()
+            rows = self._conn.execute(
+                "SELECT * FROM sessions ORDER BY created_at DESC"
+            ).fetchall()
         return [self._row_to_info(r) for r in rows]
 
     def list_resumable(self) -> list[SessionInfo]:
@@ -287,12 +304,14 @@ class ConversationLog:
             if isinstance(content, str) and COMPACTION_SUMMARY_PREFIX in content:
                 continue
             preview = content[:80] if isinstance(content, str) else str(content)[:80]
-            checkpoints.append({
-                "id": entry["id"],
-                "timestamp": entry.get("timestamp", ""),
-                "content_preview": preview,
-                "content": content,
-            })
+            checkpoints.append(
+                {
+                    "id": entry["id"],
+                    "timestamp": entry.get("timestamp", ""),
+                    "content_preview": preview,
+                    "content": content,
+                }
+            )
         return checkpoints
 
     def rewind_to(self, entry_id: str) -> dict:
@@ -330,15 +349,17 @@ class ConversationLog:
 
     # ---- write ----
 
-    def append_message(self, message: dict) -> str:
+    def append_message(self, message: dict, *, loop_name: str = "root") -> str:
         eid = _generate_id(set(self.by_id.keys()))
-        entry = {
+        entry: dict = {
             "type": "message",
             "id": eid,
             "parentId": self.leaf_id,
             "timestamp": _now_iso(),
             "message": self._maybe_externalize(eid, message),
         }
+        if loop_name != "root":
+            entry["loop_name"] = loop_name
         self._persist(entry)
         self.entries.append(entry)
         self.by_id[eid] = entry
@@ -347,7 +368,7 @@ class ConversationLog:
 
     # ---- read ----
 
-    def build_context(self) -> list[dict]:
+    def build_context(self, *, include_sub_loops: bool = False) -> list[dict]:
         if not self.entries:
             return []
         chain: list[dict] = []
@@ -359,15 +380,23 @@ class ConversationLog:
             if not entry:
                 break
             if entry["type"] == "message":
+                # Skip sub-loop messages when building LLM context
+                if not include_sub_loops and entry.get("loop_name", "root") != "root":
+                    current = entry.get("parentId")
+                    continue
                 chain.append(entry)
             current = entry.get("parentId")
         chain.reverse()
         return [self._maybe_internalize(e["message"]) for e in chain]
 
     def get_pending_tool_calls(self) -> list[tuple[str, dict]]:
+        # Only consider root-level entries to avoid backfilling sub-loop
+        # tool calls that would be excluded from LLM context.
         last_assistant = None
         for entry in reversed(self.entries):
             if entry.get("type") != "message":
+                continue
+            if entry.get("loop_name", "root") != "root":
                 continue
             msg = entry["message"]
             if msg.get("role") == "assistant" and msg.get("tool_calls"):
@@ -382,13 +411,20 @@ class ConversationLog:
             msg = entry["message"]
             if msg.get("role") == "tool" and msg.get("tool_call_id"):
                 answered.add(msg["tool_call_id"])
-        return [(tc["id"], tc) for tc in last_assistant["tool_calls"] if tc["id"] not in answered]
+        return [
+            (tc["id"], tc)
+            for tc in last_assistant["tool_calls"]
+            if tc["id"] not in answered
+        ]
 
     def list_subagents(self) -> list[str]:
         subagents_dir = self._agent_dir / "subagents"
         if not subagents_dir.exists():
             return []
-        return [f.stem.removeprefix("agent-") for f in sorted(subagents_dir.glob("agent-*.jsonl"))]
+        return [
+            f.stem.removeprefix("agent-")
+            for f in sorted(subagents_dir.glob("agent-*.jsonl"))
+        ]
 
     # ---- internal ----
 
@@ -401,7 +437,10 @@ class ConversationLog:
 
     def _maybe_externalize(self, entry_id: str, message: dict) -> dict:
         content = message.get("content", "")
-        if not isinstance(content, str) or len(content.encode("utf-8")) <= TOOL_RESULT_THRESHOLD:
+        if (
+            not isinstance(content, str)
+            or len(content.encode("utf-8")) <= TOOL_RESULT_THRESHOLD
+        ):
             return message
         tr_dir = self._agent_dir / "tool-results"
         tr_dir.mkdir(parents=True, exist_ok=True)
