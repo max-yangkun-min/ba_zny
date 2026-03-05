@@ -1,17 +1,5 @@
 #!/bin/sh
 
-# Stash unstaged changes to avoid committing unintended work-in-progress
-STASH_COUNT_BEFORE=$(git stash list | wc -l)
-git stash push -q --keep-index -m "pre-commit-hook"
-STASH_COUNT_AFTER=$(git stash list | wc -l)
-
-cleanup() {
-  if [ "$STASH_COUNT_AFTER" -gt "$STASH_COUNT_BEFORE" ]; then
-    git stash pop -q
-  fi
-}
-trap cleanup EXIT
-
 # --- Python: ruff format + lint ---
 PYTHON_STAGED=$(git diff --cached --name-only --diff-filter=ACM -- '*.py')
 if [ -n "$PYTHON_STAGED" ]; then

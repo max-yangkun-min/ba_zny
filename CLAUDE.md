@@ -70,6 +70,7 @@ core  ←── tui    (Terminal UI, prompt_toolkit)
 - Hatchling 作为 Python build backend
 - Web 端: Biome (line width 100, double quotes, no semicolons), Vite dev server 代理后端
 - 禁止直接推送到 main 分支，必须通过 PR 来更新 main 分支的代码
+- commit 前先运行 `uv run ruff format <changed_files>` 格式化代码，确保 pre-commit hook 的 format 步骤为 no-op
 
 ### Git 操作与提交信息
 

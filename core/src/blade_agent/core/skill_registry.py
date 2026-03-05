@@ -31,7 +31,9 @@ class SkillMeta(BaseModel):
     local: bool = True  # True=local, False=remote registry
 
 
-def _extract_skill_meta_from_content(content: str, fallback_name: str = "") -> tuple[str, str]:
+def _extract_skill_meta_from_content(
+    content: str, fallback_name: str = ""
+) -> tuple[str, str]:
     """Extract (name, description) from markdown content with YAML frontmatter."""
     fm_match = re.match(r"^---\n(.*?)\n---\n", content, re.DOTALL)
     if not fm_match:
@@ -67,11 +69,30 @@ class SkillRegistry:
                 name, description = _extract_skill_meta_from_content(content, dir_name)
                 rel_path = self._rel_path(md_file, f"skills/{dir_name}/SKILL.md")
                 info = SkillMeta(
-                    name=name, dir_name=dir_name, description=description,
-                    md_path=str(md_file), path=rel_path,
+                    name=name,
+                    dir_name=dir_name,
+                    description=description,
+                    md_path=str(md_file),
+                    path=rel_path,
                 )
+                if name in self._skills:
+                    logger.warning(
+                        "Skill name conflict: '%s' from %s overwrites %s",
+                        name,
+                        md_file,
+                        self._skills[name].md_path,
+                    )
                 self._skills[name] = info
                 if dir_name != name:
+                    if dir_name in self._skills and id(self._skills[dir_name]) != id(
+                        info
+                    ):
+                        logger.warning(
+                            "Skill alias conflict: '%s' from %s overwrites %s",
+                            dir_name,
+                            md_file,
+                            self._skills[dir_name].md_path,
+                        )
                     self._skills[dir_name] = info
             else:
                 name, description = _extract_skill_meta_from_content(content)
@@ -79,10 +100,20 @@ class SkillRegistry:
                     continue
                 rel_path = self._rel_path(md_file, f"skills/{dir_name}/{md_file.name}")
                 info = SkillMeta(
-                    name=name, dir_name=dir_name, description=description,
-                    md_path=str(md_file), path=rel_path,
+                    name=name,
+                    dir_name=dir_name,
+                    description=description,
+                    md_path=str(md_file),
+                    path=rel_path,
                 )
-                if name not in self._skills:
+                if name in self._skills:
+                    logger.warning(
+                        "Skill name conflict: '%s' from %s skipped (kept %s)",
+                        name,
+                        md_file,
+                        self._skills[name].md_path,
+                    )
+                else:
                     self._skills[name] = info
 
     @property
@@ -131,7 +162,11 @@ class SkillRegistry:
             body = self.get_body(skill_name)
         except KeyError:
             return []
-        return [info.name for info in self.all_unique() if info.name != skill_name and f"[[{info.name}]]" in body]
+        return [
+            info.name
+            for info in self.all_unique()
+            if info.name != skill_name and f"[[{info.name}]]" in body
+        ]
 
     def metadata_xml(self, only: list[str] | None = None) -> str:
         """Generate <available_skills> XML for planner prompts."""
@@ -184,7 +219,9 @@ class SkillRegistry:
                     )
             return results
         except Exception as e:
-            logger.warning("Registry search failed, falling back to local skills: %s", e)
+            logger.warning(
+                "Registry search failed, falling back to local skills: %s", e
+            )
             return self.all_unique()[:top_k]
 
     # ==================== Remote skill download ====================
@@ -193,7 +230,9 @@ class SkillRegistry:
         """Create and register a remote SkillMeta."""
         md_path = self._remote_cache_dir / name / "SKILL.md"
         meta = SkillMeta(
-            name=name, dir_name=name, description=description,
+            name=name,
+            dir_name=name,
+            description=description,
             md_path=str(md_path),
             path=f"remote_skills_cache/{name}/SKILL.md",
             local=False,
@@ -270,7 +309,9 @@ class SkillRegistry:
             return self._make_remote_meta(skill_name, description)
 
         except Exception as e:
-            logger.warning("Failed to fetch skill '%s' from registry: %s", skill_name, e)
+            logger.warning(
+                "Failed to fetch skill '%s' from registry: %s", skill_name, e
+            )
             return None
 
 
