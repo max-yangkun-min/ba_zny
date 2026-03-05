@@ -23,7 +23,7 @@ EXECUTOR_SYSTEM_PROMPT = """\
 
 - **不要在开场时调用任何工具来"检查状态"**。TaskList 等工具只在你确实需要信息时才调用。
 - **plan 完成后必须等待用户确认才能开始执行**。不要在同一轮中既生成 plan 又开始执行。
-- 系统已根据用户输入自动搜索并在下方注入了候选技能（见"匹配技能"部分）。这些是自动匹配的参考，不一定都需要使用，请根据用户实际需求自行判断。
+- 系统已根据用户输入自动搜索并在下方注入了候选技能（见 <available_skills> 部分）。这些是自动匹配的参考，不一定都需要使用，请根据用户实际需求自行判断。
 
 ## 工具使用规则
 
@@ -62,7 +62,7 @@ EXECUTOR_SYSTEM_PROMPT = """\
 - 调用后会暂停执行，等待用户回复后继续
 
 ## 工作流程
-1. 理解用户意图，参考下方"匹配技能"部分了解候选技能（不要先调用工具"检查状态"）
+1. 理解用户意图，参考下方 <available_skills> 了解候选技能（不要先调用工具"检查状态"）
 2. 判断需要多少个技能:
    - **不需要技能** -> 直接用文字回答，无需 plan 或 Agent
    - **一个技能就能搞定** -> 直接 Agent 执行该技能，无需 plan
@@ -81,21 +81,19 @@ def build_system_prompt(matched_skills: list[dict[str, str]]) -> str:
     """
     if not matched_skills:
         section = (
-            "## 匹配技能\n\n未匹配到相关技能。请根据用户意图直接回答或使用通用能力。"
+            "<available_skills>\n"
+            "<!-- 未匹配到相关技能。请根据用户意图直接回答或使用通用能力。 -->\n"
+            "</available_skills>"
         )
     else:
-        lines = ["## 匹配技能\n"]
-        lines.append(
-            f"以下是系统根据用户输入自动匹配的 {len(matched_skills)} 个候选技能，"
-            "仅供参考。请根据用户实际需求判断是否使用、使用哪些:\n"
-        )
+        lines = ["<available_skills>"]
         for s in matched_skills:
-            lines.append(f"- **{s['name']}**: {s['description']}  (path: {s['path']})")
-        lines.append(
-            "\n> 提示: 如果判断需要多个技能协作，请先调用 plan 工具规划；"
-            "如果一个技能就够，可直接 fork 执行；"
-            "如果不需要任何技能，直接回答即可。"
-        )
+            lines.append("  <skill>")
+            lines.append(f"    <name>{s['name']}</name>")
+            lines.append(f"    <description>{s['description']}</description>")
+            lines.append(f"    <location>{s['path']}</location>")
+            lines.append("  </skill>")
+        lines.append("</available_skills>")
         section = "\n".join(lines)
     return EXECUTOR_SYSTEM_PROMPT.replace("{matched_skills_section}", section)
 
@@ -158,9 +156,7 @@ def make_plan_tool(
         plan_file = sandbox_root / "PLAN.md"
         plan_file.write_text(plan_md, encoding="utf-8")
 
-        skills_str = (
-            ", ".join(matched_skills) if matched_skills else "无（将使用通用能力）"
-        )
+        skills_str = ", ".join(matched_skills) if matched_skills else "无（将使用通用能力）"
         return (
             "执行计划已生成并写入 PLAN.md，内容已通过系统直接展示给用户。\n"
             f"匹配技能: {skills_str}\n\n"
@@ -267,10 +263,7 @@ def make_sync_plan_tool(
 
         # Build plan steps summary for LLM
         plan_steps = json.dumps(
-            [
-                {"index": i, "goal": t.goal, "skills": t.skills}
-                for i, t in enumerate(plan_tasks)
-            ],
+            [{"index": i, "goal": t.goal, "skills": t.skills} for i, t in enumerate(plan_tasks)],
             ensure_ascii=False,
             indent=2,
         )
@@ -305,9 +298,7 @@ def make_sync_plan_tool(
                 ),
             },
         ]
-        resp = await chat_completion(
-            client, model, messages, tool_defs=[_SYNC_MATCH_TOOL]
-        )
+        resp = await chat_completion(client, model, messages, tool_defs=[_SYNC_MATCH_TOOL])
 
         # Extract match result from tool call
         tool_calls = resp.get("tool_calls", [])
@@ -757,10 +748,7 @@ def make_builtin_tools(
             return f"错误: 文件未找到: {file_path}"
         current = p.read_text(encoding="utf-8")
         if _checksum(current) != expected_checksum:
-            return (
-                "错误: 文件自上次读取后已被修改。"
-                f"请重新调用 Read('{file_path}') 获取最新的 checksum。"
-            )
+            return "错误: 文件自上次读取后已被修改。" f"请重新调用 Read('{file_path}') 获取最新的 checksum。"
         normalized = current.replace("\r\n", "\n")
         old_normalized = old_string.replace("\r\n", "\n")
         count = normalized.count(old_normalized)
@@ -789,9 +777,7 @@ def make_builtin_tools(
             description="读取文件内容。支持工作目录和技能目录下的文件。",
             parameters={
                 "type": "object",
-                "properties": {
-                    "file_path": {"type": "string", "description": "文件路径"}
-                },
+                "properties": {"file_path": {"type": "string", "description": "文件路径"}},
                 "required": ["file_path"],
             },
         ),

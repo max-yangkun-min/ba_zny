@@ -38,7 +38,9 @@ class SkillMeta(BaseModel):
     local: bool = True  # True=local, False=remote clawhub
 
 
-def _extract_skill_meta_from_content(content: str, fallback_name: str = "") -> tuple[str, str]:
+def _extract_skill_meta_from_content(
+    content: str, fallback_name: str = ""
+) -> tuple[str, str]:
     """Extract (name, description) from markdown content with YAML frontmatter."""
     fm_match = re.match(r"^---\n(.*?)\n---\n", content, re.DOTALL)
     if not fm_match:
@@ -69,37 +71,37 @@ class SkillRegistry:
             return fallback
 
     def _scan(self) -> None:
-        for skill_md in sorted(self._skills_path.glob("*/SKILL.md")):
-            dir_name = skill_md.parent.name
-            content = skill_md.read_text(encoding="utf-8")
-            name, description = _extract_skill_meta_from_content(content, dir_name)
-            rel_path = self._rel_path(skill_md, f"skills/{dir_name}/SKILL.md")
+        for md_file in sorted(self._skills_path.rglob("*.md")):
+            dir_name = md_file.parent.name
+            content = md_file.read_text(encoding="utf-8")
 
-            info = SkillMeta(
-                name=name, dir_name=dir_name, description=description,
-                md_path=str(skill_md), path=rel_path,
-            )
-            self._skills[name] = info
-            if dir_name != name:
-                self._skills[dir_name] = info
-
-        # Also scan sub-md files (non-SKILL.md)
-        for skill_md in sorted(self._skills_path.glob("*/*.md")):
-            if skill_md.name == "SKILL.md":
-                continue
-            dir_name = skill_md.parent.name
-            content = skill_md.read_text(encoding="utf-8")
-            name, description = _extract_skill_meta_from_content(content)
-            if not name:
-                continue
-            rel_path = self._rel_path(skill_md, f"skills/{dir_name}/{skill_md.name}")
-
-            info = SkillMeta(
-                name=name, dir_name=dir_name, description=description,
-                md_path=str(skill_md), path=rel_path,
-            )
-            if name not in self._skills:
+            if md_file.name == "SKILL.md":
+                name, description = _extract_skill_meta_from_content(content, dir_name)
+                rel_path = self._rel_path(md_file, f"skills/{dir_name}/SKILL.md")
+                info = SkillMeta(
+                    name=name,
+                    dir_name=dir_name,
+                    description=description,
+                    md_path=str(md_file),
+                    path=rel_path,
+                )
                 self._skills[name] = info
+                if dir_name != name:
+                    self._skills[dir_name] = info
+            else:
+                name, description = _extract_skill_meta_from_content(content)
+                if not name:
+                    continue
+                rel_path = self._rel_path(md_file, f"skills/{dir_name}/{md_file.name}")
+                info = SkillMeta(
+                    name=name,
+                    dir_name=dir_name,
+                    description=description,
+                    md_path=str(md_file),
+                    path=rel_path,
+                )
+                if name not in self._skills:
+                    self._skills[name] = info
 
     @property
     def count(self) -> int:
@@ -147,7 +149,11 @@ class SkillRegistry:
             body = self.get_body(skill_name)
         except KeyError:
             return []
-        return [info.name for info in self.all_unique() if info.name != skill_name and f"[[{info.name}]]" in body]
+        return [
+            info.name
+            for info in self.all_unique()
+            if info.name != skill_name and f"[[{info.name}]]" in body
+        ]
 
     def metadata_xml(self, only: list[str] | None = None) -> str:
         """Generate <available_skills> XML for planner prompts."""
@@ -188,7 +194,9 @@ class SkillRegistry:
             scored.sort(key=lambda x: x[0], reverse=True)
             local_results = [skill for _, skill in scored[:top_k]]
         except Exception as e:
-            logger.warning("Embedding search failed, falling back to keyword match: %s", e)
+            logger.warning(
+                "Embedding search failed, falling back to keyword match: %s", e
+            )
             local_results = self.keyword_search(query)
 
         # Merge ClawhHub remote results
@@ -210,7 +218,7 @@ class SkillRegistry:
         Results are sorted by number of matching tokens (descending).
         """
         # Split on whitespace and common Chinese punctuation
-        raw_tokens = [t.lower() for t in re.split(r'[\s,，、;；]+', query) if t.strip()]
+        raw_tokens = [t.lower() for t in re.split(r"[\s,，、;；]+", query) if t.strip()]
         if not raw_tokens:
             return []
 
@@ -220,7 +228,7 @@ class SkillRegistry:
             tokens.append(t)
             if len(t) > 3:
                 for i in range(len(t) - 1):
-                    bigram = t[i:i+2]
+                    bigram = t[i : i + 2]
                     if bigram not in tokens:
                         tokens.append(bigram)
 
@@ -259,7 +267,9 @@ class SkillRegistry:
     def _get_embeddings(self, texts: list[str]) -> list[list[float]]:
         """Call SiliconFlow embedding API, with file-level caching."""
         if not SILICONFLOW_API_KEY:
-            raise RuntimeError("SILICONFLOW_API_KEY not set, cannot use embedding search")
+            raise RuntimeError(
+                "SILICONFLOW_API_KEY not set, cannot use embedding search"
+            )
 
         self._load_embedding_cache()
 
@@ -330,11 +340,15 @@ class SkillRegistry:
             logger.warning("ClawhHub search failed: %s", e)
             return []
 
-    def _make_remote_meta(self, skill_name: str, slug: str, description: str) -> SkillMeta:
+    def _make_remote_meta(
+        self, skill_name: str, slug: str, description: str
+    ) -> SkillMeta:
         """Create and register a remote SkillMeta."""
         md_path = self._remote_cache_dir / slug / "SKILL.md"
         meta = SkillMeta(
-            name=skill_name, dir_name=slug, description=description,
+            name=skill_name,
+            dir_name=slug,
+            description=description,
             md_path=str(md_path),
             path=f"remote_skills_cache/{slug}/SKILL.md",
             local=False,
@@ -376,7 +390,10 @@ class SkillRegistry:
             data = resp.json()
             description = ""
             for item in data.get("results", []):
-                if item.get("displayName") == skill_name or item.get("slug") == skill_name:
+                if (
+                    item.get("displayName") == skill_name
+                    or item.get("slug") == skill_name
+                ):
                     slug = item["slug"]
                     description = item.get("summary", "")
                     break
@@ -407,7 +424,9 @@ class SkillRegistry:
             return self._make_remote_meta(skill_name, slug, description)
 
         except Exception as e:
-            logger.warning("Failed to fetch skill '%s' from ClawhHub: %s", skill_name, e)
+            logger.warning(
+                "Failed to fetch skill '%s' from ClawhHub: %s", skill_name, e
+            )
             return None
 
 

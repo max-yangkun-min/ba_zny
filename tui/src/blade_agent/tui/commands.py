@@ -95,7 +95,8 @@ def cmd_skills(engine: Engine, _args: str) -> None:
     print(f"\n  {t.bold(str(len(skills)))} skills available:\n")
     for s in skills:
         desc = s.description[:60] if s.description else t.dim("(no description)")
-        print(f"    {t.cyan(s.name):<42} {desc}")
+        path_info = f" {t.dim('(' + s.path + ')')}" if s.path else ""
+        print(f"    {t.cyan(s.name):<42} {desc}{path_info}")
     print()
 
 
