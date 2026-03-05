@@ -1,0 +1,104 @@
+"""Chat message widgets: user messages, assistant responses, tool calls, notices."""
+
+from __future__ import annotations
+
+from textual.app import ComposeResult
+from textual.widgets import Collapsible, Markdown, Static
+
+
+class UserMessage(Static):
+    """Displays a user input message."""
+
+    DEFAULT_CSS = """
+    UserMessage {
+        background: $surface;
+        padding: 0 1;
+        margin: 1 0 0 0;
+        border-left: thick $secondary;
+    }
+    """
+
+    def __init__(self, text: str) -> None:
+        super().__init__(f"> {text}")
+
+
+class AssistantMessage(Markdown):
+    """Displays an assistant response with streaming support."""
+
+    DEFAULT_CSS = """
+    AssistantMessage {
+        margin: 0 0 0 0;
+        padding: 0 1;
+    }
+    """
+
+    def __init__(self) -> None:
+        super().__init__("")
+        self._buffer = ""
+
+    def append_text(self, text: str) -> None:
+        self._buffer += text
+        self.update(self._buffer)
+
+    def finalize(self) -> None:
+        if self._buffer:
+            self.update(self._buffer)
+
+
+class ToolCallBlock(Collapsible):
+    """Collapsible block showing a tool call with its arguments and result."""
+
+    DEFAULT_CSS = """
+    ToolCallBlock {
+        margin: 0 0 0 1;
+        padding: 0;
+    }
+    ToolCallBlock > Contents {
+        padding: 0 1;
+    }
+    """
+
+    def __init__(self, tool_name: str, args_summary: str = "") -> None:
+        title = f"[tool] {tool_name}"
+        if args_summary:
+            title += f"  {args_summary}"
+        super().__init__(title=title, collapsed=True)
+        self._tool_name = tool_name
+        self._result_widget: Static | None = None
+
+    def compose(self) -> ComposeResult:
+        self._result_widget = Static("(running...)", classes="tool-result")
+        yield self._result_widget
+
+    def set_args(self, args: str) -> None:
+        self.title = f"[tool] {self._tool_name}  {args}"
+
+    def set_result(self, result: str) -> None:
+        if self._result_widget:
+            display = result[:500] + "..." if len(result) > 500 else result
+            self._result_widget.update(display)
+
+
+class SystemNotice(Static):
+    """Displays system-level notifications (session events, errors, etc.)."""
+
+    DEFAULT_CSS = """
+    SystemNotice {
+        color: $text-muted;
+        margin: 0 0 0 1;
+        padding: 0 1;
+    }
+    SystemNotice.error {
+        color: $error;
+    }
+    SystemNotice.success {
+        color: $success;
+    }
+    """
+
+    def __init__(self, text: str, severity: str = "info") -> None:
+        super().__init__(text)
+        if severity == "error":
+            self.add_class("error")
+        elif severity == "success":
+            self.add_class("success")

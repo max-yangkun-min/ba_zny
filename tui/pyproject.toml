@@ -5,8 +5,7 @@ description = "Terminal UI for Blade Agent"
 requires-python = ">=3.12"
 dependencies = [
     "blade-agent-core",
-    "prompt-toolkit>=3.0.0",
-    "rich>=13.0.0",
+    "textual>=1.0.0",
 ]
 
 [build-system]

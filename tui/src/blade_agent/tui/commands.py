@@ -1,13 +1,8 @@
-"""Slash command implementations for the CLI REPL."""
+"""Slash command implementations for the TUI."""
 
 from __future__ import annotations
 
-from prompt_toolkit.completion import Completer, Completion
-from prompt_toolkit.document import Document
-
 from blade_agent.core import Engine
-
-from . import theme as t
 
 
 # All slash commands with descriptions (used for help + autocomplete)
@@ -25,115 +20,87 @@ COMMAND_META: list[tuple[str, str]] = [
     ("/quit", "Exit"),
 ]
 
-
-class SlashCompleter(Completer):
-    """Autocomplete slash commands when input starts with '/'."""
-
-    def get_completions(self, document: Document, complete_event):  # noqa: ANN001
-        text = document.text_before_cursor
-        # Only complete at the start of input (no space before cursor = first word)
-        if " " in text:
-            return
-        if not text.startswith("/"):
-            return
-        for cmd, desc in COMMAND_META:
-            if cmd.startswith(text):
-                yield Completion(
-                    cmd,
-                    start_position=-len(text),
-                    display_meta=desc,
-                )
+COMMAND_NAMES = [cmd for cmd, _ in COMMAND_META]
 
 
-def cmd_list(engine: Engine, _args: str) -> None:
+def cmd_list(engine: Engine, _args: str) -> str:
     """List all sessions."""
     sessions = engine.list_sessions()
     if not sessions:
-        print(t.dim("No sessions found."))
-        return
+        return "No sessions found."
 
-    header = f"  {t.bold('ID'):<28} {t.bold('STATUS'):<26} {t.bold('INTENT')}"
-    print(f"\n{header}")
-    print(f"  {t.dim('-' * 60)}")
+    lines = [f"{'ID':<16} {'STATUS':<14} INTENT", "-" * 60]
     for s in sessions:
-        status = s.status.value
-        status_colored = {
-            "running": t.bold_green(status),
-            "completed": t.green(status),
-            "failed": t.red(status),
-            "interrupted": t.yellow(status),
-        }.get(status, t.dim(status))
-        print(f"  {s.id:<16} {status_colored:<26} {s.intent[:40]}")
-    print()
+        lines.append(f"{s.id:<16} {s.status.value:<14} {s.intent[:40]}")
+    return "\n".join(lines)
 
 
-def cmd_status(engine: Engine, args: str) -> None:
+def cmd_status(engine: Engine, args: str) -> str:
     """Show session status."""
     session_id = args.strip()
     if not session_id:
-        print(f"Usage: {t.dim('/status <session_id>')}")
-        return
+        return "Usage: /status <session_id>"
 
     info = engine.get_session(session_id)
     if not info:
-        print(f"{t.yellow('Session not found:')} {session_id}")
-        return
+        return f"Session not found: {session_id}"
 
-    print(f"\n  {t.bold('Session:')} {info.id}")
-    print(f"  {t.cyan('Intent:')}  {info.intent}")
-    print(f"  {t.cyan('Status:')}  {t.bold(info.status.value)}")
-    print(f"  {t.cyan('Created:')} {t.dim(str(info.created_at))}")
-    print(f"  {t.cyan('Updated:')} {t.dim(str(info.updated_at))}")
+    lines = [
+        f"Session: {info.id}",
+        f"Intent:  {info.intent}",
+        f"Status:  {info.status.value}",
+        f"Created: {info.created_at}",
+        f"Updated: {info.updated_at}",
+    ]
     if info.plan_summary:
-        print(f"  {t.cyan('Plan:')}    {info.plan_summary}")
-    print()
+        lines.append(f"Plan:    {info.plan_summary}")
+    return "\n".join(lines)
 
 
-def cmd_skills(engine: Engine, _args: str) -> None:
+def cmd_skills(engine: Engine, _args: str) -> str:
     """List available skills."""
     skills = engine._registry.all_unique()
-    print(f"\n  {t.bold(str(len(skills)))} skills available:\n")
+    lines = [f"{len(skills)} skills available:", ""]
     for s in skills:
-        desc = s.description[:60] if s.description else t.dim("(no description)")
-        path_info = f" {t.dim('(' + s.path + ')')}" if s.path else ""
-        print(f"    {t.cyan(s.name):<42} {desc}{path_info}")
-    print()
+        desc = s.description[:60] if s.description else "(no description)"
+        path_info = f" ({s.path})" if s.path else ""
+        lines.append(f"  {s.name:<30} {desc}{path_info}")
+    return "\n".join(lines)
 
 
-def cmd_skill(engine: Engine, args: str) -> None:
+def cmd_skill(engine: Engine, args: str) -> str:
     """Show skill details."""
     name = args.strip()
     if not name:
-        print(f"Usage: {t.dim('/skill <name>')}")
-        return
+        return "Usage: /skill <name>"
 
     try:
         meta = engine._registry.get(name)
         body = engine._registry.get_body(name)
         refs = engine._registry.referenced_skills(name)
     except KeyError:
-        print(f"{t.yellow('Skill not found:')} {name}")
-        return
+        return f"Skill not found: {name}"
 
-    print(f"\n  {t.bold('Skill:')} {t.bold_cyan(meta.name)}")
-    print(f"  {t.cyan('Dir:')}   {t.dim(meta.dir_name)}")
-    print(f"  {t.cyan('Desc:')}  {meta.description}")
+    lines = [
+        f"Skill: {meta.name}",
+        f"Dir:   {meta.dir_name}",
+        f"Desc:  {meta.description}",
+    ]
     if refs:
-        refs_str = ", ".join(t.cyan(r) for r in refs)
-        print(f"  {t.cyan('Refs:')}  {refs_str}")
-    print(f"\n{body[:500]}")
+        lines.append(f"Refs:  {', '.join(refs)}")
+    lines.append("")
+    lines.append(body[:500])
     if len(body) > 500:
-        print(t.dim(f"  ... ({len(body)} chars total)"))
-    print()
+        lines.append(f"  ... ({len(body)} chars total)")
+    return "\n".join(lines)
 
 
-def cmd_help(_engine: Engine, _args: str) -> None:
+def cmd_help(_engine: Engine, _args: str) -> str:
     """Show help."""
-    print(f"\n  {t.bold('Commands:')}")
-    print(f"    {t.cyan('<text>'):<30} {t.dim('Send message to current session')}")
+    lines = ["Commands:", f"  {'<text>':<20} Send message to current session"]
     for cmd, desc in COMMAND_META:
-        print(f"    {t.cyan(cmd):<30} {t.dim(desc)}")
-    print()
+        lines.append(f"  {cmd:<20} {desc}")
+    return "\n".join(lines)
 
 
 COMMANDS: dict[str, callable] = {

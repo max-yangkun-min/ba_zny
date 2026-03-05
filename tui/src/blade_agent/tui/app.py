@@ -1,310 +1,597 @@
-"""REPL application: interactive CLI for the agent engine."""
+"""Textual-based TUI application for the agent engine."""
 
 from __future__ import annotations
 
 import asyncio
-import contextlib
+import logging
 import os
-import sys
-import termios
 import time
-import tty
 from pathlib import Path
+from typing import Any
 
-from prompt_toolkit import PromptSession
-from prompt_toolkit.history import InMemoryHistory
-from prompt_toolkit.styles import Style
+from textual import on, work
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.widgets import Footer, Header
 
 from blade_agent.core import Engine
 from blade_agent.core.config import EngineConfig
 
-from .commands import COMMANDS, SlashCompleter
-from .display import TerminalDisplay
+from .commands import COMMANDS
+from .event_bridge import AgentEvent, TextualEventBridge, display_tool_name
 from .event_logger import EventFileLogger, MultiEventHandler
-from . import theme as t
+from .widgets.chat_view import ChatView
+from .widgets.messages import AssistantMessage, SystemNotice, ToolCallBlock, UserMessage
+from .widgets.prompt_input import PromptInput
+from .widgets.status_bar import StatusBar
 
-_STYLE = Style.from_dict(
-    {
-        "toolbar": "bg:#333333 #aaaaaa",
-        "toolbar.label": "bg:#444444 #00d7ff bold",
+
+def _fmt_ms(ms: int) -> str:
+    if ms < 1000:
+        return f"{ms}ms"
+    return f"{ms / 1000:.1f}s"
+
+
+class AgentApp(App):
+    """Main TUI application."""
+
+    TITLE = "Agent CLI"
+
+    BINDINGS = [
+        Binding("ctrl+c", "quit_guard", "Quit (2x)", show=True),
+        Binding("escape", "interrupt", "Interrupt", show=True),
+    ]
+
+    CSS = """
+    Screen {
+        layout: vertical;
     }
-)
-
-
-async def _watch_escape(engine: Engine) -> None:
-    """Monitor stdin for ESC key in raw mode; call engine.stop() when detected."""
-    loop = asyncio.get_running_loop()
-    fd = sys.stdin.fileno()
-    old_settings = termios.tcgetattr(fd)
-    try:
-        tty.setcbreak(fd)
-        while True:
-            ch = await loop.run_in_executor(None, lambda: sys.stdin.read(1))
-            if ch == "\x1b":  # ESC
-                engine.stop()
-                break
-    finally:
-        termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
-
-
-async def _chat(
-    engine: Engine,
-    session_id: str,
-    message: str,
-    display: TerminalDisplay | None = None,
-) -> None:
-    """Send a message and print the response. ESC interrupts the agent loop."""
-    if display:
-        display.reset_stream_state()
-    watcher = asyncio.create_task(_watch_escape(engine))
-    try:
-        response = await engine.chat(session_id, message)
-        # Only print response if streaming didn't already display text
-        # (e.g. fallback summary when agent produced no text output)
-        if response and not (display and display.has_streamed_text):
-            print(f"\n{t.GREEN}{response}{t.RESET}")
-    except Exception as e:
-        print(f"\n{t.bold_red('[ERROR]')} {e}")
-    finally:
-        watcher.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await watcher
-
-
-async def _pick_checkpoint(
-    engine: Engine,
-    session_id: str,
-    args: str,
-    prompt_session: PromptSession,
-) -> tuple[str, str] | None:
-    """Show checkpoint list and let user pick one. Returns (id, content) or None."""
-    checkpoints = engine.list_checkpoints(session_id)
-    if not checkpoints:
-        print(f"  {t.yellow('No checkpoints found in this session.')}")
-        return None
-
-    idx_arg = args.strip()
-
-    # If a number is given directly, use it
-    if idx_arg.isdigit():
-        idx = int(idx_arg)
-        if 1 <= idx <= len(checkpoints):
-            cp = checkpoints[idx - 1]
-            return cp["id"], cp["content"]
-        print(f"  {t.yellow('Invalid number.')} Range: 1-{len(checkpoints)}")
-        return None
-
-    # Show list and prompt for selection
-    print(f"\n  {t.bold('Checkpoints:')}")
-    for i, cp in enumerate(checkpoints, 1):
-        ts = cp["timestamp"][:19].replace("T", " ") if cp["timestamp"] else ""
-        preview = cp["content_preview"].replace("\n", " ")
-        print(f"    {t.cyan(str(i))}. {t.dim(f'[{ts}]')} {preview}")
-    print()
-
-    try:
-        choice = await prompt_session.prompt_async(f"  Pick (1-{len(checkpoints)}): ")
-        choice = choice.strip()
-    except (EOFError, KeyboardInterrupt):
-        return None
-
-    if not choice.isdigit():
-        print(f"  {t.dim('Cancelled.')}")
-        return None
-    idx = int(choice)
-    if not 1 <= idx <= len(checkpoints):
-        print(f"  {t.yellow('Invalid number.')}")
-        return None
-
-    cp = checkpoints[idx - 1]
-    return cp["id"], cp["content"]
-
-
-async def _pick_session(
-    engine: Engine,
-    args: str,
-    prompt_session: PromptSession,
-) -> str | None:
-    """Show resumable sessions and let user pick one. Returns session_id or None."""
-    sessions = engine.list_resumable_sessions()
-    if not sessions:
-        print(f"  {t.yellow('No resumable sessions found.')}")
-        return None
-
-    idx_arg = args.strip()
-    if idx_arg.isdigit():
-        idx = int(idx_arg)
-        if 1 <= idx <= len(sessions):
-            return sessions[idx - 1].id
-        print(f"  {t.yellow('Invalid number.')} Range: 1-{len(sessions)}")
-        return None
-
-    print(f"\n  {t.bold('Resumable sessions:')}")
-    for i, s in enumerate(sessions, 1):
-        ts = str(s.updated_at)[:19] if s.updated_at else ""
-        intent = s.intent[:50] if s.intent else t.dim("(no intent)")
-        status = t.yellow(s.status.value)
-        print(f"    {t.cyan(str(i))}. {t.dim(f'[{ts}]')} {s.id}  {status}  {intent}")
-    print()
-
-    try:
-        choice = await prompt_session.prompt_async(f"  Pick (1-{len(sessions)}): ")
-        choice = choice.strip()
-    except (EOFError, KeyboardInterrupt):
-        return None
-
-    if not choice.isdigit():
-        print(f"  {t.dim('Cancelled.')}")
-        return None
-    idx = int(choice)
-    if not 1 <= idx <= len(sessions):
-        print(f"  {t.yellow('Invalid number.')}")
-        return None
-    return sessions[idx - 1].id
-
-
-async def _run_once(
-    engine: Engine, prompt_arg: str, display: TerminalDisplay | None = None
-) -> None:
-    """Run a single prompt and exit. prompt_arg can be a file path or literal string."""
-    p = Path(prompt_arg)
-    message = p.read_text(encoding="utf-8").strip() if p.is_file() else prompt_arg
-
-    session_id = engine.create_session(intent=message[:60])
-    preview = message[:120] + ("..." if len(message) > 120 else "")
-    print(f"{t.bold_cyan('>')} {preview}\n")
-    await _chat(engine, session_id, message, display=display)
-
-
-async def repl(engine: Engine, display: TerminalDisplay) -> None:
-    """Main REPL loop with prompt_toolkit for proper CJK input and toolbar.
-
-    ESC during agent execution interrupts the current loop.
-    Ctrl+C twice exits the REPL.
     """
-    print(f"\n  {t.bold_cyan('Agent CLI')}")
-    print(f"  model:  {t.bold(engine.model)}")
-    print(f"  skills: {t.bold(str(engine._registry.count))}")
-    if display.verbose:
-        print(f"  cwd:    {t.bold(os.getcwd())}")
-    print(f"\n  {t.dim('Type a message to chat, or /help for commands.')}")
-    print(f"  {t.dim('ESC to interrupt, Ctrl+C twice to exit.')}\n")
 
-    current_session = engine.create_session()
-    if display.verbose:
-        print(f"  {t.tag('session')} {t.bold(current_session)}\n")
+    def __init__(
+        self,
+        engine: Engine,
+        verbose: bool = False,
+    ) -> None:
+        super().__init__()
+        self.engine = engine
+        self.verbose = verbose
 
-    def _toolbar():
-        return display.get_toolbar_text()
+        self._session_id: str = ""
+        self._chat_view: ChatView | None = None
+        self._prompt_input: PromptInput | None = None
+        self._status_bar: StatusBar | None = None
+        self._current_assistant_msg: AssistantMessage | None = None
+        self._current_tool_blocks: dict[str, ToolCallBlock] = {}
+        self._tool_call_index: dict[int, ToolCallBlock] = {}
+        self._is_running = False
+        self._last_ctrl_c = 0.0
+        self._stream_buffer = ""
+        self._last_flush_time = 0.0
+        self._flush_pending = False
+        self._turn_starts: dict[str, float] = {}
+        self._worker_loop: asyncio.AbstractEventLoop | None = None
 
-    session: PromptSession = PromptSession(
-        history=InMemoryHistory(),
-        style=_STYLE,
-        bottom_toolbar=_toolbar,
-        completer=SlashCompleter(),
-        complete_while_typing=True,
-    )
+    def compose(self) -> ComposeResult:
+        yield Header()
+        self._chat_view = ChatView()
+        yield self._chat_view
+        self._prompt_input = PromptInput()
+        yield self._prompt_input
+        self._status_bar = StatusBar()
+        yield self._status_bar
+        yield Footer()
 
-    last_ctrl_c = 0.0
+    def on_mount(self) -> None:
+        self._session_id = self.engine.create_session()
+        if self._status_bar:
+            self._status_bar.session_id = self._session_id
+            self._status_bar.model_name = self.engine.model
+        self._add_notice(
+            f"Agent CLI  |  model: {self.engine.model}  |  "
+            f"skills: {self.engine._registry.count}"
+        )
+        self._add_notice("Type a message to chat, or /help for commands.")
+        if self._prompt_input:
+            self._prompt_input.focus_input()
 
-    while True:
+    # ---- Event handling ----
+
+    @on(AgentEvent)
+    def _on_agent_event(self, message: AgentEvent) -> None:
+        ev = message.event
+        p = ev.payload
+        ev_type = ev.type
+
+        if ev_type == "chat:start":
+            self._set_running(True)
+
+        elif ev_type == "chat:end":
+            dur = _fmt_ms(p.get("duration_ms", 0))
+            status = p.get("status", "completed")
+            self._add_notice(f"Done ({status}, {dur})", "success")
+            self._finalize_assistant_message()
+            self._set_running(False)
+
+        elif ev_type == "loop:turn":
+            loop_name = p.get("loop_name", "")
+            turn = p.get("turn", 0)
+            if self.verbose:
+                self._turn_starts[loop_name] = time.monotonic()
+            self._add_notice(f"--- {loop_name}:{turn} ---")
+
+        elif ev_type == "plan:start":
+            self._add_notice("[plan] Generating plan...")
+
+        elif ev_type == "plan:end":
+            skills = p.get("skills", [])
+            label = ", ".join(skills) if skills else "no matching skills (native mode)"
+            self._add_notice(f"[plan] Skills: {label}")
+
+        elif ev_type == "plan:analyze:start":
+            self._add_notice("[plan] Analyzing intent...")
+        elif ev_type == "plan:analyze:end":
+            skills = p.get("skills", [])
+            label = ", ".join(skills) if skills else "no matching skills"
+            self._add_notice(f"[plan] Matched skills: {label}")
+        elif ev_type == "plan:create:start":
+            self._add_notice("[plan] Creating plan...")
+        elif ev_type == "plan:create:end":
+            self._add_notice("[plan] Plan created")
+
+        elif ev_type == "skill:start":
+            self._add_notice(f"[skill] Starting: {p.get('skill_name', '')}")
+        elif ev_type == "skill:end":
+            name = p.get("skill_name", "")
+            dur = _fmt_ms(p.get("duration_ms", 0))
+            ok = p.get("ok")
+            result = "ok" if ok else "FAILED"
+            severity = "success" if ok else "error"
+            self._add_notice(f"[skill] {name} -> {result} ({dur})", severity)
+
+        elif ev_type == "system:compaction:start":
+            tokens = p.get("estimated_tokens", 0)
+            self._add_notice(f"[compaction] Triggered at ~{tokens:,} tokens")
+        elif ev_type == "system:compaction:end":
+            before = p.get("before_tokens", 0)
+            after = p.get("after_tokens", 0)
+            self._add_notice(f"[compaction] {before:,} -> ~{after:,} tokens")
+
+        elif ev_type == "llm:tool_call:created":
+            self._flush_stream_buffer()
+            fn = p.get("function", {})
+            tool_name = fn.get("name", "")
+            display_name = display_tool_name(tool_name)
+            index = p.get("index", 0)
+            block = ToolCallBlock(display_name)
+            # Store by index so llm:response:done can update with full args
+            self._tool_call_index[index] = block
+            self._current_tool_blocks[f"_idx_{index}"] = block
+            if self._chat_view:
+                self._chat_view.mount(block)
+                self._chat_view.auto_scroll_to_bottom()
+
+        elif ev_type == "llm:response:done":
+            tool_calls = p.get("tool_calls", [])
+            # Update existing blocks with full arguments and remap by tool_call_id
+            for i, tc in enumerate(tool_calls):
+                fn = tc.get("function", {})
+                name = fn.get("name", "")
+                display_name = display_tool_name(name)
+                tc_id = tc.get("id", "")
+                args = fn.get("arguments", "")
+                if not self.verbose and len(args) > 60:
+                    args = args[:60] + "..."
+                block = self._tool_call_index.get(i)
+                if block:
+                    block.set_args(args)
+                    # Remap: remove index key, add by tool_call_id
+                    self._current_tool_blocks.pop(f"_idx_{i}", None)
+                    self._current_tool_blocks[tc_id] = block
+
+            if self.verbose:
+                usage = p.get("usage", {})
+                if usage:
+                    prompt_t = usage.get("prompt_tokens", 0)
+                    comp_t = usage.get("completion_tokens", 0)
+                    total_t = usage.get("total_tokens", 0)
+                    loop_name = p.get("loop_name", "")
+                    turn_start = self._turn_starts.pop(loop_name, 0)
+                    elapsed = time.monotonic() - turn_start if turn_start else 0
+                    parts = [f"in={prompt_t}", f"out={comp_t}", f"total={total_t}"]
+                    if elapsed > 0:
+                        parts.append(f"time={_fmt_ms(int(elapsed * 1000))}")
+                    self._add_notice(f"[tokens] {' | '.join(parts)}")
+            self._tool_call_index.clear()
+
+        elif ev_type == "tool:result:done":
+            tc_id = p.get("tool_call_id", "")
+            content = p.get("content", "")
+            result = content if self.verbose else content[:80]
+            block = self._current_tool_blocks.get(tc_id)
+            if block:
+                block.set_result(result)
+
+        elif ev_type == "llm:content:delta":
+            text = p.get("content", "")
+            if text:
+                self._handle_stream_chunk(text)
+
+        elif ev_type == "llm:content:done":
+            self._flush_stream_buffer()
+
+        elif ev_type == "bg:started":
+            tid = p.get("task_id", "")
+            command = p.get("command", "")
+            self._add_notice(f"[bg] Started: {tid} ({command})")
+            if self._status_bar:
+                self._status_bar.bg_count += 1
+
+        elif ev_type == "bg:tasks_completed":
+            task_ids = p.get("task_ids", [])
+            count = p.get("count", 0)
+            self._add_notice(
+                f"[bg] {count} task(s) completed: {', '.join(task_ids)}", "success"
+            )
+            if self._status_bar:
+                self._status_bar.bg_count = max(0, self._status_bar.bg_count - count)
+
+        elif ev_type == "task:updated":
+            tasks = p.get("tasks", [])
+            self._display_task_list(tasks)
+
+        elif ev_type == "system:error":
+            self._add_notice(f"[ERROR] {p.get('message', '')}", "error")
+
+    # ---- Streaming text ----
+
+    def _handle_stream_chunk(self, text: str) -> None:
+        self._stream_buffer += text
+        now = time.monotonic()
+        if now - self._last_flush_time >= 0.15:
+            self._flush_stream_buffer()
+        elif not self._flush_pending:
+            self._flush_pending = True
+            self.set_timer(0.15, self._deferred_flush)
+
+    def _deferred_flush(self) -> None:
+        self._flush_pending = False
+        self._flush_stream_buffer()
+
+    def _flush_stream_buffer(self) -> None:
+        if not self._stream_buffer:
+            return
+
+        if self._current_assistant_msg is None:
+            self._current_assistant_msg = AssistantMessage()
+            if self._chat_view:
+                self._chat_view.mount(self._current_assistant_msg)
+
+        self._current_assistant_msg.append_text(self._stream_buffer)
+        self._stream_buffer = ""
+        self._last_flush_time = time.monotonic()
+
+        if self._chat_view:
+            self._chat_view.auto_scroll_to_bottom()
+
+    def _finalize_assistant_message(self) -> None:
+        if self._current_assistant_msg:
+            self._current_assistant_msg.finalize()
+            self._current_assistant_msg = None
+        self._current_tool_blocks.clear()
+        self._stream_buffer = ""
+
+    # ---- Chat ----
+
+    @on(PromptInput.Submitted)
+    def _on_prompt_submitted(self, message: PromptInput.Submitted) -> None:
+        text = message.text
+
+        # Handle slash commands
+        if text.startswith("/"):
+            self._handle_command(text)
+            if self._prompt_input:
+                self._prompt_input.clear()
+            return
+
+        # Regular chat message
+        if self._chat_view:
+            self._chat_view.mount(UserMessage(text))
+            self._chat_view.auto_scroll_to_bottom()
+        if self._prompt_input:
+            self._prompt_input.clear()
+        self._run_chat(text)
+
+    @work(exclusive=True, thread=True)
+    def _run_chat(self, message: str) -> None:
+        """Run engine.chat in a worker thread with its own event loop."""
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        self._worker_loop = loop
         try:
-            line = await session.prompt_async("> ")
-            line = line.strip()
-        except EOFError:
-            print(f"\n{t.dim('Bye.')}")
-            break
-        except KeyboardInterrupt:
-            now = time.monotonic()
-            if now - last_ctrl_c < 2.0:
-                print(f"\n{t.dim('Bye.')}")
-                break
-            last_ctrl_c = now
-            print(f"\n{t.dim('Press Ctrl+C again to exit.')}")
-            continue
+            loop.run_until_complete(self.engine.chat(self._session_id, message))
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            self.call_from_thread(self._add_notice, f"[ERROR] {e}", "error")
+        finally:
+            # Clean up pending tasks to avoid "Task was destroyed" warnings
+            pending = asyncio.all_tasks(loop)
+            for task in pending:
+                task.cancel()
+            if pending:
+                loop.run_until_complete(
+                    asyncio.gather(*pending, return_exceptions=True)
+                )
+            loop.run_until_complete(loop.shutdown_asyncgens())
+            loop.close()
+            self._worker_loop = None
+            # Ensure running state is reset even if chat:end event was not emitted
+            # (e.g. hook denial, exception paths in engine.chat)
+            self.call_from_thread(self._ensure_idle)
 
-        if not line:
-            continue
+    # ---- Commands ----
 
-        if line in ("/quit", "/exit", "/q"):
-            print(t.dim("Bye."))
-            break
-
-        parts = line.split(maxsplit=1)
+    def _handle_command(self, text: str) -> None:
+        parts = text.split(maxsplit=1)
         cmd = parts[0]
         cmd_args = parts[1] if len(parts) > 1 else ""
 
+        if cmd in ("/quit", "/exit", "/q"):
+            self.exit()
+            return
+
         if cmd == "/new":
-            current_session = engine.create_session(intent=cmd_args)
-            if display.verbose:
-                print(f"  {t.tag('session')} {t.bold(current_session)}")
-            continue
+            self._session_id = self.engine.create_session(intent=cmd_args)
+            if self._status_bar:
+                self._status_bar.session_id = self._session_id
+            self._add_notice(f"New session: {self._session_id}")
+            return
 
         if cmd == "/session":
-            print(f"Current session: {t.bold(current_session)}")
-            continue
+            self._add_notice(f"Current session: {self._session_id}")
+            return
 
         if cmd == "/switch":
             sid = cmd_args.strip()
             if not sid:
-                print(f"Usage: {t.dim('/switch <session_id>')}")
-                continue
-            info = engine.get_session(sid)
+                self._add_notice("Usage: /switch <session_id>")
+                return
+            info = self.engine.get_session(sid)
             if not info:
-                print(f"{t.yellow('Session not found:')} {sid}")
-                continue
-            current_session = sid
-            print(f"Switched to session: {t.bold(current_session)}")
-            continue
+                self._add_notice(f"Session not found: {sid}", "error")
+                return
+            self._session_id = sid
+            if self._status_bar:
+                self._status_bar.session_id = sid
+            self._add_notice(f"Switched to session: {sid}")
+            return
 
         if cmd == "/rewind":
-            checkpoint = await _pick_checkpoint(
-                engine,
-                current_session,
-                cmd_args,
-                session,
-            )
-            if checkpoint is None:
-                continue
-            cp_id, cp_content = checkpoint
-            await engine.rewind(current_session, cp_id)
-            print(
-                f"  {t.green('Rewound.')} {t.dim('Edit or press Enter to re-send:')}\n"
-            )
-            try:
-                edited = await session.prompt_async("> ", default=cp_content)
-                edited = edited.strip()
-            except (EOFError, KeyboardInterrupt):
-                continue
-            if edited:
-                await _chat(engine, current_session, edited, display=display)
-            continue
+            self._handle_rewind(cmd_args)
+            return
 
         if cmd == "/resume":
-            picked = await _pick_session(engine, cmd_args, session)
-            if picked is None:
-                continue
-            current_session = picked
-            print(f"  {t.green('Resumed')} session: {t.bold(current_session)}\n")
-            continue
+            self._handle_resume(cmd_args)
+            return
 
         if cmd in COMMANDS:
-            COMMANDS[cmd](engine, cmd_args)
-            continue
+            result = COMMANDS[cmd](self.engine, cmd_args)
+            self._add_notice(result)
+            return
 
         if cmd.startswith("/"):
-            print(
-                f"{t.yellow('Unknown command:')} {cmd}. Type {t.cyan('/help')} for available commands."
+            self._add_notice(
+                f"Unknown command: {cmd}. Type /help for available commands.", "error"
             )
-            continue
 
-        await _chat(engine, current_session, line, display=display)
+    def _handle_rewind(self, args: str) -> None:
+        checkpoints = self.engine.list_checkpoints(self._session_id)
+        if not checkpoints:
+            self._add_notice("No checkpoints found in this session.")
+            return
+
+        idx_arg = args.strip()
+        if not idx_arg.isdigit():
+            # Show checkpoint list
+            lines = ["Checkpoints:"]
+            for i, cp in enumerate(checkpoints, 1):
+                ts = cp["timestamp"][:19].replace("T", " ") if cp["timestamp"] else ""
+                preview = cp["content_preview"].replace("\n", " ")
+                lines.append(f"  {i}. [{ts}] {preview}")
+            lines.append(f"\nUse: /rewind <1-{len(checkpoints)}>")
+            self._add_notice("\n".join(lines))
+            return
+
+        idx = int(idx_arg)
+        if not 1 <= idx <= len(checkpoints):
+            self._add_notice(f"Invalid number. Range: 1-{len(checkpoints)}")
+            return
+
+        cp = checkpoints[idx - 1]
+        # Disable input during rewind to prevent concurrent session mutations
+        self._set_running(True)
+        # Capture session_id now to avoid race if user switches session before worker runs
+        self._do_rewind(self._session_id, cp["id"], idx)
+
+    def _handle_resume(self, args: str) -> None:
+        sessions = self.engine.list_resumable_sessions()
+        if not sessions:
+            self._add_notice("No resumable sessions found.")
+            return
+
+        idx_arg = args.strip()
+        if not idx_arg.isdigit():
+            lines = ["Resumable sessions:"]
+            for i, s in enumerate(sessions, 1):
+                ts = str(s.updated_at)[:19] if s.updated_at else ""
+                intent = s.intent[:50] if s.intent else "(no intent)"
+                lines.append(f"  {i}. [{ts}] {s.id}  {s.status.value}  {intent}")
+            lines.append(f"\nUse: /resume <1-{len(sessions)}>")
+            self._add_notice("\n".join(lines))
+            return
+
+        idx = int(idx_arg)
+        if not 1 <= idx <= len(sessions):
+            self._add_notice(f"Invalid number. Range: 1-{len(sessions)}")
+            return
+
+        self._session_id = sessions[idx - 1].id
+        if self._status_bar:
+            self._status_bar.session_id = self._session_id
+        self._add_notice(f"Resumed session: {self._session_id}")
+
+    # ---- Interrupt / Quit ----
+
+    @on(PromptInput.InterruptRequested)
+    def _on_interrupt(self) -> None:
+        self._stop_engine()
+
+    def action_interrupt(self) -> None:
+        self._stop_engine()
+
+    def _stop_engine(self) -> None:
+        """Thread-safely cancel the running chat on the worker loop."""
+        if not self._is_running:
+            return
+        loop = self._worker_loop
+        if loop is not None and loop.is_running():
+            loop.call_soon_threadsafe(self.engine.stop)
+        else:
+            self.engine.stop()
+        self._add_notice("[interrupted]")
+
+    def action_quit_guard(self) -> None:
+        now = time.monotonic()
+        if now - self._last_ctrl_c < 2.0:
+            self.exit()
+        else:
+            self._last_ctrl_c = now
+            self._add_notice("Press Ctrl+C again to exit.")
+
+    # ---- Async command helpers (run via worker to avoid nested event loop) ----
+
+    @work(thread=True)
+    def _do_rewind(self, session_id: str, checkpoint_id: str, idx: int) -> None:
+        loop = asyncio.new_event_loop()
+        try:
+            loop.run_until_complete(self.engine.rewind(session_id, checkpoint_id))
+            self.call_from_thread(
+                self._add_notice,
+                f"Rewound to checkpoint {idx}. Send a new message to continue.",
+            )
+        except Exception as e:
+            self.call_from_thread(self._add_notice, f"[ERROR] rewind: {e}", "error")
+        finally:
+            loop.close()
+            self.call_from_thread(self._set_running, False)
+
+    # ---- Helpers ----
+
+    def _ensure_idle(self) -> None:
+        """Reset to idle if still marked as running (safety net for missed chat:end)."""
+        if self._is_running:
+            self._set_running(False)
+
+    def _set_running(self, running: bool) -> None:
+        self._is_running = running
+        if self._prompt_input:
+            self._prompt_input.set_disabled(running)
+        if self._status_bar:
+            self._status_bar.status = "running..." if running else "idle"
+        if not running and self._prompt_input:
+            self._prompt_input.focus_input()
+
+    def _add_notice(self, text: str, severity: str = "info") -> None:
+        if self._chat_view:
+            self._chat_view.mount(SystemNotice(text, severity))
+            self._chat_view.auto_scroll_to_bottom()
+
+    def _display_task_list(self, tasks: list[dict[str, Any]]) -> None:
+        if not tasks:
+            return
+        icons = {
+            "pending": "[ ]",
+            "in_progress": "[>]",
+            "done": "[x]",
+            "failed": "[!]",
+            "skipped": "[-]",
+        }
+        lines = ["Tasks:"]
+        for task in tasks:
+            icon = icons.get(task.get("status", "pending"), "[ ]")
+            goal = task.get("goal", "")
+            tid = task.get("id", "")
+            lines.append(f"  {icon} {tid}: {goal}")
+        self._add_notice("\n".join(lines))
+
+
+# ---- Single-shot mode (no TUI) ----
+
+
+class _StdoutDisplay:
+    """Minimal event handler for single-shot mode: streams text to stdout."""
+
+    def __init__(self, verbose: bool = False) -> None:
+        self.verbose = verbose
+        self._has_streamed = False
+
+    def on_event(self, event: Any) -> None:
+        import sys
+
+        from .event_bridge import display_tool_name
+
+        p = event.payload
+        ev = event.type
+
+        if ev == "llm:content:delta":
+            text = p.get("content", "")
+            if text:
+                sys.stdout.write(text)
+                sys.stdout.flush()
+                self._has_streamed = True
+        elif ev == "llm:content:done":
+            if self._has_streamed:
+                sys.stdout.write("\n")
+                sys.stdout.flush()
+        elif ev == "llm:tool_call:created":
+            fn = p.get("function", {})
+            name = display_tool_name(fn.get("name", ""))
+            print(f"  [tool] {name}...")
+        elif ev == "tool:result:done":
+            content = p.get("content", "")
+            result = content if self.verbose else content[:80]
+            print(f"  [tool] -> {result}")
+        elif ev == "system:error":
+            print(f"  [ERROR] {p.get('message', '')}")
+
+    @property
+    def has_streamed_text(self) -> bool:
+        return self._has_streamed
+
+
+async def _run_once(
+    engine: Engine, prompt_arg: str, display: _StdoutDisplay | None = None
+) -> None:
+    """Run a single prompt in non-interactive mode."""
+    p = Path(prompt_arg)
+    message = p.read_text(encoding="utf-8").strip() if p.is_file() else prompt_arg
+
+    session_id = engine.create_session(intent=message[:60])
+    print(f"> {message[:120]}{'...' if len(message) > 120 else ''}\n")
+
+    response = await engine.chat(session_id, message)
+    # Print fallback only when no text was streamed (e.g. hook-deny paths)
+    if response and (display is None or not display.has_streamed_text):
+        print(f"\n{response}")
+
+
+# ---- Entry point ----
 
 
 def main() -> None:
     """Entry point for python -m blade_agent.tui."""
     import argparse
-    import logging
 
     parser = argparse.ArgumentParser(description="Agent CLI")
     parser.add_argument(
@@ -330,33 +617,64 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    logging.basicConfig(
-        level=logging.DEBUG if args.debug else logging.WARNING,
-        format="%(name)s %(levelname)s: %(message)s",
-    )
-
     verbose = args.verbose or os.environ.get("AGENT_VERBOSE", "").lower() in (
         "1",
         "true",
         "yes",
     )
-    display = TerminalDisplay(verbose=verbose)
+
+    # Configure logging: in TUI mode, redirect to file to avoid polluting Textual;
+    # in single-shot mode, log to stderr as usual.
+    if args.prompt:
+        logging.basicConfig(
+            level=logging.DEBUG if args.debug else logging.WARNING,
+            format="%(name)s %(levelname)s: %(message)s",
+        )
+    else:
+        # TUI mode: log to file so warnings don't appear in Textual's display
+        log_path = Path("logs/agent.log")
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        logging.basicConfig(
+            level=logging.DEBUG if args.debug else logging.WARNING,
+            format="%(asctime)s %(name)s %(levelname)s: %(message)s",
+            filename=str(log_path),
+            filemode="w",
+        )
+
     config = EngineConfig(**{"model": args.model} if args.model else {})
 
-    # Event logging: set AGENT_EVENT_LOG=1 to write logs/events.log
-    if os.environ.get("AGENT_EVENT_LOG"):
-        event_handler = MultiEventHandler(display, EventFileLogger())
-    else:
-        event_handler = display
-
-    engine = Engine(
-        skills_path=Path(args.skills),
-        workspace_path=Path(args.workspace),
-        config=config,
-        event_handler=event_handler,
-    )
-
     if args.prompt:
+        # Single-shot mode: no TUI, just run and print
+        import asyncio
+
+        display = _StdoutDisplay(verbose=verbose)
+        if os.environ.get("AGENT_EVENT_LOG"):
+            handler: Any = MultiEventHandler(display, EventFileLogger())
+        else:
+            handler = display
+        engine = Engine(
+            skills_path=Path(args.skills),
+            workspace_path=Path(args.workspace),
+            config=config,
+            event_handler=handler,
+        )
         asyncio.run(_run_once(engine, args.prompt, display=display))
     else:
-        asyncio.run(repl(engine, display))
+        # Interactive TUI mode
+        engine = Engine(
+            skills_path=Path(args.skills),
+            workspace_path=Path(args.workspace),
+            config=config,
+        )
+
+        app = AgentApp(engine=engine, verbose=verbose)
+
+        # Create event bridge and wire it up
+        event_bridge = TextualEventBridge(app)
+        if os.environ.get("AGENT_EVENT_LOG"):
+            handler: Any = MultiEventHandler(event_bridge, EventFileLogger())
+        else:
+            handler = event_bridge
+        engine.set_event_handler(handler)
+
+        app.run()
