@@ -153,7 +153,7 @@ async def generate_plan(
     user_msg = plan_agent_user_msg(intent)
     messages = [{"role": "user", "content": user_msg}]
 
-    plan_text, _history, _turns = await agent_loop(
+    plan_text, _history, _turns, _paused = await agent_loop(
         client=client,
         model=model,
         system_prompt=PLAN_AGENT_SYSTEM,

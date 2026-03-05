@@ -2,29 +2,22 @@
 
 from __future__ import annotations
 
-import json
+import io
 import logging
-import math
 import os
 import re
-import zipfile
+import tarfile
 from pathlib import Path
 from typing import Optional
+from urllib.parse import quote
 
 import httpx
 from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 
-# ==================== Embedding config ====================
-SILICONFLOW_API_KEY = os.environ.get("SILICONFLOW_API_KEY", "")
-SILICONFLOW_EMBEDDING_MODEL = "BAAI/bge-large-zh-v1.5"
-SILICONFLOW_EMBEDDING_URL = "https://api.siliconflow.cn/v1/embeddings"
-
-# ==================== ClawhHub config ====================
-CLAWHUB_SEARCH_URL = "https://clawhub.ai/api/v1/search"
-CLAWHUB_TOKEN = os.environ.get("CLAWHUB_TOKEN", "")
-_CLAWHUB_DOWNLOAD_URL = "https://wry-manatee-359.convex.site/api/v1/download"
+# ==================== Skill Registry (npm-style) config ====================
+SKILL_REGISTRY_URL = os.environ.get("SKILL_REGISTRY_URL", "http://localhost:4873")
 
 
 class SkillMeta(BaseModel):
@@ -35,12 +28,10 @@ class SkillMeta(BaseModel):
     description: str
     md_path: str  # stored as str for Pydantic serialization
     path: str = ""  # relative path like "skills/IT环境开通/SKILL.md"
-    local: bool = True  # True=local, False=remote clawhub
+    local: bool = True  # True=local, False=remote registry
 
 
-def _extract_skill_meta_from_content(
-    content: str, fallback_name: str = ""
-) -> tuple[str, str]:
+def _extract_skill_meta_from_content(content: str, fallback_name: str = "") -> tuple[str, str]:
     """Extract (name, description) from markdown content with YAML frontmatter."""
     fm_match = re.match(r"^---\n(.*?)\n---\n", content, re.DOTALL)
     if not fm_match:
@@ -52,15 +43,12 @@ def _extract_skill_meta_from_content(
 
 
 class SkillRegistry:
-    """Discovers and caches skills from a skills directory."""
+    """Discovers local skills and delegates search to remote registry."""
 
     def __init__(self, skills_path: Path) -> None:
         self._skills_path = skills_path
         self._skills: dict[str, SkillMeta] = {}
         self._body_cache: dict[str, str] = {}
-        self._embedding_cache: dict[str, list[float]] = {}
-        self._embedding_cache_file = skills_path.parent / ".embedding_cache.json"
-        self._clawhub_name_map: dict[str, str] = {}  # display_name -> slug
         self._remote_cache_dir = skills_path.parent / "remote_skills_cache"
         self._scan()
 
@@ -79,11 +67,8 @@ class SkillRegistry:
                 name, description = _extract_skill_meta_from_content(content, dir_name)
                 rel_path = self._rel_path(md_file, f"skills/{dir_name}/SKILL.md")
                 info = SkillMeta(
-                    name=name,
-                    dir_name=dir_name,
-                    description=description,
-                    md_path=str(md_file),
-                    path=rel_path,
+                    name=name, dir_name=dir_name, description=description,
+                    md_path=str(md_file), path=rel_path,
                 )
                 self._skills[name] = info
                 if dir_name != name:
@@ -94,11 +79,8 @@ class SkillRegistry:
                     continue
                 rel_path = self._rel_path(md_file, f"skills/{dir_name}/{md_file.name}")
                 info = SkillMeta(
-                    name=name,
-                    dir_name=dir_name,
-                    description=description,
-                    md_path=str(md_file),
-                    path=rel_path,
+                    name=name, dir_name=dir_name, description=description,
+                    md_path=str(md_file), path=rel_path,
                 )
                 if name not in self._skills:
                     self._skills[name] = info
@@ -149,11 +131,7 @@ class SkillRegistry:
             body = self.get_body(skill_name)
         except KeyError:
             return []
-        return [
-            info.name
-            for info in self.all_unique()
-            if info.name != skill_name and f"[[{info.name}]]" in body
-        ]
+        return [info.name for info in self.all_unique() if info.name != skill_name and f"[[{info.name}]]" in body]
 
     def metadata_xml(self, only: list[str] | None = None) -> str:
         """Generate <available_skills> XML for planner prompts."""
@@ -168,197 +146,64 @@ class SkillRegistry:
         lines.append("</available_skills>")
         return "\n".join(lines)
 
-    # ==================== Search ====================
+    # ==================== Search (delegates to remote registry) ====================
 
     def search(self, query: str, top_k: int = 10) -> list[SkillMeta]:
-        """Embedding semantic search + ClawhHub remote search, fallback to keyword match."""
-        all_skills = self.all_unique()
-        if not all_skills:
-            return []
-
-        # Build text for each skill: name + description
-        skill_texts = [f"{s.name}:{s.description[:800]}" for s in all_skills]
-
-        try:
-            all_texts = [query] + skill_texts
-            all_embeddings = self._get_embeddings(all_texts)
-
-            query_emb = all_embeddings[0]
-            skill_embs = all_embeddings[1:]
-
-            scored = []
-            for skill, emb in zip(all_skills, skill_embs):
-                score = _cosine_similarity(query_emb, emb)
-                scored.append((score, skill))
-
-            scored.sort(key=lambda x: x[0], reverse=True)
-            local_results = [skill for _, skill in scored[:top_k]]
-        except Exception as e:
-            logger.warning(
-                "Embedding search failed, falling back to keyword match: %s", e
-            )
-            local_results = self.keyword_search(query)
-
-        # Merge ClawhHub remote results
-        remote_results = self._search_clawhub(query, limit=top_k)
-        local_names = {s.name for s in local_results}
-        for r in remote_results:
-            if r.name not in local_names:
-                local_results.append(r)
-                local_names.add(r.name)
-
-        return local_results
-
-    def keyword_search(self, query: str) -> list[SkillMeta]:
-        """Keyword search: split query into tokens and match any token against name + description.
-
-        Each token is matched as a substring. A skill matches if ANY token hits.
-        For long CJK tokens (>3 chars), also generate 2-char sliding windows to
-        improve recall (e.g. "系统账号开通" -> "系统", "统账", "账号", "号开", "开通").
-        Results are sorted by number of matching tokens (descending).
-        """
-        # Split on whitespace and common Chinese punctuation
-        raw_tokens = [t.lower() for t in re.split(r"[\s,，、;；]+", query) if t.strip()]
-        if not raw_tokens:
-            return []
-
-        # Expand long tokens with 2-char sliding windows for CJK recall
-        tokens: list[str] = []
-        for t in raw_tokens:
-            tokens.append(t)
-            if len(t) > 3:
-                for i in range(len(t) - 1):
-                    bigram = t[i : i + 2]
-                    if bigram not in tokens:
-                        tokens.append(bigram)
-
-        scored: list[tuple[int, SkillMeta]] = []
-        for s in self.all_unique():
-            haystack = f"{s.name} {s.description}".lower()
-            hits = sum(1 for t in tokens if t in haystack)
-            if hits > 0:
-                scored.append((hits, s))
-
-        scored.sort(key=lambda x: x[0], reverse=True)
-        return [s for _, s in scored]
-
-    # ==================== Embedding ====================
-
-    def _load_embedding_cache(self) -> None:
-        """Load embedding cache from disk."""
-        if self._embedding_cache:
-            return
-        if self._embedding_cache_file.exists():
-            try:
-                with open(self._embedding_cache_file, "r", encoding="utf-8") as f:
-                    self._embedding_cache = json.load(f)
-            except Exception:
-                self._embedding_cache = {}
-
-    def _save_embedding_cache(self) -> None:
-        """Persist embedding cache to disk."""
-        try:
-            snapshot = dict(self._embedding_cache)
-            with open(self._embedding_cache_file, "w", encoding="utf-8") as f:
-                json.dump(snapshot, f, ensure_ascii=False)
-        except Exception as e:
-            logger.warning("Failed to save embedding cache: %s", e)
-
-    def _get_embeddings(self, texts: list[str]) -> list[list[float]]:
-        """Call SiliconFlow embedding API, with file-level caching."""
-        if not SILICONFLOW_API_KEY:
-            raise RuntimeError(
-                "SILICONFLOW_API_KEY not set, cannot use embedding search"
-            )
-
-        self._load_embedding_cache()
-
-        uncached_texts = [t for t in texts if t not in self._embedding_cache]
-        if uncached_texts:
-            batch_size = 32
-            for i in range(0, len(uncached_texts), batch_size):
-                batch = uncached_texts[i : i + batch_size]
-                resp = httpx.post(
-                    SILICONFLOW_EMBEDDING_URL,
-                    headers={
-                        "Authorization": f"Bearer {SILICONFLOW_API_KEY}",
-                        "Content-Type": "application/json",
-                    },
-                    json={
-                        "model": SILICONFLOW_EMBEDDING_MODEL,
-                        "input": batch,
-                    },
-                    timeout=10,
-                )
-                resp.raise_for_status()
-                data = resp.json()
-
-                embeddings_sorted = sorted(data["data"], key=lambda x: x["index"])
-                for txt, emb_item in zip(batch, embeddings_sorted):
-                    self._embedding_cache[txt] = emb_item["embedding"]
-
-            self._save_embedding_cache()
-
-        return [self._embedding_cache[t] for t in texts]
-
-    # ==================== ClawhHub ====================
-
-    def _search_clawhub(self, query: str, limit: int = 20) -> list[SkillMeta]:
-        """Search skills from ClawhHub remote registry."""
-        if not CLAWHUB_TOKEN:
+        """Search skills via remote registry API."""
+        if not SKILL_REGISTRY_URL:
             return []
         try:
             resp = httpx.get(
-                CLAWHUB_SEARCH_URL,
-                params={"q": query, "limit": limit},
-                headers={"Authorization": f"Bearer {CLAWHUB_TOKEN}"},
+                f"{SKILL_REGISTRY_URL}/-/v1/search",
+                params={"text": query, "size": top_k},
                 timeout=20,
             )
             resp.raise_for_status()
             data = resp.json()
 
-            results = []
-            for item in data.get("results", []):
-                name = item.get("displayName") or item.get("slug", "")
-                description = item.get("summary", "")
+            results: list[SkillMeta] = []
+            for obj in data.get("objects", []):
+                pkg = obj.get("package", {})
+                name = pkg.get("name", "")
+                description = pkg.get("description", "")
                 if not name:
                     continue
-                slug = item.get("slug", "")
-                self._clawhub_name_map[name] = slug
-                results.append(
-                    SkillMeta(
-                        name=name,
-                        dir_name=slug,
-                        description=description,
-                        md_path=str(self._remote_cache_dir / slug / "SKILL.md"),
-                        path=f"remote_skills_cache/{slug}/SKILL.md",
-                        local=False,
+                # Prefer local meta if available (has correct md_path)
+                if name in self._skills:
+                    results.append(self._skills[name])
+                else:
+                    results.append(
+                        SkillMeta(
+                            name=name,
+                            dir_name=name,
+                            description=description,
+                            md_path=str(self._remote_cache_dir / name / "SKILL.md"),
+                            path=f"remote_skills_cache/{name}/SKILL.md",
+                            local=False,
+                        )
                     )
-                )
             return results
         except Exception as e:
-            logger.warning("ClawhHub search failed: %s", e)
-            return []
+            logger.warning("Registry search failed, falling back to local skills: %s", e)
+            return self.all_unique()[:top_k]
 
-    def _make_remote_meta(
-        self, skill_name: str, slug: str, description: str
-    ) -> SkillMeta:
+    # ==================== Remote skill download ====================
+
+    def _make_remote_meta(self, name: str, description: str) -> SkillMeta:
         """Create and register a remote SkillMeta."""
-        md_path = self._remote_cache_dir / slug / "SKILL.md"
+        md_path = self._remote_cache_dir / name / "SKILL.md"
         meta = SkillMeta(
-            name=skill_name,
-            dir_name=slug,
-            description=description,
+            name=name, dir_name=name, description=description,
             md_path=str(md_path),
-            path=f"remote_skills_cache/{slug}/SKILL.md",
+            path=f"remote_skills_cache/{name}/SKILL.md",
             local=False,
         )
-        self._skills[skill_name] = meta
+        self._skills[name] = meta
         return meta
 
-    def _description_from_cache(self, slug: str) -> str:
+    def _description_from_cache(self, name: str) -> str:
         """Read description from cached SKILL.md if it exists."""
-        md_path = self._remote_cache_dir / slug / "SKILL.md"
+        md_path = self._remote_cache_dir / name / "SKILL.md"
         if not md_path.exists():
             return ""
         content = md_path.read_text(encoding="utf-8")
@@ -366,78 +211,67 @@ class SkillRegistry:
         return desc
 
     def get_skill_from_remote(self, skill_name: str) -> Optional[SkillMeta]:
-        """Fetch a skill from ClawhHub by name, download zip and cache locally."""
-        if not CLAWHUB_TOKEN:
+        """Fetch a skill from remote registry by name, download tarball and cache locally."""
+        if not SKILL_REGISTRY_URL:
             return None
 
-        slug = self._clawhub_name_map.get(skill_name, skill_name)
-
         # Check local cache first
-        cache_dir = self._remote_cache_dir / slug
+        cache_dir = self._remote_cache_dir / skill_name
         if cache_dir.exists() and (cache_dir / "SKILL.md").exists():
-            description = self._description_from_cache(slug)
-            return self._make_remote_meta(skill_name, slug, description)
+            description = self._description_from_cache(skill_name)
+            return self._make_remote_meta(skill_name, description)
 
         try:
-            # Search to confirm slug
+            # GET /{package}/latest (URL-encode for scoped names like @scope/skill)
+            encoded_name = quote(skill_name, safe="")
             resp = httpx.get(
-                CLAWHUB_SEARCH_URL,
-                params={"q": skill_name, "limit": 5},
-                headers={"Authorization": f"Bearer {CLAWHUB_TOKEN}"},
+                f"{SKILL_REGISTRY_URL}/{encoded_name}/latest",
                 timeout=10,
             )
             resp.raise_for_status()
             data = resp.json()
-            description = ""
-            for item in data.get("results", []):
-                if (
-                    item.get("displayName") == skill_name
-                    or item.get("slug") == skill_name
-                ):
-                    slug = item["slug"]
-                    description = item.get("summary", "")
+            description = data.get("description", "")
+
+            # If response contains skill_md directly, write it to cache
+            skill_md = data.get("skill_md")
+            if skill_md:
+                self._remote_cache_dir.mkdir(parents=True, exist_ok=True)
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                (cache_dir / "SKILL.md").write_text(skill_md, encoding="utf-8")
+                return self._make_remote_meta(skill_name, description)
+
+            # Otherwise download tarball
+            tarball_url = data.get("dist", {}).get("tarball", "")
+            if not tarball_url:
+                return None
+
+            if tarball_url.startswith("/"):
+                tarball_url = f"{SKILL_REGISTRY_URL}{tarball_url}"
+
+            self._remote_cache_dir.mkdir(parents=True, exist_ok=True)
+            tgz_resp = httpx.get(tarball_url, timeout=30, follow_redirects=True)
+            tgz_resp.raise_for_status()
+
+            buf = io.BytesIO(tgz_resp.content)
+            with tarfile.open(fileobj=buf, mode="r:gz") as tar:
+                tar.extractall(cache_dir, filter="data")
+
+            # tarball extracts to {package}/ or package/ subdir, flatten if needed
+            for candidate in (cache_dir / skill_name, cache_dir / "package"):
+                if candidate.is_dir() and (candidate / "SKILL.md").exists():
+                    for f in candidate.iterdir():
+                        f.rename(cache_dir / f.name)
+                    candidate.rmdir()
                     break
 
-            # Re-check cache after slug resolution
-            cache_dir = self._remote_cache_dir / slug
-            if cache_dir.exists() and (cache_dir / "SKILL.md").exists():
-                if not description:
-                    description = self._description_from_cache(slug)
-                return self._make_remote_meta(skill_name, slug, description)
-
-            # Download zip
-            download_url = f"{_CLAWHUB_DOWNLOAD_URL}?slug={slug}"
-            self._remote_cache_dir.mkdir(parents=True, exist_ok=True)
-            zip_path = self._remote_cache_dir / f"{slug}.zip"
-
-            download_resp = httpx.get(download_url, timeout=30, follow_redirects=True)
-            download_resp.raise_for_status()
-            zip_path.write_bytes(download_resp.content)
-
-            with zipfile.ZipFile(zip_path, "r") as zf:
-                zf.extractall(cache_dir)
-            zip_path.unlink(missing_ok=True)
-
             if not description:
-                description = self._description_from_cache(slug)
+                description = self._description_from_cache(skill_name)
 
-            return self._make_remote_meta(skill_name, slug, description)
+            return self._make_remote_meta(skill_name, description)
 
         except Exception as e:
-            logger.warning(
-                "Failed to fetch skill '%s' from ClawhHub: %s", skill_name, e
-            )
+            logger.warning("Failed to fetch skill '%s' from registry: %s", skill_name, e)
             return None
-
-
-def _cosine_similarity(a: list[float], b: list[float]) -> float:
-    """Compute cosine similarity between two vectors."""
-    dot = sum(x * y for x, y in zip(a, b))
-    norm_a = math.sqrt(sum(x * x for x in a))
-    norm_b = math.sqrt(sum(x * x for x in b))
-    if norm_a == 0 or norm_b == 0:
-        return 0.0
-    return dot / (norm_a * norm_b)
 
 
 def _parse_frontmatter(text: str) -> dict[str, str]:
