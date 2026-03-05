@@ -1,6 +1,7 @@
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
 import * as authApi from "../api/auth"
+import { agentSocket } from "../api/socket"
 
 interface User {
   id: string
@@ -29,6 +30,7 @@ async function authAction(
   try {
     const res = await apiFn(username, password)
     set({ token: res.token, user: res.user, loading: false })
+    agentSocket?.reconnect()
   } catch (e) {
     set({ loading: false, error: (e as Error).message })
     throw e

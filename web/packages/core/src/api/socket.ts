@@ -9,17 +9,29 @@ class AgentSocket {
   private subscribedSession: string | null = null
 
   constructor(backendUrl: string) {
-    const token = useAuthStore.getState().token
     this.socket = io(backendUrl, {
       transports: ["websocket"],
-      auth: token ? { token } : undefined,
+      autoConnect: false,
+      auth: (cb) => {
+        const token = useAuthStore.getState().token
+        cb(token ? { token } : {})
+      },
     })
     this._bindStoreHandlers()
     // Wire session changes to socket subscriptions
     setOnSessionChange((sessionId) => this.subscribe(sessionId))
+    // Only connect if token is available
+    if (useAuthStore.getState().token) {
+      this.socket.connect()
+    }
 
-    // Debug connection status
-    this.socket.on("connect", () => console.log("[agent-socket] connected, id:", this.socket.id))
+    // Debug connection status; re-subscribe active session on reconnect
+    this.socket.on("connect", () => {
+      console.log("[agent-socket] connected, id:", this.socket.id)
+      if (this.subscribedSession) {
+        this.socket.emit("session:subscribe", { session_id: this.subscribedSession })
+      }
+    })
     this.socket.on("connect_error", (err) =>
       console.error("[agent-socket] connect_error:", err.message),
     )
@@ -87,7 +99,9 @@ class AgentSocket {
     })
 
     s.on("system:error", (data: { message: string }) => {
-      console.error("[agent-socket] server error:", data.message)
+      if (this.subscribedSession) {
+        useChatStore.getState().addErrorMessage(this.subscribedSession, data.message)
+      }
     })
   }
 
@@ -114,6 +128,11 @@ class AgentSocket {
 
   stop(sessionId: string) {
     this.socket.emit("chat:stop", { session_id: sessionId })
+  }
+
+  reconnect() {
+    this.socket.disconnect()
+    this.socket.connect()
   }
 
   disconnect() {

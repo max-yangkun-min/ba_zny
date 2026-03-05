@@ -11,7 +11,18 @@ interface Props {
 
 export function MessageBubble({ message, isStreaming, onAnswer, sessionStatus }: Props) {
   const isUser = message.role === "user"
+  const isError = message.role === "error"
   const isWaiting = sessionStatus === "waiting_for_input"
+
+  if (isError) {
+    return (
+      <div className="flex justify-center">
+        <div className="max-w-[85%] rounded-lg border border-[hsl(var(--destructive)/0.4)] bg-[hsl(var(--destructive)/0.1)] px-4 py-2.5 text-sm text-[hsl(var(--destructive))]">
+          {message.content}
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="flex flex-col gap-2">

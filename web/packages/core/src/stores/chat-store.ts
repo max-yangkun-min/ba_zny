@@ -31,6 +31,7 @@ interface ChatState {
     data: { tool_call_id: string; function: { name: string }; content: string },
   ) => void
   finalizeAssistantMessage: (sessionId: string, data: LlmResponseData) => void
+  addErrorMessage: (sessionId: string, content: string) => void
   setStreaming: (sessionId: string, streaming: boolean) => void
   setMessages: (sessionId: string, msgs: ChatMessage[]) => void
   clearMessages: (sessionId: string) => void
@@ -180,6 +181,14 @@ export const useChatStore = create<ChatState>()((set) => ({
         ...withMsgs(state, sessionId, finalMsgs),
         streamingText: { ...state.streamingText, [sessionId]: "" },
       }
+    })
+  },
+
+  addErrorMessage: (sessionId, content) => {
+    set((state) => {
+      const msgs = [...getMsgs(state, sessionId)]
+      msgs.push({ role: "error", content, timestamp: new Date().toISOString() })
+      return withMsgs(state, sessionId, msgs)
     })
   },
 

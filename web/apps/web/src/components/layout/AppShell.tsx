@@ -5,7 +5,6 @@ import { LeftPanel } from "./LeftPanel"
 import { RightPanel } from "./RightPanel"
 
 export function AppShell() {
-  const leftCollapsed = useUiStore((s) => s.leftPanelCollapsed)
   const rightCollapsed = useUiStore((s) => s.rightPanelCollapsed)
 
   return (
