@@ -20,8 +20,7 @@ export function MessageBubble({ message, isStreaming, onAnswer, sessionStatus }:
   const isWaiting = sessionStatus === "waiting_for_input"
   const [reasoningOpen, setReasoningOpen] = useState(false)
 
-  // Future-proof: support reasoning field when backend provides it
-  const reasoning = (message as Record<string, unknown>).reasoning as string | undefined
+  const reasoning = message.reasoning
 
   if (isError) {
     return (

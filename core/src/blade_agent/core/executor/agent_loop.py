@@ -243,6 +243,15 @@ async def agent_loop(
                     **tc.model_dump(exclude_none=True),
                 )
 
+            def _on_reasoning_delta(text: str) -> None:
+                emit(
+                    event_handler,
+                    "llm:thinking:delta",
+                    session_id,
+                    stream_id=stream_id,
+                    content=text,
+                )
+
             assistant_msg = await chat_completion(
                 client,
                 model,
@@ -253,6 +262,7 @@ async def agent_loop(
                 session_name=session_name,
                 on_delta=_on_delta,
                 on_tool_call_created=_on_tool_call_created,
+                on_reasoning_delta=_on_reasoning_delta,
             )
             emit(event_handler, "llm:content:done", session_id, stream_id=stream_id)
             history.append(assistant_msg)
@@ -288,6 +298,8 @@ async def agent_loop(
                 for k, v in assistant_msg.items()
                 if not k.startswith("_") and v is not None
             }
+            if assistant_msg.get("_reasoning"):
+                response_payload["reasoning"] = assistant_msg["_reasoning"]
             if assistant_msg.get("_usage"):
                 response_payload["usage"] = assistant_msg["_usage"]
             if assistant_msg.get("_finish_reason"):

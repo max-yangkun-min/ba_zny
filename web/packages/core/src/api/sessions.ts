@@ -23,7 +23,7 @@ export async function getSessionTasks(sessionId: string): Promise<Task[]> {
 
 export async function getSessionMessages(
   sessionId: string,
-): Promise<{ role: string; content: string; tool_calls?: unknown[] }[]> {
+): Promise<{ role: string; content: string; reasoning?: string; tool_calls?: unknown[] }[]> {
   return apiFetch(`/api/sessions/${sessionId}/messages`)
 }
 

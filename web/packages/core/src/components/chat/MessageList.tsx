@@ -6,6 +6,7 @@ import { MessageBubble } from "./MessageBubble"
 interface Props {
   messages: ChatMessage[]
   streamingText: string
+  streamingReasoning?: string
   isStreaming: boolean
   onAnswer?: (answer: string) => void
   sessionStatus?: string
@@ -14,6 +15,7 @@ interface Props {
 export function MessageList({
   messages,
   streamingText,
+  streamingReasoning,
   isStreaming,
   onAnswer,
   sessionStatus,
@@ -83,7 +85,11 @@ export function MessageList({
             ))}
             {isStreaming && (
               <MessageBubble
-                message={{ role: "assistant", content: streamingText }}
+                message={{
+                  role: "assistant",
+                  content: streamingText,
+                  ...(streamingReasoning ? { reasoning: streamingReasoning } : {}),
+                }}
                 isStreaming={true}
               />
             )}

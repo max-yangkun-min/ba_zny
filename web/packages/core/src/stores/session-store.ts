@@ -47,17 +47,23 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       // Build assistant/user messages, skipping tool result messages
       const messages = rawMsgs
         .filter((m) => m.role !== "tool")
-        .map((m) => ({
-          role: m.role as "user" | "assistant",
-          content: m.content ?? "",
-          tool_calls: (m.tool_calls as Record<string, unknown>[] | undefined)?.map((tc) => ({
-            id: (tc as { id: string }).id,
-            name: (tc as { function: { name: string } }).function.name,
-            arguments: (tc as { function: { arguments: string } }).function.arguments,
-            status: "done" as const,
-            result: undefined as string | undefined,
-          })),
-        }))
+        .map((m) => {
+          // Backend stores reasoning as `_reasoning`; map to public field
+          const reasoning =
+            m.reasoning ?? ((m as Record<string, unknown>)._reasoning as string | undefined)
+          return {
+            role: m.role as "user" | "assistant",
+            content: m.content ?? "",
+            ...(reasoning ? { reasoning } : {}),
+            tool_calls: (m.tool_calls as Record<string, unknown>[] | undefined)?.map((tc) => ({
+              id: (tc as { id: string }).id,
+              name: (tc as { function: { name: string } }).function.name,
+              arguments: (tc as { function: { arguments: string } }).function.arguments,
+              status: "done" as const,
+              result: undefined as string | undefined,
+            })),
+          }
+        })
 
       // Attach tool results to their matching tool_calls
       for (const raw of rawMsgs) {

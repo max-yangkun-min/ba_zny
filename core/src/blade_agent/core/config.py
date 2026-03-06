@@ -9,10 +9,27 @@ from openai import AsyncOpenAI
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings
 
-# Load .env from project root (blade-agent/)
-# core/src/blade_agent/core/config.py -> 5 levels up to project root
-_env_path = Path(__file__).resolve().parent.parent.parent.parent.parent / ".env"
-load_dotenv(_env_path)
+# Load .env by traversing upward from this file until we find one.
+# Uses .git as the project root boundary to avoid loading unrelated .env files
+# (.git is used instead of pyproject.toml because UV workspace members also have pyproject.toml).
+
+
+def _find_env_file() -> Path | None:
+    current = Path(__file__).resolve().parent
+    while current != current.parent:
+        candidate = current / ".env"
+        if candidate.is_file():
+            return candidate
+        # Stop after checking the git root directory
+        if (current / ".git").exists():
+            return None
+        current = current.parent
+    return None
+
+
+_env_path = _find_env_file()
+if _env_path:
+    load_dotenv(_env_path)
 
 
 class EngineConfig(BaseSettings):

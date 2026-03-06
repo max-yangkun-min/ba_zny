@@ -67,6 +67,8 @@ class AgentApp(App):
         self._is_running = False
         self._last_ctrl_c = 0.0
         self._stream_buffer = ""
+        self._reasoning_buffer = ""
+        self._reasoning_notice_shown = False
         self._last_flush_time = 0.0
         self._flush_pending = False
         self._turn_starts: dict[str, float] = {}
@@ -212,12 +214,19 @@ class AgentApp(App):
             if block:
                 block.set_result(result)
 
+        elif ev_type == "llm:thinking:delta":
+            text = p.get("content", "")
+            if text:
+                self._handle_reasoning_chunk(text)
+
         elif ev_type == "llm:content:delta":
             text = p.get("content", "")
             if text:
+                self._flush_reasoning_buffer()
                 self._handle_stream_chunk(text)
 
         elif ev_type == "llm:content:done":
+            self._flush_reasoning_buffer()
             self._flush_stream_buffer()
 
         elif ev_type == "bg:started":
@@ -274,7 +283,22 @@ class AgentApp(App):
         if self._chat_view:
             self._chat_view.auto_scroll_to_bottom()
 
+    def _handle_reasoning_chunk(self, text: str) -> None:
+        if not self._reasoning_notice_shown:
+            self._add_notice("[thinking...]")
+            self._reasoning_notice_shown = True
+        self._reasoning_buffer += text
+
+    def _flush_reasoning_buffer(self) -> None:
+        if not self._reasoning_buffer:
+            return
+        if self.verbose:
+            self._add_notice(f"[thinking] {self._reasoning_buffer}")
+        self._reasoning_buffer = ""
+        self._reasoning_notice_shown = False
+
     def _finalize_assistant_message(self) -> None:
+        self._flush_reasoning_buffer()
         if self._current_assistant_msg:
             self._current_assistant_msg.finalize()
             self._current_assistant_msg = None
@@ -544,7 +568,13 @@ class _StdoutDisplay:
         p = event.payload
         ev = event.type
 
-        if ev == "llm:content:delta":
+        if ev == "llm:thinking:delta":
+            if self.verbose:
+                text = p.get("content", "")
+                if text:
+                    sys.stdout.write(f"\033[2m{text}\033[0m")
+                    sys.stdout.flush()
+        elif ev == "llm:content:delta":
             text = p.get("content", "")
             if text:
                 sys.stdout.write(text)

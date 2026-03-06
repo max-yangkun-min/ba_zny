@@ -46,6 +46,7 @@ def _sanitize_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         needs_copy = (
             "_usage" in msg
             or "_finish_reason" in msg
+            or "_reasoning" in msg
             or msg.get("content") is None
             or (msg.get("role") == "tool" and not isinstance(msg.get("content"), str))
         )
@@ -55,6 +56,7 @@ def _sanitize_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         m = dict(msg)
         m.pop("_usage", None)
         m.pop("_finish_reason", None)
+        m.pop("_reasoning", None)
         if m.get("content") is None:
             m["content"] = ""
         if m.get("role") == "tool" and not isinstance(m.get("content"), str):
@@ -74,6 +76,7 @@ async def chat_completion(
     session_name: str = "",
     on_delta: Callable[[ChoiceDelta], None] | None = None,
     on_tool_call_created: Callable[[ChoiceDeltaToolCall], None] | None = None,
+    on_reasoning_delta: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Call chat completions API with streaming and return the assistant message dict.
 
@@ -87,6 +90,9 @@ async def chat_completion(
         "messages": _sanitize_messages(messages),
         "stream": True,
         "stream_options": {"include_usage": True},
+        # Ask providers (e.g. OpenRouter) to return reasoning/thinking tokens.
+        # Providers that don't support this field simply ignore it.
+        "extra_body": {"include_reasoning": True},
     }
     if tool_defs:
         kwargs["tools"] = tools_to_openai_schema(tool_defs)
@@ -94,12 +100,17 @@ async def chat_completion(
     if session_id:
         kwargs["extra_headers"] = {
             "Helicone-Session-Id": session_id,
-            "Helicone-Session-Path": session_path.replace("\n", " ").replace("\r", " ").encode("utf-8"),
-            "Helicone-Session-Name": session_name.replace("\n", " ").replace("\r", " ").encode("utf-8"),
+            "Helicone-Session-Path": session_path.replace("\n", " ")
+            .replace("\r", " ")
+            .encode("utf-8"),
+            "Helicone-Session-Name": session_name.replace("\n", " ")
+            .replace("\r", " ")
+            .encode("utf-8"),
         }
 
-    # Accumulate content and tool_calls from stream deltas
+    # Accumulate content, reasoning, and tool_calls from stream deltas
     content_parts: list[str] = []
+    reasoning_parts: list[str] = []
     # tool_calls indexed by position: {index: {"id": ..., "name": ..., "arguments": ...}}
     tool_calls_acc: dict[int, dict[str, str]] = {}
     usage: CompletionUsage | None = None
@@ -119,6 +130,20 @@ async def chat_completion(
 
         if choice.finish_reason:
             finish_reason = choice.finish_reason
+
+        # Reasoning content (e.g. MiniMax M2.5, DeepSeek R1)
+        # Different providers use different field names:
+        # - DeepSeek native: reasoning_content (named attribute)
+        # - OpenRouter: reasoning (in model_extra, since OpenAI SDK doesn't define it)
+        reasoning_text = getattr(delta, "reasoning_content", None)
+        if not reasoning_text and hasattr(delta, "model_extra") and delta.model_extra:
+            reasoning_text = delta.model_extra.get(
+                "reasoning"
+            ) or delta.model_extra.get("reasoning_content")
+        if reasoning_text:
+            reasoning_parts.append(reasoning_text)
+            if on_reasoning_delta:
+                on_reasoning_delta(reasoning_text)
 
         # Text content
         if delta.content:
@@ -145,7 +170,8 @@ async def chat_completion(
                                 id=acc["id"],
                                 type="function",
                                 function=ChoiceDeltaToolCallFunction(
-                                    name=acc["name"], arguments="",
+                                    name=acc["name"],
+                                    arguments="",
                                 ),
                             )
                             on_tool_call_created(snapshot)
@@ -160,7 +186,8 @@ async def chat_completion(
 
     if not full_content and not tool_calls_acc:
         logger.warning(
-            "LLM returned empty content and no tool_calls. model=%s", model,
+            "LLM returned empty content and no tool_calls. model=%s",
+            model,
         )
 
     # Build ChatCompletionMessage and serialize
@@ -181,6 +208,9 @@ async def chat_completion(
         ]
 
     # Attach metadata for consumers (stripped before sending back to API)
+    full_reasoning = "".join(reasoning_parts)
+    if full_reasoning:
+        result["_reasoning"] = full_reasoning
     if usage:
         result["_usage"] = usage.model_dump(exclude_none=True)
     if finish_reason:
@@ -204,7 +234,9 @@ def _dump_stream_debug(
 
     with path.open("a", encoding="utf-8") as f:
         f.write(f"# Stream: {session_path}\n\n")
-        f.write(f"## Chunks ({len(content_parts)} parts, {len(full_content)} chars total)\n\n")
+        f.write(
+            f"## Chunks ({len(content_parts)} parts, {len(full_content)} chars total)\n\n"
+        )
         for i, part in enumerate(content_parts):
             f.write(f"[chunk {i:03d}] ({len(part)} chars): {part!r}\n")
         f.write(f"\n## Full content\n\n```\n{full_content}\n```\n\n")

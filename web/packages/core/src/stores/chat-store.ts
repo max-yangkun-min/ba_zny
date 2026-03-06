@@ -9,6 +9,7 @@ type MsgInternal = ChatMessage & { _pending?: boolean; _turnIdx?: number }
 interface LlmResponseData {
   role: string
   content?: string | null
+  reasoning?: string | null
   tool_calls?: { id: string; function: { name: string; arguments: string } }[]
 }
 
@@ -16,12 +17,14 @@ interface ChatState {
   messages: Record<string, MsgInternal[]>
   isStreaming: Record<string, boolean>
   streamingText: Record<string, string>
+  streamingReasoning: Record<string, string>
   // Increments each time a new streaming turn starts. Used to match late tool_call events
   // to the correct assistant message even after finalizeAssistantMessage has run.
   turnIdx: Record<string, number>
 
   addUserMessage: (sessionId: string, content: string) => void
   appendDelta: (sessionId: string, content: string) => void
+  appendReasoningDelta: (sessionId: string, content: string) => void
   addPendingToolCall: (
     sessionId: string,
     data: { id: string; index: number; function: { name: string; arguments: string } },
@@ -49,6 +52,7 @@ export const useChatStore = create<ChatState>()((set) => ({
   messages: {},
   isStreaming: {},
   streamingText: {},
+  streamingReasoning: {},
   turnIdx: {},
 
   addUserMessage: (sessionId, content) => {
@@ -64,6 +68,15 @@ export const useChatStore = create<ChatState>()((set) => ({
       streamingText: {
         ...state.streamingText,
         [sessionId]: (state.streamingText[sessionId] ?? "") + content,
+      },
+    }))
+  },
+
+  appendReasoningDelta: (sessionId, content) => {
+    set((state) => ({
+      streamingReasoning: {
+        ...state.streamingReasoning,
+        [sessionId]: (state.streamingReasoning[sessionId] ?? "") + content,
       },
     }))
   },
@@ -126,6 +139,7 @@ export const useChatStore = create<ChatState>()((set) => ({
     set((state) => {
       const msgs = [...getMsgs(state, sessionId)]
       const streamingContent = state.streamingText[sessionId] ?? ""
+      const streamingReasoning = state.streamingReasoning[sessionId] ?? ""
       const currentTurnIdx = state.turnIdx[sessionId] ?? 0
 
       // Collect tool call results already received via appendToolResult
@@ -140,9 +154,11 @@ export const useChatStore = create<ChatState>()((set) => ({
 
       // Build the finalized message from server data, stamped with the current turn index
       // so that any late llm:tool_call:created events can still find and merge into it.
+      const reasoning = data.reasoning ?? streamingReasoning
       const finalMsg: MsgInternal = {
         role: "assistant",
         content: data.content ?? streamingContent ?? "",
+        ...(reasoning ? { reasoning } : {}),
         timestamp: new Date().toISOString(),
         _turnIdx: currentTurnIdx,
       }
@@ -180,6 +196,7 @@ export const useChatStore = create<ChatState>()((set) => ({
       return {
         ...withMsgs(state, sessionId, finalMsgs),
         streamingText: { ...state.streamingText, [sessionId]: "" },
+        streamingReasoning: { ...state.streamingReasoning, [sessionId]: "" },
       }
     })
   },
@@ -203,6 +220,7 @@ export const useChatStore = create<ChatState>()((set) => ({
         result.turnIdx = { ...state.turnIdx, [sessionId]: (state.turnIdx[sessionId] ?? 0) + 1 }
       } else {
         result.streamingText = { ...state.streamingText, [sessionId]: "" }
+        result.streamingReasoning = { ...state.streamingReasoning, [sessionId]: "" }
       }
       return result
     })

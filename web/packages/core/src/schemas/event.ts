@@ -20,6 +20,7 @@ export type ToolResultDone = typeof ToolResultDone.infer
 export const LlmResponseDone = type({
   role: "string",
   "content?": "string | null",
+  "reasoning?": "string | null",
   "tool_calls?": type({
     id: "string",
     function: type({ name: "string", arguments: "string" }),

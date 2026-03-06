@@ -12,6 +12,7 @@ export type ToolCallInfo = typeof ToolCallInfo.infer
 export const ChatMessage = type({
   role: "'user' | 'assistant' | 'tool' | 'error'",
   content: "string",
+  "reasoning?": "string",
   "tool_calls?": ToolCallInfo.array(),
   "timestamp?": "string",
 })

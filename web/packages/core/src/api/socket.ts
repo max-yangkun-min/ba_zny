@@ -47,6 +47,12 @@ class AgentSocket {
       }
     })
 
+    s.on("llm:thinking:delta", (data: { content: string }) => {
+      if (this.subscribedSession) {
+        useChatStore.getState().appendReasoningDelta(this.subscribedSession, data.content)
+      }
+    })
+
     s.on(
       "llm:tool_call:created",
       (data: { id: string; index: number; function: { name: string; arguments: string } }) => {

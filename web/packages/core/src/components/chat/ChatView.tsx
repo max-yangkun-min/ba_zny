@@ -4,7 +4,8 @@ import { ChatInput } from "./ChatInput"
 import { MessageList } from "./MessageList"
 
 export function ChatView({ sessionId }: { sessionId: string }) {
-  const { messages, isStreaming, streamingText, send, stop } = useChat(sessionId)
+  const { messages, isStreaming, streamingText, streamingReasoning, send, stop } =
+    useChat(sessionId)
   const session = useSessionStore((s) => s.sessions.find((ss) => ss.id === sessionId))
   const sessionStatus = session?.status
 
@@ -13,6 +14,7 @@ export function ChatView({ sessionId }: { sessionId: string }) {
       <MessageList
         messages={messages}
         streamingText={streamingText}
+        streamingReasoning={streamingReasoning}
         isStreaming={isStreaming}
         onAnswer={send}
         sessionStatus={sessionStatus}
