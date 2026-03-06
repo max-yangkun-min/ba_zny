@@ -77,7 +77,7 @@ def build_system_prompt(matched_skills: list[dict[str, str]]) -> str:
     """Build executor system prompt with matched skills injected.
 
     Args:
-        matched_skills: list of {"name": ..., "description": ..., "path": ...}
+        matched_skills: list of {"id": ..., "description": ..., "path": ...}
     """
     if not matched_skills:
         section = (
@@ -89,7 +89,7 @@ def build_system_prompt(matched_skills: list[dict[str, str]]) -> str:
         lines = ["<available_skills>"]
         for s in matched_skills:
             lines.append("  <skill>")
-            lines.append(f"    <name>{s['name']}</name>")
+            lines.append(f"    <id>{s['id']}</id>")
             lines.append(f"    <description>{s['description']}</description>")
             lines.append(f"    <location>{s['path']}</location>")
             lines.append("  </skill>")

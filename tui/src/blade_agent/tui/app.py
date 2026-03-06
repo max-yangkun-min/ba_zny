@@ -142,9 +142,9 @@ class AgentApp(App):
             self._add_notice("[plan] Plan created")
 
         elif ev_type == "skill:start":
-            self._add_notice(f"[skill] Starting: {p.get('skill_name', '')}")
+            self._add_notice(f"[skill] Starting: {p.get('skill_id', '')}")
         elif ev_type == "skill:end":
-            name = p.get("skill_name", "")
+            name = p.get("skill_id", "")
             dur = _fmt_ms(p.get("duration_ms", 0))
             ok = p.get("ok")
             result = "ok" if ok else "FAILED"

@@ -88,7 +88,11 @@ async def generate_plan(
             results = registry.search(query)
             return json.dumps(
                 [
-                    {"name": s.name, "description": s.description[:100], "path": s.path}
+                    {
+                        "id": s.remote_id or s.name,
+                        "description": s.description[:100],
+                        "path": s.path,
+                    }
                     for s in results
                 ],
                 ensure_ascii=False,
@@ -98,38 +102,33 @@ async def generate_plan(
             return json.dumps({"error": f"搜索失败: {e}"}, ensure_ascii=False)
 
     async def get_skill_content_impl(args: dict, _history: list) -> str:
-        skill_name = args.get("skill_name", "")
-        if not skill_name:
-            return json.dumps({"error": "skill_name 参数必填"}, ensure_ascii=False)
+        skill_id = args.get("skill_id", "")
+        if not skill_id:
+            return json.dumps({"error": "skill_id 参数必填"}, ensure_ascii=False)
         try:
-            # Try local first
-            if registry.has(skill_name):
-                content = registry.get_content(skill_name)
-                meta = registry.get(skill_name)
+            # Local skill: read from filesystem
+            if registry.has(skill_id):
+                meta = registry.get(skill_id)
+                if meta.local:
+                    content = registry.get_content(meta.name)
+                    return json.dumps(
+                        {
+                            "id": meta.remote_id or meta.name,
+                            "description": meta.description,
+                            "path": meta.path,
+                            "content": content,
+                        },
+                        ensure_ascii=False,
+                    )
+            # Remote skill: always fetch from API, no caching
+            content = registry.fetch_remote_content(skill_id)
+            if content:
                 return json.dumps(
-                    {
-                        "name": meta.name,
-                        "description": meta.description,
-                        "path": meta.path,
-                        "content": content,
-                    },
-                    ensure_ascii=False,
-                )
-            # Try remote
-            remote_meta = registry.get_skill_from_remote(skill_name)
-            if remote_meta:
-                content = registry.get_content(remote_meta.name)
-                return json.dumps(
-                    {
-                        "name": remote_meta.name,
-                        "description": remote_meta.description,
-                        "path": remote_meta.path,
-                        "content": content,
-                    },
+                    {"id": skill_id, "content": content},
                     ensure_ascii=False,
                 )
             return json.dumps(
-                {"error": f"Skill '{skill_name}' not found"}, ensure_ascii=False
+                {"error": f"Skill '{skill_id}' not found"}, ensure_ascii=False
             )
         except Exception as e:
             logger.error("[planner:get_skill_content] exception: %s", e)
@@ -156,9 +155,12 @@ async def generate_plan(
             parameters={
                 "type": "object",
                 "properties": {
-                    "skill_name": {"type": "string", "description": "skill 名称"},
+                    "skill_id": {
+                        "type": "string",
+                        "description": "skill ID（如 org/skill_name）",
+                    },
                 },
-                "required": ["skill_name"],
+                "required": ["skill_id"],
             },
         ),
     ]

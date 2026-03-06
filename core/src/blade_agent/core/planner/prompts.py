@@ -81,7 +81,7 @@ PLAN_AGENT_SYSTEM = """\
 
 **第一阶段：信息收集**
 1. 用不同 query 调用 search_skills 检索所有可能相关的 skill 索引
-2. 对你认为相关的 skill 调用 get_skill_content(skill_name) 获取详细内容
+2. 对你认为相关的 skill 调用 get_skill_content(skill_id) 获取详细内容
 
 **第二阶段：任务分解与输出**
 基于收集的信息，将任务分解为层级化的执行清单。
@@ -188,14 +188,21 @@ def planner_create_plan_user_msg(
             )
             parts.append(f'\n<skill_body name="{name}">\n{body}\n</skill_body>')
     else:
-        parts.append("\n未找到匹配的 Skill，请基于你自身的知识拆解任务步骤。" "每个步骤应该是一个可独立执行的子任务。")
+        parts.append(
+            "\n未找到匹配的 Skill，请基于你自身的知识拆解任务步骤。"
+            "每个步骤应该是一个可独立执行的子任务。"
+        )
 
-    parts.append(f"\n以下是各 Skill 的说明信息（仅供查阅 Skill 用途，不代表调用层级）：\n{skills_xml}")
+    parts.append(
+        f"\n以下是各 Skill 的说明信息（仅供查阅 Skill 用途，不代表调用层级）：\n{skills_xml}"
+    )
     parts.append("\n请制定执行计划。")
     return "\n".join(parts)
 
 
-def executor_user_msg(intent: str, skill_body: str, goal: str, upstream_context: str) -> str:
+def executor_user_msg(
+    intent: str, skill_body: str, goal: str, upstream_context: str
+) -> str:
     parts = [f"用户原始意图：{intent}", f"\n你的任务目标：{goal}"]
     if upstream_context:
         parts.append(f"\n上游步骤的产出（供参考）：\n{upstream_context}")
@@ -203,7 +210,6 @@ def executor_user_msg(intent: str, skill_body: str, goal: str, upstream_context:
         parts.append(f"\n你要执行的 Skill 定义：\n{skill_body}")
     parts.append("\n请围绕用户意图产出交付物。")
     return "\n".join(parts)
-
 
 
 def synthesis_user_msg(intent: str, all_results: str) -> str:

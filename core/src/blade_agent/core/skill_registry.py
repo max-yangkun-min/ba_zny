@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import io
 import logging
 import os
 import re
-import tarfile
 from pathlib import Path
 from typing import Optional
 from urllib.parse import quote
@@ -16,8 +14,8 @@ from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 
-# ==================== Skill Registry (npm-style) config ====================
-SKILL_REGISTRY_URL = os.environ.get("SKILL_REGISTRY_URL", "http://localhost:4873")
+# ==================== Skill Registry config ====================
+SKILL_REGISTRY_URL = os.environ.get("SKILL_REGISTRY_URL", "http://localhost:8765")
 
 
 class SkillMeta(BaseModel):
@@ -29,6 +27,7 @@ class SkillMeta(BaseModel):
     md_path: str  # stored as str for Pydantic serialization
     path: str = ""  # relative path like "skills/IT环境开通/SKILL.md"
     local: bool = True  # True=local, False=remote registry
+    remote_id: str = ""  # API id like "org/skill_name", used for HTTP lookups
 
 
 def _extract_skill_meta_from_content(
@@ -51,7 +50,6 @@ class SkillRegistry:
         self._skills_path = skills_path
         self._skills: dict[str, SkillMeta] = {}
         self._body_cache: dict[str, str] = {}
-        self._remote_cache_dir = skills_path.parent / "remote_skills_cache"
         self._scan()
 
     def _rel_path(self, md_path: Path, fallback: str) -> str:
@@ -181,29 +179,29 @@ class SkillRegistry:
         lines.append("</available_skills>")
         return "\n".join(lines)
 
-    # ==================== Search (delegates to remote registry) ====================
+    # ==================== Remote registry API ====================
 
     def search(self, query: str, top_k: int = 10) -> list[SkillMeta]:
-        """Search skills via remote registry API."""
+        """Search skills via remote registry API. No side effects on _skills."""
         if not SKILL_REGISTRY_URL:
             return []
         try:
             resp = httpx.get(
-                f"{SKILL_REGISTRY_URL}/-/v1/search",
-                params={"text": query, "size": top_k},
+                f"{SKILL_REGISTRY_URL}/skills/search",
+                params={"q": query, "limit": top_k},
                 timeout=20,
             )
             resp.raise_for_status()
             data = resp.json()
 
             results: list[SkillMeta] = []
-            for obj in data.get("objects", []):
-                pkg = obj.get("package", {})
-                name = pkg.get("name", "")
-                description = pkg.get("description", "")
+            for item in data.get("results", []):
+                name = item.get("name", "")
+                description = item.get("description", "")
+                remote_id = item.get("id", "")
                 if not name:
                     continue
-                # Prefer local meta if available (has correct md_path)
+                # Prefer local meta if available
                 if name in self._skills:
                     results.append(self._skills[name])
                 else:
@@ -212,9 +210,9 @@ class SkillRegistry:
                             name=name,
                             dir_name=name,
                             description=description,
-                            md_path=str(self._remote_cache_dir / name / "SKILL.md"),
-                            path=f"remote_skills_cache/{name}/SKILL.md",
+                            md_path="",
                             local=False,
+                            remote_id=remote_id,
                         )
                     )
             return results
@@ -224,94 +222,67 @@ class SkillRegistry:
             )
             return self.all_unique()[:top_k]
 
-    # ==================== Remote skill download ====================
-
-    def _make_remote_meta(self, name: str, description: str) -> SkillMeta:
-        """Create and register a remote SkillMeta."""
-        md_path = self._remote_cache_dir / name / "SKILL.md"
-        meta = SkillMeta(
-            name=name,
-            dir_name=name,
-            description=description,
-            md_path=str(md_path),
-            path=f"remote_skills_cache/{name}/SKILL.md",
-            local=False,
-        )
-        self._skills[name] = meta
-        return meta
-
-    def _description_from_cache(self, name: str) -> str:
-        """Read description from cached SKILL.md if it exists."""
-        md_path = self._remote_cache_dir / name / "SKILL.md"
-        if not md_path.exists():
-            return ""
-        content = md_path.read_text(encoding="utf-8")
-        _, desc = _extract_skill_meta_from_content(content)
-        return desc
-
-    def get_skill_from_remote(self, skill_name: str) -> Optional[SkillMeta]:
-        """Fetch a skill from remote registry by name, download tarball and cache locally."""
+    def fetch_remote_content(self, remote_id: str) -> Optional[str]:
+        """Fetch skill content from remote registry API. No caching."""
         if not SKILL_REGISTRY_URL:
             return None
-
-        # Check local cache first
-        cache_dir = self._remote_cache_dir / skill_name
-        if cache_dir.exists() and (cache_dir / "SKILL.md").exists():
-            description = self._description_from_cache(skill_name)
-            return self._make_remote_meta(skill_name, description)
-
         try:
-            # GET /{package}/latest (URL-encode for scoped names like @scope/skill)
-            encoded_name = quote(skill_name, safe="")
+            encoded_path = quote(remote_id, safe="/")
             resp = httpx.get(
-                f"{SKILL_REGISTRY_URL}/{encoded_name}/latest",
+                f"{SKILL_REGISTRY_URL}/skills/{encoded_path}",
+                timeout=10,
+            )
+            resp.raise_for_status()
+            return resp.json().get("content")
+        except Exception as e:
+            logger.warning("Failed to fetch skill '%s': %s", remote_id, e)
+            return None
+
+    def download_skill(self, remote_id: str, dest_dir: Path) -> Optional[SkillMeta]:
+        """Download skill from remote registry and save to dest_dir.
+
+        Writes to dest_dir/{name}/SKILL.md and registers in _skills.
+        Used by fork to download into session directory.
+        """
+        if not SKILL_REGISTRY_URL:
+            return None
+        try:
+            encoded_path = quote(remote_id, safe="/")
+            resp = httpx.get(
+                f"{SKILL_REGISTRY_URL}/skills/{encoded_path}",
                 timeout=10,
             )
             resp.raise_for_status()
             data = resp.json()
+            name = data.get("name", remote_id.rsplit("/", 1)[-1])
             description = data.get("description", "")
+            content = data.get("content", "")
+            remote_id = data.get("id", remote_id)
 
-            # If response contains skill_md directly, write it to cache
-            skill_md = data.get("skill_md")
-            if skill_md:
-                self._remote_cache_dir.mkdir(parents=True, exist_ok=True)
-                cache_dir.mkdir(parents=True, exist_ok=True)
-                (cache_dir / "SKILL.md").write_text(skill_md, encoding="utf-8")
-                return self._make_remote_meta(skill_name, description)
-
-            # Otherwise download tarball
-            tarball_url = data.get("dist", {}).get("tarball", "")
-            if not tarball_url:
+            if not content:
+                logger.warning("Skill '%s' has no content", remote_id)
                 return None
 
-            if tarball_url.startswith("/"):
-                tarball_url = f"{SKILL_REGISTRY_URL}{tarball_url}"
+            skill_dir = dest_dir / name
+            skill_dir.mkdir(parents=True, exist_ok=True)
+            md_path = skill_dir / "SKILL.md"
+            md_path.write_text(content, encoding="utf-8")
 
-            self._remote_cache_dir.mkdir(parents=True, exist_ok=True)
-            tgz_resp = httpx.get(tarball_url, timeout=30, follow_redirects=True)
-            tgz_resp.raise_for_status()
-
-            buf = io.BytesIO(tgz_resp.content)
-            with tarfile.open(fileobj=buf, mode="r:gz") as tar:
-                tar.extractall(cache_dir, filter="data")
-
-            # tarball extracts to {package}/ or package/ subdir, flatten if needed
-            for candidate in (cache_dir / skill_name, cache_dir / "package"):
-                if candidate.is_dir() and (candidate / "SKILL.md").exists():
-                    for f in candidate.iterdir():
-                        f.rename(cache_dir / f.name)
-                    candidate.rmdir()
-                    break
-
-            if not description:
-                description = self._description_from_cache(skill_name)
-
-            return self._make_remote_meta(skill_name, description)
-
-        except Exception as e:
-            logger.warning(
-                "Failed to fetch skill '%s' from registry: %s", skill_name, e
+            meta = SkillMeta(
+                name=name,
+                dir_name=name,
+                description=description,
+                md_path=str(md_path),
+                path=str(md_path.relative_to(dest_dir.parent)),
+                local=False,
+                remote_id=remote_id,
             )
+            self._skills[name] = meta
+            if remote_id:
+                self._skills[remote_id] = meta
+            return meta
+        except Exception as e:
+            logger.warning("Failed to download skill '%s': %s", remote_id, e)
             return None
 
 

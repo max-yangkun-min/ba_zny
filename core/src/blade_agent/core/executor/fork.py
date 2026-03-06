@@ -75,7 +75,7 @@ def _dump_tool_results_to_files(
 
 
 def _build_summary_message(
-    skill_name: str, task: str, plan_content: str, tool_summaries: list[dict[str, str]]
+    skill_id: str, task: str, plan_content: str, tool_summaries: list[dict[str, str]]
 ) -> str:
     fork_summaries = [s for s in tool_summaries if s["tool_name"] == "Agent"]
     regular_summaries = [s for s in tool_summaries if s["tool_name"] != "Agent"]
@@ -95,7 +95,7 @@ def _build_summary_message(
         for s in fork_summaries:
             try:
                 fork_args = json.loads(s["arguments"])
-                forked_skill = fork_args.get("skill_name", "unknown")
+                forked_skill = fork_args.get("skill_id", "unknown")
             except (json.JSONDecodeError, AttributeError):
                 forked_skill = "unknown"
             lines.append(f"- [{forked_skill}] completed, output: `{s['result_file']}`")
@@ -116,7 +116,7 @@ def _build_summary_message(
 
     lines.extend(["---", "", "# Your Task", ""])
     lines.append(
-        f"You are spawned to execute skill [{skill_name}]. Focus on this skill only."
+        f"You are spawned to execute skill [{skill_id}]. Focus on this skill only."
     )
     lines.append("")
 
@@ -147,29 +147,33 @@ def make_fork_impl(
     """Create fork tool definition and implementation."""
 
     async def fork_impl(args: dict, parent_history: list[dict[str, Any]]) -> str:
-        skill_name = args.get("skill_name", "")
+        skill_id = args.get("skill_id", "")
         task = args.get("task", "")
-        fork_loop_name = f"{skill_name}:{uuid.uuid4().hex[:6]}"
+        fork_loop_name = f"{skill_id}:{uuid.uuid4().hex[:6]}"
 
         if depth >= MAX_FORK_DEPTH:
             return f"[FORK] Max depth ({MAX_FORK_DEPTH}) reached."
 
-        try:
-            skill_meta = registry.get(skill_name)
-        except KeyError as e:
-            return str(e)
+        # Resolve skill: local first, then download remote to session dir
+        if registry.has(skill_id):
+            skill_meta = registry.get(skill_id)
+        else:
+            skills_dir = sandbox_root / ".agent" / "skills"
+            skill_meta = registry.download_skill(skill_id, skills_dir)
+            if not skill_meta:
+                return f"Skill '{skill_id}' not found."
 
         if skill_meta.dir_name == current_skill_dir:
-            return f"[FORK] Cannot fork yourself ('{skill_name}')."
+            return f"[FORK] Cannot fork yourself ('{skill_id}')."
 
-        emit(event_handler, "skill:start", session_id, skill_name=skill_name, task=task)
+        emit(event_handler, "skill:start", session_id, skill_id=skill_id, task=task)
 
         child_session_path = f"{session_path}/skill:{skill_meta.dir_name}"
         agent_id = f"fork-{skill_meta.dir_name}-{uuid.uuid4().hex[:6]}"
 
         child_log: ConversationLog | None = None
         if conversation_log:
-            child_log = conversation_log.create_subagent(agent_id, skill_name)
+            child_log = conversation_log.create_subagent(agent_id, skill_id)
 
         # Save parent context to files
         ctx_dir = sandbox_root / ".agent" / "fork_ctx" / skill_meta.dir_name
@@ -178,7 +182,7 @@ def make_fork_impl(
             parent_history, ctx_dir, sandbox_root
         )
 
-        skill_content = registry.get_content(skill_name)
+        skill_content = registry.get_content(skill_meta.name)
 
         # Connect MCP client for this skill's tools
         mcp_client: McpClient | None = None
@@ -241,7 +245,7 @@ def make_fork_impl(
 
         # Build child messages with pre-injected SKILL.md
         summary_msg = _build_summary_message(
-            skill_name, task, plan_content, tool_summaries
+            skill_id, task, plan_content, tool_summaries
         )
         init_call_id = f"call_{uuid.uuid4().hex[:24]}"
 
@@ -289,7 +293,7 @@ def make_fork_impl(
                 session_name=session_name,
                 loop_name=fork_loop_name,
                 conversation_log=child_log,
-                stream_id=f"fork:{skill_name}",
+                stream_id=f"fork:{skill_id}",
             )
             output = output or "(no output)"
             duration_ms = int((time.monotonic() - t0) * 1000)
@@ -297,7 +301,7 @@ def make_fork_impl(
                 event_handler,
                 "skill:end",
                 session_id,
-                skill_name=skill_name,
+                skill_id=skill_id,
                 ok=True,
                 duration_ms=duration_ms,
             )
@@ -308,12 +312,12 @@ def make_fork_impl(
                 event_handler,
                 "skill:end",
                 session_id,
-                skill_name=skill_name,
+                skill_id=skill_id,
                 ok=False,
                 duration_ms=duration_ms,
                 error=str(e),
             )
-            return f"[FORK] '{skill_name}' failed: {e}"
+            return f"[FORK] '{skill_id}' failed: {e}"
         finally:
             if mcp_client:
                 await mcp_client.close()
@@ -324,13 +328,16 @@ def make_fork_impl(
         parameters={
             "type": "object",
             "properties": {
-                "skill_name": {"type": "string", "description": "Skill name"},
+                "skill_id": {
+                    "type": "string",
+                    "description": "Skill ID (e.g. org/skill_id)",
+                },
                 "task": {
                     "type": "string",
                     "description": "Task instructions for the child agent",
                 },
             },
-            "required": ["skill_name"],
+            "required": ["skill_id"],
         },
     )
 
