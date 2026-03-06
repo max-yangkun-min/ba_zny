@@ -13,7 +13,7 @@ export {
 } from "./schemas/event"
 
 // API
-export { configureClient, getBaseUrl, apiFetch } from "./api/client"
+export { configureClient, getBaseUrl, apiFetch, apiFetchText } from "./api/client"
 export * as sessionsApi from "./api/sessions"
 export * as authApi from "./api/auth"
 export { initSocket, getSocket, agentSocket } from "./api/socket"

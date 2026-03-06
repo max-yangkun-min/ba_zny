@@ -26,3 +26,19 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
   }
   return res.json()
 }
+
+export async function apiFetchText(path: string, init?: RequestInit): Promise<string> {
+  const token = useAuthStore.getState().token
+  const headers: Record<string, string> = {
+    ...((init?.headers as Record<string, string>) ?? {}),
+  }
+  if (token) {
+    headers.Authorization = `Bearer ${token}`
+  }
+  const res = await fetch(`${baseUrl}${path}`, { ...init, headers })
+  if (!res.ok) {
+    const body = await res.text()
+    throw new Error(`API ${res.status}: ${body}`)
+  }
+  return res.text()
+}

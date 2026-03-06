@@ -687,15 +687,42 @@ def make_bash_tools(
     return tool_defs, tool_impls
 
 
+_IMAGE_EXTS = frozenset(
+    (".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".svg")
+)
+
+
+def _infer_content_type(file_path: Path) -> str:
+    """Infer preview content type from file extension."""
+    ext = file_path.suffix.lower()
+    if ext in _IMAGE_EXTS:
+        return "image"
+    if ext == ".pdf":
+        return "pdf"
+    if ext in (".md", ".markdown"):
+        return "markdown"
+    if ext in (".html", ".htm"):
+        return "html"
+    return "file"
+
+
+def _is_binary(content_type: str) -> bool:
+    return content_type in ("image", "pdf")
+
+
 def make_builtin_tools(
     skills_path: Path,
     sandbox_root: Path,
+    event_handler: EventHandler | None = None,
+    session_id: str = "",
 ) -> tuple[list[ToolDef], dict[str, Any]]:
     """Create built-in tool definitions and implementations.
 
     Args:
         skills_path: Path to skills directory (for Read with skill paths)
         sandbox_root: Root directory for Read/Write (typically workspace/{session_id}/)
+        event_handler: Optional event handler for artifact events.
+        session_id: Current session ID for events.
     """
 
     async def read_impl(args: dict, _history: list) -> str:
@@ -734,6 +761,16 @@ def make_builtin_tools(
             return f"错误: 不能写入目录: {p}"
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8")
+        content_type = _infer_content_type(p)
+        emit(
+            event_handler,
+            "artifact:created",
+            session_id,
+            file_path=str(p),
+            content_type=content_type,
+            title=p.name,
+            content="" if _is_binary(content_type) else content,
+        )
         return f"已写入 {len(content)} 字符到 {p}"
 
     async def edit_impl(args: dict, _history: list) -> str:
@@ -770,6 +807,18 @@ def make_builtin_tools(
         new_normalized = new_string.replace("\r\n", "\n")
         result = normalized.replace(old_normalized, new_normalized, 1)
         p.write_text(result, encoding="utf-8")
+        content_type = _infer_content_type(p)
+        emit(
+            event_handler,
+            "artifact:updated",
+            session_id,
+            file_path=str(p),
+            content_type=content_type,
+            title=p.name,
+            content="" if _is_binary(content_type) else result,
+            old_string=old_normalized,
+            new_string=new_normalized,
+        )
         return f"已替换 {len(old_normalized)} 字符为 {len(new_normalized)} 字符。[checksum: {_checksum(result)}]"
 
     async def ask_user_impl(args: dict, _history: list) -> str:

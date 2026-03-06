@@ -3,6 +3,9 @@ import { useAuthStore } from "../stores/auth-store"
 import { useChatStore } from "../stores/chat-store"
 import { setOnSessionChange, useSessionStore } from "../stores/session-store"
 import { useTaskStore } from "../stores/task-store"
+import type { PreviewTarget } from "../stores/ui-store"
+import { useUiStore } from "../stores/ui-store"
+import { getBaseUrl } from "./client"
 
 class AgentSocket {
   private socket: Socket
@@ -109,6 +112,51 @@ class AgentSocket {
         useChatStore.getState().addErrorMessage(this.subscribedSession, data.message)
       }
     })
+
+    const handleArtifact = (data: {
+      file_path: string
+      content_type: string
+      title: string
+      content: string
+      old_string?: string
+      new_string?: string
+    }) => {
+      if (!this.subscribedSession) return
+      const typeMap: Record<string, PreviewTarget["type"]> = {
+        file: "file",
+        markdown: "markdown",
+        html: "html",
+        image: "image",
+        pdf: "pdf",
+      }
+      const type = typeMap[data.content_type] ?? "file"
+      // For binary types (image/pdf), construct API URL instead of using content
+      let content = data.content
+      if (type === "image" || type === "pdf") {
+        const sessionId = this.subscribedSession
+        const encodedPath = encodeURIComponent(data.file_path)
+        content = `${getBaseUrl()}/api/sessions/${sessionId}/files/${encodedPath}`
+      }
+      const target: PreviewTarget = { type, content, title: data.title, key: data.file_path }
+      useUiStore.getState().pushArtifact(target)
+    }
+
+    s.on("artifact:created", handleArtifact)
+    s.on("artifact:updated", (data) => {
+      if (!this.subscribedSession) return
+      if (data.old_string != null && data.new_string != null) {
+        // For edits, push a diff view
+        useUiStore.getState().pushArtifact({
+          type: "diff",
+          content: data.new_string,
+          oldContent: data.old_string,
+          title: data.title,
+          key: data.file_path,
+        })
+      } else {
+        handleArtifact(data)
+      }
+    })
   }
 
   subscribe(sessionId: string) {
@@ -116,6 +164,8 @@ class AgentSocket {
       this.socket.emit("session:unsubscribe", { session_id: this.subscribedSession })
     }
     this.subscribedSession = sessionId
+    // Clear artifacts from previous session
+    useUiStore.getState().clearArtifacts()
     this.socket.emit("session:subscribe", { session_id: sessionId })
   }
 

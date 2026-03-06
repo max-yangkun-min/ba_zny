@@ -1,8 +1,11 @@
-"""Session routes: CRUD + checkpoints + rewind."""
+"""Session routes: CRUD + checkpoints + rewind + file read."""
 
 from __future__ import annotations
 
+import mimetypes
+
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel
 
 from blade_agent.server.deps import get_current_user_id, get_engine
@@ -26,7 +29,9 @@ def list_sessions(user_id: str = Depends(get_current_user_id)):
 
 
 @router.post("")
-def create_session(body: CreateSessionRequest, user_id: str = Depends(get_current_user_id)):
+def create_session(
+    body: CreateSessionRequest, user_id: str = Depends(get_current_user_id)
+):
     engine = get_engine()
     session_id = engine.create_session(body.intent, user_id=user_id)
     return {"session_id": session_id}
@@ -59,3 +64,34 @@ async def rewind(
 ):
     engine = get_engine()
     return await engine.rewind(session_id, body.checkpoint_id)
+
+
+@router.get("/{session_id}/files/{file_path:path}")
+def read_file(
+    session_id: str, file_path: str, user_id: str = Depends(get_current_user_id)
+):
+    """Read a file from a session's sandbox directory."""
+    engine = get_engine()
+    session = engine.get_session(session_id)
+    if not session:
+        raise HTTPException(404, "Session not found")
+    if session.user_id != user_id:
+        raise HTTPException(403, "Access denied")
+    sandbox = engine.get_session_sandbox(session_id)
+    resolved = (sandbox / file_path).resolve()
+    # Prevent path traversal outside sandbox
+    try:
+        resolved.relative_to(sandbox.resolve())
+    except ValueError:
+        raise HTTPException(403, "Access denied")
+    if not resolved.exists() or resolved.is_dir():
+        raise HTTPException(404, "File not found")
+    # Serve binary files (images, PDF) as FileResponse
+    mime, _ = mimetypes.guess_type(str(resolved))
+    if mime and (mime.startswith("image/") or mime == "application/pdf"):
+        return FileResponse(resolved, media_type=mime)
+    try:
+        content = resolved.read_text(encoding="utf-8")
+    except (UnicodeDecodeError, ValueError):
+        return FileResponse(resolved, media_type=mime or "application/octet-stream")
+    return PlainTextResponse(content)

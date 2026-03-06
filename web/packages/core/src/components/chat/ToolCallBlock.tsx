@@ -1,7 +1,10 @@
 import { Check, ChevronRight, Loader2, X } from "lucide-react"
 import { useState } from "react"
+import { apiFetchText, getBaseUrl } from "../../api/client"
 import { cn } from "../../lib/utils"
 import type { ToolCallInfo } from "../../schemas/message"
+import { useSessionStore } from "../../stores/session-store"
+import { useUiStore } from "../../stores/ui-store"
 import { AskUserQuestionBlock, parseAskUserQuestion } from "./AskUserQuestionBlock"
 
 const TOOL_NAME_MAP: Record<string, string> = {
@@ -20,8 +23,73 @@ const TOOL_NAME_MAP: Record<string, string> = {
   sync_plan_task: "同步任务",
 }
 
+/** Tools that have a file_path in their arguments */
+const FILE_TOOLS = new Set(["Read", "Write", "Edit"])
+
 function displayToolName(name: string): string {
   return TOOL_NAME_MAP[name] ?? name
+}
+
+function extractFilePath(toolName: string, argsStr: string): string | null {
+  if (!FILE_TOOLS.has(toolName)) return null
+  try {
+    const args = JSON.parse(argsStr)
+    return args.file_path ?? null
+  } catch {
+    return null
+  }
+}
+
+function FilePathLink({ filePath }: { filePath: string }) {
+  const sessionId = useSessionStore((s) => s.activeSessionId)
+  const pushArtifact = useUiStore((s) => s.pushArtifact)
+
+  const fileName = filePath.split("/").pop() ?? filePath
+
+  const handleClick = async () => {
+    if (!sessionId) return
+    const ext = fileName.split(".").pop()?.toLowerCase() ?? ""
+    const imgExts = ["png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "bmp"]
+    const fileUrl = `${getBaseUrl()}/api/sessions/${sessionId}/files/${encodeURIComponent(filePath)}`
+
+    // Image: open directly with API URL
+    if (imgExts.includes(ext)) {
+      pushArtifact({ type: "image", content: fileUrl, title: fileName, key: filePath })
+      return
+    }
+    // PDF: open in iframe with API URL
+    if (ext === "pdf") {
+      pushArtifact({ type: "pdf", content: fileUrl, title: fileName, key: filePath })
+      return
+    }
+    // Text files: fetch content
+    try {
+      const content = await apiFetchText(
+        `/api/sessions/${sessionId}/files/${encodeURIComponent(filePath)}`,
+      )
+      const mdExts = ["md", "markdown"]
+      const htmlExts = ["html", "htm"]
+
+      let type: "file" | "markdown" | "html" = "file"
+      if (mdExts.includes(ext)) type = "markdown"
+      else if (htmlExts.includes(ext)) type = "html"
+
+      pushArtifact({ type, content, title: fileName, key: filePath })
+    } catch {
+      // Silently fail -- file may not exist in sandbox
+    }
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={handleClick}
+      className="inline-flex items-center gap-1 text-blue-400 hover:text-blue-300 hover:underline cursor-pointer font-mono"
+      title={`Preview ${filePath}`}
+    >
+      {fileName}
+    </button>
+  )
 }
 
 interface Props {
@@ -40,6 +108,8 @@ export function ToolCallBlock({ toolCall, onAnswer, answered }: Props) {
       return <AskUserQuestionBlock data={askData} answered={!!answered} onAnswer={onAnswer} />
     }
   }
+
+  const filePath = extractFilePath(toolCall.name, toolCall.arguments)
 
   const statusBadge =
     toolCall.status === "pending" ? (
@@ -77,6 +147,11 @@ export function ToolCallBlock({ toolCall, onAnswer, answered }: Props) {
         <span className="font-medium text-[hsl(var(--primary))]">
           {displayToolName(toolCall.name)}
         </span>
+        {filePath && (
+          <span className="ml-1 text-[hsl(var(--muted-foreground))]">
+            <FilePathLink filePath={filePath} />
+          </span>
+        )}
       </button>
       {expanded && (
         <div className="border-t border-[hsl(var(--border))] px-3 py-2">

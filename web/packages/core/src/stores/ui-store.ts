@@ -1,9 +1,13 @@
 import { create } from "zustand"
 
 export interface PreviewTarget {
-  type: "file" | "markdown" | "image" | "url"
+  type: "file" | "markdown" | "image" | "url" | "html" | "diff" | "pdf"
   content: string
   title?: string
+  /** Stable identity key for tab deduplication (e.g. file_path). Falls back to title. */
+  key?: string
+  /** For diff type: the old content before edit */
+  oldContent?: string
 }
 
 interface UiState {
@@ -11,13 +15,25 @@ interface UiState {
   rightPanelSize: number
   leftPanelCollapsed: boolean
   rightPanelCollapsed: boolean
-  previewTarget: PreviewTarget | null
+  /** All open artifact tabs */
+  artifacts: PreviewTarget[]
+  /** Index of the active tab (-1 if none) */
+  activeArtifactIndex: number
   theme: "light" | "dark" | "system"
 
   setLeftPanelSize: (size: number) => void
   setRightPanelSize: (size: number) => void
   toggleLeftPanel: () => void
   toggleRightPanel: () => void
+  /** Add or update an artifact tab (matched by title). Opens the panel automatically. */
+  pushArtifact: (target: PreviewTarget) => void
+  /** Switch to a tab by index */
+  setActiveArtifact: (index: number) => void
+  /** Close a tab by index */
+  closeArtifact: (index: number) => void
+  /** Close all tabs and collapse panel */
+  clearArtifacts: () => void
+  /** Legacy single-target setter for backwards compat */
   setPreviewTarget: (target: PreviewTarget | null) => void
   setTheme: (theme: "light" | "dark" | "system") => void
 }
@@ -27,14 +43,54 @@ export const useUiStore = create<UiState>()((set) => ({
   rightPanelSize: 25,
   leftPanelCollapsed: false,
   rightPanelCollapsed: true,
-  previewTarget: null,
+  artifacts: [],
+  activeArtifactIndex: -1,
   theme: "system",
 
   setLeftPanelSize: (size) => set({ leftPanelSize: size }),
   setRightPanelSize: (size) => set({ rightPanelSize: size }),
   toggleLeftPanel: () => set((s) => ({ leftPanelCollapsed: !s.leftPanelCollapsed })),
   toggleRightPanel: () => set((s) => ({ rightPanelCollapsed: !s.rightPanelCollapsed })),
+
+  pushArtifact: (target) =>
+    set((s) => {
+      const targetKey = target.key ?? target.title
+      const existing = s.artifacts.findIndex((a) => targetKey && (a.key ?? a.title) === targetKey)
+      if (existing >= 0) {
+        // Update existing tab
+        const updated = [...s.artifacts]
+        updated[existing] = target
+        return { artifacts: updated, activeArtifactIndex: existing, rightPanelCollapsed: false }
+      }
+      const next = [...s.artifacts, target]
+      return { artifacts: next, activeArtifactIndex: next.length - 1, rightPanelCollapsed: false }
+    }),
+
+  setActiveArtifact: (index) => set({ activeArtifactIndex: index }),
+
+  closeArtifact: (index) =>
+    set((s) => {
+      const next = s.artifacts.filter((_, i) => i !== index)
+      let nextActive = s.activeArtifactIndex
+      if (next.length === 0) {
+        return { artifacts: [], activeArtifactIndex: -1, rightPanelCollapsed: true }
+      }
+      if (index <= nextActive) {
+        nextActive = Math.max(0, nextActive - 1)
+      }
+      return { artifacts: next, activeArtifactIndex: nextActive }
+    }),
+
+  clearArtifacts: () => set({ artifacts: [], activeArtifactIndex: -1, rightPanelCollapsed: true }),
+
   setPreviewTarget: (target) =>
-    set({ previewTarget: target, rightPanelCollapsed: target === null }),
+    set(() => {
+      if (target === null) {
+        return { artifacts: [], activeArtifactIndex: -1, rightPanelCollapsed: true }
+      }
+      // Push as single artifact
+      return { artifacts: [target], activeArtifactIndex: 0, rightPanelCollapsed: false }
+    }),
+
   setTheme: (theme) => set({ theme }),
 }))

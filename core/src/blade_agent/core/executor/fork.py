@@ -209,7 +209,12 @@ def make_fork_impl(
             bg_manager=bg_manager,
         )
 
-        builtin_defs, builtin_impls = make_builtin_tools(skills_path, sandbox_root)
+        builtin_defs, builtin_impls = make_builtin_tools(
+            skills_path,
+            sandbox_root,
+            event_handler=event_handler,
+            session_id=session_id,
+        )
         all_tool_defs = mcp_tool_defs + [child_fork_def] + builtin_defs
         all_builtins = {**builtin_impls, "Agent": child_fork_impl}
 

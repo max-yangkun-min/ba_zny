@@ -200,7 +200,12 @@ class Engine:
         t0 = time.monotonic()
         try:
             sandbox = session_dir
-            builtin_defs, builtin_impls = make_builtin_tools(self._skills_path, sandbox)
+            builtin_defs, builtin_impls = make_builtin_tools(
+                self._skills_path,
+                sandbox,
+                event_handler=self._event_handler,
+                session_id=session_id,
+            )
             fork_def, fork_impl = make_fork_impl(
                 self._profile,
                 self._registry,
@@ -411,3 +416,7 @@ class Engine:
 
     def get_session(self, session_id: str) -> SessionInfo | None:
         return self._index.get(session_id)
+
+    def get_session_sandbox(self, session_id: str) -> Path:
+        """Return the sandbox directory for a session."""
+        return self._workspace / session_id
