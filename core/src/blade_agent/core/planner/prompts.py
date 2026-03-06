@@ -91,21 +91,21 @@ PLAN_AGENT_SYSTEM = """\
 使用 Markdown checkbox 格式，按层级缩进组织任务步骤：
 
 ```markdown
-- [ ] [一级步骤内容] (skill.md路径)
-    - [ ] [二级步骤内容] (skill.md路径)
+- [ ] [一级步骤内容] (skill_name)
+    - [ ] [二级步骤内容] (skill_name)
         - [ ] [三级步骤内容] (无)
-        - [ ] [三级步骤内容] (skill.md路径)
+        - [ ] [三级步骤内容] (skill_name)
     - [ ] [二级步骤内容] (无)
 - [ ] [一级步骤内容] (无)
-    - [ ] [二级步骤内容] (skill.md路径)
+    - [ ] [二级步骤内容] (skill_name)
 ```
 
 ### 格式说明
 
 1. **checkbox 格式**：每一行以 `- [ ]` 开头
 2. **步骤内容**：用方括号包裹，简洁描述该步骤要做什么
-3. **skill 路径**：紧跟在步骤后，用圆括号包裹
-   - 如果该步骤使用 skill，填写完整路径（如 `(skills/IT环境开通/SKILL.md)`）
+3. **skill 名称**：紧跟在步骤后，用圆括号包裹
+   - 如果该步骤使用 skill，填写 skill 名称（如 `(IT环境开通)` 或 `(@org/reviewer)`）
    - 如果不使用 skill，填写 `(无)`
 4. **层级缩进**：使用 4 个空格表示一个层级
    - 第一级：任务的主要阶段
@@ -116,11 +116,11 @@ PLAN_AGENT_SYSTEM = """\
 ## 重要约束
 
 1. **必须先调用工具收集信息**，再生成最终输出
-2. **Skill 路径必须真实**：
-   - 使用 search_skills / get_skill_content 返回的实际路径（path 字段）
+2. **Skill 名称必须真实**：
+   - 使用 search_skills / get_skill_content 返回的实际 name 字段
    - 如果步骤不需要 skill，填 `(无)`
 3. **每个步骤只对应一个 skill**：
-   - 一个 checkbox 项最多关联 1 个 skill 文件
+   - 一个 checkbox 项最多关联 1 个 skill
    - 如果需要多个 skill，分成多个 checkbox 项
 4. **层级结构清晰**
 
@@ -129,19 +129,19 @@ PLAN_AGENT_SYSTEM = """\
 正确：
 ```markdown
 - [ ] [信息收集阶段] (无)
-    - [ ] [搜索目标公司基本信息] (skills/war_research/search_entity.md)
-    - [ ] [获取公司财报数据] (skills/finance/get_report.md)
+    - [ ] [搜索目标公司基本信息] (search_entity)
+    - [ ] [获取公司财报数据] (get_report)
         - [ ] [下载最新年报] (无)
         - [ ] [提取关键财务指标] (无)
 - [ ] [数据分析阶段] (无)
-    - [ ] [分析竞争格局] (skills/analysis/competitor_analysis.md)
+    - [ ] [分析竞争格局] (competitor_analysis)
     - [ ] [生成分析报告] (无)
 ```
 
 错误（禁止）：
 ```markdown
-- [ ] [收集情报] (skill_a.md, skill_b.md)  ← 错误！一个步骤关联了多个 skill
-- [ ] 没有方括号的步骤 (无)  ← 错误！步骤描述必须用方括号包裹
+- [ ] [收集情报] (skill_a, skill_b)  <- 错误！一个步骤关联了多个 skill
+- [ ] 没有方括号的步骤 (无)  <- 错误！步骤描述必须用方括号包裹
 ```\
 """
 
@@ -158,7 +158,7 @@ def plan_agent_user_msg(intent: str) -> str:
 1. 先收集 skill 信息（调用 search_skills、get_skill_content）
 2. 然后按格式输出执行步骤
 
-注意：必须先完成信息收集，skill 路径只能使用实际存在的路径。"""
+注意：必须先完成信息收集，skill 名称只能使用实际存在的名称。"""
 
 
 def analyze_intent_user_msg(intent: str, skills_xml: str) -> str:

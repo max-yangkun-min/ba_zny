@@ -11,20 +11,6 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 
-def _extract_skill_name_from_path(skill_path: str) -> str:
-    """Extract skill dir_name from a path like 'skills/IT环境开通/SKILL.md'.
-
-    Returns the directory component (e.g. 'IT环境开通'), or the path as-is if
-    it doesn't match the expected pattern.
-    """
-    # Handle paths like "skills/IT环境开通/SKILL.md" or "remote_skills_cache/slug/SKILL.md"
-    parts = skill_path.replace("\\", "/").split("/")
-    # Find the parent directory of the .md file
-    if len(parts) >= 2:
-        return parts[-2]
-    return skill_path
-
-
 class TaskStatus(str, Enum):
     PENDING = "pending"
     IN_PROGRESS = "in_progress"
@@ -43,7 +29,9 @@ class Task:
     result_summary: str = ""
 
     def is_blocked(self, done_ids: set[str]) -> bool:
-        return bool(self.depends_on) and not all(dep in done_ids for dep in self.depends_on)
+        return bool(self.depends_on) and not all(
+            dep in done_ids for dep in self.depends_on
+        )
 
 
 class TaskTracker:
@@ -83,9 +71,9 @@ class TaskTracker:
         lines = plan_md.strip().split("\n")
 
         # Regex for new format: "- [ ] [description] (path_or_无)"
-        new_fmt_re = re.compile(r'^(\s*)- \[ \] \[(.+?)\]\s*\((.+?)\)\s*$')
+        new_fmt_re = re.compile(r"^(\s*)- \[ \] \[(.+?)\]\s*\((.+?)\)\s*$")
         # Regex for old format: "- [ ] description [[SkillName]]"
-        old_fmt_re = re.compile(r'^(\s*)- \[ \] (.+)$')
+        old_fmt_re = re.compile(r"^(\s*)- \[ \] (.+)$")
 
         task_count = 0
         # Stack: (indent_level, task_id) for building dependencies
@@ -105,10 +93,11 @@ class TaskTracker:
                 goal = m_new.group(2).strip()
                 skill_path = m_new.group(3).strip()
                 if skill_path != "无":
-                    # Extract skill dir_name from path like "skills/IT环境开通/SKILL.md"
-                    skill_name = _extract_skill_name_from_path(skill_path)
-                    if skill_name:
-                        skills = [skill_name]
+                    # Normalize old path format (skills/xxx/SKILL.md -> xxx)
+                    if skill_path.endswith(".md") and "/" in skill_path:
+                        parts = skill_path.replace("\\", "/").split("/")
+                        skill_path = parts[-2] if len(parts) >= 2 else skill_path
+                    skills = [skill_path]
             else:
                 # Try old format
                 m_old = old_fmt_re.match(line)
@@ -116,8 +105,8 @@ class TaskTracker:
                     continue
                 indent_str = m_old.group(1)
                 content = m_old.group(2).strip()
-                skills = re.findall(r'\[\[([^\]]+)\]\]', content)
-                goal = re.sub(r'\s*\[\[[^\]]+\]\]\s*', ' ', content).strip()
+                skills = re.findall(r"\[\[([^\]]+)\]\]", content)
+                goal = re.sub(r"\s*\[\[[^\]]+\]\]\s*", " ", content).strip()
 
             indent = len(indent_str)
 
@@ -191,7 +180,9 @@ class TaskTracker:
         self._turns_since_check = 0
         return task
 
-    def update_status(self, task_id: str, status: TaskStatus, result_summary: str = "") -> str:
+    def update_status(
+        self, task_id: str, status: TaskStatus, result_summary: str = ""
+    ) -> str:
         task = self._tasks.get(task_id)
         if not task:
             available = ", ".join(self._tasks.keys()) or "(empty)"
@@ -203,9 +194,14 @@ class TaskTracker:
         return f"Task '{task_id}' updated to {status.value}"
 
     def ready_tasks(self) -> list[Task]:
-        done_ids = {t.id for t in self._tasks.values() if t.status in (TaskStatus.DONE, TaskStatus.SKIPPED)}
+        done_ids = {
+            t.id
+            for t in self._tasks.values()
+            if t.status in (TaskStatus.DONE, TaskStatus.SKIPPED)
+        }
         return [
-            t for t in self._tasks.values()
+            t
+            for t in self._tasks.values()
             if t.status == TaskStatus.PENDING and not t.is_blocked(done_ids)
         ]
 
@@ -220,8 +216,11 @@ class TaskTracker:
         if not self._tasks:
             return ""
 
-        done_ids = {t.id for t in self._tasks.values()
-                    if t.status in (TaskStatus.DONE, TaskStatus.SKIPPED)}
+        done_ids = {
+            t.id
+            for t in self._tasks.values()
+            if t.status in (TaskStatus.DONE, TaskStatus.SKIPPED)
+        }
 
         status_icons = {
             TaskStatus.PENDING: "[ ]",
@@ -236,7 +235,9 @@ class TaskTracker:
             icon = status_icons[t.status]
             skills_str = f" [[{']], [['.join(t.skills)}]]" if t.skills else ""
             # Show unresolved blockers for pending tasks
-            blockers = [d for d in t.depends_on if d not in done_ids] if t.depends_on else []
+            blockers = (
+                [d for d in t.depends_on if d not in done_ids] if t.depends_on else []
+            )
             block_str = f" (blocked by {', '.join(blockers)})" if blockers else ""
             lines.append(f"- {icon} {t.id}: {t.goal}{skills_str}{block_str}")
         return "\n".join(lines)
@@ -253,8 +254,12 @@ class TaskTracker:
         self._turns_since_check += 1
         if self._turns_since_check >= self._reminder_interval:
             self._turns_since_check = 0
-            pending = [t for t in self._tasks.values() if t.status == TaskStatus.PENDING]
-            in_progress = [t for t in self._tasks.values() if t.status == TaskStatus.IN_PROGRESS]
+            pending = [
+                t for t in self._tasks.values() if t.status == TaskStatus.PENDING
+            ]
+            in_progress = [
+                t for t in self._tasks.values() if t.status == TaskStatus.IN_PROGRESS
+            ]
             done = [t for t in self._tasks.values() if t.status == TaskStatus.DONE]
             total = len(self._tasks)
 

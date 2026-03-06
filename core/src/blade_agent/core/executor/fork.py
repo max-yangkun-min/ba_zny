@@ -180,7 +180,7 @@ def make_fork_impl(
             parent_history, ctx_dir, sandbox_root
         )
 
-        skill_content = registry.get_content(skill_meta.name)
+        skill_content = Path(skill_meta.md_path).read_text(encoding="utf-8")
 
         # Connect MCP client for this skill's tools
         mcp_client: McpClient | None = None
@@ -251,8 +251,13 @@ def make_fork_impl(
         )
         init_call_id = f"call_{uuid.uuid4().hex[:24]}"
 
-        # Pre-inject SKILL.md via a synthetic Read call
-        skill_file_path = f"skills/{skill_meta.dir_name}/SKILL.md"
+        # Pre-inject SKILL.md via a synthetic Read call (sandbox-relative to
+        # avoid leaking absolute host paths to the child model)
+        try:
+            skill_file_path = str(Path(skill_meta.md_path).relative_to(sandbox_root))
+        except ValueError:
+            # Local skill outside sandbox -- use a safe display name
+            skill_file_path = f".agent/skills/{skill_meta.dir_name}/SKILL.md"
         child_messages = [
             {"role": "user", "content": summary_msg},
             {

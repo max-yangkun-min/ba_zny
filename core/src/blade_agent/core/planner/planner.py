@@ -27,32 +27,37 @@ logger = logging.getLogger(__name__)
 # ==================== New ReAct planner ====================
 
 
-def _extract_matched_skills(plan_md: str, registry: SkillRegistry) -> list[str]:
+def _extract_matched_skills(
+    plan_md: str,
+    registry: SkillRegistry,
+    known_skills: set[str] | None = None,
+) -> list[str]:
     """Extract skill names referenced in the plan markdown.
 
-    Handles new format paths like (skills/IT环境开通/SKILL.md) and
-    old format [[SkillName]] references.
+    Handles formats: (skill_name) and [[skill_name]].
+    known_skills: extra names to accept (e.g. remote skills seen during planning).
     """
+    known = known_skills or set()
+
+    def _is_valid(name: str) -> bool:
+        return registry.has(name) or name in known
+
     matched: list[str] = []
     seen: set[str] = set()
 
-    # New format: [step] (skills/xxx/SKILL.md)
-    for m in re.finditer(r"\(([^)]+\.md)\)", plan_md):
-        path = m.group(1).strip()
-        if path == "无":
+    # (skill_name) format -- skip (无)
+    for m in re.finditer(r"\(([^)]+)\)", plan_md):
+        name = m.group(1).strip()
+        if name == "无":
             continue
-        # Extract dir name from path
-        parts = path.replace("\\", "/").split("/")
-        if len(parts) >= 2:
-            skill_dir = parts[-2]
-            if skill_dir not in seen and registry.has(skill_dir):
-                matched.append(skill_dir)
-                seen.add(skill_dir)
+        if name not in seen and _is_valid(name):
+            matched.append(name)
+            seen.add(name)
 
-    # Old format: [[SkillName]]
+    # [[skill_name]] format
     for m in re.finditer(r"\[\[([^\]]+)\]\]", plan_md):
         name = m.group(1).strip()
-        if name not in seen and registry.has(name):
+        if name not in seen and _is_valid(name):
             matched.append(name)
             seen.add(name)
 
@@ -78,6 +83,9 @@ async def generate_plan(
 
     emit(event_handler, "plan:start", session_id, intent=intent)
 
+    # Track remote skill names seen during planning
+    seen_remote_skills: set[str] = set()
+
     # Define plan-specific tools as closures over registry
     async def search_skills_impl(args: dict, _history: list) -> str:
         query = args.get("query", args.get("desc", ""))
@@ -86,14 +94,7 @@ async def generate_plan(
         try:
             results = registry.search(query)
             return json.dumps(
-                [
-                    {
-                        "id": s.remote_id or s.name,
-                        "description": s.description[:100],
-                        "path": s.path,
-                    }
-                    for s in results
-                ],
+                [{"name": s.name, "description": s.description[:100]} for s in results],
                 ensure_ascii=False,
             )
         except Exception as e:
@@ -101,33 +102,33 @@ async def generate_plan(
             return json.dumps({"error": f"搜索失败: {e}"}, ensure_ascii=False)
 
     async def get_skill_content_impl(args: dict, _history: list) -> str:
-        skill_id = args.get("skill_id", "")
-        if not skill_id:
-            return json.dumps({"error": "skill_id 参数必填"}, ensure_ascii=False)
+        skill_name = args.get("skill_name", args.get("skill_id", ""))
+        if not skill_name:
+            return json.dumps({"error": "skill_name 参数必填"}, ensure_ascii=False)
         try:
             # Local skill: read from filesystem
-            if registry.has(skill_id):
-                meta = registry.get(skill_id)
+            if registry.has(skill_name):
+                meta = registry.get(skill_name)
                 if meta.local:
                     content = registry.get_content(meta.name)
                     return json.dumps(
                         {
-                            "id": meta.remote_id or meta.name,
+                            "name": meta.name,
                             "description": meta.description,
-                            "path": meta.path,
                             "content": content,
                         },
                         ensure_ascii=False,
                     )
-            # Remote skill: always fetch from API, no caching
-            content = registry.fetch_remote_content(skill_id)
+            # Remote skill: fetch from API (in-memory, no disk write)
+            content = registry.fetch_remote_content(skill_name)
             if content:
+                seen_remote_skills.add(skill_name)
                 return json.dumps(
-                    {"id": skill_id, "content": content},
+                    {"name": skill_name, "content": content},
                     ensure_ascii=False,
                 )
             return json.dumps(
-                {"error": f"Skill '{skill_id}' not found"}, ensure_ascii=False
+                {"error": f"Skill '{skill_name}' not found"}, ensure_ascii=False
             )
         except Exception as e:
             logger.error("[planner:get_skill_content] exception: %s", e)
@@ -150,16 +151,16 @@ async def generate_plan(
         ),
         ToolDef(
             name="get_skill_content",
-            description="获取特定 skill 的完整内容，包括 path 和 content 字段。",
+            description="获取特定 skill 的完整内容，包括 name 和 content 字段。",
             parameters={
                 "type": "object",
                 "properties": {
-                    "skill_id": {
+                    "skill_name": {
                         "type": "string",
-                        "description": "skill ID（如 org/skill_name）",
+                        "description": "skill 名称",
                     },
                 },
-                "required": ["skill_id"],
+                "required": ["skill_name"],
             },
         ),
     ]
@@ -188,7 +189,7 @@ async def generate_plan(
         conversation_log=conversation_log,
     )
 
-    matched_skills = _extract_matched_skills(plan_text, registry)
+    matched_skills = _extract_matched_skills(plan_text, registry, seen_remote_skills)
     emit(
         event_handler,
         "plan:end",

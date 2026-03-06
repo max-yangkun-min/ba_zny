@@ -269,11 +269,7 @@ class Engine:
             # Search skills matching user message and inject into system prompt
             matched_skills_raw = self._registry.search(message, top_k=5)
             matched_skills_info = [
-                {
-                    "id": s.remote_id or s.name,
-                    "description": s.description[:100],
-                    "path": s.path,
-                }
+                {"name": s.name, "description": s.description[:100]}
                 for s in matched_skills_raw
             ]
             system_prompt = build_system_prompt(matched_skills_info)
