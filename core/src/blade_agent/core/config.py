@@ -1,11 +1,11 @@
-"""Engine configuration and OpenAI client factory."""
+"""Engine configuration and LLM profile factory."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from dotenv import load_dotenv
-from openai import AsyncOpenAI
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings
 
@@ -32,27 +32,52 @@ if _env_path:
     load_dotenv(_env_path)
 
 
+@dataclass
+class LLMProfile:
+    """Encapsulates all parameters needed to call an LLM via litellm.
+
+    Configuration pattern: BASE_URL + MODEL_ID + API_KEY.
+    - model: passed to the backend as-is (never prefixed or modified)
+    - api_base: when set, litellm uses custom_llm_provider="openai" (OpenAI-compatible)
+    - api_base empty: litellm parses model string natively (e.g. "openrouter/xxx")
+    """
+
+    model: str
+    api_base: str = ""
+    api_key: str = ""
+    extra_headers: dict[str, str] = field(default_factory=dict)
+    drop_params: bool = False
+
+
 class EngineConfig(BaseSettings):
     """Configuration for the core engine.
 
-    Env vars: API_KEY, BASE_URL, MODEL_ID, HELICONE_API_KEY.
+    Env vars: API_KEY, BASE_URL, MODEL_ID, HELICONE_API_KEY, DROP_PARAMS.
     """
 
     model: str = Field(default="", validation_alias=AliasChoices("MODEL_ID", "model"))
     api_key: str = Field(validation_alias=AliasChoices("API_KEY", "api_key"))
-    base_url: str = Field(validation_alias=AliasChoices("BASE_URL", "base_url"))
+    base_url: str = Field(
+        default="", validation_alias=AliasChoices("BASE_URL", "base_url")
+    )
+    drop_params: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("DROP_PARAMS", "drop_params"),
+    )
     helicone_api_key: str = Field(
         default="",
         validation_alias=AliasChoices("HELICONE_API_KEY", "helicone_api_key"),
     )
 
-    def create_client(self) -> AsyncOpenAI:
-        """Create a new AsyncOpenAI client from this config."""
+    def create_profile(self) -> LLMProfile:
+        """Create an LLMProfile from this config."""
         headers: dict[str, str] = {}
         if self.helicone_api_key:
             headers["Helicone-Auth"] = f"Bearer {self.helicone_api_key}"
-        return AsyncOpenAI(
-            base_url=self.base_url,
+        return LLMProfile(
+            model=self.model,
+            api_base=self.base_url,
             api_key=self.api_key,
-            default_headers=headers if headers else None,
+            extra_headers=headers,
+            drop_params=self.drop_params,
         )

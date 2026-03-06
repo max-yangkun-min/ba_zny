@@ -13,8 +13,7 @@ import json
 from datetime import date
 from typing import TYPE_CHECKING, Any, Callable
 
-from openai import AsyncOpenAI
-
+from ..config import LLMProfile
 from ..events import EventHandler, emit
 from ..hooks import HookContext, HookRunner
 from ..llm import chat_completion
@@ -150,8 +149,7 @@ async def _execute_tool(
 
 
 async def agent_loop(
-    client: AsyncOpenAI,
-    model: str,
+    profile: LLMProfile,
     system_prompt: str,
     messages: list[dict[str, Any]],
     tool_defs: list[ToolDef],
@@ -253,8 +251,7 @@ async def agent_loop(
                 )
 
             assistant_msg = await chat_completion(
-                client,
-                model,
+                profile,
                 history,
                 tool_defs,
                 session_id=session_id,
@@ -272,8 +269,7 @@ async def agent_loop(
             # Compaction check
             try:
                 compaction_result = await compact(
-                    client,
-                    model,
+                    profile,
                     history,
                     compaction_cfg,
                     event_handler=event_handler,

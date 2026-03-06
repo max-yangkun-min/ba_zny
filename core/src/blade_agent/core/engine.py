@@ -65,7 +65,7 @@ class Engine:
             [self._skills_path, self._skills_path.parent / "tools"]
         )
         self._index = SessionIndex(self._workspace)
-        self._client = self._config.create_client()
+        self._profile = self._config.create_profile()
 
         # Hook system: load from user + project + local settings
         self._hook_runner = HookRunner(
@@ -87,7 +87,7 @@ class Engine:
 
     @property
     def model(self) -> str:
-        return self._config.model
+        return self._profile.model
 
     def _get_task_tracker(self, session_id: str) -> TaskTracker:
         if session_id not in self._task_trackers:
@@ -202,8 +202,7 @@ class Engine:
             sandbox = session_dir
             builtin_defs, builtin_impls = make_builtin_tools(self._skills_path, sandbox)
             fork_def, fork_impl = make_fork_impl(
-                self._client,
-                self.model,
+                self._profile,
                 self._registry,
                 self._mcp_registry,
                 self._skills_path,
@@ -218,8 +217,7 @@ class Engine:
             )
             plan_def, plan_impl = make_plan_tool(
                 self._registry,
-                self._client,
-                self.model,
+                self._profile,
                 sandbox,
                 task_tracker=task_tracker,
                 event_handler=self._event_handler,
@@ -237,8 +235,7 @@ class Engine:
             )
             sync_def, sync_impl = make_sync_plan_tool(
                 task_tracker,
-                self._client,
-                self.model,
+                self._profile,
                 sandbox,
                 event_handler=self._event_handler,
                 session_id=session_id,
@@ -279,8 +276,7 @@ class Engine:
             turn_offset = self._turn_counters.get(session_id, 0)
             self._running_task = asyncio.current_task()
             output, _, turns_used, paused = await agent_loop(
-                self._client,
-                self.model,
+                self._profile,
                 system_prompt,
                 history,
                 all_tool_defs,

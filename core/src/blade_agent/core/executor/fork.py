@@ -8,8 +8,7 @@ import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from openai import AsyncOpenAI
-
+from ..config import LLMProfile
 from ..events import EventHandler, emit
 from ..mcp_client import McpClient
 from ..mcp_registry import McpRegistry
@@ -128,8 +127,7 @@ def _build_summary_message(
 
 
 def make_fork_impl(
-    client: AsyncOpenAI,
-    model: str,
+    profile: LLMProfile,
     registry: SkillRegistry,
     mcp_registry: McpRegistry,
     skills_path: Path,
@@ -195,8 +193,7 @@ def make_fork_impl(
 
         # Child gets recursive fork + builtins + task + bg tools
         child_fork_def, child_fork_impl = make_fork_impl(
-            client,
-            model,
+            profile,
             registry,
             mcp_registry,
             skills_path,
@@ -279,8 +276,7 @@ def make_fork_impl(
         t0 = time.monotonic()
         try:
             output, _, _, _ = await agent_loop(
-                client,
-                model,
+                profile,
                 EXECUTOR_SYSTEM_PROMPT,
                 child_messages,
                 all_tool_defs,

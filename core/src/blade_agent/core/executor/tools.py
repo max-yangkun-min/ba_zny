@@ -120,8 +120,7 @@ def _checksum(content: str) -> str:
 
 def make_plan_tool(
     registry: SkillRegistry,
-    client: Any,
-    model: str,
+    profile: Any,
     sandbox_root: Path,
     task_tracker: TaskTracker | None = None,
     event_handler: EventHandler | None = None,
@@ -145,8 +144,7 @@ def make_plan_tool(
         plan_md, matched_skills = await generate_plan(
             intent,
             registry,
-            client,
-            model,
+            profile,
             event_handler=event_handler,
             session_id=session_id,
             session_path=plan_path,
@@ -241,8 +239,7 @@ _SYNC_MATCH_TOOL = ToolDef(
 
 def make_sync_plan_tool(
     task_tracker: TaskTracker,
-    client: Any,
-    model: str,
+    profile: Any,
     sandbox_root: Path,
     event_handler: EventHandler | None = None,
     session_id: str = "",
@@ -305,9 +302,7 @@ def make_sync_plan_tool(
                 ),
             },
         ]
-        resp = await chat_completion(
-            client, model, messages, tool_defs=[_SYNC_MATCH_TOOL]
-        )
+        resp = await chat_completion(profile, messages, tool_defs=[_SYNC_MATCH_TOOL])
 
         # Extract match result from tool call
         tool_calls = resp.get("tool_calls", [])

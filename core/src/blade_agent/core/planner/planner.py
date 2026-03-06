@@ -62,8 +62,7 @@ def _extract_matched_skills(plan_md: str, registry: SkillRegistry) -> list[str]:
 async def generate_plan(
     intent: str,
     registry: SkillRegistry,
-    client: Any,
-    model: str,
+    profile: Any,
     event_handler: EventHandler | None = None,
     session_id: str = "",
     session_path: str = "",
@@ -174,8 +173,7 @@ async def generate_plan(
     messages = [{"role": "user", "content": user_msg}]
 
     plan_text, _history, _turns, _paused = await agent_loop(
-        client=client,
-        model=model,
+        profile=profile,
         system_prompt=PLAN_AGENT_SYSTEM,
         messages=messages,
         tool_defs=tool_defs,
@@ -239,8 +237,7 @@ def _parse_json(text: str) -> dict[str, Any]:
 async def analyze_intent(
     intent: str,
     registry: SkillRegistry,
-    client: Any,
-    model: str,
+    profile: Any,
     event_handler: EventHandler | None = None,
     session_id: str = "",
     session_path: str = "",
@@ -265,8 +262,7 @@ async def analyze_intent(
     ]
 
     resp = await chat_completion(
-        client,
-        model,
+        profile,
         messages,
         session_id=session_id,
         session_path=f"{session_path}/analyze",
@@ -299,8 +295,7 @@ async def create_plan(
     intent: str,
     top_skills: list[str],
     registry: SkillRegistry,
-    client: Any,
-    model: str,
+    profile: Any,
     event_handler: EventHandler | None = None,
     session_id: str = "",
     session_path: str = "",
@@ -351,8 +346,7 @@ async def create_plan(
     ]
 
     resp = await chat_completion(
-        client,
-        model,
+        profile,
         messages,
         session_id=session_id,
         session_path=f"{session_path}/create",

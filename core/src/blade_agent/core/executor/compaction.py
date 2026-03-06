@@ -6,8 +6,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
-from openai import AsyncOpenAI
-
+from ..config import LLMProfile
 from ..events import EventHandler, emit
 from ..llm import chat_completion
 
@@ -102,10 +101,15 @@ def estimate_context_tokens(history: list[dict[str, Any]]) -> int:
         usage = history[i].get("_usage")
         if usage and history[i].get("role") == "assistant":
             last_usage_idx = i
-            last_usage_total = usage.get("total_tokens", 0) or (usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0))
+            last_usage_total = usage.get("total_tokens", 0) or (
+                usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0)
+            )
             break
     if last_usage_idx >= 0 and last_usage_total > 0:
-        trailing = sum(estimate_message_tokens(history[j]) for j in range(last_usage_idx + 1, len(history)))
+        trailing = sum(
+            estimate_message_tokens(history[j])
+            for j in range(last_usage_idx + 1, len(history))
+        )
         return last_usage_total + trailing
     return sum(estimate_message_tokens(m) for m in history)
 
@@ -115,7 +119,12 @@ def estimate_context_tokens(history: list[dict[str, Any]]) -> int:
 # ---------------------------------------------------------------------------
 
 
-def find_cut_point(history: list[dict[str, Any]], start_index: int, end_index: int, keep_recent_tokens: int) -> int:
+def find_cut_point(
+    history: list[dict[str, Any]],
+    start_index: int,
+    end_index: int,
+    keep_recent_tokens: int,
+) -> int:
     accumulated = 0
     cut_idx = end_index
     for i in range(end_index - 1, start_index - 1, -1):
@@ -135,7 +144,9 @@ def find_cut_point(history: list[dict[str, Any]], start_index: int, end_index: i
 # ---------------------------------------------------------------------------
 
 
-def _extract_file_ops(history: list[dict[str, Any]], end_index: int) -> tuple[list[str], list[str]]:
+def _extract_file_ops(
+    history: list[dict[str, Any]], end_index: int
+) -> tuple[list[str], list[str]]:
     read_files: set[str] = set()
     modified_files: set[str] = set()
     call_map: dict[str, tuple[str, str]] = {}
@@ -180,7 +191,9 @@ def _serialize_messages_for_summary(messages: list[dict[str, Any]]) -> str:
                 lines.append(f"[Assistant]: {content}")
             for tc in msg.get("tool_calls", []):
                 fn = tc.get("function", {})
-                lines.append(f"[Assistant calls {fn.get('name', '?')}({fn.get('arguments', '')[:200]})]")
+                lines.append(
+                    f"[Assistant calls {fn.get('name', '?')}({fn.get('arguments', '')[:200]})]"
+                )
         elif role == "tool":
             result = content if isinstance(content, str) else str(content)
             if len(result) > 500:
@@ -190,8 +203,7 @@ def _serialize_messages_for_summary(messages: list[dict[str, Any]]) -> str:
 
 
 async def generate_summary(
-    client: AsyncOpenAI,
-    model: str,
+    profile: LLMProfile,
     messages_to_summarize: list[dict[str, Any]],
     previous_summary: str | None = None,
     *,
@@ -214,8 +226,14 @@ async def generate_summary(
             f"Please create a structured summary of this conversation."
         )
     result = await chat_completion(
-        client, model, [{"role": "system", "content": system}, {"role": "user", "content": user_content}],
-        session_id=session_id, session_path=f"{session_path}/compaction", session_name=session_name,
+        profile,
+        [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user_content},
+        ],
+        session_id=session_id,
+        session_path=f"{session_path}/compaction",
+        session_name=session_name,
     )
     return result.get("content", "(empty summary)")
 
@@ -226,8 +244,7 @@ async def generate_summary(
 
 
 async def compact(
-    client: AsyncOpenAI,
-    model: str,
+    profile: LLMProfile,
     history: list[dict[str, Any]],
     settings: CompactionSettings | None = None,
     event_handler: EventHandler | None = None,
@@ -244,10 +261,18 @@ async def compact(
     if not settings.enabled or context_tokens <= threshold:
         return None
 
-    emit(event_handler, "system:compaction:start", session_id, estimated_tokens=context_tokens, threshold=threshold)
+    emit(
+        event_handler,
+        "system:compaction:start",
+        session_id,
+        estimated_tokens=context_tokens,
+        threshold=threshold,
+    )
 
     system_start = 1 if history and history[0].get("role") == "system" else 0
-    first_kept = find_cut_point(history, system_start, len(history), settings.keep_recent_tokens)
+    first_kept = find_cut_point(
+        history, system_start, len(history), settings.keep_recent_tokens
+    )
     if first_kept <= system_start + 1:
         return None
 
@@ -264,9 +289,12 @@ async def compact(
             break
 
     summary = await generate_summary(
-        client, model, history[system_start:first_kept],
+        profile,
+        history[system_start:first_kept],
         previous_summary=previous_summary,
-        session_id=session_id, session_path=session_path, session_name=session_name,
+        session_id=session_id,
+        session_path=session_path,
+        session_name=session_name,
     )
 
     if files_read or files_modified:
@@ -274,26 +302,43 @@ async def compact(
         if files_read:
             parts.append("\n<read-files>\n" + "\n".join(files_read) + "\n</read-files>")
         if files_modified:
-            parts.append("\n<modified-files>\n" + "\n".join(files_modified) + "\n</modified-files>")
+            parts.append(
+                "\n<modified-files>\n"
+                + "\n".join(files_modified)
+                + "\n</modified-files>"
+            )
         summary += "\n" + "\n".join(parts)
 
     result = CompactionResult(
-        summary=summary, first_kept_index=first_kept, tokens_before=context_tokens,
-        files_read=files_read, files_modified=files_modified,
+        summary=summary,
+        first_kept_index=first_kept,
+        tokens_before=context_tokens,
+        files_read=files_read,
+        files_modified=files_modified,
     )
-    emit(event_handler, "system:compaction:end", session_id,
-         before_tokens=context_tokens, after_tokens=len(summary) // 4, summary_len=len(summary))
+    emit(
+        event_handler,
+        "system:compaction:end",
+        session_id,
+        before_tokens=context_tokens,
+        after_tokens=len(summary) // 4,
+        summary_len=len(summary),
+    )
     return result
 
 
-def apply_compaction(history: list[dict[str, Any]], result: CompactionResult) -> list[dict[str, Any]]:
+def apply_compaction(
+    history: list[dict[str, Any]], result: CompactionResult
+) -> list[dict[str, Any]]:
     new_history: list[dict[str, Any]] = []
     if history and history[0].get("role") == "system":
         new_history.append(history[0])
-    new_history.append({
-        "role": "user",
-        "content": f"{COMPACTION_SUMMARY_PREFIX}{result.summary}{COMPACTION_SUMMARY_SUFFIX}\n\n"
-                   f"[Compacted from ~{result.tokens_before:,} tokens]",
-    })
-    new_history.extend(history[result.first_kept_index:])
+    new_history.append(
+        {
+            "role": "user",
+            "content": f"{COMPACTION_SUMMARY_PREFIX}{result.summary}{COMPACTION_SUMMARY_SUFFIX}\n\n"
+            f"[Compacted from ~{result.tokens_before:,} tokens]",
+        }
+    )
+    new_history.extend(history[result.first_kept_index :])
     return new_history

@@ -1,13 +1,14 @@
-"""Thin wrapper around OpenAI chat completions (streaming-only), with optional Helicone session tracing."""
+"""LLM completion wrapper using litellm for multi-provider support (streaming-only)."""
 
 from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
-from openai import AsyncOpenAI
+import litellm
 from openai.types.chat import ChatCompletionMessage
 from openai.types.chat.chat_completion_chunk import (
     ChoiceDelta,
@@ -16,6 +17,7 @@ from openai.types.chat.chat_completion_chunk import (
 )
 from openai.types import CompletionUsage
 
+from .config import LLMProfile
 from .tool_loader import ToolDef
 
 logger = logging.getLogger(__name__)
@@ -37,7 +39,7 @@ def tools_to_openai_schema(tool_defs: list[ToolDef]) -> list[dict]:
 
 
 def _sanitize_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Ensure all messages are well-formed for the OpenAI API.
+    """Ensure all messages are well-formed for the LLM API.
 
     Only copies messages that actually need modification to reduce allocations.
     """
@@ -65,9 +67,65 @@ def _sanitize_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return result
 
 
+# ---------------------------------------------------------------------------
+# Reasoning extraction (handles different provider field names)
+# ---------------------------------------------------------------------------
+
+
+def _extract_reasoning(delta: Any) -> str | None:
+    """Extract reasoning/thinking text from a streaming delta.
+
+    Different providers use different field names:
+    - litellm standard: reasoning_content (named attribute)
+    - vLLM fallback: reasoning (in model_extra, litellm bug #20246)
+    - OpenRouter: reasoning (in model_extra)
+    """
+    if text := getattr(delta, "reasoning_content", None):
+        return text
+    extra = getattr(delta, "model_extra", None)
+    if extra:
+        return extra.get("reasoning") or extra.get("reasoning_content")
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Vision capability check and image stripping
+# ---------------------------------------------------------------------------
+
+
+def _strip_images(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Remove image content blocks from messages for non-vision models."""
+    result = []
+    for msg in messages:
+        content = msg.get("content")
+        if not isinstance(content, list):
+            result.append(msg)
+            continue
+        filtered = [
+            part
+            for part in content
+            if not isinstance(part, dict)
+            or part.get("type") not in ("image_url", "image")
+        ]
+        if not filtered:
+            # All content was images, replace with placeholder text
+            result.append(
+                {**msg, "content": "[image removed: model does not support vision]"}
+            )
+        elif len(filtered) != len(content):
+            result.append({**msg, "content": filtered})
+        else:
+            result.append(msg)
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Main completion function
+# ---------------------------------------------------------------------------
+
+
 async def chat_completion(
-    client: AsyncOpenAI,
-    model: str,
+    profile: LLMProfile,
     messages: list[dict[str, Any]],
     tool_defs: list[ToolDef] | None = None,
     *,
@@ -78,35 +136,68 @@ async def chat_completion(
     on_tool_call_created: Callable[[ChoiceDeltaToolCall], None] | None = None,
     on_reasoning_delta: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
-    """Call chat completions API with streaming and return the assistant message dict.
+    """Call LLM via litellm with streaming and return the assistant message dict.
 
     Args:
+        profile: LLM connection profile (model, api_base, api_key, headers).
         on_delta: Called with each ChoiceDelta as it arrives (content text).
         on_tool_call_created: Called with ChoiceDeltaToolCall when a tool call
                               name first appears in the stream.
+        on_reasoning_delta: Called with reasoning text as it arrives.
     """
+    sanitized = _sanitize_messages(messages)
+
+    # Strip images only when litellm confidently knows the model lacks vision.
+    # For unknown/custom models, pass through (let the provider handle it).
+    try:
+        model_known = litellm.get_model_info(model=profile.model) is not None
+    except Exception:
+        model_known = False
+    if model_known and not litellm.supports_vision(model=profile.model):
+        has_images = any(
+            isinstance(m.get("content"), list)
+            and any(
+                isinstance(p, dict) and p.get("type") in ("image_url", "image")
+                for p in m["content"]
+            )
+            for m in sanitized
+        )
+        if has_images:
+            logger.warning(
+                "Model %s does not support vision, stripping images",
+                profile.model,
+            )
+            sanitized = _strip_images(sanitized)
+
     kwargs: dict[str, Any] = {
-        "model": model,
-        "messages": _sanitize_messages(messages),
+        "model": profile.model,
+        "messages": sanitized,
         "stream": True,
         "stream_options": {"include_usage": True},
-        # Ask providers (e.g. OpenRouter) to return reasoning/thinking tokens.
-        # Providers that don't support this field simply ignore it.
-        "extra_body": {"include_reasoning": True},
+        "drop_params": profile.drop_params,
     }
+    # When api_base is set, all endpoints are OpenAI-compatible.
+    # custom_llm_provider tells litellm not to guess from the model string.
+    if profile.api_base:
+        kwargs["api_base"] = profile.api_base
+        kwargs["custom_llm_provider"] = "openai"
+    if profile.api_key:
+        kwargs["api_key"] = profile.api_key
     if tool_defs:
         kwargs["tools"] = tools_to_openai_schema(tool_defs)
 
+    # Build extra_headers from profile + session tracing
+    headers = dict(profile.extra_headers) if profile.extra_headers else {}
     if session_id:
-        kwargs["extra_headers"] = {
-            "Helicone-Session-Id": session_id,
-            "Helicone-Session-Path": session_path.replace("\n", " ")
-            .replace("\r", " ")
-            .encode("utf-8"),
-            "Helicone-Session-Name": session_name.replace("\n", " ")
-            .replace("\r", " ")
-            .encode("utf-8"),
-        }
+        headers["Helicone-Session-Id"] = session_id
+        headers["Helicone-Session-Path"] = (
+            session_path.replace("\n", " ").replace("\r", " ").encode("utf-8")
+        )
+        headers["Helicone-Session-Name"] = (
+            session_name.replace("\n", " ").replace("\r", " ").encode("utf-8")
+        )
+    if headers:
+        kwargs["extra_headers"] = headers
 
     # Accumulate content, reasoning, and tool_calls from stream deltas
     content_parts: list[str] = []
@@ -116,11 +207,12 @@ async def chat_completion(
     usage: CompletionUsage | None = None
     finish_reason: str | None = None
 
-    stream = await client.chat.completions.create(**kwargs)
+    stream = await litellm.acompletion(**kwargs)
     async for chunk in stream:
         # Usage arrives in the final chunk (choices may be empty)
-        if chunk.usage:
-            usage = chunk.usage
+        chunk_usage = getattr(chunk, "usage", None)
+        if chunk_usage:
+            usage = chunk_usage
 
         if not chunk.choices:
             continue
@@ -131,15 +223,8 @@ async def chat_completion(
         if choice.finish_reason:
             finish_reason = choice.finish_reason
 
-        # Reasoning content (e.g. MiniMax M2.5, DeepSeek R1)
-        # Different providers use different field names:
-        # - DeepSeek native: reasoning_content (named attribute)
-        # - OpenRouter: reasoning (in model_extra, since OpenAI SDK doesn't define it)
-        reasoning_text = getattr(delta, "reasoning_content", None)
-        if not reasoning_text and hasattr(delta, "model_extra") and delta.model_extra:
-            reasoning_text = delta.model_extra.get(
-                "reasoning"
-            ) or delta.model_extra.get("reasoning_content")
+        # Reasoning content
+        reasoning_text = _extract_reasoning(delta)
         if reasoning_text:
             reasoning_parts.append(reasoning_text)
             if on_reasoning_delta:
@@ -187,7 +272,7 @@ async def chat_completion(
     if not full_content and not tool_calls_acc:
         logger.warning(
             "LLM returned empty content and no tool_calls. model=%s",
-            model,
+            profile.model,
         )
 
     # Build ChatCompletionMessage and serialize

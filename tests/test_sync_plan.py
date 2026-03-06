@@ -5,8 +5,11 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from blade_agent.core.config import LLMProfile
 from blade_agent.core.executor.tasks import TaskStatus, TaskTracker
 from blade_agent.core.executor.tools import make_sync_plan_tool
+
+_MOCK_PROFILE = LLMProfile(model="test-model")
 
 
 @pytest.fixture
@@ -32,14 +35,16 @@ def _mock_tool_call(match_result: dict) -> AsyncMock:
     resp = {
         "role": "assistant",
         "content": "",
-        "tool_calls": [{
-            "id": "call_mock",
-            "type": "function",
-            "function": {
-                "name": "submit_match_result",
-                "arguments": json.dumps(match_result, ensure_ascii=False),
-            },
-        }],
+        "tool_calls": [
+            {
+                "id": "call_mock",
+                "type": "function",
+                "function": {
+                    "name": "submit_match_result",
+                    "arguments": json.dumps(match_result, ensure_ascii=False),
+                },
+            }
+        ],
     }
     return AsyncMock(return_value=resp)
 
@@ -47,7 +52,7 @@ def _mock_tool_call(match_result: dict) -> AsyncMock:
 @pytest.mark.asyncio
 async def test_sync_plan_no_file(tracker, sandbox):
     """Returns error when PLAN.md doesn't exist."""
-    _, impl = make_sync_plan_tool(tracker, None, "test", sandbox)
+    _, impl = make_sync_plan_tool(tracker, _MOCK_PROFILE, sandbox)
     result = await impl({}, [])
     assert "未找到计划文件" in result
 
@@ -72,9 +77,11 @@ async def test_sync_plan_merge(tracker, sandbox):
         "kept_task_ids": [],
     }
 
-    _, impl = make_sync_plan_tool(tracker, None, "test", sandbox)
+    _, impl = make_sync_plan_tool(tracker, _MOCK_PROFILE, sandbox)
 
-    with patch("blade_agent.core.executor.tools.chat_completion", _mock_tool_call(match_result)):
+    with patch(
+        "blade_agent.core.executor.tools.chat_completion", _mock_tool_call(match_result)
+    ):
         result = await impl({}, [])
 
     assert "3 个任务" in result
@@ -103,7 +110,7 @@ async def test_sync_plan_no_tool_call(tracker, sandbox):
     (sandbox / "PLAN.md").write_text("- [ ] [测试步骤] (无)")
 
     mock = AsyncMock(return_value={"role": "assistant", "content": "some text"})
-    _, impl = make_sync_plan_tool(tracker, None, "test", sandbox)
+    _, impl = make_sync_plan_tool(tracker, _MOCK_PROFILE, sandbox)
     with patch("blade_agent.core.executor.tools.chat_completion", mock):
         result = await impl({}, [])
 
@@ -130,8 +137,10 @@ async def test_sync_plan_dependencies_from_structure(tracker, sandbox):
         "kept_task_ids": [],
     }
 
-    _, impl = make_sync_plan_tool(tracker, None, "test", sandbox)
-    with patch("blade_agent.core.executor.tools.chat_completion", _mock_tool_call(match_result)):
+    _, impl = make_sync_plan_tool(tracker, _MOCK_PROFILE, sandbox)
+    with patch(
+        "blade_agent.core.executor.tools.chat_completion", _mock_tool_call(match_result)
+    ):
         await impl({}, [])
 
     tasks = tracker.tasks
@@ -158,8 +167,10 @@ async def test_sync_plan_keeps_unmatched_existing(tracker, sandbox):
         "kept_task_ids": ["task-1", "task-2"],
     }
 
-    _, impl = make_sync_plan_tool(tracker, None, "test", sandbox)
-    with patch("blade_agent.core.executor.tools.chat_completion", _mock_tool_call(match_result)):
+    _, impl = make_sync_plan_tool(tracker, _MOCK_PROFILE, sandbox)
+    with patch(
+        "blade_agent.core.executor.tools.chat_completion", _mock_tool_call(match_result)
+    ):
         result = await impl({}, [])
 
     assert "3 个任务" in result
