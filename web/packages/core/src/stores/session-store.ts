@@ -1,7 +1,9 @@
 import { create } from "zustand"
 import * as sessionsApi from "../api/sessions"
+import { normalizeMessageContent } from "../lib/chat"
 import type { SessionInfo, SessionStatus } from "../schemas/session"
 import { useChatStore } from "./chat-store"
+import { useTaskStore } from "./task-store"
 
 interface SessionState {
   sessions: SessionInfo[]
@@ -11,6 +13,7 @@ interface SessionState {
   fetchSessions: () => Promise<void>
   createSession: (intent?: string) => Promise<string>
   setActiveSession: (id: string) => void
+  deleteSession: (id: string) => Promise<void>
   updateSessionStatus: (sessionId: string, status: SessionStatus) => void
   updateSessionIntent: (sessionId: string, intent: string) => void
 }
@@ -42,19 +45,20 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   setActiveSession: (id) => {
     set({ activeSessionId: id })
     onSessionChange?.(id)
-    // Load chat history for this session
     sessionsApi.getSessionMessages(id).then((rawMsgs) => {
-      // Build assistant/user messages, skipping tool result messages
       const messages = rawMsgs
         .filter((m) => m.role !== "tool")
         .map((m) => {
-          // Backend stores reasoning as `_reasoning`; map to public field
           const reasoning =
             m.reasoning ?? ((m as Record<string, unknown>)._reasoning as string | undefined)
           return {
             role: m.role as "user" | "assistant",
-            content: m.content ?? "",
+            content: normalizeMessageContent(m.content ?? ""),
             ...(reasoning ? { reasoning } : {}),
+            entry_id: m.entry_id,
+            parent_id: m.parent_id,
+            loop_name: m.loop_name ?? "root",
+            timestamp: m.timestamp,
             tool_calls: (m.tool_calls as Record<string, unknown>[] | undefined)?.map((tc) => ({
               id: (tc as { id: string }).id,
               name: (tc as { function: { name: string } }).function.name,
@@ -72,12 +76,14 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
         for (let i = messages.length - 1; i >= 0; i--) {
           const msg = messages[i]
           if (msg.role === "assistant" && msg.tool_calls) {
-            // Match by ID if available, otherwise fall back to first unresolved tool_call
             const tcIdx = toolCallId
               ? msg.tool_calls.findIndex((tc) => tc.id === toolCallId)
               : msg.tool_calls.findIndex((tc) => tc.result == null)
             if (tcIdx >= 0) {
-              msg.tool_calls[tcIdx] = { ...msg.tool_calls[tcIdx], result: raw.content }
+              msg.tool_calls[tcIdx] = {
+                ...msg.tool_calls[tcIdx],
+                result: typeof raw.content === "string" ? raw.content : JSON.stringify(raw.content),
+              }
               break
             }
           }
@@ -86,12 +92,31 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
 
       useChatStore.getState().setMessages(id, messages)
     })
+    sessionsApi.getSessionTasks(id).then((tasks) => {
+      useTaskStore.getState().setTasks(id, tasks)
+    })
+  },
+
+  deleteSession: async (id) => {
+    await sessionsApi.deleteSession(id)
+    const wasActive = get().activeSessionId === id
+    await get().fetchSessions()
+    if (wasActive) {
+      const nextId = get().sessions[0]?.id ?? null
+      set({ activeSessionId: nextId })
+      if (nextId) {
+        get().setActiveSession(nextId)
+      }
+    }
   },
 
   updateSessionStatus: (sessionId, status) => {
     set((state) => ({
       sessions: state.sessions.map((s) => (s.id === sessionId ? { ...s, status } : s)),
     }))
+    if (status === "interrupted") {
+      useChatStore.getState().markInterrupted(sessionId)
+    }
   },
 
   updateSessionIntent: (sessionId, intent) => {

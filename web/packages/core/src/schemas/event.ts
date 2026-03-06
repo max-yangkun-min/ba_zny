@@ -1,38 +1,51 @@
-import { type } from "arktype"
+export interface ContentDelta {
+  content: string
+  loop_name?: string
+}
 
-export const ContentDelta = type({ content: "string" })
-export type ContentDelta = typeof ContentDelta.infer
+export interface ToolCallCreated {
+  index: number
+  id: string
+  loop_name?: string
+  function: {
+    name: string
+    arguments: string
+  }
+}
 
-export const ToolCallCreated = type({
-  index: "number",
-  id: "string",
-  function: type({ name: "string", arguments: "string" }),
-})
-export type ToolCallCreated = typeof ToolCallCreated.infer
+export interface ToolResultDone {
+  tool_call_id: string
+  loop_name?: string
+  function: {
+    name: string
+  }
+  content: string
+}
 
-export const ToolResultDone = type({
-  tool_call_id: "string",
-  function: type({ name: "string" }),
-  content: "string",
-})
-export type ToolResultDone = typeof ToolResultDone.infer
+export interface LlmResponseDone {
+  role: string
+  content?: string | null
+  reasoning?: string | null
+  loop_name?: string
+  tool_calls?: {
+    id: string
+    function: {
+      name: string
+      arguments: string
+    }
+  }[]
+}
 
-export const LlmResponseDone = type({
-  role: "string",
-  "content?": "string | null",
-  "reasoning?": "string | null",
-  "tool_calls?": type({
-    id: "string",
-    function: type({ name: "string", arguments: "string" }),
-  }).array(),
-})
-export type LlmResponseDone = typeof LlmResponseDone.infer
+export interface ChatEnd {
+  status: string
+  duration_ms: number
+}
 
-export const ChatEnd = type({ status: "string", duration_ms: "number" })
-export type ChatEnd = typeof ChatEnd.infer
+export interface SystemError {
+  message: string
+}
 
-export const SystemError = type({ message: "string" })
-export type SystemError = typeof SystemError.infer
-
-export const SessionStatusEvent = type({ session_id: "string", status: "string" })
-export type SessionStatusEvent = typeof SessionStatusEvent.infer
+export interface SessionStatusEvent {
+  session_id: string
+  status: string
+}

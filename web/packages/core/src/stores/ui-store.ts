@@ -42,7 +42,7 @@ export const useUiStore = create<UiState>()((set) => ({
   leftPanelSize: 20,
   rightPanelSize: 25,
   leftPanelCollapsed: false,
-  rightPanelCollapsed: true,
+  rightPanelCollapsed: false,
   artifacts: [],
   activeArtifactIndex: -1,
   theme: "system",
@@ -81,12 +81,12 @@ export const useUiStore = create<UiState>()((set) => ({
       return { artifacts: next, activeArtifactIndex: nextActive }
     }),
 
-  clearArtifacts: () => set({ artifacts: [], activeArtifactIndex: -1, rightPanelCollapsed: true }),
+  clearArtifacts: () => set({ artifacts: [], activeArtifactIndex: -1 }),
 
   setPreviewTarget: (target) =>
     set(() => {
       if (target === null) {
-        return { artifacts: [], activeArtifactIndex: -1, rightPanelCollapsed: true }
+        return { artifacts: [], activeArtifactIndex: -1 }
       }
       // Push as single artifact
       return { artifacts: [target], activeArtifactIndex: 0, rightPanelCollapsed: false }

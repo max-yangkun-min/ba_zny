@@ -1,3 +1,5 @@
+import type { BackgroundTask } from "../schemas/background"
+import type { MessageContent } from "../schemas/message"
 import type { SessionInfo } from "../schemas/session"
 import type { Task } from "../schemas/task"
 import { apiFetch } from "./client"
@@ -21,9 +23,18 @@ export async function getSessionTasks(sessionId: string): Promise<Task[]> {
   return apiFetch(`/api/sessions/${sessionId}/tasks`)
 }
 
-export async function getSessionMessages(
-  sessionId: string,
-): Promise<{ role: string; content: string; reasoning?: string; tool_calls?: unknown[] }[]> {
+export async function getSessionMessages(sessionId: string): Promise<
+  {
+    role: string
+    content: MessageContent
+    reasoning?: string
+    tool_calls?: unknown[]
+    entry_id?: string
+    parent_id?: string | null
+    loop_name?: string
+    timestamp?: string
+  }[]
+> {
   return apiFetch(`/api/sessions/${sessionId}/messages`)
 }
 
@@ -40,5 +51,30 @@ export async function rewindSession(
   return apiFetch(`/api/sessions/${sessionId}/rewind`, {
     method: "POST",
     body: JSON.stringify({ checkpoint_id: checkpointId }),
+  })
+}
+
+export async function deleteSession(sessionId: string): Promise<{ deleted: boolean }> {
+  return apiFetch(`/api/sessions/${sessionId}`, { method: "DELETE" })
+}
+
+export async function listBackgroundTasks(sessionId: string): Promise<BackgroundTask[]> {
+  return apiFetch(`/api/sessions/${sessionId}/background-tasks`)
+}
+
+export async function getBackgroundTask(
+  sessionId: string,
+  taskId: string,
+  tail = 100,
+): Promise<BackgroundTask> {
+  return apiFetch(`/api/sessions/${sessionId}/background-tasks/${taskId}?tail=${tail}`)
+}
+
+export async function stopBackgroundTask(
+  sessionId: string,
+  taskId: string,
+): Promise<{ message: string; task?: BackgroundTask | null }> {
+  return apiFetch(`/api/sessions/${sessionId}/background-tasks/${taskId}/stop`, {
+    method: "POST",
   })
 }

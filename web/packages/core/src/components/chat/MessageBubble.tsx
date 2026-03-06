@@ -1,6 +1,7 @@
 import { ChevronRight } from "lucide-react"
 import { useState } from "react"
 import { Streamdown } from "streamdown"
+import { getImageParts, getTextContent } from "../../lib/chat"
 import { cn } from "../../lib/utils"
 import type { ChatMessage } from "../../schemas/message"
 import { MessageActions } from "./MessageActions"
@@ -19,28 +20,47 @@ export function MessageBubble({ message, isStreaming, onAnswer, sessionStatus }:
   const isError = message.role === "error"
   const isWaiting = sessionStatus === "waiting_for_input"
   const [reasoningOpen, setReasoningOpen] = useState(false)
+  const [toolsOpen, setToolsOpen] = useState(
+    isStreaming || !message.tool_calls?.length
+      ? true
+      : !(sessionStatus === "completed" || sessionStatus === "interrupted"),
+  )
 
   const reasoning = message.reasoning
+  const textContent = getTextContent(message.content)
+  const imageParts = getImageParts(message.content)
 
   if (isError) {
     return (
       <div className="flex justify-center">
         <div className="max-w-[85%] rounded-lg border border-[hsl(var(--destructive)/0.4)] bg-[hsl(var(--destructive)/0.1)] px-4 py-2.5 text-sm text-[hsl(var(--destructive))]">
-          {message.content}
+          {textContent}
         </div>
       </div>
     )
   }
 
-  const trimmedContent = message.content.trim()
-  const hasVisibleContent = !!(trimmedContent || isStreaming || reasoning)
+  const trimmedContent = textContent.trim()
+  const hasVisibleContent = !!(trimmedContent || imageParts.length > 0 || isStreaming || reasoning)
 
   return (
     <div className="flex flex-col gap-2">
       {isUser ? (
         <div className="flex justify-end">
           <div className="max-w-[70%] rounded-2xl rounded-br-sm border border-[hsl(var(--user-msg-border))] bg-[hsl(var(--user-msg-bg))] px-4 py-2.5 text-sm leading-relaxed text-[hsl(var(--user-msg-fg))]">
-            <span className="whitespace-pre-wrap">{message.content}</span>
+            {imageParts.length > 0 && (
+              <div className="mb-3 grid gap-2">
+                {imageParts.map((part) => (
+                  <img
+                    key={part.image_url.url}
+                    src={part.image_url.url}
+                    alt="uploaded"
+                    className="max-h-64 rounded-xl border border-[hsl(var(--user-msg-border))] object-cover"
+                  />
+                ))}
+              </div>
+            )}
+            {trimmedContent && <span className="whitespace-pre-wrap">{textContent}</span>}
           </div>
         </div>
       ) : hasVisibleContent ? (
@@ -71,9 +91,21 @@ export function MessageBubble({ message, isStreaming, onAnswer, sessionStatus }:
             )}
             {/* Message content */}
             <div className="rounded-2xl rounded-bl-sm border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-4 py-3 text-sm text-[hsl(var(--foreground))]">
+              {imageParts.length > 0 && (
+                <div className="mb-3 grid gap-2">
+                  {imageParts.map((part) => (
+                    <img
+                      key={part.image_url.url}
+                      src={part.image_url.url}
+                      alt="message attachment"
+                      className="max-h-72 rounded-xl border border-[hsl(var(--border))] object-cover"
+                    />
+                  ))}
+                </div>
+              )}
               {trimmedContent ? (
                 <Streamdown className="prose prose-sm dark:prose-invert max-w-none">
-                  {message.content}
+                  {textContent}
                 </Streamdown>
               ) : null}
               {isStreaming &&
@@ -86,16 +118,49 @@ export function MessageBubble({ message, isStreaming, onAnswer, sessionStatus }:
             {/* Message actions (visible on hover) */}
             {!isStreaming && trimmedContent && (
               <MessageActions
-                content={message.content}
+                content={textContent}
                 className="opacity-0 transition-opacity group-hover:opacity-100"
               />
             )}
           </div>
         </div>
       ) : null}
-      {message.tool_calls?.map((tc) => (
-        <ToolCallBlock key={tc.id} toolCall={tc} onAnswer={onAnswer} answered={!isWaiting} />
-      ))}
+      {message.tool_calls && message.tool_calls.length > 0 && (
+        <div className="ml-4 overflow-hidden rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card)/0.55)]">
+          <button
+            type="button"
+            onClick={() => setToolsOpen((value) => !value)}
+            className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))]"
+          >
+            <ChevronRight
+              size={12}
+              className={cn("transition-transform", toolsOpen && "rotate-90")}
+            />
+            <span className="font-medium text-[hsl(var(--foreground))]">Execution Steps</span>
+            <span>{message.tool_calls.length} call(s)</span>
+            <span className="truncate">
+              {message.tool_calls
+                .map((toolCall) => toolCall.name)
+                .slice(0, 3)
+                .join(" · ")}
+            </span>
+          </button>
+          {toolsOpen && (
+            <div className="border-t border-[hsl(var(--border))] px-3 py-3">
+              <div className="flex flex-col gap-2">
+                {message.tool_calls.map((tc) => (
+                  <ToolCallBlock
+                    key={tc.id}
+                    toolCall={tc}
+                    onAnswer={onAnswer}
+                    answered={!isWaiting}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   )
 }

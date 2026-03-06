@@ -21,6 +21,10 @@ class RewindRequest(BaseModel):
     checkpoint_id: str
 
 
+class BgTaskOutputRequest(BaseModel):
+    tail: int = 100
+
+
 @router.get("")
 def list_sessions(user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
@@ -46,6 +50,17 @@ def get_session(session_id: str, user_id: str = Depends(get_current_user_id)):
     return session.model_dump(mode="json")
 
 
+@router.delete("/{session_id}")
+async def delete_session(session_id: str, user_id: str = Depends(get_current_user_id)):
+    engine = get_engine()
+    session = engine.get_session(session_id)
+    if not session:
+        raise HTTPException(404, "Session not found")
+    if session.user_id != user_id:
+        raise HTTPException(403, "Access denied")
+    return {"deleted": await engine.delete_session(session_id)}
+
+
 @router.get("/{session_id}/messages")
 def get_session_messages(session_id: str, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
@@ -64,6 +79,54 @@ async def rewind(
 ):
     engine = get_engine()
     return await engine.rewind(session_id, body.checkpoint_id)
+
+
+@router.get("/{session_id}/background-tasks")
+def list_background_tasks(session_id: str, user_id: str = Depends(get_current_user_id)):
+    engine = get_engine()
+    session = engine.get_session(session_id)
+    if not session:
+        raise HTTPException(404, "Session not found")
+    if session.user_id != user_id:
+        raise HTTPException(403, "Access denied")
+    return engine.list_background_tasks(session_id)
+
+
+@router.get("/{session_id}/background-tasks/{task_id}")
+def get_background_task(
+    session_id: str,
+    task_id: str,
+    tail: int = 100,
+    user_id: str = Depends(get_current_user_id),
+):
+    engine = get_engine()
+    session = engine.get_session(session_id)
+    if not session:
+        raise HTTPException(404, "Session not found")
+    if session.user_id != user_id:
+        raise HTTPException(403, "Access denied")
+    task = engine.get_background_task_output(session_id, task_id, tail=tail)
+    if not task:
+        raise HTTPException(404, "Task not found")
+    return task
+
+
+@router.post("/{session_id}/background-tasks/{task_id}/stop")
+async def stop_background_task(
+    session_id: str,
+    task_id: str,
+    user_id: str = Depends(get_current_user_id),
+):
+    engine = get_engine()
+    session = engine.get_session(session_id)
+    if not session:
+        raise HTTPException(404, "Session not found")
+    if session.user_id != user_id:
+        raise HTTPException(403, "Access denied")
+    task = await engine.stop_background_task(session_id, task_id)
+    if not task:
+        raise HTTPException(404, "Task not found")
+    return task
 
 
 @router.get("/{session_id}/files/{file_path:path}")

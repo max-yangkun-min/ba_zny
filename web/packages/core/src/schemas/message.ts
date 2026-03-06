@@ -1,19 +1,33 @@
-import { type } from "arktype"
+export interface TextContentPart {
+  type: "text"
+  text: string
+}
 
-export const ToolCallInfo = type({
-  id: "string",
-  name: "string",
-  arguments: "string",
-  "result?": "string | null",
-  "status?": "'pending' | 'done' | 'error'",
-})
-export type ToolCallInfo = typeof ToolCallInfo.infer
+export interface ImageUrlContentPart {
+  type: "image_url"
+  image_url: {
+    url: string
+  }
+}
 
-export const ChatMessage = type({
-  role: "'user' | 'assistant' | 'tool' | 'error'",
-  content: "string",
-  "reasoning?": "string",
-  "tool_calls?": ToolCallInfo.array(),
-  "timestamp?": "string",
-})
-export type ChatMessage = typeof ChatMessage.infer
+export type MessageContentPart = TextContentPart | ImageUrlContentPart
+export type MessageContent = string | MessageContentPart[]
+
+export interface ToolCallInfo {
+  id: string
+  name: string
+  arguments: string
+  result?: string | null
+  status?: "pending" | "done" | "error" | "cancelled"
+}
+
+export interface ChatMessage {
+  role: "user" | "assistant" | "tool" | "error"
+  content: MessageContent
+  reasoning?: string
+  tool_calls?: ToolCallInfo[]
+  timestamp?: string
+  entry_id?: string
+  parent_id?: string | null
+  loop_name?: string
+}

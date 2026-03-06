@@ -19,6 +19,7 @@ import sqlite3
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+import shutil
 
 from .models import SessionInfo, SessionStatus
 
@@ -163,6 +164,12 @@ class SessionIndex:
 
     def close(self) -> None:
         self._conn.close()
+
+    def delete(self, session_id: str) -> bool:
+        """Delete a session row. Returns True when a row was removed."""
+        cur = self._conn.execute("DELETE FROM sessions WHERE id=?", (session_id,))
+        self._conn.commit()
+        return cur.rowcount > 0
 
 
 # ---------------------------------------------------------------------------
@@ -389,6 +396,40 @@ class ConversationLog:
         chain.reverse()
         return [self._maybe_internalize(e["message"]) for e in chain]
 
+    def build_ui_context(self, *, include_sub_loops: bool = True) -> list[dict]:
+        """Build message history with entry metadata preserved for the UI."""
+        if not self.entries:
+            return []
+        chain: list[dict] = []
+        visited: set[str] = set()
+        current = self.leaf_id
+        while current and current not in visited:
+            visited.add(current)
+            entry = self.by_id.get(current)
+            if not entry:
+                break
+            if entry["type"] == "message":
+                if not include_sub_loops and entry.get("loop_name", "root") != "root":
+                    current = entry.get("parentId")
+                    continue
+                chain.append(entry)
+            current = entry.get("parentId")
+        chain.reverse()
+
+        messages: list[dict] = []
+        for entry in chain:
+            message = self._maybe_internalize(entry["message"])
+            messages.append(
+                {
+                    **message,
+                    "entry_id": entry["id"],
+                    "parent_id": entry.get("parentId"),
+                    "timestamp": entry.get("timestamp"),
+                    "loop_name": entry.get("loop_name", "root"),
+                }
+            )
+        return messages
+
     def get_pending_tool_calls(self) -> list[tuple[str, dict]]:
         # Only consider root-level entries to avoid backfilling sub-loop
         # tool calls that would be excluded from LLM context.
@@ -461,3 +502,8 @@ class ConversationLog:
             msg_copy["content"] = tr_path.read_text(encoding="utf-8")
             return msg_copy
         return message
+
+    def delete_files(self) -> None:
+        """Remove the entire session directory."""
+        if self._session_dir.exists():
+            shutil.rmtree(self._session_dir)

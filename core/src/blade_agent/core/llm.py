@@ -1,4 +1,4 @@
-"""LLM completion wrapper using litellm for multi-provider support (streaming-only)."""
+"""LLM completion wrapper for OpenAI-compatible chat completions."""
 
 from __future__ import annotations
 
@@ -8,7 +8,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-import litellm
+from openai import AsyncOpenAI
+from openai._types import NOT_GIVEN
 from openai.types.chat import ChatCompletionMessage
 from openai.types.chat.chat_completion_chunk import (
     ChoiceDelta,
@@ -18,6 +19,7 @@ from openai.types.chat.chat_completion_chunk import (
 from openai.types import CompletionUsage
 
 from .config import LLMProfile
+from .openai_compat import OpenAICompat, resolve_compat
 from .tool_loader import ToolDef
 
 logger = logging.getLogger(__name__)
@@ -49,6 +51,8 @@ def _sanitize_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "_usage" in msg
             or "_finish_reason" in msg
             or "_reasoning" in msg
+            or "_reasoning_details" in msg
+            or "_blocks" in msg
             or msg.get("content") is None
             or (msg.get("role") == "tool" and not isinstance(msg.get("content"), str))
         )
@@ -59,6 +63,8 @@ def _sanitize_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         m.pop("_usage", None)
         m.pop("_finish_reason", None)
         m.pop("_reasoning", None)
+        m.pop("_reasoning_details", None)
+        m.pop("_blocks", None)
         if m.get("content") is None:
             m["content"] = ""
         if m.get("role") == "tool" and not isinstance(m.get("content"), str):
@@ -72,20 +78,32 @@ def _sanitize_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 
-def _extract_reasoning(delta: Any) -> str | None:
-    """Extract reasoning/thinking text from a streaming delta.
-
-    Different providers use different field names:
-    - litellm standard: reasoning_content (named attribute)
-    - vLLM fallback: reasoning (in model_extra, litellm bug #20246)
-    - OpenRouter: reasoning (in model_extra)
-    """
-    if text := getattr(delta, "reasoning_content", None):
-        return text
-    extra = getattr(delta, "model_extra", None)
+def _extract_reasoning(delta: Any, compat: OpenAICompat) -> str | None:
+    """Extract reasoning/thinking text from a streaming delta."""
+    for field in compat.reasoning_fields:
+        if text := getattr(delta, field, None):
+            return str(text)
+    extra = getattr(delta, "model_extra", None) or {}
     if extra:
-        return extra.get("reasoning") or extra.get("reasoning_content")
+        for field in compat.reasoning_fields:
+            if text := extra.get(field):
+                return str(text)
     return None
+
+
+def _extract_reasoning_details(
+    delta: Any, compat: OpenAICompat
+) -> list[dict[str, Any]]:
+    for field in compat.reasoning_details_fields:
+        details = getattr(delta, field, None)
+        if isinstance(details, list):
+            return [d for d in details if isinstance(d, dict)]
+    extra = getattr(delta, "model_extra", None) or {}
+    for field in compat.reasoning_details_fields:
+        details = extra.get(field)
+        if isinstance(details, list):
+            return [d for d in details if isinstance(d, dict)]
+    return []
 
 
 # ---------------------------------------------------------------------------
@@ -119,6 +137,94 @@ def _strip_images(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return result
 
 
+def _prepare_messages_for_request(
+    messages: list[dict[str, Any]], compat: OpenAICompat
+) -> list[dict[str, Any]]:
+    prepared = [dict(msg) for msg in messages]
+    if not compat.supports_image_input:
+        has_images = any(
+            isinstance(m.get("content"), list)
+            and any(
+                isinstance(p, dict) and p.get("type") in ("image_url", "image")
+                for p in m["content"]
+            )
+            for m in prepared
+        )
+        if has_images:
+            logger.warning("Model does not support vision, stripping images")
+            prepared = _strip_images(prepared)
+
+    result: list[dict[str, Any]] = []
+    for msg in prepared:
+        converted = dict(msg)
+        if msg.get("role") == "assistant" and compat.requires_reasoning_replay:
+            reasoning = msg.get("_reasoning") or msg.get("reasoning")
+            reasoning_details = msg.get("_reasoning_details") or msg.get(
+                "reasoning_details"
+            )
+            if compat.replay_reasoning_mode == "keep":
+                if reasoning:
+                    converted["reasoning"] = reasoning
+                if reasoning_details:
+                    converted["reasoning_details"] = reasoning_details
+            elif compat.replay_reasoning_mode == "textify" and reasoning:
+                content = converted.get("content", "")
+                thinking_text = f"<thinking>\n{reasoning}\n</thinking>"
+                if isinstance(content, str):
+                    converted["content"] = (
+                        f"{thinking_text}\n\n{content}" if content else thinking_text
+                    )
+            elif compat.replay_reasoning_mode == "drop":
+                converted.pop("reasoning", None)
+                converted.pop("reasoning_details", None)
+
+        converted.pop("_usage", None)
+        converted.pop("_finish_reason", None)
+        converted.pop("_reasoning", None)
+        converted.pop("_reasoning_details", None)
+        converted.pop("_blocks", None)
+        if converted.get("content") is None:
+            converted["content"] = ""
+        if converted.get("role") == "tool" and not isinstance(
+            converted.get("content"), str
+        ):
+            converted["content"] = str(converted.get("content", ""))
+        result.append(converted)
+    return result
+
+
+def _build_request_kwargs(
+    profile: LLMProfile,
+    messages: list[dict[str, Any]],
+    tool_defs: list[ToolDef] | None,
+    compat: OpenAICompat,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    kwargs: dict[str, Any] = {
+        "model": profile.model,
+        "messages": messages,
+        "stream": True,
+    }
+    if compat.supports_stream_usage:
+        kwargs["stream_options"] = {"include_usage": True}
+    if tool_defs:
+        kwargs["tools"] = tools_to_openai_schema(tool_defs)
+
+    extra_body: dict[str, Any] = {}
+    if compat.thinking_request_format == "openrouter_reasoning":
+        extra_body["reasoning"] = {"enabled": True}
+    elif compat.thinking_request_format == "zai_thinking":
+        extra_body["thinking"] = {"type": "enabled"}
+    elif compat.thinking_request_format == "qwen_enable_thinking":
+        extra_body["enable_thinking"] = True
+    elif compat.thinking_request_format == "openai_reasoning_effort":
+        kwargs["reasoning_effort"] = "medium"
+
+    request_options: dict[str, Any] = {}
+    if extra_body:
+        request_options["extra_body"] = extra_body
+    return kwargs, request_options
+
+
 # ---------------------------------------------------------------------------
 # Main completion function
 # ---------------------------------------------------------------------------
@@ -136,7 +242,7 @@ async def chat_completion(
     on_tool_call_created: Callable[[ChoiceDeltaToolCall], None] | None = None,
     on_reasoning_delta: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
-    """Call LLM via litellm with streaming and return the assistant message dict.
+    """Call an OpenAI-compatible model with streaming and return assistant message dict.
 
     Args:
         profile: LLM connection profile (model, api_base, api_key, headers).
@@ -145,46 +251,11 @@ async def chat_completion(
                               name first appears in the stream.
         on_reasoning_delta: Called with reasoning text as it arrives.
     """
-    sanitized = _sanitize_messages(messages)
-
-    # Strip images only when litellm confidently knows the model lacks vision.
-    # For unknown/custom models, pass through (let the provider handle it).
-    try:
-        model_known = litellm.get_model_info(model=profile.model) is not None
-    except Exception:
-        model_known = False
-    if model_known and not litellm.supports_vision(model=profile.model):
-        has_images = any(
-            isinstance(m.get("content"), list)
-            and any(
-                isinstance(p, dict) and p.get("type") in ("image_url", "image")
-                for p in m["content"]
-            )
-            for m in sanitized
-        )
-        if has_images:
-            logger.warning(
-                "Model %s does not support vision, stripping images",
-                profile.model,
-            )
-            sanitized = _strip_images(sanitized)
-
-    kwargs: dict[str, Any] = {
-        "model": profile.model,
-        "messages": sanitized,
-        "stream": True,
-        "stream_options": {"include_usage": True},
-        "drop_params": profile.drop_params,
-    }
-    # When api_base is set, all endpoints are OpenAI-compatible.
-    # custom_llm_provider tells litellm not to guess from the model string.
-    if profile.api_base:
-        kwargs["api_base"] = profile.api_base
-        kwargs["custom_llm_provider"] = "openai"
-    if profile.api_key:
-        kwargs["api_key"] = profile.api_key
-    if tool_defs:
-        kwargs["tools"] = tools_to_openai_schema(tool_defs)
+    compat = resolve_compat(profile.model, profile.api_base)
+    sanitized = _prepare_messages_for_request(messages, compat)
+    kwargs, request_options = _build_request_kwargs(
+        profile, sanitized, tool_defs, compat
+    )
 
     # Build extra_headers from profile + session tracing
     headers = dict(profile.extra_headers) if profile.extra_headers else {}
@@ -196,18 +267,25 @@ async def chat_completion(
         headers["Helicone-Session-Name"] = (
             session_name.replace("\n", " ").replace("\r", " ").encode("utf-8")
         )
-    if headers:
-        kwargs["extra_headers"] = headers
+    client = AsyncOpenAI(
+        api_key=profile.api_key or "EMPTY",
+        base_url=profile.api_base or None,
+        default_headers=headers or None,
+    )
 
     # Accumulate content, reasoning, and tool_calls from stream deltas
     content_parts: list[str] = []
     reasoning_parts: list[str] = []
+    reasoning_details_parts: list[dict[str, Any]] = []
     # tool_calls indexed by position: {index: {"id": ..., "name": ..., "arguments": ...}}
     tool_calls_acc: dict[int, dict[str, str]] = {}
     usage: CompletionUsage | None = None
     finish_reason: str | None = None
 
-    stream = await litellm.acompletion(**kwargs)
+    stream = await client.chat.completions.create(
+        **kwargs,
+        extra_body=request_options.get("extra_body", NOT_GIVEN),
+    )
     async for chunk in stream:
         # Usage arrives in the final chunk (choices may be empty)
         chunk_usage = getattr(chunk, "usage", None)
@@ -224,11 +302,14 @@ async def chat_completion(
             finish_reason = choice.finish_reason
 
         # Reasoning content
-        reasoning_text = _extract_reasoning(delta)
+        reasoning_text = _extract_reasoning(delta, compat)
         if reasoning_text:
             reasoning_parts.append(reasoning_text)
             if on_reasoning_delta:
                 on_reasoning_delta(reasoning_text)
+        reasoning_details = _extract_reasoning_details(delta, compat)
+        if reasoning_details:
+            reasoning_details_parts.extend(reasoning_details)
 
         # Text content
         if delta.content:
@@ -296,6 +377,29 @@ async def chat_completion(
     full_reasoning = "".join(reasoning_parts)
     if full_reasoning:
         result["_reasoning"] = full_reasoning
+    if reasoning_details_parts:
+        result["_reasoning_details"] = reasoning_details_parts
+    if full_reasoning or reasoning_details_parts or full_content or tool_calls_acc:
+        blocks: list[dict[str, Any]] = []
+        if full_reasoning or reasoning_details_parts:
+            block: dict[str, Any] = {"type": "thinking", "thinking": full_reasoning}
+            if reasoning_details_parts:
+                block["details"] = reasoning_details_parts
+            blocks.append(block)
+        if full_content:
+            blocks.append({"type": "text", "text": full_content})
+        if tool_calls_acc:
+            for idx in sorted(tool_calls_acc):
+                tc = tool_calls_acc[idx]
+                blocks.append(
+                    {
+                        "type": "tool_call",
+                        "id": tc["id"],
+                        "name": tc["name"],
+                        "arguments": tc["arguments"],
+                    }
+                )
+        result["_blocks"] = blocks
     if usage:
         result["_usage"] = usage.model_dump(exclude_none=True)
     if finish_reason:

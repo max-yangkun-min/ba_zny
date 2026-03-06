@@ -25,7 +25,9 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         payload = verify_token(auth["token"])
         if not payload:
             return False
-        await sio.save_session(sid, {"user_id": payload["sub"], "username": payload["username"]})
+        await sio.save_session(
+            sid, {"user_id": payload["sub"], "username": payload["username"]}
+        )
         log.info("authenticated user=%s sid=%s", payload["username"], sid)
 
     @sio.event
@@ -48,8 +50,10 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
     async def chat_send(sid: str, data: dict) -> None:
         session_id = data.get("session_id", "")
         message = data.get("message", "")
-        if not session_id or not message:
-            await sio.emit("system:error", {"message": "Missing session_id or message"}, to=sid)
+        if not session_id or message in ("", None, []):
+            await sio.emit(
+                "system:error", {"message": "Missing session_id or message"}, to=sid
+            )
             return
 
         engine = get_engine()
@@ -58,7 +62,9 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         # Check if session already has a running task
         if session_id in bg and not bg[session_id].done():
             await sio.emit(
-                "system:error", {"message": "Session already has an active chat"}, to=sid
+                "system:error",
+                {"message": "Session already has an active chat"},
+                to=sid,
             )
             return
 

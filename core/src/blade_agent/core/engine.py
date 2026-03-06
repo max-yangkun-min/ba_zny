@@ -123,7 +123,60 @@ class Engine:
         conv_log = ConversationLog(session_dir)
         if not conv_log.load():
             return []
-        return conv_log.build_context(include_sub_loops=True)
+        return conv_log.build_ui_context(include_sub_loops=True)
+
+    def list_background_tasks(self, session_id: str) -> list[dict]:
+        manager = self._bg_managers.get(session_id)
+        if not manager:
+            return []
+        return manager.list_tasks()
+
+    def get_background_task_output(
+        self, session_id: str, task_id: str, tail: int = 100
+    ) -> dict | None:
+        manager = self._bg_managers.get(session_id)
+        if not manager:
+            return None
+        status = manager.get_status(task_id)
+        if not status:
+            return None
+        return {**status, "output": manager.get_output(task_id, tail=tail) or ""}
+
+    async def stop_background_task(self, session_id: str, task_id: str) -> dict | None:
+        manager = self._bg_managers.get(session_id)
+        if not manager:
+            return None
+        message = await manager.stop(task_id)
+        status = manager.get_status(task_id)
+        return {"message": message, "task": status}
+
+    def list_skills(self) -> list[dict]:
+        return [
+            {
+                "name": skill.name,
+                "dir_name": skill.dir_name,
+                "description": skill.description,
+                "path": skill.md_path,
+                "references": self._registry.referenced_skills(skill.name),
+                "local": skill.local,
+            }
+            for skill in self._registry.all_unique()
+        ]
+
+    def get_skill(self, name: str) -> dict | None:
+        try:
+            meta = self._registry.get(name)
+        except KeyError:
+            return None
+        return {
+            "name": meta.name,
+            "dir_name": meta.dir_name,
+            "description": meta.description,
+            "path": meta.md_path,
+            "content": self._registry.get_content(meta.name),
+            "references": self._registry.referenced_skills(meta.name),
+            "local": meta.local,
+        }
 
     # ---- public API ----
 
@@ -145,7 +198,25 @@ class Engine:
 
         return session_id
 
-    async def chat(self, session_id: str, message: str) -> str:
+    @staticmethod
+    def _message_preview(message: object) -> str:
+        if isinstance(message, str):
+            return message
+        if isinstance(message, list):
+            parts: list[str] = []
+            for item in message:
+                if not isinstance(item, dict):
+                    continue
+                if item.get("type") == "text":
+                    text = item.get("text")
+                    if isinstance(text, str):
+                        parts.append(text)
+                elif item.get("type") == "image_url":
+                    parts.append("[image]")
+            return " ".join(parts).strip()
+        return str(message)
+
+    async def chat(self, session_id: str, message: object) -> str:
         """Send a message to an existing session and get a response."""
         session_info = self._index.get(session_id)
         if not session_info:
@@ -157,10 +228,11 @@ class Engine:
 
         # Rebuild history from log
         history = conv_log.build_context()
+        message_preview = self._message_preview(message)
 
         # Set intent from first user message
         if not history and not session_info.intent:
-            self._index.update_intent(session_id, message[:80])
+            self._index.update_intent(session_id, message_preview[:80])
 
         # Append user message
         user_msg = {"role": "user", "content": message}
@@ -170,13 +242,13 @@ class Engine:
         # Helicone tracing: session-wide interaction counter
         n = self._interact_counters.get(session_id, 0)
         self._interact_counters[session_id] = n + 1
-        msg_label = message[:30].replace("/", "-")
+        msg_label = message_preview[:30].replace("/", "-")
         trace_name = session_id  # stable name so Helicone groups all interactions
         trace_prefix = f"/interact-{n}:{msg_label}"
 
         # Update status
         self._index.update_status(session_id, SessionStatus.RUNNING)
-        emit(self._event_handler, "chat:start", session_id, message=message)
+        emit(self._event_handler, "chat:start", session_id, message=message_preview)
 
         # Per-session state
         task_tracker = self._get_task_tracker(session_id)
@@ -416,3 +488,22 @@ class Engine:
     def get_session_sandbox(self, session_id: str) -> Path:
         """Return the sandbox directory for a session."""
         return self._workspace / session_id
+
+    async def delete_session(self, session_id: str) -> bool:
+        """Delete persisted data and in-memory state for a session."""
+        session = self._index.get(session_id)
+        if not session:
+            return False
+
+        bg_manager = self._bg_managers.get(session_id)
+        if bg_manager and bg_manager.has_running():
+            await bg_manager.stop_all()
+
+        self._task_trackers.pop(session_id, None)
+        self._bg_managers.pop(session_id, None)
+        self._turn_counters.pop(session_id, None)
+        self._interact_counters.pop(session_id, None)
+
+        conv_log = ConversationLog(self._workspace / session_id)
+        conv_log.delete_files()
+        return self._index.delete(session_id)

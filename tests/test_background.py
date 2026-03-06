@@ -1,9 +1,12 @@
 """Tests for background task manager."""
 
 import asyncio
+from pathlib import Path
 
 import pytest
 
+from blade_agent.core.config import EngineConfig
+from blade_agent.core.engine import Engine
 from blade_agent.core.executor.background import BackgroundManager
 
 
@@ -139,3 +142,32 @@ async def test_tail_output(bg_manager: BackgroundManager):
     lines = output.strip().split("\n")
     assert len(lines) == 3
     assert "line-10" in lines[-1]
+
+
+@pytest.mark.asyncio
+async def test_delete_session_stops_running_background_tasks(tmp_path: Path):
+    """Deleting a session stops background processes before dropping the manager."""
+    skills_path = tmp_path / "skills"
+    skills_path.mkdir()
+    workspace = tmp_path / "workspace"
+    engine = Engine(
+        skills_path=skills_path,
+        workspace_path=workspace,
+        config=EngineConfig(
+            model="test-model", api_key="test-key", base_url="http://example.com"
+        ),
+    )
+
+    session_id = engine.create_session("background cleanup")
+    bg_manager = engine._get_bg_manager(session_id)
+    task_id = await bg_manager.run("sleep 10")
+    await asyncio.sleep(0.1)
+
+    deleted = await engine.delete_session(session_id)
+
+    assert deleted is True
+    status = bg_manager.get_status(task_id)
+    assert status is not None
+    assert status["status"] == "done"
+    assert engine.get_session(session_id) is None
+    assert not (workspace / session_id).exists()

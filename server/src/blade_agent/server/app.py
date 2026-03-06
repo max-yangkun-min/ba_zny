@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .deps import init_deps
-from .routes import auth, sessions, tasks
+from .routes import auth, sessions, skills, tasks
 from .socketio_handlers import register_handlers
 
 
@@ -47,6 +47,7 @@ def create_app(
     app.include_router(auth.router)
     app.include_router(sessions.router)
     app.include_router(tasks.router)
+    app.include_router(skills.router)
 
     # Mount Socket.IO as ASGI sub-app
     asgi_app = socketio.ASGIApp(sio, other_asgi_app=app)

@@ -117,6 +117,11 @@ export function ToolCallBlock({ toolCall, onAnswer, answered }: Props) {
         <Loader2 size={10} className="animate-spin" />
         <span>Running</span>
       </span>
+    ) : toolCall.status === "cancelled" ? (
+      <span className="flex items-center gap-1 rounded-full bg-amber-500/10 px-2 py-0.5 text-[10px] text-amber-300">
+        <X size={10} />
+        <span>Cancelled</span>
+      </span>
     ) : toolCall.status === "error" ? (
       <span className="flex items-center gap-1 rounded-full bg-red-500/10 px-2 py-0.5 text-[10px] text-red-400">
         <X size={10} />

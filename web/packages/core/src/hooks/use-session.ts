@@ -7,6 +7,7 @@ export function useSession() {
   const fetchSessions = useSessionStore((s) => s.fetchSessions)
   const createSession = useSessionStore((s) => s.createSession)
   const setActiveSession = useSessionStore((s) => s.setActiveSession)
+  const deleteSession = useSessionStore((s) => s.deleteSession)
 
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? null
 
@@ -18,5 +19,6 @@ export function useSession() {
     fetchSessions,
     createSession,
     setActiveSession,
+    deleteSession,
   }
 }

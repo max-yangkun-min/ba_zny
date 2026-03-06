@@ -34,12 +34,11 @@ if _env_path:
 
 @dataclass
 class LLMProfile:
-    """Encapsulates all parameters needed to call an LLM via litellm.
+    """Encapsulates all parameters needed to call an OpenAI-compatible model.
 
     Configuration pattern: BASE_URL + MODEL_ID + API_KEY.
-    - model: passed to the backend as-is (never prefixed or modified)
-    - api_base: when set, litellm uses custom_llm_provider="openai" (OpenAI-compatible)
-    - api_base empty: litellm parses model string natively (e.g. "openrouter/xxx")
+    - model: passed to the backend as-is
+    - api_base: OpenAI-compatible base URL
     """
 
     model: str

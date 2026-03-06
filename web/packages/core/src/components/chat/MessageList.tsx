@@ -1,5 +1,6 @@
 import { ChevronDown, MessageSquare } from "lucide-react"
 import { useCallback, useEffect, useRef, useState } from "react"
+import { getTextContent, groupMessagesByLoop } from "../../lib/chat"
 import type { ChatMessage } from "../../schemas/message"
 import { MessageBubble } from "./MessageBubble"
 
@@ -7,6 +8,7 @@ interface Props {
   messages: ChatMessage[]
   streamingText: string
   streamingReasoning?: string
+  streamingLoopName?: string
   isStreaming: boolean
   onAnswer?: (answer: string) => void
   sessionStatus?: string
@@ -16,6 +18,7 @@ export function MessageList({
   messages,
   streamingText,
   streamingReasoning,
+  streamingLoopName = "root",
   isStreaming,
   onAnswer,
   sessionStatus,
@@ -57,6 +60,7 @@ export function MessageList({
   }
 
   const visibleMessages = messages.filter((msg) => msg.role !== "tool")
+  const groupedMessages = groupMessagesByLoop(visibleMessages)
 
   return (
     <div
@@ -73,26 +77,53 @@ export function MessageList({
           </div>
         ) : (
           <>
-            {visibleMessages.map((msg, i) => (
-              <div key={i} className="msg-animate">
+            {groupedMessages.map((group, i) => (
+              <div key={`${group.root?.entry_id ?? i}`} className="msg-animate">
+                {group.root && (
+                  <MessageBubble
+                    message={group.root}
+                    isStreaming={false}
+                    onAnswer={onAnswer}
+                    sessionStatus={sessionStatus}
+                  />
+                )}
+                {group.childLoops.map((loop) => (
+                  <LoopGroup
+                    key={`${group.root?.entry_id ?? i}-${loop.loopName}`}
+                    loopName={loop.loopName}
+                    messages={loop.messages}
+                    onAnswer={onAnswer}
+                    sessionStatus={sessionStatus}
+                  />
+                ))}
+              </div>
+            ))}
+            {isStreaming &&
+              (streamingLoopName === "root" ? (
                 <MessageBubble
-                  message={msg}
-                  isStreaming={false}
+                  message={{
+                    role: "assistant",
+                    content: streamingText,
+                    ...(streamingReasoning ? { reasoning: streamingReasoning } : {}),
+                    loop_name: "root",
+                  }}
+                  isStreaming={true}
+                />
+              ) : (
+                <LoopGroup
+                  loopName={streamingLoopName}
+                  messages={[
+                    {
+                      role: "assistant",
+                      content: streamingText,
+                      ...(streamingReasoning ? { reasoning: streamingReasoning } : {}),
+                      loop_name: streamingLoopName,
+                    },
+                  ]}
                   onAnswer={onAnswer}
                   sessionStatus={sessionStatus}
                 />
-              </div>
-            ))}
-            {isStreaming && (
-              <MessageBubble
-                message={{
-                  role: "assistant",
-                  content: streamingText,
-                  ...(streamingReasoning ? { reasoning: streamingReasoning } : {}),
-                }}
-                isStreaming={true}
-              />
-            )}
+              ))}
           </>
         )}
         <div ref={bottomRef} />
@@ -106,6 +137,53 @@ export function MessageList({
           <ChevronDown size={14} />
           <span>Scroll to bottom</span>
         </button>
+      )}
+    </div>
+  )
+}
+
+function LoopGroup({
+  loopName,
+  messages,
+  onAnswer,
+  sessionStatus,
+}: {
+  loopName: string
+  messages: ChatMessage[]
+  onAnswer?: (answer: string) => void
+  sessionStatus?: string
+}) {
+  const [open, setOpen] = useState(
+    !(sessionStatus === "completed" || sessionStatus === "interrupted"),
+  )
+  const summary = getTextContent(messages[messages.length - 1]?.content ?? "").trim()
+  const shortSummary = summary ? summary.slice(0, 80) : `${messages.length} messages`
+
+  return (
+    <div className="ml-6 mt-3 overflow-hidden rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card)/0.65)]">
+      <button
+        type="button"
+        onClick={() => setOpen((value) => !value)}
+        className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))]"
+      >
+        <ChevronDown size={12} className={`transition-transform ${open ? "" : "-rotate-90"}`} />
+        <span className="font-medium text-[hsl(var(--foreground))]">{loopName}</span>
+        <span className="truncate">{shortSummary}</span>
+      </button>
+      {open && (
+        <div className="border-t border-[hsl(var(--border))] px-3 py-3">
+          <div className="flex flex-col gap-3">
+            {messages.map((message) => (
+              <MessageBubble
+                key={message.entry_id ?? `${loopName}-${message.timestamp}`}
+                message={message}
+                isStreaming={false}
+                onAnswer={onAnswer}
+                sessionStatus={sessionStatus}
+              />
+            ))}
+          </div>
+        </div>
       )}
     </div>
   )

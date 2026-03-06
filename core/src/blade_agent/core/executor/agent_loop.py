@@ -230,6 +230,7 @@ async def agent_loop(
                     "llm:content:delta",
                     session_id,
                     stream_id=stream_id,
+                    loop_name=loop_name,
                     **delta.model_dump(exclude_none=True),
                 )
 
@@ -238,6 +239,7 @@ async def agent_loop(
                     event_handler,
                     "llm:tool_call:created",
                     session_id,
+                    loop_name=loop_name,
                     **tc.model_dump(exclude_none=True),
                 )
 
@@ -247,6 +249,7 @@ async def agent_loop(
                     "llm:thinking:delta",
                     session_id,
                     stream_id=stream_id,
+                    loop_name=loop_name,
                     content=text,
                 )
 
@@ -401,6 +404,7 @@ async def agent_loop(
                     event_handler,
                     "tool:result:done",
                     session_id,
+                    loop_name=loop_name,
                     tool_call_id=tool_calls[idx]["id"],
                     function={"name": tool_calls[idx]["function"]["name"]},
                     content=tool_msg["content"]

@@ -1,6 +1,10 @@
 import { type Socket, io } from "socket.io-client"
+import { contentPreview } from "../lib/chat"
+import type { MessageContent } from "../schemas/message"
 import { useAuthStore } from "../stores/auth-store"
+import { useBackgroundStore } from "../stores/background-store"
 import { useChatStore } from "../stores/chat-store"
+import { useRuntimeStore } from "../stores/runtime-store"
 import { setOnSessionChange, useSessionStore } from "../stores/session-store"
 import { useTaskStore } from "../stores/task-store"
 import type { PreviewTarget } from "../stores/ui-store"
@@ -44,21 +48,28 @@ class AgentSocket {
   private _bindStoreHandlers() {
     const s = this.socket
 
-    s.on("llm:content:delta", (data: { content: string }) => {
+    s.on("llm:content:delta", (data: { content: string; loop_name?: string }) => {
       if (this.subscribedSession) {
-        useChatStore.getState().appendDelta(this.subscribedSession, data.content)
+        useChatStore.getState().appendDelta(this.subscribedSession, data.content, data.loop_name)
       }
     })
 
-    s.on("llm:thinking:delta", (data: { content: string }) => {
+    s.on("llm:thinking:delta", (data: { content: string; loop_name?: string }) => {
       if (this.subscribedSession) {
-        useChatStore.getState().appendReasoningDelta(this.subscribedSession, data.content)
+        useChatStore
+          .getState()
+          .appendReasoningDelta(this.subscribedSession, data.content, data.loop_name)
       }
     })
 
     s.on(
       "llm:tool_call:created",
-      (data: { id: string; index: number; function: { name: string; arguments: string } }) => {
+      (data: {
+        id: string
+        index: number
+        loop_name?: string
+        function: { name: string; arguments: string }
+      }) => {
         if (this.subscribedSession) {
           useChatStore.getState().addPendingToolCall(this.subscribedSession, data)
         }
@@ -67,7 +78,12 @@ class AgentSocket {
 
     s.on(
       "tool:result:done",
-      (data: { tool_call_id: string; function: { name: string }; content: string }) => {
+      (data: {
+        tool_call_id: string
+        loop_name?: string
+        function: { name: string }
+        content: string
+      }) => {
         if (this.subscribedSession) {
           useChatStore.getState().appendToolResult(this.subscribedSession, data)
         }
@@ -79,6 +95,8 @@ class AgentSocket {
       (data: {
         role: string
         content?: string | null
+        reasoning?: string | null
+        loop_name?: string
         tool_calls?: { id: string; function: { name: string; arguments: string } }[]
       }) => {
         if (this.subscribedSession) {
@@ -90,6 +108,12 @@ class AgentSocket {
     s.on("chat:end", () => {
       if (this.subscribedSession) {
         useChatStore.getState().setStreaming(this.subscribedSession, false)
+        useRuntimeStore.getState().addEvent(this.subscribedSession, {
+          type: "chat:end",
+          title: "Run completed",
+          status: "done",
+          detail: "Streaming finished",
+        })
       }
     })
 
@@ -110,7 +134,124 @@ class AgentSocket {
     s.on("system:error", (data: { message: string }) => {
       if (this.subscribedSession) {
         useChatStore.getState().addErrorMessage(this.subscribedSession, data.message)
+        useRuntimeStore.getState().addEvent(this.subscribedSession, {
+          type: "system:error",
+          title: "Runtime error",
+          status: "error",
+          detail: data.message,
+        })
       }
+    })
+
+    s.on("plan:start", (data: { intent?: string }) => {
+      if (!this.subscribedSession) return
+      useRuntimeStore.getState().addEvent(this.subscribedSession, {
+        type: "plan:start",
+        title: "Planning started",
+        status: "running",
+        detail: data.intent,
+        loopName: "planner",
+      })
+    })
+
+    s.on("plan:end", (data: { skills?: string[] }) => {
+      if (!this.subscribedSession) return
+      useRuntimeStore.getState().addEvent(this.subscribedSession, {
+        type: "plan:end",
+        title: "Plan generated",
+        status: "done",
+        detail: data.skills?.join(", "),
+        loopName: "planner",
+      })
+    })
+
+    s.on("skill:start", (data: { skill_id: string; task?: string }) => {
+      if (!this.subscribedSession) return
+      useRuntimeStore.getState().addEvent(this.subscribedSession, {
+        type: "skill:start",
+        title: `Skill: ${data.skill_id}`,
+        status: "running",
+        detail: data.task,
+        loopName: data.skill_id,
+      })
+    })
+
+    s.on("skill:end", (data: { skill_id: string; ok: boolean; error?: string }) => {
+      if (!this.subscribedSession) return
+      useRuntimeStore.getState().addEvent(this.subscribedSession, {
+        type: "skill:end",
+        title: `Skill: ${data.skill_id}`,
+        status: data.ok ? "done" : "error",
+        detail: data.error,
+        loopName: data.skill_id,
+      })
+    })
+
+    s.on("loop:turn", (data: { loop_name?: string; turn: number }) => {
+      if (!this.subscribedSession) return
+      useRuntimeStore.getState().addEvent(this.subscribedSession, {
+        type: "loop:turn",
+        title: `Turn ${data.turn}`,
+        status: "info",
+        detail: data.loop_name ?? "root",
+        loopName: data.loop_name,
+      })
+    })
+
+    s.on("system:compaction:start", (data: { estimated_tokens: number }) => {
+      if (!this.subscribedSession) return
+      useRuntimeStore.getState().addEvent(this.subscribedSession, {
+        type: "system:compaction:start",
+        title: "Context compaction",
+        status: "running",
+        detail: `~${data.estimated_tokens} tokens`,
+      })
+    })
+
+    s.on("system:compaction:end", (data: { before_tokens: number; after_tokens: number }) => {
+      if (!this.subscribedSession) return
+      useRuntimeStore.getState().addEvent(this.subscribedSession, {
+        type: "system:compaction:end",
+        title: "Context compacted",
+        status: "done",
+        detail: `${data.before_tokens} -> ${data.after_tokens}`,
+      })
+    })
+
+    s.on("bg:started", (data: { task_id: string; command: string }) => {
+      if (!this.subscribedSession) return
+      useBackgroundStore.getState().upsertTask(this.subscribedSession, {
+        id: data.task_id,
+        command: data.command,
+        status: "running",
+        elapsed_seconds: 0,
+      })
+      useRuntimeStore.getState().addEvent(this.subscribedSession, {
+        type: "bg:started",
+        title: `Background: ${data.task_id}`,
+        status: "running",
+        detail: data.command,
+      })
+    })
+
+    s.on("bg:tasks_completed", (data: { task_ids: string[] }) => {
+      if (!this.subscribedSession) return
+      useRuntimeStore.getState().addEvent(this.subscribedSession, {
+        type: "bg:tasks_completed",
+        title: "Background tasks completed",
+        status: "done",
+        detail: data.task_ids.join(", "),
+      })
+    })
+
+    s.on("session:rewind", (data: { checkpoint_id: string }) => {
+      if (!this.subscribedSession) return
+      useRuntimeStore.getState().addEvent(this.subscribedSession, {
+        type: "session:rewind",
+        title: "Conversation rewound",
+        status: "info",
+        detail: data.checkpoint_id,
+      })
     })
 
     const handleArtifact = (data: {
@@ -176,9 +317,15 @@ class AgentSocket {
     }
   }
 
-  send(sessionId: string, message: string) {
+  send(sessionId: string, message: MessageContent) {
     useChatStore.getState().addUserMessage(sessionId, message)
     useChatStore.getState().setStreaming(sessionId, true)
+    useRuntimeStore.getState().addEvent(sessionId, {
+      type: "chat:start",
+      title: "User prompt sent",
+      status: "running",
+      detail: contentPreview(message),
+    })
     this.socket.emit("chat:send", { session_id: sessionId, message })
   }
 

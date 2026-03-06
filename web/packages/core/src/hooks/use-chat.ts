@@ -1,6 +1,6 @@
 import { useCallback } from "react"
 import { getSocket } from "../api/socket"
-import type { ChatMessage } from "../schemas/message"
+import type { ChatMessage, MessageContent } from "../schemas/message"
 import { useChatStore } from "../stores/chat-store"
 
 const EMPTY_MESSAGES: ChatMessage[] = []
@@ -10,9 +10,10 @@ export function useChat(sessionId: string) {
   const isStreaming = useChatStore((s) => s.isStreaming[sessionId] ?? false)
   const streamingText = useChatStore((s) => s.streamingText[sessionId] ?? "")
   const streamingReasoning = useChatStore((s) => s.streamingReasoning[sessionId] ?? "")
+  const streamingLoopName = useChatStore((s) => s.streamingLoopName[sessionId] ?? "root")
 
   const send = useCallback(
-    (msg: string) => {
+    (msg: MessageContent) => {
       getSocket().send(sessionId, msg)
     },
     [sessionId],
@@ -22,5 +23,5 @@ export function useChat(sessionId: string) {
     getSocket().stop(sessionId)
   }, [sessionId])
 
-  return { messages, isStreaming, streamingText, streamingReasoning, send, stop }
+  return { messages, isStreaming, streamingText, streamingReasoning, streamingLoopName, send, stop }
 }

@@ -1,6 +1,13 @@
 export type { SessionInfo, SessionStatus } from "../schemas/session"
 export type { Task, TaskStatus } from "../schemas/task"
-export type { ChatMessage, ToolCallInfo } from "../schemas/message"
+export type {
+  ChatMessage,
+  ToolCallInfo,
+  MessageContent,
+  MessageContentPart,
+  TextContentPart,
+  ImageUrlContentPart,
+} from "../schemas/message"
 export type {
   ContentDelta,
   ToolCallCreated,
@@ -10,3 +17,5 @@ export type {
   SystemError,
   SessionStatusEvent,
 } from "../schemas/event"
+export type { BackgroundTask } from "../schemas/background"
+export type { SkillSummary, SkillDetail } from "../schemas/skill"
