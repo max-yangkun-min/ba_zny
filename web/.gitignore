@@ -1,1 +1,4 @@
+# === Node / TypeScript ===
+node_modules/
 *.tsbuildinfo
+apps/web/dist/
