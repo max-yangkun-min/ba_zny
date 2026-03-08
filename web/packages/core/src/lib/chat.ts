@@ -36,6 +36,17 @@ export function contentPreview(content: MessageContent, maxLen = 80): string {
   return text.length > maxLen ? `${text.slice(0, maxLen)}…` : text
 }
 
+/**
+ * Transform a slash command input into a natural language skill invocation.
+ * Strips the `/skillName ` prefix from the raw input and prepends the instruction.
+ */
+export function transformSlashCommand(skillName: string, rawInput: string): string {
+  const prompt = rawInput.replace(new RegExp(`^/${skillName}\\s*`), "").trim()
+  return prompt
+    ? `请使用 ${skillName} skill 完成任务\n${prompt}`
+    : `请使用 ${skillName} skill 完成任务`
+}
+
 export function getImageParts(content: MessageContent): ImageUrlContentPart[] {
   if (typeof content === "string") return []
   return content.filter((part): part is ImageUrlContentPart => part.type === "image_url")
