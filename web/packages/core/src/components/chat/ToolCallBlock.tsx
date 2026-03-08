@@ -26,7 +26,13 @@ const TOOL_NAME_MAP: Record<string, string> = {
 /** Tools that have a file_path in their arguments */
 const FILE_TOOLS = new Set(["Read", "Write", "Edit"])
 
-function displayToolName(name: string): string {
+function displayToolName(name: string, argsStr?: string): string {
+  if (name === "Agent" && argsStr) {
+    try {
+      const args = JSON.parse(argsStr)
+      if (args.skill_id) return `选择了 ${args.skill_id} skill`
+    } catch {}
+  }
   return TOOL_NAME_MAP[name] ?? name
 }
 
@@ -150,7 +156,7 @@ export function ToolCallBlock({ toolCall, onAnswer, answered }: Props) {
         />
         {statusBadge}
         <span className="font-medium text-[hsl(var(--primary))]">
-          {displayToolName(toolCall.name)}
+          {displayToolName(toolCall.name, toolCall.arguments)}
         </span>
         {filePath && (
           <span className="ml-1 text-[hsl(var(--muted-foreground))]">
