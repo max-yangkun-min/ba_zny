@@ -1,4 +1,5 @@
 import { useRuntimeStore } from "@agent/core"
+import { StatusBadge } from "../common/StatusBadge"
 
 const EMPTY_EVENTS: Array<{
   id: string
@@ -17,7 +18,7 @@ export function ActivityPanel({ sessionId }: { sessionId: string }) {
   if (events.length === 0) {
     return (
       <div className="flex h-full items-center justify-center px-4 text-sm text-[hsl(var(--muted-foreground))]">
-        <p>No runtime activity yet.</p>
+        <p>暂无运行时活动</p>
       </div>
     )
   }
@@ -31,9 +32,7 @@ export function ActivityPanel({ sessionId }: { sessionId: string }) {
             className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2.5"
           >
             <div className="flex items-center gap-2">
-              <span className="rounded-full bg-[hsl(var(--accent))] px-2 py-0.5 text-[10px] uppercase tracking-wide text-[hsl(var(--muted-foreground))]">
-                {event.status}
-              </span>
+              <StatusBadge status={event.status} />
               <span className="text-xs font-medium text-[hsl(var(--foreground))]">
                 {event.title}
               </span>

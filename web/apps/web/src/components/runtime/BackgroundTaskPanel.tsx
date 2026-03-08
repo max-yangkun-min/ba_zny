@@ -1,6 +1,7 @@
 import { sessionsApi, useBackgroundStore } from "@agent/core"
 import { Loader2, SquareTerminal } from "lucide-react"
 import { useEffect, useState } from "react"
+import { StatusBadge } from "../common/StatusBadge"
 
 const EMPTY_TASKS: Array<{
   id: string
@@ -49,7 +50,7 @@ export function BackgroundTaskPanel({ sessionId }: { sessionId: string }) {
   if (tasks.length === 0) {
     return (
       <div className="flex h-full items-center justify-center px-4 text-sm text-[hsl(var(--muted-foreground))]">
-        <p>No background tasks.</p>
+        <p>暂无后台任务</p>
       </div>
     )
   }
@@ -59,7 +60,7 @@ export function BackgroundTaskPanel({ sessionId }: { sessionId: string }) {
       <div className="border-b border-[hsl(var(--border))] px-3 py-2">
         <div className="flex items-center gap-2 text-xs uppercase tracking-wide text-[hsl(var(--muted-foreground))]">
           <SquareTerminal size={12} />
-          <span>Background Tasks</span>
+          <span>后台任务</span>
         </div>
       </div>
       <div className="grid min-h-0 flex-1 grid-cols-[160px_minmax(0,1fr)]">
@@ -77,8 +78,8 @@ export function BackgroundTaskPanel({ sessionId }: { sessionId: string }) {
                 }`}
               >
                 <div className="text-xs font-medium text-[hsl(var(--foreground))]">{task.id}</div>
-                <div className="mt-1 text-[10px] text-[hsl(var(--muted-foreground))]">
-                  {task.status}
+                <div className="mt-1">
+                  <StatusBadge status={task.status} />
                 </div>
               </button>
             ))}
@@ -89,15 +90,15 @@ export function BackgroundTaskPanel({ sessionId }: { sessionId: string }) {
             <div className="space-y-3">
               <div>
                 <div className="text-xs uppercase tracking-wide text-[hsl(var(--muted-foreground))]">
-                  Command
+                  命令
                 </div>
                 <pre className="mt-1 overflow-x-auto rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3 text-xs text-[hsl(var(--foreground))]">
                   {activeTask.command}
                 </pre>
               </div>
               <div className="flex items-center gap-2 text-xs text-[hsl(var(--muted-foreground))]">
-                <span>Status: {activeTask.status}</span>
-                <span>Elapsed: {activeTask.elapsed_seconds}s</span>
+                <StatusBadge status={activeTask.status} />
+                <span>耗时：{activeTask.elapsed_seconds}s</span>
                 {activeTask.status === "running" && (
                   <button
                     type="button"
@@ -109,16 +110,16 @@ export function BackgroundTaskPanel({ sessionId }: { sessionId: string }) {
                     }}
                     className="rounded-md border border-[hsl(var(--border))] px-2 py-1 text-[hsl(var(--foreground))] transition-colors hover:border-[hsl(var(--ring))]"
                   >
-                    Stop
+                    停止
                   </button>
                 )}
               </div>
               <div>
                 <div className="text-xs uppercase tracking-wide text-[hsl(var(--muted-foreground))]">
-                  Output
+                  输出
                 </div>
                 <pre className="mt-1 min-h-48 overflow-x-auto whitespace-pre-wrap rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3 text-xs text-[hsl(var(--foreground))]">
-                  {activeTask.output || "No output yet."}
+                  {activeTask.output || "暂无输出"}
                 </pre>
               </div>
             </div>

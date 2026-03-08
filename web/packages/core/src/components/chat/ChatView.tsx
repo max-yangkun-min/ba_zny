@@ -15,6 +15,13 @@ const EMPTY_EVENTS: Array<{
   detail?: string
 }> = []
 
+const STATUS_LABELS: Record<string, string> = {
+  info: "信息",
+  running: "运行中",
+  done: "完成",
+  error: "错误",
+}
+
 export function ChatView({ sessionId }: { sessionId: string }) {
   const {
     messages,
@@ -36,7 +43,7 @@ export function ChatView({ sessionId }: { sessionId: string }) {
         <div className="border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-4 py-2">
           <div className="mx-auto flex max-w-3xl items-center gap-3 text-xs">
             <span className="rounded-full bg-[hsl(var(--accent))] px-2 py-1 text-[hsl(var(--muted-foreground))]">
-              {latestEvent.status}
+              {STATUS_LABELS[latestEvent.status] ?? latestEvent.status}
             </span>
             <span className="font-medium text-[hsl(var(--foreground))]">{latestEvent.title}</span>
             {latestEvent.detail && (

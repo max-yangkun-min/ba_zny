@@ -44,7 +44,7 @@ function CreateSessionView({ onCreated }: { onCreated: (id: string) => void }) {
         disabled={loading}
         className="rounded-md bg-[hsl(var(--primary))] px-4 py-2 text-sm text-[hsl(var(--primary-foreground))] disabled:opacity-50"
       >
-        {loading ? "Creating..." : "Start Session"}
+        {loading ? "创建中..." : "开始会话"}
       </button>
     </div>
   )

@@ -30,11 +30,11 @@ export function SessionDetail({ session }: { session: SessionInfo }) {
 
       <div className="space-y-2">
         <div className="text-[10px] uppercase tracking-wide text-[hsl(var(--muted-foreground))]">
-          Checkpoints
+          检查点
         </div>
         <div className="flex max-h-36 flex-col gap-1 overflow-y-auto">
           {checkpoints.length === 0 && (
-            <span className="text-xs text-[hsl(var(--muted-foreground))]">No checkpoints yet.</span>
+            <span className="text-xs text-[hsl(var(--muted-foreground))]">暂无检查点</span>
           )}
           {checkpoints.map((checkpoint) => (
             <button
@@ -64,7 +64,7 @@ export function SessionDetail({ session }: { session: SessionInfo }) {
         className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[hsl(var(--destructive)/0.3)] px-3 py-2 text-xs text-[hsl(var(--destructive))] transition-colors hover:bg-[hsl(var(--destructive)/0.08)]"
       >
         <Trash2 size={12} />
-        <span>Delete Session</span>
+        <span>删除会话</span>
       </button>
     </div>
   )

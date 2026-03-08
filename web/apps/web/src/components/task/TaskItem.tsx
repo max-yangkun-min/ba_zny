@@ -22,7 +22,7 @@ export function TaskItem({
         <span className="flex-1 truncate text-xs text-[hsl(var(--foreground))]">{task.goal}</span>
         {critical && (
           <span className="shrink-0 rounded-full bg-[hsl(var(--accent))] px-2 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
-            critical
+            关键路径
           </span>
         )}
         {task.skills.length > 0 && (
@@ -32,9 +32,7 @@ export function TaskItem({
         )}
       </div>
       {blockedBy.length > 0 && (
-        <div className="mt-1 pl-6 text-[10px] text-amber-300">
-          blocked by: {blockedBy.join(", ")}
-        </div>
+        <div className="mt-1 pl-6 text-[10px] text-amber-300">阻塞于：{blockedBy.join(", ")}</div>
       )}
     </div>
   )

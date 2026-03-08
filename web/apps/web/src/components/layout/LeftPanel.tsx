@@ -28,7 +28,7 @@ export function LeftPanel() {
           onClick={logout}
           className="text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
         >
-          Logout
+          退出
         </button>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">

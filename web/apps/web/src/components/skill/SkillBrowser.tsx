@@ -33,7 +33,7 @@ export function SkillBrowser() {
   if (skills.length === 0) {
     return (
       <div className="flex h-full items-center justify-center px-4 text-sm text-[hsl(var(--muted-foreground))]">
-        <p>No skills found.</p>
+        <p>未找到技能</p>
       </div>
     )
   }
@@ -55,7 +55,7 @@ export function SkillBrowser() {
             >
               <div className="text-xs font-medium text-[hsl(var(--foreground))]">{skill.name}</div>
               <div className="mt-1 line-clamp-2 text-[10px] text-[hsl(var(--muted-foreground))]">
-                {skill.description || "No description"}
+                {skill.description || "暂无描述"}
               </div>
             </button>
           ))}
@@ -69,12 +69,12 @@ export function SkillBrowser() {
                 {activeSkill.name}
               </h3>
               <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
-                {activeSkill.description || "No description"}
+                {activeSkill.description || "暂无描述"}
               </p>
             </div>
             <div className="flex flex-wrap gap-2 text-[10px] text-[hsl(var(--muted-foreground))]">
               <span className="rounded-full bg-[hsl(var(--accent))] px-2 py-1">
-                {activeSkill.local ? "local" : "remote"}
+                {activeSkill.local ? "本地" : "远程"}
               </span>
               {activeSkill.references.map((ref) => (
                 <span key={ref} className="rounded-full bg-[hsl(var(--accent))] px-2 py-1">

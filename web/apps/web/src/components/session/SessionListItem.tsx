@@ -24,7 +24,7 @@ export function SessionListItem({ session, active, onClick }: Props) {
           <Loader2 size={11} className="shrink-0 animate-spin text-blue-400" />
         )}
         <span className="truncate text-[13px] font-medium leading-snug">
-          {session.intent || "New Session"}
+          {session.intent || "新会话"}
         </span>
       </div>
       <div className="flex items-center gap-2">

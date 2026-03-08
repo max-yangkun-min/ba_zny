@@ -72,8 +72,8 @@ export function MessageList({
         {visibleMessages.length === 0 && !isStreaming ? (
           <div className="flex flex-col items-center justify-center gap-3 py-24 text-[hsl(var(--muted-foreground))]">
             <MessageSquare size={40} strokeWidth={1.5} />
-            <span className="text-base font-medium">Start a conversation</span>
-            <span className="text-sm opacity-60">Type a message below to begin chatting</span>
+            <span className="text-base font-medium">开始对话</span>
+            <span className="text-sm opacity-60">在下方输入消息开始聊天</span>
           </div>
         ) : (
           <>
@@ -135,7 +135,7 @@ export function MessageList({
           className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))] shadow-lg transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
         >
           <ChevronDown size={14} />
-          <span>Scroll to bottom</span>
+          <span>滚动到底部</span>
         </button>
       )}
     </div>
@@ -157,7 +157,7 @@ function LoopGroup({
     !(sessionStatus === "completed" || sessionStatus === "interrupted"),
   )
   const summary = getTextContent(messages[messages.length - 1]?.content ?? "").trim()
-  const shortSummary = summary ? summary.slice(0, 80) : `${messages.length} messages`
+  const shortSummary = summary ? summary.slice(0, 80) : `${messages.length} 条消息`
 
   return (
     <div className="ml-6 mt-3 overflow-hidden rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card)/0.65)]">

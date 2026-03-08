@@ -85,7 +85,7 @@ function FilePathLink({ filePath }: { filePath: string }) {
       type="button"
       onClick={handleClick}
       className="inline-flex items-center gap-1 text-blue-400 hover:text-blue-300 hover:underline cursor-pointer font-mono"
-      title={`Preview ${filePath}`}
+      title={`预览 ${filePath}`}
     >
       {fileName}
     </button>
@@ -115,22 +115,22 @@ export function ToolCallBlock({ toolCall, onAnswer, answered }: Props) {
     toolCall.status === "pending" ? (
       <span className="flex items-center gap-1 rounded-full bg-[hsl(var(--muted))] px-2 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
         <Loader2 size={10} className="animate-spin" />
-        <span>Running</span>
+        <span>运行中</span>
       </span>
     ) : toolCall.status === "cancelled" ? (
       <span className="flex items-center gap-1 rounded-full bg-amber-500/10 px-2 py-0.5 text-[10px] text-amber-300">
         <X size={10} />
-        <span>Cancelled</span>
+        <span>已取消</span>
       </span>
     ) : toolCall.status === "error" ? (
-      <span className="flex items-center gap-1 rounded-full bg-red-500/10 px-2 py-0.5 text-[10px] text-red-400">
+      <span className="flex items-center gap-1 rounded-full bg-[hsl(var(--destructive)/0.1)] px-2 py-0.5 text-[10px] text-[hsl(var(--destructive))]">
         <X size={10} />
-        <span>Error</span>
+        <span>错误</span>
       </span>
     ) : (
       <span className="flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] text-emerald-400">
         <Check size={10} />
-        <span>Done</span>
+        <span>完成</span>
       </span>
     )
 
@@ -139,7 +139,7 @@ export function ToolCallBlock({ toolCall, onAnswer, answered }: Props) {
       <button
         type="button"
         onClick={() => setExpanded(!expanded)}
-        className="flex w-full items-center gap-1.5 rounded-t-2xl px-3 py-2 text-left font-mono transition-colors hover:bg-[hsl(var(--accent))] focus:outline-none"
+        className="flex w-full items-center gap-1.5 rounded-t-2xl px-3 py-2 text-left font-mono transition-colors hover:bg-[hsl(var(--accent))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
       >
         <ChevronRight
           size={11}
@@ -161,7 +161,7 @@ export function ToolCallBlock({ toolCall, onAnswer, answered }: Props) {
       {expanded && (
         <div className="border-t border-[hsl(var(--border))] px-3 py-2">
           <div className="mb-1 text-[10px] uppercase tracking-wider text-[hsl(var(--muted-foreground))]">
-            Arguments
+            参数
           </div>
           <pre className="overflow-x-auto whitespace-pre-wrap rounded-md bg-[hsl(var(--muted))] p-2 font-mono text-[11px] text-[hsl(var(--foreground))]">
             {formatArgs(toolCall.arguments)}
@@ -169,13 +169,13 @@ export function ToolCallBlock({ toolCall, onAnswer, answered }: Props) {
           {toolCall.result != null && (
             <>
               <div className="mb-1 mt-3 text-[10px] uppercase tracking-wider text-[hsl(var(--muted-foreground))]">
-                Result
+                结果
               </div>
               <pre
                 className={cn(
                   "overflow-x-auto whitespace-pre-wrap rounded-md p-2 font-mono text-[11px]",
                   toolCall.status === "error"
-                    ? "bg-red-500/5 text-red-300"
+                    ? "bg-[hsl(var(--destructive)/0.05)] text-[hsl(var(--destructive))]"
                     : "bg-[hsl(var(--muted))] text-[hsl(var(--foreground))]",
                 )}
               >

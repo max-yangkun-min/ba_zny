@@ -89,10 +89,11 @@ export function ChatInput({ onSend, onStop, isStreaming }: Props) {
                   key={url}
                   className="relative overflow-hidden rounded-xl border border-[hsl(var(--border))]"
                 >
-                  <img src={url} alt="preview" className="h-24 w-full object-cover" />
+                  <img src={url} alt="图片预览" className="h-24 w-full object-cover" />
                   <button
                     type="button"
                     onClick={() => removeImage(url)}
+                    aria-label="移除图片"
                     className="absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-black/70 text-white"
                   >
                     <X size={12} />
@@ -111,7 +112,8 @@ export function ChatInput({ onSend, onStop, isStreaming }: Props) {
               }
             }}
             onKeyDown={handleKeyDown}
-            placeholder="Type a message or paste/drop an image..."
+            aria-label="输入消息"
+            placeholder="输入消息，或粘贴/拖拽图片..."
             rows={2}
             className="w-full resize-none bg-transparent px-4 py-3 text-sm leading-relaxed text-[hsl(var(--foreground))] placeholder:text-[hsl(var(--muted-foreground))] focus:outline-none"
           />
@@ -136,16 +138,17 @@ export function ChatInput({ onSend, onStop, isStreaming }: Props) {
                 className="flex h-7 items-center gap-1 rounded-lg border border-[hsl(var(--border))] px-2 text-[10px] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))]"
               >
                 <ImagePlus size={12} />
-                <span>Image</span>
+                <span>图片</span>
               </button>
               <span className="text-[10px] text-[hsl(var(--muted-foreground))]">
-                Enter to send · Shift+Enter for newline
+                Enter 发送 · Shift+Enter 换行
               </span>
             </div>
             {isStreaming ? (
               <button
                 type="button"
                 onClick={onStop}
+                aria-label="停止生成"
                 className="flex h-7 w-7 items-center justify-center rounded-lg bg-[hsl(var(--destructive))] text-[hsl(var(--destructive-foreground))] transition-opacity hover:opacity-80"
               >
                 <Square size={13} />
@@ -155,6 +158,7 @@ export function ChatInput({ onSend, onStop, isStreaming }: Props) {
                 type="button"
                 onClick={handleSubmit}
                 disabled={!input.trim() && imageUrls.length === 0}
+                aria-label="发送消息"
                 className="flex h-7 w-7 items-center justify-center rounded-lg bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-80 disabled:opacity-25"
               >
                 <Send size={13} />

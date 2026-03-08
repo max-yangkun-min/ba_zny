@@ -1,27 +1,53 @@
 import { cn } from "@/lib/utils"
 
-const statusColors: Record<string, string> = {
-  created: "bg-zinc-800 text-zinc-400",
-  running: "bg-blue-500/15 text-blue-400",
-  completed: "bg-emerald-500/15 text-emerald-400",
-  failed: "bg-red-500/15 text-red-400",
-  interrupted: "bg-amber-500/15 text-amber-400",
-  waiting_for_input: "bg-violet-500/15 text-violet-400",
-  pending: "bg-zinc-800 text-zinc-500",
-  in_progress: "bg-blue-500/15 text-blue-400",
-  done: "bg-emerald-500/15 text-emerald-400",
-  skipped: "bg-zinc-800/50 text-zinc-600",
+const statusConfig: Record<string, { className: string; label: string }> = {
+  created: {
+    className: "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]",
+    label: "已创建",
+  },
+  running: { className: "bg-blue-500/15 text-blue-400", label: "运行中" },
+  completed: { className: "bg-emerald-500/15 text-emerald-400", label: "已完成" },
+  failed: {
+    className: "bg-[hsl(var(--destructive)/0.15)] text-[hsl(var(--destructive))]",
+    label: "失败",
+  },
+  interrupted: { className: "bg-amber-500/15 text-amber-400", label: "已中断" },
+  waiting_for_input: { className: "bg-violet-500/15 text-violet-400", label: "等待输入" },
+  pending: {
+    className: "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]",
+    label: "待处理",
+  },
+  in_progress: { className: "bg-blue-500/15 text-blue-400", label: "进行中" },
+  done: { className: "bg-emerald-500/15 text-emerald-400", label: "完成" },
+  info: {
+    className: "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]",
+    label: "信息",
+  },
+  error: {
+    className: "bg-[hsl(var(--destructive)/0.15)] text-[hsl(var(--destructive))]",
+    label: "错误",
+  },
+  skipped: {
+    className: "bg-[hsl(var(--muted)/0.5)] text-[hsl(var(--muted-foreground)/0.6)]",
+    label: "已跳过",
+  },
+}
+
+const defaultConfig = {
+  className: "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]",
+  label: "",
 }
 
 export function StatusBadge({ status }: { status: string }) {
+  const config = statusConfig[status] ?? defaultConfig
   return (
     <span
       className={cn(
         "inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium tracking-wide",
-        statusColors[status] ?? "bg-zinc-800 text-zinc-400",
+        config.className,
       )}
     >
-      {status}
+      {config.label || status}
     </span>
   )
 }

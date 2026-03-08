@@ -54,7 +54,7 @@ export function MessageBubble({ message, isStreaming, onAnswer, sessionStatus }:
                   <img
                     key={part.image_url.url}
                     src={part.image_url.url}
-                    alt="uploaded"
+                    alt="用户上传的图片"
                     className="max-h-64 rounded-xl border border-[hsl(var(--user-msg-border))] object-cover"
                   />
                 ))}
@@ -78,7 +78,7 @@ export function MessageBubble({ message, isStreaming, onAnswer, sessionStatus }:
                     size={12}
                     className={cn("transition-transform", reasoningOpen && "rotate-90")}
                   />
-                  <span className="shimmer-text font-medium">Thinking</span>
+                  <span className="shimmer-text font-medium">思考中</span>
                 </button>
                 {reasoningOpen && (
                   <div className="ml-2 mt-1 border-l-2 border-[hsl(var(--border))] pl-3 text-xs text-[hsl(var(--muted-foreground))]">
@@ -97,7 +97,7 @@ export function MessageBubble({ message, isStreaming, onAnswer, sessionStatus }:
                     <img
                       key={part.image_url.url}
                       src={part.image_url.url}
-                      alt="message attachment"
+                      alt="消息附件"
                       className="max-h-72 rounded-xl border border-[hsl(var(--border))] object-cover"
                     />
                   ))}
@@ -112,7 +112,7 @@ export function MessageBubble({ message, isStreaming, onAnswer, sessionStatus }:
                 (trimmedContent ? (
                   <span className="ml-0.5 inline-block h-[1em] w-[3px] animate-pulse rounded-sm bg-current opacity-60" />
                 ) : (
-                  <Shimmer>Thinking...</Shimmer>
+                  <Shimmer>思考中...</Shimmer>
                 ))}
             </div>
             {/* Message actions (visible on hover) */}
@@ -136,8 +136,8 @@ export function MessageBubble({ message, isStreaming, onAnswer, sessionStatus }:
               size={12}
               className={cn("transition-transform", toolsOpen && "rotate-90")}
             />
-            <span className="font-medium text-[hsl(var(--foreground))]">Execution Steps</span>
-            <span>{message.tool_calls.length} call(s)</span>
+            <span className="font-medium text-[hsl(var(--foreground))]">执行步骤</span>
+            <span>{message.tool_calls.length} 次调用</span>
             <span className="truncate">
               {message.tool_calls
                 .map((toolCall) => toolCall.name)

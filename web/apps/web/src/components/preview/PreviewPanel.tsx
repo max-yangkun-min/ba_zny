@@ -87,7 +87,7 @@ export function PreviewPanel({ artifacts, activeIndex }: Props) {
           type="button"
           onClick={clearAll}
           className="shrink-0 p-1.5 hover:bg-[hsl(var(--accent))] rounded"
-          title="Close all"
+          title="关闭全部"
         >
           <X size={14} />
         </button>

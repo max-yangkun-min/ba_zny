@@ -8,7 +8,7 @@ export function IframePreview({ url, html }: Props) {
     return (
       <iframe
         srcDoc={html}
-        title="HTML Preview"
+        title="HTML 预览"
         className="h-full w-full border-0"
         sandbox="allow-scripts"
       />
@@ -18,7 +18,7 @@ export function IframePreview({ url, html }: Props) {
   return (
     <iframe
       src={url}
-      title="URL Preview"
+      title="URL 预览"
       className="h-full w-full border-0"
       sandbox="allow-scripts allow-same-origin"
     />

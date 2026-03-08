@@ -113,7 +113,7 @@ export function AskUserQuestionBlock({ data, answered, onAnswer }: Props) {
           disabled={!allAnswered}
           className="w-full rounded-lg bg-[hsl(var(--primary))] px-4 py-2 text-xs font-semibold text-[hsl(var(--primary-foreground))] transition-opacity disabled:opacity-25 hover:opacity-90"
         >
-          Confirm
+          确认
         </button>
       )}
     </div>
@@ -208,14 +208,15 @@ function QuestionCard({
             answered && "cursor-default opacity-60",
           )}
         >
-          <span className="shrink-0 text-xs text-[hsl(var(--muted-foreground))]">Other:</span>
+          <span className="shrink-0 text-xs text-[hsl(var(--muted-foreground))]">其他：</span>
           <input
             type="text"
             value={customText}
             disabled={answered}
             onChange={(e) => onCustomChange(qIdx, e.target.value)}
             onFocus={() => onCustomFocus(qIdx)}
-            placeholder="Type your answer..."
+            aria-label="自定义回答"
+            placeholder="输入你的答案..."
             className="min-w-0 flex-1 bg-transparent text-sm text-[hsl(var(--foreground))] outline-none placeholder:text-[hsl(var(--muted-foreground)/0.5)]"
           />
         </div>

@@ -60,7 +60,7 @@ export function TaskPanel({ sessionId }: { sessionId: string }) {
       >
         <ListTodo size={13} className="text-[hsl(var(--primary))]" />
         <span className="text-xs font-medium uppercase tracking-wide text-[hsl(var(--muted-foreground))]">
-          Tasks
+          任务
         </span>
         <span className="text-xs text-[hsl(var(--muted-foreground))]">
           {doneCount}/{tasks.length}

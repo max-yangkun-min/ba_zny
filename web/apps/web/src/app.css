@@ -89,6 +89,13 @@ body {
   }
 }
 
+/* Global focus-visible ring for keyboard navigation */
+:focus-visible {
+  outline: 1px solid hsl(var(--ring));
+  outline-offset: -1px;
+  border-radius: var(--radius);
+}
+
 .shimmer-text {
   background: linear-gradient(
     90deg,

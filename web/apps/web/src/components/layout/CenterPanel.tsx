@@ -13,9 +13,9 @@ export function CenterPanel() {
           <MessageSquare size={22} className="text-[hsl(var(--muted-foreground))]" />
         </div>
         <div className="text-center">
-          <p className="text-sm font-medium text-[hsl(var(--foreground))]">No active session</p>
+          <p className="text-sm font-medium text-[hsl(var(--foreground))]">暂无活跃会话</p>
           <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
-            Select or create a session to start
+            选择或创建一个会话以开始
           </p>
         </div>
       </div>
