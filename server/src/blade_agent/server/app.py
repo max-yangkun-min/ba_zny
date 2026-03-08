@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import socketio
@@ -19,9 +20,9 @@ def create_app(
 ) -> FastAPI:
     """Create and configure the FastAPI + Socket.IO application."""
     if workspace is None:
-        workspace = Path("workspace")
+        workspace = Path(os.environ.get("WORKSPACE_PATH", "workspace"))
     if skills_path is None:
-        skills_path = Path("agent_env/skills")
+        skills_path = Path(os.environ.get("SKILLS_PATH", "agent_env/skills"))
 
     # Initialize shared deps
     init_deps(workspace, skills_path)
