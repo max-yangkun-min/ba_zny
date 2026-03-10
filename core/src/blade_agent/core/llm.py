@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Any
 
 from openai import AsyncOpenAI
-from openai._types import NOT_GIVEN
 from openai.types.chat import ChatCompletionMessage
 from openai.types.chat.chat_completion_chunk import (
     ChoiceDelta,
@@ -284,7 +283,7 @@ async def chat_completion(
 
     stream = await client.chat.completions.create(
         **kwargs,
-        extra_body=request_options.get("extra_body", NOT_GIVEN),
+        extra_body=request_options.get("extra_body", None),
     )
     async for chunk in stream:
         # Usage arrives in the final chunk (choices may be empty)
