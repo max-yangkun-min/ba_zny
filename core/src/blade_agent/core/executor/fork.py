@@ -18,7 +18,7 @@ from .agent_loop import agent_loop
 from .background import BackgroundManager
 from .tasks import TaskTracker
 from .tools import (
-    EXECUTOR_SYSTEM_PROMPT,
+    CHILD_SYSTEM_PROMPT,
     make_bash_tools,
     make_builtin_tools,
     make_task_tools,
@@ -79,17 +79,22 @@ def _build_summary_message(
     fork_summaries = [s for s in tool_summaries if s["tool_name"] == "Agent"]
     regular_summaries = [s for s in tool_summaries if s["tool_name"] != "Agent"]
 
-    lines = [
-        "# Context",
-        "",
-        "The parent agent has completed some operations before spawning you. "
-        "Results are saved to files accessible via `read_file`. "
-        "File paths below are relative to the workspace root -- pass them directly to `read_file`.",
-        "",
-    ]
+    lines: list[str] = []
+
+    if fork_summaries or regular_summaries:
+        lines.extend(
+            [
+                "# 上下文",
+                "",
+                "父智能体在派生你之前已经完成了一些操作。"
+                "相关结果已保存为文件，可通过 `read_file` 读取。"
+                "下面列出的路径都相对于工作区根目录，可直接传给 `read_file`。",
+                "",
+            ]
+        )
 
     if fork_summaries:
-        lines.append("## Completed Skills")
+        lines.append("## 已完成的技能")
         lines.append("")
         for s in fork_summaries:
             try:
@@ -97,32 +102,31 @@ def _build_summary_message(
                 forked_skill = fork_args.get("skill_id", "unknown")
             except (json.JSONDecodeError, AttributeError):
                 forked_skill = "unknown"
-            lines.append(f"- [{forked_skill}] completed, output: `{s['result_file']}`")
+            lines.append(f"- [{forked_skill}] 已完成，输出文件：`{s['result_file']}`")
         lines.append("")
 
     if regular_summaries:
-        lines.append("## Other Tool Calls")
+        lines.append("## 其他工具调用")
         lines.append("")
         for i, s in enumerate(regular_summaries, 1):
             args_display = s["arguments"][:200]
             lines.append(f"{i}. `{s['tool_name']}({args_display})`")
-            lines.append(f"   Result: `{s['result_file']}`")
+            lines.append(f"   结果文件：`{s['result_file']}`")
         lines.append("")
 
-    if not fork_summaries and not regular_summaries:
-        lines.append("No prior operations.")
-        lines.append("")
+    if lines:
+        lines.extend(["---", ""])
 
-    lines.extend(["---", "", "# Your Task", ""])
-    lines.append(
-        f"You are spawned to execute skill [{skill_id}]. Focus on this skill only."
-    )
+    lines.extend(["# 你的任务", ""])
+    lines.append(f"你被派生出来执行技能 [{skill_id}]。请只专注于这个技能。")
     lines.append("")
 
     if task:
-        lines.extend(["## Instructions", "", task, ""])
+        lines.extend(["## 任务说明", "", task, ""])
 
-    lines.extend(["## Plan", "", plan_content])
+    if plan_content.strip():
+        lines.extend(["## 计划", "", plan_content])
+
     return "\n".join(lines)
 
 
@@ -152,14 +156,11 @@ def make_fork_impl(
         if depth >= MAX_FORK_DEPTH:
             return f"[FORK] Max depth ({MAX_FORK_DEPTH}) reached."
 
-        # Resolve skill: local first, then download remote to session dir
-        if registry.has(skill_id):
-            skill_meta = registry.get(skill_id)
-        else:
-            skills_dir = sandbox_root / ".agent" / "skills"
-            skill_meta = registry.download_skill(skill_id, skills_dir)
-            if not skill_meta:
-                return f"Skill '{skill_id}' not found."
+        # Materialize skill into session dir (copy local or download remote)
+        skills_dir = sandbox_root / ".agent" / "skills"
+        skill_meta = registry.resolve_skill(skill_id, skills_dir)
+        if not skill_meta:
+            return f"Skill '{skill_id}' not found."
 
         if skill_meta.dir_name == current_skill_dir:
             return f"[FORK] Cannot fork yourself ('{skill_id}')."
@@ -214,6 +215,7 @@ def make_fork_impl(
             sandbox_root,
             event_handler=event_handler,
             session_id=session_id,
+            exclude={"AskUserQuestion"},
         )
         all_tool_defs = mcp_tool_defs + [child_fork_def] + builtin_defs
         all_builtins = {**builtin_impls, "Agent": child_fork_impl}
@@ -287,7 +289,7 @@ def make_fork_impl(
         try:
             output, _, _, _ = await agent_loop(
                 profile,
-                EXECUTOR_SYSTEM_PROMPT,
+                CHILD_SYSTEM_PROMPT,
                 child_messages,
                 all_tool_defs,
                 max_turns=20,

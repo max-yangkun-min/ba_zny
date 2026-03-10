@@ -53,7 +53,13 @@ class SkillRegistry:
     def _scan(self) -> None:
         assert self._skills_path is not None
         for md_file in sorted(self._skills_path.rglob("*.md")):
-            dir_name = md_file.parent.name
+            # Versioned layout: <skill_dir>/versions/<ver>/SKILL.md
+            rel = md_file.relative_to(self._skills_path)
+            parts = rel.parts
+            if len(parts) >= 4 and parts[-3] == "versions":
+                dir_name = parts[-4]
+            else:
+                dir_name = md_file.parent.name
             content = md_file.read_text(encoding="utf-8")
 
             if md_file.name == "SKILL.md":
@@ -171,43 +177,43 @@ class SkillRegistry:
     # ==================== Remote registry API ====================
 
     def search(self, query: str, top_k: int = 10) -> list[SkillMeta]:
-        """Search skills via remote registry API. No side effects on _skills."""
-        if not SKILL_REGISTRY_URL:
-            return []
-        try:
-            resp = httpx.get(
-                f"{SKILL_REGISTRY_URL}/skills/search",
-                params={"q": query, "limit": top_k},
-                timeout=20,
-            )
-            resp.raise_for_status()
-            data = resp.json()
+        """Return local skills + remote search results, deduplicated by name."""
+        seen: set[str] = set()
+        results: list[SkillMeta] = []
 
-            results: list[SkillMeta] = []
-            for item in data.get("results", []):
-                name = item.get("name", "")
-                description = item.get("description", "")
-                if not name:
-                    continue
-                # Prefer local meta if available
-                if name in self._skills:
-                    results.append(self._skills[name])
-                else:
+        # Local: all skills
+        for s in self.all_unique():
+            if s.name not in seen:
+                results.append(s)
+                seen.add(s.name)
+
+        # Remote: first page from registry
+        if SKILL_REGISTRY_URL:
+            try:
+                resp = httpx.get(
+                    f"{SKILL_REGISTRY_URL}/skills/search",
+                    params={"q": query, "limit": top_k},
+                    timeout=20,
+                )
+                resp.raise_for_status()
+                for item in resp.json().get("results", []):
+                    skill_id = item.get("id", item.get("name", ""))
+                    if not skill_id or skill_id in seen:
+                        continue
                     results.append(
                         SkillMeta(
-                            name=name,
-                            dir_name=name,
-                            description=description,
+                            name=skill_id,
+                            dir_name=skill_id,
+                            description=item.get("description", ""),
                             md_path="",
                             local=False,
                         )
                     )
-            return results
-        except Exception as e:
-            logger.warning(
-                "Registry search failed, falling back to local skills: %s", e
-            )
-            return self.all_unique()[:top_k]
+                    seen.add(skill_id)
+            except Exception as e:
+                logger.warning("Registry search failed: %s", e)
+
+        return results
 
     def fetch_remote_content(self, remote_id: str) -> str | None:
         """Fetch skill content from remote registry API. No caching."""
@@ -226,45 +232,113 @@ class SkillRegistry:
             return None
 
     def download_skill(self, skill_name: str, dest_dir: Path) -> SkillMeta | None:
-        """Download skill from remote registry and save to dest_dir.
+        """Download skill zip from remote registry and extract to dest_dir.
 
-        Writes to dest_dir/{name}/SKILL.md. Does NOT register in _skills
-        to avoid cross-session pollution.
+        The zip is extracted into a subdirectory named after skill_name (with
+        '/' replaced by '__' to avoid nested dirs).  Registry zips use
+        ``relative_to(skill_dir.parent)`` as arcname, so the top-level entry
+        is the bare skill directory name (without org prefix).  After
+        extraction we rename it to the flattened skill_name so that
+        ``resolve_skill`` can locate it deterministically.
+
+        Does NOT register in _skills to avoid cross-session pollution.
         """
         if not SKILL_REGISTRY_URL:
             return None
         try:
+            import io
+            import zipfile
+
             encoded_path = quote(skill_name, safe="/")
             resp = httpx.get(
-                f"{SKILL_REGISTRY_URL}/skills/{encoded_path}",
-                timeout=10,
+                f"{SKILL_REGISTRY_URL}/skills/{encoded_path}/download",
+                timeout=30,
             )
             resp.raise_for_status()
-            data = resp.json()
-            name = data.get("name", skill_name.rsplit("/", 1)[-1])
-            description = data.get("description", "")
-            content = data.get("content", "")
 
-            if not content:
-                logger.warning("Skill '%s' has no content", skill_name)
+            # Extract into a temp location first, then move to canonical name
+            flat_name = skill_name.replace("/", "__")
+            extract_dir = dest_dir / f".tmp_{flat_name}"
+            extract_dir.mkdir(parents=True, exist_ok=True)
+
+            with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
+                for member in zf.namelist():
+                    target = (extract_dir / member).resolve()
+                    if not target.is_relative_to(extract_dir.resolve()):
+                        raise ValueError(f"Zip path traversal: {member}")
+                zf.extractall(extract_dir)
+
+            # Find SKILL.md anywhere under extract_dir
+            md_path: Path | None = None
+            for p in extract_dir.rglob("SKILL.md"):
+                md_path = p
+                break
+            if not md_path:
+                logger.warning("Downloaded skill '%s' has no SKILL.md", skill_name)
                 return None
 
-            # scoped name like @org/reviewer naturally creates nested dirs
-            skill_dir = dest_dir / name
-            skill_dir.mkdir(parents=True, exist_ok=True)
-            md_path = skill_dir / "SKILL.md"
-            md_path.write_text(content, encoding="utf-8")
+            # Move the extracted skill directory to canonical location
+            import shutil
 
+            skill_root = md_path.parent  # directory containing SKILL.md
+            canonical_dir = dest_dir / flat_name
+            if canonical_dir.exists():
+                shutil.rmtree(canonical_dir)
+            shutil.move(str(skill_root), str(canonical_dir))
+            shutil.rmtree(extract_dir, ignore_errors=True)
+
+            final_md = canonical_dir / "SKILL.md"
+            content = final_md.read_text(encoding="utf-8")
+            name, description = _extract_skill_meta_from_content(content, skill_name)
             return SkillMeta(
-                name=name,
-                dir_name=name,
+                name=name or skill_name,
+                dir_name=flat_name,
                 description=description,
-                md_path=str(md_path),
+                md_path=str(final_md),
                 local=False,
             )
         except Exception as e:
             logger.warning("Failed to download skill '%s': %s", skill_name, e)
             return None
+
+    def resolve_skill(self, skill_name: str, dest_dir: Path) -> SkillMeta | None:
+        """Copy (local) or download (remote) a skill into dest_dir.
+
+        Returns a SkillMeta with md_path pointing inside dest_dir.
+        skill_name may contain '/' (e.g. 'agent_env/IT环境开通'); on disk
+        we flatten it to 'agent_env__IT环境开通' to avoid nested dirs.
+        """
+        flat_name = skill_name.replace("/", "__")
+        dest_skill_dir = dest_dir / flat_name
+        dest_md = dest_skill_dir / "SKILL.md"
+        if dest_md.exists():
+            content = dest_md.read_text(encoding="utf-8")
+            name, description = _extract_skill_meta_from_content(content, skill_name)
+            return SkillMeta(
+                name=name or skill_name,
+                dir_name=flat_name,
+                description=description,
+                md_path=str(dest_md),
+            )
+
+        # Local: copy entire skill directory
+        if self.has(skill_name) and self._skills_path:
+            meta = self.get(skill_name)
+            src_dir = self._skills_path / meta.dir_name
+            if src_dir.is_dir():
+                import shutil
+
+                shutil.copytree(src_dir, dest_skill_dir, dirs_exist_ok=True)
+                dest_md_path = dest_skill_dir / Path(meta.md_path).relative_to(src_dir)
+                return SkillMeta(
+                    name=meta.name,
+                    dir_name=flat_name,
+                    description=meta.description,
+                    md_path=str(dest_md_path),
+                )
+
+        # Remote: download from registry
+        return self.download_skill(skill_name, dest_dir)
 
 
 def _parse_frontmatter(text: str) -> dict[str, str]:

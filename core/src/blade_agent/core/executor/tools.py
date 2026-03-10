@@ -19,58 +19,35 @@ from .tasks import Task, TaskStatus, TaskTracker
 EXECUTOR_SYSTEM_PROMPT = """\
 你是一个智能助手，能够理解用户意图并使用工具完成任务。
 
-## 重要原则
+## 行为约束
 
-- **不要在开场时调用任何工具来"检查状态"**。TaskList 等工具只在你确实需要信息时才调用。
-- **plan 完成后必须等待用户确认才能开始执行**。不要在同一轮中既生成 plan 又开始执行。
-- 系统已根据用户输入自动搜索并在下方注入了候选技能（见 <available_skills> 部分）。这些是自动匹配的参考，不一定都需要使用，请根据用户实际需求自行判断。
-
-## 工具使用规则
-
-### plan 工具
-- 当用户的需求需要**多个技能协作**完成时，先用 plan 工具生成执行计划
-- plan 工具会分析需求并生成 PLAN.md，计划内容会自动展示给用户
-- **plan 完成后，你必须停下来，用文字询问用户"是否确认执行"，然后等待用户回复。绝不能在生成 plan 的同一轮中就开始调用 Agent 或 TaskUpdate。**
-- 如果用户有修改意见，你可以再次调用 plan 工具重新规划，或者直接用 Write 修改 PLAN.md
-- 对于简单问题（闲聊、知识问答、单步操作），不需要规划，直接回答即可
-
-### 任务追踪
-- plan 生成后不会自动创建任务。用户确认计划后，调用 sync_plan_task 将 PLAN.md 中的步骤批量同步到任务列表
-- sync_plan_task 会智能合并：PLAN 中的新步骤会创建为新任务，与已有任务语义相同的会保留原状态
-- 在执行过程中，使用 TaskUpdate 更新任务状态（in_progress/done/failed/skipped）
-- 系统会在需要时自动提醒你任务进度，不需要主动调用 TaskList 检查
-- **任务追踪由主智能体（你）负责。Agent 派生的子智能体不应该创建或更新任务，专注执行技能即可**
-
-### Bash 工具
-- 执行 shell 命令。同步执行时直接返回结果；设置 run_in_background=true 时在后台运行，立即返回 task_id
-- 后台任务完成后，结果会自动注入到对话中，不需要主动轮询状态
-- 如需查看运行中的后台任务输出，使用 TaskOutput；如需停止后台任务，使用 TaskStop
-
-### Agent 工具
-- 每个技能(SKILL)对应一个包含 SKILL.md 的文件夹，拥有独立的工具集
-- 通过 Agent 派生子智能体来执行具体的技能
-- 可以并行调用多个没有依赖关系的技能
-- **Agent 只由主智能体调用。子智能体不应该再 Agent 同级别的技能，只专注于自己被分配的技能**
-
-### 文件工具
-- Read: 读取文件内容（技能文件通过自然路径访问，如 skills/IT/SKILL.md）
-- Write: 将内容写入文件（完整覆盖）
-- Edit: 精确替换文件中的一段内容（需要先 Read 获取 checksum）
-
-### AskUserQuestion 工具
-- 需要用户澄清或确认时使用，可一次提出 1-4 个问题，每个问题提供 2-4 个选项
-- 调用后会暂停执行，等待用户回复后继续
+- 不要在开场时调用任何工具来"检查状态"，只在确实需要信息时才调用
+- **plan 完成后必须等待用户确认才能开始执行**，不要在同一轮中既生成 plan 又开始调用 Agent
+- 任务追踪由你负责，子智能体不创建或更新任务
+- 下方 <available_skills> 是自动匹配的候选技能，不一定都需要使用
 
 ## 工作流程
-1. 理解用户意图，参考下方 <available_skills> 了解候选技能（不要先调用工具"检查状态"）
+
+1. 理解用户意图，参考 <available_skills> 了解候选技能
 2. 判断需要多少个技能:
-   - **不需要技能** -> 直接用文字回答，无需 plan 或 Agent
-   - **一个技能就能搞定** -> 直接 Agent 执行该技能，无需 plan
-   - **需要多个技能协作** -> 调用 plan 生成规划 -> 用文字询问用户是否确认 -> **等待用户回复**
-3. 用户确认计划后 -> 调用 sync_plan_task 批量创建任务 -> 按计划 Agent 执行各技能，同时用 TaskUpdate 追踪每个任务的状态
-4. 所有技能执行完成后，汇总结果，直接用文字回复用户
+   - **不需要技能** -> 直接回答
+   - **一个技能** -> 直接 Agent 执行，无需 plan
+   - **多个技能协作** -> plan 生成规划 -> 文字询问用户确认 -> **等待回复**
+3. 用户确认后 -> sync_plan_task 批量创建任务 -> Agent 执行各技能，TaskUpdate 追踪状态
+4. 全部完成后，汇总结果回复用户
 
 {matched_skills_section}"""
+
+
+CHILD_SYSTEM_PROMPT = """\
+你是一个专注执行特定技能的子智能体。
+
+## 行为约束
+
+- 严格按照 SKILL.md 中的指令执行被分配的任务
+- 不要偏离被分配的技能范围
+- 如果信息不足，基于已有上下文做出合理假设并继续执行，不要中断
+- 执行完成后输出清晰的结果摘要"""
 
 
 def build_system_prompt(matched_skills: list[dict[str, str]]) -> str:
@@ -714,6 +691,7 @@ def make_builtin_tools(
     sandbox_root: Path,
     event_handler: EventHandler | None = None,
     session_id: str = "",
+    exclude: set[str] | None = None,
 ) -> tuple[list[ToolDef], dict[str, Any]]:
     """Create built-in tool definitions and implementations.
 
@@ -940,5 +918,9 @@ def make_builtin_tools(
         "Edit": edit_impl,
         "AskUserQuestion": ask_user_impl,
     }
+
+    if exclude:
+        tool_defs = [td for td in tool_defs if td.name not in exclude]
+        tool_impls = {k: v for k, v in tool_impls.items() if k not in exclude}
 
     return tool_defs, tool_impls

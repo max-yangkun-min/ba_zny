@@ -30,7 +30,7 @@ function displayToolName(name: string, argsStr?: string): string {
   if (name === "Agent" && argsStr) {
     try {
       const args = JSON.parse(argsStr)
-      if (args.skill_id) return `选择了 ${args.skill_id} skill`
+      if (args.skill_id) return `选择了 ${args.skill_id} 技能`
     } catch {}
   }
   return TOOL_NAME_MAP[name] ?? name
