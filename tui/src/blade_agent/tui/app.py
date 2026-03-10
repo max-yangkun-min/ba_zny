@@ -626,24 +626,16 @@ async def _run_once(
     engine: Engine, prompt_arg: str, display: _StdoutDisplay | None = None
 ) -> None:
     """Run a single prompt in non-interactive mode."""
-    import traceback
-
     p = Path(prompt_arg)
     message = p.read_text(encoding="utf-8").strip() if p.is_file() else prompt_arg
 
     session_id = engine.create_session(intent=message[:60])
     print(f"> {message[:120]}{'...' if len(message) > 120 else ''}\n")
 
-    try:
-        response = await engine.chat(session_id, message)
-        # Print fallback only when no text was streamed (e.g. hook-deny paths)
-        if response and (display is None or not display.has_streamed_text):
-            print(f"\n{response}")
-    except Exception as e:
-        # 在单次运行模式下，打印完整的 traceback
-        logging.exception("Chat error:")
-        print(f"\n[ERROR] {e}\n", file=__import__("sys").stderr)
-        traceback.print_exc()
+    response = await engine.chat(session_id, message)
+    # Print fallback only when no text was streamed (e.g. hook-deny paths)
+    if response and (display is None or not display.has_streamed_text):
+        print(f"\n{response}")
 
 
 # ---- Entry point ----
