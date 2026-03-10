@@ -63,7 +63,7 @@ def cmd_skills(engine: Engine, _args: str) -> str:
     lines = [f"{len(skills)} skills available:", ""]
     for s in skills:
         desc = s.description[:60] if s.description else "(no description)"
-        path_info = f" ({s.path})" if s.path else ""
+        path_info = f" ({s.md_path})" if s.md_path else ""
         lines.append(f"  {s.name:<30} {desc}{path_info}")
     return "\n".join(lines)
 

@@ -329,6 +329,8 @@ class AgentApp(App):
     @work(exclusive=True, thread=True)
     def _run_chat(self, message: str) -> None:
         """Run engine.chat in a worker thread with its own event loop."""
+        import traceback
+
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         self._worker_loop = loop
@@ -337,7 +339,17 @@ class AgentApp(App):
         except asyncio.CancelledError:
             pass
         except Exception as e:
-            self.call_from_thread(self._add_notice, f"[ERROR] {e}", "error")
+            # 打印完整的 traceback 到日志
+            logging.exception("Chat error:")
+            # 在 UI 中显示错误消息
+            if self.verbose:
+                # verbose 模式：显示完整 traceback
+                tb_str = traceback.format_exc()
+                error_msg = f"[ERROR] {e}\n\n{tb_str}"
+            else:
+                # 普通模式：只显示错误消息
+                error_msg = f"[ERROR] {e}"
+            self.call_from_thread(self._add_notice, error_msg, "error")
         finally:
             # Clean up pending tasks to avoid "Task was destroyed" warnings
             pending = asyncio.all_tasks(loop)
@@ -497,6 +509,8 @@ class AgentApp(App):
 
     @work(thread=True)
     def _do_rewind(self, session_id: str, checkpoint_id: str, idx: int) -> None:
+        import traceback
+
         loop = asyncio.new_event_loop()
         try:
             loop.run_until_complete(self.engine.rewind(session_id, checkpoint_id))
@@ -505,7 +519,15 @@ class AgentApp(App):
                 f"Rewound to checkpoint {idx}. Send a new message to continue.",
             )
         except Exception as e:
-            self.call_from_thread(self._add_notice, f"[ERROR] rewind: {e}", "error")
+            # 打印完整的 traceback 到日志
+            logging.exception("Rewind error:")
+            # 在 UI 中显示错误
+            if self.verbose:
+                tb_str = traceback.format_exc()
+                error_msg = f"[ERROR] rewind: {e}\n\n{tb_str}"
+            else:
+                error_msg = f"[ERROR] rewind: {e}"
+            self.call_from_thread(self._add_notice, error_msg, "error")
         finally:
             loop.close()
             self.call_from_thread(self._set_running, False)
