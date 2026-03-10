@@ -181,8 +181,9 @@ class ConversationLog:
     """Append-only JSONL log for a single session's conversation."""
 
     def __init__(self, session_dir: Path) -> None:
-        self._session_dir = session_dir
-        self._agent_dir = session_dir / ".agent"
+        # 确保使用绝对路径，避免 cwd 变化导致路径解析错误
+        self._session_dir = Path(session_dir).resolve()
+        self._agent_dir = self._session_dir / ".agent"
         self._session_file = self._agent_dir / "session.jsonl"
         self.entries: list[dict] = []
         self.by_id: dict[str, dict] = {}
@@ -215,6 +216,7 @@ class ConversationLog:
 
     def create_subagent(self, agent_id: str, skill_name: str) -> ConversationLog:
         """Create a child JSONL under .agent/subagents/."""
+        # self._agent_dir 已经是绝对路径（在 __init__ 中确保）
         subagents_dir = self._agent_dir / "subagents"
         subagents_dir.mkdir(parents=True, exist_ok=True)
 
