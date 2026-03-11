@@ -1,13 +1,24 @@
 import { useAuthStore } from "@agent/core"
+import { Route, Switch } from "wouter"
 import { AppShell } from "./components/layout/AppShell"
 import { EmbedView } from "./pages/EmbedView"
 import { LoginPage } from "./pages/LoginPage"
+import { PlanDevPage } from "./pages/PlanDevPage"
 
 const params = new URLSearchParams(location.search)
 const isEmbed = params.get("mode") === "embed"
 const embedSessionId = params.get("session_id")
 
 export function App() {
+  return (
+    <Switch>
+      <Route path="/plan-dev" component={PlanDevPage} />
+      <Route>{() => <MainApp />}</Route>
+    </Switch>
+  )
+}
+
+function MainApp() {
   const token = useAuthStore((s) => s.token)
 
   if (!token) {

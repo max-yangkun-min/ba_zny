@@ -63,6 +63,18 @@ body {
   background: hsl(222 12% 32%);
 }
 
+/* Plan tree node entrance */
+@keyframes fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 /* Message entrance animation */
 @keyframes msg-in {
   from {

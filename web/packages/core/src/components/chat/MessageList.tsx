@@ -1,7 +1,10 @@
 import { ChevronDown, MessageSquare } from "lucide-react"
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useSkills } from "../../hooks/use-skills"
 import { getTextContent, groupMessagesByLoop } from "../../lib/chat"
 import type { ChatMessage } from "../../schemas/message"
+import { PlanVisualization } from "../plan/PlanVisualization"
+import { parsePlanMessages } from "../plan/parse-plan-messages"
 import { MessageBubble } from "./MessageBubble"
 
 interface Props {
@@ -62,6 +65,16 @@ export function MessageList({
   const visibleMessages = messages.filter((msg) => msg.role !== "tool")
   const groupedMessages = groupMessagesByLoop(visibleMessages)
 
+  // Fetch all skill names for plan visualization word cloud
+  const allSkills = useSkills()
+  const allSkillNames = useMemo(() => allSkills.map((s) => s.name), [allSkills])
+
+  // Only animate when we KNOW the session is actively running; default to no-animation
+  const isSessionActive =
+    sessionStatus === "running" ||
+    sessionStatus === "waiting_for_input" ||
+    sessionStatus === "created"
+
   return (
     <div
       ref={containerRef}
@@ -77,27 +90,64 @@ export function MessageList({
           </div>
         ) : (
           <>
-            {groupedMessages.map((group, i) => (
-              <div key={`${group.root?.entry_id ?? i}`} className="msg-animate">
-                {group.root && (
-                  <MessageBubble
-                    message={group.root}
-                    isStreaming={false}
-                    onAnswer={onAnswer}
-                    sessionStatus={sessionStatus}
-                  />
-                )}
-                {group.childLoops.map((loop) => (
-                  <LoopGroup
-                    key={`${group.root?.entry_id ?? i}-${loop.loopName}`}
-                    loopName={loop.loopName}
-                    messages={loop.messages}
-                    onAnswer={onAnswer}
-                    sessionStatus={sessionStatus}
-                  />
-                ))}
-              </div>
-            ))}
+            {groupedMessages.map((group, i) => {
+              const plannerLoop = group.childLoops.find((l) => l.loopName === "planner")
+              // Build scoped messages for PlanVisualization: root message + planner loop messages
+              const planScopedMessages = plannerLoop
+                ? group.root
+                  ? [group.root, ...plannerLoop.messages]
+                  : plannerLoop.messages
+                : []
+              // Check if parsed plan data has any content; if not, fallback to raw LoopGroup
+              const planData = plannerLoop ? parsePlanMessages(planScopedMessages) : null
+              const hasPlanData =
+                planData != null &&
+                (planData.searchResults.length > 0 ||
+                  planData.selectedSkills.length > 0 ||
+                  planData.variants.length > 0)
+
+              return (
+                <div key={`${group.root?.entry_id ?? i}`} className="msg-animate">
+                  {group.root && (
+                    <MessageBubble
+                      message={group.root}
+                      isStreaming={false}
+                      onAnswer={onAnswer}
+                      sessionStatus={sessionStatus}
+                    />
+                  )}
+                  {/* Replace planner LoopGroup with PlanVisualization; fallback when parsing yields nothing */}
+                  {plannerLoop &&
+                    (hasPlanData ? (
+                      <div className="ml-6 mt-3">
+                        <PlanVisualization
+                          messages={planScopedMessages}
+                          autoPlay={isSessionActive}
+                          allSkillNames={allSkillNames}
+                        />
+                      </div>
+                    ) : (
+                      <LoopGroup
+                        loopName="planner"
+                        messages={plannerLoop.messages}
+                        onAnswer={onAnswer}
+                        sessionStatus={sessionStatus}
+                      />
+                    ))}
+                  {group.childLoops
+                    .filter((loop) => loop.loopName !== "planner")
+                    .map((loop) => (
+                      <LoopGroup
+                        key={`${group.root?.entry_id ?? i}-${loop.loopName}`}
+                        loopName={loop.loopName}
+                        messages={loop.messages}
+                        onAnswer={onAnswer}
+                        sessionStatus={sessionStatus}
+                      />
+                    ))}
+                </div>
+              )
+            })}
             {isStreaming &&
               (streamingLoopName === "root" ? (
                 <MessageBubble

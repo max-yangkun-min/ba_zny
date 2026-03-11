@@ -14,7 +14,8 @@ python -m blade_agent.tui --workspace ./workspace --skills ./agent_env/skills
 python -m blade_agent.tui --prompt "your prompt here"
 
 # Server (FastAPI + Socket.IO, port 8927)
-uvicorn blade_agent.server.app:create_app --factory --reload --port 8927
+# 必须用 uv run 启动，直接用 uvicorn 会使用系统 Python 导致依赖缺失
+uv run uvicorn blade_agent.server.app:create_app --factory --reload --port 8927
 
 # Web 前端 (Vite, port 5927, 自动代理 /api 和 /socket.io 到 8927)
 cd web && pnpm install && pnpm dev
@@ -69,6 +70,7 @@ core  ←── tui    (Terminal UI, prompt_toolkit)
 - `.env` 从项目根目录加载 (config.py 中硬编码了相对路径)
 - Hatchling 作为 Python build backend
 - Web 端: Biome (line width 100, double quotes, no semicolons), Vite dev server 代理后端
+- `/plan-dev` 页面是 Plan UI 的独立开发调试页面，不要删除，方便未来迭代和 debug
 - 禁止直接推送到 main 分支，必须通过 PR 来更新 main 分支的代码
 - commit 前先运行 `uv run ruff format <changed_files>` 格式化代码，确保 pre-commit hook 的 format 步骤为 no-op
 
