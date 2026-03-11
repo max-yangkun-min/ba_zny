@@ -170,6 +170,7 @@ export function MessageList({
                       loop_name: streamingLoopName,
                     },
                   ]}
+                  isStreaming={true}
                   onAnswer={onAnswer}
                   sessionStatus={sessionStatus}
                 />
@@ -195,11 +196,13 @@ export function MessageList({
 function LoopGroup({
   loopName,
   messages,
+  isStreaming = false,
   onAnswer,
   sessionStatus,
 }: {
   loopName: string
   messages: ChatMessage[]
+  isStreaming?: boolean
   onAnswer?: (answer: string) => void
   sessionStatus?: string
 }) {
@@ -223,11 +226,11 @@ function LoopGroup({
       {open && (
         <div className="border-t border-[hsl(var(--border))] px-3 py-3">
           <div className="flex flex-col gap-3">
-            {messages.map((message) => (
+            {messages.map((message, idx) => (
               <MessageBubble
                 key={message.entry_id ?? `${loopName}-${message.timestamp}`}
                 message={message}
-                isStreaming={false}
+                isStreaming={isStreaming && idx === messages.length - 1}
                 onAnswer={onAnswer}
                 sessionStatus={sessionStatus}
               />
