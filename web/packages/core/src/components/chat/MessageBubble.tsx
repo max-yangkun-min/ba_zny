@@ -41,7 +41,8 @@ export function MessageBubble({ message, isStreaming, onAnswer, sessionStatus }:
   }
 
   const trimmedContent = textContent.trim()
-  const hasVisibleContent = !!(trimmedContent || imageParts.length > 0 || isStreaming || reasoning)
+  const hasTextOrImages = !!(trimmedContent || imageParts.length > 0)
+  const hasVisibleContent = !!(hasTextOrImages || isStreaming || reasoning)
 
   return (
     <div className="flex flex-col gap-2">
@@ -78,7 +79,9 @@ export function MessageBubble({ message, isStreaming, onAnswer, sessionStatus }:
                     size={12}
                     className={cn("transition-transform", reasoningOpen && "rotate-90")}
                   />
-                  <span className="shimmer-text font-medium">思考中</span>
+                  <span className={isStreaming ? "shimmer-text font-medium" : "font-medium"}>
+                    {isStreaming ? "思考中" : "已深度思考"}
+                  </span>
                 </button>
                 {reasoningOpen && (
                   <div className="ml-2 mt-1 border-l-2 border-[hsl(var(--border))] pl-3 text-xs text-[hsl(var(--muted-foreground))]">
@@ -89,32 +92,34 @@ export function MessageBubble({ message, isStreaming, onAnswer, sessionStatus }:
                 )}
               </div>
             )}
-            {/* Message content */}
-            <div className="rounded-2xl rounded-bl-sm border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-4 py-3 text-sm text-[hsl(var(--foreground))]">
-              {imageParts.length > 0 && (
-                <div className="mb-3 grid gap-2">
-                  {imageParts.map((part) => (
-                    <img
-                      key={part.image_url.url}
-                      src={part.image_url.url}
-                      alt="消息附件"
-                      className="max-h-72 rounded-xl border border-[hsl(var(--border))] object-cover"
-                    />
+            {/* Message content — only render bubble when there's text/images or still streaming */}
+            {(hasTextOrImages || isStreaming) && (
+              <div className="rounded-2xl rounded-bl-sm border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-4 py-3 text-sm text-[hsl(var(--foreground))]">
+                {imageParts.length > 0 && (
+                  <div className="mb-3 grid gap-2">
+                    {imageParts.map((part) => (
+                      <img
+                        key={part.image_url.url}
+                        src={part.image_url.url}
+                        alt="消息附件"
+                        className="max-h-72 rounded-xl border border-[hsl(var(--border))] object-cover"
+                      />
+                    ))}
+                  </div>
+                )}
+                {trimmedContent ? (
+                  <Streamdown className="prose prose-sm dark:prose-invert max-w-none">
+                    {textContent}
+                  </Streamdown>
+                ) : null}
+                {isStreaming &&
+                  (trimmedContent ? (
+                    <span className="ml-0.5 inline-block h-[1em] w-[3px] animate-pulse rounded-sm bg-current opacity-60" />
+                  ) : (
+                    <Shimmer>思考中...</Shimmer>
                   ))}
-                </div>
-              )}
-              {trimmedContent ? (
-                <Streamdown className="prose prose-sm dark:prose-invert max-w-none">
-                  {textContent}
-                </Streamdown>
-              ) : null}
-              {isStreaming &&
-                (trimmedContent ? (
-                  <span className="ml-0.5 inline-block h-[1em] w-[3px] animate-pulse rounded-sm bg-current opacity-60" />
-                ) : (
-                  <Shimmer>思考中...</Shimmer>
-                ))}
-            </div>
+              </div>
+            )}
             {/* Message actions (visible on hover) */}
             {!isStreaming && trimmedContent && (
               <MessageActions
