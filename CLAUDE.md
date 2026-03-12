@@ -6,6 +6,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 本项目尚未发布，开发时不需要考虑任何向后兼容，始终选择最优雅的方案。
 
+### 当前优先级（2026-03-12 周）
+
+- **规划模式 UI 对接**是本周最重要的功能：ChatInput 规划模式开关 + PlanVisualization 动画与新规划模式架构的重新对接
+
 ## 常用命令
 
 ```bash
@@ -75,6 +79,7 @@ core  ←── tui    (Terminal UI, prompt_toolkit)
 - Hatchling 作为 Python build backend
 - Web 端: Biome (line width 100, double quotes, no semicolons), Vite dev server 代理后端
 - `/plan-dev` 页面是 Plan UI 的独立开发调试页面，不要删除，方便未来迭代和 debug
+- **流式/历史一致性**: WebSocket 流式输出与 REST 历史加载必须产生相同的事件序列和渲染结果（唯一例外：流式时 LLM token 逐字到达，历史加载时合并为完整消息）。新增前端事件路径时，必须同时验证流式和历史两个通道
 - 禁止直接推送到 main 分支，必须通过 PR 来更新 main 分支的代码
 - commit 前先运行 `uv run ruff format <changed_files>` 格式化代码，确保 pre-commit hook 的 format 步骤为 no-op
 

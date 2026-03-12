@@ -50,6 +50,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
     async def chat_send(sid: str, data: dict) -> None:
         session_id = data.get("session_id", "")
         message = data.get("message", "")
+        mode = data.get("mode")  # optional: "planning" | "executing"
         if not session_id or message in ("", None, []):
             await sio.emit(
                 "system:error", {"message": "Missing session_id or message"}, to=sid
@@ -74,6 +75,24 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
         async def _run() -> None:
             try:
+                # Validate session exists before mode transitions
+                session = engine.get_session(session_id)
+                if not session:
+                    await sio.emit(
+                        "system:error",
+                        {"message": "Session not found"},
+                        to=sid,
+                    )
+                    return
+
+                current_mode = engine.get_mode(session_id)
+                # Auto-enter planning mode if client requests it
+                if mode == "planning" and current_mode != "planning":
+                    engine.enter_planning_mode(session_id)
+                # Auto-exit planning mode if client switched back to executing
+                elif mode == "executing" and current_mode == "planning":
+                    await engine.exit_planning_mode(session_id)
+
                 await engine.chat(session_id, message)
             except Exception as e:
                 log.exception("engine.chat failed for session %s", session_id)

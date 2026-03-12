@@ -3,29 +3,30 @@ import { parsePlanTree } from "./parse-plan-tree"
 import type { PlanData, SkillInfo } from "./types"
 
 /**
- * Extract structured plan data from planner sub-loop messages.
+ * Extract structured plan data from planning phase messages.
  *
- * Expects messages with loop_name === "planner" containing:
+ * Expects messages between planning_enter/exit markers containing:
  * - search_skills tool calls (Phase 1)
  * - get_skill_content tool calls (Phase 2)
- * - Final assistant message with plan markdown (Phase 3)
+ * - Write tool call to PLAN.md with plan markdown (Phase 3)
  */
 export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
-  // Find the plan tool call's intent
-  const rootMsg = allMessages.find(
-    (m) => m.loop_name === "root" && m.tool_calls?.some((tc) => tc.name === "plan"),
-  )
+  // Extract intent from the first search_skills query
   let intent = ""
-  if (rootMsg) {
-    const planTc = rootMsg.tool_calls?.find((tc) => tc.name === "plan")
-    if (planTc) {
+  for (const msg of allMessages) {
+    if (!msg.tool_calls) continue
+    const searchTc = msg.tool_calls.find((tc) => tc.name === "search_skills")
+    if (searchTc) {
       try {
-        intent = JSON.parse(planTc.arguments).intent ?? ""
+        intent = JSON.parse(searchTc.arguments).query ?? ""
       } catch {}
+      if (intent) break
     }
   }
 
-  const plannerMsgs = allMessages.filter((m) => m.loop_name === "planner")
+  const plannerMsgs = allMessages.filter(
+    (m) => m.kind !== "planning_enter" && m.kind !== "planning_exit",
+  )
   const searchResults: SkillInfo[] = []
   const searchMap = new Map<string, SkillInfo>()
   const selectedSkills: SkillInfo[] = []
@@ -61,15 +62,28 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
     }
   }
 
-  // Find the final planner message with plan checklist (detect by markdown code block or checklist pattern)
-  const hasPlanContent = (c: string) => /```(?:markdown)?/.test(c) || /- \[[ x]\]/.test(c)
-  const lastPlannerMsg = [...plannerMsgs]
-    .reverse()
-    .find(
-      (m) => m.role === "assistant" && typeof m.content === "string" && hasPlanContent(m.content),
-    )
+  // Find plan content from Write tool call targeting PLAN.md
+  let planContent = ""
+  for (const msg of [...plannerMsgs].reverse()) {
+    if (msg.role !== "assistant" || !msg.tool_calls) continue
+    for (const tc of msg.tool_calls) {
+      if (tc.name === "Write" && tc.arguments) {
+        try {
+          const args = JSON.parse(tc.arguments)
+          if (
+            typeof args.file_path === "string" &&
+            args.file_path.endsWith("PLAN.md") &&
+            args.content
+          ) {
+            planContent = args.content
+            break
+          }
+        } catch {}
+      }
+    }
+    if (planContent) break
+  }
 
-  const planContent = typeof lastPlannerMsg?.content === "string" ? lastPlannerMsg.content : ""
   const variants = parsePlanTree(planContent)
 
   return { intent, searchResults, selectedSkills, variants }

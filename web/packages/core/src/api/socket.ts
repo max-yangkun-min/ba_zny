@@ -143,28 +143,6 @@ class AgentSocket {
       }
     })
 
-    s.on("plan:start", (data: { intent?: string }) => {
-      if (!this.subscribedSession) return
-      useRuntimeStore.getState().addEvent(this.subscribedSession, {
-        type: "plan:start",
-        title: "Planning started",
-        status: "running",
-        detail: data.intent,
-        loopName: "planner",
-      })
-    })
-
-    s.on("plan:end", (data: { skills?: string[] }) => {
-      if (!this.subscribedSession) return
-      useRuntimeStore.getState().addEvent(this.subscribedSession, {
-        type: "plan:end",
-        title: "Plan generated",
-        status: "done",
-        detail: data.skills?.join(", "),
-        loopName: "planner",
-      })
-    })
-
     s.on("skill:start", (data: { skill_id: string; task?: string }) => {
       if (!this.subscribedSession) return
       useRuntimeStore.getState().addEvent(this.subscribedSession, {
@@ -244,6 +222,22 @@ class AgentSocket {
       })
     })
 
+    s.on("planning:enter", (data: { session_id: string }) => {
+      useSessionStore.getState().setMode(data.session_id, "planning")
+      useChatStore.getState().addPlanningMarker(data.session_id, "planning_enter")
+    })
+
+    s.on("planning:exit", (data: { session_id: string }) => {
+      useSessionStore.getState().setMode(data.session_id, "executing")
+      useChatStore.getState().addPlanningMarker(data.session_id, "planning_exit")
+    })
+
+    s.on("task:synced", (data: { tasks: unknown[] }) => {
+      if (this.subscribedSession) {
+        useTaskStore.getState().setTasks(this.subscribedSession, data.tasks as never[])
+      }
+    })
+
     s.on("session:rewind", (data: { checkpoint_id: string }) => {
       if (!this.subscribedSession) return
       useRuntimeStore.getState().addEvent(this.subscribedSession, {
@@ -317,7 +311,7 @@ class AgentSocket {
     }
   }
 
-  send(sessionId: string, message: MessageContent) {
+  send(sessionId: string, message: MessageContent, mode?: string) {
     useChatStore.getState().addUserMessage(sessionId, message)
     useChatStore.getState().setStreaming(sessionId, true)
     useRuntimeStore.getState().addEvent(sessionId, {
@@ -326,7 +320,7 @@ class AgentSocket {
       status: "running",
       detail: contentPreview(message),
     })
-    this.socket.emit("chat:send", { session_id: sessionId, message })
+    this.socket.emit("chat:send", { session_id: sessionId, message, mode })
   }
 
   stop(sessionId: string) {

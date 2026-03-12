@@ -41,6 +41,7 @@ interface ChatState {
   markInterrupted: (sessionId: string) => void
   setStreaming: (sessionId: string, streaming: boolean) => void
   setMessages: (sessionId: string, msgs: ChatMessage[]) => void
+  addPlanningMarker: (sessionId: string, kind: "planning_enter" | "planning_exit") => void
   clearMessages: (sessionId: string) => void
 }
 
@@ -275,6 +276,20 @@ export const useChatStore = create<ChatState>()((set) => ({
         msgs.map((msg) => ({ ...msg, content: normalizeMessageContent(msg.content) })),
       ),
     )
+  },
+
+  addPlanningMarker: (sessionId, kind) => {
+    set((state) => {
+      const msgs = [...getMsgs(state, sessionId)]
+      msgs.push({
+        role: "assistant",
+        content: "",
+        kind,
+        loop_name: "root",
+        timestamp: new Date().toISOString(),
+      })
+      return withMsgs(state, sessionId, msgs)
+    })
   },
 
   clearMessages: (sessionId) => {

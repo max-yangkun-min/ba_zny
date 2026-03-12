@@ -1,3 +1,4 @@
+import { useCallback } from "react"
 import { useChat } from "../../hooks/use-chat"
 import { useRuntimeStore } from "../../stores/runtime-store"
 import { useSessionStore } from "../../stores/session-store"
@@ -33,6 +34,11 @@ export function ChatView({ sessionId }: { sessionId: string }) {
     stop,
   } = useChat(sessionId)
   const session = useSessionStore((s) => s.sessions.find((ss) => ss.id === sessionId))
+  const mode = useSessionStore((s) => s.modes[sessionId] ?? "executing")
+  const toggleMode = useCallback(
+    () => useSessionStore.getState().togglePlanningMode(sessionId),
+    [sessionId],
+  )
   const events = useRuntimeStore((s) => s.events[sessionId] ?? EMPTY_EVENTS)
   const sessionStatus = session?.status
   const latestEvent = events[events.length - 1]
@@ -60,10 +66,16 @@ export function ChatView({ sessionId }: { sessionId: string }) {
         streamingReasoning={streamingReasoning}
         streamingLoopName={streamingLoopName}
         isStreaming={isStreaming}
-        onAnswer={send}
+        onAnswer={(msg) => send(msg, mode)}
         sessionStatus={sessionStatus}
       />
-      <ChatInput onSend={send} onStop={stop} isStreaming={isStreaming} />
+      <ChatInput
+        onSend={(msg) => send(msg, mode)}
+        onStop={stop}
+        isStreaming={isStreaming}
+        mode={mode}
+        onToggleMode={toggleMode}
+      />
     </div>
   )
 }

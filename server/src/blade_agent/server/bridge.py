@@ -17,7 +17,11 @@ class SocketBridge(EventHandler):
         self.session_id = session_id
 
     def on_event(self, event: Event) -> None:
-        # Fire-and-forget async emit to the session room
-        asyncio.create_task(
-            self.sio.emit(event.type, event.payload, room=self.session_id)
+        # Include session_id in payload so clients can identify the source session
+        payload = (
+            {**event.payload, "session_id": event.session_id}
+            if event.session_id
+            else event.payload
         )
+        # Fire-and-forget async emit to the session room
+        asyncio.create_task(self.sio.emit(event.type, payload, room=self.session_id))

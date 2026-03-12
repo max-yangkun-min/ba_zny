@@ -1,4 +1,4 @@
-import { ChevronDown, MessageSquare } from "lucide-react"
+import { ChevronDown, Lightbulb, MessageSquare } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useSkills } from "../../hooks/use-skills"
 import { getTextContent, groupMessagesByLoop } from "../../lib/chat"
@@ -6,6 +6,12 @@ import type { ChatMessage } from "../../schemas/message"
 import { PlanVisualization } from "../plan/PlanVisualization"
 import { parsePlanMessages } from "../plan/parse-plan-messages"
 import { MessageBubble } from "./MessageBubble"
+
+/** A rendered block — either a regular message group or a planning phase. */
+type RenderBlock =
+  | { type: "group"; group: ReturnType<typeof groupMessagesByLoop>[number]; key: string }
+  | { type: "planning_phase"; messages: ChatMessage[]; key: string }
+  | { type: "planning_divider"; kind: "planning_enter" | "planning_exit"; key: string }
 
 interface Props {
   messages: ChatMessage[]
@@ -62,9 +68,6 @@ export function MessageList({
     setShowScrollBtn(false)
   }
 
-  const visibleMessages = messages.filter((msg) => msg.role !== "tool")
-  const groupedMessages = groupMessagesByLoop(visibleMessages)
-
   // Fetch all skill names for plan visualization word cloud
   const allSkills = useSkills()
   const allSkillNames = useMemo(() => allSkills.map((s) => s.name), [allSkills])
@@ -75,6 +78,72 @@ export function MessageList({
     sessionStatus === "waiting_for_input" ||
     sessionStatus === "created"
 
+  // Build render blocks: filter visible messages and split into planning phases and regular groups.
+  // Depends on `messages` (stable reference from store) rather than a derived array.
+  const renderBlocks = useMemo(() => {
+    const visible = messages.filter(
+      (msg) => msg.role !== "tool" || msg.kind === "planning_enter" || msg.kind === "planning_exit",
+    )
+    const blocks: RenderBlock[] = []
+    let buffer: ChatMessage[] = []
+    let planningBuffer: ChatMessage[] | null = null // non-null = inside planning phase
+
+    const flushRegularBuffer = () => {
+      if (buffer.length === 0) return
+      const groups = groupMessagesByLoop(buffer)
+      for (const group of groups) {
+        blocks.push({ type: "group", group, key: group.root?.entry_id ?? `g-${blocks.length}` })
+      }
+      buffer = []
+    }
+
+    for (const msg of visible) {
+      if (msg.kind === "planning_enter") {
+        flushRegularBuffer()
+        blocks.push({
+          type: "planning_divider",
+          kind: "planning_enter",
+          key: msg.entry_id ?? `pe-${blocks.length}`,
+        })
+        planningBuffer = []
+        continue
+      }
+      if (msg.kind === "planning_exit") {
+        if (planningBuffer && planningBuffer.length > 0) {
+          blocks.push({
+            type: "planning_phase",
+            messages: planningBuffer,
+            key: `pp-${blocks.length}`,
+          })
+        }
+        planningBuffer = null
+        blocks.push({
+          type: "planning_divider",
+          kind: "planning_exit",
+          key: msg.entry_id ?? `px-${blocks.length}`,
+        })
+        continue
+      }
+      if (planningBuffer !== null) {
+        planningBuffer.push(msg)
+      } else {
+        buffer.push(msg)
+      }
+    }
+
+    // Flush remaining: if still in planning phase (no exit yet), show as planning
+    if (planningBuffer && planningBuffer.length > 0) {
+      blocks.push({
+        type: "planning_phase",
+        messages: planningBuffer,
+        key: `pp-${blocks.length}`,
+      })
+    }
+    flushRegularBuffer()
+
+    return blocks
+  }, [messages])
+
   return (
     <div
       ref={containerRef}
@@ -82,7 +151,7 @@ export function MessageList({
       className="relative min-h-0 flex-1 overflow-y-auto px-4 py-6"
     >
       <div className="mx-auto flex max-w-3xl flex-col gap-8">
-        {visibleMessages.length === 0 && !isStreaming ? (
+        {messages.length === 0 && !isStreaming ? (
           <div className="flex flex-col items-center justify-center gap-3 py-24 text-[hsl(var(--muted-foreground))]">
             <MessageSquare size={40} strokeWidth={1.5} />
             <span className="text-base font-medium">开始对话</span>
@@ -90,24 +159,42 @@ export function MessageList({
           </div>
         ) : (
           <>
-            {groupedMessages.map((group, i) => {
-              const plannerLoop = group.childLoops.find((l) => l.loopName === "planner")
-              // Build scoped messages for PlanVisualization: root message + planner loop messages
-              const planScopedMessages = plannerLoop
-                ? group.root
-                  ? [group.root, ...plannerLoop.messages]
-                  : plannerLoop.messages
-                : []
-              // Check if parsed plan data has any content; if not, fallback to raw LoopGroup
-              const planData = plannerLoop ? parsePlanMessages(planScopedMessages) : null
-              const hasPlanData =
-                planData != null &&
-                (planData.searchResults.length > 0 ||
+            {renderBlocks.map((block) => {
+              if (block.type === "planning_divider") {
+                return <PlanningDivider key={block.key} kind={block.kind} />
+              }
+              if (block.type === "planning_phase") {
+                const planData = parsePlanMessages(block.messages)
+                const hasPlanData =
+                  planData.searchResults.length > 0 ||
                   planData.selectedSkills.length > 0 ||
-                  planData.variants.length > 0)
-
+                  planData.variants.length > 0
+                return hasPlanData ? (
+                  <div key={block.key} className="msg-animate">
+                    <PlanVisualization
+                      messages={block.messages}
+                      autoPlay={isSessionActive}
+                      allSkillNames={allSkillNames}
+                    />
+                  </div>
+                ) : (
+                  <div key={block.key} className="msg-animate flex flex-col gap-3">
+                    {block.messages.map((msg, idx) => (
+                      <MessageBubble
+                        key={msg.entry_id ?? `plan-msg-${idx}`}
+                        message={msg}
+                        isStreaming={false}
+                        onAnswer={onAnswer}
+                        sessionStatus={sessionStatus}
+                      />
+                    ))}
+                  </div>
+                )
+              }
+              // Regular message group
+              const { group } = block
               return (
-                <div key={`${group.root?.entry_id ?? i}`} className="msg-animate">
+                <div key={block.key} className="msg-animate">
                   {group.root && (
                     <MessageBubble
                       message={group.root}
@@ -116,35 +203,15 @@ export function MessageList({
                       sessionStatus={sessionStatus}
                     />
                   )}
-                  {/* Replace planner LoopGroup with PlanVisualization; fallback when parsing yields nothing */}
-                  {plannerLoop &&
-                    (hasPlanData ? (
-                      <div className="ml-6 mt-3">
-                        <PlanVisualization
-                          messages={planScopedMessages}
-                          autoPlay={isSessionActive}
-                          allSkillNames={allSkillNames}
-                        />
-                      </div>
-                    ) : (
-                      <LoopGroup
-                        loopName="planner"
-                        messages={plannerLoop.messages}
-                        onAnswer={onAnswer}
-                        sessionStatus={sessionStatus}
-                      />
-                    ))}
-                  {group.childLoops
-                    .filter((loop) => loop.loopName !== "planner")
-                    .map((loop) => (
-                      <LoopGroup
-                        key={`${group.root?.entry_id ?? i}-${loop.loopName}`}
-                        loopName={loop.loopName}
-                        messages={loop.messages}
-                        onAnswer={onAnswer}
-                        sessionStatus={sessionStatus}
-                      />
-                    ))}
+                  {group.childLoops.map((loop) => (
+                    <LoopGroup
+                      key={`${block.key}-${loop.loopName}`}
+                      loopName={loop.loopName}
+                      messages={loop.messages}
+                      onAnswer={onAnswer}
+                      sessionStatus={sessionStatus}
+                    />
+                  ))}
                 </div>
               )
             })}
@@ -189,6 +256,20 @@ export function MessageList({
           <span>滚动到底部</span>
         </button>
       )}
+    </div>
+  )
+}
+
+function PlanningDivider({ kind }: { kind: "planning_enter" | "planning_exit" }) {
+  const isEnter = kind === "planning_enter"
+  return (
+    <div className="flex items-center gap-3 py-1">
+      <div className="h-px flex-1 bg-amber-500/20" />
+      <div className="flex items-center gap-1.5 text-[11px] text-amber-400/70">
+        <Lightbulb size={12} />
+        <span>{isEnter ? "进入规划模式" : "退出规划模式"}</span>
+      </div>
+      <div className="h-px flex-1 bg-amber-500/20" />
     </div>
   )
 }

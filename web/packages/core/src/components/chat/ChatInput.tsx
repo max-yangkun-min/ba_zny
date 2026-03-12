@@ -1,17 +1,26 @@
-import { ImagePlus, Send, Square, X } from "lucide-react"
+import { ImagePlus, Lightbulb, Send, Square, X } from "lucide-react"
 import { useRef, useState } from "react"
 import { useSkills } from "../../hooks/use-skills"
 import { buildMessageContent, transformSlashCommand } from "../../lib/chat"
 import type { MessageContent } from "../../schemas/message"
+import type { SessionMode } from "../../stores/session-store"
 import { SlashCommandMenu, filterSkills } from "./SlashCommandMenu"
 
 interface Props {
   onSend: (message: MessageContent) => void
   onStop: () => void
   isStreaming: boolean
+  mode?: SessionMode
+  onToggleMode?: () => void
 }
 
-export function ChatInput({ onSend, onStop, isStreaming }: Props) {
+export function ChatInput({
+  onSend,
+  onStop,
+  isStreaming,
+  mode = "executing",
+  onToggleMode,
+}: Props) {
   const [input, setInput] = useState("")
   const [imageUrls, setImageUrls] = useState<string[]>([])
   const [dragging, setDragging] = useState(false)
@@ -200,6 +209,19 @@ export function ChatInput({ onSend, onStop, isStreaming }: Props) {
                 >
                   <ImagePlus size={12} />
                   <span>图片</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onToggleMode}
+                  disabled={isStreaming}
+                  className={`flex h-7 items-center gap-1 rounded-lg border px-2 text-[10px] transition-colors ${
+                    mode === "planning"
+                      ? "border-amber-500/50 bg-amber-500/10 text-amber-400"
+                      : "border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))]"
+                  } disabled:opacity-50`}
+                >
+                  <Lightbulb size={12} />
+                  <span>开启规划</span>
                 </button>
                 <span className="text-[10px] text-[hsl(var(--muted-foreground))]">
                   Enter 发送 · Shift+Enter 换行 · / 调用技能
