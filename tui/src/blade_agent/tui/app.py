@@ -21,7 +21,13 @@ from .commands import COMMANDS
 from .event_bridge import AgentEvent, TextualEventBridge, display_tool_name
 from .event_logger import EventFileLogger, MultiEventHandler
 from .widgets.chat_view import ChatView
-from .widgets.messages import AssistantMessage, SystemNotice, ToolCallBlock, UserMessage
+from .widgets.messages import (
+    AssistantMessage,
+    SystemNotice,
+    ThinkingBlock,
+    ToolCallBlock,
+    UserMessage,
+)
 from .widgets.prompt_input import PromptInput
 from .widgets.status_bar import StatusBar
 
@@ -67,8 +73,7 @@ class AgentApp(App):
         self._is_running = False
         self._last_ctrl_c = 0.0
         self._stream_buffer = ""
-        self._reasoning_buffer = ""
-        self._reasoning_notice_shown = False
+        self._current_thinking_block: ThinkingBlock | None = None
         self._last_flush_time = 0.0
         self._flush_pending = False
         self._turn_starts: dict[str, float] = {}
@@ -272,18 +277,17 @@ class AgentApp(App):
             self._chat_view.auto_scroll_to_bottom()
 
     def _handle_reasoning_chunk(self, text: str) -> None:
-        if not self._reasoning_notice_shown:
-            self._add_notice("[thinking...]")
-            self._reasoning_notice_shown = True
-        self._reasoning_buffer += text
+        if self._current_thinking_block is None:
+            self._current_thinking_block = ThinkingBlock()
+            if self._chat_view:
+                self._chat_view.mount(self._current_thinking_block)
+                self._chat_view.auto_scroll_to_bottom()
+        self._current_thinking_block.append_text(text)
 
     def _flush_reasoning_buffer(self) -> None:
-        if not self._reasoning_buffer:
-            return
-        if self.verbose:
-            self._add_notice(f"[thinking] {self._reasoning_buffer}")
-        self._reasoning_buffer = ""
-        self._reasoning_notice_shown = False
+        if self._current_thinking_block is not None:
+            self._current_thinking_block.finalize()
+            self._current_thinking_block = None
 
     def _finalize_assistant_message(self) -> None:
         self._flush_reasoning_buffer()
@@ -597,6 +601,7 @@ class AgentApp(App):
     def _ensure_idle(self) -> None:
         """Reset to idle if still marked as running (safety net for missed chat:end)."""
         if self._is_running:
+            self._finalize_assistant_message()
             self._set_running(False)
 
     def _set_running(self, running: bool) -> None:

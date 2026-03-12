@@ -45,6 +45,37 @@ class AssistantMessage(Markdown):
             self.update(self._buffer)
 
 
+class ThinkingBlock(Collapsible):
+    """Collapsible block showing LLM thinking/reasoning content."""
+
+    DEFAULT_CSS = """
+    ThinkingBlock {
+        margin: 0 0 0 1;
+        padding: 0;
+    }
+    ThinkingBlock > Contents {
+        padding: 0 1;
+    }
+    """
+
+    def __init__(self) -> None:
+        super().__init__(title="[thinking...]", collapsed=True)
+        self._content_widget: Static | None = None
+        self._buffer = ""
+
+    def compose(self) -> ComposeResult:
+        self._content_widget = Static(self._buffer, classes="thinking-content")
+        yield self._content_widget
+
+    def append_text(self, text: str) -> None:
+        self._buffer += text
+        if self._content_widget:
+            self._content_widget.update(self._buffer)
+
+    def finalize(self) -> None:
+        self.title = "[thinking]"
+
+
 class ToolCallBlock(Collapsible):
     """Collapsible block showing a tool call with its arguments and result."""
 
