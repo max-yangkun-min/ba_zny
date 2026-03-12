@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import time
@@ -21,6 +22,7 @@ from .commands import COMMANDS
 from .event_bridge import AgentEvent, TextualEventBridge, display_tool_name
 from .event_logger import EventFileLogger, MultiEventHandler
 from .widgets.chat_view import ChatView
+from .widgets.ask_user import AskUserQuestionWidget
 from .widgets.messages import (
     AssistantMessage,
     SystemNotice,
@@ -78,7 +80,9 @@ class AgentApp(App):
         self._flush_pending = False
         self._turn_starts: dict[str, float] = {}
         self._worker_loop: asyncio.AbstractEventLoop | None = None
-        self._pending_plan_exit: bool = False  # ExitPlanMode awaiting confirmation
+        self._pending_ask_questions: list[dict] | None = None  # AskUserQuestion data
+        self._ask_widget: AskUserQuestionWidget | None = None
+        self._ask_context: str = ""  # "ask_user" or "plan_exit"
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -120,14 +124,46 @@ class AgentApp(App):
             pause_tool = p.get("pause_tool")
             self._add_notice(f"Done ({status}, {dur})", "success")
             self._finalize_assistant_message()
+            # Prepare interactive widget data before _set_running clears focus
+            ask_questions = None
+            ask_context = ""
             if pause_tool == "ExitPlanMode":
-                self._pending_plan_exit = True
-                self._add_notice(
-                    "计划已提交。输入 y 确认退出规划模式，或输入反馈继续修改。"
-                )
+                ask_questions = [
+                    {
+                        "question": "计划已提交，是否确认退出规划模式并开始执行？",
+                        "options": [
+                            {
+                                "label": "确认执行",
+                                "description": "退出规划模式，开始按计划执行",
+                            },
+                            {
+                                "label": "给出意见",
+                                "description": "输入反馈继续完善计划",
+                                "isInput": True,
+                            },
+                        ],
+                    }
+                ]
+                ask_context = "plan_exit"
+            elif pause_tool == "AskUserQuestion" and self._pending_ask_questions:
+                ask_questions = self._pending_ask_questions
+                self._pending_ask_questions = None
+                ask_context = "ask_user"
+            else:
+                self._pending_ask_questions = None
             self._set_running(False)
 
+            # Mount interactive widget after _set_running so we can override focus
+            if ask_questions:
+                extras = ask_context != "plan_exit"
+                self._mount_ask_widget(
+                    ask_questions, context=ask_context, show_extras=extras
+                )
+
         elif ev_type == "loop:turn":
+            # Finalize previous turn's assistant message so that next turn's
+            # text creates a new widget *after* the previous tool call blocks.
+            self._finalize_assistant_message()
             loop_name = p.get("loop_name", "")
             turn = p.get("turn", 0)
             if self.verbose:
@@ -168,6 +204,17 @@ class AgentApp(App):
 
         elif ev_type == "llm:response:done":
             tool_calls = p.get("tool_calls", [])
+            # Track AskUserQuestion args for display at chat:end
+            for tc in tool_calls:
+                if tc.get("function", {}).get("name") == "AskUserQuestion":
+                    try:
+                        questions = json.loads(
+                            tc["function"].get("arguments", "{}")
+                        ).get("questions", [])
+                        if isinstance(questions, list) and questions:
+                            self._pending_ask_questions = questions
+                    except (ValueError, KeyError):
+                        pass
             # Update existing blocks with full arguments and remap by tool_call_id
             for i, tc in enumerate(tool_calls):
                 fn = tc.get("function", {})
@@ -289,6 +336,63 @@ class AgentApp(App):
             self._current_thinking_block.finalize()
             self._current_thinking_block = None
 
+    def _mount_ask_widget(
+        self, questions: list[dict], context: str = "", show_extras: bool = True
+    ) -> None:
+        """Mount interactive question widget and give it focus."""
+        widget = AskUserQuestionWidget(questions, show_extras=show_extras)
+        self._ask_widget = widget
+        self._ask_context = context
+        if self._chat_view:
+            self._chat_view.mount(widget)
+            self._chat_view.auto_scroll_to_bottom()
+        if self._prompt_input:
+            self._prompt_input.set_disabled(True)
+        widget.focus()
+
+    def _dismiss_ask_widget(self) -> None:
+        """Remove the ask widget and restore prompt input."""
+        if not self._ask_widget:
+            return
+        self._ask_widget.remove()
+        self._ask_widget = None
+        if self._prompt_input:
+            self._prompt_input.set_disabled(False)
+            self._prompt_input.focus_input()
+
+    @on(AskUserQuestionWidget.Answered)
+    def _on_ask_answered(self, message: AskUserQuestionWidget.Answered) -> None:
+        message.stop()
+        summary = self._ask_widget.answer_summary if self._ask_widget else ""
+        context = self._ask_context
+        self._dismiss_ask_widget()
+
+        if context == "plan_exit":
+            if summary == "确认执行":
+                self._add_notice("正在退出规划模式并开始执行...")
+                self._handle_plan_exit(auto_start=True)
+            else:
+                # "继续修改" or custom text — send as feedback in planning mode
+                if self._chat_view:
+                    self._chat_view.mount(UserMessage(summary))
+                    self._chat_view.auto_scroll_to_bottom()
+                self._run_chat(summary)
+        else:
+            if self._chat_view and summary:
+                self._chat_view.mount(UserMessage(summary))
+                self._chat_view.auto_scroll_to_bottom()
+            self._run_chat(message.text)
+
+    @on(AskUserQuestionWidget.Cancelled)
+    def _on_ask_cancelled(self, message: AskUserQuestionWidget.Cancelled) -> None:
+        message.stop()
+        context = self._ask_context
+        self._dismiss_ask_widget()
+        if context == "plan_exit":
+            self._add_notice("已取消。可输入反馈继续修改计划，或 /endplan 手动退出。")
+        else:
+            self._add_notice("已取消选择，可直接输入文字回复。")
+
     def _finalize_assistant_message(self) -> None:
         self._flush_reasoning_buffer()
         if self._current_assistant_msg:
@@ -309,23 +413,6 @@ class AgentApp(App):
             if self._prompt_input:
                 self._prompt_input.clear()
             return
-
-        # ExitPlanMode confirmation
-        if self._pending_plan_exit:
-            self._pending_plan_exit = False
-            if self._prompt_input:
-                self._prompt_input.clear()
-            if text.strip().lower() in ("y", "yes", "ok", "确认", "好", "可以"):
-                self._add_notice("正在退出规划模式并开始执行...")
-                self._handle_plan_exit(auto_start=True)
-                return
-            else:
-                # User gave feedback, continue in planning mode
-                if self._chat_view:
-                    self._chat_view.mount(UserMessage(text))
-                    self._chat_view.auto_scroll_to_bottom()
-                self._run_chat(text)
-                return
 
         # Regular chat message
         if self._chat_view:
@@ -559,6 +646,8 @@ class AgentApp(App):
             loop.call_soon_threadsafe(self.engine.stop)
         else:
             self.engine.stop()
+        self._pending_ask_questions = None
+        self._dismiss_ask_widget()
         self._add_notice("[interrupted]")
 
     def action_quit_guard(self) -> None:
