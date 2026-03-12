@@ -18,7 +18,9 @@ logger = logging.getLogger(__name__)
 
 def _mcp_schema_to_tooldef(tool: Any) -> ToolDef:
     """Convert an MCP tool object to our ToolDef."""
-    params = tool.inputSchema if tool.inputSchema else {"type": "object", "properties": {}}
+    params = (
+        tool.inputSchema if tool.inputSchema else {"type": "object", "properties": {}}
+    )
     return ToolDef(
         name=tool.name,
         description=(tool.description or "").strip()[:800],
@@ -58,7 +60,9 @@ class McpClient:
         result = await self._session.list_tools()
         self._tool_defs = [_mcp_schema_to_tooldef(t) for t in result.tools]
         self._tool_names = {td.name for td in self._tool_defs}
-        logger.info("MCP client connected to %s, %d tools discovered", url, len(self._tool_defs))
+        logger.info(
+            "MCP client connected to %s, %d tools discovered", url, len(self._tool_defs)
+        )
 
     def list_tools(self) -> list[ToolDef]:
         return list(self._tool_defs)

@@ -15,11 +15,19 @@ from .hooks import HookContext, HookRunner
 from .executor.background import BackgroundManager
 from .executor.fork import make_fork_impl
 from .executor.tasks import TaskTracker
+from .entries import (
+    PlanningEnterEntry,
+    PlanningExitEntry,
+    PlanningSummaryEntry,
+    _now,
+)
 from .executor.tools import (
+    PLANNING_MODE_CONSTRAINT,
     build_system_prompt,
     make_bash_tools,
     make_builtin_tools,
-    make_plan_tool,
+    make_planning_tools,
+    make_skill_search_tools,
     make_sync_plan_tool,
     make_task_tools,
 )
@@ -84,6 +92,7 @@ class Engine:
         self._bg_managers: dict[str, BackgroundManager] = {}
         self._interact_counters: dict[str, int] = {}  # session-wide interaction counter
         self._turn_counters: dict[str, int] = {}  # session-wide agent loop turn counter
+        self._session_modes: dict[str, str] = {}  # "planning" | "executing"
 
     @property
     def model(self) -> str:
@@ -177,6 +186,109 @@ class Engine:
             "references": self._registry.referenced_skills(meta.name),
             "local": meta.local,
         }
+
+    # ---- planning mode ----
+
+    def get_mode(self, session_id: str) -> str:
+        """Get the current mode for a session: 'planning' or 'executing'.
+
+        First checks in-memory cache, then falls back to inferring from
+        conversation log entries (survives process restart).
+        """
+        if session_id in self._session_modes:
+            return self._session_modes[session_id]
+        # Infer from log (handles restart scenario)
+        session_dir = self._workspace / session_id
+        conv_log = ConversationLog(session_dir)
+        if conv_log.load():
+            mode = conv_log.infer_mode()
+            self._session_modes[session_id] = mode
+            return mode
+        return "executing"
+
+    def enter_planning_mode(self, session_id: str) -> None:
+        """Switch a session to planning mode."""
+        session_dir = self._workspace / session_id
+        conv_log = ConversationLog(session_dir)
+        conv_log.load()
+
+        # Append planning enter marker
+        entry = PlanningEnterEntry(id="", parent_id=None, timestamp=_now())
+        conv_log.append_entry(entry)
+
+        self._session_modes[session_id] = "planning"
+        emit(self._event_handler, "planning:enter", session_id)
+
+    async def exit_planning_mode(self, session_id: str) -> dict:
+        """Exit planning mode: sync tasks from PLAN.md, compress planning phase."""
+        session_dir = self._workspace / session_id
+        sandbox = session_dir
+
+        # 1. Read PLAN.md and sync tasks
+        task_tracker = self._get_task_tracker(session_id)
+        plan_file = sandbox / "PLAN.md"
+        plan_md = plan_file.read_text(encoding="utf-8") if plan_file.exists() else ""
+
+        task_count = 0
+        sync_error: str | None = None
+        if plan_md.strip():
+            if task_tracker.tasks:
+                # Merge with existing tasks via LLM matching
+                sync_def, sync_impl = make_sync_plan_tool(
+                    task_tracker,
+                    self._profile,
+                    sandbox,
+                    event_handler=self._event_handler,
+                    session_id=session_id,
+                )
+                result = await sync_impl({}, [])
+                if isinstance(result, str) and "错误" in result:
+                    sync_error = result
+            else:
+                # Direct creation
+                task_tracker.load_from_plan_markdown(plan_md)
+                emit(
+                    self._event_handler,
+                    "task:synced",
+                    session_id,
+                    tasks=task_tracker.to_dict(),
+                )
+            task_count = len(task_tracker.tasks)
+
+        # 2. Build planning summary from PLAN.md
+        summary = f"## 计划\n{plan_md}" if plan_md.strip() else "（规划阶段无产出）"
+
+        # 3. Append planning exit + summary to conversation log
+        conv_log = ConversationLog(session_dir)
+        conv_log.load()
+
+        exit_entry = PlanningExitEntry(
+            id="",
+            parent_id=None,
+            timestamp=_now(),
+            data={"task_count": task_count},
+        )
+        conv_log.append_entry(exit_entry)
+
+        summary_entry = PlanningSummaryEntry(
+            id="",
+            parent_id=None,
+            timestamp=_now(),
+            message={
+                "role": "user",
+                "content": f"<planning-summary>\n{summary}\n</planning-summary>",
+            },
+        )
+        conv_log.append_entry(summary_entry)
+
+        # 4. Switch mode
+        self._session_modes[session_id] = "executing"
+        emit(self._event_handler, "planning:exit", session_id, task_count=task_count)
+
+        result = {"task_count": task_count, "summary_length": len(summary)}
+        if sync_error:
+            result["sync_error"] = sync_error
+        return result
 
     # ---- public API ----
 
@@ -272,83 +384,86 @@ class Engine:
         t0 = time.monotonic()
         try:
             sandbox = session_dir
-            builtin_defs, builtin_impls = make_builtin_tools(
-                self._skills_path,
-                sandbox,
-                event_handler=self._event_handler,
-                session_id=session_id,
-            )
-            fork_def, fork_impl = make_fork_impl(
-                self._profile,
-                self._registry,
-                self._mcp_registry,
-                self._skills_path,
-                sandbox,
-                event_handler=self._event_handler,
-                session_id=session_id,
-                session_path=trace_prefix,
-                session_name=trace_name,
-                conversation_log=conv_log,
-                task_tracker=task_tracker,
-                bg_manager=bg_manager,
-            )
-            plan_def, plan_impl = make_plan_tool(
-                self._registry,
-                self._profile,
-                sandbox,
-                task_tracker=task_tracker,
-                event_handler=self._event_handler,
-                session_id=session_id,
-                session_path=trace_prefix,
-                session_name=trace_name,
-                conversation_log=conv_log,
-            )
+            mode = self.get_mode(session_id)
 
-            # Task management tools
-            task_defs, task_impls = make_task_tools(
-                task_tracker,
-                event_handler=self._event_handler,
-                session_id=session_id,
-            )
-            sync_def, sync_impl = make_sync_plan_tool(
-                task_tracker,
-                self._profile,
-                sandbox,
-                event_handler=self._event_handler,
-                session_id=session_id,
-            )
+            if mode == "planning":
+                # Planning mode: restricted tool set + base system prompt
+                all_tool_defs, all_builtins = make_planning_tools(
+                    self._registry,
+                    self._skills_path,
+                    sandbox,
+                    event_handler=self._event_handler,
+                    session_id=session_id,
+                )
+                # Inject planning constraint before user message (not persisted)
+                if history and history[-1]["role"] == "user":
+                    last_msg = history[-1]
+                    content = last_msg["content"]
+                    constraint = f"<system-reminder>\n{PLANNING_MODE_CONSTRAINT}\n</system-reminder>"
+                    if isinstance(content, str):
+                        last_msg["content"] = f"{constraint}\n\n{content}"
+                    elif isinstance(content, list):
+                        last_msg["content"] = [
+                            {"type": "text", "text": constraint}
+                        ] + content
+                # Use base system prompt (same as execution mode, without matched skills)
+                system_prompt = build_system_prompt([])
+            else:
+                # Execution mode: full tool set
+                builtin_defs, builtin_impls = make_builtin_tools(
+                    self._skills_path,
+                    sandbox,
+                    event_handler=self._event_handler,
+                    session_id=session_id,
+                )
+                fork_def, fork_impl = make_fork_impl(
+                    self._profile,
+                    self._registry,
+                    self._mcp_registry,
+                    self._skills_path,
+                    sandbox,
+                    event_handler=self._event_handler,
+                    session_id=session_id,
+                    session_path=trace_prefix,
+                    session_name=trace_name,
+                    conversation_log=conv_log,
+                    task_tracker=task_tracker,
+                    bg_manager=bg_manager,
+                )
+                task_defs, task_impls = make_task_tools(
+                    task_tracker,
+                    event_handler=self._event_handler,
+                    session_id=session_id,
+                )
+                bash_defs, bash_impls = make_bash_tools(
+                    bg_manager,
+                    event_handler=self._event_handler,
+                    session_id=session_id,
+                    cwd=str(session_dir),
+                )
+                skill_defs, skill_impls = make_skill_search_tools(self._registry)
 
-            # Bash / TaskOutput / TaskStop tools
-            bash_defs, bash_impls = make_bash_tools(
-                bg_manager,
-                event_handler=self._event_handler,
-                session_id=session_id,
-                cwd=str(session_dir),
-            )
+                all_tool_defs = (
+                    [fork_def] + task_defs + bash_defs + skill_defs + builtin_defs
+                )
+                all_builtins = {
+                    **builtin_impls,
+                    "Agent": fork_impl,
+                    **task_impls,
+                    **bash_impls,
+                    **skill_impls,
+                }
 
-            all_tool_defs = (
-                [plan_def, fork_def, sync_def] + task_defs + bash_defs + builtin_defs
-            )
-            all_builtins = {
-                **builtin_impls,
-                "Agent": fork_impl,
-                "plan": plan_impl,
-                "sync_plan_task": sync_impl,
-                **task_impls,
-                **bash_impls,
-            }
-
-            # Search skills matching user message and inject into system prompt
-            matched_skills_raw = self._registry.search(message, top_k=5)
-            matched_skills_info = [
-                {"name": s.name, "description": s.description[:100]}
-                for s in matched_skills_raw
-            ]
-            system_prompt = build_system_prompt(matched_skills_info)
+                matched_skills_raw = self._registry.search(message, top_k=5)
+                matched_skills_info = [
+                    {"name": s.name, "description": s.description[:100]}
+                    for s in matched_skills_raw
+                ]
+                system_prompt = build_system_prompt(matched_skills_info)
 
             turn_offset = self._turn_counters.get(session_id, 0)
             self._running_task = asyncio.current_task()
-            output, _, turns_used, paused = await agent_loop(
+            output, _, turns_used, pause_tool = await agent_loop(
                 self._profile,
                 system_prompt,
                 history,
@@ -370,13 +485,14 @@ class Engine:
             self._turn_counters[session_id] = turn_offset + turns_used
 
             duration_ms = int((time.monotonic() - t0) * 1000)
-            if paused:
+            if pause_tool:
                 self._index.update_status(session_id, SessionStatus.WAITING_FOR_INPUT)
                 emit(
                     self._event_handler,
                     "chat:end",
                     session_id,
                     status="waiting_for_input",
+                    pause_tool=pause_tool,
                     duration_ms=duration_ms,
                 )
             else:
@@ -464,6 +580,7 @@ class Engine:
             self._bg_managers[session_id].reset_tracking()
         self._turn_counters.pop(session_id, None)
         self._interact_counters.pop(session_id, None)
+        self._session_modes.pop(session_id, None)
 
         self._index.update_status(session_id, SessionStatus.INTERRUPTED)
         emit(
@@ -503,6 +620,7 @@ class Engine:
         self._bg_managers.pop(session_id, None)
         self._turn_counters.pop(session_id, None)
         self._interact_counters.pop(session_id, None)
+        self._session_modes.pop(session_id, None)
 
         conv_log = ConversationLog(self._workspace / session_id)
         conv_log.delete_files()

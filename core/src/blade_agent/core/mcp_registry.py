@@ -53,11 +53,13 @@ def _create_mcp_handler(lc_tools: list[Any], skill_dir_name: str) -> Any:
 
     for lc_tool in lc_tools:
         lc_registry[lc_tool.name] = lc_tool
-        tool_schemas.append(McpToolType(
-            name=lc_tool.name,
-            description=(lc_tool.description or "").strip()[:800],
-            inputSchema=_extract_schema(lc_tool),
-        ))
+        tool_schemas.append(
+            McpToolType(
+                name=lc_tool.name,
+                description=(lc_tool.description or "").strip()[:800],
+                inputSchema=_extract_schema(lc_tool),
+            )
+        )
 
     @server.list_tools()
     async def list_tools():
@@ -67,7 +69,11 @@ def _create_mcp_handler(lc_tools: list[Any], skill_dir_name: str) -> Any:
     async def call_tool(name: str, arguments: dict) -> list[TextContent]:
         lc_tool = lc_registry.get(name)
         if lc_tool is None:
-            return [TextContent(type="text", text=json.dumps({"error": f"Tool '{name}' not found"}))]
+            return [
+                TextContent(
+                    type="text", text=json.dumps({"error": f"Tool '{name}' not found"})
+                )
+            ]
         try:
             result = await lc_tool.ainvoke(arguments)
             if isinstance(result, dict):
@@ -76,7 +82,11 @@ def _create_mcp_handler(lc_tools: list[Any], skill_dir_name: str) -> Any:
                 text = str(result)
             return [TextContent(type="text", text=text)]
         except Exception as e:
-            return [TextContent(type="text", text=json.dumps({"error": str(e), "tool": name}))]
+            return [
+                TextContent(
+                    type="text", text=json.dumps({"error": str(e), "tool": name})
+                )
+            ]
 
     return StreamableHTTPSessionManager(app=server, stateless=True, json_response=True)
 
@@ -84,6 +94,7 @@ def _create_mcp_handler(lc_tools: list[Any], skill_dir_name: str) -> Any:
 # ---------------------------------------------------------------------------
 # ASGI router: dispatches /skills/{name}/mcp/* to per-skill MCP handlers
 # ---------------------------------------------------------------------------
+
 
 class _SkillRouter:
     """ASGI app routing ``/skills/{name}/mcp`` to per-skill MCP handlers.
@@ -114,7 +125,9 @@ class _SkillRouter:
                 self._handlers[skill_name] = None
                 return False
 
-            lc_tools = load_langchain_tools(tools_py, skill_name, pkg_prefix="_mcp_stub_pkg_")
+            lc_tools = load_langchain_tools(
+                tools_py, skill_name, pkg_prefix="_mcp_stub_pkg_"
+            )
             if not lc_tools:
                 self._handlers[skill_name] = None
                 return False
@@ -167,7 +180,8 @@ class _SkillRouter:
         handler = self._handlers.get(skill_name)
         if handler is None:
             resp = JSONResponse(
-                {"error": f"No tools for skill '{skill_name}'"}, status_code=404,
+                {"error": f"No tools for skill '{skill_name}'"},
+                status_code=404,
             )
             await resp(scope, receive, send)
             return
@@ -181,10 +195,13 @@ class _SkillRouter:
 # Public API
 # ---------------------------------------------------------------------------
 
+
 class _ServerHandle:
     """Tracks the single running unified server."""
 
-    def __init__(self, url: str, server: uvicorn.Server, task: asyncio.Task, router: _SkillRouter) -> None:
+    def __init__(
+        self, url: str, server: uvicorn.Server, task: asyncio.Task, router: _SkillRouter
+    ) -> None:
         self.url = url
         self.server = server
         self.task = task
@@ -210,7 +227,9 @@ class McpRegistry:
 
         router = _SkillRouter(self._search_dirs)
         port = _find_free_port()
-        config = uvicorn.Config(router, host="127.0.0.1", port=port, log_level="warning")
+        config = uvicorn.Config(
+            router, host="127.0.0.1", port=port, log_level="warning"
+        )
         server = uvicorn.Server(config)
         task = asyncio.create_task(server.serve())
 

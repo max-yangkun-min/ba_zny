@@ -45,10 +45,12 @@ def test_list_user_checkpoints_excludes_compaction(tmp_path):
     log = ConversationLog(session_dir)
     log.create("test-session", "test-model", "intent")
     log.append_message({"role": "user", "content": "real question"})
-    log.append_message({
-        "role": "user",
-        "content": f"{COMPACTION_SUMMARY_PREFIX}summary here</summary>",
-    })
+    log.append_message(
+        {
+            "role": "user",
+            "content": f"{COMPACTION_SUMMARY_PREFIX}summary here</summary>",
+        }
+    )
     log.append_message({"role": "user", "content": "another real question"})
 
     checkpoints = log.list_user_checkpoints()
@@ -65,7 +67,7 @@ def test_rewind_to_rewinds_leaf(tmp_path):
     # Resume to "second question" -> leaf should be before it (i.e., asst1)
     target_id = checkpoints[1]["id"]
     target_entry = log.by_id[target_id]
-    expected_parent = target_entry["parentId"]
+    expected_parent = target_entry["parent_id"]
 
     result = log.rewind_to(target_id)
 
@@ -200,7 +202,7 @@ def test_rewind_to_non_user_entry(tmp_path):
     log = _make_log(tmp_path)
     # Find an assistant entry
     for entry in log.entries:
-        if entry.get("type") == "message" and entry["message"]["role"] == "assistant":
+        if entry.get("kind") == "message" and entry["message"]["role"] == "assistant":
             try:
                 log.rewind_to(entry["id"])
                 assert False, "Should have raised ValueError"
@@ -225,7 +227,7 @@ def test_rewind_jsonl_append_only(tmp_path):
     # Last line is the rewind entry
     last_line = session_file.read_text().splitlines()[-1]
     entry = json.loads(last_line)
-    assert entry["type"] == "rewind"
+    assert entry["kind"] == "rewind_marker"
 
 
 def test_rewind_engine_flow_separate_instances(tmp_path):
@@ -258,7 +260,9 @@ def test_rewind_engine_flow_separate_instances(tmp_path):
     log4.load()
     history4 = log4.build_context()
     # KEY ASSERTION: context must be empty (no old messages)
-    assert history4 == [], f"Expected empty context after rewind, got {len(history4)} messages"
+    assert history4 == [], (
+        f"Expected empty context after rewind, got {len(history4)} messages"
+    )
 
     log4.append_message({"role": "user", "content": "new question"})
     history4.append({"role": "user", "content": "new question"})
@@ -277,7 +281,11 @@ def test_rewind_engine_flow_separate_instances(tmp_path):
 
 def test_background_manager_reset_tracking():
     """reset_tracking clears queue and read markers without touching tasks."""
-    from blade_agent.core.executor.background import BackgroundManager, BgTask, BgTaskStatus
+    from blade_agent.core.executor.background import (
+        BackgroundManager,
+        BgTask,
+        BgTaskStatus,
+    )
 
     mgr = BackgroundManager()
     # Manually add a fake task

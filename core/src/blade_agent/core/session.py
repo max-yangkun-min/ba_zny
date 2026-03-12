@@ -16,22 +16,25 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
-import time
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 import shutil
+from typing import Any
 
+from .entries import (
+    EntryKind,
+    LLM_CONTEXT_KINDS,
+    MessageEntry,
+    RewindMarkerEntry,
+    SessionHeaderEntry,
+    UI_VISIBLE_KINDS,
+    _EntryBase,
+    _now,
+)
 from .models import SessionInfo, SessionStatus
 
 TOOL_RESULT_THRESHOLD = 10 * 1024  # 10KB
 FILE_REF_PREFIX = "__FILE__:"
-
-
-def _now_iso() -> str:
-    return (
-        datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.")
-        + f"{int(time.time() * 1000) % 1000:03d}Z"
-    )
 
 
 def _generate_id(existing: set[str]) -> str:
@@ -82,42 +85,50 @@ class SessionIndex:
     def create(
         self, session_id: str, intent: str, user_id: str | None = None
     ) -> SessionInfo:
-        now = _now_iso()
+        now = _now()
+        now_str = now.isoformat()
         self._conn.execute(
             "INSERT INTO sessions (id, intent, status, created_at, updated_at, user_id) VALUES (?, ?, ?, ?, ?, ?)",
-            (session_id, intent, SessionStatus.CREATED.value, now, now, user_id),
+            (
+                session_id,
+                intent,
+                SessionStatus.CREATED.value,
+                now_str,
+                now_str,
+                user_id,
+            ),
         )
         self._conn.commit()
         return SessionInfo(
             id=session_id,
             intent=intent,
             status=SessionStatus.CREATED,
-            created_at=datetime.fromisoformat(now.replace("Z", "+00:00")),
-            updated_at=datetime.fromisoformat(now.replace("Z", "+00:00")),
+            created_at=now,
+            updated_at=now,
             user_id=user_id,
         )
 
     def update_status(
         self, session_id: str, status: SessionStatus, plan_summary: str | None = None
     ) -> None:
-        now = _now_iso()
+        now_str = _now().isoformat()
         if plan_summary is not None:
             self._conn.execute(
                 "UPDATE sessions SET status=?, updated_at=?, plan_summary=? WHERE id=?",
-                (status.value, now, plan_summary, session_id),
+                (status.value, now_str, plan_summary, session_id),
             )
         else:
             self._conn.execute(
                 "UPDATE sessions SET status=?, updated_at=? WHERE id=?",
-                (status.value, now, session_id),
+                (status.value, now_str, session_id),
             )
         self._conn.commit()
 
     def update_intent(self, session_id: str, intent: str) -> None:
-        now = _now_iso()
+        now_str = _now().isoformat()
         self._conn.execute(
             "UPDATE sessions SET intent=?, updated_at=? WHERE id=?",
-            (intent, now, session_id),
+            (intent, now_str, session_id),
         )
         self._conn.commit()
 
@@ -178,15 +189,20 @@ class SessionIndex:
 
 
 class ConversationLog:
-    """Append-only JSONL log for a single session's conversation."""
+    """Append-only JSONL log for a single session's conversation.
+
+    Two-layer architecture:
+    - Layer 1: mixed list of typed entries (messages, markers, artifacts, etc.)
+    - Layer 2: filtered views for LLM API (build_llm_context) and UI (build_ui_context)
+    """
 
     def __init__(self, session_dir: Path) -> None:
         # 确保使用绝对路径，避免 cwd 变化导致路径解析错误
         self._session_dir = Path(session_dir).resolve()
         self._agent_dir = self._session_dir / ".agent"
         self._session_file = self._agent_dir / "session.jsonl"
-        self.entries: list[dict] = []
-        self.by_id: dict[str, dict] = {}
+        self.entries: list[dict[str, Any]] = []
+        self.by_id: dict[str, dict[str, Any]] = {}
         self.leaf_id: str | None = None
         self._dir_ensured: bool = False
 
@@ -203,20 +219,16 @@ class ConversationLog:
     def create(self, session_id: str, model: str, intent: str) -> None:
         """Write session header."""
         self._agent_dir.mkdir(parents=True, exist_ok=True)
-        header = {
-            "type": "session",
-            "version": 1,
-            "id": session_id,
-            "timestamp": _now_iso(),
-            "model": model,
-            "intent": intent,
-        }
-        self._persist(header)
-        self.entries.append(header)
+        header = SessionHeaderEntry(
+            id=session_id,
+            timestamp=_now(),
+            model=model,
+            intent=intent,
+        )
+        self._persist_entry(header)
 
     def create_subagent(self, agent_id: str, skill_name: str) -> ConversationLog:
         """Create a child JSONL under .agent/subagents/."""
-        # self._agent_dir 已经是绝对路径（在 __init__ 中确保）
         subagents_dir = self._agent_dir / "subagents"
         subagents_dir.mkdir(parents=True, exist_ok=True)
 
@@ -227,18 +239,15 @@ class ConversationLog:
         child.entries = []
         child.by_id = {}
         child.leaf_id = None
-        child._dir_ensured = True  # parent already created directory
+        child._dir_ensured = True
 
-        header = {
-            "type": "session",
-            "version": 1,
-            "timestamp": _now_iso(),
-            "parentSession": str(self._session_file),
-            "agentId": agent_id,
-            "skillName": skill_name,
-        }
-        child._persist(header)
-        child.entries.append(header)
+        header = SessionHeaderEntry(
+            timestamp=_now(),
+            parent_session=str(self._session_file),
+            agent_id=agent_id,
+            skill_name=skill_name,
+        )
+        child._persist_entry(header)
         return child
 
     # ---- load ----
@@ -250,29 +259,27 @@ class ConversationLog:
         self.by_id = {}
         self.leaf_id = None
         _SENTINEL = object()
-        rewind_target: object | str | None = _SENTINEL  # _SENTINEL = no rewind
+        rewind_target: object | str | None = _SENTINEL
         for line in self._session_file.read_text(encoding="utf-8").splitlines():
             line = line.strip()
             if not line:
                 continue
             entry = json.loads(line)
             self.entries.append(entry)
-            if entry.get("type") == "rewind":
-                # Rewind marker: target_id can be None (rewind to root)
+            kind = entry.get("kind")
+            if kind == EntryKind.REWIND_MARKER:
                 rewind_target = entry.get("target_id")
                 continue
+            if kind == EntryKind.SESSION_HEADER:
+                continue
             eid = entry.get("id")
-            if eid and entry.get("type") != "session":
+            if eid:
                 self.by_id[eid] = entry
                 if rewind_target is _SENTINEL:
-                    # Normal mode: leaf advances
                     self.leaf_id = eid
                 else:
-                    # Post-rewind: a new message was appended after rewind,
-                    # so the rewind is "consumed" and we advance normally again
                     self.leaf_id = eid
                     rewind_target = _SENTINEL
-        # If rewind is still pending (no new messages after it), apply it
         if rewind_target is not _SENTINEL:
             self.leaf_id = rewind_target
         return True
@@ -297,14 +304,14 @@ class ConversationLog:
     def list_user_checkpoints(self) -> list[dict]:
         """Return all user message entries as resumable checkpoints.
 
-        Excludes compaction summaries (which are synthetic user messages).
-        Returns list of {id, timestamp, content_preview, content}.
+        Excludes compaction/planning summaries (synthetic user messages).
         """
         from .executor.compaction import COMPACTION_SUMMARY_PREFIX
 
         checkpoints: list[dict] = []
         for entry in self.entries:
-            if entry.get("type") != "message":
+            kind = entry.get("kind")
+            if kind != EntryKind.MESSAGE:
                 continue
             msg = entry.get("message", {})
             if msg.get("role") != "user":
@@ -324,14 +331,7 @@ class ConversationLog:
         return checkpoints
 
     def rewind_to(self, entry_id: str) -> dict:
-        """Rewind conversation to just before the given user message entry.
-
-        Sets leaf_id to the entry's parentId (so the conversation ends right
-        before that user message). Persists a rewind marker to survive restarts.
-
-        Returns the checkpoint info (id, content) for CLI to offer rerun.
-        Raises ValueError if entry_id not found or not a user message.
-        """
+        """Rewind conversation to just before the given user message entry."""
         entry = self.by_id.get(entry_id)
         if not entry:
             raise ValueError(f"Entry '{entry_id}' not found")
@@ -339,48 +339,52 @@ class ConversationLog:
         if msg.get("role") != "user":
             raise ValueError(f"Entry '{entry_id}' is not a user message")
 
-        parent_id = entry.get("parentId")
+        parent_id = entry.get("parent_id")
         self.leaf_id = parent_id
 
-        # Persist resume marker so load() respects this on restart
-        resume_entry = {
-            "type": "rewind",
-            "timestamp": _now_iso(),
-            "target_id": parent_id,
-        }
-        self._persist(resume_entry)
-        self.entries.append(resume_entry)
+        marker = RewindMarkerEntry(timestamp=_now(), target_id=parent_id)
+        self._persist_entry(marker)
 
-        return {
-            "id": entry_id,
-            "content": msg.get("content", ""),
-        }
+        return {"id": entry_id, "content": msg.get("content", "")}
 
     # ---- write ----
 
-    def append_message(self, message: dict, *, loop_name: str = "root") -> str:
+    def append_message(
+        self, message: dict[str, Any], *, loop_name: str = "root"
+    ) -> str:
+        """Append an LLM message (user/assistant/tool) as a MessageEntry."""
         eid = _generate_id(set(self.by_id.keys()))
-        entry: dict = {
-            "type": "message",
-            "id": eid,
-            "parentId": self.leaf_id,
-            "timestamp": _now_iso(),
-            "message": self._maybe_externalize(eid, message),
-        }
-        if loop_name != "root":
-            entry["loop_name"] = loop_name
-        self._persist(entry)
-        self.entries.append(entry)
-        self.by_id[eid] = entry
+        entry = MessageEntry(
+            id=eid,
+            parent_id=self.leaf_id,
+            timestamp=_now(),
+            loop_name=loop_name,
+            message=self._maybe_externalize(eid, message),
+        )
+        raw = self._persist_entry(entry)
+        self.by_id[eid] = raw
+        self.leaf_id = eid
+        return eid
+
+    def append_entry(self, entry: _EntryBase) -> str:
+        """Append a typed entry (planning marker, artifact, etc.) to the log."""
+        eid = _generate_id(set(self.by_id.keys()))
+        # Set id and parent_id on entry (overwrite defaults)
+        entry.id = eid
+        entry.parent_id = self.leaf_id
+        entry.timestamp = _now()
+        raw = self._persist_entry(entry)
+        self.by_id[eid] = raw
         self.leaf_id = eid
         return eid
 
     # ---- read ----
 
-    def build_context(self, *, include_sub_loops: bool = False) -> list[dict]:
+    def _walk_chain(self, *, include_sub_loops: bool = False) -> list[dict[str, Any]]:
+        """Walk the linked list from leaf to root, return entries in forward order."""
         if not self.entries:
             return []
-        chain: list[dict] = []
+        chain: list[dict[str, Any]] = []
         visited: set[str] = set()
         current = self.leaf_id
         while current and current not in visited:
@@ -388,56 +392,124 @@ class ConversationLog:
             entry = self.by_id.get(current)
             if not entry:
                 break
-            if entry["type"] == "message":
-                # Skip sub-loop messages when building LLM context
-                if not include_sub_loops and entry.get("loop_name", "root") != "root":
-                    current = entry.get("parentId")
-                    continue
-                chain.append(entry)
-            current = entry.get("parentId")
+            if not include_sub_loops and entry.get("loop_name", "root") != "root":
+                current = entry.get("parent_id")
+                continue
+            chain.append(entry)
+            current = entry.get("parent_id")
         chain.reverse()
-        return [self._maybe_internalize(e["message"]) for e in chain]
+        return chain
+
+    def build_llm_context(
+        self, *, include_sub_loops: bool = False
+    ) -> list[dict[str, Any]]:
+        """Build message list for LLM API calls.
+
+        Filters out non-message entries and skips messages inside compressed
+        planning phases (phases that have a corresponding PlanningSummaryEntry).
+        """
+        chain = self._walk_chain(include_sub_loops=include_sub_loops)
+        if not chain:
+            return []
+
+        # First pass: find compressed planning phases
+        # A planning phase is compressed if a PLANNING_SUMMARY exists after PLANNING_EXIT
+        compressed_enter_ids: set[str] = set()
+        i = 0
+        while i < len(chain):
+            entry = chain[i]
+            if entry.get("kind") == EntryKind.PLANNING_ENTER:
+                enter_id = entry["id"]
+                # Look forward for EXIT then SUMMARY
+                j = i + 1
+                found_exit = False
+                while j < len(chain):
+                    jkind = chain[j].get("kind")
+                    if jkind == EntryKind.PLANNING_EXIT:
+                        found_exit = True
+                    elif jkind == EntryKind.PLANNING_SUMMARY and found_exit:
+                        compressed_enter_ids.add(enter_id)
+                        break
+                    j += 1
+            i += 1
+
+        # Second pass: filter
+        result: list[dict[str, Any]] = []
+        in_compressed = False
+        for entry in chain:
+            kind = entry.get("kind")
+            if kind == EntryKind.PLANNING_ENTER:
+                if entry["id"] in compressed_enter_ids:
+                    in_compressed = True
+                continue
+            if kind == EntryKind.PLANNING_EXIT:
+                in_compressed = False
+                continue
+            if in_compressed and kind == EntryKind.MESSAGE:
+                continue  # skip original messages in compressed phase
+            if kind in LLM_CONTEXT_KINDS:
+                msg = entry.get("message", {})
+                result.append(self._maybe_internalize(msg))
+
+        return result
+
+    # Keep old name as alias for callers not yet updated
+    def build_context(self, *, include_sub_loops: bool = False) -> list[dict[str, Any]]:
+        return self.build_llm_context(include_sub_loops=include_sub_loops)
+
+    def infer_mode(self) -> str:
+        """Infer planning/executing mode from conversation log entries.
+
+        Walks the current chain and checks if there's an unmatched PLANNING_ENTER
+        (i.e., one without a subsequent PLANNING_EXIT).
+        """
+        chain = self._walk_chain()
+        in_planning = False
+        for entry in chain:
+            kind = entry.get("kind")
+            if kind == EntryKind.PLANNING_ENTER:
+                in_planning = True
+            elif kind == EntryKind.PLANNING_EXIT:
+                in_planning = False
+        return "planning" if in_planning else "executing"
 
     def build_ui_context(self, *, include_sub_loops: bool = True) -> list[dict]:
-        """Build message history with entry metadata preserved for the UI."""
-        if not self.entries:
-            return []
-        chain: list[dict] = []
-        visited: set[str] = set()
-        current = self.leaf_id
-        while current and current not in visited:
-            visited.add(current)
-            entry = self.by_id.get(current)
-            if not entry:
-                break
-            if entry["type"] == "message":
-                if not include_sub_loops and entry.get("loop_name", "root") != "root":
-                    current = entry.get("parentId")
-                    continue
-                chain.append(entry)
-            current = entry.get("parentId")
-        chain.reverse()
+        """Build entry list for UI rendering (includes markers, artifacts, etc.)."""
+        chain = self._walk_chain(include_sub_loops=include_sub_loops)
 
-        messages: list[dict] = []
+        entries_out: list[dict] = []
         for entry in chain:
-            message = self._maybe_internalize(entry["message"])
-            messages.append(
-                {
-                    **message,
-                    "entry_id": entry["id"],
-                    "parent_id": entry.get("parentId"),
-                    "timestamp": entry.get("timestamp"),
-                    "loop_name": entry.get("loop_name", "root"),
-                }
-            )
-        return messages
+            kind = entry.get("kind")
+            if kind not in UI_VISIBLE_KINDS:
+                continue
+            base = {
+                "kind": kind,
+                "entry_id": entry["id"],
+                "parent_id": entry.get("parent_id"),
+                "timestamp": entry.get("timestamp"),
+                "loop_name": entry.get("loop_name", "root"),
+            }
+            if kind in (
+                EntryKind.MESSAGE,
+                EntryKind.PLANNING_SUMMARY,
+                EntryKind.COMPACTION,
+            ):
+                message = self._maybe_internalize(entry["message"])
+                base.update(message)
+            elif kind in (
+                EntryKind.PLANNING_ENTER,
+                EntryKind.PLANNING_EXIT,
+                EntryKind.ARTIFACT,
+            ):
+                base["data"] = entry.get("data", {})
+            entries_out.append(base)
+        return entries_out
 
     def get_pending_tool_calls(self) -> list[tuple[str, dict]]:
-        # Only consider root-level entries to avoid backfilling sub-loop
-        # tool calls that would be excluded from LLM context.
+        """Find tool_calls in the last assistant message that have no tool result."""
         last_assistant = None
         for entry in reversed(self.entries):
-            if entry.get("type") != "message":
+            if entry.get("kind") != EntryKind.MESSAGE:
                 continue
             if entry.get("loop_name", "root") != "root":
                 continue
@@ -449,7 +521,7 @@ class ConversationLog:
             return []
         answered: set[str] = set()
         for entry in self.entries:
-            if entry.get("type") != "message":
+            if entry.get("kind") != EntryKind.MESSAGE:
                 continue
             msg = entry["message"]
             if msg.get("role") == "tool" and msg.get("tool_call_id"):
@@ -471,12 +543,18 @@ class ConversationLog:
 
     # ---- internal ----
 
-    def _persist(self, entry: dict) -> None:
+    def _persist_entry(
+        self, entry: SessionHeaderEntry | RewindMarkerEntry | _EntryBase
+    ) -> dict[str, Any]:
+        """Serialize a Pydantic entry to JSONL and append to in-memory list."""
+        raw = json.loads(entry.model_dump_json())
         if not self._dir_ensured:
             self._session_file.parent.mkdir(parents=True, exist_ok=True)
             self._dir_ensured = True
         with open(self._session_file, "a", encoding="utf-8") as f:
-            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            f.write(json.dumps(raw, ensure_ascii=False) + "\n")
+        self.entries.append(raw)
+        return raw
 
     def _maybe_externalize(self, entry_id: str, message: dict) -> dict:
         content = message.get("content", "")

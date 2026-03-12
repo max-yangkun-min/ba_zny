@@ -40,6 +40,7 @@ from .executor.tasks import TaskTracker
 # 数据类
 # ---------------------------------------------------------------------------
 
+
 @dataclass
 class HookEvent:
     """传递给 hook handler 的事件载荷。"""
@@ -114,6 +115,7 @@ class HookContext:
 # Hook 配置与加载
 # ---------------------------------------------------------------------------
 
+
 @dataclass
 class HookEntry:
     """一个 hook 动作。"""
@@ -167,24 +169,30 @@ def _parse_hooks_config(raw: dict[str, Any]) -> dict[str, list[HookRule]]:
             for hook_raw in rule_raw.get("hooks", []):
                 if not isinstance(hook_raw, dict):
                     continue
-                entries.append(HookEntry(
-                    type=hook_raw.get("type", "command"),
-                    command=hook_raw.get("command", ""),
-                    module=hook_raw.get("module", ""),
-                    timeout=hook_raw.get("timeout", 60),
-                ))
+                entries.append(
+                    HookEntry(
+                        type=hook_raw.get("type", "command"),
+                        command=hook_raw.get("command", ""),
+                        module=hook_raw.get("module", ""),
+                        timeout=hook_raw.get("timeout", 60),
+                    )
+                )
             if entries:
-                rules.append(HookRule(
-                    matcher=rule_raw.get("matcher", ""),
-                    hooks=entries,
-                ))
+                rules.append(
+                    HookRule(
+                        matcher=rule_raw.get("matcher", ""),
+                        hooks=entries,
+                    )
+                )
         if rules:
             result[event_name] = rules
 
     return result
 
 
-def _merge_hook_configs(*configs: dict[str, list[HookRule]]) -> dict[str, list[HookRule]]:
+def _merge_hook_configs(
+    *configs: dict[str, list[HookRule]],
+) -> dict[str, list[HookRule]]:
     """合并多层配置。同一事件的规则按层级拼接，不会覆盖。"""
     merged: dict[str, list[HookRule]] = {}
     for cfg in configs:
@@ -197,17 +205,21 @@ def _merge_hook_configs(*configs: dict[str, list[HookRule]]) -> dict[str, list[H
 # Hook 执行
 # ---------------------------------------------------------------------------
 
+
 async def _run_command_hook(entry: HookEntry, event: HookEvent) -> HookResult:
     """通过子进程执行 command hook。"""
-    stdin_data = json.dumps({
-        "event_name": event.event_name,
-        "session_id": event.session_id,
-        "tool_name": event.tool_name,
-        "tool_input": event.tool_input,
-        "tool_result": event.tool_result,
-        "last_text": event.last_text,
-        "message": event.message,
-    }, ensure_ascii=False)
+    stdin_data = json.dumps(
+        {
+            "event_name": event.event_name,
+            "session_id": event.session_id,
+            "tool_name": event.tool_name,
+            "tool_input": event.tool_input,
+            "tool_result": event.tool_result,
+            "last_text": event.last_text,
+            "message": event.message,
+        },
+        ensure_ascii=False,
+    )
 
     try:
         proc = await asyncio.create_subprocess_shell(
@@ -221,7 +233,9 @@ async def _run_command_hook(entry: HookEntry, event: HookEvent) -> HookResult:
             timeout=entry.timeout,
         )
     except asyncio.TimeoutError:
-        return HookResult(decision="allow", reason=f"Hook timed out after {entry.timeout}s")
+        return HookResult(
+            decision="allow", reason=f"Hook timed out after {entry.timeout}s"
+        )
     except OSError as e:
         return HookResult(decision="allow", reason=f"Hook command failed: {e}")
 
@@ -248,17 +262,23 @@ async def _run_command_hook(entry: HookEntry, event: HookEvent) -> HookResult:
 
 
 async def _run_python_hook(
-    entry: HookEntry, event: HookEvent, ctx: HookContext,
+    entry: HookEntry,
+    event: HookEvent,
+    ctx: HookContext,
 ) -> HookResult:
     """导入 Python 模块并调用 handle() 执行 hook。"""
     module_path = Path(entry.module).resolve()
     if not module_path.exists():
-        return HookResult(decision="allow", reason=f"Hook module not found: {entry.module}")
+        return HookResult(
+            decision="allow", reason=f"Hook module not found: {entry.module}"
+        )
 
     try:
         spec = importlib.util.spec_from_file_location("_hook_module", module_path)
         if spec is None or spec.loader is None:
-            return HookResult(decision="allow", reason=f"Cannot load hook module: {entry.module}")
+            return HookResult(
+                decision="allow", reason=f"Cannot load hook module: {entry.module}"
+            )
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
     except Exception as e:
@@ -266,12 +286,16 @@ async def _run_python_hook(
 
     handle_fn = getattr(mod, "handle", None)
     if handle_fn is None:
-        return HookResult(decision="allow", reason=f"Hook module missing handle(): {entry.module}")
+        return HookResult(
+            decision="allow", reason=f"Hook module missing handle(): {entry.module}"
+        )
 
     try:
         result = await asyncio.wait_for(handle_fn(event, ctx), timeout=entry.timeout)
     except asyncio.TimeoutError:
-        return HookResult(decision="allow", reason=f"Python hook timed out after {entry.timeout}s")
+        return HookResult(
+            decision="allow", reason=f"Python hook timed out after {entry.timeout}s"
+        )
     except Exception as e:
         return HookResult(decision="allow", reason=f"Python hook error: {e}")
 
@@ -285,6 +309,7 @@ async def _run_python_hook(
 # ---------------------------------------------------------------------------
 # HookRunner: 主入口
 # ---------------------------------------------------------------------------
+
 
 class HookRunner:
     """加载 hook 配置并将事件分发给匹配的 hook。
@@ -366,42 +391,59 @@ class HookRunner:
     # ------------------------------------------------------------------
 
     async def check_pre_tool_use(
-        self, ctx: HookContext, tool_name: str, tool_input: dict[str, Any],
+        self,
+        ctx: HookContext,
+        tool_name: str,
+        tool_input: dict[str, Any],
     ) -> HookResult:
         """执行 PreToolUse hooks。调用方检查 .decision 和 .tool_input。"""
         event = HookEvent(
-            event_name="PreToolUse", session_id=ctx.session_id,
-            tool_name=tool_name, tool_input=tool_input,
+            event_name="PreToolUse",
+            session_id=ctx.session_id,
+            tool_name=tool_name,
+            tool_input=tool_input,
         )
         return await self.run(event, ctx)
 
     async def check_post_tool_use(
-        self, ctx: HookContext, tool_name: str,
-        tool_input: dict[str, Any], tool_result: str,
+        self,
+        ctx: HookContext,
+        tool_name: str,
+        tool_input: dict[str, Any],
+        tool_result: str,
     ) -> HookResult:
         """执行 PostToolUse hooks。调用方检查 .decision 和 .tool_result。"""
         event = HookEvent(
-            event_name="PostToolUse", session_id=ctx.session_id,
-            tool_name=tool_name, tool_input=tool_input, tool_result=tool_result,
+            event_name="PostToolUse",
+            session_id=ctx.session_id,
+            tool_name=tool_name,
+            tool_input=tool_input,
+            tool_result=tool_result,
         )
         return await self.run(event, ctx)
 
     async def check_stop(
-        self, ctx: HookContext, last_text: str,
+        self,
+        ctx: HookContext,
+        last_text: str,
     ) -> HookResult:
         """执行 Stop hooks。调用方检查 .decision 和 .reason。"""
         event = HookEvent(
-            event_name="Stop", session_id=ctx.session_id,
+            event_name="Stop",
+            session_id=ctx.session_id,
             last_text=last_text,
         )
         return await self.run(event, ctx)
 
     async def check_chat_start(
-        self, ctx: HookContext, message: str,
+        self,
+        ctx: HookContext,
+        message: str,
     ) -> HookResult:
         """执行 ChatStart hooks。调用方检查 .decision 和 .reason。"""
         event = HookEvent(
-            event_name="ChatStart", session_id=ctx.session_id,
+            event_name="ChatStart",
+            session_id=ctx.session_id,
             message=message,
         )
         return await self.run(event, ctx)

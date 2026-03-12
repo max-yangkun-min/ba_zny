@@ -42,7 +42,9 @@ def find_tools_py(search_dirs: list[Path], skill_dir_name: str) -> Path | None:
     return None
 
 
-def load_langchain_tools(tools_py: Path, skill_dir_name: str, pkg_prefix: str = "_skill_pkg_") -> list[Any]:
+def load_langchain_tools(
+    tools_py: Path, skill_dir_name: str, pkg_prefix: str = "_skill_pkg_"
+) -> list[Any]:
     """Import tools.py and return LangChain tool objects."""
     pkg_dir = tools_py.parent
     pkg_name = f"{pkg_prefix}{skill_dir_name.replace('-', '_')}"
@@ -75,7 +77,9 @@ def load_langchain_tools(tools_py: Path, skill_dir_name: str, pkg_prefix: str = 
     return [
         getattr(mod, name)
         for name in dir(mod)
-        if all(hasattr(getattr(mod, name), a) for a in ("name", "invoke", "description"))
+        if all(
+            hasattr(getattr(mod, name), a) for a in ("name", "invoke", "description")
+        )
     ]
 
 
@@ -122,7 +126,9 @@ class ToolLoader:
             result = await lc_tool.ainvoke(arguments)
             if isinstance(result, dict):
                 return json.dumps(_sanitize(result), ensure_ascii=False, default=str)
-            return str(_sanitize(result) if isinstance(result, (list, float)) else result)
+            return str(
+                _sanitize(result) if isinstance(result, (list, float)) else result
+            )
         except Exception as e:
             return json.dumps({"error": str(e), "tool": name})
 

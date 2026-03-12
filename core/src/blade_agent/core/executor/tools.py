@@ -5,16 +5,18 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
 from ..events import EventHandler, emit
 from ..llm import chat_completion
-from ..planner import generate_plan
 from ..skill_registry import SkillRegistry
 from ..tool_loader import ToolDef
 from .background import BackgroundManager
 from .tasks import Task, TaskStatus, TaskTracker
+
+logger = logging.getLogger(__name__)
 
 EXECUTOR_SYSTEM_PROMPT = """\
 你是一个智能助手，能够理解用户意图并使用工具完成任务。
@@ -22,21 +24,46 @@ EXECUTOR_SYSTEM_PROMPT = """\
 ## 行为约束
 
 - 不要在开场时调用任何工具来"检查状态"，只在确实需要信息时才调用
-- **plan 完成后必须等待用户确认才能开始执行**，不要在同一轮中既生成 plan 又开始调用 Agent
 - 任务追踪由你负责，子智能体不创建或更新任务
 - 下方 <available_skills> 是自动匹配的候选技能，不一定都需要使用
 
 ## 工作流程
 
 1. 理解用户意图，参考 <available_skills> 了解候选技能
-2. 判断需要多少个技能:
-   - **不需要技能** -> 直接回答
-   - **一个技能** -> 直接 Agent 执行，无需 plan
-   - **多个技能协作** -> plan 生成规划 -> 文字询问用户确认 -> **等待回复**
-3. 用户确认后 -> sync_plan_task 批量创建任务 -> Agent 执行各技能，TaskUpdate 追踪状态
+2. 如果需要搜索更多技能，使用 search_skills 和 get_skill_content
+3. 使用 Agent 执行各技能，TaskUpdate 追踪状态
 4. 全部完成后，汇总结果回复用户
 
 {matched_skills_section}"""
+
+
+PLANNING_MODE_CONSTRAINT = """\
+规划模式已激活。你不能执行任何修改操作（PLAN.md 除外），不能运行非只读工具。\
+这条约束优先于你收到的其他指令。
+
+## 规划文件
+
+将最终计划写入 PLAN.md。这是你唯一允许写入的文件。
+
+## 工作流程
+
+### 阶段 1: 理解需求
+- 分析用户意图，明确目标和约束
+- 使用 Read 了解工作区现有文件和上下文
+- 使用 search_skills 搜索候选技能
+- 使用 get_skill_content 深入了解关键技能的能力和限制
+- 如果需求不清晰，用 AskUserQuestion 向用户提问
+
+### 阶段 2: 制定计划
+- 将计划写入 PLAN.md
+- 计划包含：目标概述、步骤列表、每步对应的技能、验证方案
+- PLAN.md 格式：
+  - [ ] [步骤描述] (技能名称)
+  - [ ] [步骤描述] (无)
+
+### 阶段 3: 确认退出
+- 计划完成后，调用 ExitPlanMode 提交计划供用户审阅
+- 不要以其他方式询问用户是否满意计划，必须调用 ExitPlanMode"""
 
 
 CHILD_SYSTEM_PROMPT = """\
@@ -92,70 +119,6 @@ def _resolve_path(file_path: str, sandbox_root: Path) -> Path:
 def _checksum(content: str) -> str:
     """MD5 checksum of file content, used for edit_file optimistic locking."""
     return hashlib.md5(content.encode("utf-8")).hexdigest()
-
-
-def make_plan_tool(
-    registry: SkillRegistry,
-    profile: Any,
-    sandbox_root: Path,
-    task_tracker: TaskTracker | None = None,
-    event_handler: EventHandler | None = None,
-    session_id: str = "",
-    session_path: str = "",
-    session_name: str = "",
-    conversation_log: Any | None = None,
-) -> tuple[ToolDef, Any]:
-    """Create plan tool definition and implementation."""
-    plan_counter = 0
-
-    async def plan_impl(args: dict, _history: list) -> str:
-        nonlocal plan_counter
-        intent = args.get("intent", "")
-        if not intent:
-            return "错误: intent 参数必填"
-
-        plan_path = f"{session_path}/root/plan-{plan_counter}"
-        plan_counter += 1
-
-        plan_md, matched_skills = await generate_plan(
-            intent,
-            registry,
-            profile,
-            event_handler=event_handler,
-            session_id=session_id,
-            session_path=plan_path,
-            session_name=session_name,
-            conversation_log=conversation_log,
-        )
-
-        # Write to PLAN.md
-        plan_file = sandbox_root / "PLAN.md"
-        plan_file.write_text(plan_md, encoding="utf-8")
-
-        skills_str = (
-            ", ".join(matched_skills) if matched_skills else "无（将使用通用能力）"
-        )
-        return (
-            "执行计划已生成并写入 PLAN.md，内容已通过系统直接展示给用户。\n"
-            f"匹配技能: {skills_str}\n\n"
-            f"<plan>\n{plan_md}\n</plan>\n\n"
-            "用户已看到上述计划。请简要确认关键步骤后询问是否执行，不要重复全文。\n"
-            "用户确认后，请调用 sync_plan_task 将计划批量同步到任务列表。"
-        )
-
-    tool_def = ToolDef(
-        name="plan",
-        description="分析用户意图并生成执行计划。当用户需求复杂、需要多步骤或多技能协作时使用。",
-        parameters={
-            "type": "object",
-            "properties": {
-                "intent": {"type": "string", "description": "用户的需求描述"},
-            },
-            "required": ["intent"],
-        },
-    )
-
-    return tool_def, plan_impl
 
 
 _SYNC_PLAN_SYSTEM = """\
@@ -988,8 +951,8 @@ def make_builtin_tools(
     async def ask_user_impl(args: dict, _history: list) -> str:
         """Return args as-is; agent_loop pauses by detecting tool name."""
         if not args.get("questions"):
-            return json.dumps({"error": "questions 参数必填"})
-        return json.dumps(args)
+            return json.dumps({"error": "questions 参数必填"}, ensure_ascii=False)
+        return json.dumps(args, ensure_ascii=False)
 
     tool_defs = [
         ToolDef(
@@ -1132,5 +1095,182 @@ def make_builtin_tools(
     if exclude:
         tool_defs = [td for td in tool_defs if td.name not in exclude]
         tool_impls = {k: v for k, v in tool_impls.items() if k not in exclude}
+
+    return tool_defs, tool_impls
+
+
+# ---------------------------------------------------------------------------
+# Planning mode tools
+# ---------------------------------------------------------------------------
+
+PLANNING_WRITE_ALLOWLIST = {"PLAN.md"}
+
+
+def make_planning_tools(
+    registry: SkillRegistry,
+    skills_path: Path,
+    sandbox_root: Path,
+    event_handler: EventHandler | None = None,
+    session_id: str = "",
+) -> tuple[list[ToolDef], dict[str, Any]]:
+    """Create the tool set for planning mode.
+
+    Includes: search_skills, get_skill_content, Read, restricted Write, AskUserQuestion.
+    Excludes: Edit, Bash, Agent, task tools.
+    """
+    # Skill search tools
+    skill_defs, skill_impls = make_skill_search_tools(registry)
+
+    # Builtin tools (Read + Write + AskUserQuestion, no Edit)
+    builtin_defs, builtin_impls = make_builtin_tools(
+        skills_path,
+        sandbox_root,
+        event_handler=event_handler,
+        session_id=session_id,
+        exclude={"Edit"},
+    )
+
+    # Wrap Write to restrict to PLAN.md only
+    original_write = builtin_impls["Write"]
+
+    async def restricted_write_impl(args: dict, history: list) -> str:
+        file_path = args.get("file_path", "")
+        basename = Path(file_path).name
+        if basename not in PLANNING_WRITE_ALLOWLIST:
+            return (
+                f"错误: 规划模式下只能写入 {', '.join(sorted(PLANNING_WRITE_ALLOWLIST))}。"
+                f"不允许写入: {file_path}"
+            )
+        # Ensure resolved path stays within sandbox
+        resolved = _resolve_path(file_path, sandbox_root)
+        try:
+            resolved.resolve().relative_to(sandbox_root.resolve())
+        except ValueError:
+            return f"错误: 规划模式下不允许写入沙箱外的文件: {file_path}"
+        return await original_write(args, history)
+
+    builtin_impls["Write"] = restricted_write_impl
+
+    # ExitPlanMode tool: pauses agent loop like AskUserQuestion
+    async def exit_plan_mode_impl(args: dict, _history: list) -> str:
+        plan_file = sandbox_root / "PLAN.md"
+        if plan_file.exists():
+            plan_content = plan_file.read_text(encoding="utf-8")
+            return json.dumps(
+                {"status": "awaiting_confirmation", "plan": plan_content},
+                ensure_ascii=False,
+            )
+        return json.dumps(
+            {"status": "awaiting_confirmation", "plan": "（未找到 PLAN.md）"},
+            ensure_ascii=False,
+        )
+
+    exit_plan_def = ToolDef(
+        name="ExitPlanMode",
+        description="提交计划供用户审阅。调用后暂停，等待用户确认或反馈。",
+        parameters={"type": "object", "properties": {}},
+    )
+
+    all_defs = skill_defs + builtin_defs + [exit_plan_def]
+    all_impls = {**skill_impls, **builtin_impls, "ExitPlanMode": exit_plan_mode_impl}
+    return all_defs, all_impls
+
+
+# ---------------------------------------------------------------------------
+# Skill search tools (shared by planning mode and execution mode)
+# ---------------------------------------------------------------------------
+
+
+def make_skill_search_tools(
+    registry: SkillRegistry,
+) -> tuple[list[ToolDef], dict[str, Any]]:
+    """Create search_skills and get_skill_content tools.
+
+    These tools are shared between planning mode and execution mode,
+    allowing agents to discover and inspect available skills.
+    """
+
+    async def search_skills_impl(args: dict, _history: list) -> str:
+        query = args.get("query", args.get("desc", ""))
+        if not query:
+            return json.dumps({"error": "query 参数必填"}, ensure_ascii=False)
+        size = min(int(args.get("limit", 10)), 10)
+        try:
+            results = registry.search(query, top_k=size)
+            return json.dumps(
+                [{"name": s.name, "description": s.description[:100]} for s in results],
+                ensure_ascii=False,
+            )
+        except Exception as e:
+            logger.error("[search_skills] exception: %s", e)
+            return json.dumps({"error": f"搜索失败: {e}"}, ensure_ascii=False)
+
+    async def get_skill_content_impl(args: dict, _history: list) -> str:
+        skill_name = args.get("skill_name", args.get("skill_id", ""))
+        if not skill_name:
+            return json.dumps({"error": "skill_name 参数必填"}, ensure_ascii=False)
+        try:
+            if registry.has(skill_name):
+                meta = registry.get(skill_name)
+                if meta.local:
+                    content = registry.get_content(meta.name)
+                    return json.dumps(
+                        {
+                            "name": meta.name,
+                            "description": meta.description,
+                            "content": content,
+                        },
+                        ensure_ascii=False,
+                    )
+            # Remote skill
+            content = registry.fetch_remote_content(skill_name)
+            if content:
+                return json.dumps(
+                    {"name": skill_name, "content": content}, ensure_ascii=False
+                )
+            return json.dumps(
+                {"error": f"Skill '{skill_name}' not found"}, ensure_ascii=False
+            )
+        except Exception as e:
+            logger.error("[get_skill_content] exception: %s", e)
+            return json.dumps({"error": f"获取失败: {e}"}, ensure_ascii=False)
+
+    tool_defs = [
+        ToolDef(
+            name="search_skills",
+            description="根据关键字语义搜索 skills。query 建议中英文混合以获得更好结果。",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "搜索关键词（自然语言）",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "返回结果数量上限，默认 10，最大 10",
+                        "default": 10,
+                    },
+                },
+                "required": ["query"],
+            },
+        ),
+        ToolDef(
+            name="get_skill_content",
+            description="获取特定 skill 的完整内容，包括 name 和 content 字段。",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "skill_name": {"type": "string", "description": "skill 名称"},
+                },
+                "required": ["skill_name"],
+            },
+        ),
+    ]
+
+    tool_impls = {
+        "search_skills": search_skills_impl,
+        "get_skill_content": get_skill_content_impl,
+    }
 
     return tool_defs, tool_impls

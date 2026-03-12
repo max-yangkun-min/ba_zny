@@ -73,6 +73,7 @@ class AgentApp(App):
         self._flush_pending = False
         self._turn_starts: dict[str, float] = {}
         self._worker_loop: asyncio.AbstractEventLoop | None = None
+        self._pending_plan_exit: bool = False  # ExitPlanMode awaiting confirmation
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -111,8 +112,14 @@ class AgentApp(App):
         elif ev_type == "chat:end":
             dur = _fmt_ms(p.get("duration_ms", 0))
             status = p.get("status", "completed")
+            pause_tool = p.get("pause_tool")
             self._add_notice(f"Done ({status}, {dur})", "success")
             self._finalize_assistant_message()
+            if pause_tool == "ExitPlanMode":
+                self._pending_plan_exit = True
+                self._add_notice(
+                    "计划已提交。输入 y 确认退出规划模式，或输入反馈继续修改。"
+                )
             self._set_running(False)
 
         elif ev_type == "loop:turn":
@@ -121,25 +128,6 @@ class AgentApp(App):
             if self.verbose:
                 self._turn_starts[loop_name] = time.monotonic()
             self._add_notice(f"--- {loop_name}:{turn} ---")
-
-        elif ev_type == "plan:start":
-            self._add_notice("[plan] Generating plan...")
-
-        elif ev_type == "plan:end":
-            skills = p.get("skills", [])
-            label = ", ".join(skills) if skills else "no matching skills (native mode)"
-            self._add_notice(f"[plan] Skills: {label}")
-
-        elif ev_type == "plan:analyze:start":
-            self._add_notice("[plan] Analyzing intent...")
-        elif ev_type == "plan:analyze:end":
-            skills = p.get("skills", [])
-            label = ", ".join(skills) if skills else "no matching skills"
-            self._add_notice(f"[plan] Matched skills: {label}")
-        elif ev_type == "plan:create:start":
-            self._add_notice("[plan] Creating plan...")
-        elif ev_type == "plan:create:end":
-            self._add_notice("[plan] Plan created")
 
         elif ev_type == "skill:start":
             self._add_notice(f"[skill] Starting: {p.get('skill_id', '')}")
@@ -318,6 +306,23 @@ class AgentApp(App):
                 self._prompt_input.clear()
             return
 
+        # ExitPlanMode confirmation
+        if self._pending_plan_exit:
+            self._pending_plan_exit = False
+            if self._prompt_input:
+                self._prompt_input.clear()
+            if text.strip().lower() in ("y", "yes", "ok", "确认", "好", "可以"):
+                self._add_notice("正在退出规划模式并开始执行...")
+                self._handle_plan_exit(auto_start=True)
+                return
+            else:
+                # User gave feedback, continue in planning mode
+                if self._chat_view:
+                    self._chat_view.mount(UserMessage(text))
+                    self._chat_view.auto_scroll_to_bottom()
+                self._run_chat(text)
+                return
+
         # Regular chat message
         if self._chat_view:
             self._chat_view.mount(UserMessage(text))
@@ -403,6 +408,19 @@ class AgentApp(App):
             self._add_notice(f"Switched to session: {sid}")
             return
 
+        if cmd == "/plan":
+            self._handle_plan_enter()
+            return
+
+        if cmd == "/endplan":
+            self._handle_plan_exit()
+            return
+
+        if cmd == "/mode":
+            mode = self.engine.get_mode(self._session_id)
+            self._add_notice(f"Current mode: {mode}")
+            return
+
         if cmd == "/rewind":
             self._handle_rewind(cmd_args)
             return
@@ -420,6 +438,48 @@ class AgentApp(App):
             self._add_notice(
                 f"Unknown command: {cmd}. Type /help for available commands.", "error"
             )
+
+    def _handle_plan_enter(self) -> None:
+        mode = self.engine.get_mode(self._session_id)
+        if mode == "planning":
+            self._add_notice("Already in planning mode.", "error")
+            return
+        self.engine.enter_planning_mode(self._session_id)
+        self._add_notice(
+            "已进入规划模式。智能体只能读取文件和写入 PLAN.md。\n"
+            "智能体完成规划后会调用 ExitPlanMode，或手动 /endplan 退出。"
+        )
+
+    def _handle_plan_exit(self, auto_start: bool = False) -> None:
+        mode = self.engine.get_mode(self._session_id)
+        if mode != "planning":
+            self._add_notice("当前不在规划模式。", "error")
+            return
+        self._set_running(True)
+        self._do_plan_exit(self._session_id, auto_start=auto_start)
+
+    @work(thread=True)
+    def _do_plan_exit(self, session_id: str, auto_start: bool = False) -> None:
+        loop = asyncio.new_event_loop()
+        try:
+            result = loop.run_until_complete(self.engine.exit_planning_mode(session_id))
+            task_count = result.get("task_count", 0)
+            sync_error = result.get("sync_error")
+            msg = f"已退出规划模式。同步任务: {task_count}"
+            if sync_error:
+                msg += f"\n警告: 任务同步错误: {sync_error}"
+            self.call_from_thread(self._add_notice, msg)
+
+            if auto_start:
+                # Auto-send a kickoff message to start execution
+                loop.run_until_complete(
+                    self.engine.chat(session_id, "用户已确认计划，请开始执行。")
+                )
+        except Exception as e:
+            self.call_from_thread(self._add_notice, f"退出规划模式出错: {e}", "error")
+        finally:
+            loop.close()
+            self.call_from_thread(self._set_running, False)
 
     def _handle_rewind(self, args: str) -> None:
         checkpoints = self.engine.list_checkpoints(self._session_id)

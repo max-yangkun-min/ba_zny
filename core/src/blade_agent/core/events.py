@@ -34,7 +34,9 @@ class NullEventHandler:
         pass
 
 
-def emit(handler: EventHandler | None, event_type: str, session_id: str = "", **payload: Any) -> None:
+def emit(
+    handler: EventHandler | None, event_type: str, session_id: str = "", **payload: Any
+) -> None:
     """Helper to emit an event, tolerating None handler."""
     if handler is None:
         return

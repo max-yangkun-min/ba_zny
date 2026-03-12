@@ -172,23 +172,23 @@ async def agent_loop(
     turn_offset: int = 0,
     stream_id: str = "root",
     cwd: str = "",
-) -> tuple[str, list[dict[str, Any]], int, bool]:
+) -> tuple[str, list[dict[str, Any]], int, str | None]:
     """Run the agent loop until completion or max_turns.
 
     Outer loop: after inner loop wants to stop, check for:
     1. Completed background task results to inject
     2. Follow-up messages from external sources
 
-    Returns (final_text_output, full_history, turns_used, paused).
-    ``paused`` is True when AskUserQuestion was called and the loop
-    is waiting for user input before continuing.
+    Returns (final_text_output, full_history, turns_used, pause_tool).
+    ``pause_tool`` is the tool name (e.g. "AskUserQuestion", "ExitPlanMode")
+    when the loop is paused waiting for user input, or None when not paused.
     """
     history = [{"role": "system", "content": system_prompt}] + _inject_date_reminder(
         list(messages)
     )
     builtin_tools = builtin_tools or {}
     last_text = ""
-    paused = False
+    pause_tool: str | None = None
     fail_counts: dict[str, int] = {}
     compaction_cfg = (
         compaction_settings if compaction_settings is not None else CompactionSettings()
@@ -435,14 +435,22 @@ async def agent_loop(
                 else:
                     fail_counts.pop(f"{fn_name}:{fn_args_raw}", None)
 
-            # Check if AskUserQuestion was called -- pause the loop
-            if any(tc["function"]["name"] == "AskUserQuestion" for tc in tool_calls):
-                paused = True
+            # Check if a pause-triggering tool was called
+            _PAUSE_TOOLS = frozenset({"AskUserQuestion", "ExitPlanMode"})
+            pause_tool = next(
+                (
+                    tc["function"]["name"]
+                    for tc in tool_calls
+                    if tc["function"]["name"] in _PAUSE_TOOLS
+                ),
+                None,
+            )
+            if pause_tool:
                 break
 
         # --- Outer loop: check for follow-up messages before stopping ---
 
-        if paused:
+        if pause_tool:
             break
 
         # 1. Drain completed background tasks (skip those agent already read)
@@ -500,4 +508,4 @@ async def agent_loop(
     if not last_text:
         last_text = _build_fallback_summary(history, actual_turns, max_turns, loop_name)
 
-    return last_text, history, actual_turns, paused
+    return last_text, history, actual_turns, pause_tool

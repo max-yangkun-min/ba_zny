@@ -2,6 +2,10 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## 项目状态
+
+本项目尚未发布，开发时不需要考虑任何向后兼容，始终选择最优雅的方案。
+
 ## 常用命令
 
 ```bash

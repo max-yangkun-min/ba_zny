@@ -16,6 +16,9 @@ COMMAND_META: list[tuple[str, str]] = [
     ("/status", "Show session status"),
     ("/skills", "List available skills"),
     ("/skill", "Show skill details"),
+    ("/plan", "Enter planning mode"),
+    ("/endplan", "Exit planning mode, sync tasks from PLAN.md"),
+    ("/mode", "Show current mode (planning/executing)"),
     ("/help", "Show help"),
     ("/quit", "Exit"),
 ]
