@@ -664,8 +664,49 @@ def make_bash_tools(
 
 
 _IMAGE_EXTS = frozenset(
-    (".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".svg")
+    (".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp")
+    # NOTE: .svg is intentionally excluded — it's plain-text XML and should be readable
 )
+
+_BINARY_EXTS = frozenset(
+    _IMAGE_EXTS
+    | {
+        ".pdf",
+        ".zip",
+        ".tar",
+        ".gz",
+        ".bz2",
+        ".7z",
+        ".rar",
+        ".exe",
+        ".dll",
+        ".so",
+        ".dylib",
+        ".bin",
+        ".dat",
+        ".pkl",
+        ".pyc",
+        ".class",
+        ".o",
+        ".a",
+        ".woff",
+        ".woff2",
+        ".ttf",
+        ".otf",
+        ".eot",
+        ".mp3",
+        ".mp4",
+        ".avi",
+        ".mov",
+        ".wav",
+        ".flac",
+    }
+)
+
+# Read 工具常量
+_READ_DEFAULT_LIMIT = 2000
+_READ_MAX_LINE_LENGTH = 2000
+_READ_MAX_PDF_PAGES = 20
 
 
 def _infer_content_type(file_path: Path) -> str:
@@ -686,6 +727,111 @@ def _is_binary(content_type: str) -> bool:
     return content_type in ("image", "pdf")
 
 
+_UTF_BOMS = (
+    b"\xff\xfe",  # UTF-16 LE
+    b"\xfe\xff",  # UTF-16 BE
+    b"\xff\xfe\x00\x00",  # UTF-32 LE
+    b"\x00\x00\xfe\xff",  # UTF-32 BE
+)
+
+
+def _is_binary_file(file_path: Path) -> bool:
+    """Check if a file is binary by extension or by sampling content."""
+    if file_path.suffix.lower() in _BINARY_EXTS:
+        return True
+    try:
+        with open(file_path, "rb") as f:
+            chunk = f.read(8192)
+        # UTF-16/32 files contain null bytes but are text
+        if any(chunk.startswith(bom) for bom in _UTF_BOMS):
+            return False
+        # Null bytes are a strong indicator of binary content
+        return b"\x00" in chunk
+    except OSError:
+        return False
+
+
+def _format_lines_with_numbers(lines: list[str], start_line: int = 1) -> str:
+    """Format lines with line numbers, like `cat -n`."""
+    result = []
+    for i, line in enumerate(lines, start=start_line):
+        # Truncate long lines
+        if len(line) > _READ_MAX_LINE_LENGTH:
+            line = line[:_READ_MAX_LINE_LENGTH] + "... (truncated)"
+        result.append(f"{i:>6}\t{line}")
+    return "\n".join(result)
+
+
+def _parse_page_range(pages: str, max_pages: int = _READ_MAX_PDF_PAGES) -> list[int]:
+    """Parse page range string like '1-5', '3', '1,3,5-7' into a list of 0-based page indices.
+
+    Raises ValueError if total requested pages exceeds max_pages (prevents OOM on huge ranges).
+    """
+    result: list[int] = []
+    for part in pages.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            start_s, end_s = part.split("-", 1)
+            start, end = int(start_s.strip()), int(end_s.strip())
+            if end - start + 1 > max_pages:
+                raise ValueError(f"页码范围 {start}-{end} 超过单次上限 {max_pages} 页")
+            result.extend(range(start - 1, end))  # Convert to 0-based
+        else:
+            result.append(int(part) - 1)  # Convert to 0-based
+        if len(result) > max_pages:
+            raise ValueError(f"总页数超过单次上限 {max_pages} 页")
+    return result
+
+
+def _read_pdf(file_path: Path, pages: str | None) -> str:
+    """Read PDF file and extract text. Requires pymupdf."""
+    try:
+        import pymupdf
+    except ImportError:
+        return "错误: 读取 PDF 需要 pymupdf 库。请运行: uv add pymupdf"
+
+    try:
+        doc = pymupdf.open(str(file_path))
+    except Exception as e:
+        return f"错误: 无法打开 PDF 文件: {e}"
+
+    total_pages = len(doc)
+
+    if total_pages > 10 and not pages:
+        doc.close()
+        return (
+            f"错误: PDF 共 {total_pages} 页，超过 10 页时必须指定 pages 参数"
+            f'（如 pages: "1-5"）。每次最多读取 {_READ_MAX_PDF_PAGES} 页。'
+        )
+
+    if pages:
+        try:
+            page_indices = _parse_page_range(pages)
+        except (ValueError, IndexError):
+            doc.close()
+            return f'错误: pages 参数格式无效: "{pages}"。支持格式: "1-5"、"3"、"1,3,5-7"。'
+        if len(page_indices) > _READ_MAX_PDF_PAGES:
+            doc.close()
+            return f"错误: 每次最多读取 {_READ_MAX_PDF_PAGES} 页，请缩小范围。"
+    else:
+        page_indices = list(range(total_pages))
+
+    parts: list[str] = []
+    for idx in page_indices:
+        if 0 <= idx < total_pages:
+            page = doc[idx]
+            try:
+                text = page.get_text()
+            except Exception:
+                text = f"（第 {idx + 1} 页文本提取失败）"
+            parts.append(f"--- 第 {idx + 1} 页 (共 {total_pages} 页) ---\n{text}")
+
+    doc.close()
+    return "\n".join(parts) if parts else "PDF 中未提取到文本内容。"
+
+
 def make_builtin_tools(
     skills_path: Path,
     sandbox_root: Path,
@@ -704,17 +850,23 @@ def make_builtin_tools(
 
     async def read_impl(args: dict, _history: list) -> str:
         file_path = args.get("file_path", "")
+        raw_offset = args.get("offset", None)
+        raw_limit = args.get("limit", None)
+        pages = args.get("pages", None)  # PDF only
+
+        # Coerce offset/limit to int (LLM may pass strings or floats)
+        offset = int(raw_offset) if raw_offset is not None else None
+        limit = int(raw_limit) if raw_limit is not None else None
+
         if not file_path:
             return "错误: file_path 参数必填"
         p = _resolve_path(file_path, sandbox_root)
-        # Also try resolving relative to skills_path (e.g. "skills/IT/SKILL.md" -> skills_path/../skills/IT/SKILL.md)
+        # Also try resolving relative to skills_path
         if not p.exists() and not Path(file_path).is_absolute():
-            # Try skills_path parent as base (covers "skills/X/SKILL.md" pattern)
             alt = skills_path.parent / file_path
             if alt.exists():
                 p = alt
             else:
-                # Try skills_path directly (covers "X/SKILL.md" pattern)
                 alt2 = skills_path / file_path
                 if alt2.exists():
                     p = alt2
@@ -723,8 +875,43 @@ def make_builtin_tools(
         if p.is_dir():
             files = [f.name for f in p.iterdir() if f.is_file()]
             return f"'{file_path}' 是一个目录。包含文件: {files}"
-        content = p.read_text(encoding="utf-8")
-        return f"{content}\n\n[checksum: {_checksum(content)}]"
+
+        # PDF 文件
+        if p.suffix.lower() == ".pdf":
+            return _read_pdf(p, pages)
+
+        # TODO: 图片文件支持（需要多模态能力，暂不实现）
+        if p.suffix.lower() in _IMAGE_EXTS:
+            return f"'{file_path}' 是图片文件（{p.suffix}），当前不支持读取图片内容。"
+
+        # 其他二进制文件
+        if _is_binary_file(p):
+            size = p.stat().st_size
+            return f"'{file_path}' 是二进制文件（{size} 字节），无法作为文本读取。"
+
+        # 文本文件
+        content = p.read_text(encoding="utf-8", errors="replace")
+        all_lines = content.splitlines()
+        total_lines = len(all_lines)
+
+        # 计算读取范围
+        start = max(0, (offset or 1) - 1)  # offset is 1-based
+        effective_limit = max(1, limit) if limit is not None else _READ_DEFAULT_LIMIT
+        end = min(total_lines, start + effective_limit)
+        selected_lines = all_lines[start:end]
+
+        # 格式化输出（带行号）
+        output = _format_lines_with_numbers(selected_lines, start_line=start + 1)
+
+        # 添加截断提示
+        truncation_note = ""
+        if end < total_lines:
+            truncation_note = (
+                f"\n\n（文件共 {total_lines} 行，已显示第 {start + 1}-{end} 行。"
+                f"使用 offset 和 limit 参数读取其余部分。）"
+            )
+
+        return f"{output}{truncation_note}\n\n[checksum: {_checksum(content)}]"
 
     async def write_impl(args: dict, _history: list) -> str:
         file_path = args.get("file_path", "")
@@ -807,23 +994,46 @@ def make_builtin_tools(
     tool_defs = [
         ToolDef(
             name="Read",
-            description="读取文件内容。支持工作目录和技能目录下的文件。",
+            description=(
+                "读取文件内容，返回带行号的文本。"
+                "默认从头读取最多 2000 行；对于大文件，可用 offset 和 limit 分段读取。"
+                "超过 2000 字符的行会被截断。"
+                "支持 PDF 文件（通过 pages 参数指定页码范围，超过 10 页的 PDF 必须指定 pages）。"
+                "如果路径是目录则列出其中的文件。"
+                "编辑文件前必须先 Read 获取 checksum。"
+            ),
             parameters={
                 "type": "object",
                 "properties": {
-                    "file_path": {"type": "string", "description": "文件路径"}
+                    "file_path": {"type": "string", "description": "文件路径"},
+                    "offset": {
+                        "type": "integer",
+                        "description": "起始行号（从 1 开始）。用于大文件分段读取。",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "读取的行数，默认 2000。",
+                    },
+                    "pages": {
+                        "type": "string",
+                        "description": 'PDF 页码范围，如 "1-5"、"3"、"1,3,5-7"。仅用于 PDF 文件。',
+                    },
                 },
                 "required": ["file_path"],
             },
         ),
         ToolDef(
             name="Write",
-            description="将内容写入文件（完整覆盖）。如果只需修改文件的一部分，请用 Edit。",
+            description=(
+                "将内容写入文件（完整覆盖）。自动创建不存在的目录。"
+                "如果只需修改文件的一部分，请用 Edit 工具——它只需传差异部分，更高效。"
+                "不能写入目录路径。"
+            ),
             parameters={
                 "type": "object",
                 "properties": {
                     "file_path": {"type": "string", "description": "文件路径"},
-                    "content": {"type": "string", "description": "要写入的内容"},
+                    "content": {"type": "string", "description": "要写入的完整内容"},
                 },
                 "required": ["file_path", "content"],
             },
