@@ -2,6 +2,14 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## 项目状态
+
+本项目尚未发布，开发时不需要考虑任何向后兼容，始终选择最优雅的方案。
+
+### 当前优先级（2026-03-12 周）
+
+- **规划模式 UI 对接**是本周最重要的功能：ChatInput 规划模式开关 + PlanVisualization 动画与新规划模式架构的重新对接
+
 ## 常用命令
 
 ```bash
@@ -14,7 +22,8 @@ python -m blade_agent.tui --workspace ./workspace --skills ./agent_env/skills
 python -m blade_agent.tui --prompt "your prompt here"
 
 # Server (FastAPI + Socket.IO, port 8927)
-uvicorn blade_agent.server.app:create_app --factory --reload --port 8927
+# 必须用 uv run 启动，直接用 uvicorn 会使用系统 Python 导致依赖缺失
+uv run uvicorn blade_agent.server.app:create_app --factory --reload --port 8927
 
 # Web 前端 (Vite, port 5927, 自动代理 /api 和 /socket.io 到 8927)
 cd web && pnpm install && pnpm dev
@@ -69,7 +78,10 @@ core  ←── tui    (Terminal UI, prompt_toolkit)
 - `.env` 从项目根目录加载 (config.py 中硬编码了相对路径)
 - Hatchling 作为 Python build backend
 - Web 端: Biome (line width 100, double quotes, no semicolons), Vite dev server 代理后端
+- `/plan-dev` 页面是 Plan UI 的独立开发调试页面，不要删除，方便未来迭代和 debug
+- **流式/历史一致性**: WebSocket 流式输出与 REST 历史加载必须产生相同的事件序列和渲染结果（唯一例外：流式时 LLM token 逐字到达，历史加载时合并为完整消息）。新增前端事件路径时，必须同时验证流式和历史两个通道
 - 禁止直接推送到 main 分支，必须通过 PR 来更新 main 分支的代码
+- commit 前先运行 `uv run ruff format <changed_files>` 格式化代码，确保 pre-commit hook 的 format 步骤为 no-op
 
 ### Git 操作与提交信息
 
@@ -78,10 +90,13 @@ core  ←── tui    (Terminal UI, prompt_toolkit)
 - **需要用户明确指示**: 写操作如 `git add`, `git commit`, `git push`, `git merge`, `git rebase` 等
 - 不要自动执行任何 git 写操作
 - GitHub PR 描述使用 `gh pr create/edit --body-file`（或 heredoc）而非 `--body "...\n..."`，避免换行符转义问题
+- 如果 PR 对应某个 issue，在 PR 描述开头加 `Closes #<issue号>`，PR 合并时 GitHub 会自动关闭该 issue
+- 开发过程中发现 bug 或问题但不便立刻修复时，通过 `gh issue create` 提 issue 记录，不要忽略
 
 **提交信息格式：**
 - 以下列前缀之一开头，后跟冒号: build, chore, ci, docs, feat, fix, perf, refactor, revert, style, test
 - **提交信息主体采用中文**，前缀保持英文
+- **PR 标题和描述同样使用中文**
 - 首字母小写
 - **完成功能/任务时，自动生成提交信息（仅生成文本，不要执行 git commit 命令）**
 - **提交描述规则：**
