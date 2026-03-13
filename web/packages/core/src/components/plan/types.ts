@@ -28,4 +28,19 @@ export interface PlanData {
   /** Skills selected via get_skill_content (subset of searchResults, with content populated) */
   selectedSkills: SkillInfo[]
   variants: PlanVariant[]
+  /** AskUserQuestion tool calls found in planning messages */
+  askQuestions: Array<{
+    toolCallId: string
+    data: {
+      questions: Array<{
+        question: string
+        options: Array<{ label: string; description: string }>
+        multiSelect?: boolean
+      }>
+    }
+  }>
+  /** File paths from Read tool calls (with status) */
+  readFiles: Array<{ path: string; status: "pending" | "done" | "error" | "cancelled" }>
+  /** The last pause-triggering tool in this phase: determines what UI to show */
+  lastPauseTool: "AskUserQuestion" | "ExitPlanMode" | null
 }

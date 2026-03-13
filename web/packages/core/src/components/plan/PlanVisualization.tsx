@@ -4,18 +4,22 @@ import { Streamdown } from "streamdown"
 import { getTextContent } from "../../lib/chat"
 import { cn } from "../../lib/utils"
 import type { ChatMessage } from "../../schemas/message"
+import { AskUserQuestionBlock } from "../chat/AskUserQuestionBlock"
 import { usePhaseTimeline } from "./hooks/use-phase-timeline"
 import { parsePlanMessages } from "./parse-plan-messages"
 import { PlanTree } from "./phases/PlanTree"
 import { SkillAnalysis } from "./phases/SkillAnalysis"
 import { SkillDiscovery } from "./phases/SkillDiscovery"
-import type { Phase } from "./types"
+import type { Phase, PlanData } from "./types"
 
 interface Props {
   messages: ChatMessage[]
   autoPlay?: boolean
   /** All skill names from the registry, used as word cloud background in Phase 1 */
   allSkillNames?: string[]
+  onAnswer?: (answer: string) => void
+  sessionStatus?: string
+  onConfirmPlan?: (action: "execute" | "revise", text?: string) => void
 }
 
 const PHASE_LABELS: { key: Phase; label: string; icon: typeof Search }[] = [
@@ -32,7 +36,14 @@ function phaseIndex(phase: Phase): number {
   return -1
 }
 
-export function PlanVisualization({ messages, autoPlay = true, allSkillNames = [] }: Props) {
+export function PlanVisualization({
+  messages,
+  autoPlay = true,
+  allSkillNames = [],
+  onAnswer,
+  sessionStatus,
+  onConfirmPlan,
+}: Props) {
   // Extract assistant text content for the scrollable log
   const assistantTexts = useMemo(() => {
     return messages
@@ -55,6 +66,19 @@ export function PlanVisualization({ messages, autoPlay = true, allSkillNames = [
 
   const currentIdx = phaseIndex(timeline.phase)
   const isComplete = timeline.phase === "complete"
+  const isWaitingForInput = sessionStatus === "waiting_for_input"
+  const hasError = sessionStatus === "failed"
+  const isInterrupted = sessionStatus === "interrupted"
+  const activeStatusIdx = currentIdx >= 0 ? currentIdx : 0
+  const latestAskQuestion = data.askQuestions[data.askQuestions.length - 1]
+  const hasPhaseData =
+    data.searchResults.length > 0 || data.selectedSkills.length > 0 || data.variants.length > 0
+
+  // Determine which interactive surface to show based on the last pause tool
+  const showAskQuestion =
+    latestAskQuestion && isWaitingForInput && data.lastPauseTool === "AskUserQuestion" && onAnswer
+  const showConfirmPlan =
+    isWaitingForInput && data.lastPauseTool === "ExitPlanMode" && onConfirmPlan
 
   // Which phase tab the user is viewing (null = follow the animation)
   const [viewOverride, setViewOverride] = useState<number | null>(null)
@@ -76,145 +100,214 @@ export function PlanVisualization({ messages, autoPlay = true, allSkillNames = [
   // When viewing a completed phase (review mode), show full data
   const isReviewingPast = viewOverride !== null && viewOverride < currentIdx
 
+  // Filter out cancelled reads; show done, pending, and error
+  const visibleReads = data.readFiles.filter((r) => r.status !== "cancelled")
+
   return (
     <div className="flex flex-col gap-4 overflow-hidden rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card)/0.4)] p-5">
-      {/* Phase indicator bar */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-1">
-          {PHASE_LABELS.map((p, i) => {
-            const Icon = p.icon
-            const isViewing = viewIdx === i
-            const isDone = currentIdx > i
-            // Tab is reachable if animation has reached it, OR its data already exists
-            const hasPhaseData =
-              (i === 0 && data.searchResults.length > 0) ||
-              (i === 1 && data.selectedSkills.length > 0) ||
-              (i === 2 && data.variants.length > 0)
-            const isReachable = i <= currentIdx || hasPhaseData
-            return (
-              <div key={p.key} className="flex items-center">
-                {i > 0 && (
-                  <div
-                    className={cn(
-                      "mx-1.5 h-px w-6 transition-colors duration-300",
-                      isDone ? "bg-[hsl(var(--primary))]" : "bg-[hsl(var(--border))]",
+      {hasPhaseData && (
+        <>
+          {/* Phase indicator bar */}
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-1">
+              {PHASE_LABELS.map((p, i) => {
+                const Icon = p.icon
+                const isViewing = viewIdx === i
+                const isDone = currentIdx > i
+                const isStatusPhase = i === activeStatusIdx && (hasError || isInterrupted)
+                const tabHasData =
+                  (i === 0 && data.searchResults.length > 0) ||
+                  (i === 1 && data.selectedSkills.length > 0) ||
+                  (i === 2 && data.variants.length > 0)
+                const isReachable = i <= currentIdx || tabHasData
+                return (
+                  <div key={p.key} className="flex items-center">
+                    {i > 0 && (
+                      <div
+                        className={cn(
+                          "mx-1.5 h-px w-6 transition-colors duration-300",
+                          isDone && !isStatusPhase
+                            ? "bg-[hsl(var(--primary))]"
+                            : "bg-[hsl(var(--border))]",
+                        )}
+                      />
                     )}
-                  />
-                )}
+                    <button
+                      type="button"
+                      disabled={!isReachable}
+                      onClick={() => isReachable && setViewOverride(i === currentIdx ? null : i)}
+                      className={cn(
+                        "flex items-center gap-2 rounded-full px-3.5 py-2 text-sm font-medium transition-all duration-300",
+                        isViewing && "bg-[hsl(var(--primary)/0.15)] text-[hsl(var(--primary))]",
+                        !isViewing &&
+                          isDone &&
+                          "text-[hsl(var(--primary)/0.6)] hover:bg-[hsl(var(--primary)/0.08)]",
+                        !isReachable && "cursor-default text-[hsl(var(--muted-foreground))]",
+                        isReachable &&
+                          !isViewing &&
+                          !isDone &&
+                          "text-[hsl(var(--muted-foreground))]",
+                      )}
+                    >
+                      <Icon size={12} />
+                      {p.label}
+                      {currentIdx === i && !isComplete && viewOverride === null && (
+                        <span
+                          className={cn(
+                            "h-1.5 w-1.5 animate-pulse rounded-full",
+                            hasError
+                              ? "bg-[hsl(var(--destructive))]"
+                              : isInterrupted
+                                ? "bg-orange-400"
+                                : "bg-[hsl(var(--primary))]",
+                          )}
+                        />
+                      )}
+                      {isStatusPhase && currentIdx !== i && (
+                        <span
+                          className={cn(
+                            "h-1.5 w-1.5 rounded-full",
+                            hasError ? "bg-[hsl(var(--destructive))]" : "bg-orange-400",
+                          )}
+                        />
+                      )}
+                    </button>
+                  </div>
+                )
+              })}
+            </div>
+
+            {/* Controls */}
+            <div className="flex items-center gap-1">
+              {hasError && (
+                <span className="rounded-full bg-[hsl(var(--destructive)/0.12)] px-2.5 py-1 text-xs font-medium text-[hsl(var(--destructive))]">
+                  出错
+                </span>
+              )}
+              {isInterrupted && (
+                <span className="rounded-full bg-orange-500/10 px-2.5 py-1 text-xs font-medium text-orange-300">
+                  已中断
+                </span>
+              )}
+              {!isComplete && timeline.phase !== "idle" && (
                 <button
                   type="button"
-                  disabled={!isReachable}
-                  onClick={() => isReachable && setViewOverride(i === currentIdx ? null : i)}
-                  className={cn(
-                    "flex items-center gap-2 rounded-full px-3.5 py-2 text-sm font-medium transition-all duration-300",
-                    isViewing && "bg-[hsl(var(--primary)/0.15)] text-[hsl(var(--primary))]",
-                    !isViewing &&
-                      isDone &&
-                      "text-[hsl(var(--primary)/0.6)] hover:bg-[hsl(var(--primary)/0.08)]",
-                    !isReachable && "cursor-default text-[hsl(var(--muted-foreground))]",
-                    isReachable && !isViewing && !isDone && "text-[hsl(var(--muted-foreground))]",
-                  )}
+                  onClick={timeline.jumpToComplete}
+                  className="rounded-lg p-1.5 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+                  title="跳过动画"
                 >
-                  <Icon size={12} />
-                  {p.label}
-                  {currentIdx === i && !isComplete && viewOverride === null && (
-                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[hsl(var(--primary))]" />
-                  )}
+                  <FastForward size={14} />
                 </button>
+              )}
+            </div>
+          </div>
+
+          {/* Phase content */}
+          <div className="relative min-h-[360px]">
+            {/* Phase 1: Skill Discovery */}
+            <div className={cn("absolute inset-0 overflow-y-auto", viewIdx !== 0 && "hidden")}>
+              <SkillDiscovery
+                intent={data.intent}
+                searchResults={data.searchResults}
+                selectedSkills={data.selectedSkills}
+                allSkillNames={allSkillNames}
+                discoverStep={isReviewingPast || isComplete ? "select" : timeline.discoverStep}
+                visibleSearchResults={
+                  isReviewingPast || isComplete
+                    ? data.searchResults.length
+                    : timeline.visibleSearchResults
+                }
+                visibleSelections={
+                  isReviewingPast || isComplete
+                    ? data.selectedSkills.length
+                    : timeline.visibleSelections
+                }
+                active={viewIdx === 0}
+              />
+            </div>
+
+            {/* Phase 2: Skill Analysis */}
+            <div className={cn("absolute inset-0 overflow-y-auto", viewIdx !== 1 && "hidden")}>
+              <SkillAnalysis
+                skills={data.selectedSkills}
+                expandedCount={
+                  isReviewingPast || isComplete
+                    ? data.selectedSkills.length
+                    : timeline.expandedSkills
+                }
+                active={viewIdx === 1}
+              />
+            </div>
+
+            {/* Phase 3: Plan Tree */}
+            <div className={cn(viewIdx !== 2 && "hidden")}>
+              <PlanTree
+                variants={data.variants}
+                visibleDepth={
+                  isReviewingPast || isComplete ? Number.POSITIVE_INFINITY : timeline.visibleDepth
+                }
+                active={viewIdx === 2}
+              />
+            </div>
+
+            {showAskQuestion && (
+              <div className="absolute inset-0 z-20 flex items-start justify-center rounded-2xl bg-[hsl(var(--background)/0.55)] p-6 backdrop-blur-sm">
+                <AskUserQuestionBlock
+                  data={latestAskQuestion.data}
+                  answered={false}
+                  onAnswer={onAnswer}
+                />
               </div>
-            )
-          })}
-        </div>
+            )}
+          </div>
+        </>
+      )}
 
-        {/* Controls */}
-        <div className="flex items-center gap-1">
-          {!isComplete && timeline.phase !== "idle" && (
-            <button
-              type="button"
-              onClick={timeline.jumpToComplete}
-              className="rounded-lg p-1.5 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-              title="跳过动画"
-            >
-              <FastForward size={14} />
-            </button>
-          )}
-        </div>
-      </div>
+      {/* AskUserQuestion standalone card (when no phase data) */}
+      {!hasPhaseData && showAskQuestion && (
+        <AskUserQuestionBlock data={latestAskQuestion.data} answered={false} onAnswer={onAnswer} />
+      )}
 
-      {/* Phase content */}
-      <div className="relative min-h-[360px]">
-        {/* Phase 1: Skill Discovery */}
-        <div className={cn("absolute inset-0 overflow-y-auto", viewIdx !== 0 && "hidden")}>
-          <SkillDiscovery
-            intent={data.intent}
-            searchResults={data.searchResults}
-            selectedSkills={data.selectedSkills}
-            allSkillNames={allSkillNames}
-            discoverStep={isReviewingPast || isComplete ? "select" : timeline.discoverStep}
-            visibleSearchResults={
-              isReviewingPast || isComplete
-                ? data.searchResults.length
-                : timeline.visibleSearchResults
-            }
-            visibleSelections={
-              isReviewingPast || isComplete
-                ? data.selectedSkills.length
-                : timeline.visibleSelections
-            }
-            active={viewIdx === 0}
-          />
-        </div>
-
-        {/* Phase 2: Skill Analysis */}
-        <div className={cn("absolute inset-0 overflow-y-auto", viewIdx !== 1 && "hidden")}>
-          <SkillAnalysis
-            skills={data.selectedSkills}
-            expandedCount={
-              isReviewingPast || isComplete ? data.selectedSkills.length : timeline.expandedSkills
-            }
-            active={viewIdx === 1}
-          />
-        </div>
-
-        {/* Phase 3: Plan Tree */}
-        <div className={cn(viewIdx !== 2 && "hidden")}>
-          <PlanTree
-            variants={data.variants}
-            visibleDepth={
-              isReviewingPast || isComplete ? Number.POSITIVE_INFINITY : timeline.visibleDepth
-            }
-            active={viewIdx === 2}
-          />
-        </div>
-      </div>
+      {showConfirmPlan && <ConfirmPlanPanel waiting={true} onConfirmPlan={onConfirmPlan} />}
 
       {/* Assistant planning log */}
-      {assistantTexts.length > 0 && <PlanningLog texts={assistantTexts} />}
+      {(assistantTexts.length > 0 || visibleReads.length > 0) && (
+        <PlanningLog texts={assistantTexts} readFiles={visibleReads} />
+      )}
     </div>
   )
 }
 
-function PlanningLog({ texts }: { texts: string[] }) {
+function PlanningLog({
+  texts,
+  readFiles,
+}: {
+  texts: string[]
+  readFiles: PlanData["readFiles"]
+}) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const prevLenRef = useRef(0)
   const [expanded, setExpanded] = useState(true)
   // Per-message collapse state (default: last message open, rest closed)
   const [collapsedMap, setCollapsedMap] = useState<Record<number, boolean>>({})
+  const totalItems = texts.length + readFiles.length
 
   const isCollapsed = (i: number) => collapsedMap[i] ?? i < texts.length - 1
   const toggleMsg = (i: number) => setCollapsedMap((m) => ({ ...m, [i]: !isCollapsed(i) }))
 
   // Auto-scroll to bottom when new text arrives
   useEffect(() => {
-    if (texts.length > prevLenRef.current) {
+    if (totalItems > prevLenRef.current) {
       // Collapse the previously-last message, open the new one
-      setCollapsedMap((m) => ({ ...m, [texts.length - 2]: true, [texts.length - 1]: false }))
+      if (texts.length > 0) {
+        setCollapsedMap((m) => ({ ...m, [texts.length - 2]: true, [texts.length - 1]: false }))
+      }
       if (scrollRef.current) {
         scrollRef.current.scrollTop = scrollRef.current.scrollHeight
       }
     }
-    prevLenRef.current = texts.length
-  }, [texts])
+    prevLenRef.current = totalItems
+  }, [texts, totalItems])
 
   return (
     <div className="flex flex-col gap-1.5 border-t border-[hsl(var(--border))] pt-3">
@@ -225,7 +318,7 @@ function PlanningLog({ texts }: { texts: string[] }) {
       >
         <BrainCircuit size={12} />
         <span>思考过程</span>
-        <span className="text-[10px] opacity-60">({texts.length})</span>
+        <span className="text-[10px] opacity-60">({totalItems})</span>
         <ChevronDown size={10} className={cn("transition-transform", !expanded && "-rotate-90")} />
       </button>
       {expanded && (
@@ -233,6 +326,28 @@ function PlanningLog({ texts }: { texts: string[] }) {
           ref={scrollRef}
           className="max-h-[200px] overflow-y-auto rounded-lg bg-[hsl(var(--background)/0.5)] px-3 py-2"
         >
+          {readFiles.map((file, i) => {
+            const fileName = file.path.split("/").pop() ?? file.path
+            return (
+              <div
+                key={`plan-read-${file.path}-${i}`}
+                className={cn(
+                  "text-[11px] text-[hsl(var(--muted-foreground))]",
+                  i > 0 && "mt-1",
+                  texts.length > 0 &&
+                    i === readFiles.length - 1 &&
+                    "mb-2 border-b border-[hsl(var(--border))] pb-2",
+                )}
+              >
+                {file.status === "pending"
+                  ? "正在读取"
+                  : file.status === "error"
+                    ? "读取失败"
+                    : "读取了"}{" "}
+                {fileName}
+              </div>
+            )
+          })}
           {texts.map((text, i) => (
             <div
               key={`plan-log-${i}`}
@@ -262,6 +377,81 @@ function PlanningLog({ texts }: { texts: string[] }) {
           ))}
         </div>
       )}
+    </div>
+  )
+}
+
+function ConfirmPlanPanel({
+  waiting,
+  onConfirmPlan,
+}: {
+  waiting: boolean
+  onConfirmPlan?: (action: "execute" | "revise", text?: string) => void
+}) {
+  const [text, setText] = useState("")
+  const trimmed = text.trim()
+
+  // Reset text when panel becomes active again (e.g., after a revise round)
+  const prevWaiting = useRef(waiting)
+  useEffect(() => {
+    if (waiting && !prevWaiting.current) {
+      setText("")
+    }
+    prevWaiting.current = waiting
+  }, [waiting])
+
+  const submitRevise = () => {
+    if (!waiting || !trimmed) return
+    onConfirmPlan?.("revise", trimmed)
+  }
+
+  return (
+    <div className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 text-sm">
+      <div className="mb-3">
+        <div className="text-sm font-medium text-[hsl(var(--foreground))]">计划已生成</div>
+      </div>
+      <div className="space-y-3">
+        <button
+          type="button"
+          disabled={!waiting}
+          onClick={() => waiting && onConfirmPlan?.("execute")}
+          className={cn(
+            "w-full rounded-lg border px-3 py-2.5 text-left text-sm font-medium transition-all",
+            waiting
+              ? "border-[hsl(var(--primary)/0.4)] bg-[hsl(var(--primary)/0.08)] text-[hsl(var(--foreground))] hover:border-[hsl(var(--primary)/0.7)] hover:bg-[hsl(var(--primary)/0.12)]"
+              : "cursor-default border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] opacity-60",
+          )}
+        >
+          开始执行
+        </button>
+        <div
+          className={cn(
+            "rounded-lg border px-3 py-2.5",
+            waiting ? "border-[hsl(var(--border))]" : "border-[hsl(var(--border))] opacity-60",
+          )}
+        >
+          <div className="mb-2 text-xs text-[hsl(var(--muted-foreground))]">
+            有不同意见？请输入修改建议
+          </div>
+          <textarea
+            value={text}
+            disabled={!waiting}
+            onChange={(event) => setText(event.target.value)}
+            placeholder="输入修改建议..."
+            className="min-h-20 w-full resize-y bg-transparent text-sm text-[hsl(var(--foreground))] outline-none placeholder:text-[hsl(var(--muted-foreground)/0.6)]"
+          />
+          <div className="mt-3 flex justify-end">
+            <button
+              type="button"
+              disabled={!waiting || !trimmed}
+              onClick={submitRevise}
+              className="rounded-lg bg-[hsl(var(--primary))] px-3 py-1.5 text-xs font-semibold text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90 disabled:opacity-25"
+            >
+              提交修改意见
+            </button>
+          </div>
+        </div>
+      </div>
     </div>
   )
 }

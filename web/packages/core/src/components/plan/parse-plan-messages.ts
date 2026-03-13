@@ -2,6 +2,8 @@ import type { ChatMessage } from "../../schemas/message"
 import { parsePlanTree } from "./parse-plan-tree"
 import type { PlanData, SkillInfo } from "./types"
 
+const PAUSE_TOOLS = new Set(["AskUserQuestion", "ExitPlanMode"])
+
 /**
  * Extract structured plan data from planning phase messages.
  *
@@ -31,6 +33,9 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
   const searchMap = new Map<string, SkillInfo>()
   const selectedSkills: SkillInfo[] = []
   const selectedSet = new Set<string>()
+  const askQuestions: PlanData["askQuestions"] = []
+  const readFiles: PlanData["readFiles"] = []
+  let lastPauseTool: PlanData["lastPauseTool"] = null
 
   for (const msg of plannerMsgs) {
     if (!msg.tool_calls) continue
@@ -59,6 +64,28 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
           }
         } catch {}
       }
+      if (tc.name === "AskUserQuestion" && tc.result) {
+        try {
+          const data = JSON.parse(tc.result)
+          if (Array.isArray(data?.questions)) {
+            askQuestions.push({ toolCallId: tc.id, data })
+          }
+        } catch {}
+      }
+      if (tc.name === "Read" && tc.arguments) {
+        try {
+          const args = JSON.parse(tc.arguments)
+          if (typeof args.file_path === "string" && args.file_path) {
+            readFiles.push({ path: args.file_path, status: tc.status ?? "done" })
+          }
+        } catch {}
+      }
+      // Track the last pause-triggering tool across the whole phase.
+      // Multi-round planning produces multiple pauses (e.g. AskUserQuestion
+      // then ExitPlanMode); the UI needs the most recent one.
+      if (PAUSE_TOOLS.has(tc.name) && tc.status === "done") {
+        lastPauseTool = tc.name as PlanData["lastPauseTool"]
+      }
     }
   }
 
@@ -86,7 +113,15 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
 
   const variants = parsePlanTree(planContent)
 
-  return { intent, searchResults, selectedSkills, variants }
+  return {
+    intent,
+    searchResults,
+    selectedSkills,
+    variants,
+    askQuestions,
+    readFiles,
+    lastPauseTool,
+  }
 }
 
 function extractRefs(content: string): string[] {

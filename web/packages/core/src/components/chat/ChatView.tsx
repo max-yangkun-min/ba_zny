@@ -42,6 +42,16 @@ export function ChatView({ sessionId }: { sessionId: string }) {
   const events = useRuntimeStore((s) => s.events[sessionId] ?? EMPTY_EVENTS)
   const sessionStatus = session?.status
   const latestEvent = events[events.length - 1]
+  const onConfirmPlan = useCallback(
+    (action: "execute" | "revise", text?: string) => {
+      if (action === "execute") {
+        send("计划已确认，开始执行", "executing")
+      } else if (text) {
+        send(text, "planning")
+      }
+    },
+    [sessionId, send],
+  )
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -68,6 +78,7 @@ export function ChatView({ sessionId }: { sessionId: string }) {
         isStreaming={isStreaming}
         onAnswer={(msg) => send(msg, mode)}
         sessionStatus={sessionStatus}
+        onConfirmPlan={onConfirmPlan}
       />
       <ChatInput
         onSend={(msg) => send(msg, mode)}

@@ -10,7 +10,7 @@ import { MessageBubble } from "./MessageBubble"
 /** A rendered block — either a regular message group or a planning phase. */
 type RenderBlock =
   | { type: "group"; group: ReturnType<typeof groupMessagesByLoop>[number]; key: string }
-  | { type: "planning_phase"; messages: ChatMessage[]; key: string }
+  | { type: "planning_phase"; messages: ChatMessage[]; key: string; closed: boolean }
   | { type: "planning_divider"; kind: "planning_enter" | "planning_exit"; key: string }
 
 interface Props {
@@ -21,6 +21,7 @@ interface Props {
   isStreaming: boolean
   onAnswer?: (answer: string) => void
   sessionStatus?: string
+  onConfirmPlan?: (action: "execute" | "revise", text?: string) => void
 }
 
 export function MessageList({
@@ -31,6 +32,7 @@ export function MessageList({
   isStreaming,
   onAnswer,
   sessionStatus,
+  onConfirmPlan,
 }: Props) {
   const bottomRef = useRef<HTMLDivElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
@@ -114,6 +116,7 @@ export function MessageList({
             type: "planning_phase",
             messages: planningBuffer,
             key: `pp-${blocks.length}`,
+            closed: true,
           })
         }
         planningBuffer = null
@@ -137,6 +140,7 @@ export function MessageList({
         type: "planning_phase",
         messages: planningBuffer,
         key: `pp-${blocks.length}`,
+        closed: false,
       })
     }
     flushRegularBuffer()
@@ -168,13 +172,19 @@ export function MessageList({
                 const hasPlanData =
                   planData.searchResults.length > 0 ||
                   planData.selectedSkills.length > 0 ||
-                  planData.variants.length > 0
+                  planData.variants.length > 0 ||
+                  planData.askQuestions.length > 0 ||
+                  planData.readFiles.length > 0 ||
+                  planData.lastPauseTool != null
                 return hasPlanData ? (
                   <div key={block.key} className="msg-animate">
                     <PlanVisualization
                       messages={block.messages}
                       autoPlay={isSessionActive}
                       allSkillNames={allSkillNames}
+                      onAnswer={block.closed ? undefined : onAnswer}
+                      sessionStatus={sessionStatus}
+                      onConfirmPlan={block.closed ? undefined : onConfirmPlan}
                     />
                   </div>
                 ) : (
