@@ -10,6 +10,9 @@ import re
 from dataclasses import dataclass, field
 from enum import Enum
 
+_NUMBERED_LINE_RE = re.compile(r"^(\d+(?:\.\d+)*)\.\s+(.+)$")
+_FENCED_BLOCK_RE = re.compile(r"```(?:markdown)?\s*\n([\s\S]*?)```", re.IGNORECASE)
+
 
 class TaskStatus(str, Enum):
     PENDING = "pending"
@@ -52,86 +55,87 @@ class TaskTracker:
     def tasks(self) -> list[Task]:
         return list(self._tasks.values())
 
+    @staticmethod
+    def _first_numbered_segment(text: str) -> list[str]:
+        """Return only the first contiguous block of numbered lines."""
+        lines: list[str] = []
+        started = False
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            if _NUMBERED_LINE_RE.match(line):
+                lines.append(line)
+                started = True
+                continue
+            if started:
+                break
+        return lines
+
+    def _extract_plan_lines(self, plan_md: str) -> list[str]:
+        """Extract the numbered plan block from PLAN.md content."""
+        for match in _FENCED_BLOCK_RE.finditer(plan_md):
+            block_lines = self._first_numbered_segment(match.group(1))
+            if block_lines:
+                return block_lines
+
+        return self._first_numbered_segment(plan_md)
+
     def load_from_plan_markdown(self, plan_md: str) -> list[Task]:
         """Parse plan markdown into structured tasks with dependencies.
 
-        Supports two formats:
+        Format: numbered list with hierarchical IDs and optional skill references.
 
-        New format (from ReAct planner):
-        - [ ] [步骤描述] (skills/IT环境开通/SKILL.md)
-        - [ ] [确认员工信息] (无)
+        Example:
+            1. IT环境开通 [[IT环境开通]]
+            1.1. 账号开通 [[账号开通]]
+            1.1.1. 收集员工信息
+            1.1.2. 创建统一认证账号
+            1.2. 开发环境配置 [[开发环境配置]]
+            2. 验证环境
 
-        Old format (legacy):
-        - [ ] Step description [[SkillName]]
-        - [ ] Group step
-          - [ ] Substep [[SkillName]]
-          - [ ] Another substep
+        Rules:
+        - [[SkillName]] wraps skill references
+        - Items without skill references are leaf nodes (no children)
+        - Leaf nodes represent specific tool calls or actions
         """
         self._tasks.clear()
-        lines = plan_md.strip().split("\n")
-
-        # Regex for new format: "- [ ] [description] (path_or_无)"
-        new_fmt_re = re.compile(r"^(\s*)- \[ \] \[(.+?)\]\s*\((.+?)\)\s*$")
-        # Regex for old format: "- [ ] description [[SkillName]]"
-        old_fmt_re = re.compile(r"^(\s*)- \[ \] (.+)$")
+        lines = self._extract_plan_lines(plan_md)
 
         task_count = 0
-        # Stack: (indent_level, task_id) for building dependencies
-        parent_stack: list[tuple[int, str]] = []
-        prev_at_level: dict[int, str] = {}  # last task_id at each indent level
+        # Map number_prefix -> task_id (e.g. "1.1" -> "task-2")
+        prefix_to_tid: dict[str, str] = {}
+        # Track the most recent child under each parent prefix
+        prev_child_at_parent: dict[str | None, str] = {}
 
         for line in lines:
-            indent_str = ""
-            content = ""
-            skills: list[str] = []
-            goal = ""
+            m = _NUMBERED_LINE_RE.match(line)
+            if not m:
+                continue
 
-            # Try new format first
-            m_new = new_fmt_re.match(line)
-            if m_new:
-                indent_str = m_new.group(1)
-                goal = m_new.group(2).strip()
-                skill_path = m_new.group(3).strip()
-                if skill_path != "无":
-                    # Normalize old path format (skills/xxx/SKILL.md -> xxx)
-                    if skill_path.endswith(".md") and "/" in skill_path:
-                        parts = skill_path.replace("\\", "/").split("/")
-                        skill_path = parts[-2] if len(parts) >= 2 else skill_path
-                    skills = [skill_path]
-            else:
-                # Try old format
-                m_old = old_fmt_re.match(line)
-                if not m_old:
-                    continue
-                indent_str = m_old.group(1)
-                content = m_old.group(2).strip()
-                skills = re.findall(r"\[\[([^\]]+)\]\]", content)
-                goal = re.sub(r"\s*\[\[[^\]]+\]\]\s*", " ", content).strip()
+            number_prefix = m.group(1)  # e.g. "1.1.2"
+            content = m.group(2).strip()
 
-            indent = len(indent_str)
+            # Extract skill references [[SkillName]]
+            skills = re.findall(r"\[\[([^\]]+)\]\]", content)
+            goal = re.sub(r"\s*\[\[[^\]]+\]\]\s*", " ", content).strip()
 
             task_count += 1
             tid = f"task-{task_count}"
+            prefix_to_tid[number_prefix] = tid
 
-            # Determine dependencies: depends on previous sibling at same level
+            # Determine dependencies
             depends_on: list[str] = []
-
-            # Find parent (closest item with smaller indent)
-            while parent_stack and parent_stack[-1][0] >= indent:
-                parent_stack.pop()
-
-            if parent_stack:
-                parent_tid = parent_stack[-1][1]
-                # First child depends on parent (sequential within group)
-                if indent not in prev_at_level or prev_at_level[indent] == parent_tid:
+            parent_prefix = (
+                number_prefix.rsplit(".", 1)[0] if "." in number_prefix else None
+            )
+            prev_sibling_tid = prev_child_at_parent.get(parent_prefix)
+            if prev_sibling_tid:
+                depends_on.append(prev_sibling_tid)
+            elif parent_prefix:
+                parent_tid = prefix_to_tid.get(parent_prefix)
+                if parent_tid:
                     depends_on.append(parent_tid)
-                else:
-                    # Subsequent siblings depend on previous sibling
-                    depends_on.append(prev_at_level[indent])
-            else:
-                # Top-level: depends on previous top-level task
-                if 0 in prev_at_level:
-                    depends_on.append(prev_at_level[0])
 
             task = Task(
                 id=tid,
@@ -140,8 +144,7 @@ class TaskTracker:
                 depends_on=depends_on,
             )
             self._tasks[tid] = task
-            prev_at_level[indent] = tid
-            parent_stack.append((indent, tid))
+            prev_child_at_parent[parent_prefix] = tid
 
         self._next_id_counter = max(self._next_id_counter, task_count)
         return self.tasks

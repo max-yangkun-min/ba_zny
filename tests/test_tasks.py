@@ -8,9 +8,9 @@ def test_parse_simple_plan():
     plan_md = """\
 # Launch product v3.0
 
-- [ ] Market research [[受众分群]]
-- [ ] Pricing strategy [[定价方案]]
-- [ ] Sales enablement [[销售赋能]]
+1. Market research [[受众分群]]
+2. Pricing strategy [[定价方案]]
+3. Sales enablement [[销售赋能]]
 """
     tracker = TaskTracker()
     tasks = tracker.load_from_plan_markdown(plan_md)
@@ -33,10 +33,10 @@ def test_parse_nested_plan():
     plan_md = """\
 # Complex launch
 
-- [ ] Phase 1: Research
-  - [ ] Audience analysis [[受众分群]]
-  - [ ] Competitor analysis [[竞品分析]]
-- [ ] Phase 2: Strategy [[定价方案]]
+1. Phase 1: Research
+1.1. Audience analysis [[受众分群]]
+1.2. Competitor analysis [[竞品分析]]
+2. Phase 2: Strategy [[定价方案]]
 """
     tracker = TaskTracker()
     tasks = tracker.load_from_plan_markdown(plan_md)
@@ -52,15 +52,76 @@ def test_parse_nested_plan():
     assert tasks[3].depends_on == ["task-1"]
 
 
+def test_parse_nested_plan_resets_siblings_per_parent():
+    """First child under a new parent depends on that parent, not the prior branch."""
+    plan_md = """\
+# Cross-branch dependencies
+
+1. Phase 1
+1.1. Step A
+2. Phase 2
+2.1. Step B
+"""
+    tracker = TaskTracker()
+    tasks = tracker.load_from_plan_markdown(plan_md)
+
+    assert len(tasks) == 4
+    assert tasks[1].depends_on == ["task-1"]
+    assert tasks[2].depends_on == ["task-1"]
+    assert tasks[3].depends_on == ["task-3"]
+
+
+def test_parse_plan_ignores_following_numbered_sections():
+    """Only the first numbered plan block is parsed into tasks."""
+    plan_md = """\
+# Plan
+
+## 执行清单
+
+1. 开通账号 [[账号开通]]
+2. 配置环境 [[IT环境]]
+
+## 验证方案
+
+1. 验证账号登录
+2. 验证代码仓库权限
+"""
+    tracker = TaskTracker()
+    tasks = tracker.load_from_plan_markdown(plan_md)
+
+    assert len(tasks) == 2
+    assert [task.goal for task in tasks] == ["开通账号", "配置环境"]
+
+
+def test_parse_plan_fenced_block_with_two_numbered_sections():
+    """Inside a fenced code block, only the first numbered segment is parsed."""
+    plan_md = """\
+```markdown
+1. 开通账号 [[账号开通]]
+2. 配置环境 [[IT环境]]
+
+## 验证方案
+
+1. 验证账号登录
+2. 验证代码仓库权限
+```
+"""
+    tracker = TaskTracker()
+    tasks = tracker.load_from_plan_markdown(plan_md)
+
+    assert len(tasks) == 2
+    assert [task.goal for task in tasks] == ["开通账号", "配置环境"]
+
+
 def test_ready_tasks():
     """Ready tasks are those with all dependencies done."""
     tracker = TaskTracker()
     tracker.load_from_plan_markdown("""\
 # Test
 
-- [ ] Step A
-- [ ] Step B
-- [ ] Step C
+1. Step A
+2. Step B
+3. Step C
 """)
     ready = tracker.ready_tasks()
     assert len(ready) == 1
@@ -78,8 +139,8 @@ def test_is_complete():
     tracker.load_from_plan_markdown("""\
 # Test
 
-- [ ] Step A
-- [ ] Step B
+1. Step A
+2. Step B
 """)
     assert not tracker.is_complete()
 
@@ -96,8 +157,8 @@ def test_format_status():
     tracker.load_from_plan_markdown("""\
 # Test
 
-- [ ] Step A [[SkillA]]
-- [ ] Step B
+1. Step A [[SkillA]]
+2. Step B
 """)
     tracker.update_status("task-1", TaskStatus.IN_PROGRESS)
 
@@ -115,7 +176,7 @@ def test_reminder_interval():
     tracker.load_from_plan_markdown("""\
 # Test
 
-- [ ] Step A
+1. Step A
 """)
     # First 2 turns: no reminder
     assert tracker.tick_turn() is None
@@ -136,8 +197,8 @@ def test_reminder_resets_on_update():
     tracker.load_from_plan_markdown("""\
 # Test
 
-- [ ] Step A
-- [ ] Step B
+1. Step A
+2. Step B
 """)
     tracker.tick_turn()
     tracker.tick_turn()
@@ -158,7 +219,7 @@ def test_to_dict():
     tracker.load_from_plan_markdown("""\
 # Test
 
-- [ ] Step A [[SkillA]]
+1. Step A [[SkillA]]
 """)
     data = tracker.to_dict()
     assert len(data) == 1
@@ -180,9 +241,9 @@ def test_next_id_after_load():
     tracker.load_from_plan_markdown("""\
 # Test
 
-- [ ] Step A
-- [ ] Step B
-- [ ] Step C
+1. Step A
+2. Step B
+3. Step C
 """)
     # 3 tasks loaded, next_id should be task-4
     assert tracker.next_id() == "task-4"
@@ -194,8 +255,8 @@ def test_replace_tasks_preserves_status():
     tracker.load_from_plan_markdown("""\
 # Test
 
-- [ ] Step A
-- [ ] Step B
+1. Step A
+2. Step B
 """)
     tracker.update_status("task-1", TaskStatus.DONE, result_summary="completed A")
 

@@ -1,55 +1,92 @@
 import type { PlanNode, PlanVariant } from "./types"
 
+const NUMBERED_LINE_RE = /^(\d+(?:\.\d+)*)\.\s+(.+)$/
+const FENCED_BLOCK_RE = /```(?:markdown)?\s*\n([\s\S]*?)```/gi
+
+/** Return only the first contiguous block of numbered lines from text. */
+function firstNumberedSegment(text: string): string[] {
+  const lines: string[] = []
+  let started = false
+
+  for (const rawLine of text.split("\n")) {
+    const line = rawLine.trim()
+    if (!line) continue
+    if (NUMBERED_LINE_RE.test(line)) {
+      lines.push(line)
+      started = true
+      continue
+    }
+    if (started) break
+  }
+
+  return lines
+}
+
+function extractPlanLines(markdown: string): string[] {
+  for (const match of markdown.matchAll(FENCED_BLOCK_RE)) {
+    const lines = firstNumberedSegment(match[1])
+    if (lines.length > 0) return lines
+  }
+
+  return firstNumberedSegment(markdown)
+}
+
 /**
- * Parse markdown checklist into a plan tree.
+ * Parse numbered plan list into a plan tree.
  *
- * Expected format (inside ```markdown code block):
- *   - [ ] [Label] (skill_name)
- *       - [ ] [Sub-task] (无)
+ * Expected format (inside ```markdown code block or raw):
+ *   1. IT环境开通 [[IT环境开通]]
+ *   1.1. 账号开通 [[账号开通]]
+ *   1.1.1. 收集员工信息
+ *   1.1.2. 创建统一认证账号
+ *   2. 验证环境
  */
 export function parsePlanTree(markdown: string): PlanVariant[] {
-  // Extract content within ```markdown ... ``` blocks
-  const codeBlockMatch = markdown.match(/```(?:markdown)?\s*\n([\s\S]*?)```/)
-  const checklistText = codeBlockMatch ? codeBlockMatch[1] : markdown
-
-  const lines = checklistText.split("\n").filter((l) => l.match(/- \[[ x]\]/))
+  const lines = extractPlanLines(markdown)
   if (lines.length === 0) return []
 
   const rootChildren: PlanNode[] = []
-  const stack: { node: PlanNode; indent: number }[] = []
+  // Map number prefix -> PlanNode for parent lookup
+  const prefixToNode = new Map<string, PlanNode>()
   let nodeId = 0
 
   for (const line of lines) {
-    const indentMatch = line.match(/^(\s*)/)
-    const indent = indentMatch ? indentMatch[1].length : 0
+    const m = line.match(NUMBERED_LINE_RE)
+    if (!m) continue
 
-    const labelMatch = line.match(/\[([^\]]*)\]\s*\(([^)]*)\)/)
-    const label = labelMatch ? labelMatch[1] : line.replace(/^[\s\-\[\]x]+/, "").trim()
-    const skillRaw = labelMatch ? labelMatch[2].trim() : null
-    const skillRef = skillRaw === "无" ? null : skillRaw || null
+    const numberPrefix = m[1] // e.g. "1.1.2"
+    const content = m[2].trim()
+
+    // Extract skill reference [[SkillName]]
+    const skillMatch = content.match(/\[\[([^\]]+)\]\]/)
+    const skillRef = skillMatch ? skillMatch[1].trim() : null
+    const label = content.replace(/\s*\[\[[^\]]+\]\]\s*/g, "").trim()
+
+    const depth = numberPrefix.split(".").length - 1 // "1" -> 0, "1.1" -> 1
 
     const node: PlanNode = {
       id: `plan-node-${nodeId++}`,
       label,
       skillRef,
       children: [],
-      depth: 0,
+      depth,
     }
 
-    // Pop stack until we find a parent with less indent
-    while (stack.length > 0 && stack[stack.length - 1].indent >= indent) {
-      stack.pop()
-    }
+    prefixToNode.set(numberPrefix, node)
 
-    if (stack.length > 0) {
-      const parent = stack[stack.length - 1].node
-      node.depth = parent.depth + 1
-      parent.children.push(node)
+    // Find parent by removing last segment (e.g. "1.1.2" -> "1.1")
+    const lastDot = numberPrefix.lastIndexOf(".")
+    if (lastDot !== -1) {
+      const parentPrefix = numberPrefix.substring(0, lastDot)
+      const parent = prefixToNode.get(parentPrefix)
+      if (parent) {
+        parent.children.push(node)
+      } else {
+        rootChildren.push(node)
+      }
     } else {
       rootChildren.push(node)
     }
-
-    stack.push({ node, indent })
   }
 
   // Extract notes from the "说明" section
