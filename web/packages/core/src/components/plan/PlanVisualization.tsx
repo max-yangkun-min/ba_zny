@@ -79,7 +79,11 @@ export function PlanVisualization({
 
   // Determine which interactive surface to show based on the last pause tool
   const showAskQuestion =
-    latestAskQuestion && isWaitingForInput && data.lastPauseTool === "AskUserQuestion" && onAnswer
+    latestAskQuestion &&
+    isWaitingForInput &&
+    !isStreaming &&
+    data.lastPauseTool === "AskUserQuestion" &&
+    onAnswer
   const showConfirmPlan =
     isWaitingForInput && !isStreaming && data.lastPauseTool === "ExitPlanMode" && onConfirmPlan
 
@@ -260,13 +264,13 @@ export function PlanVisualization({
             </div>
 
             {showAskQuestion && (
-              <div className="absolute inset-0 z-20 flex items-start justify-center overflow-y-auto overscroll-y-contain rounded-2xl bg-[hsl(var(--background)/0.55)] p-6 backdrop-blur-sm">
+              <PlanOverlay>
                 <AskUserQuestionBlock
                   data={latestAskQuestion.data}
                   answered={false}
                   onAnswer={onAnswer}
                 />
-              </div>
+              </PlanOverlay>
             )}
           </div>
         </>
@@ -277,11 +281,7 @@ export function PlanVisualization({
         <AskUserQuestionBlock data={latestAskQuestion.data} answered={false} onAnswer={onAnswer} />
       )}
 
-      {showConfirmPlan &&
-        createPortal(
-          <ConfirmPlanPanel waiting={true} onConfirmPlan={onConfirmPlan} />,
-          document.body,
-        )}
+      {showConfirmPlan && <ConfirmPlanContent waiting={true} onConfirmPlan={onConfirmPlan} />}
 
       {/* Assistant planning log */}
       {(assistantTexts.length > 0 || visibleReads.length > 0) && (
@@ -394,7 +394,16 @@ function PlanningLog({
   )
 }
 
-function ConfirmPlanPanel({
+function PlanOverlay({ children }: { children: React.ReactNode }) {
+  return createPortal(
+    <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto overscroll-y-contain bg-black/60 p-6 backdrop-blur-md">
+      {children}
+    </div>,
+    document.body,
+  )
+}
+
+function ConfirmPlanContent({
   waiting,
   onConfirmPlan,
 }: {
@@ -419,51 +428,49 @@ function ConfirmPlanPanel({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-md">
-      <div className="w-full max-w-md rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 shadow-2xl">
-        <div className="mb-4">
-          <div className="text-base font-medium text-[hsl(var(--foreground))]">计划已生成</div>
-        </div>
-        <div className="space-y-3">
-          <button
-            type="button"
+    <div className="w-full max-w-md rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 shadow-2xl">
+      <div className="mb-4">
+        <div className="text-base font-medium text-[hsl(var(--foreground))]">计划已生成</div>
+      </div>
+      <div className="space-y-3">
+        <button
+          type="button"
+          disabled={!waiting}
+          onClick={() => waiting && onConfirmPlan?.("execute")}
+          className={cn(
+            "w-full rounded-lg border px-3 py-2.5 text-left text-sm font-medium transition-all",
+            waiting
+              ? "border-[hsl(var(--primary)/0.4)] bg-[hsl(var(--primary)/0.08)] text-[hsl(var(--foreground))] hover:border-[hsl(var(--primary)/0.7)] hover:bg-[hsl(var(--primary)/0.12)]"
+              : "cursor-default border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] opacity-60",
+          )}
+        >
+          开始执行
+        </button>
+        <div
+          className={cn(
+            "rounded-lg border px-3 py-2.5",
+            waiting ? "border-[hsl(var(--border))]" : "border-[hsl(var(--border))] opacity-60",
+          )}
+        >
+          <div className="mb-2 text-xs text-[hsl(var(--muted-foreground))]">
+            有不同意见？请输入修改建议
+          </div>
+          <textarea
+            value={text}
             disabled={!waiting}
-            onClick={() => waiting && onConfirmPlan?.("execute")}
-            className={cn(
-              "w-full rounded-lg border px-3 py-2.5 text-left text-sm font-medium transition-all",
-              waiting
-                ? "border-[hsl(var(--primary)/0.4)] bg-[hsl(var(--primary)/0.08)] text-[hsl(var(--foreground))] hover:border-[hsl(var(--primary)/0.7)] hover:bg-[hsl(var(--primary)/0.12)]"
-                : "cursor-default border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] opacity-60",
-            )}
-          >
-            开始执行
-          </button>
-          <div
-            className={cn(
-              "rounded-lg border px-3 py-2.5",
-              waiting ? "border-[hsl(var(--border))]" : "border-[hsl(var(--border))] opacity-60",
-            )}
-          >
-            <div className="mb-2 text-xs text-[hsl(var(--muted-foreground))]">
-              有不同意见？请输入修改建议
-            </div>
-            <textarea
-              value={text}
-              disabled={!waiting}
-              onChange={(event) => setText(event.target.value)}
-              placeholder="输入修改建议..."
-              className="min-h-20 w-full resize-y bg-transparent text-sm text-[hsl(var(--foreground))] outline-none placeholder:text-[hsl(var(--muted-foreground)/0.6)]"
-            />
-            <div className="mt-3 flex justify-end">
-              <button
-                type="button"
-                disabled={!waiting || !trimmed}
-                onClick={submitRevise}
-                className="rounded-lg bg-[hsl(var(--primary))] px-3 py-1.5 text-xs font-semibold text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90 disabled:opacity-25"
-              >
-                提交修改意见
-              </button>
-            </div>
+            onChange={(event) => setText(event.target.value)}
+            placeholder="输入修改建议..."
+            className="min-h-20 w-full resize-y bg-transparent text-sm text-[hsl(var(--foreground))] outline-none placeholder:text-[hsl(var(--muted-foreground)/0.6)]"
+          />
+          <div className="mt-3 flex justify-end">
+            <button
+              type="button"
+              disabled={!waiting || !trimmed}
+              onClick={submitRevise}
+              className="rounded-lg bg-[hsl(var(--primary))] px-3 py-1.5 text-xs font-semibold text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90 disabled:opacity-25"
+            >
+              提交修改意见
+            </button>
           </div>
         </div>
       </div>

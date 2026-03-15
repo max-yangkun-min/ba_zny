@@ -14,6 +14,7 @@ type RenderBlock =
   | { type: "planning_divider"; kind: "planning_enter" | "planning_exit"; key: string }
 
 interface Props {
+  sessionId: string
   messages: ChatMessage[]
   streamingText: string
   streamingReasoning?: string
@@ -25,6 +26,7 @@ interface Props {
 }
 
 export function MessageList({
+  sessionId,
   messages,
   streamingText,
   streamingReasoning,
@@ -47,16 +49,16 @@ export function MessageList({
     setShowScrollBtn(!nearBottom)
   }, [])
 
-  // Reset scroll state when the message source changes (e.g. session switch)
+  // Reset scroll state only on session switch,
   // so that a stale "scrolled-up" flag from another session doesn't suppress auto-scroll.
-  const prevMsgsRef = useRef(messages)
+  const prevSessionRef = useRef(sessionId)
   useEffect(() => {
-    if (prevMsgsRef.current !== messages) {
+    if (prevSessionRef.current !== sessionId) {
       isNearBottomRef.current = true
       setShowScrollBtn(false)
-      prevMsgsRef.current = messages
+      prevSessionRef.current = sessionId
     }
-  }, [messages])
+  }, [sessionId])
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: scroll on content changes
   useEffect(() => {
