@@ -34,7 +34,7 @@ export function ChatView({ sessionId }: { sessionId: string }) {
     stop,
   } = useChat(sessionId)
   const session = useSessionStore((s) => s.sessions.find((ss) => ss.id === sessionId))
-  const mode = useSessionStore((s) => s.modes[sessionId] ?? "executing")
+  const mode = useSessionStore((s) => s.modes[sessionId] ?? "planning")
   const toggleMode = useCallback(
     () => useSessionStore.getState().togglePlanningMode(sessionId),
     [sessionId],

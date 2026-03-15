@@ -126,8 +126,9 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
         }
       }
 
-      // Infer mode from planning markers: if last marker is planning_enter, session is in planning
-      let inferredMode: SessionMode = "executing"
+      // Infer mode from planning markers: if last marker is planning_enter, session is in planning.
+      // Default to "planning" so new sessions start in planning mode.
+      let inferredMode: SessionMode = "planning"
       for (const msg of messages) {
         if (msg.kind === "planning_enter") inferredMode = "planning"
         else if (msg.kind === "planning_exit") inferredMode = "executing"
@@ -178,7 +179,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   },
 
   togglePlanningMode: (sessionId) => {
-    const current = get().modes[sessionId] ?? "executing"
+    const current = get().modes[sessionId] ?? "planning"
     const next = current === "executing" ? "planning" : "executing"
     set((state) => ({ modes: { ...state.modes, [sessionId]: next } }))
   },

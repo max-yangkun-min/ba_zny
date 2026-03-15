@@ -83,6 +83,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                         {"message": "Session not found"},
                         to=sid,
                     )
+                    await sio.emit("chat:end", {"session_id": session_id}, to=sid)
                     return
 
                 current_mode = engine.get_mode(session_id)
@@ -97,6 +98,8 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             except Exception as e:
                 log.exception("engine.chat failed for session %s", session_id)
                 await sio.emit("system:error", {"message": str(e)}, room=session_id)
+                # Emit chat:end so the frontend resets streaming state
+                await sio.emit("chat:end", {"session_id": session_id}, room=session_id)
             finally:
                 bg.pop(session_id, None)
                 # Notify session status + intent (may have been set from first message)

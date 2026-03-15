@@ -134,6 +134,7 @@ class AgentSocket {
     s.on("system:error", (data: { message: string }) => {
       if (this.subscribedSession) {
         useChatStore.getState().addErrorMessage(this.subscribedSession, data.message)
+        useChatStore.getState().setStreaming(this.subscribedSession, false)
         useRuntimeStore.getState().addEvent(this.subscribedSession, {
           type: "system:error",
           title: "Runtime error",
