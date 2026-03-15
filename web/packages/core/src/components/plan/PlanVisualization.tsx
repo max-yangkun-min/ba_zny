@@ -251,7 +251,7 @@ export function PlanVisualization({
             </div>
 
             {showAskQuestion && (
-              <div className="absolute inset-0 z-20 flex items-start justify-center rounded-2xl bg-[hsl(var(--background)/0.55)] p-6 backdrop-blur-sm">
+              <div className="absolute inset-0 z-20 flex items-start justify-center overflow-y-auto overscroll-y-contain rounded-2xl bg-[hsl(var(--background)/0.55)] p-6 backdrop-blur-sm">
                 <AskUserQuestionBlock
                   data={latestAskQuestion.data}
                   answered={false}

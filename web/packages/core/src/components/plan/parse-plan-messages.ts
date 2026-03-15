@@ -125,9 +125,14 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
 }
 
 function extractRefs(content: string): string[] {
+  const seen = new Set<string>()
   const refs: string[] = []
   for (const m of content.matchAll(/\[\[([^\]]+)\]\]/g)) {
-    refs.push(m[1].trim())
+    const ref = m[1].trim()
+    if (ref && !seen.has(ref)) {
+      seen.add(ref)
+      refs.push(ref)
+    }
   }
   return refs
 }
