@@ -60,15 +60,26 @@ class TaskTracker:
         """Return only the first contiguous block of numbered lines."""
         lines: list[str] = []
         started = False
+        max_top_level = 0
         for raw_line in text.splitlines():
             line = raw_line.strip()
             if not line:
                 continue
-            if _NUMBERED_LINE_RE.match(line):
+            m = _NUMBERED_LINE_RE.match(line)
+            if m:
+                top_level = int(m.group(1).split(".")[0])
+                # Detect numbering reset (a new "1." after higher numbers)
+                # — likely a different list (e.g. a validation checklist).
+                if started and top_level == 1 and max_top_level > 1:
+                    break
+                max_top_level = max(max_top_level, top_level)
                 lines.append(line)
                 started = True
                 continue
-            if started:
+            # Once started, stop only at section boundaries (headings or
+            # horizontal rules), not at descriptive content like bullet
+            # points between numbered items.
+            if started and (re.match(r"^#{1,6}\s", line) or re.match(r"^-{3,}$", line)):
                 break
         return lines
 

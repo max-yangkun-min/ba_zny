@@ -7,16 +7,25 @@ const FENCED_BLOCK_RE = /```(?:markdown)?\s*\n([\s\S]*?)```/gi
 function firstNumberedSegment(text: string): string[] {
   const lines: string[] = []
   let started = false
+  let maxTopLevel = 0
 
   for (const rawLine of text.split("\n")) {
     const line = rawLine.trim()
     if (!line) continue
-    if (NUMBERED_LINE_RE.test(line)) {
+    const m = line.match(NUMBERED_LINE_RE)
+    if (m) {
+      const topLevel = Number.parseInt(m[1], 10)
+      // Detect numbering reset (a new "1." after higher numbers) — likely a
+      // different list in the same document (e.g. a validation checklist).
+      if (started && topLevel === 1 && maxTopLevel > 1) break
+      maxTopLevel = Math.max(maxTopLevel, topLevel)
       lines.push(line)
       started = true
       continue
     }
-    if (started) break
+    // Once started, stop only at section boundaries (headings or horizontal rules),
+    // not at descriptive content like bullet points between numbered items.
+    if (started && (/^#{1,6}\s/.test(line) || /^-{3,}$/.test(line))) break
   }
 
   return lines
