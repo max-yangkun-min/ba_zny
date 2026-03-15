@@ -184,6 +184,7 @@ export function MessageList({
                       allSkillNames={allSkillNames}
                       onAnswer={block.closed ? undefined : onAnswer}
                       sessionStatus={sessionStatus}
+                      isStreaming={isStreaming}
                       onConfirmPlan={block.closed ? undefined : onConfirmPlan}
                     />
                   </div>

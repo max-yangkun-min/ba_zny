@@ -28,6 +28,8 @@ export interface PlanData {
   /** Skills selected via get_skill_content (subset of searchResults, with content populated) */
   selectedSkills: SkillInfo[]
   variants: PlanVariant[]
+  /** Raw plan markdown content (non-empty even if parsePlanTree yields no variants) */
+  hasPlanContent: boolean
   /** AskUserQuestion tool calls found in planning messages */
   askQuestions: Array<{
     toolCallId: string

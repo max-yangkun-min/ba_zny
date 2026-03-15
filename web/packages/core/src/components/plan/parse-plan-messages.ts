@@ -111,6 +111,25 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
     if (planContent) break
   }
 
+  // Fallback: extract plan content from ExitPlanMode result
+  if (!planContent) {
+    for (const msg of [...plannerMsgs].reverse()) {
+      if (msg.role !== "assistant" || !msg.tool_calls) continue
+      for (const tc of msg.tool_calls) {
+        if (tc.name === "ExitPlanMode" && tc.result) {
+          try {
+            const data = JSON.parse(tc.result)
+            if (typeof data.plan === "string" && data.plan) {
+              planContent = data.plan
+              break
+            }
+          } catch {}
+        }
+      }
+      if (planContent) break
+    }
+  }
+
   const variants = parsePlanTree(planContent)
 
   return {
@@ -118,6 +137,7 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
     searchResults,
     selectedSkills,
     variants,
+    hasPlanContent: planContent.trim().length > 0,
     askQuestions,
     readFiles,
     lastPauseTool,
