@@ -139,11 +139,24 @@ class SkillRegistry:
         meta = self.get(name)
         return Path(meta.md_path).read_text(encoding="utf-8")
 
-    def get_body(self, name: str) -> str:
-        """Get body (everything after frontmatter) of a skill's SKILL.md."""
+    def get_body(self, name: str, *, prefetched_content: str | None = None) -> str:
+        """Get body (everything after frontmatter) of a skill's SKILL.md.
+
+        Works for both local and remote skills. Remote content is fetched
+        via ``fetch_remote_content`` and cached in ``_body_cache``.
+        Pass *prefetched_content* to avoid a redundant remote fetch.
+        """
         if name in self._body_cache:
             return self._body_cache[name]
-        content = self.get_content(name)
+        if prefetched_content is not None:
+            content = prefetched_content
+        elif self.has(name):
+            content = self.get_content(name)
+        else:
+            # Fall back to remote
+            content = self.fetch_remote_content(name)
+            if content is None:
+                raise KeyError(f"Skill '{name}' not found locally or remotely")
         fm_match = re.match(r"^---\n.*?\n---\n?(.*)", content, re.DOTALL)
         body = fm_match.group(1).strip() if fm_match else content
         self._body_cache[name] = body
@@ -160,6 +173,123 @@ class SkillRegistry:
             for info in self.all_unique()
             if info.name != skill_name and f"[[{info.name}]]" in body
         ]
+
+    def _extract_refs(self, body: str) -> list[str]:
+        """Extract [[name]] references from body, in order, deduped."""
+        seen: set[str] = set()
+        result: list[str] = []
+        for m in re.finditer(r"\[\[([^\]]+)\]\]", body):
+            name = m.group(1)
+            if name not in seen:
+                seen.add(name)
+                result.append(name)
+        return result
+
+    _MAX_TREE_DEPTH = 6
+
+    def build_skill_tree(
+        self, skill_name: str, *, allow_remote: bool = False
+    ) -> str | None:
+        """Recursively build a numbered tree of ``[[...]]`` references.
+
+        Returns a multi-line string like::
+
+            1 战场态势获取
+            1.1 战场全局概览获取
+            1.2 部队位置信息获取
+            2 任务分析
+            2.1 上级命令解析
+
+        When *allow_remote* is False (default), only references whose body
+        is already cached or locally available are expanded — tree building
+        never triggers network I/O.  Set *allow_remote* to True when the
+        caller has already fetched the root from a remote registry and wants
+        to resolve the full tree (each child fetch uses ``get_body`` which
+        has a per-call timeout).
+
+        Returns ``None`` if the skill has no resolvable references.
+        """
+        try:
+            body = self.get_body(skill_name)
+        except KeyError:
+            return None
+        refs = self._extract_refs(body)
+        if not refs:
+            return None
+
+        lines: list[str] = []
+        expanded: set[str] = set()
+        self._build_tree_recursive(
+            refs, "", set(), expanded, lines, depth=1, allow_remote=allow_remote
+        )
+        return "\n".join(lines) if lines else None
+
+    def _resolve_body(self, name: str, *, allow_remote: bool) -> str | None:
+        """Return body for *name*.
+
+        When *allow_remote* is False, only the cache and local files are
+        consulted — no network I/O.  When True, falls back to
+        ``get_body`` which may trigger a remote fetch.
+        """
+        if name in self._body_cache:
+            return self._body_cache[name]
+        if self.has(name):
+            try:
+                return self.get_body(name)
+            except KeyError:
+                return None
+        if allow_remote:
+            try:
+                return self.get_body(name)
+            except KeyError:
+                return None
+        return None
+
+    def _build_tree_recursive(
+        self,
+        refs: list[str],
+        prefix: str,
+        ancestors: set[str],
+        expanded: set[str],
+        lines: list[str],
+        *,
+        depth: int,
+        allow_remote: bool,
+    ) -> None:
+        if depth > self._MAX_TREE_DEPTH:
+            return
+        idx = 0
+        for name in refs:
+            if name in ancestors:
+                idx += 1
+                num = f"{prefix}{idx}" if prefix else str(idx)
+                lines.append(f"{num} {name} (循环引用)")
+                continue
+            if name in expanded:
+                idx += 1
+                num = f"{prefix}{idx}" if prefix else str(idx)
+                lines.append(f"{num} {name} (已展开)")
+                continue
+            # Only include references whose body is resolvable
+            child_body = self._resolve_body(name, allow_remote=allow_remote)
+            if child_body is None:
+                continue
+            idx += 1
+            num = f"{prefix}{idx}" if prefix else str(idx)
+            lines.append(f"{num} {name}")
+            expanded.add(name)
+            child_refs = self._extract_refs(child_body)
+            child_refs = [r for r in child_refs if r != name]
+            if child_refs:
+                self._build_tree_recursive(
+                    child_refs,
+                    f"{num}.",
+                    ancestors | {name},
+                    expanded,
+                    lines,
+                    depth=depth + 1,
+                    allow_remote=allow_remote,
+                )
 
     def metadata_xml(self, only: list[str] | None = None) -> str:
         """Generate <available_skills> XML for planner prompts."""

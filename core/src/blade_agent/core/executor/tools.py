@@ -1173,6 +1173,14 @@ def make_skill_search_tools(
     allowing agents to discover and inspect available skills.
     """
 
+    _SKILL_TREE_NOTE = (
+        "注意：此技能树基于各子技能在正文中首次被 [[引用]] 的顺序自动生成，"
+        "层级关系和排列顺序可能与技能设计者的原意不完全一致。"
+        "请结合技能正文内容认真理解每个子技能的实际作用和执行逻辑，"
+        "不要仅凭树状结构推断执行顺序或优先级。"
+        "标记为「已展开」的节点表示该技能已在树的其他位置完整展示过，不再重复展开。"
+    )
+
     async def search_skills_impl(args: dict, _history: list) -> str:
         query = args.get("query", args.get("desc", ""))
         if not query:
@@ -1197,20 +1205,27 @@ def make_skill_search_tools(
                 meta = registry.get(skill_name)
                 if meta.local:
                     content = registry.get_content(meta.name)
-                    return json.dumps(
-                        {
-                            "name": meta.name,
-                            "description": meta.description,
-                            "content": content,
-                        },
-                        ensure_ascii=False,
-                    )
+                    result = {
+                        "name": meta.name,
+                        "description": meta.description,
+                        "content": content,
+                    }
+                    skill_tree = registry.build_skill_tree(meta.name)
+                    if skill_tree:
+                        result["skill_tree"] = skill_tree
+                        result["skill_tree_note"] = _SKILL_TREE_NOTE
+                    return json.dumps(result, ensure_ascii=False)
             # Remote skill
             content = registry.fetch_remote_content(skill_name)
             if content:
-                return json.dumps(
-                    {"name": skill_name, "content": content}, ensure_ascii=False
-                )
+                # Pre-cache body so build_skill_tree doesn't re-fetch
+                registry.get_body(skill_name, prefetched_content=content)
+                result = {"name": skill_name, "content": content}
+                skill_tree = registry.build_skill_tree(skill_name, allow_remote=True)
+                if skill_tree:
+                    result["skill_tree"] = skill_tree
+                    result["skill_tree_note"] = _SKILL_TREE_NOTE
+                return json.dumps(result, ensure_ascii=False)
             return json.dumps(
                 {"error": f"Skill '{skill_name}' not found"}, ensure_ascii=False
             )
