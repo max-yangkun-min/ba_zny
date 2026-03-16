@@ -41,6 +41,7 @@ export function MessageList({
   const [showScrollBtn, setShowScrollBtn] = useState(false)
   const isNearBottomRef = useRef(true)
   const prevHasLivePlanningBlockRef = useRef(false)
+  const isMountRef = useRef(true)
   const rightPanelCollapsed = useUiStore((state) => state.rightPanelCollapsed)
   const toggleRightPanel = useUiStore((state) => state.toggleRightPanel)
   const setActiveRightTab = useUiStore((state) => state.setActiveRightTab)
@@ -61,6 +62,7 @@ export function MessageList({
       isNearBottomRef.current = true
       setShowScrollBtn(false)
       prevHasLivePlanningBlockRef.current = false
+      isMountRef.current = true
       prevSessionRef.current = sessionId
     }
   }, [sessionId])
@@ -156,6 +158,12 @@ export function MessageList({
     [renderBlocks],
   )
   useEffect(() => {
+    // Skip auto-open on initial render / session switch to avoid forcing tab switch on history hydration
+    if (isMountRef.current) {
+      isMountRef.current = false
+      prevHasLivePlanningBlockRef.current = hasLivePlanningBlock
+      return
+    }
     const shouldAutoOpen =
       hasLivePlanningBlock && isSessionActive && !prevHasLivePlanningBlockRef.current
     prevHasLivePlanningBlockRef.current = hasLivePlanningBlock

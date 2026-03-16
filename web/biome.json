@@ -1,10 +1,9 @@
 {
-  "$schema": "https://biomejs.dev/schemas/2.3.10/schema.json",
+  "$schema": "https://biomejs.dev/schemas/1.9.0/schema.json",
   "files": {
-    "ignoreUnknown": false,
-    "includes": ["**/*"],
-    "experimentalScannerIgnores": ["apps/web/dist/**"]
+    "ignore": ["apps/web/dist/**"]
   },
+  "organizeImports": { "enabled": true },
   "linter": {
     "enabled": true,
     "rules": {
