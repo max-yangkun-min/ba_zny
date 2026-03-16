@@ -24,7 +24,7 @@ export function CenterPanel() {
 
   return (
     <div className="flex h-full flex-col">
-      <TaskPanel sessionId={activeSessionId} />
+      <TaskPanel key={activeSessionId} sessionId={activeSessionId} />
       <ChatView sessionId={activeSessionId} />
     </div>
   )

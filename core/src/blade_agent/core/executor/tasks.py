@@ -30,6 +30,7 @@ class Task:
     depends_on: list[str] = field(default_factory=list)
     status: TaskStatus = TaskStatus.PENDING
     result_summary: str = ""
+    number: str = ""
 
     def is_blocked(self, done_ids: set[str]) -> bool:
         return bool(self.depends_on) and not all(
@@ -153,6 +154,7 @@ class TaskTracker:
                 goal=goal,
                 skills=skills,
                 depends_on=depends_on,
+                number=number_prefix,
             )
             self._tasks[tid] = task
             prev_child_at_parent[parent_prefix] = tid
@@ -312,6 +314,7 @@ class TaskTracker:
                 "depends_on": t.depends_on,
                 "status": t.status.value,
                 "result_summary": t.result_summary,
+                "number": t.number,
             }
             for t in self._tasks.values()
         ]

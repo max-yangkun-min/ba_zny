@@ -291,6 +291,7 @@ def make_sync_plan_tool(
                     goal=pt.goal,
                     skills=pt.skills,
                     depends_on=pt.depends_on,  # still uses temp IDs, resolved below
+                    number=pt.number,
                 )
             )
 
@@ -303,6 +304,7 @@ def make_sync_plan_tool(
                         goal=t.goal,
                         skills=t.skills,
                         depends_on=t.depends_on,
+                        number=t.number,
                     )
                 )
 

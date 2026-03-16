@@ -10,5 +10,6 @@ export const Task = type({
   depends_on: "string[]",
   status: TaskStatus,
   result_summary: "string",
+  number: "string",
 })
 export type Task = typeof Task.infer
