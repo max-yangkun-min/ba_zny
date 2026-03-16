@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass, field
 from enum import Enum
 
-_NUMBERED_LINE_RE = re.compile(r"^(\d+(?:\.\d+)*)\.\s+(.+)$")
+_NUMBERED_LINE_RE = re.compile(r"^(\d+(?:\.\d+)*)\.?\s+(.+)$")
 _FENCED_BLOCK_RE = re.compile(r"```(?:markdown)?\s*\n([\s\S]*?)```", re.IGNORECASE)
 
 
@@ -58,7 +58,14 @@ class TaskTracker:
 
     @staticmethod
     def _first_numbered_segment(text: str) -> list[str]:
-        """Return only the first contiguous block of numbered lines."""
+        """Return only the first contiguous block of numbered lines.
+
+        Skips non-numbered lines (headings, bullet points, blank lines,
+        horizontal rules) so that numbered items split across sections
+        are still collected.  Stops only when a numbering *reset* is
+        detected (a new ``1.`` after higher top-level numbers), which
+        signals a separate list such as a validation checklist.
+        """
         lines: list[str] = []
         started = False
         max_top_level = 0
@@ -68,20 +75,24 @@ class TaskTracker:
                 continue
             m = _NUMBERED_LINE_RE.match(line)
             if m:
-                top_level = int(m.group(1).split(".")[0])
-                # Detect numbering reset (a new "1." after higher numbers)
-                # — likely a different list (e.g. a validation checklist).
-                if started and top_level == 1 and max_top_level > 1:
+                number_prefix = m.group(1)
+                top_level = int(number_prefix.split(".")[0])
+                # Detect numbering reset: a new top-level "1." (no dots in
+                # prefix) appearing after higher top-level numbers signals a
+                # separate list.  Sub-items like "1.1.1" are never a reset.
+                if (
+                    started
+                    and "." not in number_prefix
+                    and top_level == 1
+                    and max_top_level > 1
+                ):
                     break
                 max_top_level = max(max_top_level, top_level)
                 lines.append(line)
                 started = True
                 continue
-            # Once started, stop only at section boundaries (headings or
-            # horizontal rules), not at descriptive content like bullet
-            # points between numbered items.
-            if started and (re.match(r"^#{1,6}\s", line) or re.match(r"^-{3,}$", line)):
-                break
+            # Skip non-numbered lines (headings, bullets, prose, rules)
+            # and keep scanning for more numbered items.
         return lines
 
     def _extract_plan_lines(self, plan_md: str) -> list[str]:
@@ -136,18 +147,28 @@ class TaskTracker:
             tid = f"task-{task_count}"
             prefix_to_tid[number_prefix] = tid
 
-            # Determine dependencies
+            # Determine dependencies.
+            # Walk up the ancestor chain to find the nearest known parent,
+            # so orphan items (e.g. "1.1.1" without a "1.1") still attach
+            # to the closest existing ancestor (e.g. "1").
             depends_on: list[str] = []
-            parent_prefix = (
+            parent_prefix: str | None = (
                 number_prefix.rsplit(".", 1)[0] if "." in number_prefix else None
             )
+            effective_parent: str | None = parent_prefix
+            while effective_parent and effective_parent not in prefix_to_tid:
+                effective_parent = (
+                    effective_parent.rsplit(".", 1)[0]
+                    if "." in effective_parent
+                    else None
+                )
             prev_sibling_tid = prev_child_at_parent.get(parent_prefix)
             if prev_sibling_tid:
                 depends_on.append(prev_sibling_tid)
-            elif parent_prefix:
-                parent_tid = prefix_to_tid.get(parent_prefix)
-                if parent_tid:
-                    depends_on.append(parent_tid)
+            elif effective_parent:
+                ancestor_tid = prefix_to_tid.get(effective_parent)
+                if ancestor_tid:
+                    depends_on.append(ancestor_tid)
 
             task = Task(
                 id=tid,

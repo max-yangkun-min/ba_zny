@@ -1089,6 +1089,27 @@ def make_builtin_tools(
 PLANNING_WRITE_ALLOWLIST = {"PLAN.md"}
 
 
+def _format_plan_parse_feedback(content: str) -> str:
+    """Parse PLAN.md content and return a feedback summary for the model."""
+    from blade_agent.core.executor.tasks import TaskTracker
+
+    tracker = TaskTracker()
+    tasks = tracker.load_from_plan_markdown(content)
+    if not tasks:
+        return (
+            "⚠ 未能从 PLAN.md 中解析出任何任务步骤。请检查格式：\n"
+            "- 使用层级编号（末尾点号可选）: 1. / 1.1 / 1.1.1\n"
+            "- 用 [[技能名称]] 引用技能\n"
+            "- 每行一个编号项，编号后接空格和步骤描述"
+        )
+    lines = [f"解析结果: 共识别 {len(tasks)} 个任务步骤"]
+    for t in tasks:
+        skills_str = f" [[{']], [['.join(t.skills)}]]" if t.skills else ""
+        dep_str = f" (depends_on: {', '.join(t.depends_on)})" if t.depends_on else ""
+        lines.append(f"  {t.id}: {t.goal}{skills_str}{dep_str}")
+    return "\n".join(lines)
+
+
 def make_planning_tools(
     registry: SkillRegistry,
     skills_path: Path,
@@ -1130,7 +1151,20 @@ def make_planning_tools(
             resolved.resolve().relative_to(sandbox_root.resolve())
         except ValueError:
             return f"错误: 规划模式下不允许写入沙箱外的文件: {file_path}"
-        return await original_write(args, history)
+        result = await original_write(args, history)
+
+        # Parse the written PLAN.md and append feedback so the model
+        # can see whether its plan was parsed correctly.
+        # Only append feedback when write succeeded and content is a string.
+        content = args.get("content", "")
+        if (
+            basename == "PLAN.md"
+            and isinstance(content, str)
+            and not result.startswith("错误")
+        ):
+            result += "\n\n" + _format_plan_parse_feedback(content)
+
+        return result
 
     builtin_impls["Write"] = restricted_write_impl
 

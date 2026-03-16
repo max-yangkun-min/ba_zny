@@ -1,9 +1,17 @@
 import type { PlanNode, PlanVariant } from "./types"
 
-const NUMBERED_LINE_RE = /^(\d+(?:\.\d+)*)\.\s+(.+)$/
+const NUMBERED_LINE_RE = /^(\d+(?:\.\d+)*)\.?\s+(.+)$/
 const FENCED_BLOCK_RE = /```(?:markdown)?\s*\n([\s\S]*?)```/gi
 
-/** Return only the first contiguous block of numbered lines from text. */
+/**
+ * Return only the first contiguous block of numbered lines from text.
+ *
+ * Skips non-numbered lines (headings, bullet points, blank lines,
+ * horizontal rules) so that numbered items split across sections are
+ * still collected.  Stops only when a numbering *reset* is detected
+ * (a new "1." after higher top-level numbers), which signals a
+ * separate list such as a validation checklist.
+ */
 function firstNumberedSegment(text: string): string[] {
   const lines: string[] = []
   let started = false
@@ -14,18 +22,18 @@ function firstNumberedSegment(text: string): string[] {
     if (!line) continue
     const m = line.match(NUMBERED_LINE_RE)
     if (m) {
-      const topLevel = Number.parseInt(m[1], 10)
-      // Detect numbering reset (a new "1." after higher numbers) — likely a
-      // different list in the same document (e.g. a validation checklist).
-      if (started && topLevel === 1 && maxTopLevel > 1) break
+      const numberPrefix = m[1]
+      const topLevel = Number.parseInt(numberPrefix, 10)
+      // Detect numbering reset: a new top-level "1." (no dots in prefix)
+      // appearing after higher top-level numbers signals a separate list.
+      // Sub-items like "1.1.1" are never a reset.
+      if (started && !numberPrefix.includes(".") && topLevel === 1 && maxTopLevel > 1) break
       maxTopLevel = Math.max(maxTopLevel, topLevel)
       lines.push(line)
       started = true
-      continue
     }
-    // Once started, stop only at section boundaries (headings or horizontal rules),
-    // not at descriptive content like bullet points between numbered items.
-    if (started && (/^#{1,6}\s/.test(line) || /^-{3,}$/.test(line))) break
+    // Skip non-numbered lines (headings, bullets, prose, rules)
+    // and keep scanning for more numbered items.
   }
 
   return lines
@@ -83,11 +91,17 @@ export function parsePlanTree(markdown: string): PlanVariant[] {
 
     prefixToNode.set(numberPrefix, node)
 
-    // Find parent by removing last segment (e.g. "1.1.2" -> "1.1")
+    // Find parent by removing last segment (e.g. "1.1.2" -> "1.1").
+    // Walk up the ancestor chain so orphan items (e.g. "1.1.1" without
+    // a "1.1") attach to the closest existing ancestor (e.g. "1").
     const lastDot = numberPrefix.lastIndexOf(".")
     if (lastDot !== -1) {
-      const parentPrefix = numberPrefix.substring(0, lastDot)
-      const parent = prefixToNode.get(parentPrefix)
+      let ancestor: string | null = numberPrefix.substring(0, lastDot)
+      while (ancestor && !prefixToNode.has(ancestor)) {
+        const dot = ancestor.lastIndexOf(".")
+        ancestor = dot !== -1 ? ancestor.substring(0, dot) : null
+      }
+      const parent = ancestor ? prefixToNode.get(ancestor) : undefined
       if (parent) {
         parent.children.push(node)
       } else {
