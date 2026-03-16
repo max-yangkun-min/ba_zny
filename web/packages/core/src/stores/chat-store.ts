@@ -4,6 +4,22 @@ import type { ChatMessage, MessageContent, ToolCallInfo } from "../schemas/messa
 
 type MsgInternal = ChatMessage & { _pending?: boolean; _turnIdx?: number }
 
+/** Normalize tool call from OpenAI format { function: { name, arguments } } to flat { name, arguments }. */
+function normalizeToolCall(
+  tc: ToolCallInfo & { function?: { name: string; arguments: string } },
+): ToolCallInfo {
+  if (tc.function) {
+    return {
+      id: tc.id,
+      name: tc.function.name,
+      arguments: tc.function.arguments,
+      result: tc.result,
+      status: tc.status,
+    }
+  }
+  return tc
+}
+
 interface LlmResponseData {
   role: string
   content?: MessageContent | null
@@ -273,7 +289,11 @@ export const useChatStore = create<ChatState>()((set) => ({
       withMsgs(
         state,
         sessionId,
-        msgs.map((msg) => ({ ...msg, content: normalizeMessageContent(msg.content) })),
+        msgs.map((msg) => ({
+          ...msg,
+          content: normalizeMessageContent(msg.content),
+          tool_calls: msg.tool_calls?.map((tc) => normalizeToolCall(tc)),
+        })),
       ),
     )
   },
