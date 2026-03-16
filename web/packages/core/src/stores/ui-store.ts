@@ -10,11 +10,14 @@ export interface PreviewTarget {
   oldContent?: string
 }
 
+export type ActiveRightTab = "background" | "skills" | "plan" | "preview"
+
 interface UiState {
   leftPanelSize: number
   rightPanelSize: number
   leftPanelCollapsed: boolean
   rightPanelCollapsed: boolean
+  activeRightTab: ActiveRightTab
   /** All open artifact tabs */
   artifacts: PreviewTarget[]
   /** Index of the active tab (-1 if none) */
@@ -25,6 +28,7 @@ interface UiState {
   setRightPanelSize: (size: number) => void
   toggleLeftPanel: () => void
   toggleRightPanel: () => void
+  setActiveRightTab: (tab: ActiveRightTab) => void
   /** Add or update an artifact tab (matched by title). Opens the panel automatically. */
   pushArtifact: (target: PreviewTarget) => void
   /** Switch to a tab by index */
@@ -43,6 +47,7 @@ export const useUiStore = create<UiState>()((set) => ({
   rightPanelSize: 25,
   leftPanelCollapsed: false,
   rightPanelCollapsed: false,
+  activeRightTab: "background",
   artifacts: [],
   activeArtifactIndex: -1,
   theme: "system",
@@ -51,6 +56,7 @@ export const useUiStore = create<UiState>()((set) => ({
   setRightPanelSize: (size) => set({ rightPanelSize: size }),
   toggleLeftPanel: () => set((s) => ({ leftPanelCollapsed: !s.leftPanelCollapsed })),
   toggleRightPanel: () => set((s) => ({ rightPanelCollapsed: !s.rightPanelCollapsed })),
+  setActiveRightTab: (tab) => set({ activeRightTab: tab }),
 
   pushArtifact: (target) =>
     set((s) => {
@@ -60,10 +66,20 @@ export const useUiStore = create<UiState>()((set) => ({
         // Update existing tab
         const updated = [...s.artifacts]
         updated[existing] = target
-        return { artifacts: updated, activeArtifactIndex: existing, rightPanelCollapsed: false }
+        return {
+          artifacts: updated,
+          activeArtifactIndex: existing,
+          rightPanelCollapsed: false,
+          activeRightTab: "preview",
+        }
       }
       const next = [...s.artifacts, target]
-      return { artifacts: next, activeArtifactIndex: next.length - 1, rightPanelCollapsed: false }
+      return {
+        artifacts: next,
+        activeArtifactIndex: next.length - 1,
+        rightPanelCollapsed: false,
+        activeRightTab: "preview",
+      }
     }),
 
   setActiveArtifact: (index) => set({ activeArtifactIndex: index }),
@@ -89,7 +105,12 @@ export const useUiStore = create<UiState>()((set) => ({
         return { artifacts: [], activeArtifactIndex: -1 }
       }
       // Push as single artifact
-      return { artifacts: [target], activeArtifactIndex: 0, rightPanelCollapsed: false }
+      return {
+        artifacts: [target],
+        activeArtifactIndex: 0,
+        rightPanelCollapsed: false,
+        activeRightTab: "preview",
+      }
     }),
 
   setTheme: (theme) => set({ theme }),

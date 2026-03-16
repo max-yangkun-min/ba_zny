@@ -1,20 +1,25 @@
-import { useSessionStore, useUiStore } from "@agent/core"
-import { useState } from "react"
+import {
+  type ActiveRightTab,
+  getSocket,
+  useChatStore,
+  useSessionStore,
+  useSkills,
+  useUiStore,
+} from "@agent/core"
+import { extractLatestPlanMessages, PlanVisualization } from "@agent/core/plan"
+import { useCallback, useMemo } from "react"
 import { PreviewPanel } from "../preview/PreviewPanel"
-import { ActivityPanel } from "../runtime/ActivityPanel"
 import { BackgroundTaskPanel } from "../runtime/BackgroundTaskPanel"
 import { SkillBrowser } from "../skill/SkillBrowser"
 
-type TabId = "activity" | "background" | "skills" | "preview"
-
-const TABS: [TabId, string][] = [
-  ["activity", "活动日志"],
+const TABS: [ActiveRightTab, string][] = [
   ["background", "后台任务"],
   ["skills", "技能"],
+  ["plan", "规划"],
   ["preview", "预览"],
 ]
 
-function TabBar({ tab, setTab }: { tab: TabId; setTab: (t: TabId) => void }) {
+function TabBar({ tab, setTab }: { tab: ActiveRightTab; setTab: (tab: ActiveRightTab) => void }) {
   return (
     <div className="grid grid-cols-4 border-b border-[hsl(var(--border))]">
       {TABS.map(([id, label]) => (
@@ -36,8 +41,9 @@ function TabBar({ tab, setTab }: { tab: TabId; setTab: (t: TabId) => void }) {
 }
 
 export function RightPanel() {
-  const [tab, setTab] = useState<TabId>("activity")
   const activeSessionId = useSessionStore((s) => s.activeSessionId)
+  const tab = useUiStore((s) => s.activeRightTab)
+  const setTab = useUiStore((s) => s.setActiveRightTab)
   const artifacts = useUiStore((s) => s.artifacts)
   const activeIndex = useUiStore((s) => s.activeArtifactIndex)
   const target = artifacts[activeIndex] ?? null
@@ -54,11 +60,11 @@ export function RightPanel() {
           </div>
         ) : (
           <>
-            {tab === "activity" && activeSessionId && <ActivityPanel sessionId={activeSessionId} />}
             {tab === "background" && activeSessionId && (
               <BackgroundTaskPanel sessionId={activeSessionId} />
             )}
             {tab === "skills" && <SkillBrowser />}
+            {tab === "plan" && activeSessionId && <PlanTab sessionId={activeSessionId} />}
             {tab === "preview" &&
               (target ? (
                 <PreviewPanel artifacts={artifacts} activeIndex={activeIndex} />
@@ -70,6 +76,51 @@ export function RightPanel() {
           </>
         )}
       </div>
+    </div>
+  )
+}
+
+function PlanTab({ sessionId }: { sessionId: string }) {
+  const messages = useChatStore((state) => state.messages[sessionId] ?? [])
+  const sessionStatus = useSessionStore(
+    (state) => state.sessions.find((session) => session.id === sessionId)?.status,
+  )
+  const mode = useSessionStore((state) => state.modes[sessionId] ?? "planning")
+  const isStreaming = useChatStore((state) => state.isStreaming[sessionId] ?? false)
+  const allSkills = useSkills()
+
+  const planMessages = useMemo(() => extractLatestPlanMessages(messages), [messages])
+  const allSkillNames = useMemo(() => allSkills.map((skill) => skill.name), [allSkills])
+
+  const onAnswer = useCallback(
+    (message: string) => {
+      getSocket().send(sessionId, message, mode)
+    },
+    [mode, sessionId],
+  )
+
+  if (planMessages.length === 0) {
+    return (
+      <div className="flex h-full items-center justify-center px-6 text-sm text-[hsl(var(--muted-foreground))]">
+        <p>当前会话暂无规划内容</p>
+      </div>
+    )
+  }
+
+  return (
+    <div className="h-full overflow-y-auto p-4">
+      <PlanVisualization
+        messages={planMessages}
+        autoPlay={
+          sessionStatus === "created" ||
+          sessionStatus === "running" ||
+          sessionStatus === "waiting_for_input"
+        }
+        allSkillNames={allSkillNames}
+        onAnswer={onAnswer}
+        sessionStatus={sessionStatus}
+        isStreaming={isStreaming}
+      />
     </div>
   )
 }

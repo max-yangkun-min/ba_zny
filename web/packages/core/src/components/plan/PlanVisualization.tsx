@@ -1,6 +1,5 @@
 import { BookOpen, BrainCircuit, ChevronDown, FastForward, GitBranch, Search } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
-import { createPortal } from "react-dom"
 import { Streamdown } from "streamdown"
 import { getTextContent } from "../../lib/chat"
 import { cn } from "../../lib/utils"
@@ -21,7 +20,6 @@ interface Props {
   onAnswer?: (answer: string) => void
   sessionStatus?: string
   isStreaming?: boolean
-  onConfirmPlan?: (action: "execute" | "revise", text?: string) => void
 }
 
 const PHASE_LABELS: { key: Phase; label: string; icon: typeof Search }[] = [
@@ -45,7 +43,6 @@ export function PlanVisualization({
   onAnswer,
   sessionStatus,
   isStreaming = false,
-  onConfirmPlan,
 }: Props) {
   // Extract assistant text content for the scrollable log
   const assistantTexts = useMemo(() => {
@@ -84,9 +81,6 @@ export function PlanVisualization({
     !isStreaming &&
     data.lastPauseTool === "AskUserQuestion" &&
     onAnswer
-  const showConfirmPlan =
-    isWaitingForInput && !isStreaming && data.lastPauseTool === "ExitPlanMode" && onConfirmPlan
-
   // Which phase tab the user is viewing (null = follow the animation)
   const [viewOverride, setViewOverride] = useState<number | null>(null)
 
@@ -262,16 +256,6 @@ export function PlanVisualization({
                 active={viewIdx === 2}
               />
             </div>
-
-            {showAskQuestion && (
-              <PlanOverlay>
-                <AskUserQuestionBlock
-                  data={latestAskQuestion.data}
-                  answered={false}
-                  onAnswer={onAnswer}
-                />
-              </PlanOverlay>
-            )}
           </div>
         </>
       )}
@@ -281,11 +265,17 @@ export function PlanVisualization({
         <AskUserQuestionBlock data={latestAskQuestion.data} answered={false} onAnswer={onAnswer} />
       )}
 
-      {showConfirmPlan && <ConfirmPlanContent waiting={true} onConfirmPlan={onConfirmPlan} />}
+      {hasPhaseData && showAskQuestion && (
+        <AskUserQuestionBlock data={latestAskQuestion.data} answered={false} onAnswer={onAnswer} />
+      )}
 
       {/* Assistant planning log */}
       {(assistantTexts.length > 0 || visibleReads.length > 0) && (
-        <PlanningLog texts={assistantTexts} readFiles={visibleReads} />
+        <PlanningLog
+          texts={assistantTexts}
+          readFiles={visibleReads}
+          defaultExpanded={!isComplete}
+        />
       )}
     </div>
   )
@@ -294,16 +284,19 @@ export function PlanVisualization({
 function PlanningLog({
   texts,
   readFiles,
+  defaultExpanded,
 }: {
   texts: string[]
   readFiles: PlanData["readFiles"]
+  defaultExpanded: boolean
 }) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const prevLenRef = useRef(0)
-  const [expanded, setExpanded] = useState(true)
+  const [manualExpanded, setManualExpanded] = useState<boolean | null>(null)
   // Per-message collapse state (default: last message open, rest closed)
   const [collapsedMap, setCollapsedMap] = useState<Record<number, boolean>>({})
   const totalItems = texts.length + readFiles.length
+  const expanded = manualExpanded ?? defaultExpanded
 
   const isCollapsed = (i: number) => collapsedMap[i] ?? i < texts.length - 1
   const toggleMsg = (i: number) => setCollapsedMap((m) => ({ ...m, [i]: !isCollapsed(i) }))
@@ -326,7 +319,7 @@ function PlanningLog({
     <div className="flex flex-col gap-1.5 border-t border-[hsl(var(--border))] pt-3">
       <button
         type="button"
-        onClick={() => setExpanded((v) => !v)}
+        onClick={() => setManualExpanded((value) => (value == null ? !defaultExpanded : !value))}
         className="flex items-center gap-1.5 text-[11px] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))] transition-colors"
       >
         <BrainCircuit size={12} />
@@ -390,90 +383,6 @@ function PlanningLog({
           ))}
         </div>
       )}
-    </div>
-  )
-}
-
-function PlanOverlay({ children }: { children: React.ReactNode }) {
-  return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto overscroll-y-contain bg-black/60 p-6 backdrop-blur-md">
-      {children}
-    </div>,
-    document.body,
-  )
-}
-
-function ConfirmPlanContent({
-  waiting,
-  onConfirmPlan,
-}: {
-  waiting: boolean
-  onConfirmPlan?: (action: "execute" | "revise", text?: string) => void
-}) {
-  const [text, setText] = useState("")
-  const trimmed = text.trim()
-
-  // Reset text when panel becomes active again (e.g., after a revise round)
-  const prevWaiting = useRef(waiting)
-  useEffect(() => {
-    if (waiting && !prevWaiting.current) {
-      setText("")
-    }
-    prevWaiting.current = waiting
-  }, [waiting])
-
-  const submitRevise = () => {
-    if (!waiting || !trimmed) return
-    onConfirmPlan?.("revise", trimmed)
-  }
-
-  return (
-    <div className="w-full max-w-md rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 shadow-2xl">
-      <div className="mb-4">
-        <div className="text-base font-medium text-[hsl(var(--foreground))]">计划已生成</div>
-      </div>
-      <div className="space-y-3">
-        <button
-          type="button"
-          disabled={!waiting}
-          onClick={() => waiting && onConfirmPlan?.("execute")}
-          className={cn(
-            "w-full rounded-lg border px-3 py-2.5 text-left text-sm font-medium transition-all",
-            waiting
-              ? "border-[hsl(var(--primary)/0.4)] bg-[hsl(var(--primary)/0.08)] text-[hsl(var(--foreground))] hover:border-[hsl(var(--primary)/0.7)] hover:bg-[hsl(var(--primary)/0.12)]"
-              : "cursor-default border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] opacity-60",
-          )}
-        >
-          开始执行
-        </button>
-        <div
-          className={cn(
-            "rounded-lg border px-3 py-2.5",
-            waiting ? "border-[hsl(var(--border))]" : "border-[hsl(var(--border))] opacity-60",
-          )}
-        >
-          <div className="mb-2 text-xs text-[hsl(var(--muted-foreground))]">
-            有不同意见？请输入修改建议
-          </div>
-          <textarea
-            value={text}
-            disabled={!waiting}
-            onChange={(event) => setText(event.target.value)}
-            placeholder="输入修改建议..."
-            className="min-h-20 w-full resize-y bg-transparent text-sm text-[hsl(var(--foreground))] outline-none placeholder:text-[hsl(var(--muted-foreground)/0.6)]"
-          />
-          <div className="mt-3 flex justify-end">
-            <button
-              type="button"
-              disabled={!waiting || !trimmed}
-              onClick={submitRevise}
-              className="rounded-lg bg-[hsl(var(--primary))] px-3 py-1.5 text-xs font-semibold text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90 disabled:opacity-25"
-            >
-              提交修改意见
-            </button>
-          </div>
-        </div>
-      </div>
     </div>
   )
 }

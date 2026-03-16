@@ -1,9 +1,9 @@
 import { ChevronDown, Lightbulb, MessageSquare } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { useSkills } from "../../hooks/use-skills"
 import { getTextContent, groupMessagesByLoop } from "../../lib/chat"
 import type { ChatMessage } from "../../schemas/message"
-import { PlanVisualization } from "../plan/PlanVisualization"
+import { useUiStore } from "../../stores/ui-store"
+import { PlanSummaryCard } from "../plan/PlanSummaryCard"
 import { parsePlanMessages } from "../plan/parse-plan-messages"
 import { MessageBubble } from "./MessageBubble"
 
@@ -40,6 +40,10 @@ export function MessageList({
   const containerRef = useRef<HTMLDivElement>(null)
   const [showScrollBtn, setShowScrollBtn] = useState(false)
   const isNearBottomRef = useRef(true)
+  const prevHasLivePlanningBlockRef = useRef(false)
+  const rightPanelCollapsed = useUiStore((state) => state.rightPanelCollapsed)
+  const toggleRightPanel = useUiStore((state) => state.toggleRightPanel)
+  const setActiveRightTab = useUiStore((state) => state.setActiveRightTab)
 
   const checkScroll = useCallback(() => {
     const el = containerRef.current
@@ -56,6 +60,7 @@ export function MessageList({
     if (prevSessionRef.current !== sessionId) {
       isNearBottomRef.current = true
       setShowScrollBtn(false)
+      prevHasLivePlanningBlockRef.current = false
       prevSessionRef.current = sessionId
     }
   }, [sessionId])
@@ -71,10 +76,6 @@ export function MessageList({
     bottomRef.current?.scrollIntoView({ behavior: "smooth" })
     setShowScrollBtn(false)
   }
-
-  // Fetch all skill names for plan visualization word cloud
-  const allSkills = useSkills()
-  const allSkillNames = useMemo(() => allSkills.map((s) => s.name), [allSkills])
 
   // Only animate when we KNOW the session is actively running; default to no-animation
   const isSessionActive =
@@ -150,6 +151,29 @@ export function MessageList({
     return blocks
   }, [messages])
 
+  const hasLivePlanningBlock = useMemo(
+    () => renderBlocks.some((block) => block.type === "planning_phase" && !block.closed),
+    [renderBlocks],
+  )
+  useEffect(() => {
+    const shouldAutoOpen =
+      hasLivePlanningBlock && isSessionActive && !prevHasLivePlanningBlockRef.current
+    prevHasLivePlanningBlockRef.current = hasLivePlanningBlock
+
+    if (!shouldAutoOpen) return
+
+    if (rightPanelCollapsed) {
+      toggleRightPanel()
+    }
+    setActiveRightTab("plan")
+  }, [
+    hasLivePlanningBlock,
+    isSessionActive,
+    rightPanelCollapsed,
+    setActiveRightTab,
+    toggleRightPanel,
+  ])
+
   return (
     <div
       ref={containerRef}
@@ -180,14 +204,11 @@ export function MessageList({
                   planData.lastPauseTool != null
                 return hasPlanData ? (
                   <div key={block.key} className="msg-animate">
-                    <PlanVisualization
+                    <PlanSummaryCard
                       messages={block.messages}
-                      autoPlay={isSessionActive}
-                      allSkillNames={allSkillNames}
-                      onAnswer={block.closed ? undefined : onAnswer}
                       sessionStatus={sessionStatus}
                       isStreaming={isStreaming}
-                      onConfirmPlan={block.closed ? undefined : onConfirmPlan}
+                      onConfirmPlan={onConfirmPlan}
                     />
                   </div>
                 ) : (
