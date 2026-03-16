@@ -25,16 +25,13 @@ EXECUTOR_SYSTEM_PROMPT = """\
 
 - 不要在开场时调用任何工具来"检查状态"，只在确实需要信息时才调用
 - 任务追踪由你负责，子智能体不创建或更新任务
-- 下方 <available_skills> 是自动匹配的候选技能，不一定都需要使用
 
 ## 工作流程
 
-1. 理解用户意图，参考 <available_skills> 了解候选技能
-2. 如果需要搜索更多技能，使用 search_skills 和 get_skill_content
+1. 理解用户意图
+2. 如果需要搜索技能，使用 search_skills 和 get_skill_content
 3. 使用 Agent 执行各技能，TaskUpdate 追踪状态
-4. 全部完成后，汇总结果回复用户
-
-{matched_skills_section}"""
+4. 全部完成后，汇总结果回复用户"""
 
 
 PLANNING_MODE_CONSTRAINT = """\
@@ -83,30 +80,6 @@ CHILD_SYSTEM_PROMPT = """\
 - 不要偏离被分配的技能范围
 - 如果信息不足，基于已有上下文做出合理假设并继续执行，不要中断
 - 执行完成后输出清晰的结果摘要"""
-
-
-def build_system_prompt(matched_skills: list[dict[str, str]]) -> str:
-    """Build executor system prompt with matched skills injected.
-
-    Args:
-        matched_skills: list of {"name": ..., "description": ...}
-    """
-    if not matched_skills:
-        section = (
-            "<available_skills>\n"
-            "<!-- 未匹配到相关技能。请根据用户意图直接回答或使用通用能力。 -->\n"
-            "</available_skills>"
-        )
-    else:
-        lines = ["<available_skills>"]
-        for s in matched_skills:
-            lines.append("  <skill>")
-            lines.append(f"    <name>{s['name']}</name>")
-            lines.append(f"    <description>{s['description']}</description>")
-            lines.append("  </skill>")
-        lines.append("</available_skills>")
-        section = "\n".join(lines)
-    return EXECUTOR_SYSTEM_PROMPT.replace("{matched_skills_section}", section)
 
 
 def _resolve_path(file_path: str, sandbox_root: Path) -> Path:

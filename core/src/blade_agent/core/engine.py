@@ -22,8 +22,8 @@ from .entries import (
     _now,
 )
 from .executor.tools import (
+    EXECUTOR_SYSTEM_PROMPT,
     PLANNING_MODE_CONSTRAINT,
-    build_system_prompt,
     make_bash_tools,
     make_builtin_tools,
     make_planning_tools,
@@ -407,7 +407,7 @@ class Engine:
                             {"type": "text", "text": constraint}
                         ] + content
                 # Use base system prompt (same as execution mode, without matched skills)
-                system_prompt = build_system_prompt([])
+                system_prompt = EXECUTOR_SYSTEM_PROMPT
             else:
                 # Execution mode: full tool set
                 builtin_defs, builtin_impls = make_builtin_tools(
@@ -454,12 +454,7 @@ class Engine:
                     **skill_impls,
                 }
 
-                matched_skills_raw = self._registry.search(message, top_k=5)
-                matched_skills_info = [
-                    {"name": s.name, "description": s.description[:100]}
-                    for s in matched_skills_raw
-                ]
-                system_prompt = build_system_prompt(matched_skills_info)
+                system_prompt = EXECUTOR_SYSTEM_PROMPT
 
             turn_offset = self._turn_counters.get(session_id, 0)
             self._running_task = asyncio.current_task()
