@@ -1,6 +1,7 @@
 import type { PlanNode, PlanVariant } from "./types"
 
 const NUMBERED_LINE_RE = /^(\d+(?:\.\d+)*)\.?\s+(.+)$/
+const HEADING_PREFIX_RE = /^#{1,6}\s+/
 const FENCED_BLOCK_RE = /```(?:markdown)?\s*\n([\s\S]*?)```/gi
 
 /**
@@ -18,9 +19,21 @@ function firstNumberedSegment(text: string): string[] {
   let maxTopLevel = 0
 
   for (const rawLine of text.split("\n")) {
-    const line = rawLine.trim()
+    let line = rawLine.trim()
     if (!line) continue
-    const m = line.match(NUMBERED_LINE_RE)
+    // Try matching directly, then retry after stripping heading prefix
+    // so that "### 1.1 text [[skill]]" is treated as "1.1 text [[skill]]".
+    // Only accept multi-level prefixes (containing ".") from headings to
+    // avoid false positives like "## 1. 目标概述" or "## 2026.03 发布".
+    let m = line.match(NUMBERED_LINE_RE)
+    if (!m && line.startsWith("#")) {
+      const stripped = line.replace(HEADING_PREFIX_RE, "").replace(/\s*#+$/, "")
+      const m2 = stripped.match(NUMBERED_LINE_RE)
+      if (m2?.[1].includes(".")) {
+        m = m2
+        line = stripped
+      }
+    }
     if (m) {
       const numberPrefix = m[1]
       const topLevel = Number.parseInt(numberPrefix, 10)

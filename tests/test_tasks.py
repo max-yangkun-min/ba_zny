@@ -476,15 +476,93 @@ def test_parse_tmp_md_full_document():
     assert "查询地形基础数据" in goals
     assert "定义阶段目标" in goals
 
-    # 5 overview + 6 sub-items (1.1.1, 1.1.2, 1.2.1, 1.2.2, 2.1.1, 2.1.2) = 11
-    # Note: ### 1.1 / ### 1.2 / ### 2.1 are markdown headings, not numbered items
-    assert len(tasks) == 11
+    # 5 overview + 3 heading-numbered (1.1, 1.2, 2.1) + 6 sub-items = 14
+    # ### 1.1 / ### 1.2 / ### 2.1 headings are now parsed as numbered items
+    assert len(tasks) == 14
 
-    # Skill extraction works on items without trailing dot
+    # Skill extraction works on items and heading-numbered items
     skill_tasks = [t for t in tasks if t.skills]
     skill_names = {s for t in skill_tasks for s in t.skills}
     assert "战场全局概览获取" in skill_names
     assert "部队位置信息获取" in skill_names
+    # Skills from heading-numbered items (### 1.1 text [[skill]])
+    assert "战场态势获取" in skill_names
+    assert "地形分析" in skill_names
+
+
+def test_parse_heading_numbered_items():
+    """Heading lines like '### 1.1 text [[skill]]' are parsed as numbered items."""
+    plan_md = """\
+## 第一阶段
+
+### 1.1 战场态势获取 [[战场态势获取]]
+1.1.1 收集地理信息
+1.1.2 获取气象数据
+
+### 1.2 任务分析 [[任务分析]]
+1.2.1 解析作战意图
+
+## 第二阶段
+
+### 2.1 方案拟制
+2.1.1 定义阶段目标
+"""
+    tracker = TaskTracker()
+    tasks = tracker.load_from_plan_markdown(plan_md)
+
+    goals = [t.goal for t in tasks]
+    # Heading-numbered items are parsed
+    assert "战场态势获取" in goals
+    assert "任务分析" in goals
+    assert "方案拟制" in goals
+
+    # Total: 3 heading-numbered + 4 sub-items = 7
+    assert len(tasks) == 7
+
+    # 1.1.1 should depend on parent 1.1 (now parsed from heading)
+    task_1_1_1 = next(t for t in tasks if t.goal == "收集地理信息")
+    task_1_1 = next(t for t in tasks if t.goal == "战场态势获取")
+    assert task_1_1_1.depends_on == [task_1_1.id]
+
+    # Skills from headings are extracted
+    assert task_1_1.skills == ["战场态势获取"]
+    task_1_2 = next(t for t in tasks if t.goal == "任务分析")
+    assert task_1_2.skills == ["任务分析"]
+
+
+def test_parse_heading_single_level_not_matched():
+    """Top-level heading numbers like '## 1. 目标' are NOT parsed as task items."""
+    plan_md = """\
+## 1. 目标概述
+## 2. 执行步骤
+
+2.1 实施任务 [[任务执行]]
+2.1.1 收集数据
+"""
+    tracker = TaskTracker()
+    tasks = tracker.load_from_plan_markdown(plan_md)
+
+    goals = [t.goal for t in tasks]
+    # Headings with single-level numbers must NOT become tasks
+    assert "目标概述" not in goals
+    assert "执行步骤" not in goals
+    # Multi-level heading "2.1" IS parsed
+    assert "实施任务" in goals
+    assert len(tasks) == 2
+
+
+def test_parse_heading_atx_closing_stripped():
+    """ATX closing markers like '### 1.1 text ###' are stripped from goal."""
+    plan_md = """\
+### 1.1 战场态势获取 [[战场态势获取]] ###
+1.1.1 收集信息
+"""
+    tracker = TaskTracker()
+    tasks = tracker.load_from_plan_markdown(plan_md)
+
+    task_1_1 = next(t for t in tasks if t.skills == ["战场态势获取"])
+    assert "###" not in task_1_1.goal
+    assert task_1_1.goal == "战场态势获取"
 
 
 def test_parse_orphan_nested_items_depend_on_nearest_ancestor():

@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 _NUMBERED_LINE_RE = re.compile(r"^(\d+(?:\.\d+)*)\.?\s+(.+)$")
+_HEADING_PREFIX_RE = re.compile(r"^#{1,6}\s+")
 _FENCED_BLOCK_RE = re.compile(r"```(?:markdown)?\s*\n([\s\S]*?)```", re.IGNORECASE)
 
 
@@ -73,7 +74,18 @@ class TaskTracker:
             line = raw_line.strip()
             if not line:
                 continue
+            # Try matching directly, then retry after stripping heading prefix
+            # so that "### 1.1 text [[skill]]" is treated as "1.1 text [[skill]]".
+            # Only accept multi-level prefixes (containing ".") from headings to
+            # avoid false positives like "## 1. 目标概述" or "## 2026.03 发布".
             m = _NUMBERED_LINE_RE.match(line)
+            if not m and line.startswith("#"):
+                stripped = _HEADING_PREFIX_RE.sub("", line).rstrip(" #")
+                m = _NUMBERED_LINE_RE.match(stripped)
+                if m and "." in m.group(1):
+                    line = stripped
+                else:
+                    m = None
             if m:
                 number_prefix = m.group(1)
                 top_level = int(number_prefix.split(".")[0])
