@@ -56,11 +56,18 @@ export function SkillDiscovery({
   return (
     <div
       className={cn(
-        "flex flex-col items-center gap-6 transition-opacity duration-500",
+        "flex h-full flex-col gap-6 transition-opacity duration-500",
         active ? "opacity-100" : "pointer-events-none opacity-0",
       )}
     >
-      <div className="flex max-h-[260px] flex-wrap items-center justify-center gap-x-4 gap-y-3 overflow-y-auto px-6 py-6">
+      <div className="flex shrink-0 max-w-md self-center flex-col items-center gap-2.5 rounded-2xl border border-[hsl(var(--primary)/0.4)] bg-[hsl(var(--primary)/0.08)] px-6 py-5 text-center shadow-lg shadow-[hsl(var(--primary)/0.1)]">
+        <Sparkles size={20} className="text-[hsl(var(--primary))]" />
+        <p className="break-words text-[15px] leading-relaxed text-[hsl(var(--foreground))]">
+          {intent}
+        </p>
+      </div>
+
+      <div className="flex min-h-0 flex-1 flex-wrap content-start items-start justify-center gap-x-4 gap-y-3 overflow-y-auto px-6 pb-6">
         {cloudItems.map((item) => {
           if (item.isSearch && item.isSelected) {
             return (
@@ -98,13 +105,6 @@ export function SkillDiscovery({
             </span>
           )
         })}
-      </div>
-
-      <div className="flex max-w-md flex-col items-center gap-2.5 rounded-2xl border border-[hsl(var(--primary)/0.4)] bg-[hsl(var(--primary)/0.08)] px-6 py-5 text-center shadow-lg shadow-[hsl(var(--primary)/0.1)]">
-        <Sparkles size={20} className="text-[hsl(var(--primary))]" />
-        <p className="break-words text-[15px] leading-relaxed text-[hsl(var(--foreground))]">
-          {intent}
-        </p>
       </div>
     </div>
   )
