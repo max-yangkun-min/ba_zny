@@ -1301,7 +1301,7 @@ def make_skill_search_tools(
                 # Pre-cache body so build_skill_tree doesn't re-fetch
                 registry.get_body(skill_name, prefetched_content=content)
                 result = {"name": skill_name, "content": content}
-                skill_tree = registry.build_skill_tree(skill_name, allow_remote=True)
+                skill_tree = registry.build_skill_tree(skill_name)
                 if skill_tree:
                     result["skill_tree"] = skill_tree
                     result["skill_tree_note"] = _SKILL_TREE_NOTE

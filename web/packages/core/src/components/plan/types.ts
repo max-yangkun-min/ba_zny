@@ -13,7 +13,7 @@ export interface PlanNode {
   depth: number
 }
 
-export type Phase = "idle" | "discovering" | "analyzing" | "generating" | "complete"
+export type Phase = "discovering" | "analyzing" | "generating"
 
 export interface PlanVariant {
   name: string

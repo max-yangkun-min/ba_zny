@@ -187,28 +187,13 @@ class SkillRegistry:
 
     _MAX_TREE_DEPTH = 6
 
-    def build_skill_tree(
-        self, skill_name: str, *, allow_remote: bool = False
-    ) -> str | None:
-        """Recursively build a numbered tree of ``[[...]]`` references.
+    def _extract_namespace(self, skill_name: str) -> str:
+        """Extract namespace prefix, e.g. ``default/_foo`` -> ``default/``."""
+        idx = skill_name.rfind("/")
+        return skill_name[: idx + 1] if idx >= 0 else ""
 
-        Returns a multi-line string like::
-
-            1 战场态势获取
-            1.1 战场全局概览获取
-            1.2 部队位置信息获取
-            2 任务分析
-            2.1 上级命令解析
-
-        When *allow_remote* is False (default), only references whose body
-        is already cached or locally available are expanded — tree building
-        never triggers network I/O.  Set *allow_remote* to True when the
-        caller has already fetched the root from a remote registry and wants
-        to resolve the full tree (each child fetch uses ``get_body`` which
-        has a per-call timeout).
-
-        Returns ``None`` if the skill has no resolvable references.
-        """
+    def build_skill_tree(self, skill_name: str) -> str | None:
+        """Recursively build a numbered tree of ``[[...]]`` references."""
         try:
             body = self.get_body(skill_name)
         except KeyError:
@@ -219,30 +204,23 @@ class SkillRegistry:
 
         lines: list[str] = []
         expanded: set[str] = set()
+        namespace = self._extract_namespace(skill_name)
         self._build_tree_recursive(
-            refs, "", set(), expanded, lines, depth=1, allow_remote=allow_remote
+            refs, "", set(), expanded, lines, depth=1, namespace=namespace
         )
         return "\n".join(lines) if lines else None
 
-    def _resolve_body(self, name: str, *, allow_remote: bool) -> str | None:
-        """Return body for *name*.
-
-        When *allow_remote* is False, only the cache and local files are
-        consulted — no network I/O.  When True, falls back to
-        ``get_body`` which may trigger a remote fetch.
-        """
-        if name in self._body_cache:
-            return self._body_cache[name]
-        if self.has(name):
+    def _resolve_body(self, name: str, *, namespace: str) -> str | None:
+        """Return body for *name*, preferring the caller namespace."""
+        names = [f"{namespace}{name}"] if namespace else []
+        names.append(name)
+        for candidate in names:
+            if candidate in self._body_cache:
+                return self._body_cache[candidate]
             try:
-                return self.get_body(name)
+                return self.get_body(candidate)
             except KeyError:
-                return None
-        if allow_remote:
-            try:
-                return self.get_body(name)
-            except KeyError:
-                return None
+                continue
         return None
 
     def _build_tree_recursive(
@@ -254,7 +232,7 @@ class SkillRegistry:
         lines: list[str],
         *,
         depth: int,
-        allow_remote: bool,
+        namespace: str,
     ) -> None:
         if depth > self._MAX_TREE_DEPTH:
             return
@@ -271,7 +249,7 @@ class SkillRegistry:
                 lines.append(f"{num} {name} (已展开)")
                 continue
             # Only include references whose body is resolvable
-            child_body = self._resolve_body(name, allow_remote=allow_remote)
+            child_body = self._resolve_body(name, namespace=namespace)
             if child_body is None:
                 continue
             idx += 1
@@ -288,7 +266,7 @@ class SkillRegistry:
                     expanded,
                     lines,
                     depth=depth + 1,
-                    allow_remote=allow_remote,
+                    namespace=namespace,
                 )
 
     def metadata_xml(self, only: list[str] | None = None) -> str:

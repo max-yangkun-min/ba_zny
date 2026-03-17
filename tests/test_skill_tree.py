@@ -136,3 +136,55 @@ def test_prose_wikilinks_ignored():
         tree = reg.build_skill_tree("技能A")
         # "wikilink" is not a registered skill, so skipped
         assert tree == "1 技能B"
+
+
+def test_namespace_prefers_prefixed_remote_ref(monkeypatch):
+    reg = SkillRegistry()
+    calls: list[str] = []
+    remote_content = {
+        "default/_通用作战筹划": (
+            "---\nname: default/_通用作战筹划\ndescription: test\n---\n"
+            "先执行[[战场态势获取]]"
+        ),
+        "default/战场态势获取": (
+            "---\nname: default/战场态势获取\ndescription: test\n---\n叶子节点"
+        ),
+    }
+
+    def fake_fetch(name: str) -> str | None:
+        calls.append(name)
+        return remote_content.get(name)
+
+    monkeypatch.setattr(reg, "fetch_remote_content", fake_fetch)
+
+    assert reg._extract_namespace("default/_通用作战筹划") == "default/"
+    tree = reg.build_skill_tree("default/_通用作战筹划")
+
+    assert tree == "1 战场态势获取"
+    assert calls == ["default/_通用作战筹划", "default/战场态势获取"]
+
+
+def test_remote_resolution_falls_back_to_bare_name(monkeypatch):
+    reg = SkillRegistry()
+    calls: list[str] = []
+    remote_content = {
+        "default/_通用作战筹划": (
+            "---\nname: default/_通用作战筹划\ndescription: test\n---\n包含[[任务分析]]"
+        ),
+        "任务分析": "---\nname: 任务分析\ndescription: test\n---\n叶子节点",
+    }
+
+    def fake_fetch(name: str) -> str | None:
+        calls.append(name)
+        return remote_content.get(name)
+
+    monkeypatch.setattr(reg, "fetch_remote_content", fake_fetch)
+
+    tree = reg.build_skill_tree("default/_通用作战筹划")
+
+    assert tree == "1 任务分析"
+    assert calls == [
+        "default/_通用作战筹划",
+        "default/任务分析",
+        "任务分析",
+    ]

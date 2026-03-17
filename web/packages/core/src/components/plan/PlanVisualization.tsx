@@ -1,11 +1,10 @@
-import { BookOpen, BrainCircuit, ChevronDown, FastForward, GitBranch, Search } from "lucide-react"
+import { BookOpen, BrainCircuit, ChevronDown, GitBranch, Search } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { Streamdown } from "streamdown"
 import { getTextContent } from "../../lib/chat"
 import { cn } from "../../lib/utils"
 import type { ChatMessage } from "../../schemas/message"
 import { AskUserQuestionBlock } from "../chat/AskUserQuestionBlock"
-import { usePhaseTimeline } from "./hooks/use-phase-timeline"
 import { parsePlanMessages } from "./parse-plan-messages"
 import { PlanTree } from "./phases/PlanTree"
 import { SkillAnalysis } from "./phases/SkillAnalysis"
@@ -14,7 +13,6 @@ import type { Phase, PlanData } from "./types"
 
 interface Props {
   messages: ChatMessage[]
-  autoPlay?: boolean
   /** All skill names from the registry, used as word cloud background in Phase 1 */
   allSkillNames?: string[]
   onAnswer?: (answer: string) => void
@@ -28,17 +26,15 @@ const PHASE_LABELS: { key: Phase; label: string; icon: typeof Search }[] = [
   { key: "generating", label: "计划生成", icon: GitBranch },
 ]
 
-function phaseIndex(phase: Phase): number {
-  if (phase === "idle") return -1
-  if (phase === "discovering") return 0
-  if (phase === "analyzing") return 1
-  if (phase === "generating" || phase === "complete") return 2
+function getLatestPhaseIndex(data: PlanData): number {
+  if (data.variants.length > 0 || data.hasPlanContent) return 2
+  if (data.selectedSkills.length > 0) return 1
+  if (data.searchResults.length > 0) return 0
   return -1
 }
 
 export function PlanVisualization({
   messages,
-  autoPlay = true,
   allSkillNames = [],
   onAnswer,
   sessionStatus,
@@ -52,27 +48,19 @@ export function PlanVisualization({
       .filter((t) => t.trim())
   }, [messages])
 
-  const rawData = useMemo(() => parsePlanMessages(messages), [messages])
-  // Stabilize data identity to avoid resetting animation on every streaming message update
-  const dataJsonRef = useRef("")
-  const stableDataRef = useRef(rawData)
-  const dataJson = JSON.stringify(rawData)
-  if (dataJson !== dataJsonRef.current) {
-    dataJsonRef.current = dataJson
-    stableDataRef.current = rawData
-  }
-  const data = stableDataRef.current
-  const timeline = usePhaseTimeline(data, autoPlay)
-
-  const currentIdx = phaseIndex(timeline.phase)
-  const isComplete = timeline.phase === "complete"
+  const data = useMemo(() => parsePlanMessages(messages), [messages])
+  const latestIdx = getLatestPhaseIndex(data)
   const isWaitingForInput = sessionStatus === "waiting_for_input"
   const hasError = sessionStatus === "failed"
   const isInterrupted = sessionStatus === "interrupted"
-  const activeStatusIdx = currentIdx >= 0 ? currentIdx : 0
+  const isSessionActive =
+    isStreaming ||
+    sessionStatus === "created" ||
+    sessionStatus === "running" ||
+    sessionStatus === "waiting_for_input"
+  const activeStatusIdx = latestIdx >= 0 ? latestIdx : 0
   const latestAskQuestion = data.askQuestions[data.askQuestions.length - 1]
-  const hasPhaseData =
-    data.searchResults.length > 0 || data.selectedSkills.length > 0 || data.variants.length > 0
+  const hasPhaseData = latestIdx >= 0
 
   // Determine which interactive surface to show based on the last pause tool
   const showAskQuestion =
@@ -81,31 +69,21 @@ export function PlanVisualization({
     !isStreaming &&
     data.lastPauseTool === "AskUserQuestion" &&
     onAnswer
-  // Which phase tab the user is viewing (null = follow the animation)
-  const [viewOverride, setViewOverride] = useState<number | null>(null)
 
-  // Only auto-follow when user hasn't manually selected a different tab.
-  // Clear override when user was viewing the "current" tab and animation advances.
-  const prevCurrentIdx = useRef(currentIdx)
+  const [selectedTab, setSelectedTab] = useState<number | null>(null)
   useEffect(() => {
-    if (prevCurrentIdx.current !== currentIdx) {
-      // Animation advanced — only reset if user was viewing the previous "current" phase
-      if (viewOverride === prevCurrentIdx.current) {
-        setViewOverride(null)
-      }
-      prevCurrentIdx.current = currentIdx
+    if (selectedTab != null && selectedTab > latestIdx) {
+      setSelectedTab(null)
     }
-  }, [currentIdx, viewOverride])
+  }, [latestIdx, selectedTab])
 
-  const viewIdx = viewOverride ?? currentIdx
-  // When viewing a completed phase (review mode), show full data
-  const isReviewingPast = viewOverride !== null && viewOverride < currentIdx
+  const viewIdx = selectedTab ?? latestIdx
 
   // Filter out cancelled reads; show done, pending, and error
   const visibleReads = data.readFiles.filter((r) => r.status !== "cancelled")
 
   return (
-    <div className="flex flex-col gap-4 overflow-hidden rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card)/0.4)] p-5">
+    <div className="flex h-full flex-col gap-4 overflow-y-auto rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card)/0.4)] p-5">
       {hasPhaseData && (
         <>
           {/* Phase indicator bar */}
@@ -114,13 +92,13 @@ export function PlanVisualization({
               {PHASE_LABELS.map((p, i) => {
                 const Icon = p.icon
                 const isViewing = viewIdx === i
-                const isDone = currentIdx > i
+                const isDone = latestIdx > i
                 const isStatusPhase = i === activeStatusIdx && (hasError || isInterrupted)
                 const tabHasData =
                   (i === 0 && data.searchResults.length > 0) ||
                   (i === 1 && data.selectedSkills.length > 0) ||
                   (i === 2 && (data.variants.length > 0 || data.hasPlanContent))
-                const isReachable = i <= currentIdx || tabHasData
+                const isReachable = i <= latestIdx || tabHasData
                 return (
                   <div key={p.key} className="flex items-center">
                     {i > 0 && (
@@ -136,7 +114,7 @@ export function PlanVisualization({
                     <button
                       type="button"
                       disabled={!isReachable}
-                      onClick={() => isReachable && setViewOverride(i === currentIdx ? null : i)}
+                      onClick={() => isReachable && setSelectedTab(i === latestIdx ? null : i)}
                       className={cn(
                         "flex items-center gap-2 rounded-full px-3.5 py-2 text-sm font-medium transition-all duration-300",
                         isViewing && "bg-[hsl(var(--primary)/0.15)] text-[hsl(var(--primary))]",
@@ -158,7 +136,7 @@ export function PlanVisualization({
                     >
                       <Icon size={12} />
                       {p.label}
-                      {currentIdx === i && !isComplete && viewOverride === null && (
+                      {latestIdx === i && isSessionActive && selectedTab === null && (
                         <span
                           className={cn(
                             "h-1.5 w-1.5 animate-pulse rounded-full",
@@ -170,7 +148,7 @@ export function PlanVisualization({
                           )}
                         />
                       )}
-                      {isStatusPhase && currentIdx !== i && (
+                      {isStatusPhase && latestIdx !== i && (
                         <span
                           className={cn(
                             "h-1.5 w-1.5 rounded-full",
@@ -196,21 +174,11 @@ export function PlanVisualization({
                   已中断
                 </span>
               )}
-              {!isComplete && timeline.phase !== "idle" && (
-                <button
-                  type="button"
-                  onClick={timeline.jumpToComplete}
-                  className="rounded-lg p-1.5 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-                  title="跳过动画"
-                >
-                  <FastForward size={14} />
-                </button>
-              )}
             </div>
           </div>
 
           {/* Phase content */}
-          <div className="relative min-h-[360px]">
+          <div className="relative flex-1 min-h-0">
             {/* Phase 1: Skill Discovery */}
             <div className={cn("absolute inset-0 overflow-y-auto", viewIdx !== 0 && "hidden")}>
               <SkillDiscovery
@@ -218,43 +186,24 @@ export function PlanVisualization({
                 searchResults={data.searchResults}
                 selectedSkills={data.selectedSkills}
                 allSkillNames={allSkillNames}
-                discoverStep={isReviewingPast || isComplete ? "select" : timeline.discoverStep}
-                visibleSearchResults={
-                  isReviewingPast || isComplete
-                    ? data.searchResults.length
-                    : timeline.visibleSearchResults
-                }
-                visibleSelections={
-                  isReviewingPast || isComplete
-                    ? data.selectedSkills.length
-                    : timeline.visibleSelections
-                }
                 active={viewIdx === 0}
               />
             </div>
 
             {/* Phase 2: Skill Analysis */}
             <div className={cn("absolute inset-0 overflow-y-auto", viewIdx !== 1 && "hidden")}>
-              <SkillAnalysis
-                skills={data.selectedSkills}
-                expandedCount={
-                  isReviewingPast || isComplete
-                    ? data.selectedSkills.length
-                    : timeline.expandedSkills
-                }
-                active={viewIdx === 1}
-              />
+              <SkillAnalysis skills={data.selectedSkills} active={viewIdx === 1} />
             </div>
 
             {/* Phase 3: Plan Tree */}
-            <div className={cn(viewIdx !== 2 && "hidden")}>
-              <PlanTree
-                variants={data.variants}
-                visibleDepth={
-                  isReviewingPast || isComplete ? Number.POSITIVE_INFINITY : timeline.visibleDepth
-                }
-                active={viewIdx === 2}
-              />
+            <div className={cn("absolute inset-0 overflow-y-auto", viewIdx !== 2 && "hidden")}>
+              {data.variants.length > 0 ? (
+                <PlanTree variants={data.variants} active={viewIdx === 2} />
+              ) : data.hasPlanContent ? (
+                <div className="flex h-full min-h-[240px] items-center justify-center rounded-xl border border-dashed border-[hsl(var(--border))] bg-[hsl(var(--card)/0.3)] px-6 text-sm text-[hsl(var(--muted-foreground))]">
+                  计划解析中...
+                </div>
+              ) : null}
             </div>
           </div>
         </>
@@ -274,7 +223,7 @@ export function PlanVisualization({
         <PlanningLog
           texts={assistantTexts}
           readFiles={visibleReads}
-          defaultExpanded={!isComplete}
+          defaultExpanded={sessionStatus === "running" || sessionStatus === "waiting_for_input"}
         />
       )}
     </div>

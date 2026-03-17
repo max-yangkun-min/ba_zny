@@ -35,8 +35,7 @@ function MindMapSubtree({
       {/* Node bubble */}
       <div
         className={cn(
-          "relative z-10 shrink-0 rounded-lg border px-3 py-1.5 text-sm font-medium whitespace-nowrap transition-all duration-300",
-          "animate-[fade-in_0.3s_ease-out]",
+          "relative z-10 shrink-0 rounded-lg border px-3 py-1.5 text-sm font-medium whitespace-nowrap",
           isRoot
             ? "border-[hsl(var(--primary))] bg-[hsl(var(--primary)/0.15)] text-[hsl(var(--primary))]"
             : node.skillRef

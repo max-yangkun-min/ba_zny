@@ -6,7 +6,7 @@ import {
   useSkills,
   useUiStore,
 } from "@agent/core"
-import { extractLatestPlanMessages, PlanVisualization } from "@agent/core/plan"
+import { PlanVisualization, extractLatestPlanMessages } from "@agent/core/plan"
 import { useCallback, useMemo } from "react"
 import { PreviewPanel } from "../preview/PreviewPanel"
 import { BackgroundTaskPanel } from "../runtime/BackgroundTaskPanel"
@@ -111,11 +111,6 @@ function PlanTab({ sessionId }: { sessionId: string }) {
     <div className="h-full overflow-y-auto p-4">
       <PlanVisualization
         messages={planMessages}
-        autoPlay={
-          sessionStatus === "created" ||
-          sessionStatus === "running" ||
-          sessionStatus === "waiting_for_input"
-        }
         allSkillNames={allSkillNames}
         onAnswer={onAnswer}
         sessionStatus={sessionStatus}
