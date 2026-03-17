@@ -89,12 +89,14 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
     }
   }
 
-  // Find plan content from Write tool call targeting PLAN.yaml
+  // Find plan content from the last *successful* Write tool call targeting PLAN.yaml
   let planContent = ""
   for (const msg of [...plannerMsgs].reverse()) {
     if (msg.role !== "assistant" || !msg.tool_calls) continue
     for (const tc of msg.tool_calls) {
-      if (tc.name === "Write" && tc.arguments) {
+      if (tc.name === "Write" && tc.arguments && tc.status === "done") {
+        // Skip failed writes (result starts with "错误")
+        if (typeof tc.result === "string" && tc.result.startsWith("错误")) continue
         try {
           const args = JSON.parse(tc.arguments)
           if (
@@ -131,6 +133,19 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
   }
 
   const variants = parsePlanTree(planContent)
+
+  console.log(
+    "[DEBUG:parsePlanMsgs] planContent length:",
+    planContent.length,
+    "variants:",
+    variants.length,
+    "searchResults:",
+    searchResults.length,
+    "selectedSkills:",
+    selectedSkills.length,
+    "lastPauseTool:",
+    lastPauseTool,
+  )
 
   return {
     intent,
