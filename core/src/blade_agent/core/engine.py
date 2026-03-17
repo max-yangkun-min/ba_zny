@@ -8,13 +8,15 @@ import sqlite3
 import time
 from pathlib import Path
 
+import yaml
+
 from .config import EngineConfig
 from .events import EventHandler, emit
 from .executor.agent_loop import agent_loop
 from .hooks import HookContext, HookRunner
 from .executor.background import BackgroundManager
 from .executor.fork import make_fork_impl
-from .executor.tasks import TaskTracker
+from .executor.tasks import TaskTracker, validate_plan_yaml
 from .entries import (
     PlanningEnterEntry,
     PlanningExitEntry,
@@ -45,6 +47,35 @@ def _short_id() -> str:
     now = datetime.now(timezone.utc)
     rand = "".join(chars[b % len(chars)] for b in os.urandom(4))
     return f"{now.strftime('%m%d-%H%M')}-{rand}"
+
+
+def _build_plan_summary(plan_yaml: str) -> str:
+    if not plan_yaml.strip():
+        return "（规划阶段无产出）"
+
+    try:
+        data = yaml.safe_load(plan_yaml)
+    except yaml.YAMLError as exc:
+        return f"计划文件存在 YAML 语法错误：{exc}"
+
+    errors = validate_plan_yaml(data)
+    if errors:
+        return "计划文件校验失败：\n- " + "\n- ".join(errors)
+
+    assert isinstance(data, dict)
+    tracker = TaskTracker()
+    tasks = tracker.load_from_plan_yaml(plan_yaml)
+
+    lines = [
+        "## 计划摘要",
+        f"标题: {str(data['title']).strip()}",
+        f"目标: {str(data['objective']).strip()}",
+        "步骤概览:",
+    ]
+    for task in tasks:
+        skills = f" [[{']], [['.join(task.skills)}]]" if task.skills else ""
+        lines.append(f"- {task.number}. {task.goal}{skills}")
+    return "\n".join(lines)
 
 
 class Engine:
@@ -220,18 +251,18 @@ class Engine:
         emit(self._event_handler, "planning:enter", session_id)
 
     async def exit_planning_mode(self, session_id: str) -> dict:
-        """Exit planning mode: sync tasks from PLAN.md, compress planning phase."""
+        """Exit planning mode: sync tasks from PLAN.yaml, compress planning phase."""
         session_dir = self._workspace / session_id
         sandbox = session_dir
 
-        # 1. Read PLAN.md and sync tasks
+        # 1. Read PLAN.yaml and sync tasks
         task_tracker = self._get_task_tracker(session_id)
-        plan_file = sandbox / "PLAN.md"
-        plan_md = plan_file.read_text(encoding="utf-8") if plan_file.exists() else ""
+        plan_file = sandbox / "PLAN.yaml"
+        plan_yaml = plan_file.read_text(encoding="utf-8") if plan_file.exists() else ""
 
         task_count = 0
         sync_error: str | None = None
-        if plan_md.strip():
+        if plan_yaml.strip():
             if task_tracker.tasks:
                 # Merge with existing tasks via LLM matching
                 sync_def, sync_impl = make_sync_plan_tool(
@@ -246,17 +277,20 @@ class Engine:
                     sync_error = result
             else:
                 # Direct creation
-                task_tracker.load_from_plan_markdown(plan_md)
-                emit(
-                    self._event_handler,
-                    "task:synced",
-                    session_id,
-                    tasks=task_tracker.to_dict(),
-                )
+                try:
+                    task_tracker.load_from_plan_yaml(plan_yaml)
+                    emit(
+                        self._event_handler,
+                        "task:synced",
+                        session_id,
+                        tasks=task_tracker.to_dict(),
+                    )
+                except ValueError as exc:
+                    sync_error = f"错误: PLAN.yaml 解析失败: {exc}"
             task_count = len(task_tracker.tasks)
 
-        # 2. Build planning summary from PLAN.md
-        summary = f"## 计划\n{plan_md}" if plan_md.strip() else "（规划阶段无产出）"
+        # 2. Build planning summary from PLAN.yaml
+        summary = _build_plan_summary(plan_yaml)
 
         # 3. Append planning exit + summary to conversation log
         conv_log = ConversationLog(session_dir)

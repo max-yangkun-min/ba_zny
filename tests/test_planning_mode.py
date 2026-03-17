@@ -254,7 +254,7 @@ class TestRestrictedWrite:
     async def test_allowed_files(self):
         from blade_agent.core.executor.tools import PLANNING_WRITE_ALLOWLIST
 
-        assert "PLAN.md" in PLANNING_WRITE_ALLOWLIST
+        assert "PLAN.yaml" in PLANNING_WRITE_ALLOWLIST
         assert "findings.md" not in PLANNING_WRITE_ALLOWLIST
 
     @pytest.mark.asyncio
@@ -278,7 +278,7 @@ class TestRestrictedWrite:
 
     @pytest.mark.asyncio
     async def test_restricted_write_allows_plan(self, tmp_path):
-        """The restricted write wrapper allows PLAN.md."""
+        """The restricted write wrapper allows valid PLAN.yaml."""
         from blade_agent.core.executor.tools import make_planning_tools
         from blade_agent.core.skill_registry import SkillRegistry
 
@@ -291,14 +291,24 @@ class TestRestrictedWrite:
         _, impls = make_planning_tools(registry, skills_dir, sandbox)
 
         result = await impls["Write"](
-            {"file_path": "PLAN.md", "content": "- [ ] step 1"}, []
+            {
+                "file_path": "PLAN.yaml",
+                "content": """\
+title: Valid plan
+objective: Verify write success
+steps:
+  - label: Step 1
+""",
+            },
+            [],
         )
         assert "错误" not in result
-        assert (sandbox / "PLAN.md").read_text() == "- [ ] step 1"
+        assert "共识别 1 个任务步骤" in result
+        assert "title: Valid plan" in (sandbox / "PLAN.yaml").read_text()
 
     @pytest.mark.asyncio
     async def test_restricted_write_blocks_path_escape(self, tmp_path):
-        """Writing PLAN.md outside sandbox is blocked even though basename matches."""
+        """Writing PLAN.yaml outside sandbox is blocked even though basename matches."""
         from blade_agent.core.executor.tools import make_planning_tools
         from blade_agent.core.skill_registry import SkillRegistry
 
@@ -306,21 +316,87 @@ class TestRestrictedWrite:
         skills_dir.mkdir()
         sandbox = tmp_path / "sandbox"
         sandbox.mkdir()
-        # Create a PLAN.md outside sandbox
+        # Create a PLAN.yaml outside sandbox
         outside = tmp_path / "other"
         outside.mkdir()
-        (outside / "PLAN.md").write_text("original")
+        (outside / "PLAN.yaml").write_text("original")
 
         registry = SkillRegistry(skills_dir)
         _, impls = make_planning_tools(registry, skills_dir, sandbox)
 
         result = await impls["Write"](
-            {"file_path": str(outside / "PLAN.md"), "content": "overwritten"}, []
+            {"file_path": str(outside / "PLAN.yaml"), "content": "overwritten"}, []
         )
         assert "错误" in result
         assert "沙箱外" in result
         # Original file should be untouched
-        assert (outside / "PLAN.md").read_text() == "original"
+        assert (outside / "PLAN.yaml").read_text() == "original"
+
+    @pytest.mark.asyncio
+    async def test_restricted_write_rejects_invalid_yaml_without_mutating_file(
+        self, tmp_path
+    ):
+        from blade_agent.core.executor.tools import make_planning_tools
+        from blade_agent.core.skill_registry import SkillRegistry
+
+        skills_dir = tmp_path / "skills"
+        skills_dir.mkdir()
+        sandbox = tmp_path / "sandbox"
+        sandbox.mkdir()
+        target = sandbox / "PLAN.yaml"
+        target.write_text(
+            """\
+title: Original
+objective: Keep file intact
+steps:
+  - label: Existing step
+"""
+        )
+
+        registry = SkillRegistry(skills_dir)
+        _, impls = make_planning_tools(registry, skills_dir, sandbox)
+
+        result = await impls["Write"](
+            {
+                "file_path": "PLAN.yaml",
+                "content": """\
+title: Broken plan
+objective: Missing non-leaf skill
+steps:
+  - label: Parent
+    children:
+      - label: Child
+""",
+            },
+            [],
+        )
+
+        assert "错误" in result
+        assert "拒绝写入" in result
+        assert "skill" in result
+        assert "Original" in target.read_text()
+
+    @pytest.mark.asyncio
+    async def test_restricted_write_rejects_yaml_syntax_error(self, tmp_path):
+        from blade_agent.core.executor.tools import make_planning_tools
+        from blade_agent.core.skill_registry import SkillRegistry
+
+        skills_dir = tmp_path / "skills"
+        skills_dir.mkdir()
+        sandbox = tmp_path / "sandbox"
+        sandbox.mkdir()
+
+        registry = SkillRegistry(skills_dir)
+        _, impls = make_planning_tools(registry, skills_dir, sandbox)
+
+        result = await impls["Write"](
+            {"file_path": "PLAN.yaml", "content": "title: broken: yaml"},
+            [],
+        )
+
+        assert "错误" in result
+        assert "YAML 语法不合法" in result
+        assert not (sandbox / "PLAN.yaml").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -390,7 +466,7 @@ class TestExitPlanMode:
 
     @pytest.mark.asyncio
     async def test_exit_plan_mode_returns_plan(self, tmp_path):
-        """ExitPlanMode returns PLAN.md content."""
+        """ExitPlanMode returns PLAN.yaml content."""
         from blade_agent.core.executor.tools import make_planning_tools
         from blade_agent.core.skill_registry import SkillRegistry
 
@@ -398,7 +474,15 @@ class TestExitPlanMode:
         skills_dir.mkdir()
         sandbox = tmp_path / "sandbox"
         sandbox.mkdir()
-        (sandbox / "PLAN.md").write_text("- [ ] step 1\n- [ ] step 2")
+        (sandbox / "PLAN.yaml").write_text(
+            """\
+title: Exit plan
+objective: Return plan content
+steps:
+  - label: Step 1
+  - label: Step 2
+"""
+        )
 
         registry = SkillRegistry(skills_dir)
         _, impls = make_planning_tools(registry, skills_dir, sandbox)
@@ -406,11 +490,11 @@ class TestExitPlanMode:
         result = await impls["ExitPlanMode"]({}, [])
         data = json.loads(result)
         assert data["status"] == "awaiting_confirmation"
-        assert "step 1" in data["plan"]
+        assert "Step 1" in data["plan"]
 
     @pytest.mark.asyncio
     async def test_exit_plan_mode_no_plan(self, tmp_path):
-        """ExitPlanMode handles missing PLAN.md gracefully."""
+        """ExitPlanMode handles missing PLAN.yaml gracefully."""
         from blade_agent.core.executor.tools import make_planning_tools
         from blade_agent.core.skill_registry import SkillRegistry
 
@@ -439,4 +523,4 @@ class TestPlanningModeConstraint:
 
         assert "规划模式已激活" in PLANNING_MODE_CONSTRAINT
         assert "ExitPlanMode" in PLANNING_MODE_CONSTRAINT
-        assert "PLAN.md" in PLANNING_MODE_CONSTRAINT
+        assert "PLAN.yaml" in PLANNING_MODE_CONSTRAINT

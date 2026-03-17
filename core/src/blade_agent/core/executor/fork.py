@@ -241,8 +241,8 @@ def make_fork_impl(
             all_tool_defs.extend(bash_defs)
             all_builtins.update(bash_impls)
 
-        # Dynamically read PLAN.md content
-        plan_file = sandbox_root / "PLAN.md"
+        # Dynamically read PLAN.yaml content
+        plan_file = sandbox_root / "PLAN.yaml"
         plan_content = (
             plan_file.read_text(encoding="utf-8") if plan_file.exists() else ""
         )

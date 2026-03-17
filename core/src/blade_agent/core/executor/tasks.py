@@ -1,18 +1,31 @@
-"""In-memory task state management with dependency tracking.
-
-Tasks are parsed from the plan markdown and tracked throughout execution.
-Status reminders are injected into tool results to keep the model on track.
-"""
+"""In-memory task state management with dependency tracking."""
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from enum import Enum
+from typing import Any
 
-_NUMBERED_LINE_RE = re.compile(r"^(\d+(?:\.\d+)*)\.?\s+(.+)$")
-_HEADING_PREFIX_RE = re.compile(r"^#{1,6}\s+")
-_FENCED_BLOCK_RE = re.compile(r"```(?:markdown)?\s*\n([\s\S]*?)```", re.IGNORECASE)
+import yaml
+
+
+def _check_no_circular_refs(data: Any, _seen: set[int] | None = None) -> None:
+    """Detect circular references produced by YAML anchors/aliases."""
+    if _seen is None:
+        _seen = set()
+    obj_id = id(data)
+    if obj_id in _seen:
+        raise ValueError("YAML 包含循环引用（anchor/alias），不允许")
+    if isinstance(data, dict):
+        _seen.add(obj_id)
+        for v in data.values():
+            _check_no_circular_refs(v, _seen)
+        _seen.discard(obj_id)
+    elif isinstance(data, list):
+        _seen.add(obj_id)
+        for item in data:
+            _check_no_circular_refs(item, _seen)
+        _seen.discard(obj_id)
 
 
 class TaskStatus(str, Enum):
@@ -39,6 +52,82 @@ class Task:
         )
 
 
+def _validate_non_empty_string(
+    value: Any, field_name: str, errors: list[str], prefix: str = ""
+) -> str | None:
+    path = f"{prefix}{field_name}"
+    if not isinstance(value, str):
+        errors.append(f"{path} 必须是非空字符串")
+        return None
+    stripped = value.strip()
+    if not stripped:
+        errors.append(f"{path} 不能为空")
+        return None
+    return stripped
+
+
+def _validate_step_list(
+    steps: Any, errors: list[str], prefix: str, require_non_empty: bool
+) -> None:
+    if not isinstance(steps, list):
+        errors.append(f"{prefix} 必须是列表")
+        return
+    if require_non_empty and not steps:
+        errors.append(f"{prefix} 不能为空")
+        return
+
+    for index, step in enumerate(steps, start=1):
+        step_prefix = f"{prefix}[{index}]"
+        if not isinstance(step, dict):
+            errors.append(f"{step_prefix} 必须是对象")
+            continue
+
+        _validate_non_empty_string(
+            step.get("label"), "label", errors, f"{step_prefix}."
+        )
+
+        skill = step.get("skill")
+        if skill is not None:
+            _validate_non_empty_string(skill, "skill", errors, f"{step_prefix}.")
+
+        children = step.get("children")
+        if "children" in step and not isinstance(children, list):
+            errors.append(f"{step_prefix}.children 必须是列表")
+            continue
+
+        has_children = isinstance(children, list) and len(children) > 0
+        if has_children and skill is None:
+            errors.append(f"{step_prefix}.skill 为非叶子节点必填")
+        if has_children:
+            _validate_step_list(children, errors, f"{step_prefix}.children", False)
+
+
+def validate_plan_yaml(data: Any) -> list[str]:
+    """Validate parsed plan YAML data and return all error messages."""
+    errors: list[str] = []
+
+    if not isinstance(data, dict):
+        return ["顶层结构必须是对象"]
+
+    _validate_non_empty_string(data.get("title"), "title", errors)
+    _validate_non_empty_string(data.get("objective"), "objective", errors)
+
+    if "steps" not in data:
+        errors.append("steps 为必填字段")
+    else:
+        _validate_step_list(data.get("steps"), errors, "steps", True)
+
+    if "notes" in data:
+        notes = data.get("notes")
+        if not isinstance(notes, list):
+            errors.append("notes 必须是字符串列表")
+        else:
+            for index, note in enumerate(notes, start=1):
+                _validate_non_empty_string(note, "", errors, f"notes[{index}]")
+
+    return errors
+
+
 class TaskTracker:
     """Manages task state for a single plan execution."""
 
@@ -57,141 +146,62 @@ class TaskTracker:
     def tasks(self) -> list[Task]:
         return list(self._tasks.values())
 
-    @staticmethod
-    def _first_numbered_segment(text: str) -> list[str]:
-        """Return only the first contiguous block of numbered lines.
+    def load_from_plan_yaml(self, yaml_str: str) -> list[Task]:
+        """Parse plan YAML into structured tasks with derived dependencies."""
+        try:
+            data = yaml.safe_load(yaml_str)
+        except yaml.YAMLError as exc:
+            raise ValueError(f"YAML 语法错误: {exc}") from exc
 
-        Skips non-numbered lines (headings, bullet points, blank lines,
-        horizontal rules) so that numbered items split across sections
-        are still collected.  Stops only when a numbering *reset* is
-        detected (a new ``1.`` after higher top-level numbers), which
-        signals a separate list such as a validation checklist.
-        """
-        lines: list[str] = []
-        started = False
-        max_top_level = 0
-        for raw_line in text.splitlines():
-            line = raw_line.strip()
-            if not line:
-                continue
-            # Try matching directly, then retry after stripping heading prefix
-            # so that "### 1.1 text [[skill]]" is treated as "1.1 text [[skill]]".
-            # Only accept multi-level prefixes (containing ".") from headings to
-            # avoid false positives like "## 1. 目标概述" or "## 2026.03 发布".
-            m = _NUMBERED_LINE_RE.match(line)
-            if not m and line.startswith("#"):
-                stripped = _HEADING_PREFIX_RE.sub("", line).rstrip(" #")
-                m = _NUMBERED_LINE_RE.match(stripped)
-                if m and "." in m.group(1):
-                    line = stripped
-                else:
-                    m = None
-            if m:
-                number_prefix = m.group(1)
-                top_level = int(number_prefix.split(".")[0])
-                # Detect numbering reset: a new top-level "1." (no dots in
-                # prefix) appearing after higher top-level numbers signals a
-                # separate list.  Sub-items like "1.1.1" are never a reset.
-                if (
-                    started
-                    and "." not in number_prefix
-                    and top_level == 1
-                    and max_top_level > 1
-                ):
-                    break
-                max_top_level = max(max_top_level, top_level)
-                lines.append(line)
-                started = True
-                continue
-            # Skip non-numbered lines (headings, bullets, prose, rules)
-            # and keep scanning for more numbered items.
-        return lines
+        _check_no_circular_refs(data)
 
-    def _extract_plan_lines(self, plan_md: str) -> list[str]:
-        """Extract the numbered plan block from PLAN.md content."""
-        for match in _FENCED_BLOCK_RE.finditer(plan_md):
-            block_lines = self._first_numbered_segment(match.group(1))
-            if block_lines:
-                return block_lines
+        errors = validate_plan_yaml(data)
+        if errors:
+            raise ValueError("；".join(errors))
 
-        return self._first_numbered_segment(plan_md)
+        assert isinstance(data, dict)
+        steps = data["steps"]
+        assert isinstance(steps, list)
 
-    def load_from_plan_markdown(self, plan_md: str) -> list[Task]:
-        """Parse plan markdown into structured tasks with dependencies.
-
-        Format: numbered list with hierarchical IDs and optional skill references.
-
-        Example:
-            1. IT环境开通 [[IT环境开通]]
-            1.1. 账号开通 [[账号开通]]
-            1.1.1. 收集员工信息
-            1.1.2. 创建统一认证账号
-            1.2. 开发环境配置 [[开发环境配置]]
-            2. 验证环境
-
-        Rules:
-        - [[SkillName]] wraps skill references
-        - Items without skill references are leaf nodes (no children)
-        - Leaf nodes represent specific tool calls or actions
-        """
         self._tasks.clear()
-        lines = self._extract_plan_lines(plan_md)
-
         task_count = 0
-        # Map number_prefix -> task_id (e.g. "1.1" -> "task-2")
-        prefix_to_tid: dict[str, str] = {}
-        # Track the most recent child under each parent prefix
-        prev_child_at_parent: dict[str | None, str] = {}
 
-        for line in lines:
-            m = _NUMBERED_LINE_RE.match(line)
-            if not m:
-                continue
+        def walk(
+            items: list[dict[str, Any]],
+            parent_task_id: str | None = None,
+            prefix: str = "",
+        ) -> None:
+            nonlocal task_count
+            previous_sibling_id: str | None = None
 
-            number_prefix = m.group(1)  # e.g. "1.1.2"
-            content = m.group(2).strip()
+            for index, step in enumerate(items, start=1):
+                number = f"{prefix}.{index}" if prefix else str(index)
+                label = str(step["label"]).strip()
+                skill = step.get("skill")
+                depends_on: list[str] = []
+                if previous_sibling_id:
+                    depends_on.append(previous_sibling_id)
+                elif parent_task_id:
+                    depends_on.append(parent_task_id)
 
-            # Extract skill references [[SkillName]]
-            skills = re.findall(r"\[\[([^\]]+)\]\]", content)
-            goal = re.sub(r"\s*\[\[[^\]]+\]\]\s*", " ", content).strip()
-
-            task_count += 1
-            tid = f"task-{task_count}"
-            prefix_to_tid[number_prefix] = tid
-
-            # Determine dependencies.
-            # Walk up the ancestor chain to find the nearest known parent,
-            # so orphan items (e.g. "1.1.1" without a "1.1") still attach
-            # to the closest existing ancestor (e.g. "1").
-            depends_on: list[str] = []
-            parent_prefix: str | None = (
-                number_prefix.rsplit(".", 1)[0] if "." in number_prefix else None
-            )
-            effective_parent: str | None = parent_prefix
-            while effective_parent and effective_parent not in prefix_to_tid:
-                effective_parent = (
-                    effective_parent.rsplit(".", 1)[0]
-                    if "." in effective_parent
-                    else None
+                task_count += 1
+                task_id = f"task-{task_count}"
+                task = Task(
+                    id=task_id,
+                    goal=label,
+                    skills=[str(skill).strip()] if isinstance(skill, str) else [],
+                    depends_on=depends_on,
+                    number=number,
                 )
-            prev_sibling_tid = prev_child_at_parent.get(parent_prefix)
-            if prev_sibling_tid:
-                depends_on.append(prev_sibling_tid)
-            elif effective_parent:
-                ancestor_tid = prefix_to_tid.get(effective_parent)
-                if ancestor_tid:
-                    depends_on.append(ancestor_tid)
+                self._tasks[task_id] = task
 
-            task = Task(
-                id=tid,
-                goal=goal,
-                skills=skills,
-                depends_on=depends_on,
-                number=number_prefix,
-            )
-            self._tasks[tid] = task
-            prev_child_at_parent[parent_prefix] = tid
+                children = step.get("children")
+                if isinstance(children, list) and children:
+                    walk(children, parent_task_id=task_id, prefix=number)
 
+                previous_sibling_id = task_id
+
+        walk(steps)
         self._next_id_counter = max(self._next_id_counter, task_count)
         return self.tasks
 
@@ -205,7 +215,6 @@ class TaskTracker:
         for t in tasks:
             if not t.id:
                 t.id = self.next_id()
-            # Preserve status/result_summary from existing task if present
             existing = self._tasks.get(t.id)
             if existing:
                 t.status = existing.status
@@ -283,7 +292,6 @@ class TaskTracker:
         for t in self._tasks.values():
             icon = status_icons[t.status]
             skills_str = f" [[{']], [['.join(t.skills)}]]" if t.skills else ""
-            # Show unresolved blockers for pending tasks
             blockers = (
                 [d for d in t.depends_on if d not in done_ids] if t.depends_on else []
             )
@@ -292,12 +300,7 @@ class TaskTracker:
         return "\n".join(lines)
 
     def tick_turn(self) -> str | None:
-        """Called each turn. Returns reminder text if interval exceeded, else None.
-
-        Mimics Claude Code's nag reminder: after N turns without calling
-        TaskUpdate or TaskList, inject a <system-reminder> nudging the
-        model to check and update task progress.
-        """
+        """Called each turn. Returns reminder text if interval exceeded, else None."""
         if not self._tasks:
             return None
         self._turns_since_check += 1

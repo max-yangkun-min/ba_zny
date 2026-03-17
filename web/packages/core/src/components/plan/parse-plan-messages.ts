@@ -10,7 +10,7 @@ const PAUSE_TOOLS = new Set(["AskUserQuestion", "ExitPlanMode"])
  * Expects messages between planning_enter/exit markers containing:
  * - search_skills tool calls (Phase 1)
  * - get_skill_content tool calls (Phase 2)
- * - Write tool call to PLAN.md with plan markdown (Phase 3)
+ * - Write tool call to PLAN.yaml with plan YAML (Phase 3)
  */
 export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
   // Extract intent from the first search_skills query
@@ -89,7 +89,7 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
     }
   }
 
-  // Find plan content from Write tool call targeting PLAN.md
+  // Find plan content from Write tool call targeting PLAN.yaml
   let planContent = ""
   for (const msg of [...plannerMsgs].reverse()) {
     if (msg.role !== "assistant" || !msg.tool_calls) continue
@@ -99,7 +99,7 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
           const args = JSON.parse(tc.arguments)
           if (
             typeof args.file_path === "string" &&
-            args.file_path.endsWith("PLAN.md") &&
+            (args.file_path === "PLAN.yaml" || args.file_path.endsWith("/PLAN.yaml")) &&
             args.content
           ) {
             planContent = args.content

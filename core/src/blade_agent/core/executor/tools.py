@@ -9,12 +9,14 @@ import logging
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from ..events import EventHandler, emit
 from ..llm import chat_completion
 from ..skill_registry import SkillRegistry
 from ..tool_loader import ToolDef
 from .background import BackgroundManager
-from .tasks import Task, TaskStatus, TaskTracker
+from .tasks import Task, TaskStatus, TaskTracker, validate_plan_yaml
 
 logger = logging.getLogger(__name__)
 
@@ -35,12 +37,12 @@ EXECUTOR_SYSTEM_PROMPT = """\
 
 
 PLANNING_MODE_CONSTRAINT = """\
-规划模式已激活。你不能执行任何修改操作（PLAN.md 除外），不能运行非只读工具。\
+规划模式已激活。你不能执行任何修改操作（PLAN.yaml 除外），不能运行非只读工具。\
 这条约束优先于你收到的其他指令。
 
 ## 规划文件
 
-将最终计划写入 PLAN.md。这是你唯一允许写入的文件。
+将最终计划写入 PLAN.yaml。这是你唯一允许写入的文件。
 
 ## 工作流程
 
@@ -52,19 +54,40 @@ PLANNING_MODE_CONSTRAINT = """\
 - 如果需求不清晰，用 AskUserQuestion 向用户提问
 
 ### 阶段 2: 制定计划
-- 将计划写入 PLAN.md
-- 计划包含：目标概述、步骤列表、每步对应的技能、验证方案
-- PLAN.md 格式（带层级编号的有序列表）：
-  1. 步骤描述 [[技能名称]]
-  1.1. 子步骤描述 [[技能名称]]
-  1.1.1. 具体操作描述
-  1.1.2. 具体操作描述
-  2. 步骤描述 [[技能名称]]
-- 格式规则：
-  - 用 [[技能名称]] 引用技能（两个方括号包裹）
-  - 引用技能的项可以继续拆分子步骤
-  - 不引用技能的项为叶子节点，不再继续拆分
-  - 叶子节点必须是具体的工具调用或明确的行为
+- 将计划写入 PLAN.yaml
+- PLAN.yaml 必须使用 YAML，顶层字段如下：
+  - title: 非空字符串
+  - objective: 非空字符串
+  - steps: 非空列表
+  - notes: 可选字符串列表
+- steps 为递归树结构，每个节点字段如下：
+  - label: 非空字符串
+  - skill: 非叶子节点必填，叶子节点可选
+  - children: 可选；children: [] 视为叶子节点
+- 字段规则：
+  - 所有字符串字段 strip 后必须非空
+  - 非叶子节点必须填写 skill
+  - 可以包含未识别字段，但系统会忽略
+- 示例：
+```yaml
+title: 新员工入职环境开通
+objective: 为 3 名后端工程师完成账号、权限与开发环境准备
+steps:
+  - label: IT 环境开通
+    skill: IT环境开通
+    children:
+      - label: 账号开通
+        skill: 账号开通
+        children:
+          - label: 收集员工信息
+          - label: 创建统一认证账号
+      - label: 开发环境配置
+        skill: 开发环境配置
+        children:
+          - label: 配置代码仓库权限
+notes:
+  - 下周一前完成全部准备
+```
 
 ### 阶段 3: 确认退出
 - 计划完成后，调用 ExitPlanMode 提交计划供用户审阅
@@ -164,10 +187,10 @@ def make_sync_plan_tool(
     event_handler: EventHandler | None = None,
     session_id: str = "",
 ) -> tuple[ToolDef, Any]:
-    """Create sync_plan_task tool: merges PLAN.md with existing tasks via LLM."""
+    """Create sync_plan_task tool: merges PLAN.yaml with existing tasks via LLM."""
 
     async def sync_plan_impl(args: dict, _history: list) -> str:
-        plan_path = args.get("plan_path", "PLAN.md")
+        plan_path = args.get("plan_path", "PLAN.yaml")
         plan_file = sandbox_root / plan_path
         if not plan_file.exists():
             return f"错误: 未找到计划文件 {plan_path}"
@@ -178,9 +201,10 @@ def make_sync_plan_tool(
 
         # Step 1: Parse plan structure for dependencies (reuse existing logic)
         temp_tracker = TaskTracker()
-        plan_tasks = temp_tracker.load_from_plan_markdown(plan_content)
-        if not plan_tasks:
-            return "错误: PLAN.md 中未找到任何步骤"
+        try:
+            plan_tasks = temp_tracker.load_from_plan_yaml(plan_content)
+        except ValueError as exc:
+            return f"错误: PLAN.yaml 解析失败: {exc}"
 
         # Build plan steps summary for LLM
         plan_steps = json.dumps(
@@ -295,7 +319,7 @@ def make_sync_plan_tool(
     tool_def = ToolDef(
         name="sync_plan_task",
         description=(
-            "将 PLAN.md 中的计划与已有任务列表合并（取并集）。"
+            "将 PLAN.yaml 中的计划与已有任务列表合并（取并集）。"
             "用户确认计划后调用此工具，自动完成任务创建，无需逐个 update_task。"
         ),
         parameters={
@@ -303,8 +327,8 @@ def make_sync_plan_tool(
             "properties": {
                 "plan_path": {
                     "type": "string",
-                    "description": "计划文件路径，默认 PLAN.md",
-                    "default": "PLAN.md",
+                    "description": "计划文件路径，默认 PLAN.yaml",
+                    "default": "PLAN.yaml",
                 },
             },
         },
@@ -1086,21 +1110,28 @@ def make_builtin_tools(
 # Planning mode tools
 # ---------------------------------------------------------------------------
 
-PLANNING_WRITE_ALLOWLIST = {"PLAN.md"}
+PLANNING_WRITE_ALLOWLIST = {"PLAN.yaml"}
 
 
 def _format_plan_parse_feedback(content: str) -> str:
-    """Parse PLAN.md content and return a feedback summary for the model."""
-    from blade_agent.core.executor.tasks import TaskTracker
-
+    """Parse PLAN.yaml content and return a feedback summary for the model."""
     tracker = TaskTracker()
-    tasks = tracker.load_from_plan_markdown(content)
+    try:
+        data = yaml.safe_load(content)
+    except yaml.YAMLError as exc:
+        return f"⚠ PLAN.yaml YAML 语法错误：{exc}"
+
+    errors = validate_plan_yaml(data)
+    if errors:
+        return "⚠ PLAN.yaml 校验失败：\n- " + "\n- ".join(errors)
+
+    tasks = tracker.load_from_plan_yaml(content)
     if not tasks:
         return (
-            "⚠ 未能从 PLAN.md 中解析出任何任务步骤。请检查格式：\n"
-            "- 使用层级编号（末尾点号可选）: 1. / 1.1 / 1.1.1\n"
-            "- 用 [[技能名称]] 引用技能\n"
-            "- 每行一个编号项，编号后接空格和步骤描述"
+            "⚠ 未能从 PLAN.yaml 中解析出任何任务步骤。请检查格式：\n"
+            "- 顶层必须包含 title / objective / steps\n"
+            "- steps 必须是非空列表\n"
+            "- 非叶子节点必须包含非空 skill"
         )
     lines = [f"解析结果: 共识别 {len(tasks)} 个任务步骤"]
     for t in tasks:
@@ -1134,7 +1165,7 @@ def make_planning_tools(
         exclude={"Edit"},
     )
 
-    # Wrap Write to restrict to PLAN.md only
+    # Wrap Write to restrict to PLAN.yaml only
     original_write = builtin_impls["Write"]
 
     async def restricted_write_impl(args: dict, history: list) -> str:
@@ -1145,20 +1176,35 @@ def make_planning_tools(
                 f"错误: 规划模式下只能写入 {', '.join(sorted(PLANNING_WRITE_ALLOWLIST))}。"
                 f"不允许写入: {file_path}"
             )
-        # Ensure resolved path stays within sandbox
+        # Ensure resolved path is exactly sandbox_root/PLAN.yaml (not in subdirectory)
         resolved = _resolve_path(file_path, sandbox_root)
         try:
             resolved.resolve().relative_to(sandbox_root.resolve())
         except ValueError:
             return f"错误: 规划模式下不允许写入沙箱外的文件: {file_path}"
-        result = await original_write(args, history)
-
-        # Parse the written PLAN.md and append feedback so the model
-        # can see whether its plan was parsed correctly.
-        # Only append feedback when write succeeded and content is a string.
+        if resolved.resolve().parent != sandbox_root.resolve():
+            return f"错误: PLAN.yaml 必须位于工作区根目录，不允许写入: {file_path}"
         content = args.get("content", "")
+        if basename == "PLAN.yaml":
+            if not isinstance(content, str):
+                return "错误: PLAN.yaml 内容必须是字符串"
+            try:
+                data = yaml.safe_load(content)
+            except yaml.YAMLError as exc:
+                return f"错误: PLAN.yaml YAML 语法不合法，拒绝写入: {exc}"
+            try:
+                from .tasks import _check_no_circular_refs
+
+                _check_no_circular_refs(data)
+            except ValueError as exc:
+                return f"错误: {exc}"
+            errors = validate_plan_yaml(data)
+            if errors:
+                return "错误: PLAN.yaml 校验失败，拒绝写入:\n- " + "\n- ".join(errors)
+
+        result = await original_write(args, history)
         if (
-            basename == "PLAN.md"
+            basename == "PLAN.yaml"
             and isinstance(content, str)
             and not result.startswith("错误")
         ):
@@ -1170,7 +1216,7 @@ def make_planning_tools(
 
     # ExitPlanMode tool: pauses agent loop like AskUserQuestion
     async def exit_plan_mode_impl(args: dict, _history: list) -> str:
-        plan_file = sandbox_root / "PLAN.md"
+        plan_file = sandbox_root / "PLAN.yaml"
         if plan_file.exists():
             plan_content = plan_file.read_text(encoding="utf-8")
             return json.dumps(
@@ -1178,7 +1224,7 @@ def make_planning_tools(
                 ensure_ascii=False,
             )
         return json.dumps(
-            {"status": "awaiting_confirmation", "plan": "（未找到 PLAN.md）"},
+            {"status": "awaiting_confirmation", "plan": "（未找到 PLAN.yaml）"},
             ensure_ascii=False,
         )
 

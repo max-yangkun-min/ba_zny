@@ -537,7 +537,7 @@ class AgentApp(App):
             return
         self.engine.enter_planning_mode(self._session_id)
         self._add_notice(
-            "已进入规划模式。智能体只能读取文件和写入 PLAN.md。\n"
+            "已进入规划模式。智能体只能读取文件和写入 PLAN.yaml。\n"
             "智能体完成规划后会调用 ExitPlanMode，或手动 /endplan 退出。"
         )
 
