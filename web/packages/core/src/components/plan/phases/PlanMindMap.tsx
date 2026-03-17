@@ -1,41 +1,58 @@
-import { Workflow } from "lucide-react"
+import { ChevronRight, Workflow } from "lucide-react"
 import type { ReactNode } from "react"
 import { cn } from "../../../lib/utils"
 import type { PlanNode } from "../types"
 
 interface Props {
   root: PlanNode
-  visibleDepth: number
+  expandedIds: Set<string>
+  onToggle: (id: string) => void
 }
 
-export function PlanMindMap({ root, visibleDepth }: Props) {
+export function PlanMindMap({ root, expandedIds, onToggle }: Props) {
   return (
     <div className="overflow-x-auto py-2">
-      <MindMapSubtree node={root} visibleDepth={visibleDepth} isRoot />
+      <MindMapSubtree node={root} expandedIds={expandedIds} onToggle={onToggle} isRoot />
     </div>
   )
 }
 
 function MindMapSubtree({
   node,
-  visibleDepth,
+  expandedIds,
+  onToggle,
   isRoot = false,
 }: {
   node: PlanNode
-  visibleDepth: number
+  expandedIds: Set<string>
+  onToggle: (id: string) => void
   isRoot?: boolean
 }) {
-  if (node.depth > visibleDepth) return null
-
-  const visibleChildren = node.children.filter((c) => c.depth <= visibleDepth)
-  const hasChildren = visibleChildren.length > 0
+  const hasChildren = node.children.length > 0
+  const isExpanded = expandedIds.has(node.id)
+  const visibleChildren = hasChildren && isExpanded ? node.children : []
 
   return (
     <div className="flex items-center">
       {/* Node bubble */}
       <div
+        role={hasChildren ? "button" : undefined}
+        tabIndex={hasChildren ? 0 : undefined}
+        aria-expanded={hasChildren ? isExpanded : undefined}
+        onClick={hasChildren ? () => onToggle(node.id) : undefined}
+        onKeyDown={
+          hasChildren
+            ? (e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault()
+                  onToggle(node.id)
+                }
+              }
+            : undefined
+        }
         className={cn(
-          "relative z-10 shrink-0 rounded-lg border px-3 py-1.5 text-sm font-medium whitespace-nowrap",
+          "relative z-10 shrink-0 rounded-lg border px-3 py-1.5 text-sm font-medium whitespace-nowrap select-none",
+          hasChildren && "cursor-pointer",
           isRoot
             ? "border-[hsl(var(--primary))] bg-[hsl(var(--primary)/0.15)] text-[hsl(var(--primary))]"
             : node.skillRef
@@ -46,11 +63,25 @@ function MindMapSubtree({
         <span className="flex items-center gap-1.5">
           {node.skillRef && <Workflow size={12} className="text-[hsl(var(--primary))]" />}
           {node.label}
+          {hasChildren && (
+            <ChevronRight
+              size={14}
+              className={cn(
+                "text-[hsl(var(--muted-foreground))] transition-transform duration-150",
+                isExpanded && "rotate-90",
+              )}
+            />
+          )}
+          {hasChildren && !isExpanded && (
+            <span className="ml-0.5 rounded-full bg-[hsl(var(--muted))] px-1.5 py-px text-[10px] text-[hsl(var(--muted-foreground))]">
+              +{node.children.length}
+            </span>
+          )}
         </span>
       </div>
 
       {/* Connector + Children */}
-      {hasChildren && (
+      {visibleChildren.length > 0 && (
         <>
           {/* Horizontal line from node to vertical rail */}
           <div className="h-px w-6 shrink-0 bg-[hsl(var(--border))]" />
@@ -60,7 +91,11 @@ function MindMapSubtree({
               <div key={child.id} className="flex items-center">
                 {/* Horizontal branch line */}
                 <div className="h-px w-4 shrink-0 bg-[hsl(var(--border))]" />
-                <MindMapSubtree node={child} visibleDepth={visibleDepth} />
+                <MindMapSubtree
+                  node={child}
+                  expandedIds={expandedIds}
+                  onToggle={onToggle}
+                />
               </div>
             ))}
           </VerticalRail>

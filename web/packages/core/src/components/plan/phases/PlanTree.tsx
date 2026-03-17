@@ -1,10 +1,17 @@
 import { CheckSquare, ChevronRight, GitBranch, List, Workflow } from "lucide-react"
-import { useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { cn } from "../../../lib/utils"
 import type { PlanNode, PlanVariant } from "../types"
 import { PlanMindMap } from "./PlanMindMap"
 
 type ViewMode = "mindmap" | "tree"
+
+/** Collect node ids up to (and including) a given depth. */
+function collectIdsToDepth(node: PlanNode, maxDepth: number, out: Set<string>) {
+  if (node.depth > maxDepth) return
+  out.add(node.id)
+  for (const child of node.children) collectIdsToDepth(child, maxDepth, out)
+}
 
 interface Props {
   variants: PlanVariant[]
@@ -17,6 +24,31 @@ export function PlanTree({ variants, active }: Props) {
 
   const clampedIndex = Math.min(activeVariant, variants.length - 1)
   const variant = variants[clampedIndex]
+
+  // Compute default expanded set: root + depth-1 children
+  const defaultExpanded = useMemo(() => {
+    if (!variant) return new Set<string>()
+    const ids = new Set<string>()
+    collectIdsToDepth(variant.root, 1, ids)
+    return ids
+  }, [variant])
+
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(defaultExpanded)
+
+  // Reset expansion state when the tree root changes (new plan parse or variant switch)
+  useEffect(() => {
+    setExpandedIds(defaultExpanded)
+  }, [defaultExpanded])
+
+  const toggle = useCallback((id: string) => {
+    setExpandedIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }, [])
+
   if (!variant) return null
 
   return (
@@ -77,7 +109,7 @@ export function PlanTree({ variants, active }: Props) {
 
         <div className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card)/0.5)] px-3 py-3">
           {viewMode === "mindmap" ? (
-            <PlanMindMap root={variant.root} visibleDepth={Number.POSITIVE_INFINITY} />
+            <PlanMindMap root={variant.root} expandedIds={expandedIds} onToggle={toggle} />
           ) : (
             <TreeNode node={variant.root} />
           )}
