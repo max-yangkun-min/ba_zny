@@ -428,6 +428,8 @@ export class AgentManager {
       cwd: input.workDir,
       systemPrompt: input.systemPrompt,
       extensionFactories: sessionExtensions,
+      noSkills: true,
+      noExtensions: true,
     })
     await resourceLoader.reload()
 

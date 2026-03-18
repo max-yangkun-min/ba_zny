@@ -96,6 +96,7 @@ core  ←── tui    (Terminal UI, Textual)
 - Helicone observability: header-based tracing，session path 结构 `/interact-{n}:{label}/agent:{agentId}/turn-{t}`
 - `.env` 配置: `SKILL_REGISTRY_URL`、`MINIMAX_API_KEY`、`MINIMAX_BASE_URL`、`MINIMAX_MODEL`、`HELICONE_API_KEY`
 - TUI 命令: `/agents`、`/agent <id>`、`/abort <id>`、`/plan`、`/bg`、`/memory`
+- **本地 skill/extension 已禁用**: `DefaultResourceLoader` 设置了 `noSkills: true` 和 `noExtensions: true`，不加载 `~/.pi/agent/skills/` 和 `<cwd>/.pi/skills/` 的本地 skill，也不加载本地 extension。所有 skill 统一通过 SkillClient 从远程 Skill Registry 获取，模拟生产环境
 
 ## 关键约定
 
