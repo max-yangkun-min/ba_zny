@@ -1,6 +1,6 @@
-# CLAUDE.md
+# AGENTS.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file provides guidance to AI coding agents when working with code in this repository.
 
 ## 项目状态
 
@@ -28,6 +28,12 @@ uv run uvicorn blade_agent.server.app:create_app --factory --reload --port 8927
 # Web 前端 (Vite, port 5927, 自动代理 /api 和 /socket.io 到 8927)
 cd web && pnpm install && pnpm dev
 
+# Pi-Prototype (TypeScript 多智能体原型, 独立于 Python 主项目)
+# 以下命令均在 pi-prototype/ 目录下执行
+pnpm install && pnpm build
+pnpm start                                     # TUI 交互模式
+node dist/index.js --workspace ./workspace "prompt"  # 单次模式
+
 # 测试
 uv run pytest
 uv run pytest tests/test_tasks.py              # 单个文件
@@ -44,7 +50,7 @@ cd web && pnpm typecheck                        # TypeScript
 UV workspace monorepo，4 个顶层模块通过 namespace package `blade_agent` 共享命名空间：
 
 ```
-core  ←── tui    (Terminal UI, prompt_toolkit)
+core  ←── tui    (Terminal UI, Textual)
   ↑
   └── server (FastAPI + Socket.IO)
             ↕ REST + WebSocket
@@ -52,30 +58,50 @@ core  ←── tui    (Terminal UI, prompt_toolkit)
 ```
 
 **core** (`blade-agent-core`) -- 无上游依赖
-- `Engine`: 顶层协调器，管理 session、skill、MCP、hooks
+- `Engine`: 顶层协调器，管理 session、skill、MCP、hooks，支持 planning/executing 双模式切换
 - `agent_loop()`: 核心 LLM/tool 循环 -- 调用 LLM → 解析 tool calls → 执行 → 累积历史 → 重复
-- `executor/`: fork (并行子 agent)、background (后台任务)、tasks (任务追踪)、compaction (上下文压缩)
+- `executor/`: fork (并行子 agent)、background (后台任务)、tasks (任务追踪)、compaction (上下文压缩)、tools (工厂函数按模式提供不同工具集)
+- `events.py`: 事件系统 (`Event`, `EventHandler`, `emit()`)，驱动 Server 端 Socket.IO 实时流
+- `hooks.py`: 生命周期钩子 (PreToolUse, PostToolUse, Stop, ChatStart)，支持 allow/deny 语义
+- `entries.py`: 两层对话历史 -- Layer 1 EventLog (JSONL 持久化全量 Entry)，Layer 2 LLM 上下文 (过滤子集)
 - `SkillRegistry`: 技能语义搜索 (SiliconFlow embedding + ClawhHub)
-- `McpRegistry`: MCP server 生命周期管理
-- `SessionIndex`: SQLite 存储 session 元数据和对话日志
+- `McpRegistry` + `McpClient`: MCP server 生命周期管理与客户端连接
+- `SessionIndex` + `ConversationLog`: SQLite session 元数据、对话日志，支持 checkpoint/rewind
+- `openai_compat.py`: 多 LLM 提供商兼容层 (OpenRouter, MiniMax, Qwen, Kimi 等)
 
-**tui** (`blade-agent-tui`) -- 依赖 core
+**tui** (`blade-agent-tui`) -- 依赖 core，基于 Textual 框架
 - `python -m blade_agent.tui` 入口
-- REPL 命令: `/help`, `/load`, `/save`, `/rewind`, `/checkpoint`, `/clear`
+- 会话管理: `/new`, `/switch`, `/resume`, `/list`, `/status`, `/rewind`
+- 规划模式: `/plan` (进入)、`/endplan` (退出并同步 PLAN.yaml)、`/mode` (查看当前模式)
+- 技能浏览: `/skills`, `/skill <name>`
+- 其他: `/help`, `/quit`
 - ESC 中断运行中的 agent loop
 
 **server** (`blade-agent-server`) -- 依赖 core
 - `create_app()` 工厂函数，REST routes + Socket.IO 实时流
-- JWT 认证 (`auth.py`)，路由: `/api/auth/*`, `/api/sessions/*`, `/api/tasks/*`
+- JWT 认证 (`auth.py`)，路由: `/api/auth/*`, `/api/sessions/*`, `/api/tasks/*`, `/api/skills/*`
+- `SocketBridge`: 实现 `EventHandler` 协议，将 Engine 事件转换为 Socket.IO room 广播
+- Socket.IO 事件: `session:subscribe/unsubscribe`, `chat:send` (支持 planning mode), `chat:stop`
 
 **web** (pnpm monorepo)
-- `packages/core` (`@agent/core`): Zustand stores、API client、Chat 组件、Arktype schemas
-- `apps/web` (`@agent/web`): Vite + React 19 + Tailwind CSS 4
+- `packages/core` (`@agent/core`): Zustand stores (7 个)、API client (REST + Socket.IO)、Chat 和 Plan 组件、Arktype schemas、custom hooks (useChat, useSession, useSkills)
+- `apps/web` (`@agent/web`): Vite + React 19 + Tailwind CSS 4 + Wouter 路由，业务域组件 (runtime, session, skill, task, preview)
+
+**pi-prototype** (独立 TypeScript 项目，位于 `pi-prototype/`)
+- 验证"技能树驱动 + 文件协作"多智能体架构的全 TypeScript 原型
+- 基于 `@mariozechner/pi-coding-agent` (pi-mono) 运行时
+- `AgentManager`: 管理 root/child agent 生命周期，支持 blocking/async 两种子 agent 模式
+- 自定义工具: `spawn_agent`、`search_skills`、`load_skill`、`start_background`、`check_background`
+- Plan Mode: 规划/执行两阶段切换，规划阶段只读 + 技能搜索，执行阶段完整工具访问
+- `SkillClient` 连接 Skill Registry (localhost:8765)，`McpClientPool` 管理技能 MCP 工具
+- Helicone observability: header-based tracing，session path 结构 `/interact-{n}:{label}/agent:{agentId}/turn-{t}`
+- `.env` 配置: `SKILL_REGISTRY_URL`、`MINIMAX_API_KEY`、`MINIMAX_BASE_URL`、`MINIMAX_MODEL`、`HELICONE_API_KEY`
+- TUI 命令: `/agents`、`/agent <id>`、`/abort <id>`、`/plan`、`/bg`、`/memory`
 
 ## 关键约定
 
 - Python namespace packages: `core/src/blade_agent/core/`, `tui/src/blade_agent/tui/`, `server/src/blade_agent/server/` -- `blade_agent/` 下无 `__init__.py`
-- `.env` 从项目根目录加载 (config.py 中硬编码了相对路径)
+- `.env` 从项目根目录加载 (config.py 向上遍历至 `.git` 所在目录)
 - Hatchling 作为 Python build backend
 - Web 端: Biome (line width 100, double quotes, no semicolons), Vite dev server 代理后端
 - `/plan-dev` 页面是 Plan UI 的独立开发调试页面，不要删除，方便未来迭代和 debug
@@ -113,11 +139,12 @@ core  ←── tui    (Terminal UI, prompt_toolkit)
   - `chore: 更新依赖`
 
 常用 scope（基于项目架构）：
-- **Core 模块**: `engine`, `executor`, `llm`, `session`, `planner`, `mcp`, `skills`
+- **Core 模块**: `engine`, `executor`, `llm`, `session`, `planner`, `mcp`, `skills`, `events`, `hooks`
 - **Executor 子模块**: `agent-loop`, `fork`, `background`, `tasks`, `compaction`
 - **Server**: `api`, `auth`, `routes`, `socketio`
 - **TUI**: `tui`, `display`, `commands`
-- **Web**: `ui`, `chat`, `stores`, `schemas`
+- **Web**: `ui`, `chat`, `plan`, `stores`, `schemas`
+- **Pi-Prototype**: `pi-proto`, `agent-manager`, `plan-mode`, `skill-client`
 - **其他**: `build`, `ci`, `deps`, `config`
 
 ### 分支命名
