@@ -632,13 +632,22 @@ function statusMarker(status: PlanStepStatus): string {
   }
 }
 
+/** Strip leading number prefix from title only if it matches the auto-generated number */
+function stripMatchingPrefix(title: string, number: string): string {
+  // Escape dots for regex, allow optional trailing dot, then require whitespace
+  const escaped = number.replace(/\./g, "\\.").replace(/\\\.$/, "")
+  const re = new RegExp(`^${escaped}\\.?\\s+`)
+  return title.replace(re, "")
+}
+
 function formatPlanNumbered(steps: PlanStep[], prefix = "", depth = 0): string {
   return steps
     .map((step, i) => {
       const number = `${prefix}${i + 1}`
       const indent = "   ".repeat(depth)
       const skillLabel = step.skill ? ` [${step.skill}]` : ""
-      const line = `${indent}${number}. ${step.title}${skillLabel}`
+      const title = stripMatchingPrefix(step.title, number)
+      const line = `${indent}${number}. ${title}${skillLabel}`
       if (step.steps.length > 0) {
         return `${line}\n${formatPlanNumbered(step.steps, `${number}.`, depth + 1)}`
       }
