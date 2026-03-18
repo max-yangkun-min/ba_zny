@@ -36,7 +36,7 @@ async function main(): Promise<void> {
   const session = await manager.createRootSession({
     task: options.prompt,
     extensions: [
-      createPlanModeExtension({ workspace }),
+      createPlanModeExtension({ workspace: manager.sessionDir }),
       createRuntimeCommandsExtension(manager),
       createInteractPrefixExtension(manager),
     ],
@@ -345,7 +345,7 @@ function renderBackgroundList(tasks: BackgroundTaskInfo[]): string {
 }
 
 async function renderMemory(manager: AgentManager): Promise<string> {
-  const memoryDir = join(manager.workspace, ".memory", manager.userId)
+  const memoryDir = join(manager.workspace, ".blade", "memory", manager.userId)
   const memoryIndexPath = join(memoryDir, "MEMORY.md")
   const [files, memoryIndex] = await Promise.all([
     listFiles(memoryDir),

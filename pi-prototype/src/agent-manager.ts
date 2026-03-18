@@ -64,6 +64,7 @@ interface AgentRecord extends AgentInfo {
 
 export class AgentManager {
   readonly workspace: string
+  readonly sessionDir: string
   readonly userId: string
   readonly model: Model<any> | undefined
   readonly skillClient: SkillClient
@@ -79,10 +80,11 @@ export class AgentManager {
 
   constructor(options: AgentManagerOptions = {}) {
     this.workspace = resolve(options.workspace ?? join(process.cwd(), "workspace"))
-    this.userId = options.userId ?? "default"
+    this.userId = options.userId ?? "default_user"
     this.skillClient = options.skillClient ?? new SkillClient()
     this.mcpClientPool = options.mcpClientPool ?? new McpClientPool()
     this.sessionId = generateSessionId()
+    this.sessionDir = join(this.workspace, this.sessionId)
 
     // Clone model to avoid mutating the shared registry object
     const original = options.model
@@ -117,7 +119,7 @@ export class AgentManager {
       return existing.session
     }
 
-    await this.#prepareRootWorkspace(this.workspace)
+    await this.#prepareRootWorkspace(this.sessionDir)
 
     // Pre-set interact prefix so the Helicone extension captures it on the
     // first agent_start. For interactive mode (task is undefined), the
@@ -131,8 +133,8 @@ export class AgentManager {
       parentId: null,
       skillId: null,
       task: options.task ?? "",
-      workDir: this.workspace,
-      systemPrompt: makeRootAgentPrompt(this.workspace, this.#memoryDir()),
+      workDir: this.sessionDir,
+      systemPrompt: makeRootAgentPrompt(this.sessionDir, this.#memoryDir()),
       abortSignal: options.abortSignal,
       isChild: false,
       extensions: options.extensions ?? [],
@@ -283,7 +285,7 @@ export class AgentManager {
 
   async startBackground(options: BackgroundTaskStartOptions): Promise<BackgroundTaskInfo> {
     const taskId = `bg_${Date.now().toString(36)}_${randomBytes(2).toString("hex")}`
-    const taskDir = join(this.workspace, ".background", taskId)
+    const taskDir = join(this.sessionDir, ".background", taskId)
     const cwd = this.#resolveWorkspacePath(options.cwd ?? ".", "后台任务工作目录越界")
     const stdoutPath = join(taskDir, "stdout.log")
     const stderrPath = join(taskDir, "stderr.log")
@@ -513,6 +515,10 @@ export class AgentManager {
     await mkdir(join(workDir, "artifacts"), { recursive: true })
     await Promise.all([
       ensureFile(
+        join(workDir, "task_plan.md"),
+        "# Task Plan\n\n## 任务目标\n\n## 子任务\n\n- [ ] \n",
+      ),
+      ensureFile(
         join(workDir, "progress.md"),
         "# Progress\n\n## 当前状态\n- 已完成: \n- 进行中: \n- 待开始: \n\n## 最近更新\n",
       ),
@@ -529,8 +535,8 @@ export class AgentManager {
       throw new Error(`${errorPrefix}: 不允许使用 workspace 根目录 "${inputPath}"`)
     }
     const normalizedPath = isAbsolute(inputPath) ? basename(inputPath) : normalize(inputPath)
-    const resolved = resolve(this.workspace, normalizedPath)
-    const rel = relative(this.workspace, resolved)
+    const resolved = resolve(this.sessionDir, normalizedPath)
+    const rel = relative(this.sessionDir, resolved)
     if (rel.startsWith("..") || rel === "") {
       throw new Error(`${errorPrefix}: ${inputPath}`)
     }
@@ -538,7 +544,7 @@ export class AgentManager {
   }
 
   #memoryDir(): string {
-    return join(this.workspace, ".memory", this.userId)
+    return join(this.workspace, ".blade", "memory", this.userId)
   }
 }
 
