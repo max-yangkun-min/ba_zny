@@ -10,6 +10,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 - **规划模式 UI 对接**是本周最重要的功能：ChatInput 规划模式开关 + PlanVisualization 动画与新规划模式架构的重新对接
 
+## 开发环境配置
+
+首次搭建开发环境请参考 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。
+
 ## 常用命令
 
 ```bash
