@@ -1,7 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 
-import { Type, type Static } from "@sinclair/typebox"
+import { Type } from "@sinclair/typebox"
 import parseYaml from "yaml"
 
 import type {
@@ -19,27 +19,239 @@ export interface PlanStep {
   id: string
   title: string
   skill: string
+  description?: string
   status: PlanStepStatus
   agentId?: string
   dependsOn: string[]
+  steps: PlanStep[]
 }
 
-const WritePlanStepSchema = Type.Object({
-  id: Type.String({ description: "步骤的唯一标识符" }),
-  title: Type.String({ description: "步骤标题" }),
-  skill: Type.String({ description: "步骤关联的技能名称" }),
-  depends_on: Type.Optional(Type.Array(Type.String(), { description: "依赖的步骤 id 列表" })),
-})
+export interface PlanData {
+  title: string
+  description?: string
+  steps: PlanStep[]
+}
+
+// --- YAML 校验 ---
+
+function validatePlanYaml(parsed: unknown): { data?: PlanData; errors: string[] } {
+  const errors: string[] = []
+
+  if (!isRecord(parsed)) {
+    return { errors: ["YAML 顶层必须是一个对象"] }
+  }
+
+  if (typeof parsed.title !== "string" || !parsed.title.trim()) {
+    errors.push("缺少顶层 title 字段（非空字符串）")
+  }
+
+  if (parsed.description !== undefined && typeof parsed.description !== "string") {
+    errors.push("顶层 description 必须是字符串")
+  }
+
+  if (!Array.isArray(parsed.steps) || parsed.steps.length === 0) {
+    errors.push("缺少 steps 数组或 steps 为空")
+    return { errors }
+  }
+
+  const allIds = new Set<string>()
+  const collectIds = (steps: unknown[]): void => {
+    for (const step of steps) {
+      if (isRecord(step) && typeof step.id === "string") {
+        allIds.add(step.id)
+      }
+      if (isRecord(step) && Array.isArray(step.steps)) {
+        collectIds(step.steps)
+      }
+    }
+  }
+  collectIds(parsed.steps)
+
+  const validateSteps = (steps: unknown[], path: string): PlanStep[] => {
+    const result: PlanStep[] = []
+    for (const [i, raw] of steps.entries()) {
+      const prefix = `${path}[${i}]`
+      if (!isRecord(raw)) {
+        errors.push(`${prefix} 必须是对象`)
+        continue
+      }
+
+      if (typeof raw.id !== "string" || !raw.id.trim()) {
+        errors.push(`${prefix}.id 缺失或为空`)
+      }
+
+      if (typeof raw.title !== "string" || !raw.title.trim()) {
+        errors.push(`${prefix}.title 缺失或为空`)
+      }
+
+      if (typeof raw.skill !== "string" || !raw.skill.trim()) {
+        errors.push(`${prefix}.skill 缺失或为空`)
+      }
+
+      if (raw.description !== undefined && typeof raw.description !== "string") {
+        errors.push(`${prefix}.description 必须是字符串`)
+      }
+
+      const dependsOn: string[] = []
+      if (raw.depends_on !== undefined) {
+        if (!Array.isArray(raw.depends_on)) {
+          errors.push(`${prefix}.depends_on 必须是数组`)
+        } else {
+          for (const dep of raw.depends_on) {
+            if (typeof dep !== "string") {
+              errors.push(`${prefix}.depends_on 中包含非字符串元素`)
+            } else if (!allIds.has(dep)) {
+              errors.push(`${prefix}.depends_on 引用了不存在的步骤 "${dep}"`)
+            } else {
+              dependsOn.push(dep)
+            }
+          }
+        }
+      }
+
+      let childSteps: PlanStep[] = []
+      if (raw.steps !== undefined) {
+        if (!Array.isArray(raw.steps)) {
+          errors.push(`${prefix}.steps 必须是数组`)
+        } else {
+          childSteps = validateSteps(raw.steps, `${prefix}.steps`)
+        }
+      }
+
+      result.push({
+        id: (typeof raw.id === "string" ? raw.id : ""),
+        title: (typeof raw.title === "string" ? raw.title : ""),
+        skill: (typeof raw.skill === "string" ? raw.skill : ""),
+        description: typeof raw.description === "string" ? raw.description : undefined,
+        status: normalizeStatus(typeof raw.status === "string" ? raw.status : undefined),
+        dependsOn,
+        steps: childSteps,
+      })
+    }
+    return result
+  }
+
+  // 检查 id 重复
+  const seenIds = new Set<string>()
+  const checkDuplicateIds = (steps: unknown[], path: string): void => {
+    for (const [i, raw] of steps.entries()) {
+      if (!isRecord(raw)) continue
+      const id = raw.id
+      if (typeof id === "string" && id.trim()) {
+        if (seenIds.has(id)) {
+          errors.push(`${path}[${i}].id "${id}" 重复`)
+        }
+        seenIds.add(id)
+      }
+      if (Array.isArray(raw.steps)) {
+        checkDuplicateIds(raw.steps, `${path}[${i}].steps`)
+      }
+    }
+  }
+  checkDuplicateIds(parsed.steps, "steps")
+
+  const steps = validateSteps(parsed.steps, "steps")
+
+  if (errors.length > 0) {
+    return { errors }
+  }
+
+  return {
+    data: {
+      title: parsed.title as string,
+      description: typeof parsed.description === "string" ? parsed.description : undefined,
+      steps,
+    },
+    errors: [],
+  }
+}
+
+// --- PlanTracker ---
+
+function flattenSteps(steps: PlanStep[]): PlanStep[] {
+  const result: PlanStep[] = []
+  for (const step of steps) {
+    result.push(step)
+    if (step.steps.length > 0) {
+      result.push(...flattenSteps(step.steps))
+    }
+  }
+  return result
+}
+
+export class PlanTracker {
+  #data: PlanData = { title: "", steps: [] }
+
+  setData(data: PlanData): void {
+    this.#data = data
+  }
+
+  getData(): PlanData {
+    return this.#data
+  }
+
+  async loadFromFile(planPath: string): Promise<void> {
+    const content = await readFile(planPath, "utf8")
+    const parsed = parseYaml.parse(content) as unknown
+    const { data } = validatePlanYaml(parsed)
+    if (data) {
+      this.#data = data
+    } else {
+      this.#data = { title: "", steps: [] }
+    }
+  }
+
+  // TODO: 目前未被调用 — 未来需在 spawn_agent 生命周期钩子中集成，自动更新步骤状态
+  updateStep(id: string, status: PlanStepStatus, agentId?: string): void {
+    const step = flattenSteps(this.#data.steps).find((s) => s.id === id)
+    if (!step) return
+    step.status = status
+    if (agentId) step.agentId = agentId
+  }
+
+  getReadySteps(): PlanStep[] {
+    const all = flattenSteps(this.#data.steps)
+    const completed = new Set(all.filter((s) => s.status === "completed").map((s) => s.id))
+    return all
+      .filter((s) => s.status === "pending")
+      .filter((s) => s.dependsOn.every((dep) => completed.has(dep)))
+      .map(clonePlanStep)
+  }
+
+  getAllSteps(): PlanStep[] {
+    return flattenSteps(this.#data.steps).map(clonePlanStep)
+  }
+
+  clear(): void {
+    this.#data = { title: "", steps: [] }
+  }
+}
+
+// --- write_plan tool parameters ---
 
 const WRITE_PLAN_PARAMETERS = Type.Object({
-  steps: Type.Array(WritePlanStepSchema, {
-    minItems: 1,
-    description: "计划步骤列表，至少包含一个步骤",
+  yaml_content: Type.String({
+    description: `plan.yaml 的完整 YAML 内容。格式示例：
+
+title: 计划标题
+description: 计划描述（可选）
+steps:
+  - id: step1
+    title: 步骤标题
+    skill: 关联技能名称
+    description: 步骤描述（可选）
+    depends_on: []  # 可选，依赖的步骤 id 列表
+    steps:          # 可选，子步骤（递归嵌套）
+      - id: step1_1
+        title: 子步骤标题
+        skill: 关联技能名称
+
+每个步骤必须有 id、title、skill。id 在所有层级中必须唯一。`,
   }),
 })
 
-type WritePlanInput = Static<typeof WRITE_PLAN_PARAMETERS>
-type WritePlanDetails = { errors?: string[]; steps?: number }
+type WritePlanInput = { yaml_content: string }
+type WritePlanDetails = { errors?: string[]; stepCount?: number }
 type ConfirmPlanDetails = { phase: PlanModePhase; error?: string; ready_steps?: string[] }
 
 interface CreatePlanModeExtensionOptions {
@@ -60,71 +272,6 @@ const PLANNING_TOOL_NAMES = [
   "confirm_plan",
 ]
 
-export class PlanTracker {
-  #steps: PlanStep[] = []
-
-  setSteps(steps: PlanStep[]): void {
-    this.#steps = steps
-  }
-
-  async loadFromFile(planPath: string): Promise<void> {
-    const content = await readFile(planPath, "utf8")
-    const parsed = parseYaml.parse(content) as unknown
-    if (!isRecord(parsed) || !Array.isArray(parsed.steps)) {
-      this.#steps = []
-      return
-    }
-    this.#steps = parsed.steps
-      .filter(
-        (step: unknown): step is Record<string, unknown> =>
-          isRecord(step) &&
-          typeof step.id === "string" &&
-          typeof step.title === "string" &&
-          typeof step.skill === "string",
-      )
-      .map((step) => ({
-        id: step.id as string,
-        title: step.title as string,
-        skill: step.skill as string,
-        status: normalizeStatus(step.status as string | undefined),
-        agentId: undefined,
-        dependsOn: Array.isArray(step.depends_on)
-          ? step.depends_on.filter((item): item is string => typeof item === "string")
-          : [],
-      }))
-  }
-
-  // TODO: 目前未被调用 — 未来需在 spawn_agent 生命周期钩子中集成，自动更新步骤状态
-  updateStep(id: string, status: PlanStepStatus, agentId?: string): void {
-    const step = this.#steps.find((candidate) => candidate.id === id)
-    if (!step) {
-      return
-    }
-    step.status = status
-    if (agentId) {
-      step.agentId = agentId
-    }
-  }
-
-  getReadySteps(): PlanStep[] {
-    const completed = new Set(
-      this.#steps.filter((step) => step.status === "completed").map((step) => step.id),
-    )
-    return this.#steps
-      .filter((step) => step.status === "pending")
-      .filter((step) => step.dependsOn.every((dependency) => completed.has(dependency)))
-      .map(clonePlanStep)
-  }
-
-  getAllSteps(): PlanStep[] {
-    return this.#steps.map(clonePlanStep)
-  }
-
-  clear(): void {
-    this.#steps = []
-  }
-}
-
 export function createPlanModeExtension(
   options: CreatePlanModeExtensionOptions,
 ): ExtensionFactory {
@@ -135,9 +282,7 @@ export function createPlanModeExtension(
     let executionToolNames: string[] = []
 
     const captureExecutionTools = (toolNames: string[]): void => {
-      if (toolNames.length === 0) {
-        return
-      }
+      if (toolNames.length === 0) return
       executionToolNames = [...new Set([...executionToolNames, ...toolNames])]
     }
 
@@ -158,12 +303,10 @@ export function createPlanModeExtension(
     }
 
     const updateUi = async (ctx: ExtensionContext): Promise<void> => {
-      if (!ctx.hasUI) {
-        return
-      }
+      if (!ctx.hasUI) return
       await refreshTracker()
       const steps = tracker.getAllSteps()
-      const completed = steps.filter((step) => step.status === "completed").length
+      const completed = steps.filter((s) => s.status === "completed").length
       const total = steps.length
       const phaseLabel = phase === "planning" ? "plan" : "exec"
       const progress = total > 0 ? ` ${completed}/${total}` : ""
@@ -171,100 +314,87 @@ export function createPlanModeExtension(
     }
 
     const renderPlanSummary = (): string => {
-      const steps = tracker.getAllSteps()
-      if (steps.length === 0) {
+      const data = tracker.getData()
+      if (data.steps.length === 0) {
         return `# Plan\n\n- phase: ${phase}\n- plan.yaml: 未找到或为空`
       }
 
-      const ready = new Set(tracker.getReadySteps().map((step) => step.id))
-      const lines = steps.map((step) => {
-        const marker = statusMarker(step.status)
-        const readyLabel = ready.has(step.id) ? " ready" : ""
-        const deps =
-          step.dependsOn.length > 0 ? ` deps=${step.dependsOn.join(",")}` : ""
-        const agent = step.agentId ? ` agent=${step.agentId}` : ""
-        return `- ${marker} [${step.id}] ${step.title} <${step.skill}>${deps}${agent}${readyLabel}`
-      })
+      const ready = new Set(tracker.getReadySteps().map((s) => s.id))
 
-      return [`# Plan`, "", `- phase: ${phase}`, ...lines].join("\n")
+      const renderSteps = (steps: PlanStep[], indent: number): string[] => {
+        const lines: string[] = []
+        const prefix = "  ".repeat(indent)
+        for (const step of steps) {
+          const marker = statusMarker(step.status)
+          const readyLabel = ready.has(step.id) ? " ready" : ""
+          const deps = step.dependsOn.length > 0 ? ` deps=${step.dependsOn.join(",")}` : ""
+          const agent = step.agentId ? ` agent=${step.agentId}` : ""
+          lines.push(`${prefix}- ${marker} [${step.id}] ${step.title} <${step.skill}>${deps}${agent}${readyLabel}`)
+          if (step.steps.length > 0) {
+            lines.push(...renderSteps(step.steps, indent + 1))
+          }
+        }
+        return lines
+      }
+
+      const titleLine = data.title ? `# ${data.title}` : "# Plan"
+      const descLine = data.description ? `\n${data.description}` : ""
+      const lines = renderSteps(data.steps, 0)
+
+      return [titleLine, descLine, "", `- phase: ${phase}`, ...lines].join("\n")
     }
 
     pi.registerTool({
       name: "write_plan",
       label: "写入计划",
-      description: "将计划步骤写入 plan.yaml。每个步骤需要 id、title、skill，可选 depends_on 声明依赖。",
+      description: "将计划写入 plan.yaml。传入完整的 YAML 字符串，支持嵌套步骤结构。",
       parameters: WRITE_PLAN_PARAMETERS,
       async execute(
         _toolCallId,
         params: WritePlanInput,
       ): Promise<AgentToolResult<WritePlanDetails>> {
-        // 校验空字符串和重复 id
-        const errors: string[] = []
-        const seenIds = new Set<string>()
-        for (const [i, step] of params.steps.entries()) {
-          for (const field of ["id", "title", "skill"] as const) {
-            if (!step[field].trim()) {
-              errors.push(`steps[${i}].${field} 不能为空`)
-            }
-          }
-          if (seenIds.has(step.id)) {
-            errors.push(`steps[${i}].id "${step.id}" 重复`)
-          }
-          seenIds.add(step.id)
-
-          if (step.depends_on) {
-            for (const dep of step.depends_on) {
-              if (!params.steps.some((s) => s.id === dep)) {
-                errors.push(`steps[${i}].depends_on 引用了不存在的步骤 "${dep}"`)
-              }
-            }
+        let parsed: unknown
+        try {
+          parsed = parseYaml.parse(params.yaml_content)
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : "未知解析错误"
+          return {
+            content: [{ type: "text", text: `YAML 语法错误：${msg}` }],
+            details: { errors: [msg] },
           }
         }
-        if (errors.length > 0) {
+
+        const { data, errors } = validatePlanYaml(parsed)
+        if (errors.length > 0 || !data) {
           return {
             content: [{ type: "text", text: `计划校验失败：\n${errors.map((e) => `  - ${e}`).join("\n")}` }],
             details: { errors },
           }
         }
 
-        const steps: PlanStep[] = params.steps.map((step) => ({
-          id: step.id,
-          title: step.title,
-          skill: step.skill,
-          status: "pending" as const,
-          dependsOn: step.depends_on ?? [],
-        }))
+        // 写入时将所有步骤的 status 强制设为 pending
+        const resetStatus = (steps: PlanStep[]): void => {
+          for (const step of steps) {
+            step.status = "pending"
+            resetStatus(step.steps)
+          }
+        }
+        resetStatus(data.steps)
 
-        const yamlContent = parseYaml.stringify({
-          steps: params.steps.map((step) => ({
-            id: step.id,
-            title: step.title,
-            skill: step.skill,
-            status: "pending",
-            ...(step.depends_on && step.depends_on.length > 0
-              ? { depends_on: step.depends_on }
-              : {}),
-          })),
-        })
+        await writeFile(planPath, params.yaml_content, "utf8")
+        tracker.setData(data)
 
-        await writeFile(planPath, yamlContent, "utf8")
-        tracker.setSteps(steps)
-
-        const summary = steps
-          .map((step) => {
-            const deps = step.dependsOn.length > 0 ? ` (deps: ${step.dependsOn.join(", ")})` : ""
-            return `  - [${step.id}] ${step.title} <${step.skill}>${deps}`
-          })
-          .join("\n")
+        const allSteps = flattenSteps(data.steps)
+        const summary = renderStepTree(data.steps, 0)
 
         return {
           content: [
             {
               type: "text",
-              text: `已写入 ${steps.length} 个步骤到 plan.yaml：\n${summary}`,
+              text: `已写入计划「${data.title}」到 plan.yaml（${allSteps.length} 个步骤）：\n${summary}`,
             },
           ],
-          details: { steps: steps.length },
+          details: { stepCount: allSteps.length },
         }
       },
     })
@@ -301,7 +431,7 @@ export function createPlanModeExtension(
           content: [{ type: "text", text: "已切换到执行阶段。" }],
           details: {
             phase,
-            ready_steps: tracker.getReadySteps().map((step) => step.id),
+            ready_steps: tracker.getReadySteps().map((s) => s.id),
           },
         }
       },
@@ -381,12 +511,8 @@ export function createPlanModeExtension(
     })
 
     pi.on("tool_call", async (event) => {
-      if (phase !== "planning") {
-        return
-      }
-      if (PLANNING_TOOL_NAMES.includes(event.toolName)) {
-        return
-      }
+      if (phase !== "planning") return
+      if (PLANNING_TOOL_NAMES.includes(event.toolName)) return
       return {
         block: true,
         reason: `规划阶段禁止使用工具: ${event.toolName}`,
@@ -399,6 +525,8 @@ export function createPlanModeExtension(
   }
 }
 
+// --- helpers ---
+
 function normalizeStatus(value: string | undefined): PlanStepStatus {
   if (value === "running" || value === "completed" || value === "failed") {
     return value
@@ -410,6 +538,7 @@ function clonePlanStep(step: PlanStep): PlanStep {
   return {
     ...step,
     dependsOn: [...step.dependsOn],
+    steps: step.steps.map(clonePlanStep),
   }
 }
 
@@ -424,4 +553,18 @@ function statusMarker(status: PlanStepStatus): string {
     default:
       return " "
   }
+}
+
+function renderStepTree(steps: PlanStep[], indent: number): string {
+  return steps
+    .map((step) => {
+      const prefix = "  ".repeat(indent)
+      const deps = step.dependsOn.length > 0 ? ` (deps: ${step.dependsOn.join(", ")})` : ""
+      const line = `${prefix}- [${step.id}] ${step.title} <${step.skill}>${deps}`
+      if (step.steps.length > 0) {
+        return `${line}\n${renderStepTree(step.steps, indent + 1)}`
+      }
+      return line
+    })
+    .join("\n")
 }

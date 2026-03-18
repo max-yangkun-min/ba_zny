@@ -23,3 +23,13 @@
 
 - [x] 5. 新建 `pi-prototype/.gitignore`
   - _需求：需求 3_
+
+- [x] 6. 重构 `plan-mode.ts`：plan.yaml 支持嵌套结构
+  - write_plan 改为接收 yaml_content 字符串参数
+  - PlanStep 增加 description 和递归 steps 字段
+  - 新增 PlanData 接口（title + description + steps）
+  - PlanTracker 改为基于 PlanData
+  - 去掉 TypeBox 结构化 schema，改为运行时手动校验
+  - 校验：顶层 title 必填、steps 非空、id 唯一、depends_on 引用有效、递归子步骤
+  - renderPlanSummary 支持嵌套缩进渲染
+  - _需求：需求 5_
