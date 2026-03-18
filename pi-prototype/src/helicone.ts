@@ -3,6 +3,8 @@ import { randomBytes } from "node:crypto"
 import type { ExtensionFactory, Model } from "./pi-shim.js"
 import { isRecord } from "./utils.js"
 
+const BASE36_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789"
+
 // --- Helicone proxy URLs ---
 
 const HELICONE_OPENROUTER_PROXY = "https://openrouter.helicone.ai/api/v1"
@@ -11,7 +13,14 @@ const ORIGINAL_OPENROUTER_URL = "https://openrouter.ai/api/v1"
 // --- Public API ---
 
 export function generateSessionId(): string {
-  return `session_${Date.now().toString(36)}_${randomBytes(4).toString("hex")}`
+  const now = new Date()
+  const mm = String(now.getUTCMonth() + 1).padStart(2, "0")
+  const dd = String(now.getUTCDate()).padStart(2, "0")
+  const hh = String(now.getUTCHours()).padStart(2, "0")
+  const min = String(now.getUTCMinutes()).padStart(2, "0")
+  const bytes = randomBytes(4)
+  const rand = Array.from(bytes, (b) => BASE36_CHARS[b % BASE36_CHARS.length]).join("")
+  return `${mm}${dd}-${hh}${min}-${rand}`
 }
 
 /**
