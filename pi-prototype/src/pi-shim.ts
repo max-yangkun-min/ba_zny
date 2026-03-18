@@ -19,6 +19,7 @@ export type {
   ExtensionContext,
   ExtensionFactory,
   SessionEntry,
+  ToolCallEvent,
   ToolDefinition,
   ToolInfo,
 } from "@mariozechner/pi-coding-agent"

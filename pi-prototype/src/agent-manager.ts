@@ -6,6 +6,8 @@ import { constants as fsConstants } from "node:fs"
 import { spawn } from "node:child_process"
 import { basename, isAbsolute, join, normalize, relative, resolve } from "node:path"
 
+import type { ToolCallEvent } from "@mariozechner/pi-coding-agent"
+
 import { createCustomTools } from "./custom-tools.js"
 import { isRecord } from "./utils.js"
 import {
@@ -62,6 +64,36 @@ interface AgentRecord extends AgentInfo {
   registeredTools: Map<string, { name: string }>
 }
 
+interface ToolExecutionEndEvent {
+  type: "tool_execution_end"
+  toolCallId: string
+  toolName: string
+  result: unknown
+  isError: boolean
+}
+
+export type ActivityEventType =
+  | "agent:start"
+  | "agent:tool_call"
+  | "agent:tool_result"
+  | "agent:end"
+
+export interface ActivityEvent {
+  type: ActivityEventType
+  agentId: string
+  timestamp: number
+  task?: string
+  toolCallId?: string
+  toolName?: string
+  toolArgs?: string
+  resultSummary?: string
+  isError?: boolean
+  status?: "completed" | "failed" | "aborted"
+  error?: string
+}
+
+export type ActivityHandler = (event: ActivityEvent) => void
+
 export class AgentManager {
   readonly workspace: string
   readonly sessionDir: string
@@ -74,6 +106,7 @@ export class AgentManager {
 
   #agents = new Map<string, AgentRecord>()
   #backgroundTasks = new Map<string, BackgroundTaskInfo>()
+  #activityHandlers = new Set<ActivityHandler>()
   #childAgentCounter = 0
   #interactCounter = 0
   #currentInteractPrefix = "/init"
@@ -108,6 +141,23 @@ export class AgentManager {
   updateInteractPrefix(message: string): void {
     this.#currentInteractPrefix = buildInteractPrefix(this.#interactCounter, message)
     this.#interactCounter += 1
+  }
+
+  onActivity(handler: ActivityHandler): () => void {
+    this.#activityHandlers.add(handler)
+    return () => {
+      this.#activityHandlers.delete(handler)
+    }
+  }
+
+  emitActivity(event: ActivityEvent): void {
+    for (const handler of this.#activityHandlers) {
+      try {
+        handler(event)
+      } catch (error) {
+        console.error("[activity-feed] handler error:", error)
+      }
+    }
   }
 
   async createRootSession(options: CreateRootSessionOptions = {}): Promise<AgentSession> {
@@ -406,6 +456,7 @@ export class AgentManager {
     }
     if (input.isChild) {
       sessionExtensions.push(createChildAgentExtension(input.workDir))
+      sessionExtensions.push(createActivityCaptureExtension(input.id, this))
     }
     sessionExtensions.push(...input.extensions)
     // Each agent gets its own model clone so concurrent agents don't clobber
@@ -475,6 +526,14 @@ export class AgentManager {
   ): Promise<void> {
     agent.status = "running"
     agent.startedAt = new Date().toISOString()
+    agent.error = undefined
+
+    this.emitActivity({
+      type: "agent:start",
+      agentId: agent.id,
+      timestamp: Date.now(),
+      task: agent.task,
+    })
 
     const signal = combineAbortSignals(agent.controller.signal, options.abortSignal)
     const abortHandler = () => {
@@ -502,6 +561,15 @@ export class AgentManager {
     } finally {
       signal?.removeEventListener("abort", abortHandler)
       agent.finishedAt = new Date().toISOString()
+      if (agent.id !== "root") {
+        this.emitActivity({
+          type: "agent:end",
+          agentId: agent.id,
+          timestamp: Date.now(),
+          status: normalizeActivityStatus(agent.status),
+          error: agent.error,
+        })
+      }
     }
   }
 
@@ -596,6 +664,33 @@ function createChildAgentExtension(workDir: string): ExtensionFactory {
           { deliverAs: "followUp" },
         )
       }
+    })
+  }
+}
+
+function createActivityCaptureExtension(agentId: string, manager: AgentManager): ExtensionFactory {
+  return (pi) => {
+    pi.on("tool_call", async (event: ToolCallEvent) => {
+      manager.emitActivity({
+        type: "agent:tool_call",
+        agentId,
+        timestamp: Date.now(),
+        toolCallId: event.toolCallId,
+        toolName: event.toolName,
+        toolArgs: truncateArgs(event.input, 100),
+      })
+    })
+
+    pi.on("tool_execution_end", async (event: ToolExecutionEndEvent) => {
+      manager.emitActivity({
+        type: "agent:tool_result",
+        agentId,
+        timestamp: Date.now(),
+        toolCallId: event.toolCallId,
+        toolName: event.toolName,
+        resultSummary: truncateResult(event.result, 120),
+        isError: event.isError,
+      })
     })
   }
 }
@@ -768,6 +863,92 @@ function extractToolResults(event: unknown): Array<{
         toolResult,
       ): toolResult is { name: string; isError: boolean; contentText: string } => Boolean(toolResult),
     )
+}
+
+function normalizeActivityStatus(status: AgentInfo["status"]): "completed" | "failed" | "aborted" {
+  if (status === "completed" || status === "failed" || status === "aborted") {
+    return status
+  }
+  return "aborted"
+}
+
+export function truncate(value: string | undefined, maxLength: number): string {
+  if (!value) {
+    return ""
+  }
+
+  const normalized = value.replace(/\s+/g, " ").trim()
+  if (normalized.length <= maxLength) {
+    return normalized
+  }
+
+  if (maxLength <= 1) {
+    return normalized.slice(0, maxLength)
+  }
+
+  return `${normalized.slice(0, maxLength - 1)}…`
+}
+
+export function truncateArgs(value: unknown, maxLength: number): string {
+  return truncate(stringifyForActivity(value), maxLength)
+}
+
+export function truncateResult(value: unknown, maxLength: number): string {
+  return truncate(stringifyForActivity(value), maxLength)
+}
+
+function stringifyForActivity(value: unknown): string {
+  if (typeof value === "string") {
+    return value
+  }
+
+  const sanitized = sanitizeForActivity(value)
+  if (typeof sanitized === "string") {
+    return sanitized
+  }
+
+  try {
+    return JSON.stringify(sanitized)
+  } catch {
+    return String(sanitized)
+  }
+}
+
+function sanitizeForActivity(value: unknown): unknown {
+  if (value == null) {
+    return value
+  }
+
+  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+    return value
+  }
+
+  if (typeof value === "bigint") {
+    return value.toString()
+  }
+
+  if (value instanceof Error) {
+    return {
+      name: value.name,
+      message: value.message,
+    }
+  }
+
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeForActivity(item))
+  }
+
+  if (isRecord(value)) {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entryValue]) => [key, sanitizeForActivity(entryValue)]),
+    )
+  }
+
+  if (typeof value === "object") {
+    return String(value)
+  }
+
+  return value
 }
 
 function isWriteTool(toolName: string): boolean {

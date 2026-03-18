@@ -7,6 +7,7 @@ import { join, resolve } from "node:path"
 import { config as loadEnv } from "dotenv"
 
 import { AgentManager } from "./agent-manager.js"
+import { createActivityFeedExtension } from "./activity-feed.js"
 import { createPlanModeExtension } from "./plan-mode.js"
 import {
   InteractiveMode,
@@ -39,6 +40,7 @@ async function main(): Promise<void> {
       createPlanModeExtension({ workspace: manager.sessionDir }),
       createRuntimeCommandsExtension(manager),
       createInteractPrefixExtension(manager),
+      createActivityFeedExtension(manager),
     ],
   })
 
