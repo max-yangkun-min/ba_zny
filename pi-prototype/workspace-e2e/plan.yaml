@@ -1,0 +1,21 @@
+steps:
+  - id: phase1
+    title: 态势获取与分析
+    skill: default/_通用作战筹划
+    status: completed
+  - id: phase2
+    title: 方案拟制
+    skill: default/_通用作战筹划
+    status: completed
+  - id: phase3
+    title: 推演评估与决心
+    skill: default/_通用作战筹划
+    status: completed
+  - id: phase4
+    title: 计划制定
+    skill: default/_通用作战筹划
+    status: completed
+  - id: phase5
+    title: 执行监控
+    skill: default/_通用作战筹划
+    status: completed

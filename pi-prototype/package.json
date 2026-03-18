@@ -1,0 +1,28 @@
+{
+  "name": "pi-prototype",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.28.1",
+  "main": "dist/index.js",
+  "bin": {
+    "pi-prototype": "dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@mariozechner/pi-ai": "link:../../../../../github/pi-mono/packages/ai",
+    "@mariozechner/pi-coding-agent": "link:../../../../../github/pi-mono/packages/coding-agent",
+    "@sinclair/typebox": "latest",
+    "@modelcontextprotocol/sdk": "latest",
+    "dotenv": "latest",
+    "yaml": "latest"
+  },
+  "devDependencies": {
+    "@types/node": "latest",
+    "typescript": "latest"
+  }
+}

@@ -1,0 +1,811 @@
+import { randomBytes } from "node:crypto"
+import { open, readFile, writeFile } from "node:fs/promises"
+import { mkdir } from "node:fs/promises"
+import { access } from "node:fs/promises"
+import { constants as fsConstants } from "node:fs"
+import { spawn } from "node:child_process"
+import { basename, isAbsolute, join, normalize, relative, resolve } from "node:path"
+
+import { createCustomTools } from "./custom-tools.js"
+import { isRecord } from "./utils.js"
+import {
+  buildInteractPrefix,
+  cloneModelForAgent,
+  configureHeliconeModel,
+  createHeliconeExtension,
+  generateSessionId,
+} from "./helicone.js"
+import { McpClientPool } from "./mcp-client.js"
+import {
+  DefaultResourceLoader,
+  SessionManager,
+  createAgentSession,
+  createCodingTools,
+  type PiExtensionFactory as ExtensionFactory,
+  type PiModel,
+  type PiSession as AgentSession,
+  type PiToolDefinition as ToolDefinition,
+} from "./pi-shim.js"
+import { makeChildAgentPrompt, makeRootAgentPrompt } from "./prompts.js"
+import { createMemoryInjectionExtension } from "./memory.js"
+import { SkillClient } from "./skill-client.js"
+import type {
+  AgentInfo,
+  BackgroundTaskCheckOptions,
+  BackgroundTaskCheckResult,
+  BackgroundTaskInfo,
+  BackgroundTaskStartOptions,
+  BackgroundTaskStatus,
+  CreateChildAgentOptions,
+  CreateRootAgentOptions,
+} from "./types.js"
+
+interface AgentManagerOptions {
+  workspace?: string
+  userId?: string
+  model?: PiModel
+  skillClient?: SkillClient
+  mcpClientPool?: McpClientPool
+}
+
+interface CreateRootSessionOptions {
+  task?: string
+  abortSignal?: AbortSignal
+  extensions?: ExtensionFactory[]
+}
+
+interface AgentRecord extends AgentInfo {
+  session: AgentSession
+  controller: AbortController
+  runPromise?: Promise<void>
+  baseToolNames: string[]
+  registeredTools: Map<string, { name: string }>
+}
+
+export class AgentManager {
+  readonly workspace: string
+  readonly userId: string
+  readonly model: PiModel | undefined
+  readonly skillClient: SkillClient
+  readonly mcpClientPool: McpClientPool
+  readonly sessionId: string
+  readonly heliconeEnabled: boolean
+
+  #agents = new Map<string, AgentRecord>()
+  #backgroundTasks = new Map<string, BackgroundTaskInfo>()
+  #childAgentCounter = 0
+  #interactCounter = 0
+  #currentInteractPrefix = "/init"
+
+  constructor(options: AgentManagerOptions = {}) {
+    this.workspace = resolve(options.workspace ?? join(process.cwd(), "workspace"))
+    this.userId = options.userId ?? "default"
+    this.skillClient = options.skillClient ?? new SkillClient()
+    this.mcpClientPool = options.mcpClientPool ?? new McpClientPool()
+    this.sessionId = generateSessionId()
+
+    // Clone model to avoid mutating the shared registry object
+    const original = options.model
+    if (original && typeof original === "object") {
+      this.model = { ...original } as PiModel
+    } else {
+      this.model = original
+    }
+
+    // Configure Helicone proxy on the cloned model
+    this.heliconeEnabled = this.model
+      ? configureHeliconeModel(this.model, process.env.HELICONE_API_KEY, this.sessionId)
+      : false
+  }
+
+  /**
+   * Update the interact prefix for subsequent LLM calls.
+   * Call this before each new prompt() in interactive mode so that
+   * Helicone session paths reflect distinct user interactions.
+   */
+  updateInteractPrefix(message: string): void {
+    this.#currentInteractPrefix = buildInteractPrefix(this.#interactCounter, message)
+    this.#interactCounter += 1
+  }
+
+  async createRootSession(options: CreateRootSessionOptions = {}): Promise<AgentSession> {
+    const existing = this.#agents.get("root")
+    if (existing) {
+      if (options.task && !existing.task) {
+        existing.task = options.task
+      }
+      return existing.session
+    }
+
+    await this.#prepareRootWorkspace(this.workspace)
+
+    // Pre-set interact prefix so the Helicone extension captures it on the
+    // first agent_start. For interactive mode (task is undefined), the
+    // createInteractPrefixExtension in index.ts updates it per prompt.
+    if (options.task) {
+      this.updateInteractPrefix(options.task)
+    }
+
+    const agent = await this.#createAgentRecord({
+      id: "root",
+      parentId: null,
+      skillId: null,
+      task: options.task ?? "",
+      workDir: this.workspace,
+      systemPrompt: makeRootAgentPrompt(this.workspace, this.#memoryDir()),
+      abortSignal: options.abortSignal,
+      isChild: false,
+      extensions: options.extensions ?? [],
+    })
+
+    return agent.session
+  }
+
+  async createRootAgent(options: CreateRootAgentOptions): Promise<AgentInfo> {
+    await this.createRootSession({
+      task: options.task,
+      abortSignal: options.abortSignal,
+    })
+    const agent = this.#agents.get("root")
+    if (!agent) {
+      throw new Error("根智能体初始化失败")
+    }
+
+    if (!agent.runPromise) {
+      agent.task = options.task
+      agent.runPromise = this.#runAgent(agent, options.task, {
+        abortSignal: options.abortSignal,
+        ensureResultFile: false,
+      })
+    }
+
+    return snapshotAgent(agent)
+  }
+
+  async createChildAgent(options: CreateChildAgentOptions): Promise<AgentInfo> {
+    const parent = this.#agents.get(options.parentId)
+    if (!parent) {
+      throw new Error(`未找到父智能体: ${options.parentId}`)
+    }
+
+    this.#childAgentCounter += 1
+    const skill = await this.skillClient.getContent(options.skillId)
+    const agentId = generateAgentId(this.#childAgentCounter, skill.name || skill.id)
+    const workDir = this.#resolveChildWorkDir(options.outputDir ?? agentId)
+
+    await this.#prepareChildWorkspace(workDir)
+
+    const agent = await this.#createAgentRecord({
+      id: agentId,
+      parentId: parent.id,
+      skillId: skill.id,
+      task: options.task,
+      workDir,
+      systemPrompt: makeChildAgentPrompt(options.task, skill.content, workDir),
+      abortSignal: options.abortSignal,
+      isChild: true,
+      extensions: [],
+    })
+
+    agent.runPromise = this.#runAgent(agent, options.task, {
+      abortSignal: options.abortSignal,
+      ensureResultFile: true,
+    })
+
+    if (options.blocking !== false) {
+      await agent.runPromise
+    }
+
+    return snapshotAgent(agent)
+  }
+
+  listAgents(): AgentInfo[] {
+    return [...this.#agents.values()]
+      .sort((left, right) => left.createdAt.localeCompare(right.createdAt))
+      .map((agent) => snapshotAgent(agent))
+  }
+
+  listBackgroundTasks(): BackgroundTaskInfo[] {
+    return [...this.#backgroundTasks.values()].sort((left, right) =>
+      left.createdAt.localeCompare(right.createdAt),
+    )
+  }
+
+  resolveAgentIdByWorkDir(workDir: string): string | undefined {
+    const resolvedWorkDir = resolve(workDir)
+    for (const agent of this.#agents.values()) {
+      if (resolve(agent.workDir) === resolvedWorkDir) {
+        return agent.id
+      }
+    }
+    return undefined
+  }
+
+  async abortAgent(agentId: string): Promise<void> {
+    const agent = this.#agents.get(agentId)
+    if (!agent) {
+      throw new Error(`未找到智能体: ${agentId}`)
+    }
+
+    // Recursively abort child agents first
+    const children = [...this.#agents.values()].filter((a) => a.parentId === agentId)
+    await Promise.allSettled(children.map((child) => this.abortAgent(child.id)))
+
+    if (!agent.controller.signal.aborted) {
+      agent.controller.abort(new Error(`Agent aborted: ${agentId}`))
+    }
+
+    await agent.session.abort()
+    agent.status = "aborted"
+    agent.finishedAt = new Date().toISOString()
+  }
+
+  async registerLoadedSkillTools(
+    agentId: string,
+    skillId: string,
+    tools: unknown[],
+  ): Promise<string[]> {
+    const agent = this.#agents.get(agentId)
+    if (!agent) {
+      throw new Error(`未找到智能体: ${agentId}`)
+    }
+
+    const toolDefinitions = tools.filter(isToolDefinition)
+    const dynamicSession = agent.session as AgentSession & {
+      registerTool?: (tool: ToolDefinition) => Promise<void> | void
+      setActiveTools?: (toolNames: string[]) => Promise<void> | void
+    }
+    for (const tool of toolDefinitions) {
+      if (agent.registeredTools.has(tool.name)) {
+        continue
+      }
+      agent.registeredTools.set(tool.name, tool)
+      await dynamicSession.registerTool?.(tool)
+    }
+
+    if (!agent.loadedSkillIds.includes(skillId)) {
+      agent.loadedSkillIds.push(skillId)
+    }
+    agent.loadedToolNames = [...agent.registeredTools.keys()].filter(
+      (toolName) => !agent.baseToolNames.includes(toolName),
+    )
+
+    const activeTools = [
+      ...new Set([...agent.session.getActiveToolNames(), ...agent.registeredTools.keys()]),
+    ]
+    if (dynamicSession.setActiveTools) {
+      await dynamicSession.setActiveTools(activeTools)
+    } else {
+      agent.session.setActiveToolsByName(activeTools)
+    }
+    return activeTools
+  }
+
+  async startBackground(options: BackgroundTaskStartOptions): Promise<BackgroundTaskInfo> {
+    const taskId = `bg_${Date.now().toString(36)}_${randomBytes(2).toString("hex")}`
+    const taskDir = join(this.workspace, ".background", taskId)
+    const cwd = this.#resolveWorkspacePath(options.cwd ?? ".", "后台任务工作目录越界")
+    const stdoutPath = join(taskDir, "stdout.log")
+    const stderrPath = join(taskDir, "stderr.log")
+
+    await mkdir(taskDir, { recursive: true })
+    const [stdoutHandle, stderrHandle] = await Promise.all([
+      open(stdoutPath, "a"),
+      open(stderrPath, "a"),
+    ])
+
+    const now = new Date().toISOString()
+    const task: BackgroundTaskInfo = {
+      id: taskId,
+      command: options.command,
+      args: options.args ?? [],
+      cwd,
+      stdoutPath,
+      stderrPath,
+      status: "running",
+      createdAt: now,
+      startedAt: now,
+    }
+
+    const child = spawn(options.command, options.args ?? [], {
+      cwd,
+      env: {
+        ...process.env,
+        ...(options.env ?? {}),
+      },
+      stdio: ["ignore", stdoutHandle.fd, stderrHandle.fd],
+    })
+
+    task.pid = child.pid
+    this.#backgroundTasks.set(task.id, task)
+
+    const finalize = async (status: BackgroundTaskStatus, exitCode?: number | null, signal?: NodeJS.Signals | null) => {
+      const current = this.#backgroundTasks.get(task.id)
+      if (!current) {
+        return
+      }
+      current.status = status
+      current.exitCode = exitCode
+      current.signal = signal
+      current.finishedAt = new Date().toISOString()
+      await Promise.allSettled([stdoutHandle.close(), stderrHandle.close()])
+    }
+
+    child.on("error", async () => {
+      await finalize("failed", null, null)
+    })
+
+    child.on("exit", async (exitCode, signal) => {
+      const status =
+        signal === "SIGTERM" || signal === "SIGINT"
+          ? "aborted"
+          : exitCode === 0
+            ? "completed"
+            : "failed"
+      await finalize(status, exitCode, signal)
+    })
+
+    return { ...task }
+  }
+
+  async checkBackground(options: BackgroundTaskCheckOptions): Promise<BackgroundTaskCheckResult> {
+    const task = this.#backgroundTasks.get(options.id)
+    if (!task) {
+      throw new Error(`未找到后台任务: ${options.id}`)
+    }
+
+    const tailLines = options.tailLines ?? 100
+    const [stdoutTail, stderrTail] = await Promise.all([
+      readLogTail(task.stdoutPath, tailLines),
+      readLogTail(task.stderrPath, tailLines),
+    ])
+
+    return {
+      task: { ...task },
+      stdoutTail,
+      stderrTail,
+    }
+  }
+
+  async dispose(): Promise<void> {
+    await Promise.allSettled(
+      [...this.#agents.values()].map(async (agent) => {
+        if (!agent.controller.signal.aborted) {
+          agent.controller.abort(new Error(`Disposing agent ${agent.id}`))
+        }
+        await agent.session.abort().catch(() => undefined)
+      }),
+    )
+
+    await this.mcpClientPool.closeAll()
+  }
+
+  async #createAgentRecord(input: {
+    id: string
+    parentId: string | null
+    skillId: string | null
+    task: string
+    workDir: string
+    systemPrompt: string
+    abortSignal?: AbortSignal
+    isChild: boolean
+    extensions: ExtensionFactory[]
+  }): Promise<AgentRecord> {
+    const codingTools = createCodingTools(input.workDir)
+    const customTools = createCustomTools({
+      agentManager: this,
+      skillClient: this.skillClient,
+      mcpClientPool: this.mcpClientPool,
+    })
+    const sessionExtensions: ExtensionFactory[] = []
+
+    if (!input.isChild) {
+      sessionExtensions.push(createMemoryInjectionExtension(this.#memoryDir()))
+    }
+    if (input.isChild) {
+      sessionExtensions.push(createChildAgentExtension(input.workDir))
+    }
+    sessionExtensions.push(...input.extensions)
+    // Each agent gets its own model clone so concurrent agents don't clobber
+    // each other's Helicone-Session-Path header.
+    const agentModel = this.heliconeEnabled && this.model
+      ? cloneModelForAgent(this.model)
+      : this.model
+
+    if (this.heliconeEnabled && agentModel) {
+      sessionExtensions.push(
+        createHeliconeExtension(agentModel, input.id, () => this.#currentInteractPrefix),
+      )
+    }
+
+    const allTools = [...codingTools, ...customTools]
+    const controller = new AbortController()
+    if (input.abortSignal) {
+      forwardAbort(input.abortSignal, controller)
+    }
+
+    const resourceLoader = new DefaultResourceLoader({
+      cwd: input.workDir,
+      systemPrompt: input.systemPrompt,
+      extensionFactories: sessionExtensions,
+    })
+    await resourceLoader.reload()
+
+    const { session } = await createAgentSession({
+      cwd: input.workDir,
+      model: agentModel,
+      tools: codingTools,
+      customTools,
+      resourceLoader,
+      sessionManager: SessionManager.inMemory(),
+    })
+
+    const record: AgentRecord = {
+      id: input.id,
+      session,
+      controller,
+      parentId: input.parentId,
+      skillId: input.skillId,
+      task: input.task,
+      workDir: input.workDir,
+      status: "idle",
+      createdAt: new Date().toISOString(),
+      heliconeSessionId: this.sessionId,
+      loadedSkillIds: [],
+      loadedToolNames: [],
+      baseToolNames: [...new Set(session.getActiveToolNames())],
+      registeredTools: new Map(allTools.map((tool) => [tool.name, tool])),
+    }
+
+    this.#agents.set(record.id, record)
+    return record
+  }
+
+  async #runAgent(
+    agent: AgentRecord,
+    prompt: string,
+    options: {
+      abortSignal?: AbortSignal
+      ensureResultFile: boolean
+    },
+  ): Promise<void> {
+    agent.status = "running"
+    agent.startedAt = new Date().toISOString()
+
+    const signal = combineAbortSignals(agent.controller.signal, options.abortSignal)
+    const abortHandler = () => {
+      void agent.session.abort().catch(() => undefined)
+    }
+    signal?.addEventListener("abort", abortHandler, { once: true })
+
+    try {
+      signal?.throwIfAborted?.()
+      await agent.session.prompt(prompt, { source: "extension" })
+
+      agent.status = "completed"
+      if (options.ensureResultFile) {
+        await ensureResultFile(agent.workDir, extractRunOutput(agent.session))
+      }
+    } catch (error) {
+      if (signal?.aborted || isAbortError(error)) {
+        agent.status = "aborted"
+      } else {
+        agent.status = "failed"
+        agent.error = error instanceof Error ? error.message : String(error)
+      }
+
+      await writeStructuredError(agent.workDir, error)
+    } finally {
+      signal?.removeEventListener("abort", abortHandler)
+      agent.finishedAt = new Date().toISOString()
+    }
+  }
+
+  async #prepareRootWorkspace(workDir: string): Promise<void> {
+    await mkdir(workDir, { recursive: true })
+    await mkdir(this.#memoryDir(), { recursive: true })
+  }
+
+  async #prepareChildWorkspace(workDir: string): Promise<void> {
+    await mkdir(workDir, { recursive: true })
+    await mkdir(join(workDir, "artifacts"), { recursive: true })
+    await Promise.all([
+      ensureFile(
+        join(workDir, "progress.md"),
+        "# Progress\n\n## 当前状态\n- 已完成: \n- 进行中: \n- 待开始: \n\n## 最近更新\n",
+      ),
+      ensureFile(join(workDir, "findings.md"), "# Findings\n\n"),
+    ])
+  }
+
+  #resolveChildWorkDir(outputDir: string): string {
+    return this.#resolveWorkspacePath(outputDir, "子智能体输出目录越界")
+  }
+
+  #resolveWorkspacePath(inputPath: string, errorPrefix: string): string {
+    if (inputPath === "." || inputPath === "./") {
+      throw new Error(`${errorPrefix}: 不允许使用 workspace 根目录 "${inputPath}"`)
+    }
+    const normalizedPath = isAbsolute(inputPath) ? basename(inputPath) : normalize(inputPath)
+    const resolved = resolve(this.workspace, normalizedPath)
+    const rel = relative(this.workspace, resolved)
+    if (rel.startsWith("..") || rel === "") {
+      throw new Error(`${errorPrefix}: ${inputPath}`)
+    }
+    return resolved
+  }
+
+  #memoryDir(): string {
+    return join(this.workspace, ".memory", this.userId)
+  }
+}
+
+function createChildAgentExtension(workDir: string): ExtensionFactory {
+  return (pi) => {
+    pi.on("turn_end", async (event) => {
+      const wroteProgress = extractToolResults(event).some(
+        (toolResult) =>
+          !toolResult.isError &&
+          isWriteTool(toolResult.name) &&
+          toolResultTargetsFile(toolResult.contentText, "progress.md"),
+      )
+      if (!wroteProgress) {
+        pi.sendMessage(
+          {
+            customType: "progress_reminder",
+            content: "请更新 progress.md 以反映当前进度。",
+            display: false,
+          },
+          { deliverAs: "followUp" },
+        )
+      }
+    })
+
+    pi.on("agent_end", async () => {
+      const [hasResult, hasError] = await Promise.all([
+        fileExists(join(workDir, "result.md")),
+        fileExists(join(workDir, "error.json")),
+      ])
+
+      if (!hasResult && !hasError) {
+        pi.sendMessage(
+          {
+            customType: "completion_reminder",
+            content: "任务已结束但未产出 result.md。请写入最终结果摘要。",
+            display: false,
+          },
+          { deliverAs: "followUp" },
+        )
+      }
+    })
+  }
+}
+
+function snapshotAgent(agent: AgentRecord): AgentInfo {
+  return {
+    id: agent.id,
+    parentId: agent.parentId,
+    skillId: agent.skillId,
+    task: agent.task,
+    workDir: agent.workDir,
+    status: agent.status,
+    createdAt: agent.createdAt,
+    startedAt: agent.startedAt,
+    finishedAt: agent.finishedAt,
+    error: agent.error,
+    heliconeSessionId: agent.heliconeSessionId,
+    loadedSkillIds: [...agent.loadedSkillIds],
+    loadedToolNames: [...agent.loadedToolNames],
+  }
+}
+
+function extractRunOutput(session: AgentSession): string | undefined {
+  const lastMessage = [...session.state.messages].reverse().find((message) => {
+    return message.role === "assistant"
+  })
+  if (!lastMessage || !Array.isArray(lastMessage.content)) {
+    return undefined
+  }
+
+  const text = (lastMessage.content as unknown[])
+    .filter((block: unknown): block is { type: "text"; text: string } => {
+      return (
+        isRecord(block) &&
+        block.type === "text" &&
+        typeof block.text === "string" &&
+        block.text.length > 0
+      )
+    })
+    .map((block: { type: "text"; text: string }) => block.text)
+    .join("\n")
+
+  return text.length > 0 ? text : undefined
+}
+
+async function ensureResultFile(workDir: string, output?: string): Promise<void> {
+  const resultPath = join(workDir, "result.md")
+  const errorPath = join(workDir, "error.json")
+  const [hasResult, hasError] = await Promise.all([fileExists(resultPath), fileExists(errorPath)])
+  if (hasResult || hasError) {
+    return
+  }
+
+  const content = output ? `# Result\n\n${output}\n` : "# Result\n\n任务已完成，但未生成结构化结果。\n"
+  await writeFile(resultPath, content, "utf8")
+}
+
+async function writeStructuredError(workDir: string, error: unknown): Promise<void> {
+  const path = join(workDir, "error.json")
+  const payload = {
+    type: error instanceof Error ? error.name : "Error",
+    message: error instanceof Error ? error.message : String(error),
+    context: "Agent execution failed",
+    timestamp: new Date().toISOString(),
+    recoverable: false,
+  }
+  await writeFile(path, JSON.stringify(payload, null, 2), "utf8")
+}
+
+async function ensureFile(path: string, content: string): Promise<void> {
+  if (await fileExists(path)) {
+    return
+  }
+  await writeFile(path, content, "utf8")
+}
+
+async function fileExists(path: string): Promise<boolean> {
+  try {
+    await access(path, fsConstants.F_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function readLogTail(path: string, tailLines: number): Promise<string> {
+  try {
+    const targetLines = Math.max(tailLines, 1)
+    const handle = await open(path, "r")
+
+    try {
+      const { size } = await handle.stat()
+      if (size === 0) {
+        return ""
+      }
+
+      const chunkSize = 8192
+      let offset = size
+      let content = ""
+      let newlineCount = 0
+
+      while (offset > 0 && newlineCount <= targetLines) {
+        const readSize = Math.min(chunkSize, offset)
+        offset -= readSize
+
+        const buffer = Buffer.alloc(readSize)
+        const { bytesRead } = await handle.read(buffer, 0, readSize, offset)
+        if (bytesRead <= 0) {
+          break
+        }
+
+        content = buffer.toString("utf8", 0, bytesRead) + content
+        newlineCount = countNewlines(content)
+      }
+
+      return content.split(/\r?\n/).slice(-targetLines).join("\n")
+    } finally {
+      await handle.close()
+    }
+  } catch {
+    return ""
+  }
+}
+
+function generateAgentId(index: number, skillName: string): string {
+  const prefix = String(index).padStart(2, "0")
+  const suffix = randomBytes(2).toString("hex")
+  const shortName = skillName
+    .split("/")
+    .pop()
+    ?.replace(/^_+/, "")
+    .replace(/[^\p{L}\p{N}_-]+/gu, "")
+    .slice(0, 10)
+
+  return `${prefix}_${shortName || "agent"}_${suffix}`
+}
+
+function extractToolResults(event: unknown): Array<{
+  name: string
+  isError: boolean
+  contentText: string
+}> {
+  if (!isRecord(event)) {
+    return []
+  }
+
+  const rawToolResults = Array.isArray(event.toolResults) ? event.toolResults : []
+
+  return rawToolResults
+    .map((toolResult) => {
+      if (!isRecord(toolResult)) {
+        return null
+      }
+      const name =
+        (typeof toolResult.toolName === "string" && toolResult.toolName) ||
+        (typeof toolResult.name === "string" && toolResult.name) ||
+        ""
+      const content = Array.isArray(toolResult.content)
+        ? toolResult.content
+            .map((item) =>
+              isRecord(item) && item.type === "text" && typeof item.text === "string" ? item.text : "",
+            )
+            .filter((item) => item.length > 0)
+            .join("\n")
+        : ""
+      return name ? { name, isError: toolResult.isError === true, contentText: content } : null
+    })
+    .filter(
+      (
+        toolResult,
+      ): toolResult is { name: string; isError: boolean; contentText: string } => Boolean(toolResult),
+    )
+}
+
+function isWriteTool(toolName: string): boolean {
+  return toolName === "write" || toolName === "edit"
+}
+
+function toolResultTargetsFile(contentText: string, fileName: string): boolean {
+  return contentText.includes(fileName)
+}
+
+function countNewlines(value: string): number {
+  return value.match(/\n/g)?.length ?? 0
+}
+
+function combineAbortSignals(
+  ...signals: Array<AbortSignal | undefined>
+): AbortSignal | undefined {
+  const available = signals.filter((signal): signal is AbortSignal => Boolean(signal))
+  if (available.length === 0) {
+    return undefined
+  }
+  if (available.length === 1) {
+    return available[0]
+  }
+  if (typeof AbortSignal.any === "function") {
+    return AbortSignal.any(available)
+  }
+
+  const controller = new AbortController()
+  for (const signal of available) {
+    forwardAbort(signal, controller)
+  }
+  return controller.signal
+}
+
+function forwardAbort(source: AbortSignal, target: AbortController): void {
+  if (source.aborted) {
+    target.abort(source.reason)
+    return
+  }
+
+  source.addEventListener(
+    "abort",
+    () => {
+      if (!target.signal.aborted) {
+        target.abort(source.reason)
+      }
+    },
+    { once: true },
+  )
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError"
+}
+
+function isToolDefinition(value: unknown): value is ToolDefinition {
+  return isRecord(value) && typeof value.name === "string" && typeof value.execute === "function"
+}
+

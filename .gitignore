@@ -18,6 +18,9 @@ Thumbs.db
 # === 本地数据 ===
 /workspace
 .context/
+progress.md
+task_plan.md
+findings.md
 
 # === Python ===
 __pycache__/
@@ -36,3 +39,5 @@ htmlcov/
 .ruff_cache/
 .mypy_cache/
 .pytype/
+
+**/node_modules/*
