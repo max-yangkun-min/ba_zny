@@ -4,6 +4,9 @@
   "private": true,
   "type": "module",
   "packageManager": "pnpm@10.28.1",
+  "engines": {
+    "node": ">=20.18.1"
+  },
   "main": "dist/index.js",
   "bin": {
     "pi-prototype": "dist/index.js"
@@ -14,8 +17,8 @@
     "start": "node dist/index.js"
   },
   "dependencies": {
-    "@mariozechner/pi-ai": "link:../../../../../github/pi-mono/packages/ai",
-    "@mariozechner/pi-coding-agent": "link:../../../../../github/pi-mono/packages/coding-agent",
+    "@mariozechner/pi-ai": "0.59.0",
+    "@mariozechner/pi-coding-agent": "0.59.0",
     "@sinclair/typebox": "latest",
     "@modelcontextprotocol/sdk": "latest",
     "dotenv": "latest",

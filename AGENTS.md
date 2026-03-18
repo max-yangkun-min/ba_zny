@@ -28,7 +28,7 @@ uv run uvicorn blade_agent.server.app:create_app --factory --reload --port 8927
 # Web 前端 (Vite, port 5927, 自动代理 /api 和 /socket.io 到 8927)
 cd web && pnpm install && pnpm dev
 
-# Pi-Prototype (TypeScript 多智能体原型, 独立于 Python 主项目)
+# Pi-Prototype (TypeScript 多智能体实现, 独立于 Python 主项目, 依赖 npm 包 @mariozechner/pi-coding-agent)
 # 以下命令均在 pi-prototype/ 目录下执行
 pnpm install && pnpm build
 pnpm start                                     # TUI 交互模式
@@ -88,8 +88,7 @@ core  ←── tui    (Terminal UI, Textual)
 - `apps/web` (`@agent/web`): Vite + React 19 + Tailwind CSS 4 + Wouter 路由，业务域组件 (runtime, session, skill, task, preview)
 
 **pi-prototype** (独立 TypeScript 项目，位于 `pi-prototype/`)
-- 验证"技能树驱动 + 文件协作"多智能体架构的全 TypeScript 原型
-- 基于 `@mariozechner/pi-coding-agent` (pi-mono) 运行时
+- 基于 `@mariozechner/pi-coding-agent` (pi-mono, npm 包) 运行时的"技能树驱动 + 文件协作"多智能体实现
 - `AgentManager`: 管理 root/child agent 生命周期，支持 blocking/async 两种子 agent 模式
 - 自定义工具: `spawn_agent`、`search_skills`、`load_skill`、`start_background`、`check_background`
 - Plan Mode: 规划/执行两阶段切换，规划阶段只读 + 技能搜索，执行阶段完整工具访问
