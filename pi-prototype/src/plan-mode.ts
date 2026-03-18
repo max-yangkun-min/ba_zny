@@ -252,7 +252,13 @@ steps:
 
 type WritePlanInput = { yaml_content: string }
 type WritePlanDetails = { errors?: string[]; stepCount?: number }
-type ConfirmPlanDetails = { phase: PlanModePhase; error?: string; ready_steps?: string[] }
+type ConfirmPlanInput = { confirmed?: boolean }
+type ConfirmPlanDetails = {
+  phase: PlanModePhase
+  error?: string
+  ready_steps?: string[]
+  pending_confirmation?: boolean
+}
 
 interface CreatePlanModeExtensionOptions {
   workspace: string
@@ -260,7 +266,14 @@ interface CreatePlanModeExtensionOptions {
 
 const PLAN_STATE_ENTRY = "plan-mode-state"
 const PLAN_SUMMARY_MESSAGE = "plan-mode-summary"
-const CONFIRM_PLAN_PARAMETERS = Type.Object({})
+const CONFIRM_PLAN_PARAMETERS = Type.Object({
+  confirmed: Type.Optional(
+    Type.Boolean({
+      description:
+        "用户是否已确认计划。首次调用时不传此参数，系统会返回格式化的计划供用户审阅；用户明确同意后传 true 切换到执行阶段。",
+    }),
+  ),
+})
 const PLANNING_TOOL_NAMES = [
   "read",
   "grep",
@@ -280,6 +293,8 @@ export function createPlanModeExtension(
     const tracker = new PlanTracker()
     let phase: PlanModePhase = "planning"
     let executionToolNames: string[] = []
+    let planPreviewed = false
+    let previewedThisTurn = false
 
     const captureExecutionTools = (toolNames: string[]): void => {
       if (toolNames.length === 0) return
@@ -383,6 +398,7 @@ export function createPlanModeExtension(
 
         await writeFile(planPath, params.yaml_content, "utf8")
         tracker.setData(data)
+        planPreviewed = false
 
         const allSteps = flattenSteps(data.steps)
         const summary = renderStepTree(data.steps, 0)
@@ -402,9 +418,13 @@ export function createPlanModeExtension(
     pi.registerTool({
       name: "confirm_plan",
       label: "确认计划",
-      description: "确认 plan.yaml 已准备完成，并切换到执行阶段。请先使用 write_plan 写入计划。",
+      description:
+        "提交计划供用户确认，或在用户确认后切换到执行阶段。" +
+        "首次调用（不传 confirmed）会返回格式化的计划，你需要展示给用户并等待确认。" +
+        "用户明确同意后，再次调用并传 confirmed: true 切换到执行阶段。" +
+        "请先使用 write_plan 写入计划。",
       parameters: CONFIRM_PLAN_PARAMETERS,
-      async execute(_toolCallId, _params): Promise<AgentToolResult<ConfirmPlanDetails>> {
+      async execute(_toolCallId, params: ConfirmPlanInput): Promise<AgentToolResult<ConfirmPlanDetails>> {
         await refreshTracker()
         if (tracker.getAllSteps().length === 0) {
           const reason = lastLoadError ?? "plan.yaml 为空或不存在"
@@ -419,6 +439,60 @@ export function createPlanModeExtension(
           }
         }
 
+        // 首次调用：返回格式化计划供用户审阅
+        if (!params.confirmed) {
+          const data = tracker.getData()
+          const visualization = formatPlanNumbered(data.steps)
+          const title = data.title ? `**${data.title}**` : "计划"
+          const desc = data.description ? `\n${data.description}\n` : ""
+          planPreviewed = true
+          previewedThisTurn = true
+          return {
+            content: [
+              {
+                type: "text",
+                text: [
+                  `${title}${desc}`,
+                  visualization,
+                  "",
+                  "请将以上计划展示给用户，等待用户确认。",
+                  "用户同意后调用 confirm_plan({ confirmed: true }) 切换到执行阶段。",
+                  "用户要求修改则使用 write_plan 修改计划后重新调用 confirm_plan。",
+                ].join("\n"),
+              },
+            ],
+            details: { phase, pending_confirmation: true },
+          }
+        }
+
+        // 防止跳过预览或计划被修改后直接确认
+        if (!planPreviewed) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: "计划尚未展示给用户审阅。请先调用 confirm_plan（不传 confirmed）展示计划，等待用户确认后再调用 confirm_plan({ confirmed: true })。",
+              },
+            ],
+            details: { phase, pending_confirmation: false },
+          }
+        }
+
+        // 防止同一 turn 内连续调用绕过用户确认
+        if (previewedThisTurn) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: "计划刚刚展示给用户，请等待用户回复后再调用 confirm_plan({ confirmed: true })。",
+              },
+            ],
+            details: { phase, pending_confirmation: true },
+          }
+        }
+
+        // 用户已确认：切换到执行阶段
+        planPreviewed = false
         phase = "executing"
         const planOnlyTools = new Set(["confirm_plan", "write_plan"])
         const nextTools = executionToolNames.filter((toolName) => !planOnlyTools.has(toolName))
@@ -428,7 +502,7 @@ export function createPlanModeExtension(
         persistState()
 
         return {
-          content: [{ type: "text", text: "已切换到执行阶段。" }],
+          content: [{ type: "text", text: "用户已确认计划，已切换到执行阶段。" }],
           details: {
             phase,
             ready_steps: tracker.getReadySteps().map((s) => s.id),
@@ -487,7 +561,9 @@ export function createPlanModeExtension(
               "你当前处于规划阶段。",
               "只允许使用只读工具，以及 search_skills、get_skill_content。",
               "先分析任务与技能，再使用 write_plan 工具写入计划。",
-              "完成后调用 confirm_plan 切换到执行阶段。",
+              "规划阶段的最终目标是调用 confirm_plan 退出规划模式、进入执行阶段。",
+              "调用 confirm_plan（不传参数）会返回格式化计划供用户审阅。将计划展示给用户，等待用户确认后再调用 confirm_plan({ confirmed: true }) 切换到执行阶段。",
+              "如果用户要求修改，使用 write_plan 修改后重新调用 confirm_plan。",
             ].join("\n"),
             display: false,
           },
@@ -520,6 +596,7 @@ export function createPlanModeExtension(
     })
 
     pi.on("turn_end", async (_event, ctx) => {
+      previewedThisTurn = false
       await updateUi(ctx)
     })
   }
@@ -553,6 +630,21 @@ function statusMarker(status: PlanStepStatus): string {
     default:
       return " "
   }
+}
+
+function formatPlanNumbered(steps: PlanStep[], prefix = "", depth = 0): string {
+  return steps
+    .map((step, i) => {
+      const number = `${prefix}${i + 1}`
+      const indent = "   ".repeat(depth)
+      const skillLabel = step.skill ? ` [${step.skill}]` : ""
+      const line = `${indent}${number}. ${step.title}${skillLabel}`
+      if (step.steps.length > 0) {
+        return `${line}\n${formatPlanNumbered(step.steps, `${number}.`, depth + 1)}`
+      }
+      return line
+    })
+    .join("\n")
 }
 
 function renderStepTree(steps: PlanStep[], indent: number): string {
