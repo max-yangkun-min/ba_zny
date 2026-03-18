@@ -21,10 +21,10 @@ import {
   SessionManager,
   createAgentSession,
   createCodingTools,
-  type PiExtensionFactory as ExtensionFactory,
-  type PiModel,
-  type PiSession as AgentSession,
-  type PiToolDefinition as ToolDefinition,
+  type AgentSession,
+  type ExtensionFactory,
+  type Model,
+  type ToolDefinition,
 } from "./pi-shim.js"
 import { makeChildAgentPrompt, makeRootAgentPrompt } from "./prompts.js"
 import { createMemoryInjectionExtension } from "./memory.js"
@@ -43,7 +43,7 @@ import type {
 interface AgentManagerOptions {
   workspace?: string
   userId?: string
-  model?: PiModel
+  model?: Model<any>
   skillClient?: SkillClient
   mcpClientPool?: McpClientPool
 }
@@ -65,7 +65,7 @@ interface AgentRecord extends AgentInfo {
 export class AgentManager {
   readonly workspace: string
   readonly userId: string
-  readonly model: PiModel | undefined
+  readonly model: Model<any> | undefined
   readonly skillClient: SkillClient
   readonly mcpClientPool: McpClientPool
   readonly sessionId: string
@@ -87,7 +87,7 @@ export class AgentManager {
     // Clone model to avoid mutating the shared registry object
     const original = options.model
     if (original && typeof original === "object") {
-      this.model = { ...original } as PiModel
+      this.model = { ...original } as Model<any>
     } else {
       this.model = original
     }
@@ -808,4 +808,3 @@ function isAbortError(error: unknown): boolean {
 function isToolDefinition(value: unknown): value is ToolDefinition {
   return isRecord(value) && typeof value.name === "string" && typeof value.execute === "function"
 }
-

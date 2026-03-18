@@ -13,9 +13,10 @@ import {
   getModel,
   initTheme,
   runPrintMode,
-  type PiExtensionApi as ExtensionAPI,
-  type PiExtensionContext as ExtensionContext,
-  type PiExtensionFactory as ExtensionFactory,
+  type ExtensionAPI,
+  type ExtensionContext,
+  type ExtensionFactory,
+  type Model,
 } from "./pi-shim.js"
 import type { AgentInfo, BackgroundTaskInfo } from "./types.js"
 
@@ -80,16 +81,15 @@ function createInteractPrefixExtension(manager: AgentManager): ExtensionFactory 
 function extractLastUserMessage(ctx: ExtensionContext): string | undefined {
   const entries = ctx.sessionManager.getEntries()
   for (let i = entries.length - 1; i >= 0; i--) {
-    const entry = entries[i] as Record<string, unknown>
+    const entry = entries[i]
     if (entry.type !== "message") continue
-    const msg = entry.message as Record<string, unknown> | undefined
-    if (msg?.role !== "user") continue
-    const content = msg.content
+    if (entry.message.role !== "user") continue
+    const content = entry.message.content
     if (typeof content === "string") return content
     if (Array.isArray(content)) {
       const text = content
         .filter((b): b is { type: "text"; text: string } =>
-          typeof b === "object" && b !== null && (b as Record<string, unknown>).type === "text" && typeof (b as Record<string, unknown>).text === "string",
+          b.type === "text" && typeof b.text === "string",
         )
         .map((b) => b.text)
         .join(" ")
@@ -254,14 +254,14 @@ async function readPipedStdin(): Promise<string | undefined> {
   })
 }
 
-function loadModel(): unknown {
+function loadModel(): Model<any> | undefined {
   const provider = process.env.LLM_PROVIDER
   const modelId = process.env.LLM_MODEL
   if (!provider || !modelId) {
     return undefined
   }
   try {
-    const model = getModel(provider, modelId)
+    const model = (getModel as (provider: string, modelId: string) => Model<any>)(provider, modelId)
     if (model) {
       console.log(`LLM: ${modelId} via ${provider}`)
     }

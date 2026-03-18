@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto"
 
-import type { PiExtensionFactory as ExtensionFactory, PiModel } from "./pi-shim.js"
+import type { ExtensionFactory, Model } from "./pi-shim.js"
 import { isRecord } from "./utils.js"
 
 // --- Helicone proxy URLs ---
@@ -23,7 +23,7 @@ export function generateSessionId(): string {
  * Returns true if Helicone was configured, false if skipped (no API key).
  */
 export function configureHeliconeModel(
-  model: PiModel,
+  model: Model<any>,
   heliconeApiKey: string | undefined,
   sessionId: string,
 ): boolean {
@@ -49,13 +49,13 @@ export function configureHeliconeModel(
  * Clone a model object with its own separate headers object.
  * Each agent needs its own clone to avoid concurrent writes to shared Session-Path.
  */
-export function cloneModelForAgent(model: PiModel): PiModel {
+export function cloneModelForAgent(model: Model<any>): Model<any> {
   if (!isRecord(model)) return model
   const cloned = { ...model }
   if (isRecord(model.headers)) {
     cloned.headers = { ...model.headers }
   }
-  return cloned as PiModel
+  return cloned as Model<any>
 }
 
 /**
@@ -97,7 +97,7 @@ export function buildInteractPrefix(interactIndex: number, message: string): str
  * prefix between prompt() calls (via AgentManager.updateInteractPrefix).
  */
 export function createHeliconeExtension(
-  model: PiModel,
+  model: Model<any>,
   agentId: string,
   getInteractPrefix: () => string,
 ): ExtensionFactory {

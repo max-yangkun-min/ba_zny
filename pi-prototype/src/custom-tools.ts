@@ -1,9 +1,13 @@
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 
-import type { ToolContext, ToolDefinition, ToolExecutionResult } from "@mariozechner/pi-coding-agent"
 import { Type, type TSchema } from "@sinclair/typebox"
 
+import type {
+  AgentToolResult,
+  ExtensionContext,
+  ToolDefinition,
+} from "./pi-shim.js"
 import { buildSkillTree } from "./skill-tree.js"
 import type { SkillClient } from "./skill-client.js"
 import type { CustomToolDeps, JsonObject, JsonValue, McpToolInfo } from "./types.js"
@@ -173,7 +177,7 @@ export function createCustomTools(deps: CustomToolDeps): ToolDefinition[] {
           wrappedTools,
         )
 
-        signal.throwIfAborted?.()
+        signal?.throwIfAborted()
 
         return jsonResult({
           skill_id: skill.id,
@@ -248,10 +252,12 @@ function mcpToolToDefinition(
         tool.name,
         isRecord(rawParams) ? rawParams : {},
       )
+      if (result.isError) {
+        throw new Error(result.text)
+      }
       return {
         content: [{ type: "text" as const, text: result.text }],
         details: {},
-        isError: result.isError,
       }
     },
   }
@@ -349,27 +355,28 @@ function readSchemaArray(record: JsonObject, key: string): JsonValue[] | undefin
 }
 
 function resolveCurrentAgentId(
-  ctx: ToolContext | undefined,
+  ctx: ExtensionContext | undefined,
   deps: Pick<CustomToolDeps, "agentManager">,
 ): string | undefined {
   if (!ctx) {
     return undefined
   }
 
+  const ctxRecord = ctx as unknown as Record<string, unknown>
+  const metadata = isRecord(ctxRecord.metadata)
+    ? (ctxRecord.metadata as Record<string, unknown>)
+    : undefined
   return (
-    ctx.agentId ??
-    readString(ctx.metadata, "agentId") ??
-    readString(ctx.metadata, "agent_id") ??
-    (typeof ctx.cwd === "string"
-      ? deps.agentManager.resolveAgentIdByWorkDir(ctx.cwd)
-      : undefined) ??
     readString(ctx, "agentId") ??
-    readString(ctx, "agent_id")
+    readString(ctx, "agent_id") ??
+    readString(metadata, "agentId") ??
+    readString(metadata, "agent_id") ??
+    deps.agentManager.resolveAgentIdByWorkDir(ctx.cwd)
   )
 }
 
 function resolveParentAgentId(
-  ctx: ToolContext | undefined,
+  ctx: ExtensionContext | undefined,
   deps: Pick<CustomToolDeps, "agentManager">,
 ): string {
   const parentId = resolveCurrentAgentId(ctx, deps)
@@ -443,14 +450,14 @@ async function readOptionalFile(path: string): Promise<string | undefined> {
   }
 }
 
-function textResult(text: string): ToolExecutionResult {
+function textResult(text: string): AgentToolResult<unknown> {
   return {
     content: [{ type: "text", text }],
     details: {},
   }
 }
 
-function jsonResult(payload: unknown): ToolExecutionResult {
+function jsonResult(payload: unknown): AgentToolResult<unknown> {
   return textResult(JSON.stringify(payload, null, 2))
 }
 
@@ -492,4 +499,3 @@ function combineAbortSignals(...signals: Array<AbortSignal | undefined>): AbortS
   }
   return controller.signal
 }
-

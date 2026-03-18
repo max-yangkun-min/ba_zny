@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 
-import type { PiExtensionFactory as ExtensionFactory } from "./pi-shim.js"
+import type { ExtensionFactory } from "./pi-shim.js"
 
 /**
  * Reads MEMORY.md index and returns formatted content for injection,

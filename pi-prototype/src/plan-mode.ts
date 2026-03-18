@@ -5,8 +5,10 @@ import { Type, type Static } from "@sinclair/typebox"
 import parseYaml from "yaml"
 
 import type {
-  PiExtensionContext as ExtensionContext,
-  PiExtensionFactory as ExtensionFactory,
+  AgentToolResult,
+  CustomEntry,
+  ExtensionContext,
+  ExtensionFactory,
 } from "./pi-shim.js"
 import { isRecord } from "./utils.js"
 
@@ -37,6 +39,8 @@ const WRITE_PLAN_PARAMETERS = Type.Object({
 })
 
 type WritePlanInput = Static<typeof WRITE_PLAN_PARAMETERS>
+type WritePlanDetails = { errors?: string[]; steps?: number }
+type ConfirmPlanDetails = { phase: PlanModePhase; error?: string; ready_steps?: string[] }
 
 interface CreatePlanModeExtensionOptions {
   workspace: string
@@ -190,7 +194,10 @@ export function createPlanModeExtension(
       label: "写入计划",
       description: "将计划步骤写入 plan.yaml。每个步骤需要 id、title、skill，可选 depends_on 声明依赖。",
       parameters: WRITE_PLAN_PARAMETERS,
-      async execute(params: WritePlanInput) {
+      async execute(
+        _toolCallId,
+        params: WritePlanInput,
+      ): Promise<AgentToolResult<WritePlanDetails>> {
         // 校验空字符串和重复 id
         const errors: string[] = []
         const seenIds = new Set<string>()
@@ -267,7 +274,7 @@ export function createPlanModeExtension(
       label: "确认计划",
       description: "确认 plan.yaml 已准备完成，并切换到执行阶段。请先使用 write_plan 写入计划。",
       parameters: CONFIRM_PLAN_PARAMETERS,
-      async execute() {
+      async execute(_toolCallId, _params): Promise<AgentToolResult<ConfirmPlanDetails>> {
         await refreshTracker()
         if (tracker.getAllSteps().length === 0) {
           const reason = lastLoadError ?? "plan.yaml 为空或不存在"
@@ -321,8 +328,13 @@ export function createPlanModeExtension(
 
       const planStateEntry = ctx.sessionManager
         .getEntries()
-        .filter((entry) => entry.type === "custom" && entry.customType === PLAN_STATE_ENTRY)
-        .at(-1) as { data?: { phase?: PlanModePhase } } | undefined
+        .filter(
+          (
+            entry,
+          ): entry is CustomEntry<{ phase?: PlanModePhase }> =>
+            entry.type === "custom" && entry.customType === PLAN_STATE_ENTRY,
+        )
+        .at(-1)
 
       if (planStateEntry?.data?.phase === "executing") {
         phase = "executing"
