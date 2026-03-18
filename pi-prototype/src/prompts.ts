@@ -34,14 +34,21 @@ export function makeRootAgentPrompt(workspace: string, memoryDir: string): strin
   return ROOT_AGENT_PROMPT.replaceAll("{workspace}", workspace).replaceAll("{memoryDir}", memoryDir)
 }
 
-export function makeChildAgentPrompt(task: string, skillContent: string, workDir: string): string {
+export function makeChildAgentUserMessage(task: string, skillContent: string): string {
+  if (!skillContent) {
+    return task
+  }
+  return `${task}
+
+<system-reminder>
+用户要求你使用如下技能来完成以上任务。
+
+${skillContent}
+</system-reminder>`
+}
+
+export function makeChildAgentPrompt(workDir: string): string {
   return `你是一个专注执行单一任务的子智能体。
-
-## 你的任务
-${task}
-
-## 技能参考
-${skillContent || "当前未提供额外技能文档。你应基于任务目标自行分析并执行。"}
 
 ## Working Directory
 你的工作目录是 ${workDir}。

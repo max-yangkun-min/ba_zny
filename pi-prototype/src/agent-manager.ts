@@ -28,7 +28,7 @@ import {
   type Model,
   type ToolDefinition,
 } from "./pi-shim.js"
-import { makeChildAgentPrompt, makeRootAgentPrompt } from "./prompts.js"
+import { makeChildAgentPrompt, makeChildAgentUserMessage, makeRootAgentPrompt } from "./prompts.js"
 import { createMemoryInjectionExtension } from "./memory.js"
 import { SkillClient } from "./skill-client.js"
 import type {
@@ -233,13 +233,14 @@ export class AgentManager {
       skillId: skill.id,
       task: options.task,
       workDir,
-      systemPrompt: makeChildAgentPrompt(options.task, skill.content, workDir),
+      systemPrompt: makeChildAgentPrompt(workDir),
       abortSignal: options.abortSignal,
       isChild: true,
       extensions: [],
     })
 
-    agent.runPromise = this.#runAgent(agent, options.task, {
+    const userMessage = makeChildAgentUserMessage(options.task, skill.content)
+    agent.runPromise = this.#runAgent(agent, userMessage, {
       abortSignal: options.abortSignal,
       ensureResultFile: true,
     })
@@ -483,6 +484,7 @@ export class AgentManager {
       extensionFactories: sessionExtensions,
       noSkills: true,
       noExtensions: true,
+      agentsFilesOverride: () => ({ agentsFiles: [] }),
     })
     await resourceLoader.reload()
 
