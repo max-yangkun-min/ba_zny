@@ -6,6 +6,7 @@ import parseYaml from "yaml"
 
 import type {
   AgentToolResult,
+  AgentToolUpdateCallback,
   CustomEntry,
   ExtensionContext,
   ExtensionFactory,
@@ -252,12 +253,10 @@ steps:
 
 type WritePlanInput = { yaml_content: string }
 type WritePlanDetails = { errors?: string[]; stepCount?: number }
-type ConfirmPlanInput = { confirmed?: boolean }
 type ConfirmPlanDetails = {
   phase: PlanModePhase
   error?: string
   ready_steps?: string[]
-  pending_confirmation?: boolean
 }
 
 interface CreatePlanModeExtensionOptions {
@@ -266,14 +265,7 @@ interface CreatePlanModeExtensionOptions {
 
 const PLAN_STATE_ENTRY = "plan-mode-state"
 const PLAN_SUMMARY_MESSAGE = "plan-mode-summary"
-const CONFIRM_PLAN_PARAMETERS = Type.Object({
-  confirmed: Type.Optional(
-    Type.Boolean({
-      description:
-        "用户是否已确认计划。首次调用时不传此参数，系统会返回格式化的计划供用户审阅；用户明确同意后传 true 切换到执行阶段。",
-    }),
-  ),
-})
+const CONFIRM_PLAN_PARAMETERS = Type.Object({})
 const PLANNING_TOOL_NAMES = [
   "read",
   "grep",
@@ -294,8 +286,6 @@ export function createPlanModeExtension(
     const tracker = new PlanTracker()
     let phase: PlanModePhase = "planning"
     let executionToolNames: string[] = []
-    let planPreviewed = false
-    let previewedThisTurn = false
 
     const captureExecutionTools = (toolNames: string[]): void => {
       if (toolNames.length === 0) return
@@ -304,6 +294,16 @@ export function createPlanModeExtension(
 
     const persistState = (): void => {
       pi.appendEntry(PLAN_STATE_ENTRY, { phase })
+    }
+
+    const setExecutingPhase = (): void => {
+      phase = "executing"
+      const planOnlyTools = new Set(["confirm_plan", "write_plan"])
+      const nextTools = executionToolNames.filter((toolName) => !planOnlyTools.has(toolName))
+      if (nextTools.length > 0) {
+        pi.setActiveTools(nextTools)
+      }
+      persistState()
     }
 
     let lastLoadError: string | undefined
@@ -399,7 +399,6 @@ export function createPlanModeExtension(
 
         await writeFile(planPath, params.yaml_content, "utf8")
         tracker.setData(data)
-        planPreviewed = false
 
         const allSteps = flattenSteps(data.steps)
         const summary = renderStepTree(data.steps, 0)
@@ -419,13 +418,15 @@ export function createPlanModeExtension(
     pi.registerTool({
       name: "confirm_plan",
       label: "确认计划",
-      description:
-        "提交计划供用户确认，或在用户确认后切换到执行阶段。" +
-        "首次调用（不传 confirmed）会返回格式化的计划，你需要展示给用户并等待确认。" +
-        "用户明确同意后，再次调用并传 confirmed: true 切换到执行阶段。" +
-        "请先使用 write_plan 写入计划。",
+      description: "展示当前计划并让用户确认或提出修改意见。请先使用 write_plan 写入计划。",
       parameters: CONFIRM_PLAN_PARAMETERS,
-      async execute(_toolCallId, params: ConfirmPlanInput): Promise<AgentToolResult<ConfirmPlanDetails>> {
+      async execute(
+        _toolCallId: string,
+        _params: Record<string, never>,
+        signal: AbortSignal | undefined,
+        _onUpdate: AgentToolUpdateCallback<ConfirmPlanDetails> | undefined,
+        ctx: ExtensionContext,
+      ): Promise<AgentToolResult<ConfirmPlanDetails>> {
         await refreshTracker()
         if (tracker.getAllSteps().length === 0) {
           const reason = lastLoadError ?? "plan.yaml 为空或不存在"
@@ -440,74 +441,93 @@ export function createPlanModeExtension(
           }
         }
 
-        // 首次调用：返回格式化计划供用户审阅
-        if (!params.confirmed) {
-          const data = tracker.getData()
-          const visualization = formatPlanNumbered(data.steps)
-          const title = data.title ? `**${data.title}**` : "计划"
-          const desc = data.description ? `\n${data.description}\n` : ""
-          planPreviewed = true
-          previewedThisTurn = true
+        const data = tracker.getData()
+        const visualization = formatPlanNumbered(data.steps)
+        const planText = [
+          data.title ? `**${data.title}**` : "计划",
+          data.description ? `\n${data.description}` : "",
+          "",
+          visualization,
+        ].join("\n")
+
+        if (!ctx.hasUI) {
+          // 非交互模式（print/json）下无法展示选择 UI，返回计划文本供调用方检查
           return {
             content: [
               {
                 type: "text",
-                text: [
-                  `${title}${desc}`,
-                  visualization,
-                  "",
-                  "请将以上计划展示给用户，等待用户确认。",
-                  "用户同意后调用 confirm_plan({ confirmed: true }) 切换到执行阶段。",
-                  "用户要求修改则使用 write_plan 修改计划后重新调用 confirm_plan。",
-                ].join("\n"),
+                text: `${planText}\n\n当前为非交互模式，无法展示确认 UI。`,
               },
             ],
-            details: { phase, pending_confirmation: true },
+            details: { phase },
           }
         }
 
-        // 防止跳过预览或计划被修改后直接确认
-        if (!planPreviewed) {
+        pi.sendMessage(
+          {
+            customType: PLAN_SUMMARY_MESSAGE,
+            content: planText,
+            display: true,
+          },
+          { triggerTurn: false },
+        )
+
+        // signal abort 时 select/input 返回 undefined；
+        // 若是 signal 触发的取消，直接 throw 让上层中止 agent loop
+        const selection = await ctx.ui.select(
+          "确认计划",
+          ["确认并进入执行阶段", "输入修改意见"],
+          { signal },
+        )
+
+        if (signal?.aborted) {
+          throw new DOMException("confirm_plan aborted", "AbortError")
+        }
+
+        if (selection === "确认并进入执行阶段") {
+          setExecutingPhase()
+          await updateUi(ctx)
           return {
             content: [
               {
                 type: "text",
-                text: "计划尚未展示给用户审阅。请先调用 confirm_plan（不传 confirmed）展示计划，等待用户确认后再调用 confirm_plan({ confirmed: true })。",
+                text: "用户已确认计划，已切换到执行阶段。",
               },
             ],
-            details: { phase, pending_confirmation: false },
+            details: {
+              phase,
+              ready_steps: tracker.getReadySteps().map((s) => s.id),
+            },
           }
         }
 
-        // 防止同一 turn 内连续调用绕过用户确认
-        if (previewedThisTurn) {
+        if (selection === "输入修改意见") {
+          const feedback = await ctx.ui.input("请输入修改意见", undefined, { signal })
+          if (signal?.aborted) {
+            throw new DOMException("confirm_plan aborted", "AbortError")
+          }
+          const trimmedFeedback = feedback?.trim()
+          if (trimmedFeedback) {
+            return {
+              content: [{ type: "text", text: `用户要求修改计划：${trimmedFeedback}` }],
+              details: { phase },
+            }
+          }
+
           return {
             content: [
               {
                 type: "text",
-                text: "计划刚刚展示给用户，请等待用户回复后再调用 confirm_plan({ confirmed: true })。",
+                text: "修改已取消，保持规划阶段。",
               },
             ],
-            details: { phase, pending_confirmation: true },
+            details: { phase },
           }
         }
-
-        // 用户已确认：切换到执行阶段
-        planPreviewed = false
-        phase = "executing"
-        const planOnlyTools = new Set(["confirm_plan", "write_plan"])
-        const nextTools = executionToolNames.filter((toolName) => !planOnlyTools.has(toolName))
-        if (nextTools.length > 0) {
-          pi.setActiveTools(nextTools)
-        }
-        persistState()
 
         return {
-          content: [{ type: "text", text: "用户已确认计划，已切换到执行阶段。" }],
-          details: {
-            phase,
-            ready_steps: tracker.getReadySteps().map((s) => s.id),
-          },
+          content: [{ type: "text", text: "用户取消确认，保持规划阶段。" }],
+          details: { phase },
         }
       },
     })
@@ -563,8 +583,8 @@ export function createPlanModeExtension(
               "只允许使用只读工具，以及 search_skills、get_skill_content。",
               "先分析任务与技能，再使用 write_plan 工具写入计划。",
               "规划阶段的最终目标是调用 confirm_plan 退出规划模式、进入执行阶段。",
-              "调用 confirm_plan（不传参数）会返回格式化计划供用户审阅。将计划展示给用户，等待用户确认后再调用 confirm_plan({ confirmed: true }) 切换到执行阶段。",
-              "如果用户要求修改，使用 write_plan 修改后重新调用 confirm_plan。",
+              "调用 confirm_plan 会展示计划并让用户选择确认或修改。",
+              "如果用户要求修改，根据反馈使用 write_plan 修改后重新调用 confirm_plan。",
             ].join("\n"),
             display: false,
           },
@@ -597,8 +617,16 @@ export function createPlanModeExtension(
     })
 
     pi.on("turn_end", async (_event, ctx) => {
-      previewedThisTurn = false
       await updateUi(ctx)
+    })
+
+    // 过滤计划快照，避免旧版本计划累积在 LLM 上下文中
+    pi.on("context", async (event) => {
+      return {
+        messages: event.messages.filter((message) => {
+          return !(message.role === "custom" && message.customType === PLAN_SUMMARY_MESSAGE)
+        }),
+      }
     })
   }
 }
