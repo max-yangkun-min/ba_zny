@@ -1,15 +1,10 @@
-import YAML from "yaml"
-
 import { SkillClient } from "./skill-client.js"
-import { isRecord } from "./utils.js"
-import type { SkillContent, SkillTreeNode, SkillTreeResult } from "./types.js"
+import type { SkillContent } from "./types.js"
 
 const DEFAULT_MAX_DEPTH = 6
 
 interface ParsedSkillContent extends SkillContent {
   body: string
-  description: string
-  hasMcpTools: boolean
 }
 
 export function extractRefs(body: string): string[] {
@@ -32,7 +27,7 @@ export async function buildSkillTree(
   skillClient: SkillClient,
   skillName: string,
   maxDepth = DEFAULT_MAX_DEPTH,
-): Promise<SkillTreeResult> {
+): Promise<string> {
   const cache = new Map<string, Promise<ParsedSkillContent | null>>()
   const rootSkill = await readSkill(skillClient, skillName, cache)
   if (!rootSkill) {
@@ -41,17 +36,14 @@ export async function buildSkillTree(
   const rootRefs = extractRefs(rootSkill.body)
 
   if (rootRefs.length === 0) {
-    return {
-      tree: "",
-      nodes: [],
-    }
+    return ""
   }
 
   const namespace = extractNamespace(skillName)
   const expanded = new Set<string>()
   const lines: string[] = []
 
-  const nodes = await buildTreeRecursive({
+  await buildTreeRecursive({
     skillClient,
     refs: rootRefs,
     prefix: "",
@@ -64,10 +56,7 @@ export async function buildSkillTree(
     cache,
   })
 
-  return {
-    tree: lines.join("\n"),
-    nodes,
-  }
+  return lines.join("\n")
 }
 
 interface BuildTreeContext {
@@ -83,12 +72,11 @@ interface BuildTreeContext {
   cache: Map<string, Promise<ParsedSkillContent | null>>
 }
 
-async function buildTreeRecursive(context: BuildTreeContext): Promise<SkillTreeNode[]> {
+async function buildTreeRecursive(context: BuildTreeContext): Promise<void> {
   if (context.depth > context.maxDepth) {
-    return []
+    return
   }
 
-  const nodes: SkillTreeNode[] = []
   let index = 0
 
   for (const refName of context.refs) {
@@ -96,14 +84,6 @@ async function buildTreeRecursive(context: BuildTreeContext): Promise<SkillTreeN
       index += 1
       const numbering = formatNumbering(context.prefix, index)
       context.lines.push(`${numbering} ${refName} (循环引用)`)
-      nodes.push({
-        numbering,
-        name: refName,
-        description: "",
-        hasMcpTools: false,
-        children: [],
-        annotation: "cycle",
-      })
       continue
     }
 
@@ -111,14 +91,6 @@ async function buildTreeRecursive(context: BuildTreeContext): Promise<SkillTreeN
       index += 1
       const numbering = formatNumbering(context.prefix, index)
       context.lines.push(`${numbering} ${refName} (已展开)`)
-      nodes.push({
-        numbering,
-        name: refName,
-        description: "",
-        hasMcpTools: false,
-        children: [],
-        annotation: "expanded",
-      })
       continue
     }
 
@@ -127,14 +99,6 @@ async function buildTreeRecursive(context: BuildTreeContext): Promise<SkillTreeN
       index += 1
       const numbering = formatNumbering(context.prefix, index)
       context.lines.push(`${numbering} ${refName} (未解析)`)
-      nodes.push({
-        numbering,
-        name: refName,
-        description: "",
-        hasMcpTools: false,
-        children: [],
-        annotation: "unresolved",
-      })
       continue
     }
 
@@ -144,27 +108,16 @@ async function buildTreeRecursive(context: BuildTreeContext): Promise<SkillTreeN
     context.expanded.add(refName)
 
     const childRefs = extractRefs(skill.body).filter((childRef) => childRef !== refName)
-    const children =
-      childRefs.length > 0
-        ? await buildTreeRecursive({
-            ...context,
-            refs: childRefs,
-            prefix: `${numbering}.`,
-            ancestors: new Set([...context.ancestors, refName]),
-            depth: context.depth + 1,
-          })
-        : []
-
-    nodes.push({
-      numbering,
-      name: refName,
-      description: skill.description,
-      hasMcpTools: skill.hasMcpTools,
-      children,
-    })
+    if (childRefs.length > 0) {
+      await buildTreeRecursive({
+        ...context,
+        refs: childRefs,
+        prefix: `${numbering}.`,
+        ancestors: new Set([...context.ancestors, refName]),
+        depth: context.depth + 1,
+      })
+    }
   }
-
-  return nodes
 }
 
 async function resolveSkill(
@@ -205,64 +158,21 @@ async function readSkill(
 }
 
 function normalizeSkillContent(skill: SkillContent): ParsedSkillContent {
-  const { body, frontmatter } = splitFrontmatter(skill.content)
+  const body = splitFrontmatter(skill.content)
 
   return {
     ...skill,
     body,
-    description:
-      skill.description || readFrontmatterString(frontmatter, "description") || "",
-    hasMcpTools:
-      skill.hasMcpTools || readFrontmatterBoolean(frontmatter, "hasMcpTools", "has_mcp_tools"),
   }
 }
 
-function splitFrontmatter(content: string): {
-  body: string
-  frontmatter: Record<string, unknown>
-} {
+function splitFrontmatter(content: string): string {
   const match = content.match(/^\uFEFF?---\s*\r?\n([\s\S]*?)\r?\n---\s*\r?\n?([\s\S]*)$/)
   if (!match) {
-    return {
-      body: content.trim(),
-      frontmatter: {},
-    }
+    return content.trim()
   }
 
-  try {
-    const parsed = YAML.parse(match[1])
-    return {
-      body: match[2].trim(),
-      frontmatter: isRecord(parsed) ? parsed : {},
-    }
-  } catch {
-    return {
-      body: match[2].trim(),
-      frontmatter: {},
-    }
-  }
-}
-
-function readFrontmatterString(
-  frontmatter: Record<string, unknown>,
-  key: string,
-): string | undefined {
-  const value = frontmatter[key]
-  return typeof value === "string" && value.length > 0 ? value : undefined
-}
-
-function readFrontmatterBoolean(
-  frontmatter: Record<string, unknown>,
-  ...keys: string[]
-): boolean {
-  for (const key of keys) {
-    const value = frontmatter[key]
-    if (typeof value === "boolean") {
-      return value
-    }
-  }
-
-  return false
+  return match[2].trim()
 }
 
 function extractNamespace(skillName: string): string {
@@ -273,4 +183,3 @@ function extractNamespace(skillName: string): string {
 function formatNumbering(prefix: string, index: number): string {
   return prefix ? `${prefix}${index}` : String(index)
 }
-

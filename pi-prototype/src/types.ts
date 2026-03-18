@@ -26,20 +26,6 @@ export interface SkillSearchResult {
   total?: number
 }
 
-export interface SkillTreeNode {
-  numbering: string
-  name: string
-  description: string
-  hasMcpTools: boolean
-  children: SkillTreeNode[]
-  annotation?: "cycle" | "expanded" | "unresolved"
-}
-
-export interface SkillTreeResult {
-  tree: string
-  nodes: SkillTreeNode[]
-}
-
 export interface McpToolInfo {
   name: string
   description: string

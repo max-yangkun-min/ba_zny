@@ -65,6 +65,13 @@ const checkBackgroundParameters = Type.Object({
   ),
 })
 
+const SKILL_TREE_NOTE =
+  "注意：此技能树基于各子技能在正文中首次被 [[引用]] 的顺序自动生成，" +
+  "层级关系和排列顺序可能与技能设计者的原意不完全一致。" +
+  "请结合技能正文内容认真理解每个子技能的实际作用和执行逻辑，" +
+  "不要仅凭树状结构推断执行顺序或优先级。" +
+  "标记为「已展开」的节点表示该技能已在树的其他位置完整展示过，不再重复展开。"
+
 export function createCustomTools(deps: CustomToolDeps): ToolDefinition[] {
   return [
     {
@@ -132,14 +139,20 @@ export function createCustomTools(deps: CustomToolDeps): ToolDefinition[] {
     {
       name: "get_skill_content",
       label: "获取技能内容",
-      description: "获取 SKILL.md 正文，并附带技能树与结构化节点信息。",
+      description: "获取 SKILL.md 正文，并附带技能树索引信息。",
       parameters: skillIdParameters,
       async execute(_toolCallId, rawParams) {
         const params = rawParams as Record<string, unknown>
         const skillId = readRequiredString(params, "skill_id")
         const [content, tree] = await Promise.all([
           deps.skillClient.getContent(skillId),
-          buildSkillTree(deps.skillClient as unknown as SkillClient, skillId),
+          (async () => {
+            try {
+              return await buildSkillTree(deps.skillClient as unknown as SkillClient, skillId)
+            } catch {
+              return ""
+            }
+          })(),
         ])
 
         return jsonResult({
@@ -149,8 +162,7 @@ export function createCustomTools(deps: CustomToolDeps): ToolDefinition[] {
           dir_name: content.dirName,
           has_mcp_tools: content.hasMcpTools,
           content: content.content,
-          skill_tree: tree.tree,
-          skill_tree_nodes: tree.nodes,
+          skill_tree: formatSkillTree(tree),
         })
       },
     },
@@ -403,6 +415,13 @@ function readRequiredString(
   return ""
 }
 
+function formatSkillTree(tree: string): string {
+  if (!tree) {
+    return ""
+  }
+
+  return `<system-reminder>\n${SKILL_TREE_NOTE}\n</system-reminder>\n\n${tree}`
+}
 
 function readStringArray(record: unknown, key: string): string[] {
   if (!isRecord(record)) {
