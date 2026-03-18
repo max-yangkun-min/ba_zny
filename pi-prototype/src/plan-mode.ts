@@ -1,14 +1,14 @@
-import { readFile } from "node:fs/promises"
+import { readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 
-import { Type } from "@sinclair/typebox"
+import { Type, type Static } from "@sinclair/typebox"
 import parseYaml from "yaml"
 
 import type {
   PiExtensionContext as ExtensionContext,
   PiExtensionFactory as ExtensionFactory,
 } from "./pi-shim.js"
-import { isRecord, readString } from "./utils.js"
+import { isRecord } from "./utils.js"
 
 export type PlanStepStatus = "pending" | "running" | "completed" | "failed"
 export type PlanModePhase = "planning" | "executing"
@@ -22,9 +22,21 @@ export interface PlanStep {
   dependsOn: string[]
 }
 
-interface PlanFile {
-  steps?: unknown[]
-}
+const WritePlanStepSchema = Type.Object({
+  id: Type.String({ description: "步骤的唯一标识符" }),
+  title: Type.String({ description: "步骤标题" }),
+  skill: Type.String({ description: "步骤关联的技能名称" }),
+  depends_on: Type.Optional(Type.Array(Type.String(), { description: "依赖的步骤 id 列表" })),
+})
+
+const WRITE_PLAN_PARAMETERS = Type.Object({
+  steps: Type.Array(WritePlanStepSchema, {
+    minItems: 1,
+    description: "计划步骤列表，至少包含一个步骤",
+  }),
+})
+
+type WritePlanInput = Static<typeof WRITE_PLAN_PARAMETERS>
 
 interface CreatePlanModeExtensionOptions {
   workspace: string
@@ -35,25 +47,47 @@ const PLAN_SUMMARY_MESSAGE = "plan-mode-summary"
 const CONFIRM_PLAN_PARAMETERS = Type.Object({})
 const PLANNING_TOOL_NAMES = [
   "read",
-  "write",
   "grep",
   "find",
   "ls",
   "search_skills",
   "get_skill_content",
+  "write_plan",
   "confirm_plan",
 ]
 
 export class PlanTracker {
   #steps: PlanStep[] = []
 
+  setSteps(steps: PlanStep[]): void {
+    this.#steps = steps
+  }
+
   async loadFromFile(planPath: string): Promise<void> {
     const content = await readFile(planPath, "utf8")
-    const parsed = parseYaml.parse(content) as PlanFile | null
-    const rawSteps = Array.isArray(parsed?.steps) ? parsed.steps : []
-    this.#steps = rawSteps
-      .map((step) => normalizePlanStep(step))
-      .filter((step): step is PlanStep => step !== null)
+    const parsed = parseYaml.parse(content) as unknown
+    if (!isRecord(parsed) || !Array.isArray(parsed.steps)) {
+      this.#steps = []
+      return
+    }
+    this.#steps = parsed.steps
+      .filter(
+        (step: unknown): step is Record<string, unknown> =>
+          isRecord(step) &&
+          typeof step.id === "string" &&
+          typeof step.title === "string" &&
+          typeof step.skill === "string",
+      )
+      .map((step) => ({
+        id: step.id as string,
+        title: step.title as string,
+        skill: step.skill as string,
+        status: normalizeStatus(step.status as string | undefined),
+        agentId: undefined,
+        dependsOn: Array.isArray(step.depends_on)
+          ? step.depends_on.filter((item): item is string => typeof item === "string")
+          : [],
+      }))
   }
 
   // TODO: 目前未被调用 — 未来需在 spawn_agent 生命周期钩子中集成，自动更新步骤状态
@@ -107,10 +141,14 @@ export function createPlanModeExtension(
       pi.appendEntry(PLAN_STATE_ENTRY, { phase })
     }
 
+    let lastLoadError: string | undefined
+
     const refreshTracker = async (): Promise<void> => {
       try {
         await tracker.loadFromFile(planPath)
-      } catch {
+        lastLoadError = undefined
+      } catch (error) {
+        lastLoadError = error instanceof Error ? error.message : "plan.yaml 文件不存在或无法读取"
         tracker.clear()
       }
     }
@@ -148,26 +186,105 @@ export function createPlanModeExtension(
     }
 
     pi.registerTool({
+      name: "write_plan",
+      label: "写入计划",
+      description: "将计划步骤写入 plan.yaml。每个步骤需要 id、title、skill，可选 depends_on 声明依赖。",
+      parameters: WRITE_PLAN_PARAMETERS,
+      async execute(params: WritePlanInput) {
+        // 校验空字符串和重复 id
+        const errors: string[] = []
+        const seenIds = new Set<string>()
+        for (const [i, step] of params.steps.entries()) {
+          for (const field of ["id", "title", "skill"] as const) {
+            if (!step[field].trim()) {
+              errors.push(`steps[${i}].${field} 不能为空`)
+            }
+          }
+          if (seenIds.has(step.id)) {
+            errors.push(`steps[${i}].id "${step.id}" 重复`)
+          }
+          seenIds.add(step.id)
+
+          if (step.depends_on) {
+            for (const dep of step.depends_on) {
+              if (!params.steps.some((s) => s.id === dep)) {
+                errors.push(`steps[${i}].depends_on 引用了不存在的步骤 "${dep}"`)
+              }
+            }
+          }
+        }
+        if (errors.length > 0) {
+          return {
+            content: [{ type: "text", text: `计划校验失败：\n${errors.map((e) => `  - ${e}`).join("\n")}` }],
+            details: { errors },
+          }
+        }
+
+        const steps: PlanStep[] = params.steps.map((step) => ({
+          id: step.id,
+          title: step.title,
+          skill: step.skill,
+          status: "pending" as const,
+          dependsOn: step.depends_on ?? [],
+        }))
+
+        const yamlContent = parseYaml.stringify({
+          steps: params.steps.map((step) => ({
+            id: step.id,
+            title: step.title,
+            skill: step.skill,
+            status: "pending",
+            ...(step.depends_on && step.depends_on.length > 0
+              ? { depends_on: step.depends_on }
+              : {}),
+          })),
+        })
+
+        await writeFile(planPath, yamlContent, "utf8")
+        tracker.setSteps(steps)
+
+        const summary = steps
+          .map((step) => {
+            const deps = step.dependsOn.length > 0 ? ` (deps: ${step.dependsOn.join(", ")})` : ""
+            return `  - [${step.id}] ${step.title} <${step.skill}>${deps}`
+          })
+          .join("\n")
+
+        return {
+          content: [
+            {
+              type: "text",
+              text: `已写入 ${steps.length} 个步骤到 plan.yaml：\n${summary}`,
+            },
+          ],
+          details: { steps: steps.length },
+        }
+      },
+    })
+
+    pi.registerTool({
       name: "confirm_plan",
       label: "确认计划",
-      description: "确认 plan.yaml 已准备完成，并切换到执行阶段。",
+      description: "确认 plan.yaml 已准备完成，并切换到执行阶段。请先使用 write_plan 写入计划。",
       parameters: CONFIRM_PLAN_PARAMETERS,
       async execute() {
         await refreshTracker()
         if (tracker.getAllSteps().length === 0) {
+          const reason = lastLoadError ?? "plan.yaml 为空或不存在"
           return {
             content: [
               {
                 type: "text",
-                text: "plan.yaml 缺失、为空或无法解析，无法切换到执行阶段。",
+                text: `${reason}。请先使用 write_plan 工具写入计划步骤。`,
               },
             ],
-            details: { phase },
+            details: { phase, error: lastLoadError },
           }
         }
 
         phase = "executing"
-        const nextTools = executionToolNames.filter((toolName) => toolName !== "confirm_plan")
+        const planOnlyTools = new Set(["confirm_plan", "write_plan"])
+        const nextTools = executionToolNames.filter((toolName) => !planOnlyTools.has(toolName))
         if (nextTools.length > 0) {
           pi.setActiveTools(nextTools)
         }
@@ -226,8 +343,8 @@ export function createPlanModeExtension(
             customType: "plan-mode-planning",
             content: [
               "你当前处于规划阶段。",
-              "只允许使用只读工具，以及 search_skills、get_skill_content、confirm_plan。",
-              "先分析任务与技能，再把计划写入 plan.yaml。",
+              "只允许使用只读工具，以及 search_skills、get_skill_content。",
+              "先分析任务与技能，再使用 write_plan 工具写入计划。",
               "完成后调用 confirm_plan 切换到执行阶段。",
             ].join("\n"),
             display: false,
@@ -236,7 +353,8 @@ export function createPlanModeExtension(
       }
 
       if (executionToolNames.length > 0) {
-        pi.setActiveTools(executionToolNames.filter((toolName) => toolName !== "confirm_plan"))
+        const planOnlyTools = new Set(["confirm_plan", "write_plan"])
+        pi.setActiveTools(executionToolNames.filter((toolName) => !planOnlyTools.has(toolName)))
       }
       persistState()
       await updateUi(ctx)
@@ -269,34 +387,6 @@ export function createPlanModeExtension(
   }
 }
 
-function normalizePlanStep(step: unknown): PlanStep | null {
-  if (!isRecord(step)) {
-    return null
-  }
-
-  const id = readString(step, "id")
-  const title = readString(step, "title")
-  const skill = readString(step, "skill")
-  if (!id || !title || !skill) {
-    return null
-  }
-
-  return {
-    id,
-    title,
-    skill,
-    status: normalizeStatus(readString(step, "status")),
-    agentId: readString(step, "agentId") ?? readString(step, "agent_id"),
-    dependsOn: normalizeDependsOn(
-      step.depends_on ?? step.dependsOn ?? step.dependencies,
-    ),
-  }
-}
-
-function normalizeDependsOn(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []
-}
-
 function normalizeStatus(value: string | undefined): PlanStepStatus {
   if (value === "running" || value === "completed" || value === "failed") {
     return value
@@ -323,4 +413,3 @@ function statusMarker(status: PlanStepStatus): string {
       return " "
   }
 }
-
