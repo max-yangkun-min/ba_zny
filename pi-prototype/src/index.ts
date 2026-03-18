@@ -8,6 +8,7 @@ import { config as loadEnv } from "dotenv"
 
 import { AgentManager } from "./agent-manager.js"
 import { createActivityFeedExtension } from "./activity-feed.js"
+import { createAskUserQuestionExtension } from "./ask-user-question.js"
 import { createPlanModeExtension } from "./plan-mode.js"
 import {
   InteractiveMode,
@@ -38,6 +39,7 @@ async function main(): Promise<void> {
     task: options.prompt,
     extensions: [
       createPlanModeExtension({ workspace: manager.sessionDir }),
+      createAskUserQuestionExtension(),
       createRuntimeCommandsExtension(manager),
       createInteractPrefixExtension(manager),
       createActivityFeedExtension(manager),

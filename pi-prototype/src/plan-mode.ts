@@ -281,6 +281,7 @@ const PLANNING_TOOL_NAMES = [
   "ls",
   "search_skills",
   "get_skill_content",
+  "askUserQuestion",
   "write_plan",
   "confirm_plan",
 ]
