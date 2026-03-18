@@ -204,6 +204,24 @@ export function createCustomTools(deps: CustomToolDeps): ToolDefinition[] {
       },
     },
     {
+      name: "download_skill",
+      label: "下载技能",
+      description: "将技能下载到当前 session 的本地技能目录，并递归下载其引用的子技能。",
+      parameters: skillIdParameters,
+      async execute(_toolCallId, rawParams) {
+        const params = rawParams as Record<string, unknown>
+        const skillId = readRequiredString(params, "skill_id")
+        const result = await deps.downloadSkill(skillId)
+
+        return jsonResult({
+          skill_id: skillId,
+          downloaded: result.downloaded,
+          skipped: result.skipped,
+          failed: result.failed,
+        })
+      },
+    },
+    {
       name: "start_background",
       label: "启动后台任务",
       description: "启动一个后台进程，并把 stdout/stderr 写入日志文件。",

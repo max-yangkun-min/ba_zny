@@ -58,6 +58,25 @@ export class SkillClient {
     return normalizeSkillContent(fallbackPayload, skillId)
   }
 
+  async download(skillId: string): Promise<ArrayBuffer> {
+    const encodedId = encodeSkillId(skillId)
+    const response = await this.#fetchImpl(new URL(`/skills/${encodedId}/download`, this.baseUrl), {
+      headers: {
+        Accept: "application/zip",
+      },
+    })
+
+    if (!response.ok) {
+      throw new SkillClientResponseError(
+        `Skill download failed: ${response.status} ${response.statusText}`,
+        response.status,
+        response.statusText,
+      )
+    }
+
+    return response.arrayBuffer()
+  }
+
   async #requestJson(url: URL): Promise<unknown> {
     const response = await this.#fetchImpl(url, {
       headers: {

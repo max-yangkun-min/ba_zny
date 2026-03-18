@@ -11,6 +11,8 @@ import type {
   ExtensionContext,
   ExtensionFactory,
 } from "./pi-shim.js"
+import { downloadSkill as downloadSkillToSession } from "./skill-downloader.js"
+import type { SkillClient } from "./skill-client.js"
 import { isRecord } from "./utils.js"
 
 export type PlanStepStatus = "pending" | "running" | "completed" | "failed"
@@ -20,6 +22,7 @@ export interface PlanStep {
   id: string
   title: string
   skill: string
+  skillId?: string
   description?: string
   status: PlanStepStatus
   agentId?: string
@@ -89,6 +92,10 @@ function validatePlanYaml(parsed: unknown): { data?: PlanData; errors: string[] 
         errors.push(`${prefix}.skill 缺失或为空`)
       }
 
+      if (raw.skill_id !== undefined && typeof raw.skill_id !== "string") {
+        errors.push(`${prefix}.skill_id 必须是字符串`)
+      }
+
       if (raw.description !== undefined && typeof raw.description !== "string") {
         errors.push(`${prefix}.description 必须是字符串`)
       }
@@ -123,6 +130,7 @@ function validatePlanYaml(parsed: unknown): { data?: PlanData; errors: string[] 
         id: (typeof raw.id === "string" ? raw.id : ""),
         title: (typeof raw.title === "string" ? raw.title : ""),
         skill: (typeof raw.skill === "string" ? raw.skill : ""),
+        skillId: typeof raw.skill_id === "string" ? raw.skill_id : undefined,
         description: typeof raw.description === "string" ? raw.description : undefined,
         status: normalizeStatus(typeof raw.status === "string" ? raw.status : undefined),
         dependsOn,
@@ -240,14 +248,16 @@ steps:
   - id: step1
     title: 步骤标题
     skill: 关联技能名称
+    skill_id: org/skill-name  # 可选但强烈建议填写，用于 confirm_plan 自动下载
     description: 步骤描述（可选）
     depends_on: []  # 可选，依赖的步骤 id 列表
     steps:          # 可选，子步骤（递归嵌套）
       - id: step1_1
         title: 子步骤标题
         skill: 关联技能名称
+        skill_id: org/child-skill-name
 
-每个步骤必须有 id、title、skill。id 在所有层级中必须唯一。`,
+每个步骤必须有 id、title、skill。id 在所有层级中必须唯一。请尽量同时填写 skill_id。`,
   }),
 })
 
@@ -257,10 +267,13 @@ type ConfirmPlanDetails = {
   phase: PlanModePhase
   error?: string
   ready_steps?: string[]
+  warnings?: string[]
 }
 
 interface CreatePlanModeExtensionOptions {
   workspace: string
+  sessionDir: string
+  skillClient: SkillClient
 }
 
 const PLAN_STATE_ENTRY = "plan-mode-state"
@@ -337,19 +350,22 @@ export function createPlanModeExtension(
 
       const ready = new Set(tracker.getReadySteps().map((s) => s.id))
 
-      const renderSteps = (steps: PlanStep[], indent: number): string[] => {
-        const lines: string[] = []
-        const prefix = "  ".repeat(indent)
-        for (const step of steps) {
-          const marker = statusMarker(step.status)
-          const readyLabel = ready.has(step.id) ? " ready" : ""
-          const deps = step.dependsOn.length > 0 ? ` deps=${step.dependsOn.join(",")}` : ""
-          const agent = step.agentId ? ` agent=${step.agentId}` : ""
-          lines.push(`${prefix}- ${marker} [${step.id}] ${step.title} <${step.skill}>${deps}${agent}${readyLabel}`)
-          if (step.steps.length > 0) {
-            lines.push(...renderSteps(step.steps, indent + 1))
+        const renderSteps = (steps: PlanStep[], indent: number): string[] => {
+          const lines: string[] = []
+          const prefix = "  ".repeat(indent)
+          for (const step of steps) {
+            const marker = statusMarker(step.status)
+            const readyLabel = ready.has(step.id) ? " ready" : ""
+            const deps = step.dependsOn.length > 0 ? ` deps=${step.dependsOn.join(",")}` : ""
+            const agent = step.agentId ? ` agent=${step.agentId}` : ""
+            const skillId = step.skillId ? ` skill_id=${step.skillId}` : ""
+            lines.push(
+              `${prefix}- ${marker} [${step.id}] ${step.title} <${step.skill}>${skillId}${deps}${agent}${readyLabel}`,
+            )
+            if (step.steps.length > 0) {
+              lines.push(...renderSteps(step.steps, indent + 1))
+            }
           }
-        }
         return lines
       }
 
@@ -485,18 +501,38 @@ export function createPlanModeExtension(
         }
 
         if (selection === "确认并进入执行阶段") {
+          const autoDownload = await downloadPlanSkills(data.steps, options.skillClient, options.sessionDir).catch(
+            (error) => ({
+              downloaded: [],
+              skipped: [],
+              failed: [],
+              warnings: [
+                error instanceof Error ? `自动下载阶段发生异常：${error.message}` : `自动下载阶段发生异常：${String(error)}`,
+              ],
+            }),
+          )
           setExecutingPhase()
           await updateUi(ctx)
+          const warningText =
+            autoDownload.warnings.length > 0
+              ? `\n警告：\n- ${autoDownload.warnings.join("\n- ")}`
+              : ""
+          const downloadSummary = [
+            `自动下载技能：downloaded=${autoDownload.downloaded.length}`,
+            `skipped=${autoDownload.skipped.length}`,
+            `failed=${autoDownload.failed.length}`,
+          ].join(", ")
           return {
             content: [
               {
                 type: "text",
-                text: "用户已确认计划，已切换到执行阶段。",
+                text: `用户已确认计划，已切换到执行阶段。\n${downloadSummary}${warningText}`,
               },
             ],
             details: {
               phase,
               ready_steps: tracker.getReadySteps().map((s) => s.id),
+              warnings: autoDownload.warnings,
             },
           }
         }
@@ -675,8 +711,9 @@ function formatPlanNumbered(steps: PlanStep[], prefix = "", depth = 0): string {
       const number = `${prefix}${i + 1}`
       const indent = "   ".repeat(depth)
       const skillLabel = step.skill ? ` [${step.skill}]` : ""
+      const skillIdLabel = step.skillId ? ` (skill_id: ${step.skillId})` : ""
       const title = stripMatchingPrefix(step.title, number)
-      const line = `${indent}${number}. ${title}${skillLabel}`
+      const line = `${indent}${number}. ${title}${skillLabel}${skillIdLabel}`
       if (step.steps.length > 0) {
         return `${line}\n${formatPlanNumbered(step.steps, `${number}.`, depth + 1)}`
       }
@@ -690,11 +727,104 @@ function renderStepTree(steps: PlanStep[], indent: number): string {
     .map((step) => {
       const prefix = "  ".repeat(indent)
       const deps = step.dependsOn.length > 0 ? ` (deps: ${step.dependsOn.join(", ")})` : ""
-      const line = `${prefix}- [${step.id}] ${step.title} <${step.skill}>${deps}`
+      const skillId = step.skillId ? ` skill_id=${step.skillId}` : ""
+      const line = `${prefix}- [${step.id}] ${step.title} <${step.skill}>${skillId}${deps}`
       if (step.steps.length > 0) {
         return `${line}\n${renderStepTree(step.steps, indent + 1)}`
       }
       return line
     })
     .join("\n")
+}
+
+async function downloadPlanSkills(
+  steps: PlanStep[],
+  skillClient: SkillClient,
+  sessionDir: string,
+): Promise<{
+  downloaded: string[]
+  skipped: string[]
+  failed: string[]
+  warnings: string[]
+}> {
+  const resolvedEntries = await Promise.allSettled(
+    flattenSteps(steps).map(async (step) => ({
+      step,
+      skillId: await resolvePlanStepSkillId(step, skillClient),
+    })),
+  )
+
+  const warnings: string[] = []
+  const resolved: Array<{ step: PlanStep; skillId?: string }> = []
+  for (const item of resolvedEntries) {
+    if (item.status === "fulfilled") {
+      resolved.push(item.value)
+      if (!item.value.skillId) {
+        warnings.push(`步骤 ${item.value.step.id} 未能解析 skill_id（skill=${item.value.step.skill}）`)
+      }
+      continue
+    }
+
+    warnings.push(item.reason instanceof Error ? item.reason.message : String(item.reason))
+  }
+
+  const skillIds = [...new Set(resolved.flatMap((item) => (item.skillId ? [item.skillId] : [])))]
+  const downloaded = new Set<string>()
+  const skipped = new Set<string>()
+  const failed = new Set<string>()
+
+  const results = await Promise.allSettled(
+    skillIds.map(async (skillId) => ({ skillId, result: await downloadSkillToSession(skillClient, sessionDir, skillId) })),
+  )
+
+  for (const item of results) {
+    if (item.status === "fulfilled") {
+      for (const id of item.value.result.downloaded) {
+        downloaded.add(id)
+      }
+      for (const id of item.value.result.skipped) {
+        skipped.add(id)
+      }
+      for (const id of item.value.result.failed) {
+        failed.add(id)
+      }
+      continue
+    }
+
+    warnings.push(item.reason instanceof Error ? item.reason.message : String(item.reason))
+  }
+
+  for (const id of failed) {
+    warnings.push(`技能下载失败：${id}`)
+  }
+
+  return {
+    downloaded: [...downloaded],
+    skipped: [...skipped],
+    failed: [...failed],
+    warnings: [...new Set(warnings)],
+  }
+}
+
+async function resolvePlanStepSkillId(
+  step: PlanStep,
+  skillClient: SkillClient,
+): Promise<string | undefined> {
+  if (step.skillId) {
+    return step.skillId
+  }
+
+  if (step.skill.includes("/")) {
+    return step.skill
+  }
+
+  try {
+    const results = await skillClient.search(step.skill, 10)
+    const exact = results.find(
+      (skill) => skill.id === step.skill || skill.name === step.skill || skill.dirName === step.skill,
+    )
+    return exact?.id ?? results[0]?.id
+  } catch {
+    return undefined
+  }
 }

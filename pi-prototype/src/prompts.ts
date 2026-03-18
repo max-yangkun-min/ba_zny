@@ -34,19 +34,6 @@ export function makeRootAgentPrompt(workspace: string, memoryDir: string): strin
   return ROOT_AGENT_PROMPT.replaceAll("{workspace}", workspace).replaceAll("{memoryDir}", memoryDir)
 }
 
-export function makeChildAgentUserMessage(task: string, skillContent: string): string {
-  if (!skillContent) {
-    return task
-  }
-  return `${task}
-
-<system-reminder>
-用户要求你使用如下技能来完成以上任务。
-
-${skillContent}
-</system-reminder>`
-}
-
 export function makeChildAgentPrompt(workDir: string): string {
   return `你是一个专注执行单一任务的子智能体。
 
@@ -144,4 +131,11 @@ export function makeChildAgentPrompt(workDir: string): string {
 - 你的父智能体会直接读取这些文件，不会额外询问
 - 如果任务复杂到需要继续拆分，你可以使用 spawn_agent 创建自己的子智能体，但只有在明显受益时才这样做
 - 保持文件内容结构清晰、可增量更新、便于上级快速审阅`
+}
+
+export function formatChildUserMessage(task: string, skillName: string, skillId: string): string {
+  return `${task}
+
+<system-reminder>以上任务要求使用技能：${skillName}（ID: ${skillId}）。
+你可以通过 get_skill_content 获取完整技能文档，或通过 load_skill 加载其 MCP 工具。</system-reminder>`
 }

@@ -9,6 +9,7 @@ import { basename, isAbsolute, join, normalize, relative, resolve } from "node:p
 import type { ToolCallEvent } from "@mariozechner/pi-coding-agent"
 
 import { createCustomTools } from "./custom-tools.js"
+import { downloadSkill, skillsDir } from "./skill-downloader.js"
 import { isRecord } from "./utils.js"
 import {
   buildInteractPrefix,
@@ -28,7 +29,7 @@ import {
   type Model,
   type ToolDefinition,
 } from "./pi-shim.js"
-import { makeChildAgentPrompt, makeChildAgentUserMessage, makeRootAgentPrompt } from "./prompts.js"
+import { formatChildUserMessage, makeChildAgentPrompt, makeRootAgentPrompt } from "./prompts.js"
 import { createMemoryInjectionExtension } from "./memory.js"
 import { SkillClient } from "./skill-client.js"
 import type {
@@ -224,6 +225,7 @@ export class AgentManager {
     const skill = await this.skillClient.getContent(options.skillId)
     const agentId = generateAgentId(this.#childAgentCounter, skill.name || skill.id)
     const workDir = this.#resolveChildWorkDir(options.outputDir ?? agentId)
+    const userMessage = formatChildUserMessage(options.task, skill.name || skill.id, skill.id)
 
     await this.#prepareChildWorkspace(workDir)
 
@@ -239,7 +241,6 @@ export class AgentManager {
       extensions: [],
     })
 
-    const userMessage = makeChildAgentUserMessage(options.task, skill.content)
     agent.runPromise = this.#runAgent(agent, userMessage, {
       abortSignal: options.abortSignal,
       ensureResultFile: true,
@@ -448,6 +449,7 @@ export class AgentManager {
     const customTools = createCustomTools({
       agentManager: this,
       skillClient: this.skillClient,
+      downloadSkill: async (skillId: string) => downloadSkill(this.skillClient, this.sessionDir, skillId),
       mcpClientPool: this.mcpClientPool,
     })
     const sessionExtensions: ExtensionFactory[] = []
@@ -482,6 +484,7 @@ export class AgentManager {
       cwd: input.workDir,
       systemPrompt: input.systemPrompt,
       extensionFactories: sessionExtensions,
+      additionalSkillPaths: [skillsDir(this.sessionDir)],
       noSkills: true,
       noExtensions: true,
       agentsFilesOverride: () => ({ agentsFiles: [] }),
@@ -577,7 +580,10 @@ export class AgentManager {
 
   async #prepareRootWorkspace(workDir: string): Promise<void> {
     await mkdir(workDir, { recursive: true })
-    await mkdir(this.#memoryDir(), { recursive: true })
+    await Promise.all([
+      mkdir(this.#memoryDir(), { recursive: true }),
+      mkdir(skillsDir(this.sessionDir), { recursive: true }),
+    ])
   }
 
   async #prepareChildWorkspace(workDir: string): Promise<void> {

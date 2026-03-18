@@ -38,7 +38,11 @@ async function main(): Promise<void> {
   const session = await manager.createRootSession({
     task: options.prompt,
     extensions: [
-      createPlanModeExtension({ workspace: manager.sessionDir }),
+      createPlanModeExtension({
+        workspace: manager.sessionDir,
+        skillClient: manager.skillClient,
+        sessionDir: manager.sessionDir,
+      }),
       createAskUserQuestionExtension(),
       createRuntimeCommandsExtension(manager),
       createInteractPrefixExtension(manager),

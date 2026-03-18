@@ -26,6 +26,12 @@ export interface SkillSearchResult {
   total?: number
 }
 
+export interface DownloadResult {
+  downloaded: string[]
+  skipped: string[]
+  failed: string[]
+}
+
 export interface McpToolInfo {
   name: string
   description: string
@@ -134,6 +140,7 @@ export interface CustomToolDeps {
     search(query: string, limit?: number): Promise<SkillMetadata[]>
     getContent(skillId: string): Promise<SkillContent>
   }
+  downloadSkill(skillId: string): Promise<DownloadResult>
   mcpClientPool: {
     listTools(skillDirName: string): Promise<McpToolInfo[]>
     callTool(
