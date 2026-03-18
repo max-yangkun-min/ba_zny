@@ -550,6 +550,8 @@ export class AgentManager {
 
 function createChildAgentExtension(workDir: string): ExtensionFactory {
   return (pi) => {
+    let reminderQueued = false
+
     pi.on("turn_end", async (event) => {
       const wroteProgress = extractToolResults(event).some(
         (toolResult) =>
@@ -557,16 +559,24 @@ function createChildAgentExtension(workDir: string): ExtensionFactory {
           isWriteTool(toolResult.name) &&
           toolResultTargetsFile(toolResult.contentText, "progress.md"),
       )
-      if (!wroteProgress) {
-        pi.sendMessage(
-          {
-            customType: "progress_reminder",
-            content: "请更新 progress.md 以反映当前进度。",
-            display: false,
-          },
-          { deliverAs: "followUp" },
-        )
+
+      if (wroteProgress) {
+        reminderQueued = false
+        return
       }
+
+      if (reminderQueued) return
+
+      reminderQueued = true
+      pi.sendMessage(
+        {
+          customType: "progress_reminder",
+          content:
+            "<system-reminder>\n如果 progress.md 已反映当前进度，请忽略此提醒。否则请在方便时更新 progress.md。\n</system-reminder>",
+          display: false,
+        },
+        { deliverAs: "followUp" },
+      )
     })
 
     pi.on("agent_end", async () => {
@@ -578,8 +588,9 @@ function createChildAgentExtension(workDir: string): ExtensionFactory {
       if (!hasResult && !hasError) {
         pi.sendMessage(
           {
-            customType: "completion_reminder",
-            content: "任务已结束但未产出 result.md。请写入最终结果摘要。",
+            customType: "result_recovery",
+            content:
+              "<system-reminder>\n任务即将结束但尚未写入 result.md。请立即写入 result.md 总结任务成果，然后结束。\n</system-reminder>",
             display: false,
           },
           { deliverAs: "followUp" },

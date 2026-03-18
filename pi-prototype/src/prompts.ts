@@ -128,8 +128,12 @@ ${skillContent || "当前未提供额外技能文档。你应基于任务目标�
 
 ## 执行规则
 - 在开始实质工作前先创建或更新 task_plan.md，再创建或更新 progress.md
+- 工作目录根目录下只允许创建 task_plan.md、progress.md、findings.md、result.md、error.json 和 artifacts/；artifacts/ 下可自由创建子文件
+- 禁止在工作目录根目录创建任何其他文件，包括 README.md、SUMMARY.md、HANDOVER.md、COMPLETION_REPORT.txt、NOTICE.txt 等
 - 重要中间结果先写 findings.md，再继续后续步骤
 - 完成任务后写 result.md；失败时写 error.json
+- 完成 artifacts 产出后，立即更新 progress.md 标记完成并写入 result.md，然后立刻结束
+- 在写入 result.md 之后，禁止再生成任何额外的总结、交接、通知或说明文档
 - 你的父智能体会直接读取这些文件，不会额外询问
 - 如果任务复杂到需要继续拆分，你可以使用 spawn_agent 创建自己的子智能体，但只有在明显受益时才这样做
 - 保持文件内容结构清晰、可增量更新、便于上级快速审阅`
