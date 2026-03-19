@@ -10,6 +10,7 @@ export {
 
 export type {
   AgentSession,
+  AgentSessionEvent,
   AgentToolResult,
   AgentToolUpdateCallback,
   CreateAgentSessionOptions,

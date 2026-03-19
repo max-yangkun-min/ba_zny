@@ -55,6 +55,19 @@ async function main(): Promise<void> {
 
   try {
     if (interactive) {
+      // Compaction 后自动继续执行：threshold compaction 完成后 pi-mono 不会自动恢复，
+      // 通过 followUp 注入 continuation 消息触发 agent.continue()
+      // 仅在交互模式下启用，避免 --prompt/--print 模式退出时的竞态
+      session.subscribe((event) => {
+        if (
+          event.type === "auto_compaction_end" &&
+          !event.willRetry &&
+          !event.aborted &&
+          event.result
+        ) {
+          void session.followUp("继续执行未完成的任务")
+        }
+      })
       const mode = new InteractiveMode(session)
       await mode.run()
       return
