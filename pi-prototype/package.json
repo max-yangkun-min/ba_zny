@@ -20,8 +20,6 @@
   "dependencies": {
     "@mariozechner/pi-ai": "0.59.0",
     "@mariozechner/pi-coding-agent": "0.59.0",
-    "@modelcontextprotocol/sdk": "latest",
-    "@sinclair/typebox": "latest",
     "dotenv": "latest",
     "yaml": "latest"
   },

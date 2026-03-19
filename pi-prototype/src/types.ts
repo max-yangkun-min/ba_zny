@@ -11,7 +11,6 @@ export interface SkillMetadata {
   name: string
   description: string
   dirName: string
-  hasMcpTools: boolean
   local?: boolean
   path?: string
   references?: string[]
@@ -32,21 +31,9 @@ export interface DownloadResult {
   failed: string[]
 }
 
-export interface McpToolInfo {
-  name: string
-  description: string
-  inputSchema: JsonObject
-}
-
 export interface SkillClientOptions {
   baseUrl?: string
   fetchImpl?: typeof fetch
-}
-
-export interface McpClientPoolOptions {
-  registryUrl?: string
-  clientName?: string
-  clientVersion?: string
 }
 
 export type AgentStatus = "idle" | "running" | "completed" | "failed" | "aborted"
@@ -70,8 +57,6 @@ export interface AgentInfo {
   finishedAt?: string
   error?: string
   heliconeSessionId: string
-  loadedSkillIds: string[]
-  loadedToolNames: string[]
 }
 
 export interface CreateRootAgentOptions {
@@ -153,11 +138,6 @@ export interface AggregatedStats {
 export interface CustomToolDeps {
   agentManager: {
     createChildAgent(options: CreateChildAgentOptions): Promise<AgentInfo>
-    registerLoadedSkillTools(
-      agentId: string,
-      skillId: string,
-      tools: unknown[],
-    ): Promise<string[]>
     resolveAgentIdByWorkDir(workDir: string): string | undefined
     startBackground(options: BackgroundTaskStartOptions): Promise<BackgroundTaskInfo>
     checkBackground(options: BackgroundTaskCheckOptions): Promise<BackgroundTaskCheckResult>
@@ -167,12 +147,5 @@ export interface CustomToolDeps {
     getContent(skillId: string): Promise<SkillContent>
   }
   downloadSkill(skillId: string): Promise<DownloadResult>
-  mcpClientPool: {
-    listTools(skillDirName: string): Promise<McpToolInfo[]>
-    callTool(
-      skillDirName: string,
-      toolName: string,
-      args?: Record<string, unknown>,
-    ): Promise<{ text: string; isError: boolean }>
-  }
+  sessionDir: string
 }

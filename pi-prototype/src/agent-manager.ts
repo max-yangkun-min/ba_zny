@@ -8,7 +8,7 @@ import { basename, isAbsolute, join, normalize, relative, resolve } from "node:p
 
 import type { ToolCallEvent } from "@mariozechner/pi-coding-agent"
 
-import { createCustomTools, mcpToolToDefinition, namespaceToolName } from "./custom-tools.js"
+import { createCustomTools } from "./custom-tools.js"
 import { downloadSkill, skillsDir } from "./skill-downloader.js"
 import { isRecord } from "./utils.js"
 import {
@@ -18,7 +18,6 @@ import {
   createHeliconeExtension,
   generateSessionId,
 } from "./helicone.js"
-import { McpClientPool } from "./mcp-client.js"
 import {
   DefaultResourceLoader,
   SessionManager,
@@ -28,7 +27,6 @@ import {
   type ExtensionAPI,
   type ExtensionFactory,
   type Model,
-  type ToolDefinition,
 } from "./pi-shim.js"
 import { formatChildUserMessage, makeChildAgentPrompt, makeRootAgentPrompt } from "./prompts.js"
 import { createMemoryInjectionExtension } from "./memory.js"
@@ -50,7 +48,6 @@ interface AgentManagerOptions {
   userId?: string
   model?: Model<any>
   skillClient?: SkillClient
-  mcpClientPool?: McpClientPool
 }
 
 interface CreateRootSessionOptions {
@@ -59,15 +56,10 @@ interface CreateRootSessionOptions {
   extensions?: ExtensionFactory[]
 }
 
-type DynamicToolRegistrar = (tool: ToolDefinition) => Promise<void> | void
-
 interface AgentRecord extends AgentInfo {
   session: AgentSession
   controller: AbortController
   runPromise?: Promise<void>
-  baseToolNames: string[]
-  registeredTools: Map<string, ToolDefinition>
-  registerTool?: DynamicToolRegistrar
 }
 
 interface ToolExecutionEndEvent {
@@ -100,21 +92,12 @@ export interface ActivityEvent {
 
 export type ActivityHandler = (event: ActivityEvent) => void
 
-function createToolBridgeExtension(
-  onReady: (registrar: DynamicToolRegistrar) => void,
-): ExtensionFactory {
-  return (pi: ExtensionAPI) => {
-    onReady((tool) => pi.registerTool(tool))
-  }
-}
-
 export class AgentManager {
   readonly workspace: string
   readonly sessionDir: string
   readonly userId: string
   readonly model: Model<any> | undefined
   readonly skillClient: SkillClient
-  readonly mcpClientPool: McpClientPool
   readonly sessionId: string
   readonly heliconeEnabled: boolean
 
@@ -129,7 +112,6 @@ export class AgentManager {
     this.workspace = resolve(options.workspace ?? join(process.cwd(), "workspace"))
     this.userId = options.userId ?? "default_user"
     this.skillClient = options.skillClient ?? new SkillClient()
-    this.mcpClientPool = options.mcpClientPool ?? new McpClientPool()
     this.sessionId = generateSessionId()
     this.sessionDir = join(this.workspace, this.sessionId)
 
@@ -243,10 +225,6 @@ export class AgentManager {
 
     await this.#prepareChildWorkspace(workDir)
 
-    // 使用共享状态传递预加载结果给 extension（extension 在 session 创建时注册，
-    // 但 before_agent_start 回调在 #runAgent 时才触发，此时预加载已完成）
-    const preloadState: PreloadState = { toolNames: [] }
-
     const agent = await this.#createAgentRecord({
       id: agentId,
       parentId: parent.id,
@@ -257,21 +235,11 @@ export class AgentManager {
       abortSignal: options.abortSignal,
       isChild: true,
       extensions: [
-        createChildPromptExtension(skill.name || skill.id, skill.id, preloadState),
+        createChildPromptExtension(skill.name || skill.id, skill.id),
       ],
     })
 
-    // 预加载 + 运行打包为一个 promise，非阻塞模式下不等待
     agent.runPromise = (async () => {
-      // 自动预注册 MCP 工具，子智能体启动时即可使用
-      preloadState.toolNames = await this.#preloadSkillTools(agent, skill, options.abortSignal)
-
-      if (preloadState.toolNames.length > 0) {
-        console.log(
-          `[agent-manager] 子智能体 ${agentId} 预加载了 ${preloadState.toolNames.length} 个 MCP 工具: ${preloadState.toolNames.join(", ")}`,
-        )
-      }
-
       await this.#runAgent(agent, userMessage, {
         abortSignal: options.abortSignal,
         ensureResultFile: true,
@@ -348,39 +316,6 @@ export class AgentManager {
     await agent.session.abort()
     agent.status = "aborted"
     agent.finishedAt = new Date().toISOString()
-  }
-
-  async registerLoadedSkillTools(
-    agentId: string,
-    skillId: string,
-    tools: unknown[],
-  ): Promise<string[]> {
-    const agent = this.#agents.get(agentId)
-    if (!agent) {
-      throw new Error(`未找到智能体: ${agentId}`)
-    }
-
-    const toolDefinitions = tools.filter(isToolDefinition)
-    if (toolDefinitions.length > 0 && !agent.registerTool) {
-      throw new Error(`智能体 ${agentId} 的工具桥接未就绪`)
-    }
-
-    for (const tool of toolDefinitions) {
-      if (agent.registeredTools.has(tool.name)) {
-        continue
-      }
-      await agent.registerTool?.(tool)
-      agent.registeredTools.set(tool.name, tool)
-    }
-
-    if (!agent.loadedSkillIds.includes(skillId)) {
-      agent.loadedSkillIds.push(skillId)
-    }
-    agent.loadedToolNames = [...agent.registeredTools.keys()].filter(
-      (toolName) => !agent.baseToolNames.includes(toolName),
-    )
-
-    return agent.session.getActiveToolNames()
   }
 
   async startBackground(options: BackgroundTaskStartOptions): Promise<BackgroundTaskInfo> {
@@ -478,8 +413,6 @@ export class AgentManager {
         await agent.session.abort().catch(() => undefined)
       }),
     )
-
-    await this.mcpClientPool.closeAll()
   }
 
   async #createAgentRecord(input: {
@@ -498,10 +431,9 @@ export class AgentManager {
       agentManager: this,
       skillClient: this.skillClient,
       downloadSkill: async (skillId: string) => downloadSkill(this.skillClient, this.sessionDir, skillId),
-      mcpClientPool: this.mcpClientPool,
+      sessionDir: this.sessionDir,
     })
     const sessionExtensions: ExtensionFactory[] = []
-    let capturedRegistrar: DynamicToolRegistrar | undefined
 
     if (!input.isChild) {
       sessionExtensions.push(createMemoryInjectionExtension(this.#memoryDir()))
@@ -510,11 +442,6 @@ export class AgentManager {
       sessionExtensions.push(createChildAgentExtension(input.workDir))
       sessionExtensions.push(createActivityCaptureExtension(input.id, this))
     }
-    sessionExtensions.push(
-      createToolBridgeExtension((registrar) => {
-        capturedRegistrar = registrar
-      }),
-    )
     sessionExtensions.push(...input.extensions)
     // Each agent gets its own model clone so concurrent agents don't clobber
     // each other's Helicone-Session-Path header.
@@ -528,7 +455,6 @@ export class AgentManager {
       )
     }
 
-    const allTools = [...codingTools, ...customTools]
     const controller = new AbortController()
     if (input.abortSignal) {
       forwardAbort(input.abortSignal, controller)
@@ -565,11 +491,6 @@ export class AgentManager {
       status: "idle",
       createdAt: new Date().toISOString(),
       heliconeSessionId: this.sessionId,
-      loadedSkillIds: [],
-      loadedToolNames: [],
-      baseToolNames: [...new Set(session.getActiveToolNames())],
-      registeredTools: new Map<string, ToolDefinition>(allTools.map((tool) => [tool.name, tool])),
-      registerTool: capturedRegistrar,
     }
 
     this.#agents.set(record.id, record)
@@ -674,50 +595,10 @@ export class AgentManager {
     return resolved
   }
 
-  async #preloadSkillTools(
-    agent: AgentRecord,
-    skill: { id: string; dirName: string; hasMcpTools: boolean },
-    abortSignal?: AbortSignal,
-  ): Promise<string[]> {
-    try {
-      const mcpTools = await rejectAfterMs(
-        this.mcpClientPool.listTools(skill.dirName),
-        10_000,
-        "MCP 工具预加载超时",
-        abortSignal,
-      )
-
-      if (mcpTools.length === 0) {
-        return []
-      }
-
-      const wrappedTools = mcpTools.map((tool) =>
-        mcpToolToDefinition(skill.dirName, tool, this.mcpClientPool),
-      )
-      await this.registerLoadedSkillTools(agent.id, skill.id, wrappedTools)
-      return mcpTools.map((tool) => namespaceToolName(skill.dirName, tool.name))
-    } catch (error) {
-      // 从缓存中移除连接（覆盖超时和连接后 listTools 失败两种场景），
-      // 确保后续 load_skill 能发起全新连接而非复用坏连接
-      this.mcpClientPool.evict(skill.dirName)
-      // hasMcpTools=true 时记录警告；hasMcpTools=false 时静默跳过（与 load_skill 兜底语义一致）
-      if (skill.hasMcpTools) {
-        console.warn(
-          `[agent-manager] 子智能体 ${agent.id} 预加载 MCP 工具失败，子智能体仍可通过 load_skill 手动加载:`,
-          error instanceof Error ? error.message : error,
-        )
-      }
-      return []
-    }
-  }
 
   #memoryDir(): string {
     return join(this.workspace, ".blade", "memory", this.userId)
   }
-}
-
-interface PreloadState {
-  toolNames: string[]
 }
 
 /**
@@ -728,7 +609,6 @@ interface PreloadState {
 function createChildPromptExtension(
   skillName: string,
   skillId: string,
-  preloadState: PreloadState,
 ): ExtensionFactory {
   return (pi) => {
     pi.on("before_agent_start", async (event: { systemPrompt: string }) => {
@@ -737,15 +617,6 @@ function createChildPromptExtension(
       // 移除 # Project Context 部分，保留其后的 Current date/cwd 元数据
       systemPrompt = stripProjectContext(systemPrompt)
 
-      // 基于实际预加载结果决定提示内容
-      const loaded = preloadState.toolNames
-      let toolHint: string
-      if (loaded.length > 0) {
-        toolHint = `该技能的 ${loaded.length} 个 MCP 工具已预加载到你的工具列表中，你可以直接调用：${loaded.join(", ")}。`
-      } else {
-        toolHint = "该技能的 MCP 工具未预加载。你可以尝试调用 load_skill 手动加载。"
-      }
-
       // 转义 skillName/skillId 中的 markdown 标题标记和控制字符
       const safeName = sanitizePromptValue(skillName)
       const safeId = sanitizePromptValue(skillId)
@@ -753,7 +624,9 @@ function createChildPromptExtension(
       systemPrompt += `\n\n## 技能上下文
 - 技能名称: ${safeName}
 - 技能 ID: ${safeId}
-- ${toolHint}
+- 使用 list_skill_tools("${safeId}") 查看该技能可用工具
+- 使用 get_skill_tool_detail("${safeId}", "工具名") 查看参数详情
+- 使用 run_skill_tool("${safeId}", "工具名", {参数}) 执行工具
 - 如需获取技能的完整文档，可调用 get_skill_content("${safeId}")。`
 
       return { systemPrompt }
@@ -878,8 +751,6 @@ function snapshotAgent(agent: AgentRecord): AgentInfo {
     finishedAt: agent.finishedAt,
     error: agent.error,
     heliconeSessionId: agent.heliconeSessionId,
-    loadedSkillIds: [...agent.loadedSkillIds],
-    loadedToolNames: [...agent.loadedToolNames],
   }
 }
 
@@ -1173,53 +1044,4 @@ function forwardAbort(source: AbortSignal, target: AbortController): void {
 
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError"
-}
-
-function rejectAfterMs<T>(
-  promise: Promise<T>,
-  ms: number,
-  message: string,
-  abortSignal?: AbortSignal,
-): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    let settled = false
-    const timer = setTimeout(() => {
-      if (!settled) {
-        settled = true
-        reject(new Error(message))
-      }
-    }, ms)
-
-    const onAbort = () => {
-      if (!settled) {
-        settled = true
-        clearTimeout(timer)
-        reject(new Error(`${message}: 被中断`))
-      }
-    }
-    abortSignal?.addEventListener("abort", onAbort, { once: true })
-
-    promise.then(
-      (value) => {
-        if (!settled) {
-          settled = true
-          clearTimeout(timer)
-          abortSignal?.removeEventListener("abort", onAbort)
-          resolve(value)
-        }
-      },
-      (error) => {
-        if (!settled) {
-          settled = true
-          clearTimeout(timer)
-          abortSignal?.removeEventListener("abort", onAbort)
-          reject(error)
-        }
-      },
-    )
-  })
-}
-
-function isToolDefinition(value: unknown): value is ToolDefinition {
-  return isRecord(value) && typeof value.name === "string" && typeof value.execute === "function"
 }

@@ -1,6 +1,4 @@
-import { Type } from "@sinclair/typebox"
-
-import type { AgentToolResult, ExtensionFactory } from "./pi-shim.js"
+import type { AgentToolResult, ExtensionFactory, ToolDefinition } from "./pi-shim.js"
 
 const OTHER_OPTION = "其他（自由输入）"
 const DONE_OPTION = "✓ 完成选择"
@@ -30,23 +28,58 @@ interface QuestionUiContext {
   }
 }
 
-const askUserQuestionParameters = Type.Object({
-  questions: Type.Array(
-    Type.Object({
-      question: Type.String({ description: "完整问题，应清晰并以 '?' 结尾" }),
-      header: Type.String({ description: "简短标签（最多 12 字符）", maxLength: 12 }),
-      multiSelect: Type.Boolean({ description: "是否允许多选" }),
-      options: Type.Array(
-        Type.Object({
-          label: Type.String({ description: "显示文本（1-5 个词）" }),
-          description: Type.String({ description: "选项含义说明" }),
-        }),
-        { minItems: 2, maxItems: 4 },
-      ),
-    }),
-    { minItems: 1, maxItems: 4 },
-  ),
-})
+const askUserQuestionParameters = {
+  type: "object",
+  properties: {
+    questions: {
+      type: "array",
+      minItems: 1,
+      maxItems: 4,
+      items: {
+        type: "object",
+        properties: {
+          question: {
+            type: "string",
+            description: "完整问题，应清晰并以 '?' 结尾",
+          },
+          header: {
+            type: "string",
+            description: "简短标签（最多 12 字符）",
+            maxLength: 12,
+          },
+          multiSelect: {
+            type: "boolean",
+            description: "是否允许多选",
+          },
+          options: {
+            type: "array",
+            minItems: 2,
+            maxItems: 4,
+            items: {
+              type: "object",
+              properties: {
+                label: {
+                  type: "string",
+                  description: "显示文本（1-5 个词）",
+                },
+                description: {
+                  type: "string",
+                  description: "选项含义说明",
+                },
+              },
+              required: ["label", "description"],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ["question", "header", "multiSelect", "options"],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ["questions"],
+  additionalProperties: false,
+} as unknown as ToolDefinition["parameters"]
 
 export function createAskUserQuestionExtension(): ExtensionFactory {
   return (pi) => {

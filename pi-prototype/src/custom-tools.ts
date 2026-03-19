@@ -1,7 +1,9 @@
+import { execFile } from "node:child_process"
+import { existsSync } from "node:fs"
 import { readFile } from "node:fs/promises"
-import { join } from "node:path"
-
-import { Type, type TSchema } from "@sinclair/typebox"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
+import { promisify } from "node:util"
 
 import type {
   AgentToolResult,
@@ -10,60 +12,156 @@ import type {
 } from "./pi-shim.js"
 import { buildSkillTree } from "./skill-tree.js"
 import type { SkillClient } from "./skill-client.js"
-import type { CustomToolDeps, JsonObject, JsonValue, McpToolInfo } from "./types.js"
-import { compactRecord, isRecord, isString, readBoolean, readNumber, readString } from "./utils.js"
+import { sanitizeSkillId, skillsDir } from "./skill-downloader.js"
+import type { CustomToolDeps, JsonObject } from "./types.js"
+import { compactRecord, isRecord, readBoolean, readNumber, readString } from "./utils.js"
 
-const spawnAgentParameters = Type.Object({
-  skill_id: Type.String({ description: "技能 ID，用于为子智能体提供上下文" }),
-  task: Type.String({ description: "分配给子智能体的具体任务描述" }),
-  output_dir: Type.Optional(Type.String({ description: "子智能体工作目录名，默认由系统生成" })),
-  blocking: Type.Boolean({
-    description: "true 表示等待子智能体执行完成，false 表示后台执行",
-    default: true,
-  }),
-  timeout_minutes: Type.Optional(
-    Type.Number({
+const execFileAsync = promisify(execFile)
+const PYTHON_EXECUTABLE = process.env.PYTHON ?? process.env.PYTHON3 ?? "python3"
+const SKILL_RUNNER_TIMEOUT_MS = 5 * 60_000
+const SKILL_RUNNER_MAX_BUFFER = 20 * 1024 * 1024
+
+const spawnAgentParameters = {
+  type: "object",
+  properties: {
+    skill_id: {
+      type: "string",
+      description: "技能 ID，用于为子智能体提供上下文",
+    },
+    task: {
+      type: "string",
+      description: "分配给子智能体的具体任务描述",
+    },
+    output_dir: {
+      type: "string",
+      description: "子智能体工作目录名，默认由系统生成",
+    },
+    blocking: {
+      type: "boolean",
+      description: "true 表示等待子智能体执行完成，false 表示后台执行",
+      default: true,
+    },
+    timeout_minutes: {
+      type: "number",
       description: "blocking 模式超时时间，单位分钟，默认 30",
       minimum: 1,
       default: 30,
-    }),
-  ),
-})
+    },
+  },
+  required: ["skill_id", "task"],
+  additionalProperties: false,
+} as unknown as ToolDefinition["parameters"]
 
-const searchSkillsParameters = Type.Object({
-  query: Type.String({ description: "搜索技能的关键词" }),
-  limit: Type.Optional(
-    Type.Integer({
+const searchSkillsParameters = {
+  type: "object",
+  properties: {
+    query: {
+      type: "string",
+      description: "搜索技能的关键词",
+    },
+    limit: {
+      type: "integer",
       description: "返回条目上限，默认 10",
       minimum: 1,
       maximum: 50,
       default: 10,
-    }),
-  ),
-})
+    },
+  },
+  required: ["query"],
+  additionalProperties: false,
+} as unknown as ToolDefinition["parameters"]
 
-const skillIdParameters = Type.Object({
-  skill_id: Type.String({ description: "技能 ID" }),
-})
+const skillIdParameters = {
+  type: "object",
+  properties: {
+    skill_id: {
+      type: "string",
+      description: "技能 ID",
+    },
+  },
+  required: ["skill_id"],
+  additionalProperties: false,
+} as unknown as ToolDefinition["parameters"]
 
-const startBackgroundParameters = Type.Object({
-  command: Type.String({ description: "要执行的命令" }),
-  args: Type.Optional(Type.Array(Type.String({ description: "命令参数" }))),
-  cwd: Type.Optional(Type.String({ description: "工作目录，默认当前 workspace" })),
-  env: Type.Optional(Type.Record(Type.String(), Type.String())),
-})
+const skillToolDetailParameters = {
+  type: "object",
+  properties: {
+    skill_id: {
+      type: "string",
+      description: "技能 ID",
+    },
+    tool_name: {
+      type: "string",
+      description: "技能工具名称",
+    },
+  },
+  required: ["skill_id", "tool_name"],
+  additionalProperties: false,
+} as unknown as ToolDefinition["parameters"]
 
-const checkBackgroundParameters = Type.Object({
-  background_id: Type.String({ description: "后台任务 ID" }),
-  tail_lines: Type.Optional(
-    Type.Integer({
+const runSkillToolParameters = {
+  type: "object",
+  properties: {
+    skill_id: {
+      type: "string",
+      description: "技能 ID",
+    },
+    tool_name: {
+      type: "string",
+      description: "技能工具名称",
+    },
+    args: {
+      type: "object",
+      description: "传给技能工具的参数对象",
+      additionalProperties: true,
+    },
+  },
+  required: ["skill_id", "tool_name"],
+  additionalProperties: false,
+} as unknown as ToolDefinition["parameters"]
+
+const startBackgroundParameters = {
+  type: "object",
+  properties: {
+    command: {
+      type: "string",
+      description: "要执行的命令",
+    },
+    args: {
+      type: "array",
+      items: { type: "string", description: "命令参数" },
+    },
+    cwd: {
+      type: "string",
+      description: "工作目录，默认当前 workspace",
+    },
+    env: {
+      type: "object",
+      additionalProperties: { type: "string" },
+    },
+  },
+  required: ["command"],
+  additionalProperties: false,
+} as unknown as ToolDefinition["parameters"]
+
+const checkBackgroundParameters = {
+  type: "object",
+  properties: {
+    background_id: {
+      type: "string",
+      description: "后台任务 ID",
+    },
+    tail_lines: {
+      type: "integer",
       description: "读取日志尾部的行数，默认 100",
       minimum: 1,
       maximum: 500,
       default: 100,
-    }),
-  ),
-})
+    },
+  },
+  required: ["background_id"],
+  additionalProperties: false,
+} as unknown as ToolDefinition["parameters"]
 
 const SKILL_TREE_NOTE =
   "注意：此技能树基于各子技能在正文中首次被 [[引用]] 的顺序自动生成，" +
@@ -71,6 +169,30 @@ const SKILL_TREE_NOTE =
   "请结合技能正文内容认真理解每个子技能的实际作用和执行逻辑，" +
   "不要仅凭树状结构推断执行顺序或优先级。" +
   "标记为「已展开」的节点表示该技能已在树的其他位置完整展示过，不再重复展开。"
+
+let skillRunnerPathCache: string | undefined
+
+export interface SkillToolSummary {
+  name: string
+  description: string
+}
+
+export interface SkillToolDetail {
+  name: string
+  description: string
+  args_schema: JsonObject
+}
+
+interface SkillRunnerFailure {
+  success: false
+  error: string
+  traceback?: string
+}
+
+interface SkillRunnerSuccess {
+  success: true
+  result: unknown
+}
 
 export function createCustomTools(deps: CustomToolDeps): ToolDefinition[] {
   return [
@@ -116,7 +238,7 @@ export function createCustomTools(deps: CustomToolDeps): ToolDefinition[] {
     {
       name: "search_skills",
       label: "搜索技能",
-      description: "在 Skill Registry 中搜索技能，返回匹配技能及其 MCP 能力。",
+      description: "在 Skill Registry 中搜索技能，返回匹配技能及其元数据。",
       parameters: searchSkillsParameters,
       async execute(_toolCallId, rawParams) {
         const params = rawParams as Record<string, unknown>
@@ -131,7 +253,6 @@ export function createCustomTools(deps: CustomToolDeps): ToolDefinition[] {
             name: skill.name,
             description: skill.description,
             dir_name: skill.dirName,
-            has_mcp_tools: skill.hasMcpTools,
           })),
         })
       },
@@ -160,56 +281,60 @@ export function createCustomTools(deps: CustomToolDeps): ToolDefinition[] {
           name: content.name,
           description: content.description,
           dir_name: content.dirName,
-          has_mcp_tools: content.hasMcpTools,
           content: content.content,
           skill_tree: formatSkillTree(tree),
         })
       },
     },
     {
-      name: "load_skill",
-      label: "加载技能",
-      description: "加载技能的 MCP 工具，并注册到当前智能体可用工具集中。",
+      name: "list_skill_tools",
+      label: "列出技能工具",
+      description: "列出已下载技能的所有可用工具。",
       parameters: skillIdParameters,
-      async execute(_toolCallId, rawParams, signal, _onUpdate, ctx) {
+      async execute(_toolCallId, rawParams) {
         const params = rawParams as Record<string, unknown>
         const skillId = readRequiredString(params, "skill_id")
-        const skill = await deps.skillClient.getContent(skillId)
-        const agentId = resolveCurrentAgentId(ctx, deps)
-
-        if (!agentId) {
-          throw new Error("无法确定当前智能体 ID，无法注册已加载的技能工具")
-        }
-
-        let tools: McpToolInfo[] = []
-        if (skill.hasMcpTools) {
-          tools = await deps.mcpClientPool.listTools(skill.dirName)
-        } else {
-          try {
-            tools = await deps.mcpClientPool.listTools(skill.dirName)
-          } catch {
-            // hasMcpTools 标记为 false 且 MCP 端点不可用，跳过
-          }
-        }
-        const wrappedTools = tools.map((tool) => mcpToolToDefinition(skill.dirName, tool, deps.mcpClientPool))
-
-        const activeToolNames = await deps.agentManager.registerLoadedSkillTools(
-          agentId,
-          skill.id,
-          wrappedTools,
-        )
-
-        signal?.throwIfAborted()
+        const tools = await listSkillTools(deps.sessionDir, skillId)
 
         return jsonResult({
-          skill_id: skill.id,
-          dir_name: skill.dirName,
-          loaded_tools: tools.map((tool) => ({
-            name: namespaceToolName(skill.dirName, tool.name),
-            description: tool.description,
-            input_schema: tool.inputSchema,
-          })),
-          active_tools: activeToolNames,
+          skill_id: skillId,
+          tools,
+        })
+      },
+    },
+    {
+      name: "get_skill_tool_detail",
+      label: "获取技能工具详情",
+      description: "获取技能中某个工具的详细信息，包括功能描述和参数 Schema。",
+      parameters: skillToolDetailParameters,
+      async execute(_toolCallId, rawParams) {
+        const params = rawParams as Record<string, unknown>
+        const skillId = readRequiredString(params, "skill_id")
+        const toolName = readRequiredString(params, "tool_name")
+        const detail = await getSkillToolDetail(deps.sessionDir, skillId, toolName)
+
+        return jsonResult({
+          skill_id: skillId,
+          ...detail,
+        })
+      },
+    },
+    {
+      name: "run_skill_tool",
+      label: "执行技能工具",
+      description: "执行技能中的某个工具，并自动注入 session_dir。",
+      parameters: runSkillToolParameters,
+      async execute(_toolCallId, rawParams) {
+        const params = rawParams as Record<string, unknown>
+        const skillId = readRequiredString(params, "skill_id")
+        const toolName = readRequiredString(params, "tool_name")
+        const toolArgs = readJsonObject(params, "args")
+        const result = await runSkillTool(deps.sessionDir, skillId, toolName, toolArgs)
+
+        return jsonResult({
+          skill_id: skillId,
+          tool_name: toolName,
+          result,
         })
       },
     },
@@ -276,130 +401,164 @@ export function createCustomTools(deps: CustomToolDeps): ToolDefinition[] {
   ]
 }
 
-export interface McpCallable {
-  callTool(
-    skillDirName: string,
-    toolName: string,
-    args?: Record<string, unknown>,
-  ): Promise<{ text: string; isError: boolean }>
+export function resolveSkillPath(sessionDir: string, skillId: string): string {
+  return join(skillsDir(sessionDir), sanitizeSkillId(skillId))
 }
 
-export function mcpToolToDefinition(
-  skillDirName: string,
-  tool: McpToolInfo,
-  mcpPool: McpCallable,
-): ToolDefinition {
+export async function listSkillTools(
+  sessionDir: string,
+  skillId: string,
+): Promise<SkillToolSummary[]> {
+  const skillPath = resolveSkillPath(sessionDir, skillId)
+  const { existsSync } = await import("node:fs")
+  if (!existsSync(skillPath)) {
+    throw new Error(`技能尚未下载到本地: ${skillId}，请先使用 download_skill 下载`)
+  }
+
+  const payload = await runSkillRunner(depsForRunner(sessionDir, skillId), ["--list"])
+  if (!Array.isArray(payload)) {
+    throw new Error("skill-runner --list 返回格式错误")
+  }
+
+  return payload
+    .filter((item): item is Record<string, unknown> => isRecord(item))
+    .map((item) => ({
+      name: readRequiredString(item, "name"),
+      description: readString(item, "description") ?? "",
+    }))
+}
+
+export async function getSkillToolDetail(
+  sessionDir: string,
+  skillId: string,
+  toolName: string,
+): Promise<SkillToolDetail> {
+  const payload = await runSkillRunner(depsForRunner(sessionDir, skillId), ["--detail", toolName])
+  if (!isRecord(payload)) {
+    throw new Error("skill-runner --detail 返回格式错误")
+  }
+  if (typeof payload.error === "string") {
+    throw new Error(payload.error)
+  }
+
+  const argsSchema = isRecord(payload.args_schema) ? (payload.args_schema as JsonObject) : {}
   return {
-    name: namespaceToolName(skillDirName, tool.name),
-    label: tool.name,
-    description: tool.description,
-    parameters: jsonSchemaToTypeBox(tool.inputSchema),
-    async execute(_toolCallId, rawParams) {
-      const result = await mcpPool.callTool(
-        skillDirName,
-        tool.name,
-        isRecord(rawParams) ? rawParams : {},
-      )
-      if (result.isError) {
-        throw new Error(result.text)
-      }
-      return {
-        content: [{ type: "text" as const, text: result.text }],
-        details: {},
-      }
-    },
+    name: readRequiredString(payload, "name"),
+    description: readString(payload, "description") ?? "",
+    args_schema: argsSchema,
   }
 }
 
-export function namespaceToolName(skillDirName: string, toolName: string): string {
-  return `${sanitizeSegment(skillDirName)}____${sanitizeSegment(toolName)}`
-}
-
-function sanitizeSegment(value: string): string {
-  return value.replace(/[^a-zA-Z0-9_]+/g, "_").replace(/^_+|_+$/g, "")
-}
-
-function jsonSchemaToTypeBox(schema: JsonValue): TSchema {
-  if (!isRecord(schema)) {
-    return Type.Any()
-  }
-
-  const oneOf = readSchemaArray(schema, "oneOf") ?? readSchemaArray(schema, "anyOf")
-  if (oneOf && oneOf.length > 0) {
-    const variants = oneOf.map((item) => jsonSchemaToTypeBox(item))
-    return variants.length === 1 ? variants[0] : Type.Union(variants)
-  }
-
-  const enumValues = Array.isArray(schema.enum) ? schema.enum : undefined
-  if (enumValues && enumValues.length > 0) {
-    const literals = enumValues
-      .filter((value): value is string | number | boolean => {
-        return ["string", "number", "boolean"].includes(typeof value)
-      })
-      .map((value) => Type.Literal(value))
-    if (literals.length === 1) {
-      return literals[0]
-    }
-    if (literals.length > 1) {
-      return Type.Union(literals)
-    }
-  }
-
-  const types = normalizeTypes(schema.type)
-  if (types.length > 1) {
-    return Type.Union(types.map((typeName) => jsonSchemaToTypeBox({ ...schema, type: typeName })))
-  }
-
-  const description = typeof schema.description === "string" ? schema.description : undefined
-  const primaryType = types[0]
-
-  switch (primaryType) {
-    case "string":
-      return Type.String({ description })
-    case "integer":
-      return Type.Integer({ description })
-    case "number":
-      return Type.Number({ description })
-    case "boolean":
-      return Type.Boolean({ description })
-    case "array":
-      return Type.Array(jsonSchemaToTypeBox((schema.items as JsonValue) ?? {}), { description })
-    case "object":
-      return objectSchemaToTypeBox(schema, description)
-    default:
-      return Type.Unsafe(schema as Record<string, unknown>)
-  }
-}
-
-function objectSchemaToTypeBox(schema: JsonObject, description?: string): TSchema {
-  const properties = isRecord(schema.properties) ? schema.properties : {}
-  const required = new Set(Array.isArray(schema.required) ? schema.required.filter(isString) : [])
-  const mapped = Object.fromEntries(
-    Object.entries(properties).map(([key, value]) => {
-      const propertySchema = jsonSchemaToTypeBox(value as JsonValue)
-      return [key, required.has(key) ? propertySchema : Type.Optional(propertySchema)]
-    }),
+export async function runSkillTool(
+  sessionDir: string,
+  skillId: string,
+  toolName: string,
+  args: Record<string, unknown> = {},
+): Promise<unknown> {
+  const payload = await runSkillRunner<SkillRunnerFailure | SkillRunnerSuccess>(
+    depsForRunner(sessionDir, skillId),
+    [
+      "--run",
+      toolName,
+      "--session-dir",
+      sessionDir,
+      "--args",
+      JSON.stringify(args),
+    ],
   )
 
-  return Type.Object(mapped, {
-    description,
-    additionalProperties: schema.additionalProperties !== false,
-  })
+  if (!isRecord(payload) || payload.success !== true) {
+    const errorMessage =
+      isRecord(payload) && typeof payload.error === "string"
+        ? payload.error
+        : "skill-runner --run 返回格式错误"
+    throw new Error(errorMessage)
+  }
+
+  return payload.result
 }
 
-function normalizeTypes(type: unknown): string[] {
-  if (typeof type === "string") {
-    return [type]
-  }
-  if (Array.isArray(type)) {
-    return type.filter(isString)
-  }
-  return []
+function depsForRunner(sessionDir: string, skillId: string): {
+  sessionDir: string
+  skillId: string
+} {
+  return { sessionDir, skillId }
 }
 
-function readSchemaArray(record: JsonObject, key: string): JsonValue[] | undefined {
-  const value = record[key]
-  return Array.isArray(value) ? value : undefined
+async function runSkillRunner<T = unknown>(
+  input: { sessionDir: string; skillId: string },
+  args: string[],
+): Promise<T> {
+  const skillPath = resolveSkillPath(input.sessionDir, input.skillId)
+  const runnerPath = resolveSkillRunnerPath()
+
+  try {
+    const { stdout } = await execFileAsync(
+      PYTHON_EXECUTABLE,
+      [runnerPath, skillPath, ...args],
+      {
+        timeout: SKILL_RUNNER_TIMEOUT_MS,
+        maxBuffer: SKILL_RUNNER_MAX_BUFFER,
+      },
+    )
+    return parseSkillRunnerOutput<T>(stdout)
+  } catch (error) {
+    const stdout = isRecord(error) && typeof error.stdout === "string" ? error.stdout : ""
+    const stderr = isRecord(error) && typeof error.stderr === "string" ? error.stderr.trim() : ""
+    const parsed = stdout ? tryParseJson(stdout) : undefined
+    if (isRecord(parsed) && typeof parsed.error === "string") {
+      throw new Error(parsed.error)
+    }
+
+    const fallbackMessage =
+      stderr ||
+      (error instanceof Error ? error.message : String(error)) ||
+      "skill-runner 执行失败"
+    throw new Error(fallbackMessage)
+  }
+}
+
+function resolveSkillRunnerPath(): string {
+  if (skillRunnerPathCache) {
+    return skillRunnerPathCache
+  }
+
+  const currentDir = dirname(fileURLToPath(import.meta.url))
+  const candidates = [
+    join(currentDir, "skill-runner.py"),
+    join(currentDir, "../src/skill-runner.py"),
+  ]
+
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) {
+      skillRunnerPathCache = candidate
+      return candidate
+    }
+  }
+
+  throw new Error("未找到 skill-runner.py")
+}
+
+function parseSkillRunnerOutput<T>(stdout: string): T {
+  const trimmed = stdout.trim()
+  if (!trimmed) {
+    throw new Error("skill-runner 未返回 JSON")
+  }
+
+  const parsed = tryParseJson(trimmed)
+  if (parsed === undefined) {
+    throw new Error(`skill-runner 返回了无法解析的输出: ${trimmed}`)
+  }
+
+  return parsed as T
+}
+
+function tryParseJson(value: string): unknown {
+  try {
+    return JSON.parse(value)
+  } catch {
+    return undefined
+  }
 }
 
 function resolveCurrentAgentId(
@@ -451,6 +610,17 @@ function readRequiredString(
   return ""
 }
 
+function readJsonObject(record: Record<string, unknown>, key: string): Record<string, unknown> {
+  const value = record[key]
+  if (value == null) {
+    return {}
+  }
+  if (!isRecord(value)) {
+    throw new Error(`${key} 必须是对象`)
+  }
+  return value
+}
+
 function formatSkillTree(tree: string): string {
   if (!tree) {
     return ""
@@ -464,7 +634,7 @@ function readStringArray(record: unknown, key: string): string[] {
     return []
   }
   const value = record[key]
-  return Array.isArray(value) ? value.filter(isString) : []
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []
 }
 
 function readStringRecord(record: unknown, key: string): Record<string, string> | undefined {

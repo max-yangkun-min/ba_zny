@@ -237,12 +237,6 @@ function normalizeSkillMetadata(raw: unknown, fallbackId?: string): SkillMetadat
     description:
       readString(raw, "description") ?? readNestedString(raw, ["package", "description"]) ?? "",
     dirName,
-    hasMcpTools:
-      readBoolean(raw, "hasMcpTools") ??
-      readBoolean(raw, "has_mcp_tools") ??
-      readBoolean(raw, "hasTools") ??
-      readBoolean(raw, "has_tools") ??
-      Boolean(readString(raw, "mcpUrl") ?? readString(raw, "mcp_url")),
     local: readBoolean(raw, "local"),
     path: readString(raw, "path"),
     references: readStringArray(raw, "references"),
@@ -255,7 +249,6 @@ function normalizeFallbackSkill(skillId: string): SkillMetadata {
     name: skillId,
     description: "",
     dirName: skillId,
-    hasMcpTools: false,
   }
 }
 

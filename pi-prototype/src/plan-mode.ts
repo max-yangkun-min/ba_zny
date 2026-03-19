@@ -1,7 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 
-import { Type } from "@sinclair/typebox"
 import parseYaml from "yaml"
 
 import type {
@@ -10,6 +9,7 @@ import type {
   CustomEntry,
   ExtensionContext,
   ExtensionFactory,
+  ToolDefinition,
 } from "./pi-shim.js"
 import { downloadSkill as downloadSkillToSession } from "./skill-downloader.js"
 import type { SkillClient } from "./skill-client.js"
@@ -92,8 +92,12 @@ function validatePlanYaml(parsed: unknown): { data?: PlanData; errors: string[] 
         errors.push(`${prefix}.skill 缺失或为空`)
       }
 
-      if (raw.skill_id !== undefined && typeof raw.skill_id !== "string") {
-        errors.push(`${prefix}.skill_id 必须是字符串`)
+      if (typeof raw.skill_id !== "string" || !raw.skill_id.trim()) {
+        errors.push(`${prefix}.skill_id 缺失或为空，必须填写 org/skill-name 格式的技能 ID`)
+      } else if (!raw.skill_id.includes("/")) {
+        errors.push(
+          `${prefix}.skill_id 格式错误："${raw.skill_id}"，必须是 org/skill-name 格式（例如 ships/航母编队多轴反舰饱和打击）`,
+        )
       }
 
       if (raw.description !== undefined && typeof raw.description !== "string") {
@@ -238,9 +242,12 @@ export class PlanTracker {
 
 // --- write_plan tool parameters ---
 
-const WRITE_PLAN_PARAMETERS = Type.Object({
-  yaml_content: Type.String({
-    description: `plan.yaml 的完整 YAML 内容。格式示例：
+const WRITE_PLAN_PARAMETERS = {
+  type: "object",
+  properties: {
+    yaml_content: {
+      type: "string",
+      description: `plan.yaml 的完整 YAML 内容。格式示例：
 
 title: 计划标题
 description: 计划描述（可选）
@@ -248,7 +255,7 @@ steps:
   - id: step1
     title: 步骤标题
     skill: 关联技能名称
-    skill_id: org/skill-name  # 可选但强烈建议填写，用于 confirm_plan 自动下载
+    skill_id: org/skill-name  # 必填，org/skill-name 格式，用于 confirm_plan 自动下载
     description: 步骤描述（可选）
     depends_on: []  # 可选，依赖的步骤 id 列表
     steps:          # 可选，子步骤（递归嵌套）
@@ -257,9 +264,12 @@ steps:
         skill: 关联技能名称
         skill_id: org/child-skill-name
 
-每个步骤必须有 id、title、skill。id 在所有层级中必须唯一。请尽量同时填写 skill_id。`,
-  }),
-})
+每个步骤必须有 id、title、skill、skill_id。id 在所有层级中必须唯一。skill_id 必须是 org/skill-name 格式。`,
+    },
+  },
+  required: ["yaml_content"],
+  additionalProperties: false,
+} as unknown as ToolDefinition["parameters"]
 
 type WritePlanInput = { yaml_content: string }
 type WritePlanDetails = { errors?: string[]; stepCount?: number }
@@ -278,7 +288,12 @@ interface CreatePlanModeExtensionOptions {
 
 const PLAN_STATE_ENTRY = "plan-mode-state"
 const PLAN_SUMMARY_MESSAGE = "plan-mode-summary"
-const CONFIRM_PLAN_PARAMETERS = Type.Object({})
+const PLAN_PHASE_MESSAGE_TYPES = ["plan-mode-planning", "plan-mode-executing"] as const
+const CONFIRM_PLAN_PARAMETERS = {
+  type: "object",
+  properties: {},
+  additionalProperties: false,
+} as unknown as ToolDefinition["parameters"]
 const PLANNING_TOOL_NAMES = [
   "read",
   "grep",
@@ -298,24 +313,22 @@ export function createPlanModeExtension(
     const planPath = join(options.workspace, "plan.yaml")
     const tracker = new PlanTracker()
     let phase: PlanModePhase = "planning"
-    let executionToolNames: string[] = []
-
-    const captureExecutionTools = (toolNames: string[]): void => {
-      if (toolNames.length === 0) return
-      executionToolNames = [...new Set([...executionToolNames, ...toolNames])]
-    }
-
+    let executingToolNames: string[] = []
     const persistState = (): void => {
       pi.appendEntry(PLAN_STATE_ENTRY, { phase })
+    }
+    const syncExecutingToolNames = (): string[] => {
+      const planOnlyTools = new Set(["confirm_plan", "write_plan"])
+      executingToolNames = pi
+        .getAllTools()
+        .map((t) => t.name)
+        .filter((toolName) => !planOnlyTools.has(toolName))
+      return executingToolNames
     }
 
     const setExecutingPhase = (): void => {
       phase = "executing"
-      const planOnlyTools = new Set(["confirm_plan", "write_plan"])
-      const nextTools = executionToolNames.filter((toolName) => !planOnlyTools.has(toolName))
-      if (nextTools.length > 0) {
-        pi.setActiveTools(nextTools)
-      }
+      pi.setActiveTools(syncExecutingToolNames())
       persistState()
     }
 
@@ -585,7 +598,7 @@ export function createPlanModeExtension(
     })
 
     pi.on("session_start", async (_event, ctx) => {
-      captureExecutionTools(pi.getAllTools().map((tool) => tool.name))
+      syncExecutingToolNames()
 
       const planStateEntry = ctx.sessionManager
         .getEntries()
@@ -605,7 +618,7 @@ export function createPlanModeExtension(
     })
 
     pi.on("before_agent_start", async (_event, ctx) => {
-      captureExecutionTools(pi.getAllTools().map((tool) => tool.name))
+
 
       if (phase === "planning") {
         pi.setActiveTools(PLANNING_TOOL_NAMES)
@@ -627,17 +640,26 @@ export function createPlanModeExtension(
         }
       }
 
-      if (executionToolNames.length > 0) {
-        const planOnlyTools = new Set(["confirm_plan", "write_plan"])
-        pi.setActiveTools(executionToolNames.filter((toolName) => !planOnlyTools.has(toolName)))
+      {
+        pi.setActiveTools(executingToolNames.length > 0 ? executingToolNames : syncExecutingToolNames())
       }
       persistState()
       await updateUi(ctx)
       return {
         message: {
           customType: "plan-mode-executing",
-          content:
-            "你当前处于执行阶段。根据 plan.yaml 执行任务，按需更新步骤状态并继续推进。",
+          content: [
+            "你当前处于执行阶段。根据 plan.yaml 执行任务。",
+            "",
+            "## 执行技能工具的标准流程（必须遵循）",
+            "1. 使用 list_skill_tools(skill_id) 查看技能可用工具列表",
+            "2. 使用 get_skill_tool_detail(skill_id, tool_name) 获取工具参数 schema",
+            "3. 使用 run_skill_tool(skill_id, tool_name, args) 执行工具",
+            "",
+            "**禁止**直接读取技能脚本源码来理解参数。",
+            "**禁止**用 spawn_agent 来执行单个技能工具。spawn_agent 只用于需要独立工作空间的复杂子任务。",
+            "**禁止**用 bash 直接运行技能脚本，除非 run_skill_tool 明确失败。",
+          ].join("\n"),
           display: false,
         },
       }
@@ -660,7 +682,13 @@ export function createPlanModeExtension(
     pi.on("context", async (event) => {
       return {
         messages: event.messages.filter((message) => {
-          return !(message.role === "custom" && message.customType === PLAN_SUMMARY_MESSAGE)
+          return !(
+            message.role === "custom" &&
+            (message.customType === PLAN_SUMMARY_MESSAGE ||
+              PLAN_PHASE_MESSAGE_TYPES.includes(
+                message.customType as (typeof PLAN_PHASE_MESSAGE_TYPES)[number],
+              ))
+          )
         }),
       }
     })
@@ -747,25 +775,14 @@ async function downloadPlanSkills(
   failed: string[]
   warnings: string[]
 }> {
-  const resolvedEntries = await Promise.allSettled(
-    flattenSteps(steps).map(async (step) => ({
-      step,
-      skillId: await resolvePlanStepSkillId(step, skillClient),
-    })),
-  )
-
   const warnings: string[] = []
   const resolved: Array<{ step: PlanStep; skillId?: string }> = []
-  for (const item of resolvedEntries) {
-    if (item.status === "fulfilled") {
-      resolved.push(item.value)
-      if (!item.value.skillId) {
-        warnings.push(`步骤 ${item.value.step.id} 未能解析 skill_id（skill=${item.value.step.skill}）`)
-      }
-      continue
+  for (const step of flattenSteps(steps)) {
+    const skillId = resolvePlanStepSkillId(step)
+    resolved.push({ step, skillId })
+    if (!skillId) {
+      warnings.push(`步骤 ${step.id} 未能解析 skill_id（skill=${step.skill}），请确保 skill_id 为 org/skill-name 格式`)
     }
-
-    warnings.push(item.reason instanceof Error ? item.reason.message : String(item.reason))
   }
 
   const skillIds = [...new Set(resolved.flatMap((item) => (item.skillId ? [item.skillId] : [])))]
@@ -806,25 +823,12 @@ async function downloadPlanSkills(
   }
 }
 
-async function resolvePlanStepSkillId(
-  step: PlanStep,
-  skillClient: SkillClient,
-): Promise<string | undefined> {
+function resolvePlanStepSkillId(step: PlanStep): string | undefined {
   if (step.skillId) {
     return step.skillId
   }
-
   if (step.skill.includes("/")) {
     return step.skill
   }
-
-  try {
-    const results = await skillClient.search(step.skill, 10)
-    const exact = results.find(
-      (skill) => skill.id === step.skill || skill.name === step.skill || skill.dirName === step.skill,
-    )
-    return exact?.id ?? results[0]?.id
-  } catch {
-    return undefined
-  }
+  return undefined
 }

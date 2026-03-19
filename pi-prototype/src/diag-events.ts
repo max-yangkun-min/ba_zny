@@ -4,7 +4,6 @@ config()
 import { AgentManager } from "./agent-manager.js"
 import { getModel } from "./pi-shim.js"
 import { SkillClient } from "./skill-client.js"
-import { McpClientPool } from "./mcp-client.js"
 import { isRecord } from "./utils.js"
 
 const model = getModel("openrouter", "anthropic/claude-haiku-4.5")
@@ -14,7 +13,6 @@ const mgr = new AgentManager({
   workspace: workDir,
   model,
   skillClient: new SkillClient(),
-  mcpClientPool: new McpClientPool(),
 })
 
 console.log("sessionId:", mgr.sessionId)
