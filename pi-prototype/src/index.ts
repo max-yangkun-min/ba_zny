@@ -20,7 +20,7 @@ import {
   type ExtensionFactory,
   type Model,
 } from "./pi-shim.js"
-import type { AgentInfo, BackgroundTaskInfo } from "./types.js"
+import type { AgentInfo, AggregatedStats, BackgroundTaskInfo } from "./types.js"
 
 interface CliOptions {
   workspace: string
@@ -188,6 +188,13 @@ function createRuntimeCommandsExtension(manager: AgentManager): ExtensionFactory
             "```",
           ].join("\n"),
         )
+      },
+    })
+
+    pi.registerCommand("cost", {
+      description: "查看全部智能体的费用汇总",
+      handler: async () => {
+        emitMarkdown(pi, "cost-summary", renderCostSummary(manager.getAggregatedStats()))
       },
     })
 
@@ -363,6 +370,47 @@ function renderBackgroundList(tasks: BackgroundTaskInfo[]): string {
       ].join(" ")}`
     }),
   ].join("\n")
+}
+
+function renderCostSummary(stats: AggregatedStats): string {
+  if (stats.totals.totalTokens === 0 && stats.totals.cost === 0) {
+    return "# Cost\n\n暂无智能体费用数据。"
+  }
+
+  const { totals } = stats
+  const lines = [
+    "# Cost",
+    "",
+    "## 汇总",
+    `- Input: ${totals.input.toLocaleString()}`,
+    `- Output: ${totals.output.toLocaleString()}`,
+  ]
+  if (totals.cacheRead > 0) {
+    lines.push(`- Cache Read: ${totals.cacheRead.toLocaleString()}`)
+  }
+  if (totals.cacheWrite > 0) {
+    lines.push(`- Cache Write: ${totals.cacheWrite.toLocaleString()}`)
+  }
+  lines.push(
+    `- Total Tokens: ${totals.totalTokens.toLocaleString()}`,
+    `- Cost: $${totals.cost.toFixed(4)}`,
+  )
+
+  if (stats.agents.length > 1) {
+    lines.push("", "## 明细")
+    for (const agent of stats.agents) {
+      const cost = agent.cost > 0 ? `$${agent.cost.toFixed(4)}` : "-"
+      const cacheParts: string[] = []
+      if (agent.tokens.cacheRead > 0) cacheParts.push(`cr=${agent.tokens.cacheRead.toLocaleString()}`)
+      if (agent.tokens.cacheWrite > 0) cacheParts.push(`cw=${agent.tokens.cacheWrite.toLocaleString()}`)
+      const cacheStr = cacheParts.length > 0 ? ` ${cacheParts.join(" ")}` : ""
+      lines.push(
+        `- ${agent.id} [${agent.status}] input=${agent.tokens.input.toLocaleString()} output=${agent.tokens.output.toLocaleString()}${cacheStr} cost=${cost}`,
+      )
+    }
+  }
+
+  return lines.join("\n")
 }
 
 async function renderMemory(manager: AgentManager): Promise<string> {

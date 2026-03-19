@@ -20,6 +20,7 @@ export type {
   ExtensionContext,
   ExtensionFactory,
   SessionEntry,
+  SessionStats,
   ToolCallEvent,
   ToolDefinition,
   ToolInfo,

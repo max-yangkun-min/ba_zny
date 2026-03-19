@@ -124,6 +124,32 @@ export interface BackgroundTaskCheckResult {
   stderrTail: string
 }
 
+export interface AgentStats {
+  id: string
+  status: AgentStatus
+  /** 结构与 pi-coding-agent SessionStats["tokens"] 一致 */
+  tokens: {
+    input: number
+    output: number
+    cacheRead: number
+    cacheWrite: number
+    total: number
+  }
+  cost: number
+}
+
+export interface AggregatedStats {
+  agents: AgentStats[]
+  totals: {
+    input: number
+    output: number
+    cacheRead: number
+    cacheWrite: number
+    totalTokens: number
+    cost: number
+  }
+}
+
 export interface CustomToolDeps {
   agentManager: {
     createChildAgent(options: CreateChildAgentOptions): Promise<AgentInfo>

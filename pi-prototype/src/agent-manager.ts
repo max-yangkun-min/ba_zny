@@ -34,6 +34,7 @@ import { createMemoryInjectionExtension } from "./memory.js"
 import { SkillClient } from "./skill-client.js"
 import type {
   AgentInfo,
+  AggregatedStats,
   BackgroundTaskCheckOptions,
   BackgroundTaskCheckResult,
   BackgroundTaskInfo,
@@ -252,6 +253,30 @@ export class AgentManager {
     }
 
     return snapshotAgent(agent)
+  }
+
+  getAggregatedStats(): AggregatedStats {
+    const agents: AggregatedStats["agents"] = []
+    const totals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: 0 }
+
+    for (const agent of this.#agents.values()) {
+      const stats = agent.session.getSessionStats()
+      agents.push({
+        id: agent.id,
+        status: agent.status,
+        tokens: { ...stats.tokens },
+        cost: stats.cost,
+      })
+      totals.input += stats.tokens.input
+      totals.output += stats.tokens.output
+      totals.cacheRead += stats.tokens.cacheRead
+      totals.cacheWrite += stats.tokens.cacheWrite
+      totals.totalTokens += stats.tokens.total
+      totals.cost += stats.cost
+    }
+
+    agents.sort((a, b) => (a.id === "root" ? -1 : b.id === "root" ? 1 : a.id.localeCompare(b.id)))
+    return { agents, totals }
   }
 
   listAgents(): AgentInfo[] {
