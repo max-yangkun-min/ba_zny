@@ -25,6 +25,7 @@ import {
   createAgentSession,
   createCodingTools,
   type AgentSession,
+  type ExtensionAPI,
   type ExtensionFactory,
   type Model,
   type ToolDefinition,
@@ -58,12 +59,15 @@ interface CreateRootSessionOptions {
   extensions?: ExtensionFactory[]
 }
 
+type DynamicToolRegistrar = (tool: ToolDefinition) => Promise<void> | void
+
 interface AgentRecord extends AgentInfo {
   session: AgentSession
   controller: AbortController
   runPromise?: Promise<void>
   baseToolNames: string[]
-  registeredTools: Map<string, { name: string }>
+  registeredTools: Map<string, ToolDefinition>
+  registerTool?: DynamicToolRegistrar
 }
 
 interface ToolExecutionEndEvent {
@@ -95,6 +99,14 @@ export interface ActivityEvent {
 }
 
 export type ActivityHandler = (event: ActivityEvent) => void
+
+function createToolBridgeExtension(
+  onReady: (registrar: DynamicToolRegistrar) => void,
+): ExtensionFactory {
+  return (pi: ExtensionAPI) => {
+    onReady((tool) => pi.registerTool(tool))
+  }
+}
 
 export class AgentManager {
   readonly workspace: string
@@ -331,16 +343,16 @@ export class AgentManager {
     }
 
     const toolDefinitions = tools.filter(isToolDefinition)
-    const dynamicSession = agent.session as AgentSession & {
-      registerTool?: (tool: ToolDefinition) => Promise<void> | void
-      setActiveTools?: (toolNames: string[]) => Promise<void> | void
+    if (toolDefinitions.length > 0 && !agent.registerTool) {
+      throw new Error(`智能体 ${agentId} 的工具桥接未就绪`)
     }
+
     for (const tool of toolDefinitions) {
       if (agent.registeredTools.has(tool.name)) {
         continue
       }
+      await agent.registerTool?.(tool)
       agent.registeredTools.set(tool.name, tool)
-      await dynamicSession.registerTool?.(tool)
     }
 
     if (!agent.loadedSkillIds.includes(skillId)) {
@@ -350,15 +362,7 @@ export class AgentManager {
       (toolName) => !agent.baseToolNames.includes(toolName),
     )
 
-    const activeTools = [
-      ...new Set([...agent.session.getActiveToolNames(), ...agent.registeredTools.keys()]),
-    ]
-    if (dynamicSession.setActiveTools) {
-      await dynamicSession.setActiveTools(activeTools)
-    } else {
-      agent.session.setActiveToolsByName(activeTools)
-    }
-    return activeTools
+    return agent.session.getActiveToolNames()
   }
 
   async startBackground(options: BackgroundTaskStartOptions): Promise<BackgroundTaskInfo> {
@@ -479,6 +483,7 @@ export class AgentManager {
       mcpClientPool: this.mcpClientPool,
     })
     const sessionExtensions: ExtensionFactory[] = []
+    let capturedRegistrar: DynamicToolRegistrar | undefined
 
     if (!input.isChild) {
       sessionExtensions.push(createMemoryInjectionExtension(this.#memoryDir()))
@@ -487,6 +492,11 @@ export class AgentManager {
       sessionExtensions.push(createChildAgentExtension(input.workDir))
       sessionExtensions.push(createActivityCaptureExtension(input.id, this))
     }
+    sessionExtensions.push(
+      createToolBridgeExtension((registrar) => {
+        capturedRegistrar = registrar
+      }),
+    )
     sessionExtensions.push(...input.extensions)
     // Each agent gets its own model clone so concurrent agents don't clobber
     // each other's Helicone-Session-Path header.
@@ -540,7 +550,8 @@ export class AgentManager {
       loadedSkillIds: [],
       loadedToolNames: [],
       baseToolNames: [...new Set(session.getActiveToolNames())],
-      registeredTools: new Map(allTools.map((tool) => [tool.name, tool])),
+      registeredTools: new Map<string, ToolDefinition>(allTools.map((tool) => [tool.name, tool])),
+      registerTool: capturedRegistrar,
     }
 
     this.#agents.set(record.id, record)

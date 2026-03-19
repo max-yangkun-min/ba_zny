@@ -175,13 +175,23 @@ export function createCustomTools(deps: CustomToolDeps): ToolDefinition[] {
         const params = rawParams as Record<string, unknown>
         const skillId = readRequiredString(params, "skill_id")
         const skill = await deps.skillClient.getContent(skillId)
-        const tools = await deps.mcpClientPool.listTools(skill.dirName)
-        const wrappedTools = tools.map((tool) => mcpToolToDefinition(skill.dirName, tool, deps))
         const agentId = resolveCurrentAgentId(ctx, deps)
 
         if (!agentId) {
           throw new Error("无法确定当前智能体 ID，无法注册已加载的技能工具")
         }
+
+        let tools: McpToolInfo[] = []
+        if (skill.hasMcpTools) {
+          tools = await deps.mcpClientPool.listTools(skill.dirName)
+        } else {
+          try {
+            tools = await deps.mcpClientPool.listTools(skill.dirName)
+          } catch {
+            // hasMcpTools 标记为 false 且 MCP 端点不可用，跳过
+          }
+        }
+        const wrappedTools = tools.map((tool) => mcpToolToDefinition(skill.dirName, tool, deps))
 
         const activeToolNames = await deps.agentManager.registerLoadedSkillTools(
           agentId,
@@ -294,7 +304,7 @@ function mcpToolToDefinition(
 }
 
 function namespaceToolName(skillDirName: string, toolName: string): string {
-  return `${sanitizeSegment(skillDirName)}__${sanitizeSegment(toolName)}`
+  return `${sanitizeSegment(skillDirName)}____${sanitizeSegment(toolName)}`
 }
 
 function sanitizeSegment(value: string): string {
