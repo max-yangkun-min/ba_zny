@@ -8,7 +8,7 @@ import { basename, isAbsolute, join, normalize, relative, resolve } from "node:p
 
 import type { ToolCallEvent } from "@mariozechner/pi-coding-agent"
 
-import { createCustomTools } from "./custom-tools.js"
+import { createCustomTools, mcpToolToDefinition, namespaceToolName } from "./custom-tools.js"
 import { downloadSkill, skillsDir } from "./skill-downloader.js"
 import { isRecord } from "./utils.js"
 import {
@@ -239,9 +239,13 @@ export class AgentManager {
     const skill = await this.skillClient.getContent(options.skillId)
     const agentId = generateAgentId(this.#childAgentCounter, skill.name || skill.id)
     const workDir = this.#resolveChildWorkDir(options.outputDir ?? agentId)
-    const userMessage = formatChildUserMessage(options.task, skill.name || skill.id, skill.id)
+    const userMessage = formatChildUserMessage(options.task)
 
     await this.#prepareChildWorkspace(workDir)
+
+    // 使用共享状态传递预加载结果给 extension（extension 在 session 创建时注册，
+    // 但 before_agent_start 回调在 #runAgent 时才触发，此时预加载已完成）
+    const preloadState: PreloadState = { toolNames: [] }
 
     const agent = await this.#createAgentRecord({
       id: agentId,
@@ -252,13 +256,27 @@ export class AgentManager {
       systemPrompt: makeChildAgentPrompt(workDir),
       abortSignal: options.abortSignal,
       isChild: true,
-      extensions: [],
+      extensions: [
+        createChildPromptExtension(skill.name || skill.id, skill.id, preloadState),
+      ],
     })
 
-    agent.runPromise = this.#runAgent(agent, userMessage, {
-      abortSignal: options.abortSignal,
-      ensureResultFile: true,
-    })
+    // 预加载 + 运行打包为一个 promise，非阻塞模式下不等待
+    agent.runPromise = (async () => {
+      // 自动预注册 MCP 工具，子智能体启动时即可使用
+      preloadState.toolNames = await this.#preloadSkillTools(agent, skill, options.abortSignal)
+
+      if (preloadState.toolNames.length > 0) {
+        console.log(
+          `[agent-manager] 子智能体 ${agentId} 预加载了 ${preloadState.toolNames.length} 个 MCP 工具: ${preloadState.toolNames.join(", ")}`,
+        )
+      }
+
+      await this.#runAgent(agent, userMessage, {
+        abortSignal: options.abortSignal,
+        ensureResultFile: true,
+      })
+    })()
 
     if (options.blocking !== false) {
       await agent.runPromise
@@ -656,9 +674,115 @@ export class AgentManager {
     return resolved
   }
 
+  async #preloadSkillTools(
+    agent: AgentRecord,
+    skill: { id: string; dirName: string; hasMcpTools: boolean },
+    abortSignal?: AbortSignal,
+  ): Promise<string[]> {
+    try {
+      const mcpTools = await rejectAfterMs(
+        this.mcpClientPool.listTools(skill.dirName),
+        10_000,
+        "MCP 工具预加载超时",
+        abortSignal,
+      )
+
+      if (mcpTools.length === 0) {
+        return []
+      }
+
+      const wrappedTools = mcpTools.map((tool) =>
+        mcpToolToDefinition(skill.dirName, tool, this.mcpClientPool),
+      )
+      await this.registerLoadedSkillTools(agent.id, skill.id, wrappedTools)
+      return mcpTools.map((tool) => namespaceToolName(skill.dirName, tool.name))
+    } catch (error) {
+      // 清除残留的挂起连接，确保后续 load_skill 能发起全新连接
+      this.mcpClientPool.evict(skill.dirName)
+      // hasMcpTools=true 时记录警告；hasMcpTools=false 时静默跳过（与 load_skill 兜底语义一致）
+      if (skill.hasMcpTools) {
+        console.warn(
+          `[agent-manager] 子智能体 ${agent.id} 预加载 MCP 工具失败，子智能体仍可通过 load_skill 手动加载:`,
+          error instanceof Error ? error.message : error,
+        )
+      }
+      return []
+    }
+  }
+
   #memoryDir(): string {
     return join(this.workspace, ".blade", "memory", this.userId)
   }
+}
+
+interface PreloadState {
+  toolNames: string[]
+}
+
+/**
+ * 子智能体 prompt 清理与技能上下文注入 extension。
+ * 1. 从 systemPrompt 中移除 `# Project Context` 部分（阻止 AGENTS.md 注入）
+ * 2. 在 systemPrompt 末尾追加技能上下文信息（基于实际预加载结果）
+ */
+function createChildPromptExtension(
+  skillName: string,
+  skillId: string,
+  preloadState: PreloadState,
+): ExtensionFactory {
+  return (pi) => {
+    pi.on("before_agent_start", async (event: { systemPrompt: string }) => {
+      let systemPrompt = event.systemPrompt
+
+      // 移除 # Project Context 部分，保留其后的 Current date/cwd 元数据
+      systemPrompt = stripProjectContext(systemPrompt)
+
+      // 基于实际预加载结果决定提示内容
+      const loaded = preloadState.toolNames
+      let toolHint: string
+      if (loaded.length > 0) {
+        toolHint = `该技能的 ${loaded.length} 个 MCP 工具已预加载到你的工具列表中，你可以直接调用：${loaded.join(", ")}。`
+      } else {
+        toolHint = "该技能的 MCP 工具未预加载。你可以尝试调用 load_skill 手动加载。"
+      }
+
+      // 转义 skillName/skillId 中的 markdown 标题标记和控制字符
+      const safeName = sanitizePromptValue(skillName)
+      const safeId = sanitizePromptValue(skillId)
+
+      systemPrompt += `\n\n## 技能上下文
+- 技能名称: ${safeName}
+- 技能 ID: ${safeId}
+- ${toolHint}
+- 如需获取技能的完整文档，可调用 get_skill_content("${safeId}")。`
+
+      return { systemPrompt }
+    })
+  }
+}
+
+export function stripProjectContext(systemPrompt: string): string {
+  const marker = "\n# Project Context\n"
+  const start = systemPrompt.indexOf(marker)
+  if (start === -1) {
+    return systemPrompt
+  }
+
+  // 保留 # Project Context 之后的 Current date/cwd 尾部元数据
+  const tail = systemPrompt.indexOf("\nCurrent date:", start)
+  if (tail !== -1) {
+    return systemPrompt.slice(0, start) + systemPrompt.slice(tail)
+  }
+
+  return systemPrompt.slice(0, start)
+}
+
+export function sanitizePromptValue(value: string): string {
+  return value
+    .replace(/[\x00-\x09\x0b-\x1f\x7f]/g, "") // 控制字符（保留 \n=0x0a）
+    .replace(/^#+\s*/gm, "") // 仅行首的 markdown 标题标记
+    .replace(/[<>]/g, "") // 防止伪造 XML/HTML 标签的 prompt injection
+    .replace(/\n/g, " ") // 换行转空格，防止多行注入
+    .trim()
 }
 
 function createChildAgentExtension(workDir: string): ExtensionFactory {
@@ -1048,6 +1172,51 @@ function forwardAbort(source: AbortSignal, target: AbortController): void {
 
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError"
+}
+
+function rejectAfterMs<T>(
+  promise: Promise<T>,
+  ms: number,
+  message: string,
+  abortSignal?: AbortSignal,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let settled = false
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true
+        reject(new Error(message))
+      }
+    }, ms)
+
+    const onAbort = () => {
+      if (!settled) {
+        settled = true
+        clearTimeout(timer)
+        reject(new Error(`${message}: 被中断`))
+      }
+    }
+    abortSignal?.addEventListener("abort", onAbort, { once: true })
+
+    promise.then(
+      (value) => {
+        if (!settled) {
+          settled = true
+          clearTimeout(timer)
+          abortSignal?.removeEventListener("abort", onAbort)
+          resolve(value)
+        }
+      },
+      (error) => {
+        if (!settled) {
+          settled = true
+          clearTimeout(timer)
+          abortSignal?.removeEventListener("abort", onAbort)
+          reject(error)
+        }
+      },
+    )
+  })
 }
 
 function isToolDefinition(value: unknown): value is ToolDefinition {

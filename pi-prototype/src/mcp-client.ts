@@ -112,6 +112,20 @@ export class McpClientPool {
     return { text, isError: result.isError === true }
   }
 
+  /**
+   * 清除指定技能的缓存连接，使下一次 getClient 发起全新连接。
+   * 用于超时后清理残留的挂起 promise，确保 load_skill 回退能重新连接。
+   */
+  evict(skillDirName: string): void {
+    this.#pending.delete(skillDirName)
+    const transport = this.#transports.get(skillDirName)
+    const client = this.#clients.get(skillDirName)
+    this.#clients.delete(skillDirName)
+    this.#transports.delete(skillDirName)
+    transport?.terminateSession().catch(() => undefined)
+    client?.close().catch(() => undefined)
+  }
+
   async closeAll(): Promise<void> {
     const closers: Promise<unknown>[] = []
 
@@ -132,7 +146,7 @@ export class McpClientPool {
   async #connect(skillDirName: string): Promise<Client> {
     try {
       const transport = new StreamableHTTPClientTransport(
-        new URL(`/skills/${encodeURIComponent(skillDirName)}/mcp`, this.registryUrl),
+        new URL(`/tools/${encodeSkillDirName(skillDirName)}/mcp`, this.registryUrl),
       )
       const client = new Client({
         name: this.#clientName,
@@ -147,6 +161,13 @@ export class McpClientPool {
       this.#pending.delete(skillDirName)
     }
   }
+}
+
+function encodeSkillDirName(dirName: string): string {
+  return dirName
+    .split("/")
+    .map((segment) => encodeURIComponent(segment))
+    .join("/")
 }
 
 function normalizeBaseUrl(baseUrl: string): string {

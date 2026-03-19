@@ -191,7 +191,7 @@ export function createCustomTools(deps: CustomToolDeps): ToolDefinition[] {
             // hasMcpTools 标记为 false 且 MCP 端点不可用，跳过
           }
         }
-        const wrappedTools = tools.map((tool) => mcpToolToDefinition(skill.dirName, tool, deps))
+        const wrappedTools = tools.map((tool) => mcpToolToDefinition(skill.dirName, tool, deps.mcpClientPool))
 
         const activeToolNames = await deps.agentManager.registerLoadedSkillTools(
           agentId,
@@ -276,10 +276,18 @@ export function createCustomTools(deps: CustomToolDeps): ToolDefinition[] {
   ]
 }
 
-function mcpToolToDefinition(
+export interface McpCallable {
+  callTool(
+    skillDirName: string,
+    toolName: string,
+    args?: Record<string, unknown>,
+  ): Promise<{ text: string; isError: boolean }>
+}
+
+export function mcpToolToDefinition(
   skillDirName: string,
   tool: McpToolInfo,
-  deps: CustomToolDeps,
+  mcpPool: McpCallable,
 ): ToolDefinition {
   return {
     name: namespaceToolName(skillDirName, tool.name),
@@ -287,7 +295,7 @@ function mcpToolToDefinition(
     description: tool.description,
     parameters: jsonSchemaToTypeBox(tool.inputSchema),
     async execute(_toolCallId, rawParams) {
-      const result = await deps.mcpClientPool.callTool(
+      const result = await mcpPool.callTool(
         skillDirName,
         tool.name,
         isRecord(rawParams) ? rawParams : {},
@@ -303,7 +311,7 @@ function mcpToolToDefinition(
   }
 }
 
-function namespaceToolName(skillDirName: string, toolName: string): string {
+export function namespaceToolName(skillDirName: string, toolName: string): string {
   return `${sanitizeSegment(skillDirName)}____${sanitizeSegment(toolName)}`
 }
 

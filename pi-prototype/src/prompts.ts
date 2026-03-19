@@ -133,9 +133,6 @@ export function makeChildAgentPrompt(workDir: string): string {
 - 保持文件内容结构清晰、可增量更新、便于上级快速审阅`
 }
 
-export function formatChildUserMessage(task: string, skillName: string, skillId: string): string {
-  return `${task}
-
-<system-reminder>以上任务要求使用技能：${skillName}（ID: ${skillId}）。
-你可以通过 get_skill_content 获取完整技能文档，或通过 load_skill 加载其 MCP 工具。</system-reminder>`
+export function formatChildUserMessage(task: string): string {
+  return task
 }
