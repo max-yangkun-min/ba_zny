@@ -113,8 +113,8 @@ export class McpClientPool {
   }
 
   /**
-   * 清除指定技能的缓存连接，使下一次 getClient 发起全新连接。
-   * 用于超时后清理残留的挂起 promise，确保 load_skill 回退能重新连接。
+   * 从缓存中移除指定技能的连接并关闭会话，使下一次 getClient 发起全新连接。
+   * 同时清除 #pending（超时场景）和 #clients/#transports（连接后 listTools 失败场景）。
    */
   evict(skillDirName: string): void {
     this.#pending.delete(skillDirName)
@@ -122,6 +122,7 @@ export class McpClientPool {
     const client = this.#clients.get(skillDirName)
     this.#clients.delete(skillDirName)
     this.#transports.delete(skillDirName)
+    // 异步关闭，不阻塞调用方；失败时静默忽略
     transport?.terminateSession().catch(() => undefined)
     client?.close().catch(() => undefined)
   }

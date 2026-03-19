@@ -697,7 +697,8 @@ export class AgentManager {
       await this.registerLoadedSkillTools(agent.id, skill.id, wrappedTools)
       return mcpTools.map((tool) => namespaceToolName(skill.dirName, tool.name))
     } catch (error) {
-      // 清除残留的挂起连接，确保后续 load_skill 能发起全新连接
+      // 从缓存中移除连接（覆盖超时和连接后 listTools 失败两种场景），
+      // 确保后续 load_skill 能发起全新连接而非复用坏连接
       this.mcpClientPool.evict(skill.dirName)
       // hasMcpTools=true 时记录警告；hasMcpTools=false 时静默跳过（与 load_skill 兜底语义一致）
       if (skill.hasMcpTools) {
@@ -767,9 +768,9 @@ export function stripProjectContext(systemPrompt: string): string {
     return systemPrompt
   }
 
-  // 保留 # Project Context 之后的 Current date/cwd 尾部元数据
-  const tail = systemPrompt.indexOf("\nCurrent date:", start)
-  if (tail !== -1) {
+  // Current date/cwd 始终由 pi-mono 追加在 prompt 最末尾，用最后一次出现定位
+  const tail = systemPrompt.lastIndexOf("\nCurrent date:")
+  if (tail !== -1 && tail > start) {
     return systemPrompt.slice(0, start) + systemPrompt.slice(tail)
   }
 
