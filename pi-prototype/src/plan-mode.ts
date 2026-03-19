@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "node:fs/promises"
+import { readFile, readdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 
 import parseYaml from "yaml"
@@ -11,7 +11,7 @@ import type {
   ExtensionFactory,
   ToolDefinition,
 } from "./pi-shim.js"
-import { downloadSkill as downloadSkillToSession } from "./skill-downloader.js"
+import { downloadSkill as downloadSkillToSession, skillsDir, unsanitizeSkillId } from "./skill-downloader.js"
 import type { SkillClient } from "./skill-client.js"
 import { isRecord } from "./utils.js"
 
@@ -290,6 +290,9 @@ interface CreatePlanModeExtensionOptions {
 const PLAN_STATE_ENTRY = "plan-mode-state"
 const PLAN_SUMMARY_MESSAGE = "plan-mode-summary"
 const PLAN_PHASE_MESSAGE_TYPES = ["plan-mode-planning", "plan-mode-executing"] as const
+const PLAN_TRANSIENT_MESSAGE_TYPES = new Set([
+  "plan-confirm-steer",
+])
 const CONFIRM_PLAN_PARAMETERS = {
   type: "object",
   properties: {},
@@ -315,6 +318,7 @@ export function createPlanModeExtension(
     const tracker = new PlanTracker()
     let phase: PlanModePhase = "planning"
     let executingToolNames: string[] = []
+    let downloadedSkillIds: string[] = []
     const persistState = (): void => {
       pi.appendEntry(PLAN_STATE_ENTRY, { phase })
     }
@@ -334,6 +338,7 @@ export function createPlanModeExtension(
       options.onPhaseChange?.(phase, taskCount)
     }
 
+    let pendingExecutionStart = false
     let lastLoadError: string | undefined
 
     const refreshTracker = async (): Promise<void> => {
@@ -526,22 +531,37 @@ export function createPlanModeExtension(
               ],
             }),
           )
+          downloadedSkillIds = mergeSkillIds(downloadedSkillIds, [...autoDownload.downloaded, ...autoDownload.skipped])
           setExecutingPhase(tracker.getAllSteps().length)
           await updateUi(ctx)
           const warningText =
             autoDownload.warnings.length > 0
               ? `\n警告：\n- ${autoDownload.warnings.join("\n- ")}`
               : ""
-          const downloadSummary = [
-            `自动下载技能：downloaded=${autoDownload.downloaded.length}`,
-            `skipped=${autoDownload.skipped.length}`,
-            `failed=${autoDownload.failed.length}`,
-          ].join(", ")
+          const skillList =
+            downloadedSkillIds.length > 0
+              ? `\n已下载技能：${downloadedSkillIds.join("、")}\n请使用 list_skill_tools 查看各技能的可用工具。`
+              : ""
+
+          // steer：引导模型结束当前轮（mid-turn setActiveTools 对当前 runLoop 不生效）
+          // 不使用 followUp：followUp 在同一个 runLoop 内执行，tools context 不会刷新
+          // 改为在 agent_end 事件中通过 sendUserMessage 触发全新的 prompt 循环
+          pi.sendMessage(
+            {
+              customType: "plan-confirm-steer",
+              content:
+                "计划已确认，工具集正在切换。请直接结束本轮回复，不要调用任何工具。执行将在下一轮自动开始。",
+              display: false,
+            },
+            { deliverAs: "steer" },
+          )
+          pendingExecutionStart = true
+
           return {
             content: [
               {
                 type: "text",
-                text: `用户已确认计划，已切换到执行阶段。\n${downloadSummary}${warningText}`,
+                text: `用户已确认计划，已切换到执行阶段。${skillList}${warningText}`,
               },
             ],
             details: {
@@ -614,6 +634,7 @@ export function createPlanModeExtension(
 
       if (planStateEntry?.data?.phase === "executing") {
         phase = "executing"
+        downloadedSkillIds = await scanDownloadedSkills(options.sessionDir)
       }
 
       options.onPhaseChange?.(phase)
@@ -683,19 +704,37 @@ export function createPlanModeExtension(
       await updateUi(ctx)
     })
 
-    // 过滤计划快照，避免旧版本计划累积在 LLM 上下文中
+    // agent_end 在 runLoop 结束后触发，此时 isStreaming=false
+    // 通过 sendUserMessage 发起全新的 prompt 循环，before_agent_start 会设置正确的执行工具集
+    pi.on("agent_end", async (event) => {
+      if (!pendingExecutionStart) return
+      pendingExecutionStart = false
+      // 如果用户 abort 了当前轮（ESC / chat:stop），不要自动启动执行
+      const lastMsg = event.messages.at(-1)
+      if (lastMsg?.role === "assistant" && (lastMsg as { stopReason?: string }).stopReason === "aborted") return
+      pi.sendUserMessage(buildExecutionStartMessage(downloadedSkillIds))
+    })
+
+    // 过滤旧阶段消息、计划快照和一次性 steer/followUp 消息，注入当前阶段指令
     pi.on("context", async (event) => {
-      return {
-        messages: event.messages.filter((message) => {
-          return !(
-            message.role === "custom" &&
-            (message.customType === PLAN_SUMMARY_MESSAGE ||
-              PLAN_PHASE_MESSAGE_TYPES.includes(
-                message.customType as (typeof PLAN_PHASE_MESSAGE_TYPES)[number],
-              ))
-          )
-        }),
+      const filtered = event.messages.filter((message) => {
+        if (message.role !== "custom") return true
+        if (message.customType === PLAN_SUMMARY_MESSAGE) return false
+        if (PLAN_PHASE_MESSAGE_TYPES.includes(message.customType as (typeof PLAN_PHASE_MESSAGE_TYPES)[number])) return false
+        if (PLAN_TRANSIENT_MESSAGE_TYPES.has(message.customType as string)) return false
+        return true
+      })
+
+      const reminder = buildPhaseReminder(phase, downloadedSkillIds)
+      const firstUserIdx = filtered.findIndex((m) => m.role === "user")
+      if (firstUserIdx !== -1) {
+        filtered[firstUserIdx] = appendReminder(filtered[firstUserIdx], reminder)
+      } else {
+        // Fallback: compaction 后可能无 user message，追加为独立 custom 消息
+        filtered.push({ role: "custom", customType: "plan-phase-reminder", content: reminder } as typeof filtered[number])
       }
+
+      return { messages: filtered }
     })
   }
 }
@@ -836,4 +875,87 @@ function resolvePlanStepSkillId(step: PlanStep): string | undefined {
     return step.skill
   }
   return undefined
+}
+
+// --- 阶段指令注入 ---
+
+function buildPhaseReminder(phase: PlanModePhase, downloadedSkillIds: string[]): string {
+  if (phase === "planning") {
+    return [
+      "<system-reminder>",
+      "你当前处于规划阶段。",
+      "只允许使用只读工具，以及 search_skills、get_skill_content。",
+      "先分析任务与技能，再使用 write_plan 工具写入计划。",
+      "规划阶段的最终目标是调用 confirm_plan 退出规划模式、进入执行阶段。",
+      "调用 confirm_plan 会展示计划并让用户选择确认或修改。",
+      "如果用户要求修改，根据反馈使用 write_plan 修改后重新调用 confirm_plan。",
+      "</system-reminder>",
+    ].join("\n")
+  }
+
+  const lines = [
+    "<system-reminder>",
+    "你当前处于执行阶段。根据 plan.yaml 执行任务。",
+    "",
+  ]
+
+  if (downloadedSkillIds.length > 0) {
+    lines.push("## 已下载技能（无需再次下载，可直接使用）")
+    for (const id of downloadedSkillIds) {
+      lines.push(`- ${id}`)
+      lines.push(`  → list_skill_tools("${id}") 查看可用工具`)
+    }
+    lines.push("")
+  }
+
+  lines.push(
+    "## 执行技能工具的标准流程（必须遵循）",
+    "1. 使用 list_skill_tools(skill_id) 查看技能可用工具列表",
+    "2. 使用 get_skill_tool_detail(skill_id, tool_name) 获取工具参数 schema",
+    "3. 使用 run_skill_tool(skill_id, tool_name, args) 执行工具",
+    "",
+    "**禁止**直接读取技能脚本源码来理解参数。",
+    "**禁止**用 spawn_agent 来执行单个技能工具。spawn_agent 只用于需要独立工作空间的复杂子任务。",
+    "**禁止**用 bash 直接运行技能脚本，除非 run_skill_tool 明确失败。",
+    "</system-reminder>",
+  )
+
+  return lines.join("\n")
+}
+
+function buildExecutionStartMessage(downloadedSkillIds: string[]): string {
+  const lines = ["用户已确认计划，开始执行阶段。"]
+  if (downloadedSkillIds.length > 0) {
+    lines.push(`已下载技能：${downloadedSkillIds.join("、")}`)
+    lines.push("请按照计划步骤，使用 list_skill_tools → get_skill_tool_detail → run_skill_tool 的标准流程执行。")
+  }
+  return lines.join("\n")
+}
+
+function appendReminder<T>(message: T, reminder: string): T {
+  const msg = message as Record<string, unknown>
+  const content = msg.content
+  if (typeof content === "string") {
+    return { ...message, content: `${content}\n\n${reminder}` }
+  }
+  if (Array.isArray(content)) {
+    return { ...message, content: [...content, { type: "text", text: `\n\n${reminder}` }] }
+  }
+  return message
+}
+
+function mergeSkillIds(existing: string[], added: string[]): string[] {
+  return [...new Set([...existing, ...added])]
+}
+
+async function scanDownloadedSkills(sessionDir: string): Promise<string[]> {
+  try {
+    const dir = skillsDir(sessionDir)
+    const entries = await readdir(dir)
+    return entries
+      .filter((name) => !name.startsWith("."))
+      .map((name) => unsanitizeSkillId(name))
+  } catch {
+    return []
+  }
 }
