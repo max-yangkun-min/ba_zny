@@ -191,6 +191,7 @@ export class AgentManager {
       extensions: options.extensions ?? [],
     })
 
+
     return agent.session
   }
 
@@ -497,7 +498,7 @@ export class AgentManager {
       tools: codingTools,
       customTools,
       resourceLoader,
-      sessionManager: SessionManager.inMemory(),
+      sessionManager: SessionManager.create(input.workDir, join(input.workDir, ".sessions")),
     })
 
     const record: AgentRecord = {
