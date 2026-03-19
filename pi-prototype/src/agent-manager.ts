@@ -48,6 +48,7 @@ interface AgentManagerOptions {
   userId?: string
   model?: Model<any>
   skillClient?: SkillClient
+  sessionId?: string
 }
 
 interface CreateRootSessionOptions {
@@ -112,7 +113,7 @@ export class AgentManager {
     this.workspace = resolve(options.workspace ?? join(process.cwd(), "workspace"))
     this.userId = options.userId ?? "default_user"
     this.skillClient = options.skillClient ?? new SkillClient()
-    this.sessionId = generateSessionId()
+    this.sessionId = options.sessionId ?? generateSessionId()
     this.sessionDir = join(this.workspace, this.sessionId)
 
     // Clone model to avoid mutating the shared registry object

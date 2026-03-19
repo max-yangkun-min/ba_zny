@@ -20,6 +20,10 @@ interface AskUserQuestionInput {
   questions: Question[]
 }
 
+interface AskUserQuestionOptions {
+  inputHandler?: (questions: Question[]) => Promise<string[]>
+}
+
 interface QuestionUiContext {
   hasUI: boolean
   ui: {
@@ -81,7 +85,9 @@ const askUserQuestionParameters = {
   additionalProperties: false,
 } as unknown as ToolDefinition["parameters"]
 
-export function createAskUserQuestionExtension(): ExtensionFactory {
+export function createAskUserQuestionExtension(
+  options: AskUserQuestionOptions = {},
+): ExtensionFactory {
   return (pi) => {
     pi.registerTool({
       name: "askUserQuestion",
@@ -97,6 +103,25 @@ export function createAskUserQuestionExtension(): ExtensionFactory {
         _onUpdate,
         ctx,
       ): Promise<AgentToolResult<unknown>> {
+        const params = rawParams as AskUserQuestionInput
+
+        if (options.inputHandler) {
+          const answers = await options.inputHandler(params.questions)
+          return {
+            content: [
+              {
+                type: "text",
+                text: params.questions
+                  .map((question, index) =>
+                    formatAnswer(question.question, answers[index] ?? UNANSWERED),
+                  )
+                  .join("\n\n"),
+              },
+            ],
+            details: {},
+          }
+        }
+
         if (!ctx.hasUI) {
           return {
             content: [
@@ -108,8 +133,6 @@ export function createAskUserQuestionExtension(): ExtensionFactory {
             details: {},
           }
         }
-
-        const params = rawParams as AskUserQuestionInput
         const answers: string[] = []
 
         for (const question of params.questions) {

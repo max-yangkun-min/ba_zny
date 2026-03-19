@@ -284,6 +284,7 @@ interface CreatePlanModeExtensionOptions {
   workspace: string
   sessionDir: string
   skillClient: SkillClient
+  onPhaseChange?: (phase: PlanModePhase, taskCount?: number) => void
 }
 
 const PLAN_STATE_ENTRY = "plan-mode-state"
@@ -326,10 +327,11 @@ export function createPlanModeExtension(
       return executingToolNames
     }
 
-    const setExecutingPhase = (): void => {
+    const setExecutingPhase = (taskCount?: number): void => {
       phase = "executing"
       pi.setActiveTools(syncExecutingToolNames())
       persistState()
+      options.onPhaseChange?.(phase, taskCount)
     }
 
     let lastLoadError: string | undefined
@@ -524,7 +526,7 @@ export function createPlanModeExtension(
               ],
             }),
           )
-          setExecutingPhase()
+          setExecutingPhase(tracker.getAllSteps().length)
           await updateUi(ctx)
           const warningText =
             autoDownload.warnings.length > 0
@@ -614,6 +616,7 @@ export function createPlanModeExtension(
         phase = "executing"
       }
 
+      options.onPhaseChange?.(phase)
       await updateUi(ctx)
     })
 
@@ -623,6 +626,7 @@ export function createPlanModeExtension(
       if (phase === "planning") {
         pi.setActiveTools(PLANNING_TOOL_NAMES)
         persistState()
+        options.onPhaseChange?.(phase)
         await updateUi(ctx)
         return {
           message: {
@@ -644,6 +648,7 @@ export function createPlanModeExtension(
         pi.setActiveTools(executingToolNames.length > 0 ? executingToolNames : syncExecutingToolNames())
       }
       persistState()
+      options.onPhaseChange?.(phase)
       await updateUi(ctx)
       return {
         message: {

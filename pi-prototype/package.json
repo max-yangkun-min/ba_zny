@@ -15,16 +15,28 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "start": "node dist/index.js",
-    "test": "vitest run"
+    "start:server": "node dist/server.js",
+    "test": "vitest run src/__tests__"
   },
   "dependencies": {
     "@mariozechner/pi-ai": "0.59.0",
     "@mariozechner/pi-coding-agent": "0.59.0",
+    "@hono/node-server": "^1.19.5",
+    "bcryptjs": "^3.0.3",
+    "better-sqlite3": "^12.4.1",
     "dotenv": "latest",
+    "hono": "^4.9.7",
+    "jsonwebtoken": "^9.0.2",
+    "mime-types": "^3.0.1",
+    "socket.io": "^4.8.1",
     "yaml": "latest"
   },
   "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/jsonwebtoken": "^9.0.10",
+    "@types/mime-types": "^3.0.1",
     "@types/node": "latest",
+    "socket.io-client": "^4.8.1",
     "typescript": "latest",
     "vitest": "^4.1.0"
   }
