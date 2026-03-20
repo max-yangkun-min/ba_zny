@@ -46,6 +46,7 @@ export function StepFlowView() {
   const steps = useShipAttackStore((s) => s.steps)
   const selectedStepIndex = useShipAttackStore((s) => s.selectedStepIndex)
   const selectStep = useShipAttackStore((s) => s.selectStep)
+  const requestScrollToStep = useShipAttackStore((s) => s.requestScrollToStep)
 
   if (steps.length === 0) {
     return (
@@ -63,6 +64,12 @@ export function StepFlowView() {
         const isSelected = selectedStepIndex === idx
         const isLast = idx === steps.length - 1
 
+        const handleClick = () => {
+          const target = isSelected ? null : idx
+          selectStep(target)
+          requestScrollToStep(target)
+        }
+
         return (
           <div key={step.stepNumber} className="relative flex items-stretch">
             {/* Vertical line + icon column */}
@@ -70,7 +77,7 @@ export function StepFlowView() {
               {/* Icon circle */}
               <button
                 type="button"
-                onClick={() => selectStep(isSelected ? null : idx)}
+                onClick={handleClick}
                 className={`relative z-10 flex h-6 w-6 items-center justify-center rounded-full ${colors.bg} ${
                   isSelected ? `ring-2 ${colors.ring}` : ""
                 } transition-all hover:scale-110`}
@@ -86,7 +93,7 @@ export function StepFlowView() {
             {/* Step content */}
             <button
               type="button"
-              onClick={() => selectStep(isSelected ? null : idx)}
+              onClick={handleClick}
               className={`ml-2 mb-2 flex flex-1 items-center gap-2 rounded-lg px-3 py-2 text-left transition-colors ${
                 isSelected
                   ? "bg-[hsl(var(--accent))] ring-1 ring-[hsl(var(--ring)/0.3)]"

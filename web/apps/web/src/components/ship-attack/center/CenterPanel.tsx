@@ -6,10 +6,12 @@ import {
   useSkills,
   type ChatMessage,
 } from "@agent/core"
-import { MessageList } from "@agent/core/chat"
 import { PlanVisualization, extractLatestPlanMessages } from "@agent/core/plan"
 import { BrainCircuit, MessageSquare } from "lucide-react"
 import { useCallback, useMemo } from "react"
+import { useMessageStepMap } from "../hooks/use-message-step-map"
+import { useShipAttackStore } from "../store"
+import { SteppedMessageView } from "./SteppedMessageView"
 
 const EMPTY_MESSAGES: ChatMessage[] = []
 
@@ -78,6 +80,7 @@ function PlanningView({ sessionId }: { sessionId: string }) {
 function ExecutingView({ sessionId }: { sessionId: string }) {
   const session = useSessionStore((s) => s.sessions.find((ss) => ss.id === sessionId))
   const mode = useSessionStore((s) => s.modes[sessionId] ?? "planning")
+  const steps = useShipAttackStore((s) => s.steps)
   const {
     messages,
     isStreaming,
@@ -87,29 +90,20 @@ function ExecutingView({ sessionId }: { sessionId: string }) {
     send,
   } = useChat(sessionId)
 
-  const onConfirmPlan = useCallback(
-    (action: "execute" | "revise", text?: string) => {
-      if (action === "execute") {
-        send("计划已确认，开始执行", "executing")
-      } else if (text) {
-        send(text, "planning")
-      }
-    },
-    [send],
-  )
+  const stepRanges = useMessageStepMap(messages, steps)
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      <MessageList
-        sessionId={sessionId}
+      <SteppedMessageView
         messages={messages}
+        stepRanges={stepRanges}
+        steps={steps}
         streamingText={streamingText}
         streamingReasoning={streamingReasoning}
         streamingLoopName={streamingLoopName}
         isStreaming={isStreaming}
         onAnswer={(msg) => send(msg, mode)}
         sessionStatus={session?.status}
-        onConfirmPlan={onConfirmPlan}
       />
     </div>
   )

@@ -11,13 +11,19 @@ export interface StepInfo {
 interface ShipAttackState {
   steps: StepInfo[]
   selectedStepIndex: number | null
+  scrollToStep: number | null
   setSteps: (steps: StepInfo[]) => void
   selectStep: (index: number | null) => void
+  requestScrollToStep: (index: number | null) => void
+  clearScrollRequest: () => void
 }
 
 export const useShipAttackStore = create<ShipAttackState>((set) => ({
   steps: [],
   selectedStepIndex: null,
+  scrollToStep: null,
   setSteps: (steps) => set({ steps }),
   selectStep: (index) => set({ selectedStepIndex: index }),
+  requestScrollToStep: (index) => set({ scrollToStep: index }),
+  clearScrollRequest: () => set({ scrollToStep: null }),
 }))

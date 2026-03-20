@@ -9,7 +9,11 @@ function parseStepNumber(dirName: string): number | null {
   return m ? Number.parseInt(m[1], 10) : null
 }
 
-export type StepFilesMap = Map<number, { path: string; fileName: string }[]>
+export type StepEntry = {
+  dirName: string
+  files: { path: string; fileName: string }[]
+}
+export type StepFilesMap = Map<number, StepEntry>
 
 export function useOutputFiles(sessionId: string | null): StepFilesMap {
   const [stepFiles, setStepFiles] = useState<StepFilesMap>(new Map())
@@ -28,17 +32,17 @@ export function useOutputFiles(sessionId: string | null): StepFilesMap {
         const dirs = await sessionsApi.listDir(sessionId!, ".")
         const stepDirs = dirs.filter((d) => d.is_dir && parseStepNumber(d.name) != null)
 
-        const result = new Map<number, { path: string; fileName: string }[]>()
+        const result = new Map<number, StepEntry>()
         await Promise.all(
           stepDirs.map(async (dir) => {
             const stepNum = parseStepNumber(dir.name)!
             const files = await sessionsApi.listDir(sessionId!, dir.path)
-            result.set(
-              stepNum,
-              files
+            result.set(stepNum, {
+              dirName: dir.name,
+              files: files
                 .filter((f) => !f.is_dir)
                 .map((f) => ({ path: f.path, fileName: f.name })),
-            )
+            })
           }),
         )
 

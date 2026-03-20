@@ -7,6 +7,25 @@ import { useOutputFiles } from "./use-output-files"
 
 const EMPTY_TASKS: Task[] = []
 
+const LABEL_MAP: Record<string, string> = {
+  situation: "态势分析",
+  threat: "威胁识别",
+  strike: "打击方案",
+  assessment: "效果评估",
+  plan: "行动计划",
+  report: "报告生成",
+  analysis: "分析研判",
+  decision: "决策建议",
+  defense: "防御部署",
+  recon: "侦察预警",
+}
+
+function formatStepLabel(dirName: string): string {
+  const suffix = dirName.replace(/^step\d+_?/, "")
+  if (!suffix) return dirName
+  return LABEL_MAP[suffix] ?? suffix.replace(/_/g, " ")
+}
+
 export function useStepSync(sessionId: string | null) {
   const tasks = useTaskStore((s) =>
     sessionId ? (s.tasks[sessionId] ?? EMPTY_TASKS) : EMPTY_TASKS,
@@ -22,11 +41,12 @@ export function useStepSync(sessionId: string | null) {
     if (taskGroups.length > 0) {
       return taskGroups.map((group) => {
         const stepNumber = Number.parseInt(group.root.number.split(".")[0], 10) || 0
+        const entry = stepFiles.get(stepNumber)
         return {
           stepNumber,
-          stepTitle: group.root.goal,
+          stepTitle: entry ? formatStepLabel(entry.dirName) : group.root.goal,
           status: group.groupStatus,
-          files: stepFiles.get(stepNumber) ?? [],
+          files: entry?.files ?? [],
         }
       })
     }
@@ -35,11 +55,11 @@ export function useStepSync(sessionId: string | null) {
     if (stepFiles.size === 0) return []
     return Array.from(stepFiles.entries())
       .sort(([a], [b]) => a - b)
-      .map(([stepNumber, files]) => ({
+      .map(([stepNumber, entry]) => ({
         stepNumber,
-        stepTitle: `步骤 ${stepNumber}`,
+        stepTitle: formatStepLabel(entry.dirName),
         status: "done" as const,
-        files,
+        files: entry.files,
       }))
   }, [taskGroups, stepFiles])
 
