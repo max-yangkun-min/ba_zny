@@ -1,17 +1,9 @@
-import {
-  getSocket,
-  useChat,
-  useChatStore,
-  useSessionStore,
-  useSkills,
-  type ChatMessage,
-} from "@agent/core"
+import { getSocket, useChatStore, useSessionStore, useSkills, type ChatMessage } from "@agent/core"
 import { PlanVisualization, extractLatestPlanMessages } from "@agent/core/plan"
-import { BrainCircuit, MessageSquare } from "lucide-react"
-import { useCallback, useMemo } from "react"
-import { useMessageStepMap } from "../hooks/use-message-step-map"
+import { BrainCircuit, Layers, MessageSquare } from "lucide-react"
+import { useCallback, useEffect, useMemo, useRef } from "react"
 import { useShipAttackStore } from "../store"
-import { SteppedMessageView } from "./SteppedMessageView"
+import { StageCard } from "./StageCard"
 
 const EMPTY_MESSAGES: ChatMessage[] = []
 
@@ -32,7 +24,7 @@ export function CenterPanel() {
     return <PlanningView sessionId={sessionId} />
   }
 
-  return <ExecutingView sessionId={sessionId} />
+  return <StageSummaryView sessionId={sessionId} />
 }
 
 function PlanningView({ sessionId }: { sessionId: string }) {
@@ -77,34 +69,50 @@ function PlanningView({ sessionId }: { sessionId: string }) {
   )
 }
 
-function ExecutingView({ sessionId }: { sessionId: string }) {
-  const session = useSessionStore((s) => s.sessions.find((ss) => ss.id === sessionId))
-  const mode = useSessionStore((s) => s.modes[sessionId] ?? "planning")
+function StageSummaryView({ sessionId }: { sessionId: string }) {
   const steps = useShipAttackStore((s) => s.steps)
-  const {
-    messages,
-    isStreaming,
-    streamingText,
-    streamingReasoning,
-    streamingLoopName,
-    send,
-  } = useChat(sessionId)
+  const selectedStepIndex = useShipAttackStore((s) => s.selectedStepIndex)
+  const cardRefs = useRef(new Map<number, HTMLDivElement>())
 
-  const stepRanges = useMessageStepMap(messages, steps)
+  // Auto-scroll to selected step's card
+  useEffect(() => {
+    if (selectedStepIndex == null) return
+    const el = cardRefs.current.get(selectedStepIndex)
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "nearest" })
+    }
+  }, [selectedStepIndex])
+
+  if (steps.length === 0) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center text-[hsl(var(--muted-foreground))]">
+        <Layers size={32} className="mb-2 opacity-40" />
+        <span className="text-sm">等待执行阶段产出</span>
+        <span className="mt-1 text-xs">执行开始后将显示阶段总结卡片</span>
+      </div>
+    )
+  }
 
   return (
-    <div className="flex h-full flex-col overflow-hidden">
-      <SteppedMessageView
-        messages={messages}
-        stepRanges={stepRanges}
-        steps={steps}
-        streamingText={streamingText}
-        streamingReasoning={streamingReasoning}
-        streamingLoopName={streamingLoopName}
-        isStreaming={isStreaming}
-        onAnswer={(msg) => send(msg, mode)}
-        sessionStatus={session?.status}
-      />
+    <div className="h-full overflow-y-auto px-4 pt-6 pb-4">
+      <div className="flex flex-col gap-4">
+        {steps.map((step, idx) => (
+          <div
+            key={step.stepNumber}
+            ref={(el) => {
+              if (el) cardRefs.current.set(idx, el)
+              else cardRefs.current.delete(idx)
+            }}
+            className={`rounded-xl transition-colors ${
+              selectedStepIndex === idx
+                ? "border-l-2 border-[hsl(var(--primary))] bg-[hsl(var(--accent)/0.3)]"
+                : "border-l-2 border-transparent"
+            }`}
+          >
+            <StageCard step={step} sessionId={sessionId} />
+          </div>
+        ))}
+      </div>
     </div>
   )
 }

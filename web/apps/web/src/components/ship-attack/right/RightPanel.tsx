@@ -36,7 +36,7 @@ export function RightPanel() {
 
   const step = steps[selectedStepIndex]
   const statusCfg = STATUS_LABELS[step.status]
-  const sorted = sortFiles(step.files)
+  const sorted = sortFiles(step.files.filter((f) => f.fileName !== "explanation.md"))
 
   return (
     <div className="flex h-full flex-col overflow-hidden">

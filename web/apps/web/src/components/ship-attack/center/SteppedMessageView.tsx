@@ -125,9 +125,16 @@ export function SteppedMessageView({
     const container = containerRef.current
     if (!container) return
 
+    // Suppress the initial observation callback (fires immediately on observe())
+    // to avoid overriding a previously selected step.
+    let initialized = false
+    requestAnimationFrame(() => {
+      initialized = true
+    })
+
     const observer = new IntersectionObserver(
       (entries) => {
-        if (isScrollingRef.current) return
+        if (!initialized || isScrollingRef.current) return
         let topmost: IntersectionObserverEntry | null = null
         for (const entry of entries) {
           if (entry.isIntersecting) {
