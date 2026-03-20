@@ -953,7 +953,7 @@ async function scanDownloadedSkills(sessionDir: string): Promise<string[]> {
     const dir = skillsDir(sessionDir)
     const entries = await readdir(dir)
     return entries
-      .filter((name) => !name.startsWith("."))
+      .filter((name) => !name.startsWith(".") && !name.startsWith("builtin____"))
       .map((name) => unsanitizeSkillId(name))
   } catch {
     return []

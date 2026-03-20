@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process"
 import { existsSync } from "node:fs"
-import { readFile } from "node:fs/promises"
+import { readFile, readdir } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
@@ -12,8 +12,8 @@ import type {
 } from "./pi-shim.js"
 import { buildSkillTree } from "./skill-tree.js"
 import type { SkillClient } from "./skill-client.js"
-import { sanitizeSkillId, skillsDir } from "./skill-downloader.js"
-import type { CustomToolDeps, JsonObject } from "./types.js"
+import { sanitizeSkillId, skillsDir, unsanitizeSkillId } from "./skill-downloader.js"
+import type { CustomToolDeps, JsonObject, SkillContent } from "./types.js"
 import { compactRecord, isRecord, readBoolean, readNumber, readString } from "./utils.js"
 
 const execFileAsync = promisify(execFile)
@@ -242,13 +242,22 @@ export function createCustomTools(deps: CustomToolDeps): ToolDefinition[] {
       parameters: searchSkillsParameters,
       async execute(_toolCallId, rawParams) {
         const params = rawParams as Record<string, unknown>
-        const results = await deps.skillClient.search(
-          readRequiredString(params, "query"),
-          readNumber(params, "limit") ?? 10,
-        )
+        const query = readRequiredString(params, "query")
+        const limit = readNumber(params, "limit") ?? 10
+
+        const [remoteResults, localResults] = await Promise.all([
+          deps.skillClient.search(query, limit).catch(() => []),
+          scanLocalSkills(deps.sessionDir, query),
+        ])
+
+        const remoteIds = new Set(remoteResults.map((s) => s.id))
+        const merged = [
+          ...localResults.filter((s) => !remoteIds.has(s.id)),
+          ...remoteResults,
+        ].slice(0, limit)
 
         return jsonResult({
-          results: results.map((skill) => ({
+          results: merged.map((skill) => ({
             id: skill.id,
             name: skill.name,
             description: skill.description,
@@ -265,8 +274,25 @@ export function createCustomTools(deps: CustomToolDeps): ToolDefinition[] {
       async execute(_toolCallId, rawParams) {
         const params = rawParams as Record<string, unknown>
         const skillId = readRequiredString(params, "skill_id")
+
+        const getContent = async (): Promise<SkillContent> => {
+          try {
+            return await deps.skillClient.getContent(skillId)
+          } catch (error) {
+            const canFallback =
+              (isRecord(error) && error.status === 404) ||
+              error instanceof TypeError ||
+              (isRecord(error) && error.code === "ECONNREFUSED")
+            if (!canFallback) throw error
+            // 仅当本地确实有该 skill 时才 fallback，否则抛出原始错误
+            const localPath = join(skillsDir(deps.sessionDir), sanitizeSkillId(skillId), "SKILL.md")
+            if (!existsSync(localPath)) throw error
+            return await readLocalSkillContent(deps.sessionDir, skillId)
+          }
+        }
+
         const [content, tree] = await Promise.all([
-          deps.skillClient.getContent(skillId),
+          getContent(),
           (async () => {
             try {
               return await buildSkillTree(deps.skillClient as unknown as SkillClient, skillId)
@@ -692,6 +718,73 @@ function createTimeoutSignal(timeoutMinutes: number): AbortSignal | undefined {
   }
 
   return AbortSignal.timeout(timeoutMinutes * 60_000)
+}
+
+async function scanLocalSkills(sessionDir: string, query: string): Promise<SkillContent[]> {
+  try {
+    const dir = skillsDir(sessionDir)
+    const entries = await readdir(dir, { withFileTypes: true })
+    const skills: SkillContent[] = []
+    const lowerQuery = query.toLowerCase()
+
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name.startsWith(".")) continue
+      try {
+        const skillId = unsanitizeSkillId(entry.name)
+        const skill = await readLocalSkillContent(sessionDir, skillId)
+        if (
+          !query ||
+          skill.name.toLowerCase().includes(lowerQuery) ||
+          skill.description.toLowerCase().includes(lowerQuery) ||
+          skillId.toLowerCase().includes(lowerQuery)
+        ) {
+          skills.push(skill)
+        }
+      } catch {
+        continue
+      }
+    }
+
+    return skills
+  } catch {
+    return []
+  }
+}
+
+async function readLocalSkillContent(sessionDir: string, skillId: string): Promise<SkillContent> {
+  const skillPath = join(skillsDir(sessionDir), sanitizeSkillId(skillId), "SKILL.md")
+  const raw = await readFile(skillPath, "utf8")
+  const { frontmatter } = parseFrontmatter(raw)
+
+  return {
+    id: skillId,
+    name: readString(frontmatter, "name") ?? skillId,
+    description: readString(frontmatter, "description") ?? "",
+    dirName: sanitizeSkillId(skillId),
+    content: raw,
+    local: true,
+  }
+}
+
+function parseFrontmatter(content: string): {
+  frontmatter: Record<string, unknown>
+  body: string
+} {
+  const match = content.match(/^\uFEFF?---\s*\r?\n([\s\S]*?)\r?\n---\s*\r?\n?([\s\S]*)$/)
+  if (!match) {
+    return { frontmatter: {}, body: content.trim() }
+  }
+
+  const frontmatter: Record<string, unknown> = {}
+  for (const line of match[1].split(/\r?\n/)) {
+    const colonIdx = line.indexOf(":")
+    if (colonIdx === -1) continue
+    const key = line.slice(0, colonIdx).trim()
+    const value = line.slice(colonIdx + 1).trim()
+    if (key) frontmatter[key] = value
+  }
+
+  return { frontmatter, body: match[2].trim() }
 }
 
 function combineAbortSignals(...signals: Array<AbortSignal | undefined>): AbortSignal | undefined {

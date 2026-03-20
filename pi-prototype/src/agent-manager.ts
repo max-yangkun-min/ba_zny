@@ -1,10 +1,11 @@
 import { randomBytes } from "node:crypto"
 import { open, readFile, writeFile } from "node:fs/promises"
-import { mkdir } from "node:fs/promises"
+import { cp, mkdir, readdir } from "node:fs/promises"
 import { access } from "node:fs/promises"
-import { constants as fsConstants } from "node:fs"
+import { constants as fsConstants, existsSync } from "node:fs"
 import { spawn } from "node:child_process"
-import { basename, isAbsolute, join, normalize, relative, resolve } from "node:path"
+import { basename, dirname, isAbsolute, join, normalize, relative, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
 
 import type { ToolCallEvent } from "@mariozechner/pi-coding-agent"
 
@@ -561,6 +562,7 @@ export class AgentManager {
       mkdir(this.#memoryDir(), { recursive: true }),
       mkdir(skillsDir(this.sessionDir), { recursive: true }),
     ])
+    await copyBuiltinSkills(this.sessionDir)
   }
 
   async #prepareChildWorkspace(workDir: string): Promise<void> {
@@ -1045,4 +1047,27 @@ function forwardAbort(source: AbortSignal, target: AbortController): void {
 
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError"
+}
+
+async function copyBuiltinSkills(sessionDir: string): Promise<void> {
+  const builtinDir = resolveBuiltinSkillsDir()
+  if (!builtinDir) return
+
+  const targetDir = skillsDir(sessionDir)
+  try {
+    const entries = await readdir(builtinDir, { withFileTypes: true })
+    await Promise.all(
+      entries
+        .filter((e) => e.isDirectory() && !e.name.startsWith("."))
+        .map((e) => cp(join(builtinDir, e.name), join(targetDir, e.name), { recursive: true })),
+    )
+  } catch (error) {
+    console.warn("[builtin-skills] 复制失败:", error instanceof Error ? error.message : error)
+  }
+}
+
+function resolveBuiltinSkillsDir(): string | undefined {
+  const currentDir = dirname(fileURLToPath(import.meta.url))
+  const candidate = join(currentDir, "../builtin_skills")
+  return existsSync(candidate) ? candidate : undefined
 }
