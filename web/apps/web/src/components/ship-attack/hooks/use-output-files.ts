@@ -1,8 +1,6 @@
 import { sessionsApi } from "@agent/core"
 import { useEffect, useRef, useState } from "react"
 
-const SKILL_DIR = "ships__航母编队多轴反舰饱和打击"
-const OUTPUT_BASE = `.agent/skills/${SKILL_DIR}/output`
 const POLL_INTERVAL = 3_000
 
 /** "step1_situation" → 1 */
@@ -27,7 +25,7 @@ export function useOutputFiles(sessionId: string | null): StepFilesMap {
 
     async function poll() {
       try {
-        const dirs = await sessionsApi.listDir(sessionId!, OUTPUT_BASE)
+        const dirs = await sessionsApi.listDir(sessionId!, ".")
         const stepDirs = dirs.filter((d) => d.is_dir && parseStepNumber(d.name) != null)
 
         const result = new Map<number, { path: string; fileName: string }[]>()
