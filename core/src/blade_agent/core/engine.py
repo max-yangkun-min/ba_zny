@@ -30,6 +30,7 @@ from .executor.tools import (
     make_builtin_tools,
     make_planning_tools,
     make_skill_search_tools,
+    make_skill_tool_tools,
     make_sync_plan_tool,
     make_task_tools,
 )
@@ -37,6 +38,28 @@ from .mcp_registry import McpRegistry
 from .models import SessionInfo, SessionStatus
 from .session import ConversationLog, SessionIndex
 from .skill_registry import SkillRegistry
+
+
+def _resolve_builtin_skills_dir() -> Path | None:
+    """Locate the builtin_skills directory shipped with core."""
+    candidate = Path(__file__).resolve().parent.parent.parent.parent / "builtin_skills"
+    return candidate if candidate.is_dir() else None
+
+
+def _copy_builtin_skills(session_dir: Path) -> None:
+    """Copy builtin skills into session's .agent/skills/ directory."""
+    import shutil
+
+    builtin_dir = _resolve_builtin_skills_dir()
+    if not builtin_dir:
+        return
+    target_dir = session_dir / ".agent" / "skills"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    for entry in builtin_dir.iterdir():
+        if entry.is_dir() and not entry.name.startswith("."):
+            dest = target_dir / entry.name
+            if not dest.exists():
+                shutil.copytree(entry, dest)
 
 
 def _short_id() -> str:
@@ -337,6 +360,8 @@ class Engine:
         session_dir = self._workspace / session_id
         session_dir.mkdir(parents=True, exist_ok=True)
 
+        _copy_builtin_skills(session_dir)
+
         self._index.create(session_id, intent, user_id=user_id)
 
         conv_log = ConversationLog(session_dir)
@@ -476,9 +501,19 @@ class Engine:
                     cwd=str(session_dir),
                 )
                 skill_defs, skill_impls = make_skill_search_tools(self._registry)
+                skill_tool_defs, skill_tool_impls = make_skill_tool_tools(
+                    self._registry,
+                    self._skills_path,
+                    sandbox,
+                )
 
                 all_tool_defs = (
-                    [fork_def] + task_defs + bash_defs + skill_defs + builtin_defs
+                    [fork_def]
+                    + task_defs
+                    + bash_defs
+                    + skill_defs
+                    + skill_tool_defs
+                    + builtin_defs
                 )
                 all_builtins = {
                     **builtin_impls,
@@ -486,6 +521,7 @@ class Engine:
                     **task_impls,
                     **bash_impls,
                     **skill_impls,
+                    **skill_tool_impls,
                 }
 
                 system_prompt = EXECUTOR_SYSTEM_PROMPT

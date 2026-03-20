@@ -225,11 +225,17 @@ class AgentApp(App):
                 if not self.verbose and len(args) > 60:
                     args = args[:60] + "..."
                 block = self._tool_call_index.get(i)
-                if block:
-                    block.set_args(args)
-                    # Remap: remove index key, add by tool_call_id
-                    self._current_tool_blocks.pop(f"_idx_{i}", None)
-                    self._current_tool_blocks[tc_id] = block
+                if not block:
+                    # Fallback: create block if llm:tool_call:created was missed
+                    self._flush_stream_buffer()
+                    block = ToolCallBlock(display_name)
+                    if self._chat_view:
+                        self._chat_view.mount(block)
+                        self._chat_view.auto_scroll_to_bottom()
+                block.set_args(args)
+                # Remap: remove index key, add by tool_call_id
+                self._current_tool_blocks.pop(f"_idx_{i}", None)
+                self._current_tool_blocks[tc_id] = block
 
             if self.verbose:
                 usage = p.get("usage", {})

@@ -14,7 +14,7 @@ import yaml
 from ..events import EventHandler, emit
 from ..llm import chat_completion
 from ..skill_registry import SkillRegistry
-from ..tool_loader import ToolDef
+from ..tool_loader import ToolDef, ToolLoader
 from .background import BackgroundManager
 from .tasks import Task, TaskStatus, TaskTracker, validate_plan_yaml
 
@@ -31,7 +31,7 @@ EXECUTOR_SYSTEM_PROMPT = """\
 ## 工作流程
 
 1. 理解用户意图
-2. 如果需要搜索技能，使用 search_skills 和 get_skill_content
+2. 如果对于用户的意图认知不清晰，不要急着问用户，需要先充分探索 skill registry
 3. 使用 Agent 执行各技能，TaskUpdate 追踪状态
 4. 全部完成后，汇总结果回复用户"""
 
@@ -1349,6 +1349,168 @@ def make_skill_search_tools(
     tool_impls = {
         "search_skills": search_skills_impl,
         "get_skill_content": get_skill_content_impl,
+    }
+
+    return tool_defs, tool_impls
+
+
+# ---------------------------------------------------------------------------
+# Skill tool execution tools (list_skill_tools, run_skill_tool)
+# ---------------------------------------------------------------------------
+
+
+def make_skill_tool_tools(
+    registry: SkillRegistry,
+    skills_path: Path,
+    sandbox_root: Path,
+) -> tuple[list[ToolDef], dict[str, Any]]:
+    """Create list_skill_tools and run_skill_tool tools.
+
+    These tools allow agents to discover and execute LangChain tools
+    bundled inside downloaded skills (tools.py).
+    """
+
+    session_skills_dir = sandbox_root / ".agent" / "skills"
+    _loader: ToolLoader | None = None
+
+    def _get_loader() -> ToolLoader:
+        nonlocal _loader
+        if _loader is None:
+            search_dirs: list[Path] = []
+            if session_skills_dir.exists():
+                search_dirs.append(session_skills_dir)
+            search_dirs.append(skills_path)
+            _loader = ToolLoader(search_dirs)
+        return _loader
+
+    def _resolve_and_load(skill_id: str) -> tuple[str, list[ToolDef]]:
+        """Resolve skill to local dir and load its tools. Returns (dir_name, tool_defs)."""
+        dir_name = skill_id.replace("/", "__")
+        # Auto-resolve (copy local / download remote) if not already present
+        if not (session_skills_dir / dir_name / "tools.py").exists():
+            session_skills_dir.mkdir(parents=True, exist_ok=True)
+            registry.resolve_skill(skill_id, session_skills_dir)
+        loader = _get_loader()
+        return dir_name, loader.load_skill_tools(dir_name)
+
+    async def list_skill_tools_impl(args: dict, _history: list) -> str:
+        skill_id = args.get("skill_id", "")
+        if not skill_id:
+            return json.dumps({"error": "skill_id 参数必填"}, ensure_ascii=False)
+
+        try:
+            dir_name, tool_defs = _resolve_and_load(skill_id)
+        except ImportError as e:
+            return json.dumps(
+                {"error": f"技能 '{skill_id}' 工具加载失败: {e}"},
+                ensure_ascii=False,
+            )
+        if not tool_defs:
+            return json.dumps(
+                {
+                    "skill_id": skill_id,
+                    "tools": [],
+                    "message": f"技能 '{skill_id}' 未包含可执行工具（无 tools.py 或工具为空）",
+                },
+                ensure_ascii=False,
+            )
+
+        return json.dumps(
+            {
+                "skill_id": skill_id,
+                "tools": [
+                    {
+                        "name": td.name,
+                        "description": td.description,
+                        "args_schema": td.parameters,
+                    }
+                    for td in tool_defs
+                ],
+            },
+            ensure_ascii=False,
+        )
+
+    async def run_skill_tool_impl(args: dict, _history: list) -> str:
+        skill_id = args.get("skill_id", "")
+        tool_name = args.get("tool_name", "")
+        tool_args = args.get("args", {})
+
+        if not skill_id:
+            return json.dumps({"error": "skill_id 参数必填"}, ensure_ascii=False)
+        if not tool_name:
+            return json.dumps({"error": "tool_name 参数必填"}, ensure_ascii=False)
+        if not isinstance(tool_args, dict):
+            return json.dumps({"error": "args 必须是 JSON object"}, ensure_ascii=False)
+
+        try:
+            _resolve_and_load(skill_id)
+        except ImportError as e:
+            return json.dumps(
+                {"error": f"技能 '{skill_id}' 工具加载失败: {e}"},
+                ensure_ascii=False,
+            )
+        loader = _get_loader()
+        result = await loader.execute_tool_with_injection(
+            tool_name, tool_args, session_dir=str(sandbox_root)
+        )
+
+        return json.dumps(
+            {
+                "skill_id": skill_id,
+                "tool_name": tool_name,
+                "result": json.loads(result)
+                if result.startswith(("{", "["))
+                else result,
+            },
+            ensure_ascii=False,
+        )
+
+    tool_defs = [
+        ToolDef(
+            name="list_skill_tools",
+            description="列出已下载技能的所有可用工具及其参数 Schema。如果技能尚未下载会自动下载。",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "skill_id": {
+                        "type": "string",
+                        "description": "技能 ID（如 search_skills 返回的 name）",
+                    },
+                },
+                "required": ["skill_id"],
+            },
+        ),
+        ToolDef(
+            name="run_skill_tool",
+            description=(
+                "执行技能中的某个工具，系统自动注入 session_dir。"
+                "使用前请先调用 list_skill_tools 查看可用工具和参数。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "skill_id": {
+                        "type": "string",
+                        "description": "技能 ID",
+                    },
+                    "tool_name": {
+                        "type": "string",
+                        "description": "工具名称（从 list_skill_tools 结果中获取）",
+                    },
+                    "args": {
+                        "type": "object",
+                        "description": "传给工具的参数对象",
+                        "additionalProperties": True,
+                    },
+                },
+                "required": ["skill_id", "tool_name"],
+            },
+        ),
+    ]
+
+    tool_impls = {
+        "list_skill_tools": list_skill_tools_impl,
+        "run_skill_tool": run_skill_tool_impl,
     }
 
     return tool_defs, tool_impls

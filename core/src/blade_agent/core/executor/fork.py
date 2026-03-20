@@ -21,6 +21,7 @@ from .tools import (
     CHILD_SYSTEM_PROMPT,
     make_bash_tools,
     make_builtin_tools,
+    make_skill_tool_tools,
     make_task_tools,
 )
 
@@ -217,8 +218,15 @@ def make_fork_impl(
             session_id=session_id,
             exclude={"AskUserQuestion"},
         )
-        all_tool_defs = mcp_tool_defs + [child_fork_def] + builtin_defs
-        all_builtins = {**builtin_impls, "Agent": child_fork_impl}
+        skill_tool_defs, skill_tool_impls = make_skill_tool_tools(
+            registry,
+            skills_path,
+            sandbox_root,
+        )
+        all_tool_defs = (
+            mcp_tool_defs + [child_fork_def] + skill_tool_defs + builtin_defs
+        )
+        all_builtins = {**builtin_impls, "Agent": child_fork_impl, **skill_tool_impls}
 
         # Register task tools if tracker available
         if task_tracker:

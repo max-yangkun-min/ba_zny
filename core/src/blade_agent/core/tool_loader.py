@@ -72,7 +72,7 @@ def load_langchain_tools(
         spec.loader.exec_module(mod)
     except Exception as e:
         logging.getLogger(__name__).error("Failed to load %s: %s", tools_py, e)
-        return []
+        raise ImportError(f"Failed to load {tools_py}: {e}") from e
 
     return [
         getattr(mod, name)
@@ -132,6 +132,54 @@ class ToolLoader:
         except Exception as e:
             return json.dumps({"error": str(e), "tool": name})
 
+    async def execute_tool_with_injection(
+        self, name: str, arguments: dict, *, session_dir: str
+    ) -> str:
+        """Execute a tool, auto-injecting session_dir for InjectedToolArg fields."""
+        lc_tool = self._lc_registry.get(name)
+        if lc_tool is None:
+            return json.dumps({"error": f"Tool '{name}' not found"})
+
+        injected = _injected_field_names(lc_tool)
+        final_args = {k: v for k, v in arguments.items() if k not in injected}
+        if "session_dir" in injected:
+            final_args["session_dir"] = session_dir
+
+        try:
+            result = await lc_tool.ainvoke(final_args)
+            if isinstance(result, dict):
+                return json.dumps(_sanitize(result), ensure_ascii=False, default=str)
+            return str(
+                _sanitize(result) if isinstance(result, (list, float)) else result
+            )
+        except Exception as e:
+            return json.dumps({"error": str(e), "tool": name})
+
+
+def _injected_field_names(lc_tool: Any) -> set[str]:
+    """Find InjectedToolArg fields in a LangChain tool's args_schema."""
+    args_schema = getattr(lc_tool, "args_schema", None)
+    model_fields = getattr(args_schema, "model_fields", None)
+    if not isinstance(model_fields, dict):
+        return set()
+
+    try:
+        from langchain_core.tools import InjectedToolArg
+    except ImportError:
+        return set()
+
+    injected: set[str] = set()
+    for field_name, field in model_fields.items():
+        for item in getattr(field, "metadata", ()):
+            if (
+                item is InjectedToolArg
+                or isinstance(item, InjectedToolArg)
+                or (isinstance(item, type) and issubclass(item, InjectedToolArg))
+            ):
+                injected.add(field_name)
+                break
+    return injected
+
 
 def _sanitize(obj: Any) -> Any:
     """Replace inf/nan with strings for JSON compliance."""
@@ -145,16 +193,35 @@ def _sanitize(obj: Any) -> Any:
 
 
 def _extract_schema(lc_tool: Any) -> dict:
-    """Extract JSON schema from a LangChain tool."""
+    """Extract JSON schema from a LangChain tool, excluding InjectedToolArg fields."""
+    schema: dict | None = None
     if hasattr(lc_tool, "tool_call_schema") and lc_tool.tool_call_schema:
         try:
             schema = lc_tool.tool_call_schema.model_json_schema()
             schema.pop("title", None)
             schema.pop("description", None)
             schema.pop("$defs", None)
-            return schema
         except Exception:
             pass
-    if hasattr(lc_tool, "args") and lc_tool.args:
-        return {"type": "object", "properties": lc_tool.args}
-    return {"type": "object", "properties": {}}
+    if schema is None:
+        if hasattr(lc_tool, "args") and lc_tool.args:
+            schema = {"type": "object", "properties": lc_tool.args}
+        else:
+            schema = {"type": "object", "properties": {}}
+
+    # Remove InjectedToolArg fields from schema
+    injected = _injected_field_names(lc_tool)
+    if injected:
+        props = dict(schema.get("properties", {}))
+        for name in injected:
+            props.pop(name, None)
+        schema["properties"] = props
+        required = schema.get("required")
+        if isinstance(required, list):
+            filtered = [r for r in required if r not in injected]
+            if filtered:
+                schema["required"] = filtered
+            else:
+                schema.pop("required", None)
+
+    return schema
