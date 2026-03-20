@@ -1316,13 +1316,13 @@ def make_skill_search_tools(
     tool_defs = [
         ToolDef(
             name="search_skills",
-            description="根据关键字语义搜索 skills。query 建议中英文混合以获得更好结果。",
+            description="根据关键字语义搜索 skills。query 优先使用中文关键词",
             parameters={
                 "type": "object",
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "搜索关键词（自然语言）",
+                        "description": "搜索关键词",
                     },
                     "limit": {
                         "type": "integer",
