@@ -12,6 +12,7 @@ export { useSession } from "./hooks/use-session"
 export { useSkills } from "./hooks/use-skills"
 // Utilities
 export { cn } from "./lib/utils"
+export { groupMessagesByLoop, getTextContent } from "./lib/chat"
 export type { BackgroundTask } from "./schemas/background"
 export type {
   ChatEnd,

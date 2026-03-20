@@ -1,28 +1,74 @@
 import { useSessionStore } from "@agent/core"
-import { MessageSquare } from "lucide-react"
+import { Eye, FileText, FolderOpen, MousePointerClick } from "lucide-react"
+import type { TaskGroupStatus } from "../../task/task-hierarchy"
+import { useShipAttackStore } from "../store"
+import { FileCard, sortFiles } from "./FileCard"
+
+const STATUS_LABELS: Record<TaskGroupStatus, { label: string; className: string }> = {
+  done: { label: "已完成", className: "bg-emerald-100 text-emerald-700" },
+  in_progress: { label: "进行中", className: "bg-blue-100 text-blue-700" },
+  pending: { label: "待执行", className: "bg-gray-100 text-gray-500" },
+  failed: { label: "失败", className: "bg-red-100 text-red-700" },
+}
 
 export function RightPanel() {
   const sessionId = useSessionStore((s) => s.activeSessionId)
+  const steps = useShipAttackStore((s) => s.steps)
+  const selectedStepIndex = useShipAttackStore((s) => s.selectedStepIndex)
+
+  if (!sessionId) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center text-[hsl(var(--muted-foreground))]">
+        <Eye size={32} className="mb-2 opacity-40" />
+        <span className="text-sm">选择或创建一个会话</span>
+      </div>
+    )
+  }
+
+  if (selectedStepIndex == null || !steps[selectedStepIndex]) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center text-[hsl(var(--muted-foreground))]">
+        <MousePointerClick size={32} className="mb-2 opacity-40" />
+        <span className="text-sm">点击左侧流程步骤查看产出文件</span>
+      </div>
+    )
+  }
+
+  const step = steps[selectedStepIndex]
+  const statusCfg = STATUS_LABELS[step.status]
+  const sorted = sortFiles(step.files)
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      {/* 控制栏 */}
+      {/* Step header */}
       <div className="flex-shrink-0 border-b">
-        <div className="flex items-center justify-between bg-background p-4 pb-3 gap-2">
-          <div className="flex items-center gap-2 flex-shrink-0">
-            <h3 className="font-semibold text-sm">过程展示</h3>
-          </div>
+        <div className="flex items-center gap-2 bg-background p-4 pb-3">
+          <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[hsl(var(--primary))] text-xs font-bold text-[hsl(var(--primary-foreground))]">
+            {step.stepNumber}
+          </span>
+          <span className="flex-1 truncate text-sm font-medium text-[hsl(var(--foreground))]">
+            {step.stepTitle}
+          </span>
+          <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${statusCfg.className}`}>
+            {statusCfg.label}
+          </span>
         </div>
       </div>
-      {/* TODO: 对接 SessionProgressCarousel 后替换此占位 */}
-      <div className="flex-1 overflow-auto p-4">
-        <div className="h-full flex flex-col items-center justify-center text-[hsl(var(--muted-foreground))]">
-          <MessageSquare className="w-16 h-16 mb-4 opacity-50" />
-          <p className="text-lg font-medium mb-2">过程展示</p>
-          <p className="text-sm text-center max-w-sm">
-            {sessionId ? "暂无过程数据" : "请选择一个会话以查看过程"}
-          </p>
-        </div>
+
+      {/* File cards */}
+      <div className="flex-1 overflow-y-auto p-4">
+        {sorted.length === 0 ? (
+          <div className="flex flex-col items-center justify-center py-16 text-[hsl(var(--muted-foreground))]">
+            <FileText size={24} className="mb-2 opacity-40" />
+            <span className="text-xs">该步骤暂无文件产出</span>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-3">
+            {sorted.map((file) => (
+              <FileCard key={file.path} file={file} sessionId={sessionId} />
+            ))}
+          </div>
+        )}
       </div>
     </div>
   )

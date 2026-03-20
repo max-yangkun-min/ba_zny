@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import threading
 from datetime import datetime
 from pathlib import Path
 import shutil
@@ -55,6 +56,7 @@ class SessionIndex:
     def __init__(self, workspace: Path) -> None:
         self._workspace = workspace
         self._db_path = workspace / ".sessions.db"
+        self._lock = threading.Lock()
         workspace.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(
             str(self._db_path), timeout=10, check_same_thread=False
@@ -87,18 +89,19 @@ class SessionIndex:
     ) -> SessionInfo:
         now = _now()
         now_str = now.isoformat()
-        self._conn.execute(
-            "INSERT INTO sessions (id, intent, status, created_at, updated_at, user_id) VALUES (?, ?, ?, ?, ?, ?)",
-            (
-                session_id,
-                intent,
-                SessionStatus.CREATED.value,
-                now_str,
-                now_str,
-                user_id,
-            ),
-        )
-        self._conn.commit()
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO sessions (id, intent, status, created_at, updated_at, user_id) VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    session_id,
+                    intent,
+                    SessionStatus.CREATED.value,
+                    now_str,
+                    now_str,
+                    user_id,
+                ),
+            )
+            self._conn.commit()
         return SessionInfo(
             id=session_id,
             intent=intent,
@@ -112,51 +115,56 @@ class SessionIndex:
         self, session_id: str, status: SessionStatus, plan_summary: str | None = None
     ) -> None:
         now_str = _now().isoformat()
-        if plan_summary is not None:
-            self._conn.execute(
-                "UPDATE sessions SET status=?, updated_at=?, plan_summary=? WHERE id=?",
-                (status.value, now_str, plan_summary, session_id),
-            )
-        else:
-            self._conn.execute(
-                "UPDATE sessions SET status=?, updated_at=? WHERE id=?",
-                (status.value, now_str, session_id),
-            )
-        self._conn.commit()
+        with self._lock:
+            if plan_summary is not None:
+                self._conn.execute(
+                    "UPDATE sessions SET status=?, updated_at=?, plan_summary=? WHERE id=?",
+                    (status.value, now_str, plan_summary, session_id),
+                )
+            else:
+                self._conn.execute(
+                    "UPDATE sessions SET status=?, updated_at=? WHERE id=?",
+                    (status.value, now_str, session_id),
+                )
+            self._conn.commit()
 
     def update_intent(self, session_id: str, intent: str) -> None:
         now_str = _now().isoformat()
-        self._conn.execute(
-            "UPDATE sessions SET intent=?, updated_at=? WHERE id=?",
-            (intent, now_str, session_id),
-        )
-        self._conn.commit()
+        with self._lock:
+            self._conn.execute(
+                "UPDATE sessions SET intent=?, updated_at=? WHERE id=?",
+                (intent, now_str, session_id),
+            )
+            self._conn.commit()
 
     def get(self, session_id: str) -> SessionInfo | None:
-        row = self._conn.execute(
-            "SELECT * FROM sessions WHERE id=?", (session_id,)
-        ).fetchone()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM sessions WHERE id=?", (session_id,)
+            ).fetchone()
         if not row:
             return None
         return self._row_to_info(row)
 
     def list_all(self, user_id: str | None = None) -> list[SessionInfo]:
-        if user_id is not None:
-            rows = self._conn.execute(
-                "SELECT * FROM sessions WHERE user_id = ? ORDER BY created_at DESC",
-                (user_id,),
-            ).fetchall()
-        else:
-            rows = self._conn.execute(
-                "SELECT * FROM sessions ORDER BY created_at DESC"
-            ).fetchall()
+        with self._lock:
+            if user_id is not None:
+                rows = self._conn.execute(
+                    "SELECT * FROM sessions WHERE user_id = ? ORDER BY created_at DESC",
+                    (user_id,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM sessions ORDER BY created_at DESC"
+                ).fetchall()
         return [self._row_to_info(r) for r in rows]
 
     def list_resumable(self) -> list[SessionInfo]:
-        rows = self._conn.execute(
-            "SELECT * FROM sessions WHERE status IN (?, ?) ORDER BY updated_at DESC",
-            (SessionStatus.INTERRUPTED.value, SessionStatus.RUNNING.value),
-        ).fetchall()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM sessions WHERE status IN (?, ?) ORDER BY updated_at DESC",
+                (SessionStatus.INTERRUPTED.value, SessionStatus.RUNNING.value),
+            ).fetchall()
         return [self._row_to_info(r) for r in rows]
 
     @staticmethod
@@ -178,8 +186,9 @@ class SessionIndex:
 
     def delete(self, session_id: str) -> bool:
         """Delete a session row. Returns True when a row was removed."""
-        cur = self._conn.execute("DELETE FROM sessions WHERE id=?", (session_id,))
-        self._conn.commit()
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM sessions WHERE id=?", (session_id,))
+            self._conn.commit()
         return cur.rowcount > 0
 
 
