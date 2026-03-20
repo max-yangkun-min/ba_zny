@@ -4,6 +4,7 @@ import { AppShell } from "./components/layout/AppShell"
 import { EmbedView } from "./pages/EmbedView"
 import { LoginPage } from "./pages/LoginPage"
 import { PlanDevPage } from "./pages/PlanDevPage"
+import { ShipAttackPage } from "./pages/ShipAttackPage"
 
 const params = new URLSearchParams(location.search)
 const isEmbed = params.get("mode") === "embed"
@@ -13,6 +14,7 @@ export function App() {
   return (
     <Switch>
       <Route path="/plan-dev" component={PlanDevPage} />
+      <Route path="/ship-attack" component={ShipAttackPage} />
       <Route>{() => <MainApp />}</Route>
     </Switch>
   )

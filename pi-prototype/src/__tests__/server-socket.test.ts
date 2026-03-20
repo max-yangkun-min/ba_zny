@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -326,6 +326,40 @@ describe("pi server Socket.IO", () => {
           content: [{ type: "text", text: JSON.stringify({ background_id: "bg-1" }) }],
         },
       })
+      emitSessionEvent(sessionHandlers, {
+        type: "tool_execution_start",
+        toolCallId: "tool-2",
+        toolName: "Write",
+        args: {
+          file_path: "notes.md",
+          content: "# Hello",
+        },
+      })
+      emitSessionEvent(sessionHandlers, {
+        type: "tool_execution_end",
+        toolCallId: "tool-2",
+        toolName: "Write",
+        result: { content: [{ type: "text", text: "created" }] },
+      })
+      const sessionRoot = app.sessionManager.getSessionFileRoot(sessionId)
+      await mkdir(sessionRoot, { recursive: true })
+      await writeFile(join(sessionRoot, "notes.md"), "# Hello\nUpdated", "utf8")
+      emitSessionEvent(sessionHandlers, {
+        type: "tool_execution_start",
+        toolCallId: "tool-3",
+        toolName: "edit",
+        args: {
+          file_path: "notes.md",
+          old_string: "# Hello",
+          new_string: "# Hello\nUpdated",
+        },
+      })
+      emitSessionEvent(sessionHandlers, {
+        type: "tool_execution_end",
+        toolCallId: "tool-3",
+        toolName: "edit",
+        result: { content: [{ type: "text", text: "updated" }] },
+      })
       emitActivity(activityHandlers, {
         type: "agent:start",
         agentId: "child-1",
@@ -368,12 +402,16 @@ describe("pi server Socket.IO", () => {
       "bg:tasks_completed",
       "skill:start",
       "skill:end",
+      "artifact:created",
+      "artifact:updated",
       "llm:response:done",
       "chat:end",
     ])
 
     socket.emit("session:subscribe", { session_id: session.id })
     socket.emit("chat:send", { session_id: session.id, message: "run", mode: "planning" })
+    await waitForEvent(events, "artifact:created")
+    await waitForEvent(events, "artifact:updated")
     await waitForEvent(events, "chat:end")
     expect(runPromptSpy).toHaveBeenCalledWith(session.id, { message: "run", mode: "planning" })
 
@@ -390,6 +428,8 @@ describe("pi server Socket.IO", () => {
         "bg:tasks_completed",
         "skill:start",
         "skill:end",
+        "artifact:created",
+        "artifact:updated",
         "llm:response:done",
         "chat:end",
       ]),
@@ -410,6 +450,24 @@ describe("pi server Socket.IO", () => {
     ])
     expect(events.find((event) => event.name === "system:error")?.data).toEqual(
       expect.objectContaining({ message: "LLM response error" }),
+    )
+    expect(events.find((event) => event.name === "artifact:created")?.data).toEqual(
+      expect.objectContaining({
+        file_path: "notes.md",
+        content_type: "markdown",
+        title: "notes.md",
+        content: "# Hello",
+      }),
+    )
+    expect(events.find((event) => event.name === "artifact:updated")?.data).toEqual(
+      expect.objectContaining({
+        file_path: "notes.md",
+        content_type: "markdown",
+        title: "notes.md",
+        content: "# Hello\nUpdated",
+        old_string: "# Hello",
+        new_string: "# Hello\nUpdated",
+      }),
     )
 
     const historyResponse = await apiFetch(baseUrl, `/api/sessions/${session.id}/messages`, token)

@@ -78,3 +78,16 @@ export async function stopBackgroundTask(
     method: "POST",
   })
 }
+
+export interface FileEntry {
+  name: string
+  path: string
+  is_dir: boolean
+}
+
+export async function listDir(
+  sessionId: string,
+  dirPath: string,
+): Promise<FileEntry[]> {
+  return apiFetch(`/api/sessions/${sessionId}/ls/${dirPath}`)
+}

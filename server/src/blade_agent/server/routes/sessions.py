@@ -129,6 +129,39 @@ async def stop_background_task(
     return task
 
 
+@router.get("/{session_id}/ls/{dir_path:path}")
+def list_dir(
+    session_id: str, dir_path: str, user_id: str = Depends(get_current_user_id)
+):
+    """List files in a directory under a session's sandbox."""
+    engine = get_engine()
+    session = engine.get_session(session_id)
+    if not session:
+        raise HTTPException(404, "Session not found")
+    if session.user_id != user_id:
+        raise HTTPException(403, "Access denied")
+    sandbox = engine.get_session_sandbox(session_id).resolve()
+    resolved = (sandbox / dir_path).resolve()
+    try:
+        resolved.relative_to(sandbox)
+    except ValueError:
+        raise HTTPException(403, "Access denied")
+    if not resolved.exists() or not resolved.is_dir():
+        return []
+    entries = []
+    for child in sorted(resolved.iterdir()):
+        if child.name.startswith("."):
+            continue
+        entries.append(
+            {
+                "name": child.name,
+                "path": str(child.relative_to(sandbox)),
+                "is_dir": child.is_dir(),
+            }
+        )
+    return entries
+
+
 @router.get("/{session_id}/files/{file_path:path}")
 def read_file(
     session_id: str, file_path: str, user_id: str = Depends(get_current_user_id)

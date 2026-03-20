@@ -1,10 +1,13 @@
 import { createServer, type Server as HttpServer } from "node:http"
+import { readFile } from "node:fs/promises"
+import { join } from "node:path"
 
 import { getRequestListener } from "@hono/node-server"
 import { Hono } from "hono"
 import { HTTPException } from "hono/http-exception"
 import type { Socket } from "socket.io"
 import { Server as SocketIOServer } from "socket.io"
+import YAML from "yaml"
 
 import { SkillClient } from "../skill-client.js"
 import type { AuthVariables } from "./auth.js"
@@ -27,6 +30,16 @@ export interface AppContext {
   server: HttpServer
   sessionManager: SessionManager
   skillClient: SkillClient
+}
+
+export interface TaskSyncItem {
+  id: string
+  goal: string
+  skills: string[]
+  depends_on: string[]
+  status: "pending"
+  result_summary: string
+  number: string
 }
 
 export function createApp(options: CreateAppOptions): AppContext {
@@ -75,7 +88,7 @@ export function createApp(options: CreateAppOptions): AppContext {
   })
 
   sessionManager.subscribe((event) => {
-    handleSessionManagerEvent({ io, bridges, phaseBySession, event })
+    void handleSessionManagerEvent({ io, bridges, phaseBySession, sessionManager, event })
   })
 
   io.on("connection", (socket) => {
@@ -156,6 +169,7 @@ async function handleChatSend(args: {
           manager,
           session,
           sessionId,
+          sessionRoot: sessionManager.getSessionFileRoot(sessionId),
         }),
       )
     }
@@ -194,13 +208,14 @@ async function handleChatStop(args: {
   await io.to(sessionId).emit("chat:end", { session_id: sessionId })
 }
 
-function handleSessionManagerEvent(args: {
+export async function handleSessionManagerEvent(args: {
   io: SocketIOServer
   bridges: Map<string, BridgeHandle>
   phaseBySession: Map<string, "planning" | "executing">
+  sessionManager: Pick<SessionManager, "getSessionFileRoot">
   event: SessionManagerEvent
-}): void {
-  const { io, bridges, phaseBySession, event } = args
+}): Promise<void> {
+  const { io, bridges, phaseBySession, sessionManager, event } = args
   if (event.type === "session:status") {
     void io.to(event.sessionId).emit("session:status", {
       session_id: event.sessionId,
@@ -219,7 +234,14 @@ function handleSessionManagerEvent(args: {
       .to(event.sessionId)
       .emit(event.phase === "planning" ? "planning:enter" : "planning:exit", {
         session_id: event.sessionId,
-    })
+      })
+    if (event.phase !== "planning") {
+      const tasks = await loadTasksFromPlan(sessionManager, event.sessionId)
+      void io.to(event.sessionId).emit("task:synced", {
+        session_id: event.sessionId,
+        tasks,
+      })
+    }
     return
   }
 
@@ -239,6 +261,62 @@ function handleSessionManagerEvent(args: {
     })
     void io.to(event.sessionId).emit("chat:end", { session_id: event.sessionId })
   }
+}
+
+async function loadTasksFromPlan(
+  sessionManager: Pick<SessionManager, "getSessionFileRoot">,
+  sessionId: string,
+): Promise<TaskSyncItem[]> {
+  try {
+    const planPath = join(sessionManager.getSessionFileRoot(sessionId), "plan.yaml")
+    const content = await readFile(planPath, "utf8")
+    const parsed = YAML.parse(content) as unknown
+    const rawSteps =
+      parsed && typeof parsed === "object" && Array.isArray((parsed as { steps?: unknown }).steps)
+        ? ((parsed as { steps: unknown[] }).steps ?? [])
+        : []
+    return planStepsToTasks(rawSteps)
+  } catch {
+    return []
+  }
+}
+
+export function planStepsToTasks(steps: unknown[]): TaskSyncItem[] {
+  const tasks: TaskSyncItem[] = []
+
+  const visit = (items: unknown[], prefix = ""): void => {
+    for (const [index, item] of items.entries()) {
+      if (!isRecord(item)) {
+        continue
+      }
+
+      const number = prefix ? `${prefix}.${index + 1}` : `${index + 1}`
+      const id = readStringField(item, "id")
+      const title = readStringField(item, "title")
+      if (!id || !title) {
+        continue
+      }
+
+      const skill = readStringField(item, "skill")
+      tasks.push({
+        id,
+        goal: title,
+        skills: skill ? [skill] : [],
+        depends_on: readStringArrayField(item, "dependsOn", "depends_on"),
+        status: "pending",
+        result_summary: "",
+        number,
+      })
+
+      const children = readChildSteps(item)
+      if (children.length > 0) {
+        visit(children, number)
+      }
+    }
+  }
+
+  visit(steps)
+  return tasks
 }
 
 function readSocketToken(socket: Socket): string | null {
@@ -299,7 +377,29 @@ function stringifyMessageContent(content: unknown): string {
     .join("\n")
 }
 
-
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && (error.name === "AbortError" || /abort/i.test(error.message))
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null
+}
+
+function readStringField(record: Record<string, unknown>, key: string): string | undefined {
+  const value = record[key]
+  return typeof value === "string" && value.trim() ? value : undefined
+}
+
+function readStringArrayField(record: Record<string, unknown>, ...keys: string[]): string[] {
+  for (const key of keys) {
+    const value = record[key]
+    if (Array.isArray(value)) {
+      return value.filter((item): item is string => typeof item === "string")
+    }
+  }
+  return []
+}
+
+function readChildSteps(record: Record<string, unknown>): unknown[] {
+  return Array.isArray(record.steps) ? record.steps : []
 }

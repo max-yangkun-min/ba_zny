@@ -1,0 +1,59 @@
+[data-theme="light"] {
+  --background: 220 14% 96%;
+  --foreground: 222 22% 10%;
+  --card: 0 0% 100%;
+  --card-foreground: 222 22% 10%;
+  --primary: 215 75% 50%;
+  --primary-foreground: 0 0% 100%;
+  --secondary: 210 10% 95%;
+  --secondary-foreground: 222 16% 30%;
+  --muted: 210 10% 94%;
+  --muted-foreground: 220 8% 45%;
+  --accent: 210 10% 96%;
+  --accent-foreground: 222 22% 10%;
+  --destructive: 0 65% 50%;
+  --destructive-foreground: 0 0% 100%;
+  --border: 220 8% 88%;
+  --input: 210 8% 96%;
+  --ring: 215 75% 50%;
+  --user-msg-bg: 215 20% 94%;
+  --user-msg-fg: 215 30% 30%;
+  --user-msg-border: 215 15% 85%;
+}
+
+[data-theme="light"] * {
+  scrollbar-color: hsl(220 8% 72% / 0.6) hsl(220 14% 92% / 0.3);
+}
+
+[data-theme="light"] ::-webkit-scrollbar-track {
+  background: hsl(220 14% 92% / 0.3);
+}
+
+[data-theme="light"] ::-webkit-scrollbar-thumb {
+  background: hsl(220 8% 72% / 0.6);
+}
+
+[data-theme="light"] ::-webkit-scrollbar-thumb:hover {
+  background: hsl(220 8% 58% / 0.8);
+}
+
+[data-theme="light"] .prose-invert {
+  --tw-prose-body: hsl(var(--foreground));
+  --tw-prose-headings: hsl(var(--foreground));
+  --tw-prose-links: hsl(var(--primary));
+  --tw-prose-bold: hsl(var(--foreground));
+  --tw-prose-code: hsl(var(--primary));
+  --tw-prose-pre-bg: hsl(var(--muted));
+  --tw-prose-pre-code: hsl(var(--foreground));
+  --tw-prose-quotes: hsl(var(--muted-foreground));
+  --tw-prose-counters: hsl(var(--muted-foreground));
+  --tw-prose-bullets: hsl(var(--muted-foreground));
+}
+
+[data-theme="light"] .prose pre {
+  background: hsl(var(--muted));
+}
+
+[data-theme="light"] .prose code {
+  color: hsl(var(--primary));
+}

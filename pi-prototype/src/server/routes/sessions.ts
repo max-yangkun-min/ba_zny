@@ -1,11 +1,13 @@
-import { readFile, realpath, stat } from "node:fs/promises"
-import { isAbsolute, relative, resolve } from "node:path"
+import { readdir, readFile, realpath, stat } from "node:fs/promises"
+import { isAbsolute, join, relative, resolve } from "node:path"
 
 import { Hono } from "hono"
 import { HTTPException } from "hono/http-exception"
 import mime from "mime-types"
+import YAML from "yaml"
 
 import type { AuthVariables } from "../auth.js"
+import { planStepsToTasks } from "../app.js"
 import { AuthService, createAuthMiddleware } from "../auth.js"
 import { convertMessages } from "../message-converter.js"
 import { formatQuestions, type SessionManager } from "../session-manager.js"
@@ -79,7 +81,22 @@ export function createSessionRoutes(
     )
   })
 
-  router.get("/:sessionId/tasks", (c) => c.json([]))
+  router.get("/:sessionId/tasks", async (c) => {
+    const sessionId = c.req.param("sessionId")
+    requireOwnedSession(options.sessionManager, sessionId, c.get("userId"))
+    const root = options.sessionManager.getSessionFileRoot(sessionId)
+    try {
+      const content = await readFile(join(root, "plan.yaml"), "utf8")
+      const parsed = YAML.parse(content) as unknown
+      const rawSteps =
+        parsed && typeof parsed === "object" && Array.isArray((parsed as { steps?: unknown }).steps)
+          ? (parsed as { steps: unknown[] }).steps
+          : []
+      return c.json(planStepsToTasks(rawSteps))
+    } catch {
+      return c.json([])
+    }
+  })
   router.get("/:sessionId/checkpoints", (c) => c.json([]))
 
   router.post("/:sessionId/rewind", () => {
@@ -115,6 +132,45 @@ export function createSessionRoutes(
       throw new HTTPException(404, { message: "Task not found" })
     }
     return c.json(result)
+  })
+
+  router.get("/:sessionId/ls/*", async (c) => {
+    const sessionId = c.req.param("sessionId")
+    requireOwnedSession(options.sessionManager, sessionId, c.get("userId"))
+    const lsPrefix = `/api/sessions/${sessionId}/ls/`
+    const rawPath = decodeURIComponent(
+      c.req.path.startsWith(lsPrefix) ? c.req.path.slice(lsPrefix.length) : "",
+    )
+    const root = options.sessionManager.getSessionFileRoot(sessionId)
+    const realRoot = await realpath(root).catch(() => root)
+    const resolvedPath = resolve(realRoot, rawPath)
+    const rel = relative(realRoot, resolvedPath)
+    if (rel.startsWith("..") || isAbsolute(rel)) {
+      throw new HTTPException(403, { message: "Access denied" })
+    }
+
+    const realResolved = await realpath(resolvedPath).catch(() => null)
+    if (!realResolved) {
+      throw new HTTPException(404, { message: "Directory not found" })
+    }
+    const realRel = relative(realRoot, realResolved)
+    if (realRel.startsWith("..") || isAbsolute(realRel)) {
+      throw new HTTPException(403, { message: "Access denied" })
+    }
+
+    const dirStat = await stat(realResolved).catch(() => null)
+    if (!dirStat || !dirStat.isDirectory()) {
+      throw new HTTPException(404, { message: "Directory not found" })
+    }
+
+    const entries = await readdir(realResolved, { withFileTypes: true })
+    return c.json(
+      entries.map((entry) => ({
+        name: entry.name,
+        path: rawPath ? `${rawPath}/${entry.name}` : entry.name,
+        is_dir: entry.isDirectory(),
+      })),
+    )
   })
 
   router.get("/:sessionId/files/*", async (c) => {

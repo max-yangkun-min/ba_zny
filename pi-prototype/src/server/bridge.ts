@@ -1,3 +1,6 @@
+import { readFile, realpath } from "node:fs/promises"
+import { basename, extname, resolve } from "node:path"
+
 import type { Server as SocketIOServer } from "socket.io"
 
 import type { ActivityEvent, AgentManager } from "../agent-manager.js"
@@ -9,6 +12,7 @@ export interface BridgeOptions {
   manager: AgentManager
   session: AgentSession
   sessionId: string
+  sessionRoot: string
 }
 
 export interface BridgeHandle {
@@ -18,6 +22,7 @@ export interface BridgeHandle {
 export function setupBridge(options: BridgeOptions): BridgeHandle {
   let turn = 0
   const completedBackgroundIds = new Set<string>()
+  const toolArgsByCallId = new Map<string, { toolName: string; args: Record<string, unknown> }>()
 
   const emit = (eventName: string, payload: Record<string, unknown>): void => {
     void options.io.to(options.sessionId).emit(eventName, {
@@ -59,6 +64,8 @@ export function setupBridge(options: BridgeOptions): BridgeHandle {
       if (event.type === "tool_execution_end") {
         const toolCallId = readString(event, "toolCallId") ?? `tool-${Date.now()}`
         const toolName = readString(event, "toolName") ?? "unknown"
+        const toolState = toolArgsByCallId.get(toolCallId)
+        toolArgsByCallId.delete(toolCallId)
         const resultText = extractToolResultText(event.result)
         emit("tool:result:done", {
           tool_call_id: toolCallId,
@@ -81,7 +88,30 @@ export function setupBridge(options: BridgeOptions): BridgeHandle {
           }
         }
 
+        if (event.isError !== true) {
+          const artifactToolName = (toolState?.toolName ?? toolName).toLowerCase()
+          if (artifactToolName === "write" || artifactToolName === "edit") {
+            void emitArtifactEvent({
+              emit,
+              eventName: artifactToolName === "write" ? "artifact:created" : "artifact:updated",
+              filePath: readString(toolState?.args ?? {}, "file_path"),
+              args: toolState?.args ?? {},
+              sessionRoot: options.sessionRoot,
+            })
+          }
+        }
+
         emitCompletedBackgroundTasks()
+        return
+      }
+
+      if (event.type === "tool_execution_start") {
+        const toolCallId = readString(event, "toolCallId")
+        const toolName = readString(event, "toolName")
+        const args = isRecord(event.args) ? event.args : undefined
+        if (toolCallId && toolName && args) {
+          toolArgsByCallId.set(toolCallId, { toolName, args })
+        }
         return
       }
 
@@ -211,8 +241,42 @@ export function setupBridge(options: BridgeOptions): BridgeHandle {
     unsubscribe: () => {
       unsubscribeSession()
       unsubscribeActivity()
+      toolArgsByCallId.clear()
     },
   }
+}
+
+async function emitArtifactEvent(input: {
+  emit: (eventName: string, payload: Record<string, unknown>) => void
+  eventName: "artifact:created" | "artifact:updated"
+  filePath?: string
+  args: Record<string, unknown>
+  sessionRoot: string
+}): Promise<void> {
+  const { emit, eventName, filePath, args, sessionRoot } = input
+  if (!filePath) {
+    return
+  }
+
+  const contentType = inferContentType(filePath)
+  const payload: Record<string, unknown> = {
+    file_path: filePath,
+    content_type: contentType,
+    title: basename(filePath),
+    content:
+      eventName === "artifact:created"
+        ? isBinaryContentType(contentType)
+          ? ""
+          : readString(args, "content") ?? ""
+        : await readArtifactContent(sessionRoot, filePath, contentType),
+  }
+
+  if (eventName === "artifact:updated") {
+    payload.old_string = readString(args, "old_string") ?? ""
+    payload.new_string = readString(args, "new_string") ?? ""
+  }
+
+  emit(eventName, payload)
 }
 
 function toUnsubscribe(value: unknown): () => void {
@@ -250,6 +314,51 @@ function parseJsonText(text: string): unknown {
   } catch {
     return null
   }
+}
+
+async function readArtifactContent(
+  sessionRoot: string,
+  filePath: string,
+  contentType: string,
+): Promise<string> {
+  if (isBinaryContentType(contentType)) {
+    return ""
+  }
+  try {
+    const resolved = resolve(sessionRoot, filePath)
+    if (!resolved.startsWith(sessionRoot + "/") && resolved !== sessionRoot) {
+      return ""
+    }
+    const real = await realpath(resolved)
+    const realRoot = await realpath(sessionRoot)
+    if (!real.startsWith(realRoot + "/") && real !== realRoot) {
+      return ""
+    }
+    return await readFile(real, "utf8")
+  } catch {
+    return ""
+  }
+}
+
+export function inferContentType(filePath: string): string {
+  const ext = extname(filePath).toLowerCase()
+  if (ext === ".md") {
+    return "markdown"
+  }
+  if (ext === ".html" || ext === ".htm") {
+    return "html"
+  }
+  if ([".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".bmp", ".ico", ".avif"].includes(ext)) {
+    return "image"
+  }
+  if (ext === ".pdf") {
+    return "pdf"
+  }
+  return "file"
+}
+
+function isBinaryContentType(contentType: string): boolean {
+  return contentType === "image" || contentType === "pdf"
 }
 
 function readString(record: Record<string, unknown>, key: string): string | undefined {
