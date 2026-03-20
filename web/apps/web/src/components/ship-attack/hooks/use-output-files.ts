@@ -37,7 +37,9 @@ export function useOutputFiles(sessionId: string | null): StepFilesMap {
             const files = await sessionsApi.listDir(sessionId!, dir.path)
             result.set(
               stepNum,
-              files.filter((f) => !f.is_dir).map((f) => ({ path: f.path, fileName: f.name })),
+              files
+                .filter((f) => !f.is_dir)
+                .map((f) => ({ path: f.path, fileName: f.name })),
             )
           }),
         )

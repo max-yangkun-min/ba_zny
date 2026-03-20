@@ -20,8 +20,10 @@ export function CenterPanel() {
   if (phases.length === 0) {
     return (
       <div className="flex h-full flex-col overflow-hidden">
-        <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-4 py-2.5">
-          <span className="text-sm font-semibold text-[hsl(var(--foreground))]">成果详情</span>
+        <div className="flex-shrink-0 border-b">
+          <div className="flex items-center gap-2 bg-background p-4 pb-3">
+            <h3 className="font-semibold text-sm">成果详情</h3>
+          </div>
         </div>
         <div className="flex flex-1 flex-col items-center justify-center text-[hsl(var(--muted-foreground))]">
           <FileBarChart size={28} className="mb-2 opacity-40" />
@@ -37,8 +39,10 @@ export function CenterPanel() {
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Header */}
-      <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-4 py-2.5">
-        <span className="text-sm font-semibold text-[hsl(var(--foreground))]">成果详情</span>
+      <div className="flex-shrink-0 border-b">
+        <div className="flex items-center gap-2 bg-background p-4 pb-3">
+          <h3 className="font-semibold text-sm">成果详情</h3>
+        </div>
       </div>
 
       {/* Phase info + file list */}

@@ -1,5 +1,6 @@
 import { cn } from "@agent/core"
 import type { SessionInfo } from "@agent/core"
+import { MessageSquare } from "lucide-react"
 
 const STATUS_STYLES: Record<string, { bg: string; text: string; label: string }> = {
   running: { bg: "bg-blue-100", text: "text-blue-700", label: "进行中" },
@@ -32,32 +33,30 @@ export function ResultListItem({ session, isActive, onClick }: Props) {
       type="button"
       onClick={onClick}
       className={cn(
-        "flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left transition-colors",
-        isActive
-          ? "bg-[hsl(var(--primary)/0.08)] border border-[hsl(var(--primary)/0.3)]"
-          : "hover:bg-[hsl(var(--accent))] border border-transparent",
+        "group w-full p-3 border rounded-lg transition-colors text-left",
+        isActive ? "bg-accent/20 border-primary" : "hover:bg-accent/10",
       )}
     >
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2">
-          <span className="truncate text-sm font-medium text-[hsl(var(--foreground))]">
-            {session.intent || "新会话"}
-          </span>
-          <span
-            className={cn(
-              "shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium",
-              cfg.bg,
-              cfg.text,
-            )}
-          >
-            {cfg.label}
-          </span>
-        </div>
-        <div className="mt-0.5 flex items-center gap-2 text-[11px] text-[hsl(var(--muted-foreground))]">
-          <span>{formatTime(session.created_at)}</span>
-          <span className="rounded bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px]">
-            自动生成
-          </span>
+      <div className="flex items-start gap-2">
+        <MessageSquare className="w-4 h-4 mt-0.5 flex-shrink-0 text-muted-foreground" />
+        <div className="flex-1 min-w-0 space-y-1.5">
+          <div className="flex items-center gap-2">
+            <div className="text-xs font-medium truncate flex-1">
+              {session.intent || "新会话"}
+            </div>
+            <span
+              className={cn(
+                "shrink-0 rounded-md border px-1.5 py-0.5 text-xs font-semibold h-5 inline-flex items-center",
+                cfg.bg,
+                cfg.text,
+              )}
+            >
+              {cfg.label}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            <span>{formatTime(session.created_at)}</span>
+          </div>
         </div>
       </div>
     </button>

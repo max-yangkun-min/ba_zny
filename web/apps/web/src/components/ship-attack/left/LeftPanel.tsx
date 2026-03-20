@@ -6,7 +6,7 @@ import {
   type RuntimeEvent,
 } from "@agent/core"
 import { ChatInput, MessageList } from "@agent/core/chat"
-import { ChevronDown, ChevronUp, Maximize2, Settings } from "lucide-react"
+import { ChevronDown, ChevronUp } from "lucide-react"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { usePhaseSync } from "../hooks/use-phase-sync"
 import { PlanProgressBar } from "./PlanProgressBar"
@@ -97,89 +97,89 @@ export function LeftPanel() {
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      {/* 成果表 header */}
-      <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-3 py-2.5">
-        <span className="text-sm font-semibold text-[hsl(var(--foreground))]">成果表</span>
-        <button
-          type="button"
-          onClick={() => setResultListCollapsed(!resultListCollapsed)}
-          className="text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
-        >
-          {resultListCollapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
-        </button>
-      </div>
-
-      {/* Result list */}
-      {!resultListCollapsed && (
-        <div className="overflow-y-auto border-b border-[hsl(var(--border))] py-1" style={{ maxHeight: "30%" }}>
-          <ResultList />
-        </div>
-      )}
-
-      {/* 对话窗 header */}
-      <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-3 py-2">
-        <span className="text-xs font-semibold text-[hsl(var(--foreground))]">对话窗</span>
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            className="text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
-          >
-            <Settings size={12} />
-          </button>
-          <button
-            type="button"
-            className="text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
-          >
-            <Maximize2 size={12} />
-          </button>
-        </div>
-      </div>
-
-      {/* Chat area */}
-      <div ref={chatWrapperRef} className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        {/* Status bar */}
-        {latestEvent && (
-          <div className="border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-1.5">
-            <div className="flex items-center gap-2 text-[11px]">
-              <span className="rounded-full bg-[hsl(var(--accent))] px-1.5 py-0.5 text-[hsl(var(--muted-foreground))]">
-                {STATUS_LABELS[latestEvent.status] ?? latestEvent.status}
-              </span>
-              <span className="truncate font-medium text-[hsl(var(--foreground))]">
-                {latestEvent.title}
-              </span>
-              {latestEvent.detail && (
-                <span className="truncate text-[hsl(var(--muted-foreground))]">
-                  {latestEvent.detail}
-                </span>
+      {/* 成果表区域 */}
+      <div
+        className="flex flex-col bg-secondary/30"
+        style={{ height: resultListCollapsed ? "auto" : "30%" }}
+      >
+        <div className="flex-shrink-0 border-b">
+          <div className="flex items-center gap-2 bg-background p-4 pb-3">
+            <h3 className="font-semibold text-sm">成果表</h3>
+            <button
+              type="button"
+              onClick={() => setResultListCollapsed(!resultListCollapsed)}
+              className="flex h-5 w-5 items-center justify-center rounded-md text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+            >
+              {resultListCollapsed ? (
+                <ChevronDown className="w-3 h-3" />
+              ) : (
+                <ChevronUp className="w-3 h-3" />
               )}
+            </button>
+          </div>
+        </div>
+        {!resultListCollapsed && (
+          <div className="flex-1 overflow-auto px-4 pb-4">
+            <div className="space-y-2 pr-2">
+              <ResultList />
             </div>
           </div>
         )}
+      </div>
 
-        {/* Real message list */}
-        <MessageList
-          sessionId={effectiveSessionId}
-          messages={messages}
-          streamingText={streamingText}
-          streamingReasoning={streamingReasoning}
-          streamingLoopName={streamingLoopName}
-          isStreaming={isStreaming}
-          onAnswer={(msg) => send(msg, mode)}
-          sessionStatus={session?.status}
-          onConfirmPlan={onConfirmPlan}
-        />
+      {/* 对话窗区域 */}
+      <div className="flex-1 overflow-hidden p-4">
+        <div className="flex items-center gap-2 mb-3">
+          <h3 className="font-semibold text-sm">对话窗</h3>
+        </div>
+        <div
+          ref={chatWrapperRef}
+          className="flex h-[calc(100%-2rem)] flex-col overflow-hidden rounded-lg border"
+        >
+          {/* Status bar */}
+          {latestEvent && (
+            <div className="border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-1.5">
+              <div className="flex items-center gap-2 text-[11px]">
+                <span className="rounded-full bg-[hsl(var(--accent))] px-1.5 py-0.5 text-[hsl(var(--muted-foreground))]">
+                  {STATUS_LABELS[latestEvent.status] ?? latestEvent.status}
+                </span>
+                <span className="truncate font-medium text-[hsl(var(--foreground))]">
+                  {latestEvent.title}
+                </span>
+                {latestEvent.detail && (
+                  <span className="truncate text-[hsl(var(--muted-foreground))]">
+                    {latestEvent.detail}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
 
-        {/* Plan progress bar */}
-        <PlanProgressBar />
+          {/* Real message list */}
+          <MessageList
+            sessionId={effectiveSessionId}
+            messages={messages}
+            streamingText={streamingText}
+            streamingReasoning={streamingReasoning}
+            streamingLoopName={streamingLoopName}
+            isStreaming={isStreaming}
+            onAnswer={(msg) => send(msg, mode)}
+            sessionStatus={session?.status}
+            onConfirmPlan={onConfirmPlan}
+          />
 
-        {/* Real chat input */}
-        <ChatInput
-          onSend={handleSend}
-          onStop={stop}
-          isStreaming={isStreaming || creating}
-          mode={mode}
-          onToggleMode={toggleMode}
-        />
+          {/* Plan progress bar */}
+          <PlanProgressBar />
+
+          {/* Real chat input */}
+          <ChatInput
+            onSend={handleSend}
+            onStop={stop}
+            isStreaming={isStreaming || creating}
+            mode={mode}
+            onToggleMode={toggleMode}
+          />
+        </div>
       </div>
     </div>
   )

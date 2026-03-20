@@ -1,24 +1,26 @@
 [data-theme="light"] {
-  --background: 220 14% 96%;
-  --foreground: 222 22% 10%;
+  --background: 0 0% 100%;
+  --foreground: 0 0% 27%;
   --card: 0 0% 100%;
-  --card-foreground: 222 22% 10%;
-  --primary: 215 75% 50%;
+  --card-foreground: 0 0% 27%;
+  --primary: 223 100% 54%;
   --primary-foreground: 0 0% 100%;
-  --secondary: 210 10% 95%;
-  --secondary-foreground: 222 16% 30%;
-  --muted: 210 10% 94%;
-  --muted-foreground: 220 8% 45%;
-  --accent: 210 10% 96%;
-  --accent-foreground: 222 22% 10%;
-  --destructive: 0 65% 50%;
+  --secondary: 220 100% 96%;
+  --secondary-foreground: 220 40% 30%;
+  --muted: 220 40% 95%;
+  --muted-foreground: 0 0% 50%;
+  --accent: 220 100% 92%;
+  --accent-foreground: 0 0% 27%;
+  --destructive: 0 100% 50%;
   --destructive-foreground: 0 0% 100%;
-  --border: 220 8% 88%;
-  --input: 210 8% 96%;
-  --ring: 215 75% 50%;
-  --user-msg-bg: 215 20% 94%;
-  --user-msg-fg: 215 30% 30%;
-  --user-msg-border: 215 15% 85%;
+  --border: 220 20% 90%;
+  --input: 220 20% 96%;
+  --ring: 223 100% 54%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 0 0% 27%;
+  --user-msg-bg: 220 20% 94%;
+  --user-msg-fg: 220 30% 30%;
+  --user-msg-border: 220 15% 85%;
 }
 
 [data-theme="light"] * {

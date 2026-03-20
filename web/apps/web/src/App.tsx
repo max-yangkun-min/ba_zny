@@ -14,7 +14,6 @@ export function App() {
   return (
     <Switch>
       <Route path="/plan-dev" component={PlanDevPage} />
-      <Route path="/ship-attack" component={ShipAttackPage} />
       <Route>{() => <MainApp />}</Route>
     </Switch>
   )
@@ -31,5 +30,10 @@ function MainApp() {
     return <EmbedView sessionId={embedSessionId} />
   }
 
-  return <AppShell />
+  return (
+    <Switch>
+      <Route path="/ship-attack" component={ShipAttackPage} />
+      <Route component={AppShell} />
+    </Switch>
+  )
 }

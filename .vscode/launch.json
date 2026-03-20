@@ -5,6 +5,7 @@
       "name": "TUI",
       "type": "debugpy",
       "request": "launch",
+      "python": "${workspaceFolder}/.venv/bin/python",
       "module": "blade_agent.tui",
       "args": ["--workspace", "./workspace", "--skills", "./agent_env/skills"],
       "console": "integratedTerminal",
@@ -14,6 +15,7 @@
       "name": "Server",
       "type": "debugpy",
       "request": "launch",
+      "python": "${workspaceFolder}/.venv/bin/python",
       "module": "uvicorn",
       "args": [
         "blade_agent.server.app:create_app",

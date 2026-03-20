@@ -1,4 +1,5 @@
 import { useSessionStore } from "@agent/core"
+import { MessageSquare } from "lucide-react"
 import { ResultListItem } from "./ResultListItem"
 
 export function ResultList() {
@@ -8,14 +9,16 @@ export function ResultList() {
 
   if (sessions.length === 0) {
     return (
-      <div className="flex items-center justify-center py-8 text-sm text-[hsl(var(--muted-foreground))]">
-        暂无成果
+      <div className="flex flex-col items-center justify-center py-8 text-muted-foreground">
+        <MessageSquare className="w-8 h-8 mb-2 opacity-50" />
+        <p className="text-sm">暂无对话记录</p>
+        <p className="text-xs mt-1">开始新对话后将在此显示</p>
       </div>
     )
   }
 
   return (
-    <div className="flex flex-col gap-1 px-2">
+    <>
       {sessions.map((s) => (
         <ResultListItem
           key={s.id}
@@ -24,6 +27,6 @@ export function ResultList() {
           onClick={() => setActiveSession(s.id)}
         />
       ))}
-    </div>
+    </>
   )
 }
