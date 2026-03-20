@@ -24,7 +24,7 @@ export function sortFiles(files: { path: string; fileName: string }[]) {
   })
 }
 
-function getFileIcon(fileName: string) {
+export function getFileIcon(fileName: string) {
   const ext = getExt(fileName)
   if (IMG_EXTS.has(ext)) return <FileImage size={14} />
   if (JSON_EXTS.has(ext)) return <FileJson size={14} />
