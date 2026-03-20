@@ -64,8 +64,10 @@ class ThinkingBlock(Collapsible):
         self._buffer = ""
 
     def compose(self) -> ComposeResult:
-        self._content_widget = Static(self._buffer, classes="thinking-content")
-        yield self._content_widget
+        yield self._title
+        with self.Contents():
+            self._content_widget = Static(self._buffer, classes="thinking-content")
+            yield self._content_widget
 
     def append_text(self, text: str) -> None:
         self._buffer += text
@@ -96,18 +98,28 @@ class ToolCallBlock(Collapsible):
         super().__init__(title=title, collapsed=True)
         self._tool_name = tool_name
         self._result_widget: Static | None = None
+        self._pending_result: str | None = None
 
     def compose(self) -> ComposeResult:
-        self._result_widget = Static("(running...)", classes="tool-result")
-        yield self._result_widget
+        yield self._title
+        with self.Contents():
+            initial = (
+                self._pending_result
+                if self._pending_result is not None
+                else "(running...)"
+            )
+            self._result_widget = Static(initial, classes="tool-result")
+            yield self._result_widget
+            self._pending_result = None
 
     def set_args(self, args: str) -> None:
         self.title = f"[tool] {self._tool_name}  {args}"
 
     def set_result(self, result: str) -> None:
         if self._result_widget:
-            display = result[:500] + "..." if len(result) > 500 else result
-            self._result_widget.update(display)
+            self._result_widget.update(result)
+        else:
+            self._pending_result = result
 
 
 class SystemNotice(Static):

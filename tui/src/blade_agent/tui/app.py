@@ -255,7 +255,11 @@ class AgentApp(App):
         elif ev_type == "tool:result:done":
             tc_id = p.get("tool_call_id", "")
             content = p.get("content", "")
-            result = content if self.verbose else content[:80]
+            result = (
+                content
+                if self.verbose
+                else (content[:500] + "..." if len(content) > 500 else content)
+            )
             block = self._current_tool_blocks.get(tc_id)
             if block:
                 block.set_result(result)
