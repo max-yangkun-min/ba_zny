@@ -222,8 +222,6 @@ class AgentApp(App):
                 display_name = display_tool_name(name)
                 tc_id = tc.get("id", "")
                 args = fn.get("arguments", "")
-                if not self.verbose and len(args) > 60:
-                    args = args[:60] + "..."
                 block = self._tool_call_index.get(i)
                 if not block:
                     # Fallback: create block if llm:tool_call:created was missed

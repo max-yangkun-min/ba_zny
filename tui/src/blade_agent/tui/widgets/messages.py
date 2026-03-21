@@ -59,7 +59,7 @@ class ThinkingBlock(Collapsible):
     """
 
     def __init__(self) -> None:
-        super().__init__(title="[thinking...]", collapsed=True)
+        super().__init__(title="[thinking...]", collapsed=False)
         self._content_widget: Static | None = None
         self._buffer = ""
 
@@ -76,6 +76,7 @@ class ThinkingBlock(Collapsible):
 
     def finalize(self) -> None:
         self.title = "[thinking]"
+        self.collapsed = True
 
 
 class ToolCallBlock(Collapsible):
@@ -97,6 +98,8 @@ class ToolCallBlock(Collapsible):
             title += f"  {args_summary}"
         super().__init__(title=title, collapsed=True)
         self._tool_name = tool_name
+        self._args = args_summary
+        self._result_preview: str | None = None
         self._result_widget: Static | None = None
         self._pending_result: str | None = None
 
@@ -112,14 +115,28 @@ class ToolCallBlock(Collapsible):
             yield self._result_widget
             self._pending_result = None
 
+    def _rebuild_title(self) -> None:
+        parts = [f"[tool] {self._tool_name}"]
+        if self._result_preview:
+            parts.append(f"→ {self._result_preview}")
+        if self._args:
+            parts.append(self._args)
+        self.title = "  ".join(parts)
+
     def set_args(self, args: str) -> None:
-        self.title = f"[tool] {self._tool_name}  {args}"
+        self._args = args
+        self._rebuild_title()
 
     def set_result(self, result: str) -> None:
         if self._result_widget:
             self._result_widget.update(result)
         else:
             self._pending_result = result
+        preview = result.replace("\n", " ")
+        if len(preview) > 80:
+            preview = preview[:80] + "..."
+        self._result_preview = preview
+        self._rebuild_title()
 
 
 class SystemNotice(Static):
