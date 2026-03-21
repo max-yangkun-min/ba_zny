@@ -1,0 +1,35 @@
+# Frontend / pi（backend base 与后端应用构建上下文为仓库根）
+web/
+pi-prototype/
+
+.git
+.gitignore
+.githooks/
+
+# Python
+**/.venv
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+**/.ruff_cache
+**/*.egg-info
+dist/
+build/
+
+# Local / IDE
+.env
+.env.*
+.vscode/
+.idea/
+.cursor/
+
+# Docs & tests (runtime not needed)
+tests/
+**/tests/
+*.md
+!README.md
+
+# Misc
+*.log
+/workspace
+.context/

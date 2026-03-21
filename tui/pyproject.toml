@@ -15,5 +15,8 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/blade_agent"]
 
+[project.scripts]
+blade-tui = "blade_agent.tui.app:main"
+
 [tool.uv.sources]
 blade-agent-core = { workspace = true }

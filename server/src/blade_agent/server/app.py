@@ -8,9 +8,10 @@ from pathlib import Path
 import socketio
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from .deps import init_deps
-from .routes import auth, sessions, skills, tasks
+from .routes import auth, sessions, skills, swagger, tasks
 from .socketio_handlers import register_handlers
 
 
@@ -34,8 +35,10 @@ def create_app(
     )
     register_handlers(sio)
 
-    # FastAPI app
-    app = FastAPI(title="Agent Server")
+    static_dir = Path(__file__).resolve().parent / "static"
+
+    # FastAPI app — disable default /docs (CDN); use routes/swagger + local /static
+    app = FastAPI(title="Agent Server", docs_url=None, redoc_url=None)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -49,6 +52,9 @@ def create_app(
     app.include_router(sessions.router)
     app.include_router(tasks.router)
     app.include_router(skills.router)
+    app.include_router(swagger.router)
+
+    app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 
     # Mount Socket.IO as ASGI sub-app
     asgi_app = socketio.ASGIApp(sio, other_asgi_app=app)
