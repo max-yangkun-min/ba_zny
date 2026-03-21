@@ -3,6 +3,7 @@ import { useUiStore } from "@agent/core"
 import { X } from "lucide-react"
 import { cn } from "../../lib/utils"
 import { DiffPreview } from "./DiffPreview"
+import { FileBrowserFab } from "./FileBrowserFab"
 import { FilePreview } from "./FilePreview"
 import { IframePreview } from "./IframePreview"
 import { ImagePreview } from "./ImagePreview"
@@ -38,54 +39,59 @@ function PreviewContent({ target }: { target: PreviewTarget }) {
 interface Props {
   artifacts: PreviewTarget[]
   activeIndex: number
+  sessionId: string | null
 }
 
-export function PreviewPanel({ artifacts, activeIndex }: Props) {
+export function PreviewPanel({ artifacts, activeIndex, sessionId }: Props) {
   const setActive = useUiStore((s) => s.setActiveArtifact)
   const closeArtifact = useUiStore((s) => s.closeArtifact)
   const clearAll = useUiStore((s) => s.clearArtifacts)
 
   const active = artifacts[activeIndex]
-  if (!active) return null
 
   return (
     <div className="flex h-full flex-col">
       {/* Tab bar */}
       <div className="flex items-center border-b overflow-x-auto">
         <div className="flex flex-1 min-w-0">
-          {artifacts.map((art, i) => (
-            <div
-              key={`${art.key ?? art.title ?? "tab"}-${i}`}
-              role="tab"
-              tabIndex={0}
-              onClick={() => setActive(i)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") setActive(i)
-              }}
-              className={cn(
-                "group flex items-center gap-1 border-r px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer",
-                i === activeIndex
-                  ? "bg-[hsl(var(--background))] text-[hsl(var(--foreground))]"
-                  : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))]",
-              )}
-            >
-              <span className="truncate max-w-[120px]">{art.title ?? art.type}</span>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  closeArtifact(i)
+          {artifacts.length > 0 ? (
+            artifacts.map((art, i) => (
+              <div
+                key={`${art.key ?? art.title ?? "tab"}-${i}`}
+                role="tab"
+                tabIndex={0}
+                onClick={() => setActive(i)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") setActive(i)
                 }}
-                className="ml-1 rounded p-0.5 opacity-0 group-hover:opacity-100 hover:bg-[hsl(var(--accent))] transition-opacity"
+                className={cn(
+                  "group flex items-center gap-1 border-r px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer",
+                  i === activeIndex
+                    ? "bg-[hsl(var(--background))] text-[hsl(var(--foreground))]"
+                    : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))]",
+                )}
               >
-                <X size={10} />
-              </button>
-            </div>
-          ))}
+                <span className="truncate max-w-[120px]">{art.title ?? art.type}</span>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    closeArtifact(i)
+                  }}
+                  className="ml-1 rounded p-0.5 opacity-0 group-hover:opacity-100 hover:bg-[hsl(var(--accent))] transition-opacity"
+                >
+                  <X size={10} />
+                </button>
+              </div>
+            ))
+          ) : (
+            <div className="px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))]">暂无预览</div>
+          )}
         </div>
         <button
           type="button"
           onClick={clearAll}
+          disabled={artifacts.length === 0}
           className="shrink-0 p-1.5 hover:bg-[hsl(var(--accent))] rounded"
           title="关闭全部"
         >
@@ -93,8 +99,17 @@ export function PreviewPanel({ artifacts, activeIndex }: Props) {
         </button>
       </div>
       {/* Content */}
-      <div className="flex-1 overflow-auto">
-        <PreviewContent target={active} />
+      <div className="relative min-h-0 flex-1">
+        <div className="h-full overflow-auto">
+          {active ? (
+            <PreviewContent target={active} />
+          ) : (
+            <div className="flex h-full items-center justify-center px-6 text-sm text-[hsl(var(--muted-foreground))]">
+              <p>暂无预览</p>
+            </div>
+          )}
+        </div>
+        <FileBrowserFab sessionId={sessionId} />
       </div>
     </div>
   )

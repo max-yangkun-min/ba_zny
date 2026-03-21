@@ -6,7 +6,7 @@ import {
   useSkills,
   useUiStore,
 } from "@agent/core"
-import { PlanVisualization, extractLatestPlanMessages } from "@agent/core/plan"
+import { extractLatestPlanMessages, PlanVisualization } from "@agent/core/plan"
 import { useCallback, useMemo } from "react"
 import { PreviewPanel } from "../preview/PreviewPanel"
 import { BackgroundTaskPanel } from "../runtime/BackgroundTaskPanel"
@@ -46,7 +46,6 @@ export function RightPanel() {
   const setTab = useUiStore((s) => s.setActiveRightTab)
   const artifacts = useUiStore((s) => s.artifacts)
   const activeIndex = useUiStore((s) => s.activeArtifactIndex)
-  const target = artifacts[activeIndex] ?? null
 
   const needsSession = tab !== "skills" && tab !== "preview" && !activeSessionId
 
@@ -65,14 +64,13 @@ export function RightPanel() {
             )}
             {tab === "skills" && <SkillBrowser />}
             {tab === "plan" && activeSessionId && <PlanTab sessionId={activeSessionId} />}
-            {tab === "preview" &&
-              (target ? (
-                <PreviewPanel artifacts={artifacts} activeIndex={activeIndex} />
-              ) : (
-                <div className="flex h-full items-center justify-center text-sm text-[hsl(var(--muted-foreground))]">
-                  <p>暂无预览</p>
-                </div>
-              ))}
+            {tab === "preview" && (
+              <PreviewPanel
+                artifacts={artifacts}
+                activeIndex={activeIndex}
+                sessionId={activeSessionId}
+              />
+            )}
           </>
         )}
       </div>

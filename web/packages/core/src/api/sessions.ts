@@ -85,9 +85,6 @@ export interface FileEntry {
   is_dir: boolean
 }
 
-export async function listDir(
-  sessionId: string,
-  dirPath: string,
-): Promise<FileEntry[]> {
-  return apiFetch(`/api/sessions/${sessionId}/ls/${dirPath}`)
+export async function listDir(sessionId: string, dirPath: string): Promise<FileEntry[]> {
+  return apiFetch(`/api/sessions/${sessionId}/ls/${encodeURIComponent(dirPath)}`)
 }
