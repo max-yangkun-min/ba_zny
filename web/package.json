@@ -6,7 +6,7 @@
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "typecheck": "pnpm -r typecheck",
-    "prepare": "cd .. && git config core.hooksPath .githooks"
+    "prepare": "node scripts/install-git-hooks.cjs"
   },
   "devDependencies": {
     "@biomejs/biome": "^1.9.0",
