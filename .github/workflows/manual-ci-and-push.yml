@@ -1,0 +1,159 @@
+# 手动触发：质量检查（Python / Web / Pi，不含单元测试与 pnpm build）通过后，构建并推送阿里云 ACR 镜像。
+# 凭据见 cicd/README.md（GitHub Secrets，勿提交明文）。
+name: Manual CI and push ACR
+
+on:
+  workflow_dispatch:
+    inputs:
+      reason:
+        description: "说明本次运行原因（可选）"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: manual-ci-and-push-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY_PREFIX: registry.cn-beijing.aliyuncs.com/bladeai
+
+# 仅在 main 或 feat/workflow_disp 上运行（Run workflow 时须选其一；其它分支各 job 跳过）。
+jobs:
+  python:
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/workflow_disp'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Install dependencies (incl. dev)
+        run: uv sync --group dev
+
+      - name: Ruff format (check)
+        run: uv run ruff format --check core/src tui/src server/src tests/
+
+      - name: Ruff lint
+        run: uv run ruff check core/src tui/src server/src tests/
+
+  web:
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/workflow_disp'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Install and verify web
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm lint
+          pnpm typecheck
+
+  pi-prototype:
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/workflow_disp'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.28.1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: pi-prototype/pnpm-lock.yaml
+
+      - name: Install pi-prototype (no build)
+        working-directory: pi-prototype
+        run: pnpm install --frozen-lockfile
+
+  docker_push:
+    needs: [python, web, pi-prototype]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Image tag timestamp (UTC, second precision)
+        run: echo "IMAGE_TS=$(date -u +%Y%m%d-%H%M%S)" >> $GITHUB_ENV
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: registry.cn-beijing.aliyuncs.com
+          username: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
+          password: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
+
+      - name: Build and push backend base
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: cicd/backend.base.Dockerfile
+          push: true
+          tags: |
+            ${{ env.REGISTRY_PREFIX }}/blade-agent-backend-base:latest
+            ${{ env.REGISTRY_PREFIX }}/blade-agent-backend-base:${{ github.sha }}
+            ${{ env.REGISTRY_PREFIX }}/blade-agent-backend-base:ts-${{ env.IMAGE_TS }}
+
+      - name: Build and push backend app
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: cicd/Dockerfile
+          push: true
+          tags: |
+            ${{ env.REGISTRY_PREFIX }}/blade-agent:latest
+            ${{ env.REGISTRY_PREFIX }}/blade-agent:${{ github.sha }}
+            ${{ env.REGISTRY_PREFIX }}/blade-agent:ts-${{ env.IMAGE_TS }}
+
+      - name: Build and push web base
+        uses: docker/build-push-action@v6
+        with:
+          context: ./web
+          file: cicd/web.base.Dockerfile
+          push: true
+          tags: |
+            ${{ env.REGISTRY_PREFIX }}/blade-agent-web-base:latest
+            ${{ env.REGISTRY_PREFIX }}/blade-agent-web-base:${{ github.sha }}
+            ${{ env.REGISTRY_PREFIX }}/blade-agent-web-base:ts-${{ env.IMAGE_TS }}
+
+      - name: Build and push web app
+        uses: docker/build-push-action@v6
+        with:
+          context: ./web
+          file: cicd/web.Dockerfile
+          push: true
+          tags: |
+            ${{ env.REGISTRY_PREFIX }}/blade-agent-web:latest
+            ${{ env.REGISTRY_PREFIX }}/blade-agent-web:${{ github.sha }}
+            ${{ env.REGISTRY_PREFIX }}/blade-agent-web:ts-${{ env.IMAGE_TS }}
+
+      - name: Build and push Pi prototype
+        uses: docker/build-push-action@v6
+        with:
+          context: ./pi-prototype
+          file: cicd/pi.Dockerfile
+          push: true
+          tags: |
+            ${{ env.REGISTRY_PREFIX }}/blade-agent-pi:latest
+            ${{ env.REGISTRY_PREFIX }}/blade-agent-pi:${{ github.sha }}
+            ${{ env.REGISTRY_PREFIX }}/blade-agent-pi:ts-${{ env.IMAGE_TS }}

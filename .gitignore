@@ -17,6 +17,8 @@ Thumbs.db
 
 # === 本地数据 ===
 /workspace
+web/workspace/
+web/pnpm-*.tgz
 .context/
 progress.md
 task_plan.md
