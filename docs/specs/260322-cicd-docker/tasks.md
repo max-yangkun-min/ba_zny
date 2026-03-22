@@ -44,6 +44,12 @@
 - [ ] 10. 配置镜像 tag 与推送至阿里云 ACR（或团队指定 registry）
   - _需求：5_
 
+## CI 集成（GitHub Actions）
+
+- [x] 13. 手动触发流水线：`.github/workflows/manual-ci-and-push.yml`（先 Python/Web/Pi 检查，通过后构建并推送 ACR；凭据见 `cicd/README.md`）
+  - 与火山引擎二选一或并行使用均可；路径与上下文与本文档一致
+  - _需求：5、6_
+
 ## 构建优化
 
 - [ ] 11. 审视根目录与 `web/`、`pi-prototype/` 的 `.dockerignore`，排除无关大目录与密钥文件
@@ -52,4 +58,5 @@
 ## 可选清理
 
 - [ ] 12. 若团队仅使用火山引擎 CI，评估 `.github/workflows/` 是否保留，避免与文档描述冲突
+  - 当前已存在 **Manual CI and push ACR**（仅 `workflow_dispatch`）；若仅火山，可删除该 workflow 或保留作备用
   - _需求：6_
