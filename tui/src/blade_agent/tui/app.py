@@ -196,12 +196,13 @@ class AgentApp(App):
                 self._turn_starts[loop_name] = time.monotonic()
             self._add_notice(f"--- {loop_name}:{turn} ---", color=color)
 
-        elif ev_type == "skill:start":
+        elif ev_type == "agent:start":
             loop_name = p.get("loop_name", self._active_loop) or "root"
             color = self._loop_colors.get(loop_name)
             self._get_loop_state(loop_name)
-            self._add_notice(f"[skill] Starting: {p.get('skill_id', '')}", color=color)
-        elif ev_type == "skill:end":
+            desc = p.get("description") or p.get("skill_id") or ""
+            self._add_notice(f"[agent] Starting: {desc}", color=color)
+        elif ev_type == "agent:end":
             loop_name = p.get("loop_name", self._active_loop) or "root"
             color = self._loop_colors.get(loop_name)
             dur = _fmt_ms(p.get("duration_ms", 0))

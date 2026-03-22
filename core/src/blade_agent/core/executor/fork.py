@@ -16,13 +16,13 @@ from ..skill_registry import SkillRegistry
 from ..tool_loader import ToolDef
 from .agent_loop import agent_loop
 from .background import BackgroundManager
-from .tasks import TaskTracker
 from .tools import (
+    CHILD_GENERIC_SYSTEM_PROMPT,
     CHILD_SYSTEM_PROMPT,
     make_bash_tools,
     make_builtin_tools,
+    make_skill_search_tools,
     make_skill_tool_tools,
-    make_task_tools,
 )
 
 if TYPE_CHECKING:
@@ -72,7 +72,10 @@ def _dump_tool_results_to_files(
 
 
 def _build_summary_message(
-    skill_id: str, task: str, plan_content: str, tool_summaries: list[dict[str, str]]
+    prompt: str,
+    plan_content: str,
+    tool_summaries: list[dict[str, str]],
+    skill_id: str = "",
 ) -> str:
     fork_summaries = [s for s in tool_summaries if s["tool_name"] == "Agent"]
     regular_summaries = [s for s in tool_summaries if s["tool_name"] != "Agent"]
@@ -116,11 +119,14 @@ def _build_summary_message(
         lines.extend(["---", ""])
 
     lines.extend(["# 你的任务", ""])
-    lines.append(f"你被派生出来执行技能 [{skill_id}]。请只专注于这个技能。")
+    if skill_id:
+        lines.append(f"你被派生出来执行技能 [{skill_id}]。请只专注于这个技能。")
+    else:
+        lines.append("你被派生出来完成以下任务。")
     lines.append("")
 
-    if task:
-        lines.extend(["## 任务说明", "", task, ""])
+    if prompt:
+        lines.extend(["## 任务说明", "", prompt, ""])
 
     if plan_content.strip():
         lines.extend(["## 计划", "", plan_content])
@@ -139,7 +145,6 @@ def make_fork_impl(
     session_path: str = "",
     session_name: str = "Agent",
     conversation_log: ConversationLog | None = None,
-    task_tracker: TaskTracker | None = None,
     bg_manager: BackgroundManager | None = None,
     max_turns: int = 100,
 ) -> tuple[ToolDef, Any]:
@@ -147,49 +152,51 @@ def make_fork_impl(
 
     async def fork_impl(args: dict, parent_history: list[dict[str, Any]]) -> str:
         skill_id = args.get("skill_id", "")
-        task = args.get("task", "")
-        fork_loop_name = f"{skill_id}:{uuid.uuid4().hex[:6]}"
+        prompt = args["prompt"]
+        description = args.get("description", "")
+        fork_loop_name = f"{skill_id or 'agent'}:{uuid.uuid4().hex[:6]}"
 
-        # Materialize skill into session dir (copy local or download remote)
-        skills_dir = sandbox_root / ".agent" / "skills"
-        skill_meta = registry.resolve_skill(skill_id, skills_dir)
-        if not skill_meta:
-            return f"Skill '{skill_id}' not found."
+        # Resolve skill if provided
+        skill_meta = None
+        mcp_client: McpClient | None = None
+        mcp_tool_defs: list[ToolDef] = []
+
+        if skill_id:
+            skills_dir = sandbox_root / ".agent" / "skills"
+            skill_meta = registry.resolve_skill(skill_id, skills_dir)
+            if not skill_meta:
+                return f"Skill '{skill_id}' not found."
 
         emit(
             event_handler,
-            "skill:start",
+            "agent:start",
             session_id,
             skill_id=skill_id,
-            task=task,
+            prompt=prompt,
+            description=description,
             loop_name=fork_loop_name,
         )
 
-        child_session_path = f"{session_path}/skill:{skill_meta.dir_name}"
-        agent_id = f"fork-{skill_meta.dir_name}-{uuid.uuid4().hex[:6]}"
+        if skill_meta:
+            child_session_path = f"{session_path}/skill:{skill_meta.dir_name}"
+            agent_id = f"fork-{skill_meta.dir_name}-{uuid.uuid4().hex[:6]}"
+        else:
+            child_session_path = f"{session_path}/agent:{uuid.uuid4().hex[:6]}"
+            agent_id = f"fork-agent-{uuid.uuid4().hex[:6]}"
 
         child_log: ConversationLog | None = None
         if conversation_log:
-            child_log = conversation_log.create_subagent(agent_id, skill_id)
+            child_log = conversation_log.create_subagent(agent_id, skill_id or "agent")
 
-        # Save parent context to files
-        ctx_dir = sandbox_root / ".agent" / "fork_ctx" / skill_meta.dir_name
+        # Save parent context to files (use agent_id to avoid collisions between parallel forks)
+        ctx_name = skill_meta.dir_name if skill_meta else agent_id
+        ctx_dir = sandbox_root / ".agent" / "fork_ctx" / ctx_name
         ctx_dir.mkdir(parents=True, exist_ok=True)
         tool_summaries = _dump_tool_results_to_files(
             parent_history, ctx_dir, sandbox_root
         )
 
-        skill_content = Path(skill_meta.md_path).read_text(encoding="utf-8")
-
-        # Connect MCP client for this skill's tools
-        mcp_client: McpClient | None = None
-        mcp_tool_defs: list[ToolDef] = []
-        mcp_url = await mcp_registry.ensure_server(skill_meta.dir_name)
-        if mcp_url:
-            mcp_client = McpClient()
-            await mcp_client.connect(mcp_url)
-            mcp_tool_defs = mcp_client.list_tools()
-
+        # Build child tool set: same as parent minus Agent, Task*, AskUserQuestion, BgTask*
         builtin_defs, builtin_impls = make_builtin_tools(
             skills_path,
             sandbox_root,
@@ -197,26 +204,16 @@ def make_fork_impl(
             session_id=session_id,
             exclude={"AskUserQuestion"},
         )
+        skill_search_defs, skill_search_impls = make_skill_search_tools(registry)
         skill_tool_defs, skill_tool_impls = make_skill_tool_tools(
             registry,
             skills_path,
             sandbox_root,
         )
-        all_tool_defs = mcp_tool_defs + skill_tool_defs + builtin_defs
-        all_builtins = {**builtin_impls, **skill_tool_impls}
+        all_tool_defs = skill_search_defs + skill_tool_defs + builtin_defs
+        all_builtins = {**builtin_impls, **skill_search_impls, **skill_tool_impls}
 
-        # Register task tools if tracker available
-        if task_tracker:
-            task_defs, task_impls = make_task_tools(
-                task_tracker,
-                event_handler=event_handler,
-                session_id=session_id,
-                loop_name=fork_loop_name,
-            )
-            all_tool_defs.extend(task_defs)
-            all_builtins.update(task_impls)
-
-        # Register bash/task-output/task-stop tools if manager available
+        # Bash only (exclude BgTaskOutput/BgTaskStop, disable run_in_background)
         if bg_manager:
             bash_defs, bash_impls = make_bash_tools(
                 bg_manager,
@@ -225,8 +222,36 @@ def make_fork_impl(
                 cwd=str(sandbox_root),
                 loop_name=fork_loop_name,
             )
-            all_tool_defs.extend(bash_defs)
-            all_builtins.update(bash_impls)
+            # Only include the Bash tool, with run_in_background removed
+            for d in bash_defs:
+                if d.name == "Bash":
+                    params = d.parameters.copy()
+                    props = params.get("properties", {}).copy()
+                    props.pop("run_in_background", None)
+                    params["properties"] = props
+                    all_tool_defs.append(
+                        ToolDef(
+                            name=d.name, description=d.description, parameters=params
+                        )
+                    )
+                    break
+            # Wrap bash_impl to force run_in_background=False
+            _original_bash = bash_impls["Bash"]
+
+            async def _fg_only_bash(args: dict, history: list) -> str:
+                args = {**args, "run_in_background": False}
+                return await _original_bash(args, history)
+
+            all_builtins["Bash"] = _fg_only_bash
+
+        # Add skill-specific MCP tools if skill is resolved
+        if skill_meta:
+            mcp_url = await mcp_registry.ensure_server(skill_meta.dir_name)
+            if mcp_url:
+                mcp_client = McpClient()
+                await mcp_client.connect(mcp_url)
+                mcp_tool_defs = mcp_client.list_tools()
+            all_tool_defs = mcp_tool_defs + all_tool_defs
 
         # Dynamically read PLAN.yaml content
         plan_file = sandbox_root / "PLAN.yaml"
@@ -234,39 +259,48 @@ def make_fork_impl(
             plan_file.read_text(encoding="utf-8") if plan_file.exists() else ""
         )
 
-        # Build child messages with pre-injected SKILL.md
+        # Build child messages
         summary_msg = _build_summary_message(
-            skill_id, task, plan_content, tool_summaries
+            prompt, plan_content, tool_summaries, skill_id=skill_id
         )
-        init_call_id = f"call_{uuid.uuid4().hex[:24]}"
 
-        # Pre-inject SKILL.md via a synthetic Read call (sandbox-relative to
-        # avoid leaking absolute host paths to the child model)
-        try:
-            skill_file_path = str(Path(skill_meta.md_path).relative_to(sandbox_root))
-        except ValueError:
-            # Local skill outside sandbox -- use a safe display name
-            skill_file_path = f".agent/skills/{skill_meta.dir_name}/SKILL.md"
-        child_messages = [
-            {"role": "user", "content": summary_msg},
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {
-                        "id": init_call_id,
-                        "type": "function",
-                        "function": {
-                            "name": "Read",
-                            "arguments": json.dumps(
-                                {"file_path": skill_file_path}, ensure_ascii=False
-                            ),
-                        },
-                    }
-                ],
-            },
-            {"role": "tool", "tool_call_id": init_call_id, "content": skill_content},
-        ]
+        if skill_meta:
+            # Pre-inject SKILL.md via a synthetic Read call
+            skill_content = Path(skill_meta.md_path).read_text(encoding="utf-8")
+            init_call_id = f"call_{uuid.uuid4().hex[:24]}"
+            try:
+                skill_file_path = str(
+                    Path(skill_meta.md_path).relative_to(sandbox_root)
+                )
+            except ValueError:
+                skill_file_path = f".agent/skills/{skill_meta.dir_name}/SKILL.md"
+            child_messages = [
+                {"role": "user", "content": summary_msg},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": init_call_id,
+                            "type": "function",
+                            "function": {
+                                "name": "Read",
+                                "arguments": json.dumps(
+                                    {"file_path": skill_file_path},
+                                    ensure_ascii=False,
+                                ),
+                            },
+                        }
+                    ],
+                },
+                {
+                    "role": "tool",
+                    "tool_call_id": init_call_id,
+                    "content": skill_content,
+                },
+            ]
+        else:
+            child_messages = [{"role": "user", "content": summary_msg}]
 
         if child_log:
             for msg in child_messages:
@@ -274,9 +308,12 @@ def make_fork_impl(
 
         t0 = time.monotonic()
         try:
+            child_system = (
+                CHILD_SYSTEM_PROMPT if skill_meta else CHILD_GENERIC_SYSTEM_PROMPT
+            )
             output, _, _, _ = await agent_loop(
                 profile,
-                CHILD_SYSTEM_PROMPT,
+                child_system,
                 child_messages,
                 all_tool_defs,
                 max_turns=max_turns,
@@ -288,15 +325,16 @@ def make_fork_impl(
                 session_name=session_name,
                 loop_name=fork_loop_name,
                 conversation_log=child_log,
-                stream_id=f"fork:{skill_id}",
+                stream_id=f"fork:{skill_id or 'agent'}",
             )
             output = output or "(no output)"
             duration_ms = int((time.monotonic() - t0) * 1000)
             emit(
                 event_handler,
-                "skill:end",
+                "agent:end",
                 session_id,
                 skill_id=skill_id,
+                description=description,
                 ok=True,
                 duration_ms=duration_ms,
                 loop_name=fork_loop_name,
@@ -306,35 +344,43 @@ def make_fork_impl(
             duration_ms = int((time.monotonic() - t0) * 1000)
             emit(
                 event_handler,
-                "skill:end",
+                "agent:end",
                 session_id,
                 skill_id=skill_id,
+                description=description,
                 ok=False,
                 duration_ms=duration_ms,
                 error=str(e),
                 loop_name=fork_loop_name,
             )
-            return f"[FORK] '{skill_id}' failed: {e}"
+            return f"[FORK] '{skill_id or 'agent'}' failed: {e}"
         finally:
             if mcp_client:
                 await mcp_client.close()
 
     tool_def = ToolDef(
         name="Agent",
-        description="Spawn a child agent to execute a specific skill.",
+        description=(
+            "Spawn a child agent to execute a task. "
+            "Optionally specify a skill_id for skill-specific tools."
+        ),
         parameters={
             "type": "object",
             "properties": {
+                "description": {
+                    "type": "string",
+                    "description": "10字以内的简短摘要",
+                },
+                "prompt": {
+                    "type": "string",
+                    "description": "子智能体要执行的任务描述",
+                },
                 "skill_id": {
                     "type": "string",
-                    "description": "Skill ID (e.g. org/skill_id)",
-                },
-                "task": {
-                    "type": "string",
-                    "description": "Task instructions for the child agent",
+                    "description": "推荐使用的 Skill ID（可选，如 org/skill_id）",
                 },
             },
-            "required": ["skill_id"],
+            "required": ["description", "prompt"],
         },
     )
 

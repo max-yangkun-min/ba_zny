@@ -144,27 +144,40 @@ class AgentSocket {
       }
     })
 
-    s.on("skill:start", (data: { skill_id: string; task?: string }) => {
-      if (!this.subscribedSession) return
-      useRuntimeStore.getState().addEvent(this.subscribedSession, {
-        type: "skill:start",
-        title: `Skill: ${data.skill_id}`,
-        status: "running",
-        detail: data.task,
-        loopName: data.skill_id,
-      })
-    })
+    s.on(
+      "agent:start",
+      (data: { skill_id?: string; prompt?: string; description?: string }) => {
+        if (!this.subscribedSession) return
+        const label = data.description || data.skill_id || "agent"
+        useRuntimeStore.getState().addEvent(this.subscribedSession, {
+          type: "agent:start",
+          title: `Agent: ${label}`,
+          status: "running",
+          detail: data.prompt,
+          loopName: label,
+        })
+      },
+    )
 
-    s.on("skill:end", (data: { skill_id: string; ok: boolean; error?: string }) => {
-      if (!this.subscribedSession) return
-      useRuntimeStore.getState().addEvent(this.subscribedSession, {
-        type: "skill:end",
-        title: `Skill: ${data.skill_id}`,
-        status: data.ok ? "done" : "error",
-        detail: data.error,
-        loopName: data.skill_id,
-      })
-    })
+    s.on(
+      "agent:end",
+      (data: {
+        skill_id?: string
+        description?: string
+        ok: boolean
+        error?: string
+      }) => {
+        if (!this.subscribedSession) return
+        const label = data.description || data.skill_id || "agent"
+        useRuntimeStore.getState().addEvent(this.subscribedSession, {
+          type: "agent:end",
+          title: `Agent: ${label}`,
+          status: data.ok ? "done" : "error",
+          detail: data.error,
+          loopName: label,
+        })
+      },
+    )
 
     s.on("loop:turn", (data: { loop_name?: string; turn: number }) => {
       if (!this.subscribedSession) return

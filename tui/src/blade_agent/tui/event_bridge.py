@@ -23,8 +23,8 @@ TOOL_NAME_MAP: dict[str, str] = {
     "TaskCreate": "创建任务",
     "TaskUpdate": "更新任务",
     "TaskList": "任务列表",
-    "TaskOutput": "任务输出",
-    "TaskStop": "停止任务",
+    "BgTaskOutput": "任务输出",
+    "BgTaskStop": "停止任务",
     "plan": "生成计划",
     "sync_plan_task": "同步任务",
 }

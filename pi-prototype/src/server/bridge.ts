@@ -221,16 +221,18 @@ export function setupBridge(options: BridgeOptions): BridgeHandle {
     const skillId = agent?.skillId ?? event.agentId
 
     if (event.type === "agent:start") {
-      emit("skill:start", {
+      emit("agent:start", {
         skill_id: skillId,
-        task: event.task,
+        prompt: event.task,
+        description: skillId,
       })
       return
     }
 
     if (event.type === "agent:end") {
-      emit("skill:end", {
+      emit("agent:end", {
         skill_id: skillId,
+        description: skillId,
         ok: event.status === "completed",
         error: event.error,
       })

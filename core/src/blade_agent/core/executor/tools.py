@@ -125,6 +125,15 @@ CHILD_SYSTEM_PROMPT = """\
 - 如果信息不足，基于已有上下文做出合理假设并继续执行，不要中断
 - 执行完成后输出清晰的结果摘要"""
 
+CHILD_GENERIC_SYSTEM_PROMPT = """\
+你是一个通用子智能体，被派生出来完成特定任务。
+
+## 行为约束
+
+- 专注完成用户指定的任务
+- 如果信息不足，基于已有上下文做出合理假设并继续执行，不要中断
+- 执行完成后输出清晰的结果摘要"""
+
 
 def _resolve_path(file_path: str, sandbox_root: Path) -> Path:
     """Resolve a file path within the sandbox root."""
@@ -477,7 +486,7 @@ def make_bash_tools(
     cwd: str = "",
     loop_name: str = "root",
 ) -> tuple[list[ToolDef], dict[str, Any]]:
-    """Create Bash, TaskOutput, and TaskStop tool definitions and implementations."""
+    """Create Bash, BgTaskOutput, and BgTaskStop tool definitions and implementations."""
 
     async def bash_impl(args: dict, _history: list) -> str:
         command = args.get("command", "")
@@ -617,7 +626,7 @@ def make_bash_tools(
             },
         ),
         ToolDef(
-            name="TaskOutput",
+            name="BgTaskOutput",
             description="获取后台任务的输出。block=true 时等待任务完成再返回。",
             parameters={
                 "type": "object",
@@ -638,7 +647,7 @@ def make_bash_tools(
             },
         ),
         ToolDef(
-            name="TaskStop",
+            name="BgTaskStop",
             description="停止一个正在运行的后台任务。",
             parameters={
                 "type": "object",
@@ -652,8 +661,8 @@ def make_bash_tools(
 
     tool_impls = {
         "Bash": bash_impl,
-        "TaskOutput": task_output_impl,
-        "TaskStop": task_stop_impl,
+        "BgTaskOutput": task_output_impl,
+        "BgTaskStop": task_stop_impl,
     }
 
     return tool_defs, tool_impls

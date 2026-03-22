@@ -520,7 +520,6 @@ class Engine:
                     session_path=trace_prefix,
                     session_name=trace_name,
                     conversation_log=conv_log,
-                    task_tracker=task_tracker,
                     bg_manager=bg_manager,
                     max_turns=self._config.max_turns,
                 )
