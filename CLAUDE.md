@@ -20,7 +20,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 # Python 依赖安装 (UV workspace, Python 3.12+)
 uv sync
 
-# TUI 交互模式
+# TUI 交互模式（通过远程 Skill Registry 获取技能）
+python -m blade_agent.tui --workspace ./workspace
+# TUI 交互模式（加载本地技能目录）
 python -m blade_agent.tui --workspace ./workspace --skills ./agent_env/skills
 # 单次 prompt 模式
 python -m blade_agent.tui --prompt "your prompt here"

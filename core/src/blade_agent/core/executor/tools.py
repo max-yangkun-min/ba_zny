@@ -28,12 +28,25 @@ EXECUTOR_SYSTEM_PROMPT = """\
 - 不要在开场时调用任何工具来"检查状态"，只在确实需要信息时才调用
 - 任务追踪由你负责，子智能体不创建或更新任务
 
+## 技能执行策略
+
+SearchSkills 返回的技能包含 `context` 推荐标记：
+- `context: fork`：建议通过 Agent 工具派生子智能体独立执行（适用于 code review、提交 PR 等确定性任务）
+- 无 `context` 标记：建议在当前上下文中 inline 执行，用 GetSkillContent 读取技能内容后直接按其指令操作（适用于写 PRD、需求澄清等需要与用户交互的任务）
+
+这是推荐而非强制，你可以根据实际情况自主判断。
+
+技能分为两种类型：
+- Command（组合技能）：高层流程编排，引用多个 Skill
+- Skill（原子技能）：具体执行单元
+
 ## 工作流程
 
 1. 理解用户意图
 2. 如果对于用户的意图认知不清晰，不要急着问用户，需要先充分探索 skill registry
-3. 使用 Agent 执行各技能，TaskUpdate 追踪状态
-4. 全部完成后，汇总结果回复用户"""
+3. 根据技能的 context 标记决定 fork（Agent 工具）或 inline 执行
+4. 使用 TaskUpdate 追踪状态
+5. 全部完成后，汇总结果回复用户"""
 
 
 PLANNING_MODE_CONSTRAINT = """\
@@ -49,17 +62,21 @@ PLANNING_MODE_CONSTRAINT = """\
 ### 阶段 1: 理解需求
 - 分析用户意图，明确目标和约束
 - 使用 Read 了解工作区现有文件和上下文
-- 使用 search_skills 搜索候选技能
-- 使用 get_skill_content 深入了解关键技能的能力和限制
+- 使用 SearchSkills 搜索候选技能
+- 使用 GetSkillContent 深入了解关键技能的能力和限制
 - 如果需求不清晰，用 AskUserQuestion 向用户提问
 
 ### 阶段 2: 制定计划
-- 将计划写入 PLAN.yaml
+- 先用 SearchSkills 搜索相关技能，优先识别可复用的 Command 和关键 Skill
+- 制定两个方案，并都写入 PLAN.yaml 的 `plans` 列表中：
+  - 方案 A：基于 Command 的技能驱动方案，将组合技能拆解到尽量具体的 Skill 步骤
+  - 方案 B：基于你自身理解的自主规划方案，不受已有技能结构限制
 - PLAN.yaml 必须使用 YAML，顶层字段如下：
   - title: 非空字符串
   - objective: 非空字符串
-  - steps: 非空列表
+  - plans: 非空列表；每项包含 name / description / steps
   - notes: 可选字符串列表
+- 为兼容旧格式，也允许直接使用顶层 `steps`
 - steps 为递归树结构，每个节点字段如下：
   - label: 非空字符串
   - skill: 非叶子节点必填，叶子节点可选
@@ -72,25 +89,29 @@ PLANNING_MODE_CONSTRAINT = """\
 ```yaml
 title: 新员工入职环境开通
 objective: 为 3 名后端工程师完成账号、权限与开发环境准备
-steps:
-  - label: IT 环境开通
-    skill: IT环境开通
-    children:
-      - label: 账号开通
-        skill: 账号开通
+plans:
+  - name: 方案 A（技能驱动）
+    description: 基于 Command 拆解到具体 Skill
+    steps:
+      - label: IT 环境开通
+        skill: IT环境开通
         children:
-          - label: 收集员工信息
-          - label: 创建统一认证账号
-      - label: 开发环境配置
-        skill: 开发环境配置
-        children:
-          - label: 配置代码仓库权限
+          - label: 账号开通
+            skill: 账号开通
+            children:
+              - label: 收集员工信息
+              - label: 创建统一认证账号
+  - name: 方案 B（自主规划）
+    description: 基于任务目标直接拆解
+    steps:
+      - label: 准备账号与权限
+      - label: 配置开发环境
 notes:
   - 下周一前完成全部准备
 ```
 
 ### 阶段 3: 确认退出
-- 计划完成后，调用 ExitPlanMode 提交计划供用户审阅
+- 两个方案都完成后，调用 ExitPlanMode 提交计划供用户选择
 - 不要以其他方式询问用户是否满意计划，必须调用 ExitPlanMode"""
 
 
@@ -1129,8 +1150,8 @@ def _format_plan_parse_feedback(content: str) -> str:
     if not tasks:
         return (
             "⚠ 未能从 PLAN.yaml 中解析出任何任务步骤。请检查格式：\n"
-            "- 顶层必须包含 title / objective / steps\n"
-            "- steps 必须是非空列表\n"
+            "- 顶层必须包含 title / objective\n"
+            "- 顶层必须包含非空 steps，或包含带非空 steps 的 plans 列表\n"
             "- 非叶子节点必须包含非空 skill"
         )
     lines = [f"解析结果: 共识别 {len(tasks)} 个任务步骤"]
@@ -1139,6 +1160,48 @@ def _format_plan_parse_feedback(content: str) -> str:
         dep_str = f" (depends_on: {', '.join(t.depends_on)})" if t.depends_on else ""
         lines.append(f"  {t.id}: {t.goal}{skills_str}{dep_str}")
     return "\n".join(lines)
+
+
+def _extract_plan_options(plan_content: str) -> list[dict[str, str]]:
+    try:
+        data = yaml.safe_load(plan_content)
+    except yaml.YAMLError:
+        return []
+
+    if not isinstance(data, dict):
+        return []
+
+    plans = data.get("plans")
+    if isinstance(plans, list):
+        options: list[dict[str, str]] = []
+        for plan in plans:
+            if not isinstance(plan, dict):
+                continue
+            name = plan.get("name")
+            description = plan.get("description")
+            if not isinstance(name, str) or not isinstance(description, str):
+                continue
+            stripped_name = name.strip()
+            stripped_description = description.strip()
+            if stripped_name and stripped_description:
+                options.append(
+                    {
+                        "name": stripped_name,
+                        "description": stripped_description,
+                    }
+                )
+        if options:
+            return options
+
+    title = data.get("title")
+    objective = data.get("objective")
+    if isinstance(title, str) and isinstance(objective, str):
+        stripped_title = title.strip()
+        stripped_objective = objective.strip()
+        if stripped_title and stripped_objective:
+            return [{"name": stripped_title, "description": stripped_objective}]
+
+    return []
 
 
 def make_planning_tools(
@@ -1150,7 +1213,7 @@ def make_planning_tools(
 ) -> tuple[list[ToolDef], dict[str, Any]]:
     """Create the tool set for planning mode.
 
-    Includes: search_skills, get_skill_content, Read, restricted Write, AskUserQuestion.
+    Includes: SearchSkills, GetSkillContent, Read, restricted Write, AskUserQuestion.
     Excludes: Edit, Bash, Agent, task tools.
     """
     # Skill search tools
@@ -1220,11 +1283,19 @@ def make_planning_tools(
         if plan_file.exists():
             plan_content = plan_file.read_text(encoding="utf-8")
             return json.dumps(
-                {"status": "awaiting_confirmation", "plan": plan_content},
+                {
+                    "status": "awaiting_confirmation",
+                    "plan": plan_content,
+                    "plans": _extract_plan_options(plan_content),
+                },
                 ensure_ascii=False,
             )
         return json.dumps(
-            {"status": "awaiting_confirmation", "plan": "（未找到 PLAN.yaml）"},
+            {
+                "status": "awaiting_confirmation",
+                "plan": "（未找到 PLAN.yaml）",
+                "plans": [],
+            },
             ensure_ascii=False,
         )
 
@@ -1247,7 +1318,7 @@ def make_planning_tools(
 def make_skill_search_tools(
     registry: SkillRegistry,
 ) -> tuple[list[ToolDef], dict[str, Any]]:
-    """Create search_skills and get_skill_content tools.
+    """Create SearchSkills and GetSkillContent tools.
 
     These tools are shared between planning mode and execution mode,
     allowing agents to discover and inspect available skills.
@@ -1261,22 +1332,29 @@ def make_skill_search_tools(
         "标记为「已展开」的节点表示该技能已在树的其他位置完整展示过，不再重复展开。"
     )
 
-    async def search_skills_impl(args: dict, _history: list) -> str:
+    async def SearchSkills_impl(args: dict, _history: list) -> str:
         query = args.get("query", args.get("desc", ""))
         if not query:
             return json.dumps({"error": "query 参数必填"}, ensure_ascii=False)
-        size = min(int(args.get("limit", 10)), 10)
         try:
-            results = registry.search(query, top_k=size)
+            results = registry.search(query)
             return json.dumps(
-                [{"name": s.name, "description": s.description[:100]} for s in results],
+                [
+                    {
+                        "name": s.name,
+                        "description": s.description[:100],
+                        "type": s.type.value,
+                        "context": s.context,
+                    }
+                    for s in results
+                ],
                 ensure_ascii=False,
             )
         except Exception as e:
-            logger.error("[search_skills] exception: %s", e)
+            logger.error("[SearchSkills] exception: %s", e)
             return json.dumps({"error": f"搜索失败: {e}"}, ensure_ascii=False)
 
-    async def get_skill_content_impl(args: dict, _history: list) -> str:
+    async def GetSkillContent_impl(args: dict, _history: list) -> str:
         skill_name = args.get("skill_name", args.get("skill_id", ""))
         if not skill_name:
             return json.dumps({"error": "skill_name 参数必填"}, ensure_ascii=False)
@@ -1310,13 +1388,16 @@ def make_skill_search_tools(
                 {"error": f"Skill '{skill_name}' not found"}, ensure_ascii=False
             )
         except Exception as e:
-            logger.error("[get_skill_content] exception: %s", e)
+            logger.error("[GetSkillContent] exception: %s", e)
             return json.dumps({"error": f"获取失败: {e}"}, ensure_ascii=False)
 
     tool_defs = [
         ToolDef(
-            name="search_skills",
-            description="根据关键字语义搜索 skills。query 优先使用中文关键词",
+            name="SearchSkills",
+            description=(
+                "根据关键字语义搜索技能。返回 Command（组合技能）×2 + Skill（原子技能）×10，"
+                "每项包含 type 和 context 推荐标记。query 优先使用中文关键词"
+            ),
             parameters={
                 "type": "object",
                 "properties": {
@@ -1324,17 +1405,12 @@ def make_skill_search_tools(
                         "type": "string",
                         "description": "搜索关键词",
                     },
-                    "limit": {
-                        "type": "integer",
-                        "description": "返回结果数量上限，默认 10，最大 10",
-                        "default": 10,
-                    },
                 },
                 "required": ["query"],
             },
         ),
         ToolDef(
-            name="get_skill_content",
+            name="GetSkillContent",
             description="获取特定 skill 的完整内容，包括 name 和 content 字段。",
             parameters={
                 "type": "object",
@@ -1347,15 +1423,15 @@ def make_skill_search_tools(
     ]
 
     tool_impls = {
-        "search_skills": search_skills_impl,
-        "get_skill_content": get_skill_content_impl,
+        "SearchSkills": SearchSkills_impl,
+        "GetSkillContent": GetSkillContent_impl,
     }
 
     return tool_defs, tool_impls
 
 
 # ---------------------------------------------------------------------------
-# Skill tool execution tools (list_skill_tools, run_skill_tool)
+# Skill tool execution tools (ListSkillTools, RunSkillTool)
 # ---------------------------------------------------------------------------
 
 
@@ -1364,7 +1440,7 @@ def make_skill_tool_tools(
     skills_path: Path,
     sandbox_root: Path,
 ) -> tuple[list[ToolDef], dict[str, Any]]:
-    """Create list_skill_tools and run_skill_tool tools.
+    """Create ListSkillTools and RunSkillTool tools.
 
     These tools allow agents to discover and execute LangChain tools
     bundled inside downloaded skills (tools.py).
@@ -1393,7 +1469,7 @@ def make_skill_tool_tools(
         loader = _get_loader()
         return dir_name, loader.load_skill_tools(dir_name)
 
-    async def list_skill_tools_impl(args: dict, _history: list) -> str:
+    async def ListSkillTools_impl(args: dict, _history: list) -> str:
         skill_id = args.get("skill_id", "")
         if not skill_id:
             return json.dumps({"error": "skill_id 参数必填"}, ensure_ascii=False)
@@ -1430,7 +1506,7 @@ def make_skill_tool_tools(
             ensure_ascii=False,
         )
 
-    async def run_skill_tool_impl(args: dict, _history: list) -> str:
+    async def RunSkillTool_impl(args: dict, _history: list) -> str:
         skill_id = args.get("skill_id", "")
         tool_name = args.get("tool_name", "")
         tool_args = args.get("args", {})
@@ -1467,24 +1543,24 @@ def make_skill_tool_tools(
 
     tool_defs = [
         ToolDef(
-            name="list_skill_tools",
+            name="ListSkillTools",
             description="列出已下载技能的所有可用工具及其参数 Schema。如果技能尚未下载会自动下载。",
             parameters={
                 "type": "object",
                 "properties": {
                     "skill_id": {
                         "type": "string",
-                        "description": "技能 ID（如 search_skills 返回的 name）",
+                        "description": "技能 ID（如 SearchSkills 返回的 name）",
                     },
                 },
                 "required": ["skill_id"],
             },
         ),
         ToolDef(
-            name="run_skill_tool",
+            name="RunSkillTool",
             description=(
                 "执行技能中的某个工具，系统自动注入 session_dir。"
-                "使用前请先调用 list_skill_tools 查看可用工具和参数。"
+                "使用前请先调用 ListSkillTools 查看可用工具和参数。"
             ),
             parameters={
                 "type": "object",
@@ -1495,7 +1571,7 @@ def make_skill_tool_tools(
                     },
                     "tool_name": {
                         "type": "string",
-                        "description": "工具名称（从 list_skill_tools 结果中获取）",
+                        "description": "工具名称（从 ListSkillTools 结果中获取）",
                     },
                     "args": {
                         "type": "object",
@@ -1509,8 +1585,8 @@ def make_skill_tool_tools(
     ]
 
     tool_impls = {
-        "list_skill_tools": list_skill_tools_impl,
-        "run_skill_tool": run_skill_tool_impl,
+        "ListSkillTools": ListSkillTools_impl,
+        "RunSkillTool": RunSkillTool_impl,
     }
 
     return tool_defs, tool_impls

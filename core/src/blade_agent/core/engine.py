@@ -273,7 +273,7 @@ class Engine:
         self._session_modes[session_id] = "planning"
         emit(self._event_handler, "planning:enter", session_id)
 
-    async def exit_planning_mode(self, session_id: str) -> dict:
+    async def exit_planning_mode(self, session_id: str, *, plan_index: int = 0) -> dict:
         """Exit planning mode: sync tasks from PLAN.yaml, compress planning phase."""
         session_dir = self._workspace / session_id
         sandbox = session_dir
@@ -282,6 +282,40 @@ class Engine:
         task_tracker = self._get_task_tracker(session_id)
         plan_file = sandbox / "PLAN.yaml"
         plan_yaml = plan_file.read_text(encoding="utf-8") if plan_file.exists() else ""
+
+        # Rewrite PLAN.yaml to single-plan format if it uses the plans list
+        if plan_yaml.strip():
+            try:
+                plan_data = yaml.safe_load(plan_yaml)
+                if isinstance(plan_data, dict) and isinstance(
+                    plan_data.get("plans"), list
+                ):
+                    plans = plan_data["plans"]
+                    if plans:
+                        idx = plan_index if 0 <= plan_index < len(plans) else 0
+                        selected = plans[idx]
+                        if (
+                            isinstance(selected, dict)
+                            and isinstance(selected.get("steps"), list)
+                            and selected["steps"]
+                        ):
+                            final_data = {
+                                "title": plan_data.get("title", ""),
+                                "objective": plan_data.get("objective", ""),
+                                "steps": selected["steps"],
+                            }
+                            if plan_data.get("notes"):
+                                final_data["notes"] = plan_data["notes"]
+                            errors = validate_plan_yaml(final_data)
+                            if not errors:
+                                plan_yaml = yaml.dump(
+                                    final_data,
+                                    allow_unicode=True,
+                                    default_flow_style=False,
+                                )
+                                plan_file.write_text(plan_yaml, encoding="utf-8")
+            except (yaml.YAMLError, TypeError, AttributeError):
+                pass  # Will be caught by validate_plan_yaml below
 
         task_count = 0
         sync_error: str | None = None
@@ -301,7 +335,7 @@ class Engine:
             else:
                 # Direct creation
                 try:
-                    task_tracker.load_from_plan_yaml(plan_yaml)
+                    task_tracker.load_from_plan_yaml(plan_yaml, plan_index=plan_index)
                     emit(
                         self._event_handler,
                         "task:synced",
@@ -488,6 +522,7 @@ class Engine:
                     conversation_log=conv_log,
                     task_tracker=task_tracker,
                     bg_manager=bg_manager,
+                    max_turns=self._config.max_turns,
                 )
                 task_defs, task_impls = make_task_tools(
                     task_tracker,
@@ -533,7 +568,7 @@ class Engine:
                 system_prompt,
                 history,
                 all_tool_defs,
-                max_turns=50,
+                max_turns=self._config.max_turns,
                 builtin_tools=all_builtins,
                 event_handler=self._event_handler,
                 session_id=session_id,

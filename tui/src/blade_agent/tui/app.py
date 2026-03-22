@@ -99,9 +99,16 @@ class AgentApp(App):
         if self._status_bar:
             self._status_bar.session_id = self._session_id
             self._status_bar.model_name = self.engine.model
+        connected, remote_count = self.engine._registry.check_remote()
+        local_count = self.engine._registry.count
+        if connected:
+            registry_status = f"registry: ✓ ({remote_count} skills)"
+        elif local_count:
+            registry_status = f"registry: ✗ offline  |  local skills: {local_count}"
+        else:
+            registry_status = "registry: ✗ offline"
         self._add_notice(
-            f"Agent CLI  |  model: {self.engine.model}  |  "
-            f"skills: {self.engine._registry.count}"
+            f"Agent CLI  |  model: {self.engine.model}  |  {registry_status}"
         )
         self._add_notice("Type a message to chat, or /help for commands.")
         if self._prompt_input:

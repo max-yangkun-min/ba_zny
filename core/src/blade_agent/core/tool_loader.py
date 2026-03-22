@@ -42,12 +42,37 @@ def find_tools_py(search_dirs: list[Path], skill_dir_name: str) -> Path | None:
     return None
 
 
+def _clear_conflicting_modules(pkg_dir: Path) -> None:
+    """Remove sub-package names from sys.modules to avoid cross-skill conflicts.
+
+    Skills often bundle common sub-packages (``scripts/``, ``_common/``) that
+    share names across skills.  Python caches the first package imported;
+    subsequent skills would then fail.  We scan the *entire* skill directory
+    tree for ``__init__.py`` markers and clear all matching top-level names
+    from ``sys.modules`` so each skill gets a fresh import.
+    """
+    conflict_names: set[str] = set()
+    for init_py in pkg_dir.rglob("__init__.py"):
+        pkg_name = init_py.parent.name
+        if pkg_name and init_py.parent != pkg_dir:
+            conflict_names.add(pkg_name)
+    # Remove matching entries from sys.modules
+    for name in conflict_names:
+        to_remove = [k for k in sys.modules if k == name or k.startswith(f"{name}.")]
+        for k in to_remove:
+            del sys.modules[k]
+
+
 def load_langchain_tools(
     tools_py: Path, skill_dir_name: str, pkg_prefix: str = "_skill_pkg_"
 ) -> list[Any]:
     """Import tools.py and return LangChain tool objects."""
     pkg_dir = tools_py.parent
     pkg_name = f"{pkg_prefix}{skill_dir_name.replace('-', '_')}"
+
+    # Clear sub-packages (e.g. ``scripts``) cached from previously loaded
+    # skills so this skill's own ``scripts/`` is imported fresh.
+    _clear_conflicting_modules(pkg_dir)
 
     if pkg_name not in sys.modules:
         pkg_mod = types.ModuleType(pkg_name)

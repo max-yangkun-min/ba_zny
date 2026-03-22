@@ -54,6 +54,27 @@ def test_validate_plan_yaml_allows_empty_children_for_leaf():
     assert validate_plan_yaml(data) == []
 
 
+def test_validate_plan_yaml_accepts_dual_plan_format():
+    data = {
+        "title": "Dual plan",
+        "objective": "Compare alternatives",
+        "plans": [
+            {
+                "name": "方案 A",
+                "description": "技能驱动",
+                "steps": [{"label": "Step A"}],
+            },
+            {
+                "name": "方案 B",
+                "description": "自主规划",
+                "steps": [{"label": "Step B"}],
+            },
+        ],
+    }
+
+    assert validate_plan_yaml(data) == []
+
+
 @pytest.mark.parametrize(
     ("data", "expected"),
     [
@@ -125,6 +146,29 @@ def test_load_from_plan_yaml_parses_nested_dependencies():
     assert tasks[4].goal == "Prepare battlecards"
     assert tasks[4].depends_on == ["task-4"]
     assert tasks[4].number == "2.1"
+
+
+def test_load_from_plan_yaml_supports_dual_plan_format():
+    tracker = TaskTracker()
+    tasks = tracker.load_from_plan_yaml(
+        """\
+title: Dual plan
+objective: Compare alternatives
+plans:
+  - name: 方案 A
+    description: 技能驱动
+    steps:
+      - label: Step A1
+      - label: Step A2
+  - name: 方案 B
+    description: 自主规划
+    steps:
+      - label: Step B1
+"""
+    )
+
+    assert [task.goal for task in tasks] == ["Step A1", "Step A2"]
+    assert tasks[1].depends_on == ["task-1"]
 
 
 def test_load_from_plan_yaml_raises_on_yaml_syntax_error():

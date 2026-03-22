@@ -218,6 +218,11 @@ def _build_request_kwargs(
     elif compat.thinking_request_format == "openai_reasoning_effort":
         kwargs["reasoning_effort"] = "medium"
 
+    if profile.provider_order and "openrouter.ai" in (profile.api_base or "").lower():
+        extra_body["provider"] = {
+            "order": profile.provider_order,
+        }
+
     request_options: dict[str, Any] = {}
     if extra_body:
         request_options["extra_body"] = extra_body

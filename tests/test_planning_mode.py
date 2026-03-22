@@ -491,6 +491,47 @@ steps:
         data = json.loads(result)
         assert data["status"] == "awaiting_confirmation"
         assert "Step 1" in data["plan"]
+        assert data["plans"] == [
+            {"name": "Exit plan", "description": "Return plan content"}
+        ]
+
+    @pytest.mark.asyncio
+    async def test_exit_plan_mode_returns_plan_options(self, tmp_path):
+        """ExitPlanMode returns all plan options for dual-plan PLAN.yaml."""
+        from blade_agent.core.executor.tools import make_planning_tools
+        from blade_agent.core.skill_registry import SkillRegistry
+
+        skills_dir = tmp_path / "skills"
+        skills_dir.mkdir()
+        sandbox = tmp_path / "sandbox"
+        sandbox.mkdir()
+        (sandbox / "PLAN.yaml").write_text(
+            """\
+title: Exit plan
+objective: Return plan options
+plans:
+  - name: 方案 A
+    description: 技能驱动
+    steps:
+      - label: Step 1
+  - name: 方案 B
+    description: 自主规划
+    steps:
+      - label: Step 2
+""",
+            encoding="utf-8",
+        )
+
+        registry = SkillRegistry(skills_dir)
+        _, impls = make_planning_tools(registry, skills_dir, sandbox)
+
+        result = await impls["ExitPlanMode"]({}, [])
+        data = json.loads(result)
+        assert data["status"] == "awaiting_confirmation"
+        assert data["plans"] == [
+            {"name": "方案 A", "description": "技能驱动"},
+            {"name": "方案 B", "description": "自主规划"},
+        ]
 
     @pytest.mark.asyncio
     async def test_exit_plan_mode_no_plan(self, tmp_path):
@@ -510,6 +551,7 @@ steps:
         data = json.loads(result)
         assert data["status"] == "awaiting_confirmation"
         assert "未找到" in data["plan"]
+        assert data["plans"] == []
 
 
 # ---------------------------------------------------------------------------

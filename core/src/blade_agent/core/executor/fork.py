@@ -28,10 +28,7 @@ from .tools import (
 if TYPE_CHECKING:
     from ..session import ConversationLog
 
-MAX_FORK_DEPTH = 3
-
-
-_FILTERED_TOOLS = {"plan", "confirm_plan", "AskUserQuestion"}
+_FILTERED_TOOLS = {"plan", "confirm_plan", "ExitPlanMode", "AskUserQuestion"}
 
 
 def _dump_tool_results_to_files(
@@ -137,8 +134,6 @@ def make_fork_impl(
     mcp_registry: McpRegistry,
     skills_path: Path,
     sandbox_root: Path,
-    depth: int = 0,
-    current_skill_dir: str | None = None,
     event_handler: EventHandler | None = None,
     session_id: str = "",
     session_path: str = "",
@@ -146,6 +141,7 @@ def make_fork_impl(
     conversation_log: ConversationLog | None = None,
     task_tracker: TaskTracker | None = None,
     bg_manager: BackgroundManager | None = None,
+    max_turns: int = 100,
 ) -> tuple[ToolDef, Any]:
     """Create fork tool definition and implementation."""
 
@@ -154,17 +150,11 @@ def make_fork_impl(
         task = args.get("task", "")
         fork_loop_name = f"{skill_id}:{uuid.uuid4().hex[:6]}"
 
-        if depth >= MAX_FORK_DEPTH:
-            return f"[FORK] Max depth ({MAX_FORK_DEPTH}) reached."
-
         # Materialize skill into session dir (copy local or download remote)
         skills_dir = sandbox_root / ".agent" / "skills"
         skill_meta = registry.resolve_skill(skill_id, skills_dir)
         if not skill_meta:
             return f"Skill '{skill_id}' not found."
-
-        if skill_meta.dir_name == current_skill_dir:
-            return f"[FORK] Cannot fork yourself ('{skill_id}')."
 
         emit(event_handler, "skill:start", session_id, skill_id=skill_id, task=task)
 
@@ -193,24 +183,6 @@ def make_fork_impl(
             await mcp_client.connect(mcp_url)
             mcp_tool_defs = mcp_client.list_tools()
 
-        # Child gets recursive fork + builtins + task + bg tools
-        child_fork_def, child_fork_impl = make_fork_impl(
-            profile,
-            registry,
-            mcp_registry,
-            skills_path,
-            sandbox_root,
-            depth=depth + 1,
-            current_skill_dir=skill_meta.dir_name,
-            event_handler=event_handler,
-            session_id=session_id,
-            session_path=child_session_path,
-            session_name=session_name,
-            conversation_log=child_log,
-            task_tracker=task_tracker,
-            bg_manager=bg_manager,
-        )
-
         builtin_defs, builtin_impls = make_builtin_tools(
             skills_path,
             sandbox_root,
@@ -223,10 +195,8 @@ def make_fork_impl(
             skills_path,
             sandbox_root,
         )
-        all_tool_defs = (
-            mcp_tool_defs + [child_fork_def] + skill_tool_defs + builtin_defs
-        )
-        all_builtins = {**builtin_impls, "Agent": child_fork_impl, **skill_tool_impls}
+        all_tool_defs = mcp_tool_defs + skill_tool_defs + builtin_defs
+        all_builtins = {**builtin_impls, **skill_tool_impls}
 
         # Register task tools if tracker available
         if task_tracker:
@@ -300,7 +270,7 @@ def make_fork_impl(
                 CHILD_SYSTEM_PROMPT,
                 child_messages,
                 all_tool_defs,
-                max_turns=20,
+                max_turns=max_turns,
                 builtin_tools=all_builtins,
                 mcp_client=mcp_client,
                 event_handler=event_handler,

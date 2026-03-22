@@ -18,7 +18,7 @@ TOOL_NAME_MAP: dict[str, str] = {
     "Read": "读取文件",
     "Write": "写入文件",
     "Edit": "编辑文件",
-    "Agent": "调用技能",
+    "Agent": "派生智能体",
     "AskUserQuestion": "提问用户",
     "TaskCreate": "创建任务",
     "TaskUpdate": "更新任务",

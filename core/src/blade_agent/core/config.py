@@ -46,6 +46,7 @@ class LLMProfile:
     api_key: str = ""
     extra_headers: dict[str, str] = field(default_factory=dict)
     drop_params: bool = False
+    provider_order: list[str] = field(default_factory=list)
 
 
 class EngineConfig(BaseSettings):
@@ -67,16 +68,30 @@ class EngineConfig(BaseSettings):
         default="",
         validation_alias=AliasChoices("HELICONE_API_KEY", "helicone_api_key"),
     )
+    provider_order: str = Field(
+        default="",
+        validation_alias=AliasChoices("PROVIDER_ORDER", "provider_order"),
+    )
+    max_turns: int = Field(
+        default=100,
+        validation_alias=AliasChoices("MAX_TURNS", "max_turns"),
+    )
 
     def create_profile(self) -> LLMProfile:
         """Create an LLMProfile from this config."""
         headers: dict[str, str] = {}
         if self.helicone_api_key:
             headers["Helicone-Auth"] = f"Bearer {self.helicone_api_key}"
+        provider_list = (
+            [p.strip() for p in self.provider_order.split(",") if p.strip()]
+            if self.provider_order
+            else []
+        )
         return LLMProfile(
             model=self.model,
             api_base=self.base_url,
             api_key=self.api_key,
             extra_headers=headers,
             drop_params=self.drop_params,
+            provider_order=provider_list,
         )
