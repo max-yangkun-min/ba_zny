@@ -32,9 +32,14 @@ class AssistantMessage(Markdown):
     }
     """
 
-    def __init__(self) -> None:
+    def __init__(self, color: str | None = None) -> None:
         super().__init__("")
         self._buffer = ""
+        self._color = color
+
+    def on_mount(self) -> None:
+        if self._color:
+            self.styles.color = self._color
 
     def append_text(self, text: str) -> None:
         self._buffer += text
@@ -92,16 +97,26 @@ class ToolCallBlock(Collapsible):
     }
     """
 
-    def __init__(self, tool_name: str, args_summary: str = "") -> None:
+    def __init__(
+        self,
+        tool_name: str,
+        args_summary: str = "",
+        color: str | None = None,
+    ) -> None:
         title = f"[tool] {tool_name}"
         if args_summary:
             title += f"  {args_summary}"
         super().__init__(title=title, collapsed=True)
         self._tool_name = tool_name
         self._args = args_summary
+        self._color = color
         self._result_preview: str | None = None
         self._result_widget: Static | None = None
         self._pending_result: str | None = None
+
+    def on_mount(self) -> None:
+        if self._color:
+            self._title.styles.color = self._color
 
     def compose(self) -> ComposeResult:
         yield self._title
@@ -156,9 +171,21 @@ class SystemNotice(Static):
     }
     """
 
-    def __init__(self, text: str, severity: str = "info") -> None:
-        super().__init__(text)
-        if severity == "error":
-            self.add_class("error")
-        elif severity == "success":
-            self.add_class("success")
+    def __init__(
+        self,
+        text: str,
+        severity: str = "info",
+        color: str | None = None,
+    ) -> None:
+        if color:
+            # Rich markup 嵌入颜色，绕过 CSS $text-muted 覆盖问题。
+            # 先转义文本中的 [...] 防止被 Rich 解析为样式标签。
+            from rich.markup import escape
+
+            super().__init__(f"[{color}]{escape(text)}[/{color}]")
+        else:
+            super().__init__(text)
+            if severity == "error":
+                self.add_class("error")
+            elif severity == "success":
+                self.add_class("success")

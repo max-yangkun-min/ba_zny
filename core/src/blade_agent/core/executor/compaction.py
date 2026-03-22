@@ -252,6 +252,7 @@ async def compact(
     *,
     session_path: str = "",
     session_name: str = "",
+    loop_name: str = "root",
 ) -> CompactionResult | None:
     if settings is None:
         settings = CompactionSettings()
@@ -267,6 +268,7 @@ async def compact(
         session_id,
         estimated_tokens=context_tokens,
         threshold=threshold,
+        loop_name=loop_name,
     )
 
     system_start = 1 if history and history[0].get("role") == "system" else 0
@@ -323,6 +325,7 @@ async def compact(
         before_tokens=context_tokens,
         after_tokens=len(summary) // 4,
         summary_len=len(summary),
+        loop_name=loop_name,
     )
     return result
 

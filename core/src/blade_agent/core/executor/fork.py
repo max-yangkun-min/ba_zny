@@ -156,7 +156,14 @@ def make_fork_impl(
         if not skill_meta:
             return f"Skill '{skill_id}' not found."
 
-        emit(event_handler, "skill:start", session_id, skill_id=skill_id, task=task)
+        emit(
+            event_handler,
+            "skill:start",
+            session_id,
+            skill_id=skill_id,
+            task=task,
+            loop_name=fork_loop_name,
+        )
 
         child_session_path = f"{session_path}/skill:{skill_meta.dir_name}"
         agent_id = f"fork-{skill_meta.dir_name}-{uuid.uuid4().hex[:6]}"
@@ -204,6 +211,7 @@ def make_fork_impl(
                 task_tracker,
                 event_handler=event_handler,
                 session_id=session_id,
+                loop_name=fork_loop_name,
             )
             all_tool_defs.extend(task_defs)
             all_builtins.update(task_impls)
@@ -215,6 +223,7 @@ def make_fork_impl(
                 event_handler=event_handler,
                 session_id=session_id,
                 cwd=str(sandbox_root),
+                loop_name=fork_loop_name,
             )
             all_tool_defs.extend(bash_defs)
             all_builtins.update(bash_impls)
@@ -290,6 +299,7 @@ def make_fork_impl(
                 skill_id=skill_id,
                 ok=True,
                 duration_ms=duration_ms,
+                loop_name=fork_loop_name,
             )
             return output
         except Exception as e:
@@ -302,6 +312,7 @@ def make_fork_impl(
                 ok=False,
                 duration_ms=duration_ms,
                 error=str(e),
+                loop_name=fork_loop_name,
             )
             return f"[FORK] '{skill_id}' failed: {e}"
         finally:

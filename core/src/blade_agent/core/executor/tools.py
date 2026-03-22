@@ -362,6 +362,7 @@ def make_task_tools(
     task_tracker: TaskTracker,
     event_handler: EventHandler | None = None,
     session_id: str = "",
+    loop_name: str = "root",
 ) -> tuple[list[ToolDef], dict[str, Any]]:
     """Create task management tool definitions and implementations."""
 
@@ -378,6 +379,7 @@ def make_task_tools(
             task_id=task.id,
             goal=goal,
             tasks=task_tracker.to_dict(),
+            loop_name=loop_name,
         )
         return f"Task '{task.id}' created: {goal}\n\n{task_tracker.format_status()}"
 
@@ -405,6 +407,7 @@ def make_task_tools(
             task_id=task_id,
             status=status_str,
             tasks=task_tracker.to_dict(),
+            loop_name=loop_name,
         )
         return f"{msg}\n\n{task_tracker.format_status()}"
 
@@ -472,6 +475,7 @@ def make_bash_tools(
     event_handler: EventHandler | None = None,
     session_id: str = "",
     cwd: str = "",
+    loop_name: str = "root",
 ) -> tuple[list[ToolDef], dict[str, Any]]:
     """Create Bash, TaskOutput, and TaskStop tool definitions and implementations."""
 
@@ -495,6 +499,7 @@ def make_bash_tools(
                 task_id=tid,
                 command=command,
                 description=description,
+                loop_name=loop_name,
             )
             return json.dumps(
                 {

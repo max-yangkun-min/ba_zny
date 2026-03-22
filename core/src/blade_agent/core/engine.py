@@ -528,12 +528,14 @@ class Engine:
                     task_tracker,
                     event_handler=self._event_handler,
                     session_id=session_id,
+                    loop_name="root",
                 )
                 bash_defs, bash_impls = make_bash_tools(
                     bg_manager,
                     event_handler=self._event_handler,
                     session_id=session_id,
                     cwd=str(session_dir),
+                    loop_name="root",
                 )
                 skill_defs, skill_impls = make_skill_search_tools(self._registry)
                 skill_tool_defs, skill_tool_impls = make_skill_tool_tools(

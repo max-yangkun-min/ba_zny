@@ -7,6 +7,8 @@ import json
 import logging
 import os
 import time
+from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +21,12 @@ from blade_agent.core import Engine
 from blade_agent.core.config import EngineConfig
 
 from .commands import COMMANDS
-from .event_bridge import AgentEvent, TextualEventBridge, display_tool_name
+from .event_bridge import (
+    AgentEvent,
+    LoopColorMap,
+    TextualEventBridge,
+    display_tool_name,
+)
 from .event_logger import EventFileLogger, MultiEventHandler
 from .widgets.chat_view import ChatView
 from .widgets.ask_user import AskUserQuestionWidget
@@ -38,6 +45,17 @@ def _fmt_ms(ms: int) -> str:
     if ms < 1000:
         return f"{ms}ms"
     return f"{ms / 1000:.1f}s"
+
+
+@dataclass
+class _LoopRenderState:
+    assistant_msg: AssistantMessage | None = None
+    stream_buffer: str = ""
+    thinking_block: ThinkingBlock | None = None
+    tool_blocks: dict[str, ToolCallBlock] = field(default_factory=dict)
+    tool_call_index: dict[int, ToolCallBlock] = field(default_factory=dict)
+    last_flush_time: float = 0.0
+    flush_pending: bool = False
 
 
 class AgentApp(App):
@@ -69,15 +87,11 @@ class AgentApp(App):
         self._chat_view: ChatView | None = None
         self._prompt_input: PromptInput | None = None
         self._status_bar: StatusBar | None = None
-        self._current_assistant_msg: AssistantMessage | None = None
-        self._current_tool_blocks: dict[str, ToolCallBlock] = {}
-        self._tool_call_index: dict[int, ToolCallBlock] = {}
+        self._loop_colors = LoopColorMap()
+        self._loop_states: dict[str, _LoopRenderState] = {}
+        self._active_loop = "root"
         self._is_running = False
         self._last_ctrl_c = 0.0
-        self._stream_buffer = ""
-        self._current_thinking_block: ThinkingBlock | None = None
-        self._last_flush_time = 0.0
-        self._flush_pending = False
         self._turn_starts: dict[str, float] = {}
         self._worker_loop: asyncio.AbstractEventLoop | None = None
         self._pending_ask_questions: list[dict] | None = None  # AskUserQuestion data
@@ -130,7 +144,7 @@ class AgentApp(App):
             status = p.get("status", "completed")
             pause_tool = p.get("pause_tool")
             self._add_notice(f"Done ({status}, {dur})", "success")
-            self._finalize_assistant_message()
+            self._finalize_all_loop_states()
             # Prepare interactive widget data before _set_running clears focus
             ask_questions = None
             ask_context = ""
@@ -168,48 +182,80 @@ class AgentApp(App):
                 )
 
         elif ev_type == "loop:turn":
-            # Finalize previous turn's assistant message so that next turn's
-            # text creates a new widget *after* the previous tool call blocks.
-            self._finalize_assistant_message()
-            loop_name = p.get("loop_name", "")
+            # Finalize this loop's own previous turn state so that the next
+            # turn's text creates a new widget *after* the previous tool call
+            # blocks.  Do NOT finalize a different loop — it may still be
+            # streaming concurrently.
+            loop_name = p.get("loop_name", self._active_loop) or "root"
+            color = self._loop_colors.get(loop_name)
+            self._finalize_loop_state(loop_name)
+            self._active_loop = loop_name
+            self._get_loop_state(loop_name)
             turn = p.get("turn", 0)
             if self.verbose:
                 self._turn_starts[loop_name] = time.monotonic()
-            self._add_notice(f"--- {loop_name}:{turn} ---")
+            self._add_notice(f"--- {loop_name}:{turn} ---", color=color)
 
         elif ev_type == "skill:start":
-            self._add_notice(f"[skill] Starting: {p.get('skill_id', '')}")
+            loop_name = p.get("loop_name", self._active_loop) or "root"
+            color = self._loop_colors.get(loop_name)
+            self._get_loop_state(loop_name)
+            self._add_notice(f"[skill] Starting: {p.get('skill_id', '')}", color=color)
         elif ev_type == "skill:end":
-            name = p.get("skill_id", "")
+            loop_name = p.get("loop_name", self._active_loop) or "root"
+            color = self._loop_colors.get(loop_name)
             dur = _fmt_ms(p.get("duration_ms", 0))
             ok = p.get("ok")
-            result = "ok" if ok else "FAILED"
             severity = "success" if ok else "error"
-            self._add_notice(f"[skill] {name} -> {result} ({dur})", severity)
+            self._finalize_loop_state(loop_name)
+            self._add_notice(
+                f"--- {loop_name} {'完成' if ok else '失败'} ({dur}) ---",
+                severity,
+                color=color,
+            )
+            self._loop_states.pop(loop_name, None)
+            if self._active_loop == loop_name:
+                self._active_loop = "root"
 
         elif ev_type == "system:compaction:start":
+            loop_name = p.get("loop_name", self._active_loop) or "root"
+            self._get_loop_state(loop_name)
+            color = self._loop_colors.get(loop_name)
             tokens = p.get("estimated_tokens", 0)
-            self._add_notice(f"[compaction] Triggered at ~{tokens:,} tokens")
+            self._add_notice(
+                f"[compaction] Triggered at ~{tokens:,} tokens", color=color
+            )
         elif ev_type == "system:compaction:end":
+            loop_name = p.get("loop_name", self._active_loop) or "root"
+            self._get_loop_state(loop_name)
+            color = self._loop_colors.get(loop_name)
             before = p.get("before_tokens", 0)
             after = p.get("after_tokens", 0)
-            self._add_notice(f"[compaction] {before:,} -> ~{after:,} tokens")
+            self._add_notice(
+                f"[compaction] {before:,} -> ~{after:,} tokens", color=color
+            )
 
         elif ev_type == "llm:tool_call:created":
-            self._flush_stream_buffer()
+            loop_name = p.get("loop_name", self._active_loop) or "root"
+            state = self._get_loop_state(loop_name)
+            color = self._loop_colors.get(loop_name)
+            self._flush_stream_buffer(loop_name)
             fn = p.get("function", {})
             tool_name = fn.get("name", "")
             display_name = display_tool_name(tool_name)
             index = p.get("index", 0)
-            block = ToolCallBlock(display_name)
+            block = ToolCallBlock(display_name, color=color)
             # Store by index so llm:response:done can update with full args
-            self._tool_call_index[index] = block
-            self._current_tool_blocks[f"_idx_{index}"] = block
+            state.tool_call_index[index] = block
+            state.tool_blocks[f"_idx_{index}"] = block
             if self._chat_view:
                 self._chat_view.mount(block)
                 self._chat_view.auto_scroll_to_bottom()
 
         elif ev_type == "llm:response:done":
+            loop_name = p.get("loop_name", self._active_loop) or "root"
+            state = self._get_loop_state(loop_name)
+            color = self._loop_colors.get(loop_name)
             tool_calls = p.get("tool_calls", [])
             # Track AskUserQuestion args for display at chat:end
             for tc in tool_calls:
@@ -229,18 +275,18 @@ class AgentApp(App):
                 display_name = display_tool_name(name)
                 tc_id = tc.get("id", "")
                 args = fn.get("arguments", "")
-                block = self._tool_call_index.get(i)
+                block = state.tool_call_index.get(i)
                 if not block:
                     # Fallback: create block if llm:tool_call:created was missed
-                    self._flush_stream_buffer()
-                    block = ToolCallBlock(display_name)
+                    self._flush_stream_buffer(loop_name)
+                    block = ToolCallBlock(display_name, color=color)
                     if self._chat_view:
                         self._chat_view.mount(block)
                         self._chat_view.auto_scroll_to_bottom()
                 block.set_args(args)
                 # Remap: remove index key, add by tool_call_id
-                self._current_tool_blocks.pop(f"_idx_{i}", None)
-                self._current_tool_blocks[tc_id] = block
+                state.tool_blocks.pop(f"_idx_{i}", None)
+                state.tool_blocks[tc_id] = block
 
             if self.verbose:
                 usage = p.get("usage", {})
@@ -248,16 +294,17 @@ class AgentApp(App):
                     prompt_t = usage.get("prompt_tokens", 0)
                     comp_t = usage.get("completion_tokens", 0)
                     total_t = usage.get("total_tokens", 0)
-                    loop_name = p.get("loop_name", "")
                     turn_start = self._turn_starts.pop(loop_name, 0)
                     elapsed = time.monotonic() - turn_start if turn_start else 0
                     parts = [f"in={prompt_t}", f"out={comp_t}", f"total={total_t}"]
                     if elapsed > 0:
                         parts.append(f"time={_fmt_ms(int(elapsed * 1000))}")
-                    self._add_notice(f"[tokens] {' | '.join(parts)}")
-            self._tool_call_index.clear()
+                    self._add_notice(f"[tokens] {' | '.join(parts)}", color=color)
+            state.tool_call_index.clear()
 
         elif ev_type == "tool:result:done":
+            loop_name = p.get("loop_name", self._active_loop) or "root"
+            state = self._get_loop_state(loop_name)
             tc_id = p.get("tool_call_id", "")
             content = p.get("content", "")
             result = (
@@ -265,91 +312,144 @@ class AgentApp(App):
                 if self.verbose
                 else (content[:500] + "..." if len(content) > 500 else content)
             )
-            block = self._current_tool_blocks.get(tc_id)
+            block = state.tool_blocks.get(tc_id)
             if block:
                 block.set_result(result)
 
         elif ev_type == "llm:thinking:delta":
+            loop_name = p.get("loop_name", self._active_loop) or "root"
             text = p.get("content", "")
             if text:
-                self._handle_reasoning_chunk(text)
+                self._handle_reasoning_chunk(loop_name, text)
 
         elif ev_type == "llm:content:delta":
+            loop_name = p.get("loop_name", self._active_loop) or "root"
             text = p.get("content", "")
             if text:
-                self._flush_reasoning_buffer()
-                self._handle_stream_chunk(text)
+                self._flush_reasoning_buffer(loop_name)
+                self._handle_stream_chunk(loop_name, text)
 
         elif ev_type == "llm:content:done":
-            self._flush_reasoning_buffer()
-            self._flush_stream_buffer()
+            loop_name = p.get("loop_name", self._active_loop) or "root"
+            self._flush_reasoning_buffer(loop_name)
+            self._flush_stream_buffer(loop_name)
 
         elif ev_type == "bg:started":
+            loop_name = p.get("loop_name", self._active_loop) or "root"
+            self._get_loop_state(loop_name)
+            color = self._loop_colors.get(loop_name)
             tid = p.get("task_id", "")
             command = p.get("command", "")
-            self._add_notice(f"[bg] Started: {tid} ({command})")
+            self._add_notice(f"[bg] Started: {tid} ({command})", color=color)
             if self._status_bar:
                 self._status_bar.bg_count += 1
 
         elif ev_type == "bg:tasks_completed":
+            loop_name = p.get("loop_name", self._active_loop) or "root"
+            self._get_loop_state(loop_name)
+            color = self._loop_colors.get(loop_name)
             task_ids = p.get("task_ids", [])
             count = p.get("count", 0)
             self._add_notice(
-                f"[bg] {count} task(s) completed: {', '.join(task_ids)}", "success"
+                f"[bg] {count} task(s) completed: {', '.join(task_ids)}",
+                "success",
+                color=color,
             )
             if self._status_bar:
                 self._status_bar.bg_count = max(0, self._status_bar.bg_count - count)
 
         elif ev_type == "task:updated":
+            loop_name = p.get("loop_name", self._active_loop) or "root"
+            self._get_loop_state(loop_name)
+            color = self._loop_colors.get(loop_name)
             tasks = p.get("tasks", [])
-            self._display_task_list(tasks)
+            self._display_task_list(tasks, color=color)
 
         elif ev_type == "system:error":
-            self._add_notice(f"[ERROR] {p.get('message', '')}", "error")
+            loop_name = p.get("loop_name", self._active_loop) or "root"
+            self._get_loop_state(loop_name)
+            color = self._loop_colors.get(loop_name)
+            self._add_notice(f"[ERROR] {p.get('message', '')}", "error", color=color)
 
     # ---- Streaming text ----
 
-    def _handle_stream_chunk(self, text: str) -> None:
-        self._stream_buffer += text
-        now = time.monotonic()
-        if now - self._last_flush_time >= 0.15:
-            self._flush_stream_buffer()
-        elif not self._flush_pending:
-            self._flush_pending = True
-            self.set_timer(0.15, self._deferred_flush)
+    def _get_loop_state(self, loop_name: str) -> _LoopRenderState:
+        if loop_name not in self._loop_states:
+            self._loop_states[loop_name] = _LoopRenderState()
+        return self._loop_states[loop_name]
 
-    def _deferred_flush(self) -> None:
-        self._flush_pending = False
-        self._flush_stream_buffer()
-
-    def _flush_stream_buffer(self) -> None:
-        if not self._stream_buffer:
+    def _finalize_loop_state(self, loop_name: str) -> None:
+        state = self._loop_states.get(loop_name)
+        if not state:
             return
+        self._flush_reasoning_buffer(loop_name)
+        if state.stream_buffer:
+            self._flush_stream_buffer(loop_name)
+        if state.assistant_msg:
+            state.assistant_msg.finalize()
+            state.assistant_msg = None
+        state.tool_blocks.clear()
+        state.tool_call_index.clear()
+        state.stream_buffer = ""
+        state.last_flush_time = 0.0
+        state.flush_pending = False
 
-        if self._current_assistant_msg is None:
-            self._current_assistant_msg = AssistantMessage()
+    def _finalize_all_loop_states(self) -> None:
+        for loop_name in list(self._loop_states):
+            self._finalize_loop_state(loop_name)
+        self._loop_states.clear()
+        self._active_loop = "root"
+
+    def _handle_stream_chunk(self, loop_name: str, text: str) -> None:
+        state = self._get_loop_state(loop_name)
+        state.stream_buffer += text
+        now = time.monotonic()
+        if now - state.last_flush_time >= 0.15:
+            self._flush_stream_buffer(loop_name)
+        elif not state.flush_pending:
+            state.flush_pending = True
+            self.set_timer(0.15, partial(self._deferred_flush, loop_name))
+
+    def _deferred_flush(self, loop_name: str) -> None:
+        state = self._loop_states.get(loop_name)
+        if not state:
+            return
+        state.flush_pending = False
+        self._flush_stream_buffer(loop_name)
+
+    def _flush_stream_buffer(self, loop_name: str) -> None:
+        state = self._loop_states.get(loop_name)
+        if not state or not state.stream_buffer:
+            return
+        color = self._loop_colors.get(loop_name)
+
+        if state.assistant_msg is None:
+            state.assistant_msg = AssistantMessage(color=color)
             if self._chat_view:
-                self._chat_view.mount(self._current_assistant_msg)
+                self._chat_view.mount(state.assistant_msg)
 
-        self._current_assistant_msg.append_text(self._stream_buffer)
-        self._stream_buffer = ""
-        self._last_flush_time = time.monotonic()
+        state.assistant_msg.append_text(state.stream_buffer)
+        state.stream_buffer = ""
+        state.last_flush_time = time.monotonic()
 
         if self._chat_view:
             self._chat_view.auto_scroll_to_bottom()
 
-    def _handle_reasoning_chunk(self, text: str) -> None:
-        if self._current_thinking_block is None:
-            self._current_thinking_block = ThinkingBlock()
+    def _handle_reasoning_chunk(self, loop_name: str, text: str) -> None:
+        state = self._get_loop_state(loop_name)
+        if state.thinking_block is None:
+            state.thinking_block = ThinkingBlock()
             if self._chat_view:
-                self._chat_view.mount(self._current_thinking_block)
+                self._chat_view.mount(state.thinking_block)
                 self._chat_view.auto_scroll_to_bottom()
-        self._current_thinking_block.append_text(text)
+        state.thinking_block.append_text(text)
 
-    def _flush_reasoning_buffer(self) -> None:
-        if self._current_thinking_block is not None:
-            self._current_thinking_block.finalize()
-            self._current_thinking_block = None
+    def _flush_reasoning_buffer(self, loop_name: str) -> None:
+        state = self._loop_states.get(loop_name)
+        if not state or state.thinking_block is None:
+            return
+        state.thinking_block.finalize()
+        state.thinking_block = None
 
     def _mount_ask_widget(
         self, questions: list[dict], context: str = "", show_extras: bool = True
@@ -407,14 +507,6 @@ class AgentApp(App):
             self._add_notice("已取消。可输入反馈继续修改计划，或 /endplan 手动退出。")
         else:
             self._add_notice("已取消选择，可直接输入文字回复。")
-
-    def _finalize_assistant_message(self) -> None:
-        self._flush_reasoning_buffer()
-        if self._current_assistant_msg:
-            self._current_assistant_msg.finalize()
-            self._current_assistant_msg = None
-        self._current_tool_blocks.clear()
-        self._stream_buffer = ""
 
     # ---- Chat ----
 
@@ -705,7 +797,7 @@ class AgentApp(App):
     def _ensure_idle(self) -> None:
         """Reset to idle if still marked as running (safety net for missed chat:end)."""
         if self._is_running:
-            self._finalize_assistant_message()
+            self._finalize_all_loop_states()
             self._set_running(False)
 
     def _set_running(self, running: bool) -> None:
@@ -717,12 +809,21 @@ class AgentApp(App):
         if not running and self._prompt_input:
             self._prompt_input.focus_input()
 
-    def _add_notice(self, text: str, severity: str = "info") -> None:
+    def _add_notice(
+        self,
+        text: str,
+        severity: str = "info",
+        color: str | None = None,
+    ) -> None:
         if self._chat_view:
-            self._chat_view.mount(SystemNotice(text, severity))
+            self._chat_view.mount(SystemNotice(text, severity, color=color))
             self._chat_view.auto_scroll_to_bottom()
 
-    def _display_task_list(self, tasks: list[dict[str, Any]]) -> None:
+    def _display_task_list(
+        self,
+        tasks: list[dict[str, Any]],
+        color: str | None = None,
+    ) -> None:
         if not tasks:
             return
         icons = {
@@ -738,7 +839,7 @@ class AgentApp(App):
             goal = task.get("goal", "")
             tid = task.get("id", "")
             lines.append(f"  {icon} {tid}: {goal}")
-        self._add_notice("\n".join(lines))
+        self._add_notice("\n".join(lines), color=color)
 
 
 # ---- Single-shot mode (no TUI) ----

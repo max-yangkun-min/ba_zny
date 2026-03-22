@@ -264,7 +264,13 @@ async def agent_loop(
                 on_tool_call_created=_on_tool_call_created,
                 on_reasoning_delta=_on_reasoning_delta,
             )
-            emit(event_handler, "llm:content:done", session_id, stream_id=stream_id)
+            emit(
+                event_handler,
+                "llm:content:done",
+                session_id,
+                stream_id=stream_id,
+                loop_name=loop_name,
+            )
             history.append(assistant_msg)
             if conversation_log:
                 conversation_log.append_message(assistant_msg, loop_name=loop_name)
@@ -279,6 +285,7 @@ async def agent_loop(
                     session_id=session_id,
                     session_path=session_path,
                     session_name=session_name,
+                    loop_name=loop_name,
                 )
                 if compaction_result:
                     history = apply_compaction(history, compaction_result)
@@ -485,6 +492,7 @@ async def agent_loop(
                     session_id,
                     task_ids=task_ids,
                     count=len(completed),
+                    loop_name=loop_name,
                 )
 
         # 2. Check external follow-up messages
