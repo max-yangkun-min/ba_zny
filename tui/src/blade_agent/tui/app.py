@@ -206,11 +206,11 @@ class AgentApp(App):
             loop_name = p.get("loop_name", self._active_loop) or "root"
             color = self._loop_colors.get(loop_name)
             dur = _fmt_ms(p.get("duration_ms", 0))
-            ok = p.get("ok")
-            severity = "success" if ok else "error"
+            has_error = p.get("error")
+            severity = "error" if has_error else "success"
             self._finalize_loop_state(loop_name)
             self._add_notice(
-                f"--- {loop_name} {'完成' if ok else '失败'} ({dur}) ---",
+                f"--- {loop_name} {'失败' if has_error else '完成'} ({dur}) ---",
                 severity,
                 color=color,
             )
@@ -358,13 +358,6 @@ class AgentApp(App):
             )
             if self._status_bar:
                 self._status_bar.bg_count = max(0, self._status_bar.bg_count - count)
-
-        elif ev_type == "task:updated":
-            loop_name = p.get("loop_name", self._active_loop) or "root"
-            self._get_loop_state(loop_name)
-            color = self._loop_colors.get(loop_name)
-            tasks = p.get("tasks", [])
-            self._display_task_list(tasks, color=color)
 
         elif ev_type == "system:error":
             loop_name = p.get("loop_name", self._active_loop) or "root"
@@ -661,13 +654,8 @@ class AgentApp(App):
     def _do_plan_exit(self, session_id: str, auto_start: bool = False) -> None:
         loop = asyncio.new_event_loop()
         try:
-            result = loop.run_until_complete(self.engine.exit_planning_mode(session_id))
-            task_count = result.get("task_count", 0)
-            sync_error = result.get("sync_error")
-            msg = f"已退出规划模式。同步任务: {task_count}"
-            if sync_error:
-                msg += f"\n警告: 任务同步错误: {sync_error}"
-            self.call_from_thread(self._add_notice, msg)
+            loop.run_until_complete(self.engine.exit_planning_mode(session_id))
+            self.call_from_thread(self._add_notice, "已退出规划模式。")
 
             if auto_start:
                 # Auto-send a kickoff message to start execution
@@ -819,28 +807,6 @@ class AgentApp(App):
         if self._chat_view:
             self._chat_view.mount(SystemNotice(text, severity, color=color))
             self._chat_view.auto_scroll_to_bottom()
-
-    def _display_task_list(
-        self,
-        tasks: list[dict[str, Any]],
-        color: str | None = None,
-    ) -> None:
-        if not tasks:
-            return
-        icons = {
-            "pending": "[ ]",
-            "in_progress": "[>]",
-            "done": "[x]",
-            "failed": "[!]",
-            "skipped": "[-]",
-        }
-        lines = ["Tasks:"]
-        for task in tasks:
-            icon = icons.get(task.get("status", "pending"), "[ ]")
-            goal = task.get("goal", "")
-            tid = task.get("id", "")
-            lines.append(f"  {icon} {tid}: {goal}")
-        self._add_notice("\n".join(lines), color=color)
 
 
 # ---- Single-shot mode (no TUI) ----

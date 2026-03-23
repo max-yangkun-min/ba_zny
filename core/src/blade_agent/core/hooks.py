@@ -33,7 +33,6 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .events import EventHandler, emit
-from .executor.tasks import TaskTracker
 
 
 # ---------------------------------------------------------------------------
@@ -82,7 +81,6 @@ class HookContext:
     history: list[dict[str, Any]]
     session_id: str
     cwd: str
-    task_tracker: TaskTracker | None = None
     _event_handler: EventHandler | None = None
     _llm_caller: Callable[..., Any] | None = None
 

@@ -303,7 +303,7 @@ steps:
             [],
         )
         assert "错误" not in result
-        assert "共识别 1 个任务步骤" in result
+        assert "共识别 1 个步骤" in result
         assert "title: Valid plan" in (sandbox / "PLAN.yaml").read_text()
 
     @pytest.mark.asyncio

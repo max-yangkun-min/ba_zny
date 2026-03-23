@@ -12,11 +12,10 @@ from typing import Any
 import yaml
 
 from ..events import EventHandler, emit
-from ..llm import chat_completion
 from ..skill_registry import SkillRegistry
 from ..tool_loader import ToolDef, ToolLoader
 from .background import BackgroundManager
-from .tasks import Task, TaskStatus, TaskTracker, validate_plan_yaml
+from .tasks import validate_plan_yaml
 
 logger = logging.getLogger(__name__)
 
@@ -26,27 +25,13 @@ EXECUTOR_SYSTEM_PROMPT = """\
 ## 行为约束
 
 - 不要在开场时调用任何工具来"检查状态"，只在确实需要信息时才调用
-- 任务追踪由你负责，子智能体不创建或更新任务
-
-## 技能执行策略
-
-SearchSkills 返回的技能包含 `context` 推荐标记：
-- `context: fork`：建议通过 Agent 工具派生子智能体独立执行（适用于 code review、提交 PR 等确定性任务）
-- 无 `context` 标记：建议在当前上下文中 inline 执行，用 GetSkillContent 读取技能内容后直接按其指令操作（适用于写 PRD、需求澄清等需要与用户交互的任务）
-
-这是推荐而非强制，你可以根据实际情况自主判断。
-
-技能分为两种类型：
-- Command（组合技能）：高层流程编排，引用多个 Skill
-- Skill（原子技能）：具体执行单元
 
 ## 工作流程
 
 1. 理解用户意图
-2. 如果对于用户的意图认知不清晰，不要急着问用户，需要先充分探索 skill registry
-3. 根据技能的 context 标记决定 fork（Agent 工具）或 inline 执行
-4. 使用 TaskUpdate 追踪状态
-5. 全部完成后，汇总结果回复用户"""
+2. 如果对于用户的意图认知不清晰，不要急着问用户，需要先充分探索 skill registry（使用 SearchSkills 搜索技能）
+3. 根据任务特点决定通过 Agent 工具派生子智能体执行，或在当前上下文中用 GetSkillContent 读取技能内容后直接执行
+4. 全部完成后，汇总结果回复用户"""
 
 
 PLANNING_MODE_CONSTRAINT = """\
@@ -67,10 +52,10 @@ PLANNING_MODE_CONSTRAINT = """\
 - 如果需求不清晰，用 AskUserQuestion 向用户提问
 
 ### 阶段 2: 制定计划
-- 先用 SearchSkills 搜索相关技能，优先识别可复用的 Command 和关键 Skill
+- 先用 SearchSkills 搜索相关技能，识别可复用的技能
 - 制定两个方案，并都写入 PLAN.yaml 的 `plans` 列表中：
-  - 方案 A：基于 Command 的技能驱动方案，将组合技能拆解到尽量具体的 Skill 步骤
-  - 方案 B：基于你自身理解的自主规划方案，不受已有技能结构限制
+  - 方案 A：技能驱动方案，基于搜索到的技能拆解到尽量具体的步骤
+  - 方案 B：自主规划方案，基于你自身理解，不受已有技能结构限制
 - PLAN.yaml 必须使用 YAML，顶层字段如下：
   - title: 非空字符串
   - objective: 非空字符串
@@ -91,7 +76,7 @@ title: 新员工入职环境开通
 objective: 为 3 名后端工程师完成账号、权限与开发环境准备
 plans:
   - name: 方案 A（技能驱动）
-    description: 基于 Command 拆解到具体 Skill
+    description: 基于搜索到的技能拆解到具体步骤
     steps:
       - label: IT 环境开通
         skill: IT环境开通
@@ -102,7 +87,7 @@ plans:
               - label: 收集员工信息
               - label: 创建统一认证账号
   - name: 方案 B（自主规划）
-    description: 基于任务目标直接拆解
+    description: 基于自身理解直接拆解
     steps:
       - label: 准备账号与权限
       - label: 配置开发环境
@@ -115,24 +100,40 @@ notes:
 - 不要以其他方式询问用户是否满意计划，必须调用 ExitPlanMode"""
 
 
-CHILD_SYSTEM_PROMPT = """\
+_CHILD_FINISH_SECTION = """
+## 完成任务
+
+完成任务后，调用 FinishTask 工具提交总结。总结内容应包含：
+
+## 结论
+任务的最终结果和产出物
+
+## 用户交互
+与用户的问答记录摘要（如果有通过 AskUserQuestion 与用户交互）
+
+## 工具调用
+关键工具调用及其结果的摘要（文件读写、命令执行等）"""
+
+CHILD_SYSTEM_PROMPT = f"""\
 你是一个专注执行特定技能的子智能体。
 
 ## 行为约束
 
 - 严格按照 SKILL.md 中的指令执行被分配的任务
 - 不要偏离被分配的技能范围
-- 如果信息不足，基于已有上下文做出合理假设并继续执行，不要中断
-- 执行完成后输出清晰的结果摘要"""
+- 如果信息不足，可以通过 AskUserQuestion 向用户提问澄清需求
+- 你**必须**调用 FinishTask 工具来结束任务，纯文本输出不会结束任务
+{_CHILD_FINISH_SECTION}"""
 
-CHILD_GENERIC_SYSTEM_PROMPT = """\
+CHILD_GENERIC_SYSTEM_PROMPT = f"""\
 你是一个通用子智能体，被派生出来完成特定任务。
 
 ## 行为约束
 
 - 专注完成用户指定的任务
-- 如果信息不足，基于已有上下文做出合理假设并继续执行，不要中断
-- 执行完成后输出清晰的结果摘要"""
+- 如果信息不足，可以通过 AskUserQuestion 向用户提问澄清需求
+- 你**必须**调用 FinishTask 工具来结束任务，纯文本输出不会结束任务
+{_CHILD_FINISH_SECTION}"""
 
 
 def _resolve_path(file_path: str, sandbox_root: Path) -> Path:
@@ -153,330 +154,6 @@ def _resolve_path(file_path: str, sandbox_root: Path) -> Path:
 def _checksum(content: str) -> str:
     """MD5 checksum of file content, used for edit_file optimistic locking."""
     return hashlib.md5(content.encode("utf-8")).hexdigest()
-
-
-_SYNC_PLAN_SYSTEM = """\
-你是一个任务匹配专家。你的职责是判断 PLAN 中的每个步骤是否与已有任务语义相同。
-
-规则:
-1. 对 PLAN 中的每个步骤，判断它是否与某个已有任务描述的是同一件事
-2. 如果匹配，输出已有任务的 ID；如果不匹配（新步骤），输出空字符串
-3. 已有任务中有但 PLAN 中没有的，单独列出保留
-4. 每个已有任务最多匹配一个 PLAN 步骤
-
-请调用 submit_match_result 工具提交匹配结果。"""
-
-_SYNC_PLAN_USER = """\
-## 已有任务
-{existing_tasks}
-
-## PLAN 中的步骤（按顺序，含序号）
-{plan_steps}
-
-请分析每个 PLAN 步骤与已有任务的语义匹配关系，然后调用 submit_match_result 提交结果。"""
-
-_SYNC_MATCH_TOOL = ToolDef(
-    name="submit_match_result",
-    description="提交 PLAN 步骤与已有任务的匹配结果",
-    parameters={
-        "type": "object",
-        "properties": {
-            "plan_matches": {
-                "type": "array",
-                "description": "PLAN 中每个步骤的匹配结果，顺序与 PLAN 步骤一致",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "step_index": {
-                            "type": "integer",
-                            "description": "PLAN 步骤序号（从 0 开始）",
-                        },
-                        "matched_task_id": {
-                            "type": "string",
-                            "description": "匹配的已有任务 ID，无匹配填空字符串",
-                        },
-                    },
-                    "required": ["step_index", "matched_task_id"],
-                },
-            },
-            "kept_task_ids": {
-                "type": "array",
-                "description": "未被任何 PLAN 步骤匹配但需要保留的已有任务 ID 列表",
-                "items": {"type": "string"},
-            },
-        },
-        "required": ["plan_matches", "kept_task_ids"],
-    },
-)
-
-
-def make_sync_plan_tool(
-    task_tracker: TaskTracker,
-    profile: Any,
-    sandbox_root: Path,
-    event_handler: EventHandler | None = None,
-    session_id: str = "",
-) -> tuple[ToolDef, Any]:
-    """Create sync_plan_task tool: merges PLAN.yaml with existing tasks via LLM."""
-
-    async def sync_plan_impl(args: dict, _history: list) -> str:
-        plan_path = args.get("plan_path", "PLAN.yaml")
-        plan_file = sandbox_root / plan_path
-        if not plan_file.exists():
-            return f"错误: 未找到计划文件 {plan_path}"
-
-        plan_content = plan_file.read_text(encoding="utf-8")
-        if not plan_content.strip():
-            return "错误: 计划文件为空"
-
-        # Step 1: Parse plan structure for dependencies (reuse existing logic)
-        temp_tracker = TaskTracker()
-        try:
-            plan_tasks = temp_tracker.load_from_plan_yaml(plan_content)
-        except ValueError as exc:
-            return f"错误: PLAN.yaml 解析失败: {exc}"
-
-        # Build plan steps summary for LLM
-        plan_steps = json.dumps(
-            [
-                {"index": i, "goal": t.goal, "skills": t.skills}
-                for i, t in enumerate(plan_tasks)
-            ],
-            ensure_ascii=False,
-            indent=2,
-        )
-
-        # Build existing tasks summary
-        existing = task_tracker.tasks
-        if existing:
-            existing_json = json.dumps(
-                [
-                    {
-                        "id": t.id,
-                        "goal": t.goal,
-                        "skills": t.skills,
-                        "status": t.status.value,
-                    }
-                    for t in existing
-                ],
-                ensure_ascii=False,
-                indent=2,
-            )
-        else:
-            existing_json = "（无已有任务）"
-
-        # Step 2: Call LLM for semantic matching via function call
-        messages = [
-            {"role": "system", "content": _SYNC_PLAN_SYSTEM},
-            {
-                "role": "user",
-                "content": _SYNC_PLAN_USER.format(
-                    existing_tasks=existing_json,
-                    plan_steps=plan_steps,
-                ),
-            },
-        ]
-        resp = await chat_completion(profile, messages, tool_defs=[_SYNC_MATCH_TOOL])
-
-        # Extract match result from tool call
-        tool_calls = resp.get("tool_calls", [])
-        if not tool_calls:
-            return "错误: LLM 未返回匹配结果（未调用 submit_match_result）"
-
-        match_result = json.loads(tool_calls[0]["function"]["arguments"])
-
-        # Step 3: Build final task list using plan structure + LLM matching
-        plan_matches = match_result.get("plan_matches", [])
-        kept_task_ids = set(match_result.get("kept_task_ids", []))
-        existing_ids = {t.id for t in existing}
-
-        # Map step_index -> matched existing task ID
-        step_to_existing: dict[int, str] = {}
-        for pm in plan_matches:
-            idx = pm.get("step_index", -1)
-            matched_id = pm.get("matched_task_id", "")
-            if matched_id and matched_id in existing_ids:
-                step_to_existing[idx] = matched_id
-
-        # Build tasks from plan structure (preserving dependencies from plan)
-        # plan_tasks[i].id is temp "task-N" from temp_tracker
-        temp_to_real: dict[str, str] = {}
-        final_tasks: list[Task] = []
-
-        for i, pt in enumerate(plan_tasks):
-            if i in step_to_existing:
-                # Matched to existing task: reuse its ID
-                real_id = step_to_existing[i]
-            else:
-                # New task: assign system ID
-                real_id = task_tracker.next_id()
-            temp_to_real[pt.id] = real_id
-
-            final_tasks.append(
-                Task(
-                    id=real_id,
-                    goal=pt.goal,
-                    skills=pt.skills,
-                    depends_on=pt.depends_on,  # still uses temp IDs, resolved below
-                    number=pt.number,
-                )
-            )
-
-        # Add kept existing tasks (not matched by any plan step)
-        for t in existing:
-            if t.id in kept_task_ids and t.id not in step_to_existing.values():
-                final_tasks.append(
-                    Task(
-                        id=t.id,
-                        goal=t.goal,
-                        skills=t.skills,
-                        depends_on=t.depends_on,
-                        number=t.number,
-                    )
-                )
-
-        # Resolve temp IDs in depends_on
-        for task in final_tasks:
-            task.depends_on = [temp_to_real.get(dep, dep) for dep in task.depends_on]
-
-        # Apply to tracker (preserves status of existing tasks)
-        task_tracker.replace_tasks(final_tasks)
-
-        emit(event_handler, "task:synced", session_id, tasks=task_tracker.to_dict())
-
-        return f"已同步 {len(final_tasks)} 个任务。\n\n{task_tracker.format_status()}"
-
-    tool_def = ToolDef(
-        name="sync_plan_task",
-        description=(
-            "将 PLAN.yaml 中的计划与已有任务列表合并（取并集）。"
-            "用户确认计划后调用此工具，自动完成任务创建，无需逐个 update_task。"
-        ),
-        parameters={
-            "type": "object",
-            "properties": {
-                "plan_path": {
-                    "type": "string",
-                    "description": "计划文件路径，默认 PLAN.yaml",
-                    "default": "PLAN.yaml",
-                },
-            },
-        },
-    )
-
-    return tool_def, sync_plan_impl
-
-
-def make_task_tools(
-    task_tracker: TaskTracker,
-    event_handler: EventHandler | None = None,
-    session_id: str = "",
-    loop_name: str = "root",
-) -> tuple[list[ToolDef], dict[str, Any]]:
-    """Create task management tool definitions and implementations."""
-
-    async def task_create_impl(args: dict, _history: list) -> str:
-        goal = args.get("goal", "")
-        description = args.get("description", "")
-        if not goal:
-            return "错误: goal 参数必填"
-        task = task_tracker.create_task(goal, description)
-        emit(
-            event_handler,
-            "task:created",
-            session_id,
-            task_id=task.id,
-            goal=goal,
-            tasks=task_tracker.to_dict(),
-            loop_name=loop_name,
-        )
-        return f"Task '{task.id}' created: {goal}\n\n{task_tracker.format_status()}"
-
-    async def task_update_impl(args: dict, _history: list) -> str:
-        task_id = args.get("task_id", "")
-        status_str = args.get("status", "")
-        result_summary = args.get("result_summary", "")
-
-        if not task_id:
-            return "错误: task_id 参数必填"
-        if not status_str:
-            return "错误: status 参数必填"
-
-        try:
-            status = TaskStatus(status_str)
-        except ValueError:
-            valid = ", ".join(s.value for s in TaskStatus)
-            return f"错误: 无效的 status '{status_str}'。有效值: {valid}"
-
-        msg = task_tracker.update_status(task_id, status, result_summary)
-        emit(
-            event_handler,
-            "task:updated",
-            session_id,
-            task_id=task_id,
-            status=status_str,
-            tasks=task_tracker.to_dict(),
-            loop_name=loop_name,
-        )
-        return f"{msg}\n\n{task_tracker.format_status()}"
-
-    async def task_list_impl(args: dict, _history: list) -> str:
-        task_tracker.reset_reminder()
-        tasks = task_tracker.tasks
-        if not tasks:
-            return "当前没有追踪中的任务。使用 plan 工具生成计划后会自动创建任务列表。"
-        return task_tracker.format_status()
-
-    tool_defs = [
-        ToolDef(
-            name="TaskCreate",
-            description="创建新任务。ID 由系统自动分配。",
-            parameters={
-                "type": "object",
-                "properties": {
-                    "goal": {"type": "string", "description": "任务目标描述"},
-                    "description": {
-                        "type": "string",
-                        "description": "任务详细说明（可选）",
-                    },
-                },
-                "required": ["goal"],
-            },
-        ),
-        ToolDef(
-            name="TaskUpdate",
-            description="更新已有任务的状态。",
-            parameters={
-                "type": "object",
-                "properties": {
-                    "task_id": {"type": "string", "description": "任务 ID，如 task-1"},
-                    "status": {
-                        "type": "string",
-                        "description": "新状态: pending, in_progress, done, failed, skipped",
-                        "enum": ["pending", "in_progress", "done", "failed", "skipped"],
-                    },
-                    "result_summary": {
-                        "type": "string",
-                        "description": "任务结果摘要（可选）",
-                    },
-                },
-                "required": ["task_id", "status"],
-            },
-        ),
-        ToolDef(
-            name="TaskList",
-            description="列出当前所有任务及其状态。用于检查进度和查看未完成的任务。",
-            parameters={"type": "object", "properties": {}},
-        ),
-    ]
-
-    tool_impls = {
-        "TaskCreate": task_create_impl,
-        "TaskUpdate": task_update_impl,
-        "TaskList": task_list_impl,
-    }
-
-    return tool_defs, tool_impls
 
 
 def make_bash_tools(
@@ -1150,7 +827,8 @@ PLANNING_WRITE_ALLOWLIST = {"PLAN.yaml"}
 
 def _format_plan_parse_feedback(content: str) -> str:
     """Parse PLAN.yaml content and return a feedback summary for the model."""
-    tracker = TaskTracker()
+    from .tasks import _extract_execution_steps, format_step_list
+
     try:
         data = yaml.safe_load(content)
     except yaml.YAMLError as exc:
@@ -1160,19 +838,28 @@ def _format_plan_parse_feedback(content: str) -> str:
     if errors:
         return "⚠ PLAN.yaml 校验失败：\n- " + "\n- ".join(errors)
 
-    tasks = tracker.load_from_plan_yaml(content)
-    if not tasks:
+    assert isinstance(data, dict)
+    steps = _extract_execution_steps(data)
+    if not steps:
         return (
-            "⚠ 未能从 PLAN.yaml 中解析出任何任务步骤。请检查格式：\n"
+            "⚠ 未能从 PLAN.yaml 中解析出任何步骤。请检查格式：\n"
             "- 顶层必须包含 title / objective\n"
             "- 顶层必须包含非空 steps，或包含带非空 steps 的 plans 列表\n"
             "- 非叶子节点必须包含非空 skill"
         )
-    lines = [f"解析结果: 共识别 {len(tasks)} 个任务步骤"]
-    for t in tasks:
-        skills_str = f" [[{']], [['.join(t.skills)}]]" if t.skills else ""
-        dep_str = f" (depends_on: {', '.join(t.depends_on)})" if t.depends_on else ""
-        lines.append(f"  {t.id}: {t.goal}{skills_str}{dep_str}")
+
+    def _count_steps(items: list) -> int:
+        count = 0
+        for item in items:
+            count += 1
+            children = item.get("children")
+            if isinstance(children, list):
+                count += _count_steps(children)
+        return count
+
+    total = _count_steps(steps)
+    lines = [f"解析结果: 共识别 {total} 个步骤"]
+    lines.extend(format_step_list(steps, indent="  "))
     return "\n".join(lines)
 
 
@@ -1231,6 +918,7 @@ def make_planning_tools(
     Excludes: Edit, Bash, Agent, task tools.
     """
     # Skill search tools
+    # Planning mode: no sandbox_root so GetSkillContent stays read-only
     skill_defs, skill_impls = make_skill_search_tools(registry)
 
     # Builtin tools (Read + Write + AskUserQuestion, no Edit)
@@ -1331,11 +1019,14 @@ def make_planning_tools(
 
 def make_skill_search_tools(
     registry: SkillRegistry,
+    sandbox_root: Path | None = None,
 ) -> tuple[list[ToolDef], dict[str, Any]]:
     """Create SearchSkills and GetSkillContent tools.
 
     These tools are shared between planning mode and execution mode,
     allowing agents to discover and inspect available skills.
+    When *sandbox_root* is provided, remote skills are automatically
+    downloaded into ``<sandbox_root>/.agent/skills/`` on first access.
     """
 
     _SKILL_TREE_NOTE = (
@@ -1357,8 +1048,6 @@ def make_skill_search_tools(
                     {
                         "name": s.name,
                         "description": s.description[:100],
-                        "type": s.type.value,
-                        "context": s.context,
                     }
                     for s in results
                 ],
@@ -1387,10 +1076,31 @@ def make_skill_search_tools(
                         result["skill_tree"] = skill_tree
                         result["skill_tree_note"] = _SKILL_TREE_NOTE
                     return json.dumps(result, ensure_ascii=False)
-            # Remote skill
+            # Remote skill: download to local session dir, then read
+            if sandbox_root:
+                dest_dir = sandbox_root / ".agent" / "skills"
+                dest_dir.mkdir(parents=True, exist_ok=True)
+                downloaded = registry.resolve_skill(skill_name, dest_dir)
+                if downloaded:
+                    content = Path(downloaded.md_path).read_text(encoding="utf-8")
+                    # Cache body under both request ID and frontmatter name
+                    registry.get_body(skill_name, prefetched_content=content)
+                    if downloaded.name != skill_name:
+                        registry.get_body(downloaded.name, prefetched_content=content)
+                    result = {
+                        "name": downloaded.name,
+                        "description": downloaded.description,
+                        "content": content,
+                    }
+                    skill_tree = registry.build_skill_tree(skill_name)
+                    if skill_tree:
+                        result["skill_tree"] = skill_tree
+                        result["skill_tree_note"] = _SKILL_TREE_NOTE
+                    return json.dumps(result, ensure_ascii=False)
+
+            # Fallback: fetch content without downloading
             content = registry.fetch_remote_content(skill_name)
             if content:
-                # Pre-cache body so build_skill_tree doesn't re-fetch
                 registry.get_body(skill_name, prefetched_content=content)
                 result = {"name": skill_name, "content": content}
                 skill_tree = registry.build_skill_tree(skill_name)
@@ -1408,10 +1118,7 @@ def make_skill_search_tools(
     tool_defs = [
         ToolDef(
             name="SearchSkills",
-            description=(
-                "根据关键字语义搜索技能。返回 Command（组合技能）×2 + Skill（原子技能）×10，"
-                "每项包含 type 和 context 推荐标记。query 优先使用中文关键词"
-            ),
+            description="根据关键字语义搜索技能。query 优先使用中文关键词",
             parameters={
                 "type": "object",
                 "properties": {
@@ -1604,3 +1311,44 @@ def make_skill_tool_tools(
     }
 
     return tool_defs, tool_impls
+
+
+# ---------------------------------------------------------------------------
+# FinishTask – sub-agent exit tool
+# ---------------------------------------------------------------------------
+
+_MAX_FINISH_SUMMARY_LEN = 10_000
+
+
+def make_finish_task_tool() -> tuple[ToolDef, Any]:
+    """Create FinishTask tool for sub-agents to submit final summary and exit."""
+
+    async def finish_task_impl(args: dict, _history: list) -> str:
+        summary = args.get("summary", "")
+        if not summary.strip():
+            return json.dumps(
+                {"error": "summary 不能为空。请提供任务执行的总结。"},
+                ensure_ascii=False,
+            )
+        if len(summary) > _MAX_FINISH_SUMMARY_LEN:
+            summary = (
+                summary[:_MAX_FINISH_SUMMARY_LEN] + "\n\n[总结已截断，超出最大长度限制]"
+            )
+        return summary
+
+    tool_def = ToolDef(
+        name="FinishTask",
+        description="完成任务并提交最终总结。调用后立即退出当前智能体。",
+        parameters={
+            "type": "object",
+            "properties": {
+                "summary": {
+                    "type": "string",
+                    "description": "任务执行的最终总结",
+                },
+            },
+            "required": ["summary"],
+        },
+    )
+
+    return tool_def, finish_task_impl

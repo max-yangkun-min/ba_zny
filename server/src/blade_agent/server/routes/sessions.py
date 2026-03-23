@@ -81,6 +81,12 @@ async def rewind(
     return await engine.rewind(session_id, body.checkpoint_id)
 
 
+@router.get("/{session_id}/tasks")
+def get_tasks(session_id: str, user_id: str = Depends(get_current_user_id)):
+    """Compatibility stub — TaskManager was removed, always returns []."""
+    return []
+
+
 @router.get("/{session_id}/background-tasks")
 def list_background_tasks(session_id: str, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()

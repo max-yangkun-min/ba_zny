@@ -8,8 +8,7 @@ from blade_agent.core.config import LLMProfile
 from blade_agent.core.executor.agent_loop import agent_loop
 from blade_agent.core.executor.background import BackgroundManager
 from blade_agent.core.executor.compaction import CompactionSettings, compact
-from blade_agent.core.executor.tasks import TaskTracker
-from blade_agent.core.executor.tools import make_bash_tools, make_task_tools
+from blade_agent.core.executor.tools import make_bash_tools
 
 
 class _EventRecorder:
@@ -18,27 +17,6 @@ class _EventRecorder:
 
     def on_event(self, event) -> None:
         self.events.append(event)
-
-
-@pytest.mark.asyncio
-async def test_task_update_event_includes_loop_name() -> None:
-    tracker = TaskTracker()
-    task = tracker.create_task("实现颜色映射")
-    recorder = _EventRecorder()
-    _, tool_impls = make_task_tools(
-        tracker,
-        event_handler=recorder,
-        session_id="session-1",
-        loop_name="worker-1",
-    )
-
-    await tool_impls["TaskUpdate"](
-        {"task_id": task.id, "status": "done", "result_summary": "完成"},
-        [],
-    )
-
-    assert recorder.events[-1].type == "task:updated"
-    assert recorder.events[-1].payload["loop_name"] == "worker-1"
 
 
 @pytest.mark.asyncio

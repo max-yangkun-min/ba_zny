@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 import uuid
@@ -21,6 +22,7 @@ from .tools import (
     CHILD_SYSTEM_PROMPT,
     make_bash_tools,
     make_builtin_tools,
+    make_finish_task_tool,
     make_skill_search_tools,
     make_skill_tool_tools,
 )
@@ -28,7 +30,7 @@ from .tools import (
 if TYPE_CHECKING:
     from ..session import ConversationLog
 
-_FILTERED_TOOLS = {"plan", "confirm_plan", "ExitPlanMode", "AskUserQuestion"}
+_FILTERED_TOOLS = {"plan", "confirm_plan", "ExitPlanMode"}
 
 
 def _dump_tool_results_to_files(
@@ -134,6 +136,26 @@ def _build_summary_message(
     return "\n".join(lines)
 
 
+def _extract_tool_result(history: list[dict], tool_name: str) -> str | None:
+    """Extract the result of the last call to a specific tool from history."""
+    last_tc_id = None
+    for msg in reversed(history):
+        if msg.get("role") != "assistant":
+            continue
+        for tc in reversed(msg.get("tool_calls", [])):
+            if tc["function"]["name"] == tool_name:
+                last_tc_id = tc["id"]
+                break
+        if last_tc_id:
+            break
+    if not last_tc_id:
+        return None
+    for msg in reversed(history):
+        if msg.get("role") == "tool" and msg.get("tool_call_id") == last_tc_id:
+            return msg.get("content", "")
+    return None
+
+
 def make_fork_impl(
     profile: LLMProfile,
     registry: SkillRegistry,
@@ -147,6 +169,8 @@ def make_fork_impl(
     conversation_log: ConversationLog | None = None,
     bg_manager: BackgroundManager | None = None,
     max_turns: int = 100,
+    pending_questions: dict[str, asyncio.Future] | None = None,
+    ask_lock: asyncio.Lock | None = None,
 ) -> tuple[ToolDef, Any]:
     """Create fork tool definition and implementation."""
 
@@ -196,22 +220,34 @@ def make_fork_impl(
             parent_history, ctx_dir, sandbox_root
         )
 
-        # Build child tool set: same as parent minus Agent, Task*, AskUserQuestion, BgTask*
+        # Build child tool set: same as parent minus Agent, BgTask* + FinishTask
         builtin_defs, builtin_impls = make_builtin_tools(
             skills_path,
             sandbox_root,
             event_handler=event_handler,
             session_id=session_id,
-            exclude={"AskUserQuestion"},
         )
-        skill_search_defs, skill_search_impls = make_skill_search_tools(registry)
+        skill_search_defs, skill_search_impls = make_skill_search_tools(
+            registry, sandbox_root
+        )
         skill_tool_defs, skill_tool_impls = make_skill_tool_tools(
             registry,
             skills_path,
             sandbox_root,
         )
-        all_tool_defs = skill_search_defs + skill_tool_defs + builtin_defs
-        all_builtins = {**builtin_impls, **skill_search_impls, **skill_tool_impls}
+
+        # Add FinishTask tool for sub-agents
+        finish_def, finish_impl = make_finish_task_tool()
+
+        all_tool_defs = (
+            skill_search_defs + skill_tool_defs + builtin_defs + [finish_def]
+        )
+        all_builtins = {
+            **builtin_impls,
+            **skill_search_impls,
+            **skill_tool_impls,
+            "FinishTask": finish_impl,
+        }
 
         # Bash only (exclude BgTaskOutput/BgTaskStop, disable run_in_background)
         if bg_manager:
@@ -311,23 +347,88 @@ def make_fork_impl(
             child_system = (
                 CHILD_SYSTEM_PROMPT if skill_meta else CHILD_GENERIC_SYSTEM_PROMPT
             )
-            output, _, _, _ = await agent_loop(
-                profile,
-                child_system,
-                child_messages,
-                all_tool_defs,
-                max_turns=max_turns,
-                builtin_tools=all_builtins,
-                mcp_client=mcp_client,
-                event_handler=event_handler,
-                session_id=session_id,
-                session_path=child_session_path,
-                session_name=session_name,
-                loop_name=fork_loop_name,
-                conversation_log=child_log,
-                stream_id=f"fork:{skill_id or 'agent'}",
-            )
-            output = output or "(no output)"
+
+            remaining_turns = max_turns
+            loop_messages = child_messages  # messages without system prefix
+            finished_normally = False
+
+            while True:
+                output, child_history, turns_used, pause_tool = await agent_loop(
+                    profile,
+                    child_system,
+                    loop_messages,
+                    all_tool_defs,
+                    max_turns=remaining_turns,
+                    builtin_tools=all_builtins,
+                    mcp_client=mcp_client,
+                    event_handler=event_handler,
+                    session_id=session_id,
+                    session_path=child_session_path,
+                    session_name=session_name,
+                    loop_name=fork_loop_name,
+                    conversation_log=child_log,
+                    stream_id=f"fork:{skill_id or 'agent'}",
+                    require_tool_exit=True,
+                )
+                remaining_turns -= turns_used
+
+                if pause_tool == "FinishTask":
+                    summary = _extract_tool_result(child_history, "FinishTask")
+                    output = summary or output or "(no output)"
+                    finished_normally = True
+                    break
+
+                if pause_tool == "AskUserQuestion" and pending_questions is not None:
+                    question_data = _extract_tool_result(
+                        child_history, "AskUserQuestion"
+                    )
+
+                    future: asyncio.Future[str] = (
+                        asyncio.get_running_loop().create_future()
+                    )
+                    pending_questions[agent_id] = (session_id, future)
+
+                    async def _wait_for_response() -> str:
+                        emit(
+                            event_handler,
+                            "agent:ask_user",
+                            session_id,
+                            agent_id=agent_id,
+                            question=question_data,
+                            loop_name=fork_loop_name,
+                        )
+                        try:
+                            return await asyncio.wait_for(future, timeout=600)
+                        except (asyncio.TimeoutError, asyncio.CancelledError):
+                            return "(用户未回复，超时)"
+                        finally:
+                            pending_questions.pop(agent_id, None)
+
+                    if ask_lock:
+                        async with ask_lock:
+                            user_response = await _wait_for_response()
+                    else:
+                        user_response = await _wait_for_response()
+
+                    # Inject user response and continue loop
+                    user_msg = {"role": "user", "content": user_response}
+                    child_history.append(user_msg)
+                    if child_log:
+                        child_log.append_message(user_msg, loop_name=fork_loop_name)
+
+                    # For next iteration, strip system message prefix from history
+                    loop_messages = child_history[1:]
+                    continue
+
+                # No pause_tool — check if turns exhausted
+                if remaining_turns <= 0:
+                    output = output or "(no output)"
+                    break
+
+                # No pause and turns remaining — shouldn't normally happen
+                output = output or "(no output)"
+                break
+
             duration_ms = int((time.monotonic() - t0) * 1000)
             emit(
                 event_handler,
@@ -335,12 +436,16 @@ def make_fork_impl(
                 session_id,
                 skill_id=skill_id,
                 description=description,
-                ok=True,
+                ok=finished_normally,
+                error=not finished_normally,
                 duration_ms=duration_ms,
                 loop_name=fork_loop_name,
             )
             return output
         except Exception as e:
+            # Clean up any pending question Future on crash
+            if pending_questions:
+                pending_questions.pop(agent_id, None)
             duration_ms = int((time.monotonic() - t0) * 1000)
             emit(
                 event_handler,

@@ -16,7 +16,11 @@ from .executor.agent_loop import agent_loop
 from .hooks import HookContext, HookRunner
 from .executor.background import BackgroundManager
 from .executor.fork import make_fork_impl
-from .executor.tasks import TaskTracker, validate_plan_yaml
+from .executor.tasks import (
+    _extract_execution_steps,
+    format_step_list,
+    validate_plan_yaml,
+)
 from .entries import (
     PlanningEnterEntry,
     PlanningExitEntry,
@@ -31,8 +35,6 @@ from .executor.tools import (
     make_planning_tools,
     make_skill_search_tools,
     make_skill_tool_tools,
-    make_sync_plan_tool,
-    make_task_tools,
 )
 from .mcp_registry import McpRegistry
 from .models import SessionInfo, SessionStatus
@@ -86,8 +88,7 @@ def _build_plan_summary(plan_yaml: str) -> str:
         return "计划文件校验失败：\n- " + "\n- ".join(errors)
 
     assert isinstance(data, dict)
-    tracker = TaskTracker()
-    tasks = tracker.load_from_plan_yaml(plan_yaml)
+    steps = _extract_execution_steps(data)
 
     lines = [
         "## 计划摘要",
@@ -95,9 +96,8 @@ def _build_plan_summary(plan_yaml: str) -> str:
         f"目标: {str(data['objective']).strip()}",
         "步骤概览:",
     ]
-    for task in tasks:
-        skills = f" [[{']], [['.join(task.skills)}]]" if task.skills else ""
-        lines.append(f"- {task.number}. {task.goal}{skills}")
+    if steps:
+        lines.extend(format_step_list(steps, prefix="- "))
     return "\n".join(lines)
 
 
@@ -142,20 +142,18 @@ class Engine:
         self._running_task: asyncio.Task | None = None
 
         # Per-session state (created on first chat)
-        self._task_trackers: dict[str, TaskTracker] = {}
         self._bg_managers: dict[str, BackgroundManager] = {}
         self._interact_counters: dict[str, int] = {}  # session-wide interaction counter
         self._turn_counters: dict[str, int] = {}  # session-wide agent loop turn counter
         self._session_modes: dict[str, str] = {}  # "planning" | "executing"
 
+        # Sub-agent question routing: agent_id -> (session_id, Future)
+        self._pending_agent_questions: dict[str, tuple[str, asyncio.Future]] = {}
+        self._agent_ask_locks: dict[str, asyncio.Lock] = {}  # per-session
+
     @property
     def model(self) -> str:
         return self._profile.model
-
-    def _get_task_tracker(self, session_id: str) -> TaskTracker:
-        if session_id not in self._task_trackers:
-            self._task_trackers[session_id] = TaskTracker()
-        return self._task_trackers[session_id]
 
     def _get_bg_manager(self, session_id: str) -> BackgroundManager:
         if session_id not in self._bg_managers:
@@ -172,13 +170,6 @@ class Engine:
     def set_event_handler(self, handler: EventHandler | None) -> None:
         """Set the event handler for streaming events."""
         self._event_handler = handler
-
-    def get_tasks(self, session_id: str) -> list[dict]:
-        """Get current tasks for a session as a list of dicts."""
-        tracker = self._task_trackers.get(session_id)
-        if not tracker:
-            return []
-        return tracker.to_dict()
 
     def get_messages(self, session_id: str) -> list[dict]:
         """Get conversation history for a session (includes sub-loop messages for UI)."""
@@ -274,12 +265,11 @@ class Engine:
         emit(self._event_handler, "planning:enter", session_id)
 
     async def exit_planning_mode(self, session_id: str, *, plan_index: int = 0) -> dict:
-        """Exit planning mode: sync tasks from PLAN.yaml, compress planning phase."""
+        """Exit planning mode: compress planning phase into summary."""
         session_dir = self._workspace / session_id
         sandbox = session_dir
 
-        # 1. Read PLAN.yaml and sync tasks
-        task_tracker = self._get_task_tracker(session_id)
+        # 1. Read PLAN.yaml
         plan_file = sandbox / "PLAN.yaml"
         plan_yaml = plan_file.read_text(encoding="utf-8") if plan_file.exists() else ""
 
@@ -317,35 +307,6 @@ class Engine:
             except (yaml.YAMLError, TypeError, AttributeError):
                 pass  # Will be caught by validate_plan_yaml below
 
-        task_count = 0
-        sync_error: str | None = None
-        if plan_yaml.strip():
-            if task_tracker.tasks:
-                # Merge with existing tasks via LLM matching
-                sync_def, sync_impl = make_sync_plan_tool(
-                    task_tracker,
-                    self._profile,
-                    sandbox,
-                    event_handler=self._event_handler,
-                    session_id=session_id,
-                )
-                result = await sync_impl({}, [])
-                if isinstance(result, str) and "错误" in result:
-                    sync_error = result
-            else:
-                # Direct creation
-                try:
-                    task_tracker.load_from_plan_yaml(plan_yaml, plan_index=plan_index)
-                    emit(
-                        self._event_handler,
-                        "task:synced",
-                        session_id,
-                        tasks=task_tracker.to_dict(),
-                    )
-                except ValueError as exc:
-                    sync_error = f"错误: PLAN.yaml 解析失败: {exc}"
-            task_count = len(task_tracker.tasks)
-
         # 2. Build planning summary from PLAN.yaml
         summary = _build_plan_summary(plan_yaml)
 
@@ -357,7 +318,7 @@ class Engine:
             id="",
             parent_id=None,
             timestamp=_now(),
-            data={"task_count": task_count},
+            data={},
         )
         conv_log.append_entry(exit_entry)
 
@@ -374,12 +335,9 @@ class Engine:
 
         # 4. Switch mode
         self._session_modes[session_id] = "executing"
-        emit(self._event_handler, "planning:exit", session_id, task_count=task_count)
+        emit(self._event_handler, "planning:exit", session_id)
 
-        result = {"task_count": task_count, "summary_length": len(summary)}
-        if sync_error:
-            result["sync_error"] = sync_error
-        return result
+        return {"summary_length": len(summary)}
 
     # ---- public API ----
 
@@ -387,6 +345,33 @@ class Engine:
         """Cancel the running agent loop task."""
         if self._running_task and not self._running_task.done():
             self._running_task.cancel()
+
+    def _cancel_pending_questions(self, session_id: str) -> None:
+        """Cancel all pending sub-agent question futures for a session."""
+        to_remove = [
+            aid
+            for aid, (sid, _) in self._pending_agent_questions.items()
+            if sid == session_id
+        ]
+        for aid in to_remove:
+            _, future = self._pending_agent_questions.pop(aid)
+            if not future.done():
+                future.cancel()
+
+    def answer_agent_question(
+        self, session_id: str, agent_id: str, response: str
+    ) -> None:
+        """Route user response to a pending sub-agent question."""
+        entry = self._pending_agent_questions.pop(agent_id, None)
+        if not entry:
+            return
+        owner_session, future = entry
+        if owner_session != session_id:
+            # Reject cross-session answer attempts
+            self._pending_agent_questions[agent_id] = entry
+            return
+        if not future.done():
+            future.set_result(response)
 
     def create_session(self, intent: str = "", user_id: str | None = None) -> str:
         """Create a new session and return its ID."""
@@ -456,7 +441,6 @@ class Engine:
         emit(self._event_handler, "chat:start", session_id, message=message_preview)
 
         # Per-session state
-        task_tracker = self._get_task_tracker(session_id)
         bg_manager = self._get_bg_manager(session_id)
 
         # ChatStart hook: may reject the message before entering the agent loop
@@ -465,7 +449,6 @@ class Engine:
                 history=history,
                 session_id=session_id,
                 cwd=str(session_dir),
-                task_tracker=task_tracker,
                 _event_handler=self._event_handler,
             )
             chat_result = await self._hook_runner.check_chat_start(chat_ctx, message)
@@ -522,12 +505,10 @@ class Engine:
                     conversation_log=conv_log,
                     bg_manager=bg_manager,
                     max_turns=self._config.max_turns,
-                )
-                task_defs, task_impls = make_task_tools(
-                    task_tracker,
-                    event_handler=self._event_handler,
-                    session_id=session_id,
-                    loop_name="root",
+                    pending_questions=self._pending_agent_questions,
+                    ask_lock=self._agent_ask_locks.setdefault(
+                        session_id, asyncio.Lock()
+                    ),
                 )
                 bash_defs, bash_impls = make_bash_tools(
                     bg_manager,
@@ -536,7 +517,9 @@ class Engine:
                     cwd=str(session_dir),
                     loop_name="root",
                 )
-                skill_defs, skill_impls = make_skill_search_tools(self._registry)
+                skill_defs, skill_impls = make_skill_search_tools(
+                    self._registry, sandbox
+                )
                 skill_tool_defs, skill_tool_impls = make_skill_tool_tools(
                     self._registry,
                     self._skills_path,
@@ -544,17 +527,11 @@ class Engine:
                 )
 
                 all_tool_defs = (
-                    [fork_def]
-                    + task_defs
-                    + bash_defs
-                    + skill_defs
-                    + skill_tool_defs
-                    + builtin_defs
+                    [fork_def] + bash_defs + skill_defs + skill_tool_defs + builtin_defs
                 )
                 all_builtins = {
                     **builtin_impls,
                     "Agent": fork_impl,
-                    **task_impls,
                     **bash_impls,
                     **skill_impls,
                     **skill_tool_impls,
@@ -577,7 +554,6 @@ class Engine:
                 session_name=trace_name,
                 loop_name="root",
                 conversation_log=conv_log,
-                task_tracker=task_tracker,
                 bg_manager=bg_manager,
                 hook_runner=self._hook_runner if self._hook_runner.has_hooks else None,
                 turn_offset=turn_offset,
@@ -675,8 +651,7 @@ class Engine:
         checkpoint = conv_log.rewind_to(checkpoint_id)
 
         # Reset in-memory state for this session
-        if session_id in self._task_trackers:
-            self._task_trackers[session_id] = TaskTracker()
+        self._cancel_pending_questions(session_id)
         if session_id in self._bg_managers:
             self._bg_managers[session_id].reset_tracking()
         self._turn_counters.pop(session_id, None)
@@ -717,11 +692,12 @@ class Engine:
         if bg_manager and bg_manager.has_running():
             await bg_manager.stop_all()
 
-        self._task_trackers.pop(session_id, None)
+        self._cancel_pending_questions(session_id)
         self._bg_managers.pop(session_id, None)
         self._turn_counters.pop(session_id, None)
         self._interact_counters.pop(session_id, None)
         self._session_modes.pop(session_id, None)
+        self._agent_ask_locks.pop(session_id, None)
 
         conv_log = ConversationLog(self._workspace / session_id)
         conv_log.delete_files()

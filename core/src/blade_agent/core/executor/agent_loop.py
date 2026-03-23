@@ -1,7 +1,6 @@
 """Core agent loop: call LLM -> process tool calls -> accumulate history -> repeat.
 
 Supports:
-- Task status reminders injected into tool results
 - Background task result injection via outer loop (before stopping)
 - Follow-up message queue for external message injection
 """
@@ -21,12 +20,13 @@ from ..mcp_client import McpClient
 from ..tool_loader import ToolDef
 from .background import BackgroundManager
 from .compaction import CompactionSettings, apply_compaction, compact
-from .tasks import TaskTracker
 
 if TYPE_CHECKING:
     from ..session import ConversationLog
 
 MAX_TOOL_RETRIES = 3
+_MAX_CONSECUTIVE_TEXT_TURNS = 3
+_PAUSE_TOOLS = frozenset({"AskUserQuestion", "ExitPlanMode", "FinishTask"})
 
 _DATE_REMINDER_TMPL = (
     "<system-reminder>\n"
@@ -90,21 +90,6 @@ def _build_fallback_summary(
     return "\n".join(lines)
 
 
-def _maybe_inject_reminder(
-    tool_msg: dict[str, Any],
-    task_tracker: TaskTracker | None,
-) -> dict[str, Any]:
-    """Append task status reminder to a tool result message if due."""
-    if not task_tracker:
-        return tool_msg
-    reminder = task_tracker.tick_turn()
-    if not reminder:
-        return tool_msg
-    content = tool_msg.get("content", "")
-    tool_msg = {**tool_msg, "content": f"{content}\n\n{reminder}"}
-    return tool_msg
-
-
 async def _execute_tool(
     fn_name: str,
     fn_args: dict[str, Any],
@@ -165,13 +150,13 @@ async def agent_loop(
     loop_name: str = "agent",
     conversation_log: ConversationLog | None = None,
     compaction_settings: CompactionSettings | None = None,
-    task_tracker: TaskTracker | None = None,
     bg_manager: BackgroundManager | None = None,
     get_follow_up_messages: Callable[[], list[dict[str, Any]]] | None = None,
     hook_runner: HookRunner | None = None,
     turn_offset: int = 0,
     stream_id: str = "root",
     cwd: str = "",
+    require_tool_exit: bool = False,
 ) -> tuple[str, list[dict[str, Any]], int, str | None]:
     """Run the agent loop until completion or max_turns.
 
@@ -204,12 +189,13 @@ async def agent_loop(
             history=history,
             session_id=session_id,
             cwd=cwd,
-            task_tracker=task_tracker,
             _event_handler=event_handler,
         )
         if hook_runner
         else None
     )
+
+    consecutive_text_turns = 0
 
     # Outer loop: continues if follow-up messages or bg task results arrive
     while True:
@@ -319,6 +305,24 @@ async def agent_loop(
             )
 
             if not tool_calls:
+                if require_tool_exit:
+                    consecutive_text_turns += 1
+                    if consecutive_text_turns == _MAX_CONSECUTIVE_TEXT_TURNS:
+                        reminder = {
+                            "role": "user",
+                            "content": (
+                                "<system-reminder>"
+                                f"你已连续 {consecutive_text_turns} 轮仅输出文本而未调用任何工具。"
+                                "请调用 FinishTask 提交总结，或调用其他工具继续执行任务。"
+                                "</system-reminder>"
+                            ),
+                        }
+                        history.append(reminder)
+                        if conversation_log:
+                            conversation_log.append_message(
+                                reminder, loop_name=loop_name
+                            )
+                    continue
                 if hook_runner:
                     stop_result = await hook_runner.check_stop(_hook_ctx, last_text)
                     if stop_result.decision == "deny":
@@ -330,6 +334,8 @@ async def agent_loop(
                             )
                         continue
                 break
+
+            consecutive_text_turns = 0
 
             # Split Agent (fork) vs non-Agent calls for parallel execution
             fork_calls = [
@@ -394,15 +400,9 @@ async def agent_loop(
                 for idx, msg in fork_results:
                     tool_results[idx] = msg
 
-            # Append in original order, with optional reminder injection
-            last_tool_idx = max(tool_results.keys()) if tool_results else -1
+            # Append in original order
             for idx in sorted(tool_results):
                 tool_msg = tool_results[idx]
-
-                # Inject task status reminder on the last tool result of each turn
-                if idx == last_tool_idx:
-                    tool_msg = _maybe_inject_reminder(tool_msg, task_tracker)
-
                 history.append(tool_msg)
                 if conversation_log:
                     conversation_log.append_message(tool_msg, loop_name=loop_name)
@@ -442,16 +442,19 @@ async def agent_loop(
                 else:
                     fail_counts.pop(f"{fn_name}:{fn_args_raw}", None)
 
-            # Check if a pause-triggering tool was called
-            _PAUSE_TOOLS = frozenset({"AskUserQuestion", "ExitPlanMode"})
-            pause_tool = next(
-                (
-                    tc["function"]["name"]
-                    for tc in tool_calls
-                    if tc["function"]["name"] in _PAUSE_TOOLS
-                ),
-                None,
-            )
+            # Check if a pause-triggering tool was called (skip if tool returned error)
+            pause_tool = None
+            for tc in tool_calls:
+                fn = tc["function"]["name"]
+                if fn not in _PAUSE_TOOLS:
+                    continue
+                result_msg = tool_results.get(
+                    next(i for i, t in enumerate(tool_calls) if t is tc)
+                )
+                if result_msg and '"error"' in result_msg.get("content", ""):
+                    continue
+                pause_tool = fn
+                break
             if pause_tool:
                 break
 

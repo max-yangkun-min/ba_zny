@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 import os
 import re
-from enum import Enum
 from pathlib import Path
 from urllib.parse import quote
 
@@ -18,11 +17,6 @@ logger = logging.getLogger(__name__)
 SKILL_REGISTRY_URL = os.environ.get("SKILL_REGISTRY_URL", "http://localhost:8765")
 
 
-class SkillType(str, Enum):
-    ATOMIC = "atomic"
-    COMPOSITE = "composite"
-
-
 class SkillMeta(BaseModel):
     """Lightweight skill metadata for planning."""
 
@@ -31,32 +25,19 @@ class SkillMeta(BaseModel):
     description: str
     md_path: str = ""  # absolute path to SKILL.md on disk (empty for remote-only)
     local: bool = True  # True=local, False=remote registry
-    type: SkillType = SkillType.ATOMIC
-    context: str | None = None  # "fork" or None
-
-
-# Type aliases for conceptual clarity (PRD: Command = composite, Skill = atomic)
-Command = SkillMeta
-Skill = SkillMeta
 
 
 def _extract_skill_meta_from_content(
     content: str, fallback_name: str = ""
-) -> tuple[str, str, str | None]:
-    """Extract (name, description, context) from markdown content with YAML frontmatter."""
+) -> tuple[str, str]:
+    """Extract (name, description) from markdown content with YAML frontmatter."""
     fm_match = re.match(r"^---\n(.*?)\n---\n", content, re.DOTALL)
     if not fm_match:
-        return fallback_name, "", None
+        return fallback_name, ""
     fm = _parse_frontmatter(fm_match.group(1))
     name = fm.get("name", fallback_name).strip()
     description = fm.get("description", "").strip()
-    context_val = fm.get("context", "").strip() or None
-    if context_val and context_val != "fork":
-        logger.warning(
-            "Invalid context value '%s' in frontmatter, ignoring", context_val
-        )
-        context_val = None
-    return name, description, context_val
+    return name, description
 
 
 class SkillRegistry:
@@ -91,26 +72,13 @@ class SkillRegistry:
                 dir_name = md_file.parent.name
             content = md_file.read_text(encoding="utf-8")
 
-            # Infer type from directory structure (commands/ = composite)
-            skill_type = SkillType.ATOMIC
-            for p in parts:
-                if p == "commands":
-                    skill_type = SkillType.COMPOSITE
-                    break
-
             if md_file.name == "SKILL.md" or md_file.name == "COMMAND.md":
-                name, description, context = _extract_skill_meta_from_content(
-                    content, dir_name
-                )
-                if md_file.name == "COMMAND.md":
-                    skill_type = SkillType.COMPOSITE
+                name, description = _extract_skill_meta_from_content(content, dir_name)
                 info = SkillMeta(
                     name=name,
                     dir_name=dir_name,
                     description=description,
                     md_path=str(md_file),
-                    type=skill_type,
-                    context=context,
                 )
                 if name in self._skills:
                     logger.warning(
@@ -132,7 +100,7 @@ class SkillRegistry:
                         )
                     self._skills[dir_name] = info
             else:
-                name, description, context = _extract_skill_meta_from_content(content)
+                name, description = _extract_skill_meta_from_content(content)
                 if not name:
                     continue
                 info = SkillMeta(
@@ -140,8 +108,6 @@ class SkillRegistry:
                     dir_name=dir_name,
                     description=description,
                     md_path=str(md_file),
-                    type=skill_type,
-                    context=context,
                 )
                 if name in self._skills:
                     logger.warning(
@@ -347,15 +313,11 @@ class SkillRegistry:
         self,
         query: str,
         top_k: int = 10,
-        *,
-        max_commands: int = 2,
-        max_skills: int = 10,
     ) -> list[SkillMeta]:
-        """Search skills, returning Command ×max_commands + Skill ×max_skills.
+        """Search skills, returning top results sorted by relevance.
 
-        Remote results carry type/context from the registry API.
-        Local skills are included only if they match the query (simple keyword match).
-        Results are grouped by type and truncated per group.
+        Remote results come from the registry API (semantic search).
+        Local skills are included if they match the query (simple keyword match).
         """
         seen: set[str] = set()
         results: list[SkillMeta] = []
@@ -365,7 +327,7 @@ class SkillRegistry:
             try:
                 resp = httpx.get(
                     f"{SKILL_REGISTRY_URL}/skills/search",
-                    params={"q": query, "limit": max_commands + max_skills + 10},
+                    params={"q": query, "limit": top_k + 10},
                     timeout=20,
                 )
                 resp.raise_for_status()
@@ -373,14 +335,6 @@ class SkillRegistry:
                     skill_id = item.get("id", item.get("name", ""))
                     if not skill_id or skill_id in seen:
                         continue
-                    raw_type = item.get("type", "atomic")
-                    skill_type = (
-                        SkillType.COMPOSITE
-                        if raw_type == "composite"
-                        else SkillType.ATOMIC
-                    )
-                    raw_ctx = item.get("context")
-                    context = raw_ctx if raw_ctx == "fork" else None
                     results.append(
                         SkillMeta(
                             name=skill_id,
@@ -388,8 +342,6 @@ class SkillRegistry:
                             description=item.get("description", ""),
                             md_path="",
                             local=False,
-                            type=skill_type,
-                            context=context,
                         )
                     )
                     seen.add(skill_id)
@@ -408,10 +360,7 @@ class SkillRegistry:
                 seen.add(s.name)
         results = local_matches + results
 
-        # Group by type and truncate
-        commands = [r for r in results if r.type == SkillType.COMPOSITE][:max_commands]
-        skills = [r for r in results if r.type == SkillType.ATOMIC][:max_skills]
-        return commands + skills
+        return results[:top_k]
 
     def fetch_remote_content(self, remote_id: str) -> str | None:
         """Fetch skill content from remote registry API. No caching."""
@@ -492,16 +441,13 @@ class SkillRegistry:
 
             final_md = canonical_dir / md_path.name
             content = final_md.read_text(encoding="utf-8")
-            name, description, context = _extract_skill_meta_from_content(
-                content, skill_name
-            )
+            name, description = _extract_skill_meta_from_content(content, skill_name)
             return SkillMeta(
                 name=name or skill_name,
                 dir_name=flat_name,
                 description=description,
                 md_path=str(final_md),
                 local=False,
-                context=context,
             )
         except Exception as e:
             logger.warning("Failed to download skill '%s': %s", skill_name, e)
@@ -521,7 +467,7 @@ class SkillRegistry:
             dest_md = dest_skill_dir / md_name
             if dest_md.exists():
                 content = dest_md.read_text(encoding="utf-8")
-                name, description, context = _extract_skill_meta_from_content(
+                name, description = _extract_skill_meta_from_content(
                     content, skill_name
                 )
                 return SkillMeta(
@@ -529,7 +475,6 @@ class SkillRegistry:
                     dir_name=flat_name,
                     description=description,
                     md_path=str(dest_md),
-                    context=context,
                 )
 
         # Local: copy entire skill directory

@@ -20,13 +20,9 @@ TOOL_NAME_MAP: dict[str, str] = {
     "Edit": "编辑文件",
     "Agent": "派生智能体",
     "AskUserQuestion": "提问用户",
-    "TaskCreate": "创建任务",
-    "TaskUpdate": "更新任务",
-    "TaskList": "任务列表",
     "BgTaskOutput": "任务输出",
     "BgTaskStop": "停止任务",
     "plan": "生成计划",
-    "sync_plan_task": "同步任务",
 }
 
 AGENT_COLORS = [

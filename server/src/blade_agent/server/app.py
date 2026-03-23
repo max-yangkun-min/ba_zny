@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from .deps import init_deps
-from .routes import auth, sessions, skills, swagger, tasks
+from .routes import auth, sessions, skills, swagger
 from .socketio_handlers import register_handlers
 
 
@@ -50,7 +50,6 @@ def create_app(
     # REST routes
     app.include_router(auth.router)
     app.include_router(sessions.router)
-    app.include_router(tasks.router)
     app.include_router(skills.router)
     app.include_router(swagger.router)
 
