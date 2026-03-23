@@ -1,6 +1,5 @@
-# Frontend / pi（backend base 与后端应用构建上下文为仓库根）
+# Frontend（backend base 与后端应用构建上下文为仓库根）
 web/
-pi-prototype/
 
 .git
 .gitignore

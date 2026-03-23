@@ -1,4 +1,4 @@
-# 手动触发：质量检查（Python / Web / Pi，不含单元测试与 pnpm build）通过后，构建并推送阿里云 ACR 镜像。
+# 手动触发：质量检查（Python / Web，不含单元测试与 pnpm build）通过后，构建并推送阿里云 ACR 镜像。
 # 凭据见 cicd/README.md（GitHub Secrets，勿提交明文）。
 name: Manual CI and push ACR
 
@@ -66,28 +66,8 @@ jobs:
           pnpm lint
           pnpm typecheck
 
-  pi-prototype:
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/workflow_disp'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10.28.1
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: pnpm
-          cache-dependency-path: pi-prototype/pnpm-lock.yaml
-
-      - name: Install pi-prototype (no build)
-        working-directory: pi-prototype
-        run: pnpm install --frozen-lockfile
-
   docker_push:
-    needs: [python, web, pi-prototype]
+    needs: [python, web]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -147,13 +127,3 @@ jobs:
             ${{ env.REGISTRY_PREFIX }}/blade-agent-web:${{ github.sha }}
             ${{ env.REGISTRY_PREFIX }}/blade-agent-web:ts-${{ env.IMAGE_TS }}
 
-      - name: Build and push Pi prototype
-        uses: docker/build-push-action@v6
-        with:
-          context: ./pi-prototype
-          file: cicd/pi.Dockerfile
-          push: true
-          tags: |
-            ${{ env.REGISTRY_PREFIX }}/blade-agent-pi:latest
-            ${{ env.REGISTRY_PREFIX }}/blade-agent-pi:${{ github.sha }}
-            ${{ env.REGISTRY_PREFIX }}/blade-agent-pi:ts-${{ env.IMAGE_TS }}

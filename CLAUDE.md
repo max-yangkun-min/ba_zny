@@ -33,13 +33,6 @@ uv run uvicorn blade_agent.server.app:create_app --factory --reload --port 8927
 
 # Web 前端 (Vite, port 5927, 自动代理 /api 和 /socket.io 到 8927)
 cd web && pnpm install && pnpm dev
-
-# Pi-Prototype (TypeScript 多智能体实现, 独立于 Python 主项目, 依赖 npm 包 @mariozechner/pi-coding-agent)
-# 以下命令均在 pi-prototype/ 目录下执行
-pnpm install && pnpm build
-pnpm start                                     # TUI 交互模式
-node dist/index.js --workspace ./workspace "prompt"  # 单次模式
-
 # 测试
 uv run pytest
 uv run pytest tests/test_tasks.py              # 单个文件
@@ -93,17 +86,6 @@ core  ←── tui    (Terminal UI, Textual)
 - `packages/core` (`@agent/core`): Zustand stores (7 个)、API client (REST + Socket.IO)、Chat 和 Plan 组件、Arktype schemas、custom hooks (useChat, useSession, useSkills)
 - `apps/web` (`@agent/web`): Vite + React 19 + Tailwind CSS 4 + Wouter 路由，业务域组件 (runtime, session, skill, task, preview)
 
-**pi-prototype** (独立 TypeScript 项目，位于 `pi-prototype/`)
-- 基于 `@mariozechner/pi-coding-agent` (pi-mono, npm 包) 运行时的"技能树驱动 + 文件协作"多智能体实现
-- `AgentManager`: 管理 root/child agent 生命周期，支持 blocking/async 两种子 agent 模式
-- 自定义工具: `spawn_agent`、`search_skills`、`load_skill`、`start_background`、`check_background`
-- Plan Mode: 规划/执行两阶段切换，规划阶段只读 + 技能搜索，执行阶段完整工具访问
-- `SkillClient` 连接 Skill Registry (localhost:8765)，`McpClientPool` 管理技能 MCP 工具
-- Helicone observability: header-based tracing，session path 结构 `/interact-{n}:{label}/agent:{agentId}/turn-{t}`
-- `.env` 配置: `SKILL_REGISTRY_URL`、`MINIMAX_API_KEY`、`MINIMAX_BASE_URL`、`MINIMAX_MODEL`、`HELICONE_API_KEY`
-- TUI 命令: `/agents`、`/agent <id>`、`/abort <id>`、`/plan`、`/bg`、`/memory`
-- **本地 skill/extension 已禁用**: `DefaultResourceLoader` 设置了 `noSkills: true` 和 `noExtensions: true`，不加载 `~/.pi/agent/skills/` 和 `<cwd>/.pi/skills/` 的本地 skill，也不加载本地 extension。所有 skill 统一通过 SkillClient 从远程 Skill Registry 获取，模拟生产环境
-
 ## 关键约定
 
 - Python namespace packages: `core/src/blade_agent/core/`, `tui/src/blade_agent/tui/`, `server/src/blade_agent/server/` -- `blade_agent/` 下无 `__init__.py`
@@ -150,7 +132,6 @@ core  ←── tui    (Terminal UI, Textual)
 - **Server**: `api`, `auth`, `routes`, `socketio`
 - **TUI**: `tui`, `display`, `commands`
 - **Web**: `ui`, `chat`, `plan`, `stores`, `schemas`
-- **Pi-Prototype**: `pi-proto`, `agent-manager`, `plan-mode`, `skill-client`
 - **其他**: `build`, `ci`, `deps`, `config`
 
 ### 分支命名
