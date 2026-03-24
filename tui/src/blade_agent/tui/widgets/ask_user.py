@@ -237,7 +237,14 @@ class AskUserQuestionWidget(Widget, can_focus=True):
 
     # --- Key handling ---
 
+    # Keys that should pass through to app-level scroll actions
+    _SCROLL_KEYS = frozenset({"pageup", "pagedown", "ctrl+home", "ctrl+end"})
+
     def on_key(self, event: events.Key) -> None:
+        # Let scroll keys bubble to app-level bindings
+        if event.key in self._SCROLL_KEYS:
+            return
+
         items = self._items()
         kind, opt_i = items[self._cursor]
         on_input = self._is_input_item(kind, opt_i)

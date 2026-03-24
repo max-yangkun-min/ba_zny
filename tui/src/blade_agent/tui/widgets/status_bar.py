@@ -7,11 +7,10 @@ from textual.widgets import Static
 
 
 class StatusBar(Static):
-    """Bottom status bar showing session and model info."""
+    """Bottom status bar showing context info for debugging in tmux."""
 
     DEFAULT_CSS = """
     StatusBar {
-        dock: bottom;
         height: 1;
         background: $primary-background;
         color: $text-muted;
@@ -21,16 +20,21 @@ class StatusBar(Static):
 
     session_id: reactive[str] = reactive("")
     model_name: reactive[str] = reactive("")
+    mode: reactive[str] = reactive("exec")
     status: reactive[str] = reactive("idle")
     bg_count: reactive[int] = reactive(0)
+    scroll_info: reactive[str] = reactive("")
 
     def render(self) -> str:
         parts = []
-        if self.session_id:
-            parts.append(f"session: {self.session_id}")
         if self.model_name:
-            parts.append(f"model: {self.model_name}")
+            parts.append(self.model_name)
+        if self.session_id:
+            parts.append(self.session_id)
+        parts.append(self.mode)
         parts.append(self.status)
         if self.bg_count > 0:
-            parts.append(f"bg: {self.bg_count}")
+            parts.append(f"bg:{self.bg_count}")
+        if self.scroll_info:
+            parts.append(self.scroll_info)
         return " | ".join(parts)

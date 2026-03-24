@@ -31,7 +31,23 @@ class _PromptTextArea(TextArea):
     def __init__(self) -> None:
         super().__init__(language=None, show_line_numbers=False)
 
+    # Map keys to app-level scroll action method names
+    # Only PageUp/PageDown are intercepted; Home/End are left for cursor navigation
+    _SCROLL_KEY_ACTIONS = {
+        "pageup": "action_scroll_up_page",
+        "pagedown": "action_scroll_down_page",
+        "ctrl+home": "action_scroll_to_top",
+        "ctrl+end": "action_scroll_to_bottom",
+    }
+
     def _on_key(self, event: events.Key) -> None:
+        action_name = self._SCROLL_KEY_ACTIONS.get(event.key)
+        if action_name:
+            event.prevent_default()
+            event.stop()
+            # Directly call the app's action method
+            getattr(self.app, action_name)()
+            return
         if event.key == "enter" and "shift" not in event.key:
             # Enter without shift -> submit
             event.prevent_default()
@@ -57,7 +73,6 @@ class PromptInput(Static):
 
     DEFAULT_CSS = """
     PromptInput {
-        dock: bottom;
         height: auto;
         max-height: 12;
         padding: 0 1;
@@ -110,7 +125,7 @@ class PromptInput(Static):
         self._text_area = _PromptTextArea()
         yield self._text_area
         yield Static(
-            "Enter: submit | Shift+Enter: newline | Tab: complete | Esc: interrupt",
+            "Enter: submit | Shift+Enter: newline | PgUp/Dn: scroll | C-Home/End: top/bottom | Esc: stop",
             classes="hint",
         )
 

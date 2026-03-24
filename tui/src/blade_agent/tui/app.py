@@ -15,7 +15,6 @@ from typing import Any
 from textual import on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.widgets import Footer, Header
 
 from blade_agent.core import Engine
 from blade_agent.core.config import EngineConfig
@@ -64,8 +63,12 @@ class AgentApp(App):
     TITLE = "Agent CLI"
 
     BINDINGS = [
-        Binding("ctrl+c", "quit_guard", "Quit (2x)", show=True),
-        Binding("escape", "interrupt", "Interrupt", show=True),
+        Binding("ctrl+c", "quit_guard", "Quit (2x)", show=False),
+        Binding("escape", "interrupt", "Interrupt", show=False),
+        Binding("pageup", "scroll_up_page", "Page Up", show=False),
+        Binding("pagedown", "scroll_down_page", "Page Down", show=False),
+        Binding("ctrl+home", "scroll_to_top", "Top", show=False),
+        Binding("ctrl+end", "scroll_to_bottom", "Bottom", show=False),
     ]
 
     CSS = """
@@ -99,20 +102,18 @@ class AgentApp(App):
         self._ask_context: str = ""  # "ask_user" or "plan_exit"
 
     def compose(self) -> ComposeResult:
-        yield Header()
         self._chat_view = ChatView()
         yield self._chat_view
         self._prompt_input = PromptInput()
         yield self._prompt_input
         self._status_bar = StatusBar()
         yield self._status_bar
-        yield Footer()
 
     def on_mount(self) -> None:
         self._session_id = self.engine.create_session()
         if self._status_bar:
-            self._status_bar.session_id = self._session_id
             self._status_bar.model_name = self.engine.model
+        self._sync_session_status()
         connected, remote_count = self.engine._registry.check_remote()
         local_count = self.engine._registry.count
         if connected:
@@ -454,7 +455,8 @@ class AgentApp(App):
         self._ask_context = context
         if self._chat_view:
             self._chat_view.mount(widget)
-            self._chat_view.auto_scroll_to_bottom()
+            # Force scroll: interactive widgets must be visible regardless of pin state
+            self._chat_view.force_scroll_to_bottom()
         if self._prompt_input:
             self._prompt_input.set_disabled(True)
         widget.focus()
@@ -508,17 +510,19 @@ class AgentApp(App):
     def _on_prompt_submitted(self, message: PromptInput.Submitted) -> None:
         text = message.text
 
-        # Handle slash commands
+        # Handle slash commands — force scroll since user is actively interacting
         if text.startswith("/"):
+            if self._chat_view:
+                self._chat_view.force_scroll_to_bottom()
             self._handle_command(text)
             if self._prompt_input:
                 self._prompt_input.clear()
             return
 
-        # Regular chat message
+        # Regular chat message — force scroll since user is actively interacting
         if self._chat_view:
             self._chat_view.mount(UserMessage(text))
-            self._chat_view.auto_scroll_to_bottom()
+            self._chat_view.force_scroll_to_bottom()
         if self._prompt_input:
             self._prompt_input.clear()
         self._run_chat(text)
@@ -576,8 +580,7 @@ class AgentApp(App):
 
         if cmd == "/new":
             self._session_id = self.engine.create_session(intent=cmd_args)
-            if self._status_bar:
-                self._status_bar.session_id = self._session_id
+            self._sync_session_status()
             self._add_notice(f"New session: {self._session_id}")
             return
 
@@ -595,8 +598,7 @@ class AgentApp(App):
                 self._add_notice(f"Session not found: {sid}", "error")
                 return
             self._session_id = sid
-            if self._status_bar:
-                self._status_bar.session_id = sid
+            self._sync_session_status()
             self._add_notice(f"Switched to session: {sid}")
             return
 
@@ -637,6 +639,7 @@ class AgentApp(App):
             self._add_notice("Already in planning mode.", "error")
             return
         self.engine.enter_planning_mode(self._session_id)
+        self._sync_session_status()
         self._add_notice(
             "已进入规划模式。智能体只能读取文件和写入 PLAN.yaml。\n"
             "智能体完成规划后会调用 ExitPlanMode，或手动 /endplan 退出。"
@@ -654,8 +657,14 @@ class AgentApp(App):
     def _do_plan_exit(self, session_id: str, auto_start: bool = False) -> None:
         loop = asyncio.new_event_loop()
         try:
-            loop.run_until_complete(self.engine.exit_planning_mode(session_id))
-            self.call_from_thread(self._add_notice, "已退出规划模式。")
+            result = loop.run_until_complete(self.engine.exit_planning_mode(session_id))
+            task_count = result.get("task_count", 0)
+            sync_error = result.get("sync_error")
+            msg = f"已退出规划模式。同步任务: {task_count}"
+            if sync_error:
+                msg += f"\n警告: 任务同步错误: {sync_error}"
+            self.call_from_thread(self._add_notice, msg)
+            self.call_from_thread(self._sync_session_status)
 
             if auto_start:
                 # Auto-send a kickoff message to start execution
@@ -720,9 +729,33 @@ class AgentApp(App):
             return
 
         self._session_id = sessions[idx - 1].id
-        if self._status_bar:
-            self._status_bar.session_id = self._session_id
+        self._sync_session_status()
         self._add_notice(f"Resumed session: {self._session_id}")
+
+    # ---- Scroll actions (keyboard-driven, tmux-friendly) ----
+
+    def action_scroll_up_page(self) -> None:
+        if self._chat_view:
+            self._chat_view.scroll_page_up(animate=False)
+
+    def action_scroll_down_page(self) -> None:
+        if self._chat_view:
+            self._chat_view.scroll_page_down(animate=False)
+
+    def action_scroll_to_top(self) -> None:
+        if self._chat_view:
+            self._chat_view.scroll_home(animate=False)
+
+    def action_scroll_to_bottom(self) -> None:
+        if self._chat_view:
+            self._chat_view.force_scroll_to_bottom()
+
+    @on(ChatView.ScrollChanged)
+    def _on_scroll_changed(self, message: ChatView.ScrollChanged) -> None:
+        if self._status_bar:
+            self._status_bar.scroll_info = (
+                "" if message.at_bottom else f"↑ {message.percent}%"
+            )
 
     # ---- Interrupt / Quit ----
 
@@ -744,6 +777,9 @@ class AgentApp(App):
             self.engine.stop()
         self._pending_ask_questions = None
         self._dismiss_ask_widget()
+        # Force scroll: user actively interrupted, notice must be visible
+        if self._chat_view:
+            self._chat_view.force_scroll_to_bottom()
         self._add_notice("[interrupted]")
 
     def action_quit_guard(self) -> None:
@@ -752,6 +788,9 @@ class AgentApp(App):
             self.exit()
         else:
             self._last_ctrl_c = now
+            # Force scroll: quit warning must be visible
+            if self._chat_view:
+                self._chat_view.force_scroll_to_bottom()
             self._add_notice("Press Ctrl+C again to exit.")
 
     # ---- Async command helpers (run via worker to avoid nested event loop) ----
@@ -763,6 +802,7 @@ class AgentApp(App):
         loop = asyncio.new_event_loop()
         try:
             loop.run_until_complete(self.engine.rewind(session_id, checkpoint_id))
+            self.call_from_thread(self._sync_session_status)
             self.call_from_thread(
                 self._add_notice,
                 f"Rewound to checkpoint {idx}. Send a new message to continue.",
@@ -797,6 +837,13 @@ class AgentApp(App):
             self._status_bar.status = "running..." if running else "idle"
         if not running and self._prompt_input:
             self._prompt_input.focus_input()
+
+    def _sync_session_status(self) -> None:
+        """Sync status bar with current session state (id + mode)."""
+        if self._status_bar:
+            self._status_bar.session_id = self._session_id
+            mode = self.engine.get_mode(self._session_id)
+            self._status_bar.mode = "plan" if mode == "planning" else "exec"
 
     def _add_notice(
         self,
