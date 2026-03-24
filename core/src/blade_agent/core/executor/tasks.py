@@ -74,32 +74,11 @@ def _validate_step_list(
             _validate_step_list(children, errors, f"{step_prefix}.children", False)
 
 
-def _extract_execution_steps(
-    data: dict[str, Any], plan_index: int = 0
-) -> list[dict[str, Any]] | None:
-    """Extract steps from plan data.
-
-    For single-plan format (top-level ``steps``), ``plan_index`` is ignored.
-    For multi-plan format (``plans`` list), ``plan_index`` selects which plan's
-    steps to use (default 0 = first plan).
-    """
+def _extract_execution_steps(data: dict[str, Any]) -> list[dict[str, Any]] | None:
+    """Extract steps from plan data."""
     steps = data.get("steps")
     if isinstance(steps, list):
         return steps
-
-    plans = data.get("plans")
-    if not isinstance(plans, list):
-        return None
-
-    if 0 <= plan_index < len(plans):
-        plan = plans[plan_index]
-        if isinstance(plan, dict) and isinstance(plan.get("steps"), list):
-            return plan["steps"]
-
-    # Fallback: first plan with valid steps
-    for plan in plans:
-        if isinstance(plan, dict) and isinstance(plan.get("steps"), list):
-            return plan["steps"]
     return None
 
 
@@ -115,35 +94,9 @@ def validate_plan_yaml(data: Any) -> list[str]:
 
     if "steps" in data:
         _validate_step_list(data.get("steps"), errors, "steps", True)
-    if "plans" in data:
-        plans = data.get("plans")
-        if not isinstance(plans, list):
-            errors.append("plans 必须是列表")
-        elif not plans:
-            errors.append("plans 不能为空")
-        else:
-            for index, plan in enumerate(plans, start=1):
-                plan_prefix = f"plans[{index}]"
-                if not isinstance(plan, dict):
-                    errors.append(f"{plan_prefix} 必须是对象")
-                    continue
 
-                _validate_non_empty_string(
-                    plan.get("name"), "name", errors, f"{plan_prefix}."
-                )
-                _validate_non_empty_string(
-                    plan.get("description"), "description", errors, f"{plan_prefix}."
-                )
-
-                if "steps" not in plan:
-                    errors.append(f"{plan_prefix}.steps 为必填字段")
-                else:
-                    _validate_step_list(
-                        plan.get("steps"), errors, f"{plan_prefix}.steps", True
-                    )
-
-    if "steps" not in data and "plans" not in data:
-        errors.append("steps 或 plans 至少需要一个")
+    if "steps" not in data:
+        errors.append("steps 为必填字段")
 
     if "notes" in data:
         notes = data.get("notes")

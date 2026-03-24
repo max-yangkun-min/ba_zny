@@ -15,20 +15,14 @@ export interface PlanNode {
 
 export type Phase = "discovering" | "analyzing" | "generating"
 
-export interface PlanVariant {
-  name: string
-  root: PlanNode
-  notes: string[]
-}
-
 export interface PlanData {
   intent: string
   /** All skills returned by search_skills (candidates) */
   searchResults: SkillInfo[]
   /** Skills selected via get_skill_content (subset of searchResults, with content populated) */
   selectedSkills: SkillInfo[]
-  variants: PlanVariant[]
-  /** Raw plan YAML content (non-empty even if parsePlanTree yields no variants) */
+  plan: { root: PlanNode; notes: string[] } | null
+  /** Raw plan YAML content (non-empty even if parsePlanTree yields no plan) */
   hasPlanContent: boolean
   /** AskUserQuestion tool calls found in planning messages */
   askQuestions: Array<{

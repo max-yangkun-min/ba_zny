@@ -266,7 +266,7 @@ class Engine:
         self._session_modes[session_id] = "planning"
         emit(self._event_handler, "planning:enter", session_id)
 
-    async def exit_planning_mode(self, session_id: str, *, plan_index: int = 0) -> dict:
+    async def exit_planning_mode(self, session_id: str) -> dict:
         """Exit planning mode: compress planning phase into summary."""
         session_dir = self._workspace / session_id
         sandbox = session_dir
@@ -274,40 +274,6 @@ class Engine:
         # 1. Read PLAN.yaml
         plan_file = sandbox / "PLAN.yaml"
         plan_yaml = plan_file.read_text(encoding="utf-8") if plan_file.exists() else ""
-
-        # Rewrite PLAN.yaml to single-plan format if it uses the plans list
-        if plan_yaml.strip():
-            try:
-                plan_data = yaml.safe_load(plan_yaml)
-                if isinstance(plan_data, dict) and isinstance(
-                    plan_data.get("plans"), list
-                ):
-                    plans = plan_data["plans"]
-                    if plans:
-                        idx = plan_index if 0 <= plan_index < len(plans) else 0
-                        selected = plans[idx]
-                        if (
-                            isinstance(selected, dict)
-                            and isinstance(selected.get("steps"), list)
-                            and selected["steps"]
-                        ):
-                            final_data = {
-                                "title": plan_data.get("title", ""),
-                                "objective": plan_data.get("objective", ""),
-                                "steps": selected["steps"],
-                            }
-                            if plan_data.get("notes"):
-                                final_data["notes"] = plan_data["notes"]
-                            errors = validate_plan_yaml(final_data)
-                            if not errors:
-                                plan_yaml = yaml.dump(
-                                    final_data,
-                                    allow_unicode=True,
-                                    default_flow_style=False,
-                                )
-                                plan_file.write_text(plan_yaml, encoding="utf-8")
-            except (yaml.YAMLError, TypeError, AttributeError):
-                pass  # Will be caught by validate_plan_yaml below
 
         # 2. Build planning summary from PLAN.yaml
         summary = _build_plan_summary(plan_yaml)

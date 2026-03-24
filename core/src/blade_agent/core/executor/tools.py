@@ -62,15 +62,12 @@ PLANNING_MODE_CONSTRAINT = """\
 
 ### 阶段 2: 制定计划
 - 先用 SearchSkills 搜索相关技能，识别可复用的技能
-- 制定两个方案，并都写入 PLAN.yaml 的 `plans` 列表中：
-  - 方案 A：技能驱动方案，基于搜索到的技能拆解到尽量具体的步骤
-  - 方案 B：自主规划方案，基于你自身理解，不受已有技能结构限制
+- 基于搜索到的技能制定一个方案，优先使用已有技能拆解步骤
 - PLAN.yaml 必须使用 YAML，顶层字段如下：
   - title: 非空字符串
   - objective: 非空字符串
-  - plans: 非空列表；每项包含 name / description / steps
+  - steps: 非空列表
   - notes: 可选字符串列表
-- 为兼容旧格式，也允许直接使用顶层 `steps`
 - steps 为递归树结构，每个节点字段如下：
   - label: 非空字符串
   - skill: 非叶子节点必填，叶子节点可选
@@ -83,29 +80,22 @@ PLANNING_MODE_CONSTRAINT = """\
 ```yaml
 title: 新员工入职环境开通
 objective: 为 3 名后端工程师完成账号、权限与开发环境准备
-plans:
-  - name: 方案 A（技能驱动）
-    description: 基于搜索到的技能拆解到具体步骤
-    steps:
-      - label: IT 环境开通
-        skill: IT环境开通
+steps:
+  - label: IT 环境开通
+    skill: IT环境开通
+    children:
+      - label: 账号开通
+        skill: 账号开通
         children:
-          - label: 账号开通
-            skill: 账号开通
-            children:
-              - label: 收集员工信息
-              - label: 创建统一认证账号
-  - name: 方案 B（自主规划）
-    description: 基于自身理解直接拆解
-    steps:
-      - label: 准备账号与权限
-      - label: 配置开发环境
+          - label: 收集员工信息
+          - label: 创建统一认证账号
+  - label: 配置开发环境
 notes:
   - 下周一前完成全部准备
 ```
 
 ### 阶段 3: 确认退出
-- 两个方案都完成后，调用 ExitPlanMode 提交计划供用户选择
+- 方案完成后，调用 ExitPlanMode 提交计划供用户确认
 - 不要以其他方式询问用户是否满意计划，必须调用 ExitPlanMode"""
 
 
@@ -851,7 +841,7 @@ def _format_plan_parse_feedback(content: str) -> str:
         return (
             "⚠ 未能从 PLAN.yaml 中解析出任何步骤。请检查格式：\n"
             "- 顶层必须包含 title / objective\n"
-            "- 顶层必须包含非空 steps，或包含带非空 steps 的 plans 列表\n"
+            "- 顶层必须包含非空 steps\n"
             "- 非叶子节点必须包含非空 skill"
         )
 
@@ -868,48 +858,6 @@ def _format_plan_parse_feedback(content: str) -> str:
     lines = [f"解析结果: 共识别 {total} 个步骤"]
     lines.extend(format_step_list(steps, indent="  "))
     return "\n".join(lines)
-
-
-def _extract_plan_options(plan_content: str) -> list[dict[str, str]]:
-    try:
-        data = yaml.safe_load(plan_content)
-    except yaml.YAMLError:
-        return []
-
-    if not isinstance(data, dict):
-        return []
-
-    plans = data.get("plans")
-    if isinstance(plans, list):
-        options: list[dict[str, str]] = []
-        for plan in plans:
-            if not isinstance(plan, dict):
-                continue
-            name = plan.get("name")
-            description = plan.get("description")
-            if not isinstance(name, str) or not isinstance(description, str):
-                continue
-            stripped_name = name.strip()
-            stripped_description = description.strip()
-            if stripped_name and stripped_description:
-                options.append(
-                    {
-                        "name": stripped_name,
-                        "description": stripped_description,
-                    }
-                )
-        if options:
-            return options
-
-    title = data.get("title")
-    objective = data.get("objective")
-    if isinstance(title, str) and isinstance(objective, str):
-        stripped_title = title.strip()
-        stripped_objective = objective.strip()
-        if stripped_title and stripped_objective:
-            return [{"name": stripped_title, "description": stripped_objective}]
-
-    return []
 
 
 def make_planning_tools(
@@ -995,7 +943,6 @@ def make_planning_tools(
                 {
                     "status": "awaiting_confirmation",
                     "plan": plan_content,
-                    "plans": _extract_plan_options(plan_content),
                 },
                 ensure_ascii=False,
             )
@@ -1003,7 +950,6 @@ def make_planning_tools(
             {
                 "status": "awaiting_confirmation",
                 "plan": "（未找到 PLAN.yaml）",
-                "plans": [],
             },
             ensure_ascii=False,
         )

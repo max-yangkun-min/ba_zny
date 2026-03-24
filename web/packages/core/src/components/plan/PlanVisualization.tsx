@@ -27,7 +27,7 @@ const PHASE_LABELS: { key: Phase; label: string; icon: typeof Search }[] = [
 ]
 
 function getLatestPhaseIndex(data: PlanData): number {
-  if (data.variants.length > 0 || data.hasPlanContent) return 2
+  if (data.plan != null || data.hasPlanContent) return 2
   if (data.selectedSkills.length > 0) return 1
   if (data.searchResults.length > 0) return 0
   return -1
@@ -97,7 +97,7 @@ export function PlanVisualization({
                 const tabHasData =
                   (i === 0 && data.searchResults.length > 0) ||
                   (i === 1 && data.selectedSkills.length > 0) ||
-                  (i === 2 && (data.variants.length > 0 || data.hasPlanContent))
+                  (i === 2 && (data.plan != null || data.hasPlanContent))
                 const isReachable = i <= latestIdx || tabHasData
                 return (
                   <div key={p.key} className="flex items-center">
@@ -197,8 +197,8 @@ export function PlanVisualization({
 
             {/* Phase 3: Plan Tree */}
             <div className={cn("absolute inset-0 overflow-y-auto", viewIdx !== 2 && "hidden")}>
-              {data.variants.length > 0 ? (
-                <PlanTree variants={data.variants} active={viewIdx === 2} />
+              {data.plan != null ? (
+                <PlanTree root={data.plan.root} notes={data.plan.notes} active={viewIdx === 2} />
               ) : data.hasPlanContent ? (
                 <div className="flex h-full min-h-[240px] items-center justify-center rounded-xl border border-dashed border-[hsl(var(--border))] bg-[hsl(var(--card)/0.3)] px-6 text-sm text-[hsl(var(--muted-foreground))]">
                   计划解析中...

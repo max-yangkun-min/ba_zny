@@ -132,13 +132,13 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
     }
   }
 
-  const variants = parsePlanTree(planContent)
+  const plan = parsePlanTree(planContent)
 
   console.log(
     "[DEBUG:parsePlanMsgs] planContent length:",
     planContent.length,
-    "variants:",
-    variants.length,
+    "plan:",
+    plan != null,
     "searchResults:",
     searchResults.length,
     "selectedSkills:",
@@ -151,7 +151,7 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
     intent,
     searchResults,
     selectedSkills,
-    variants,
+    plan,
     hasPlanContent: planContent.trim().length > 0,
     askQuestions,
     readFiles,

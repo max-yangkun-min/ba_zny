@@ -1,5 +1,5 @@
 import { load } from "js-yaml"
-import type { PlanNode, PlanVariant } from "./types"
+import type { PlanNode } from "./types"
 
 interface PlanStep {
   label: string
@@ -43,17 +43,17 @@ function isPlanDocument(value: unknown): value is PlanDocument {
   return true
 }
 
-export function parsePlanTree(content: string): PlanVariant[] {
-  if (!content.trim()) return []
+export function parsePlanTree(content: string): { root: PlanNode; notes: string[] } | null {
+  if (!content.trim()) return null
 
   let parsed: unknown
   try {
     parsed = load(content)
   } catch {
-    return []
+    return null
   }
 
-  if (!isPlanDocument(parsed)) return []
+  if (!isPlanDocument(parsed)) return null
 
   let nodeId = 0
   const createNode = (step: PlanStep, depth: number): PlanNode => {
@@ -77,5 +77,5 @@ export function parsePlanTree(content: string): PlanVariant[] {
 
   const notes = [parsed.objective.trim(), ...(parsed.notes ?? []).map((note) => note.trim())]
 
-  return [{ name: "标准方案", root, notes }]
+  return { root, notes }
 }

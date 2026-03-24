@@ -206,7 +206,7 @@ export function MessageList({
                 const hasPlanData =
                   planData.searchResults.length > 0 ||
                   planData.selectedSkills.length > 0 ||
-                  planData.variants.length > 0 ||
+                  planData.plan != null ||
                   planData.askQuestions.length > 0 ||
                   planData.readFiles.length > 0 ||
                   planData.lastPauseTool != null

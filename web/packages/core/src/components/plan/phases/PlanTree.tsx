@@ -1,7 +1,7 @@
 import { CheckSquare, ChevronRight, GitBranch, List, Workflow } from "lucide-react"
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { cn } from "../../../lib/utils"
-import type { PlanNode, PlanVariant } from "../types"
+import type { PlanNode } from "../types"
 import { PlanMindMap } from "./PlanMindMap"
 
 type ViewMode = "mindmap" | "tree"
@@ -14,28 +14,24 @@ function collectIdsToDepth(node: PlanNode, maxDepth: number, out: Set<string>) {
 }
 
 interface Props {
-  variants: PlanVariant[]
+  root: PlanNode
+  notes: string[]
   active: boolean
 }
 
-export function PlanTree({ variants, active }: Props) {
-  const [activeVariant, setActiveVariant] = useState(0)
+export function PlanTree({ root, notes, active }: Props) {
   const [viewMode, setViewMode] = useState<ViewMode>("mindmap")
-
-  const clampedIndex = Math.min(activeVariant, variants.length - 1)
-  const variant = variants[clampedIndex]
 
   // Compute default expanded set: root + depth-1 children
   const defaultExpanded = useMemo(() => {
-    if (!variant) return new Set<string>()
     const ids = new Set<string>()
-    collectIdsToDepth(variant.root, 1, ids)
+    collectIdsToDepth(root, 1, ids)
     return ids
-  }, [variant])
+  }, [root])
 
   const [expandedIds, setExpandedIds] = useState<Set<string>>(defaultExpanded)
 
-  // Reset expansion state when the tree root changes (new plan parse or variant switch)
+  // Reset expansion state when the tree root changes
   useEffect(() => {
     setExpandedIds(defaultExpanded)
   }, [defaultExpanded])
@@ -49,34 +45,10 @@ export function PlanTree({ variants, active }: Props) {
     })
   }, [])
 
-  if (!variant) return null
-
   return (
     <div className={cn(!active && "pointer-events-none opacity-0")}>
       <div className="flex flex-col gap-3">
-        <div className="flex items-center justify-between">
-          {variants.length > 1 ? (
-            <div className="flex gap-1.5">
-              {variants.map((v, i) => (
-                <button
-                  key={v.name}
-                  type="button"
-                  onClick={() => setActiveVariant(Math.min(i, variants.length - 1))}
-                  className={cn(
-                    "rounded-lg px-3.5 py-2 text-sm font-medium transition-colors",
-                    i === clampedIndex
-                      ? "bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))]"
-                      : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))]",
-                  )}
-                >
-                  {v.name}
-                </button>
-              ))}
-            </div>
-          ) : (
-            <div />
-          )}
-
+        <div className="flex items-center justify-end">
           <div className="flex items-center gap-0.5 rounded-lg border border-[hsl(var(--border))] p-0.5">
             <button
               type="button"
@@ -109,15 +81,15 @@ export function PlanTree({ variants, active }: Props) {
 
         <div className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card)/0.5)] px-3 py-3">
           {viewMode === "mindmap" ? (
-            <PlanMindMap root={variant.root} expandedIds={expandedIds} onToggle={toggle} />
+            <PlanMindMap root={root} expandedIds={expandedIds} onToggle={toggle} />
           ) : (
-            <TreeNode node={variant.root} />
+            <TreeNode node={root} />
           )}
         </div>
 
-        {variant.notes.length > 0 && (
+        {notes.length > 0 && (
           <div className="rounded-xl border border-[hsl(var(--border)/0.5)] bg-[hsl(var(--card)/0.5)] px-4 py-3 text-sm text-[hsl(var(--muted-foreground))]">
-            {variant.notes.map((note, i) => (
+            {notes.map((note, i) => (
               <p key={i} className="py-0.5">
                 <span className="mr-1.5 text-[hsl(var(--primary)/0.6)]">{i + 1}.</span>
                 {note}

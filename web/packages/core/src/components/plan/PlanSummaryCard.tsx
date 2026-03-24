@@ -32,7 +32,7 @@ export function PlanSummaryCard({
   const [revisionText, setRevisionText] = useState("")
 
   const summaryState = useMemo(() => getSummaryState(data, sessionStatus), [data, sessionStatus])
-  const stepCount = useMemo(() => countPlanSteps(data.variants), [data.variants])
+  const stepCount = useMemo(() => countPlanSteps(data.plan), [data.plan])
   const isWaitingForInput = sessionStatus === "waiting_for_input"
   const canConfirm =
     Boolean(onConfirmPlan) &&
@@ -184,7 +184,7 @@ function getSummaryState(
   if (sessionStatus === "interrupted") {
     return { kind: "interrupted", label: "已中断" }
   }
-  if (data.hasPlanContent || data.variants.length > 0) {
+  if (data.hasPlanContent || data.plan != null) {
     return { kind: "complete", label: "已生成" }
   }
   if (data.selectedSkills.length > 0) {
@@ -196,19 +196,18 @@ function getSummaryState(
   return { kind: "progress", label: "规划准备中", dots: "○○○" }
 }
 
-function countPlanSteps(variants: ReturnType<typeof parsePlanMessages>["variants"]): number {
-  const variant = variants[0]
-  if (!variant) return 0
+function countPlanSteps(plan: ReturnType<typeof parsePlanMessages>["plan"]): number {
+  if (!plan) return 0
 
   const countNode = (
-    node: (typeof variant.root)["children"][number] | typeof variant.root,
+    node: (typeof plan.root)["children"][number] | typeof plan.root,
   ): number => {
     return 1 + node.children.reduce((total, child) => total + countNode(child), 0)
   }
 
-  if (variant.root.id === "plan-root") {
-    return variant.root.children.reduce((total, child) => total + countNode(child), 0)
+  if (plan.root.id === "plan-root") {
+    return plan.root.children.reduce((total, child) => total + countNode(child), 0)
   }
 
-  return countNode(variant.root)
+  return countNode(plan.root)
 }
