@@ -197,6 +197,16 @@ class SkillRegistry:
 
     _MAX_TREE_DEPTH = 6
 
+    # Default org to try when skill_name has no org prefix
+    _DEFAULT_ORG = "default"
+
+    def _id_candidates(self, skill_name: str) -> list[str]:
+        """Return candidate IDs to try: original, then with default org prefix."""
+        candidates = [skill_name]
+        if "/" not in skill_name:
+            candidates.append(f"{self._DEFAULT_ORG}/{skill_name}")
+        return candidates
+
     def _extract_namespace(self, skill_name: str) -> str:
         """Extract namespace prefix, e.g. ``default/_foo`` -> ``default/``."""
         idx = skill_name.rfind("/")
@@ -366,17 +376,19 @@ class SkillRegistry:
         """Fetch skill content from remote registry API. No caching."""
         if not SKILL_REGISTRY_URL:
             return None
-        try:
-            encoded_path = quote(remote_id, safe="/")
-            resp = httpx.get(
-                f"{SKILL_REGISTRY_URL}/skills/{encoded_path}",
-                timeout=10,
-            )
-            resp.raise_for_status()
-            return resp.json().get("content")
-        except Exception as e:
-            logger.warning("Failed to fetch skill '%s': %s", remote_id, e)
-            return None
+        for candidate in self._id_candidates(remote_id):
+            try:
+                encoded_path = quote(candidate, safe="/")
+                resp = httpx.get(
+                    f"{SKILL_REGISTRY_URL}/skills/{encoded_path}",
+                    timeout=10,
+                )
+                resp.raise_for_status()
+                return resp.json().get("content")
+            except Exception as e:
+                logger.debug("fetch_remote_content '%s': %s", candidate, e)
+        logger.warning("Failed to fetch skill '%s'", remote_id)
+        return None
 
     def download_skill(self, skill_name: str, dest_dir: Path) -> SkillMeta | None:
         """Download skill zip from remote registry and extract to dest_dir.
@@ -396,12 +408,22 @@ class SkillRegistry:
             import io
             import zipfile
 
-            encoded_path = quote(skill_name, safe="/")
-            resp = httpx.get(
-                f"{SKILL_REGISTRY_URL}/skills/{encoded_path}/download",
-                timeout=30,
-            )
-            resp.raise_for_status()
+            resp = None
+            for candidate in self._id_candidates(skill_name):
+                try:
+                    encoded_path = quote(candidate, safe="/")
+                    resp = httpx.get(
+                        f"{SKILL_REGISTRY_URL}/skills/{encoded_path}/download",
+                        timeout=30,
+                    )
+                    resp.raise_for_status()
+                    break
+                except Exception:
+                    resp = None
+            if resp is None:
+                raise RuntimeError(
+                    f"Download failed for all candidates of '{skill_name}'"
+                )
 
             # Extract into a temp location first, then move to canonical name
             flat_name = skill_name.replace("/", "__")

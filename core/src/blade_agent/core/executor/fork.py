@@ -18,7 +18,6 @@ from ..tool_loader import ToolDef
 from .agent_loop import agent_loop
 from .background import BackgroundManager
 from .tools import (
-    CHILD_GENERIC_SYSTEM_PROMPT,
     CHILD_SYSTEM_PROMPT,
     make_bash_tools,
     make_builtin_tools,
@@ -171,6 +170,7 @@ def make_fork_impl(
     max_turns: int = 100,
     pending_questions: dict[str, asyncio.Future] | None = None,
     ask_lock: asyncio.Lock | None = None,
+    exclude_tools: set[str] | None = None,
 ) -> tuple[ToolDef, Any]:
     """Create fork tool definition and implementation."""
 
@@ -239,14 +239,21 @@ def make_fork_impl(
         # Add FinishTask tool for sub-agents
         finish_def, finish_impl = make_finish_task_tool()
 
-        all_tool_defs = (
-            skill_search_defs + skill_tool_defs + builtin_defs + [finish_def]
-        )
+        _exclude = exclude_tools or set()
+        all_tool_defs = [
+            td
+            for td in skill_search_defs + skill_tool_defs + builtin_defs + [finish_def]
+            if td.name not in _exclude
+        ]
         all_builtins = {
-            **builtin_impls,
-            **skill_search_impls,
-            **skill_tool_impls,
-            "FinishTask": finish_impl,
+            k: v
+            for k, v in {
+                **builtin_impls,
+                **skill_search_impls,
+                **skill_tool_impls,
+                "FinishTask": finish_impl,
+            }.items()
+            if k not in _exclude
         }
 
         # Bash only (exclude BgTaskOutput/BgTaskStop, disable run_in_background)
@@ -344,9 +351,7 @@ def make_fork_impl(
 
         t0 = time.monotonic()
         try:
-            child_system = (
-                CHILD_SYSTEM_PROMPT if skill_meta else CHILD_GENERIC_SYSTEM_PROMPT
-            )
+            child_system = CHILD_SYSTEM_PROMPT
 
             remaining_turns = max_turns
             loop_messages = child_messages  # messages without system prefix

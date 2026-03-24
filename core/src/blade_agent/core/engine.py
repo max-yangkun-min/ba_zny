@@ -116,11 +116,13 @@ class Engine:
         workspace_path: Path,
         config: EngineConfig,
         event_handler: EventHandler | None = None,
+        exclude_child_tools: set[str] | None = None,
     ) -> None:
         self._skills_path = Path(skills_path)
         self._workspace = Path(workspace_path)
         self._config = config
         self._event_handler = event_handler
+        self._exclude_child_tools = exclude_child_tools
 
         self._registry = SkillRegistry(self._skills_path)
         self._mcp_registry = McpRegistry(
@@ -509,6 +511,7 @@ class Engine:
                     ask_lock=self._agent_ask_locks.setdefault(
                         session_id, asyncio.Lock()
                     ),
+                    exclude_tools=self._exclude_child_tools,
                 )
                 bash_defs, bash_impls = make_bash_tools(
                     bg_manager,

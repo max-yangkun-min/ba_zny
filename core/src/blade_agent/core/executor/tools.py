@@ -25,13 +25,22 @@ EXECUTOR_SYSTEM_PROMPT = """\
 ## 行为约束
 
 - 不要在开场时调用任何工具来"检查状态"，只在确实需要信息时才调用
+- 禁止编造数据，所有数值和分析结论必须来自工具调用
 
 ## 工作流程
 
-1. 理解用户意图
-2. 如果对于用户的意图认知不清晰，不要急着问用户，需要先充分探索 skill registry（使用 SearchSkills 搜索技能）
-3. 根据任务特点决定通过 Agent 工具派生子智能体执行，或在当前上下文中用 GetSkillContent 读取技能内容后直接执行
-4. 全部完成后，汇总结果回复用户"""
+1. 理解用户意图，识别用户提到的技能名称
+2. 用 GetSkillContent 读取技能内容，理解其结构和子技能引用（[[子技能名]]）
+3. 如果技能包含多个步骤或子技能，为每个步骤调用 Agent 工具派生子智能体执行
+4. 每个子智能体完成后，继续处理下一个步骤，直到全部完成
+5. 全部完成后，汇总各步骤结果回复用户
+
+## 技能执行原则
+
+- 当技能包含 [[子技能名]] 引用时，意味着该子技能需要被读取和执行
+- 复杂技能（含多个子技能/工具）必须通过 Agent 工具派生子智能体，而非自己直接执行
+- 子智能体会独立运行并返回结果，你负责编排和汇总
+- **调用 Agent 时，prompt 中必须列出该步骤涉及的所有 [[子技能名]]**，以便子智能体知道要读取和执行哪些子技能"""
 
 
 PLANNING_MODE_CONSTRAINT = """\
@@ -100,40 +109,38 @@ notes:
 - 不要以其他方式询问用户是否满意计划，必须调用 ExitPlanMode"""
 
 
-_CHILD_FINISH_SECTION = """
+CHILD_SYSTEM_PROMPT = """\
+你是一个子智能体，被派生出来完成特定任务。你的核心职责是调用工具获取真实数据。
+
+## 工具
+
+- GetSkillContent(skill_name) — 读取子技能内容，了解其工具列表
+- ListSkillTools(skill_id) — 列出技能的可用工具及参数
+- RunSkillTool(skill_id, tool_name, args) — 调用工具获取真实数据
+
+## 工作流程
+
+1. 对任务中提到的每个子技能，调用 GetSkillContent 读取其内容
+2. 如果子技能有工具（GetSkillContent 会显示），调用 ListSkillTools 查看参数
+3. 用 RunSkillTool 逐个调用每个工具，一个都不能跳过
+4. 如果子技能引用了更多 [[子技能]]，也要读取并执行
+5. 收集完所有工具数据后，调用 FinishTask 提交总结
+
+## 行为约束
+
+- 禁止编造数据，所有数值必须来自 RunSkillTool
+- 禁止跳过任何子技能或工具
+- RunSkillTool 返回的 progress 字段会告诉你该 skill 还剩几个工具未调用，必须全部调完
+- 调用 FinishTask 前，确认每个 skill 的 progress 都显示"全部完成"
+- 你**必须**调用 FinishTask 工具来结束任务，纯文本输出不会结束任务
+
 ## 完成任务
 
 完成任务后，调用 FinishTask 工具提交总结。总结内容应包含：
 
-## 结论
-任务的最终结果和产出物
-
-## 用户交互
-与用户的问答记录摘要（如果有通过 AskUserQuestion 与用户交互）
-
-## 工具调用
-关键工具调用及其结果的摘要（文件读写、命令执行等）"""
-
-CHILD_SYSTEM_PROMPT = f"""\
-你是一个专注执行特定技能的子智能体。
-
-## 行为约束
-
-- 严格按照 SKILL.md 中的指令执行被分配的任务
-- 不要偏离被分配的技能范围
-- 如果信息不足，可以通过 AskUserQuestion 向用户提问澄清需求
-- 你**必须**调用 FinishTask 工具来结束任务，纯文本输出不会结束任务
-{_CHILD_FINISH_SECTION}"""
-
-CHILD_GENERIC_SYSTEM_PROMPT = f"""\
-你是一个通用子智能体，被派生出来完成特定任务。
-
-## 行为约束
-
-- 专注完成用户指定的任务
-- 如果信息不足，可以通过 AskUserQuestion 向用户提问澄清需求
-- 你**必须**调用 FinishTask 工具来结束任务，纯文本输出不会结束任务
-{_CHILD_FINISH_SECTION}"""
+- 结论：任务的最终结果和产出物
+- 用户交互：与用户的问答记录摘要（如有）
+- 工具调用：关键工具调用及其结果的摘要"""
 
 
 def _resolve_path(file_path: str, sandbox_root: Path) -> Path:
@@ -1055,7 +1062,14 @@ def make_skill_search_tools(
             )
         except Exception as e:
             logger.error("[SearchSkills] exception: %s", e)
-            return json.dumps({"error": f"搜索失败: {e}"}, ensure_ascii=False)
+            return json.dumps(
+                {
+                    "error": f"搜索服务暂不可用: {e}",
+                    "hint": "请直接使用 GetSkillContent(skill_name) 按名称获取技能内容。"
+                    "用户消息中通常会提到技能名称。",
+                },
+                ensure_ascii=False,
+            )
 
     async def GetSkillContent_impl(args: dict, _history: list) -> str:
         skill_name = args.get("skill_name", args.get("skill_id", ""))
@@ -1132,7 +1146,7 @@ def make_skill_search_tools(
         ),
         ToolDef(
             name="GetSkillContent",
-            description="获取特定 skill 的完整内容，包括 name 和 content 字段。",
+            description="获取特定 skill 的完整内容。当用户提到技能名称或 [[子技能名]] 引用时直接调用此工具。",
             parameters={
                 "type": "object",
                 "properties": {
@@ -1212,20 +1226,26 @@ def make_skill_tool_tools(
                 ensure_ascii=False,
             )
 
-        return json.dumps(
-            {
-                "skill_id": skill_id,
-                "tools": [
-                    {
-                        "name": td.name,
-                        "description": td.description,
-                        "args_schema": td.parameters,
-                    }
-                    for td in tool_defs
-                ],
-            },
-            ensure_ascii=False,
-        )
+        tool_count = len(tool_defs)
+        result_obj: dict[str, Any] = {
+            "skill_id": skill_id,
+            "tools": [
+                {
+                    "name": td.name,
+                    "description": td.description,
+                    "args_schema": td.parameters,
+                }
+                for td in tool_defs
+            ],
+        }
+        if tool_count > 0:
+            result_obj["instruction"] = (
+                f"本技能共有 {tool_count} 个工具，请用 RunSkillTool 逐个调用，一个都不能跳过。"
+            )
+        return json.dumps(result_obj, ensure_ascii=False)
+
+    # Progress tracking: {skill_id: {called: set, total: list}}
+    _skill_progress: dict[str, dict] = {}
 
     async def RunSkillTool_impl(args: dict, _history: list) -> str:
         skill_id = args.get("skill_id", "")
@@ -1240,27 +1260,53 @@ def make_skill_tool_tools(
             return json.dumps({"error": "args 必须是 JSON object"}, ensure_ascii=False)
 
         try:
-            _resolve_and_load(skill_id)
+            dir_name, tool_defs_for_progress = _resolve_and_load(skill_id)
         except ImportError as e:
             return json.dumps(
                 {"error": f"技能 '{skill_id}' 工具加载失败: {e}"},
                 ensure_ascii=False,
             )
+
+        # Initialize progress tracking for this skill
+        if skill_id not in _skill_progress:
+            _skill_progress[skill_id] = {
+                "called": set(),
+                "total": [td.name for td in tool_defs_for_progress],
+            }
+        progress = _skill_progress[skill_id]
+
         loader = _get_loader()
         result = await loader.execute_tool_with_injection(
             tool_name, tool_args, session_dir=str(sandbox_root)
         )
 
-        return json.dumps(
-            {
-                "skill_id": skill_id,
-                "tool_name": tool_name,
-                "result": json.loads(result)
-                if result.startswith(("{", "["))
-                else result,
-            },
-            ensure_ascii=False,
-        )
+        # Only count as called if execution succeeded (no error in result)
+        parsed_result = json.loads(result) if result.startswith(("{", "[")) else result
+        is_error = isinstance(parsed_result, dict) and "error" in parsed_result
+        if not is_error:
+            progress["called"].add(tool_name)
+
+        result_obj: dict[str, Any] = {
+            "skill_id": skill_id,
+            "tool_name": tool_name,
+            "result": parsed_result,
+        }
+
+        # Append progress info
+        total = progress["total"]
+        called = progress["called"]
+        remaining = [t for t in total if t not in called]
+        if remaining:
+            result_obj["progress"] = (
+                f"{skill_id}: 已调用 {len(called)}/{len(total)}。"
+                f"剩余: {', '.join(remaining)}。请继续调用。"
+            )
+        else:
+            result_obj["progress"] = (
+                f"{skill_id}: {len(called)}/{len(total)} 全部完成 ✅"
+            )
+
+        return json.dumps(result_obj, ensure_ascii=False)
 
     tool_defs = [
         ToolDef(
