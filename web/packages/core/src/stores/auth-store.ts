@@ -2,6 +2,7 @@ import { create } from "zustand"
 import { persist } from "zustand/middleware"
 import * as authApi from "../api/auth"
 import { agentSocket } from "../api/socket"
+import { useSessionStore } from "./session-store"
 
 interface User {
   id: string
@@ -31,6 +32,10 @@ async function authAction(
     const res = await apiFn(username, password)
     set({ token: res.token, user: res.user, loading: false })
     agentSocket?.reconnect()
+    useSessionStore
+      .getState()
+      .fetchSessions()
+      .catch(() => {})
   } catch (e) {
     set({ loading: false, error: (e as Error).message })
     throw e
@@ -50,6 +55,7 @@ export const useAuthStore = create<AuthState>()(
 
       logout: () => {
         set({ token: null, user: null })
+        useSessionStore.getState().reset()
       },
 
       checkAuth: async () => {
@@ -58,8 +64,13 @@ export const useAuthStore = create<AuthState>()(
         try {
           const user = await authApi.getMe()
           set({ token, user })
+          useSessionStore
+            .getState()
+            .fetchSessions()
+            .catch(() => {})
         } catch {
           set({ token: null, user: null })
+          useSessionStore.getState().reset()
         }
       },
     }),

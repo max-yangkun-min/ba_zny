@@ -79,7 +79,7 @@ function PlanTab({ sessionId }: { sessionId: string }) {
   )
   const mode = useSessionStore((state) => state.modes[sessionId] ?? "planning")
   const isStreaming = useChatStore((state) => state.isStreaming[sessionId] ?? false)
-  const { skills: allSkills } = useSkills()
+  const { data: allSkills } = useSkills()
 
   const planMessages = useMemo(() => extractLatestPlanMessages(messages), [messages])
   const allSkillNames = useMemo(() => allSkills.map((skill) => skill.name), [allSkills])

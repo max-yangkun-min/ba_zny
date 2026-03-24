@@ -1,5 +1,5 @@
 import { CheckSquare, ChevronRight, GitBranch, List, Workflow } from "lucide-react"
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useMemo, useState } from "react"
 import { cn } from "../../../lib/utils"
 import type { PlanNode } from "../types"
 import { PlanMindMap } from "./PlanMindMap"
@@ -19,7 +19,17 @@ interface Props {
   active: boolean
 }
 
+/** Recursively fingerprint the full tree so key changes on any structural/label change. */
+function treeFinger(node: PlanNode): string {
+  if (node.children.length === 0) return node.label
+  return `${node.label}[${node.children.map(treeFinger).join(",")}]`
+}
+
 export function PlanTree({ root, notes, active }: Props) {
+  return <PlanTreeContent key={treeFinger(root)} root={root} notes={notes} active={active} />
+}
+
+function PlanTreeContent({ root, notes, active }: Props) {
   const [viewMode, setViewMode] = useState<ViewMode>("mindmap")
 
   // Compute default expanded set: root + depth-1 children
@@ -30,11 +40,6 @@ export function PlanTree({ root, notes, active }: Props) {
   }, [root])
 
   const [expandedIds, setExpandedIds] = useState<Set<string>>(defaultExpanded)
-
-  // Reset expansion state when the tree root changes
-  useEffect(() => {
-    setExpandedIds(defaultExpanded)
-  }, [defaultExpanded])
 
   const toggle = useCallback((id: string) => {
     setExpandedIds((prev) => {

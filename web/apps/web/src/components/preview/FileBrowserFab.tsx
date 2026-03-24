@@ -1,4 +1,4 @@
-import { sessionsApi, useUiStore } from "@agent/core"
+import { sessionsApi, useSessionStore, useUiStore } from "@agent/core"
 import {
   ChevronRight,
   File,
@@ -8,7 +8,7 @@ import {
   FolderOpen,
   Loader2,
 } from "lucide-react"
-import type { Dispatch, MutableRefObject, ReactNode, SetStateAction } from "react"
+import type { Dispatch, ReactNode, SetStateAction } from "react"
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import { cn } from "../../lib/utils"
@@ -53,10 +53,15 @@ interface FileBrowserFabProps {
 }
 
 export function FileBrowserFab({ sessionId }: FileBrowserFabProps) {
+  if (!sessionId) return null
+
+  return <FileBrowserFabInner key={sessionId} sessionId={sessionId} />
+}
+
+function FileBrowserFabInner({ sessionId }: { sessionId: string }) {
   const buttonRef = useRef<HTMLButtonElement | null>(null)
   const closeTimerRef = useRef<number | null>(null)
-  const previousSessionIdRef = useRef(sessionId)
-  const sessionIdRef = useRef(sessionId)
+  const getSessionId = useEffectEvent(() => sessionId)
   const pushArtifact = useUiStore((s) => s.pushArtifact)
   const [isOpen, setIsOpen] = useState(false)
   const [buttonRect, setButtonRect] = useState<DOMRect | null>(null)
@@ -82,22 +87,8 @@ export function FileBrowserFab({ sessionId }: FileBrowserFabProps) {
   })
 
   useEffect(() => {
-    sessionIdRef.current = sessionId
-  }, [sessionId])
-
-  useEffect(() => {
-    if (previousSessionIdRef.current === sessionId) return
-    previousSessionIdRef.current = sessionId
-    setIsOpen(false)
-    setButtonRect(null)
-    setDirStates({})
-    setOpenPath([])
-    setAnchors({})
-  }, [sessionId])
-
-  useEffect(() => {
     if (!isOpen || !sessionId) return
-    void ensureDirLoaded(sessionId, ".", setDirStates, sessionIdRef)
+    void ensureDirLoaded(sessionId, ".", setDirStates, getSessionId)
 
     const updatePosition = () => {
       setButtonRect(buttonRef.current?.getBoundingClientRect() ?? null)
@@ -162,9 +153,6 @@ export function FileBrowserFab({ sessionId }: FileBrowserFabProps) {
 
     return { left, top }
   }, [buttonRect])
-
-  if (!sessionId) return null
-
   const scheduleTrim = (keepDepth: number) => {
     cancelScheduledClose()
     closeTimerRef.current = window.setTimeout(() => {
@@ -184,10 +172,11 @@ export function FileBrowserFab({ sessionId }: FileBrowserFabProps) {
   }
 
   const handleFileClick = async (entry: FileEntry) => {
-    const currentSessionId = sessionId
+    const originSessionId = sessionId
     closePopover()
     await openFileInPreview(sessionId, entry.path, entry.name, pushArtifact, () => {
-      return sessionIdRef.current === currentSessionId
+      // Check global active session — sessionIdRef is unreliable after unmount
+      return useSessionStore.getState().activeSessionId === originSessionId
     })
   }
 
@@ -195,7 +184,7 @@ export function FileBrowserFab({ sessionId }: FileBrowserFabProps) {
     cancelScheduledClose()
     setAnchors((current) => ({ ...current, [entry.path]: element.getBoundingClientRect() }))
     setOpenPath((current) => [...current.slice(0, depth), entry.path])
-    await ensureDirLoaded(sessionId, entry.path, setDirStates, sessionIdRef)
+    await ensureDirLoaded(sessionId, entry.path, setDirStates, getSessionId)
   }
 
   const rootState = dirStates["."]
@@ -216,7 +205,11 @@ export function FileBrowserFab({ sessionId }: FileBrowserFabProps) {
       </button>
       {isOpen && buttonRect && rootPosition && typeof document !== "undefined"
         ? createPortal(
-            <div id="preview-file-browser-portal" className="fixed inset-0 z-40" role="presentation">
+            <div
+              id="preview-file-browser-portal"
+              className="fixed inset-0 z-40"
+              role="presentation"
+            >
               <FileMenu
                 depth={0}
                 dirPath="."
@@ -458,7 +451,7 @@ async function ensureDirLoaded(
   sessionId: string,
   dirPath: string,
   setDirStates: Dispatch<SetStateAction<Record<string, DirState>>>,
-  sessionIdRef: MutableRefObject<string | null>,
+  getSessionId: () => string | null,
 ) {
   let shouldLoad = false
 
@@ -476,11 +469,11 @@ async function ensureDirLoaded(
 
   try {
     const entries = await sessionsApi.listDir(sessionId, dirPath)
-    if (sessionIdRef.current !== sessionId) return
+    if (getSessionId() !== sessionId) return
 
     setDirStates((current) => ({ ...current, [dirPath]: { status: "ready", entries } }))
   } catch (error) {
-    if (sessionIdRef.current !== sessionId) return
+    if (getSessionId() !== sessionId) return
 
     const message = error instanceof Error ? error.message : "加载失败"
     setDirStates((current) => ({

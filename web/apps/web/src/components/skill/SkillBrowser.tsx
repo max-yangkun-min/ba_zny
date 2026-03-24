@@ -1,26 +1,23 @@
-import { skillsApi } from "@agent/core"
-import type { SkillDetail, SkillSummary } from "@agent/core"
+import { skillsApi, useSkills } from "@agent/core"
+import { useQuery } from "@tanstack/react-query"
 import { Loader2 } from "lucide-react"
-import { useEffect, useState } from "react"
+import { useMemo, useState } from "react"
 
 export function SkillBrowser() {
-  const [skills, setSkills] = useState<SkillSummary[]>([])
-  const [activeSkill, setActiveSkill] = useState<SkillDetail | null>(null)
-  const [loading, setLoading] = useState(false)
-
-  useEffect(() => {
-    setLoading(true)
-    skillsApi
-      .listSkills()
-      .then((items) => {
-        setSkills(items)
-        if (items[0]) {
-          return skillsApi.getSkill(items[0].name).then(setActiveSkill)
-        }
-        return null
-      })
-      .finally(() => setLoading(false))
-  }, [])
+  const { data: skills, loading: skillsLoading, error: skillsError } = useSkills()
+  const [selectedSkillName, setSelectedSkillName] = useState<string | null>(null)
+  const activeSkillName = useMemo(() => {
+    if (selectedSkillName && skills.some((skill) => skill.name === selectedSkillName)) {
+      return selectedSkillName
+    }
+    return skills[0]?.name ?? null
+  }, [selectedSkillName, skills])
+  const { data: activeSkill, isLoading: activeSkillLoading } = useQuery({
+    queryKey: ["skill-detail", activeSkillName],
+    queryFn: ({ signal }) => skillsApi.getSkill(activeSkillName!, { signal }),
+    enabled: activeSkillName != null,
+  })
+  const loading = skillsLoading || (activeSkillName != null && activeSkillLoading && !activeSkill)
 
   if (loading && skills.length === 0) {
     return (
@@ -33,7 +30,7 @@ export function SkillBrowser() {
   if (skills.length === 0) {
     return (
       <div className="flex h-full items-center justify-center px-4 text-sm text-[hsl(var(--muted-foreground))]">
-        <p>未找到技能</p>
+        <p>{skillsError ? `加载失败: ${skillsError.message}` : "未找到技能"}</p>
       </div>
     )
   }
@@ -46,7 +43,7 @@ export function SkillBrowser() {
             <button
               key={skill.name}
               type="button"
-              onClick={async () => setActiveSkill(await skillsApi.getSkill(skill.name))}
+              onClick={() => setSelectedSkillName(skill.name)}
               className={`rounded-lg border px-2 py-2 text-left transition-colors ${
                 activeSkill?.name === skill.name
                   ? "border-[hsl(var(--ring))] bg-[hsl(var(--accent))]"

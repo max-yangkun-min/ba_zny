@@ -1,6 +1,13 @@
 import { create } from "zustand"
 import { normalizeMessageContent } from "../lib/chat"
 import type { ChatMessage, MessageContent, ToolCallInfo } from "../schemas/message"
+import { useUiStore } from "./ui-store"
+
+// Lazy accessor to avoid circular dependency with session-store
+let _getActiveSessionId: (() => string | null) | null = null
+export function setChatStoreSessionAccessor(fn: () => string | null) {
+  _getActiveSessionId = fn
+}
 
 type MsgInternal = ChatMessage & { _pending?: boolean; _turnIdx?: number }
 
@@ -315,6 +322,14 @@ export const useChatStore = create<ChatState>()((set) => ({
   },
 
   addPlanningMarker: (sessionId, kind) => {
+    if (kind === "planning_enter" && _getActiveSessionId?.() === sessionId) {
+      const ui = useUiStore.getState()
+      ui.setActiveRightTab("plan")
+      if (ui.rightPanelCollapsed) {
+        ui.toggleRightPanel()
+      }
+    }
+
     set((state) => {
       const msgs = [...getMsgs(state, sessionId)]
       msgs.push({

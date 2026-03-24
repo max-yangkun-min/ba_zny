@@ -1,30 +1,20 @@
+import { useConfigStore } from "@/stores/config-store"
 import { useAuthStore, useSession } from "@agent/core"
 import { Check, Pencil, X, Zap } from "lucide-react"
-import { useEffect, useState } from "react"
-import { useConfigStore } from "@/stores/config-store"
+import { useState } from "react"
 import { SessionDetail } from "../session/SessionDetail"
 import { SessionDropdown } from "../session/SessionDropdown"
 import { FileTree } from "../workspace/FileTree"
 
 export function LeftPanel() {
-  const { activeSession, fetchSessions } = useSession()
+  const { activeSession } = useSession()
   const logout = useAuthStore((s) => s.logout)
   const backendUrl = useConfigStore((s) => s.backendUrl)
   const setBackendUrl = useConfigStore((s) => s.setBackendUrl)
   const configLoading = useConfigStore((s) => s.loading)
   const [isEditingBackendUrl, setIsEditingBackendUrl] = useState(false)
   const [isSavingBackendUrl, setIsSavingBackendUrl] = useState(false)
-  const [backendUrlDraft, setBackendUrlDraft] = useState(backendUrl)
-
-  useEffect(() => {
-    fetchSessions()
-  }, [fetchSessions])
-
-  useEffect(() => {
-    if (!isEditingBackendUrl) {
-      setBackendUrlDraft(backendUrl)
-    }
-  }, [backendUrl, isEditingBackendUrl])
+  const [backendUrlDraft, setBackendUrlDraft] = useState("")
 
   const handleSaveBackendUrl = async () => {
     setIsSavingBackendUrl(true)
@@ -82,7 +72,6 @@ export function LeftPanel() {
                     }
                     if (event.key === "Escape") {
                       event.preventDefault()
-                      setBackendUrlDraft(backendUrl)
                       setIsEditingBackendUrl(false)
                     }
                   }}
@@ -95,7 +84,10 @@ export function LeftPanel() {
             {!isEditingBackendUrl ? (
               <button
                 type="button"
-                onClick={() => setIsEditingBackendUrl(true)}
+                onClick={() => {
+                  setBackendUrlDraft(backendUrl)
+                  setIsEditingBackendUrl(true)
+                }}
                 disabled={configLoading}
                 className="rounded-md p-1.5 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
                 aria-label="编辑后端 URL"
@@ -107,7 +99,6 @@ export function LeftPanel() {
                 <button
                   type="button"
                   onClick={() => {
-                    setBackendUrlDraft(backendUrl)
                     setIsEditingBackendUrl(false)
                   }}
                   disabled={isSavingBackendUrl}

@@ -1,7 +1,10 @@
 import { useSkills } from "../../hooks/use-skills"
 
 export function SkillStatusBar() {
-  const { status, count } = useSkills()
+  const { data, error, loading } = useSkills()
+  const count = data.length
+
+  const status = loading ? "loading" : error ? "error" : "connected"
 
   const toneClass =
     status === "connected" && count > 0

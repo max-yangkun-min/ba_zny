@@ -6,7 +6,7 @@ import {
   exitSuggestion,
 } from "@tiptap/suggestion"
 import { ImagePlus, Lightbulb, Send, Square, X } from "lucide-react"
-import { useEffect, useRef, useState } from "react"
+import { useEffectEvent, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { useSkills } from "../../hooks/use-skills"
 import { buildMessageContent, transformSlashCommand } from "../../lib/chat"
@@ -86,16 +86,16 @@ function updateSuggestionPosition(
   }
 
   const width = Math.min(420, window.innerWidth - 16)
-  const estimatedHeight = 320
-  const spaceBelow = window.innerHeight - rect.bottom - 8
-  const top =
-    spaceBelow >= estimatedHeight ? rect.bottom + 8 : Math.max(8, rect.top - estimatedHeight - 8)
   const left = Math.min(Math.max(8, rect.left), window.innerWidth - width - 8)
+  // Always place above the cursor, anchored to bottom
+  const bottom = window.innerHeight - rect.top + 4
 
   element.style.display = "block"
   element.style.position = "fixed"
   element.style.left = `${left}px`
-  element.style.top = `${top}px`
+  element.style.top = ""
+  element.style.bottom = `${bottom}px`
+  element.style.maxHeight = `${rect.top - 16}px`
   element.style.width = `${width}px`
   element.style.zIndex = "60"
 }
@@ -114,19 +114,15 @@ export function ChatInput({
   const [activeSkill, setActiveSkill] = useState<string | null>(null)
   const [isEditorFocused, setIsEditorFocused] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
-  const { skills } = useSkills()
+  const { data: skills } = useSkills()
   const editorRef = useRef<TiptapEditor | null>(null)
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
-  const sessionIdRef = useRef<string | null>(activeSessionId)
+  const getSessionId = useEffectEvent(() => activeSessionId)
 
   const slashMatch = input.match(/^\/(\S*)$/)
   const showMenu = slashMatch !== null && !isStreaming
   const slashQuery = slashMatch?.[1] ?? ""
   const filteredSkills = showMenu ? filterSkills(skills, slashQuery) : []
-
-  useEffect(() => {
-    sessionIdRef.current = activeSessionId
-  }, [activeSessionId])
 
   const appendFiles = async (files: FileList | File[]) => {
     const nextUrls: string[] = []
@@ -147,10 +143,9 @@ export function ChatInput({
     }
   }
 
-  const appendFilesRef = useRef(appendFiles)
-  appendFilesRef.current = appendFiles
+  const stableAppendFiles = useEffectEvent((files: FileList | File[]) => appendFiles(files))
 
-  const editorStateRef = useRef({
+  const getEditorState = useEffectEvent(() => ({
     showMenu,
     filteredSkills,
     selectedIndex,
@@ -158,25 +153,13 @@ export function ChatInput({
     activeSkill,
     imageUrls,
     onSend,
-  })
-
-  useEffect(() => {
-    editorStateRef.current = {
-      showMenu,
-      filteredSkills,
-      selectedIndex,
-      isStreaming,
-      activeSkill,
-      imageUrls,
-      onSend,
-    }
-  }, [activeSkill, filteredSkills, imageUrls, isStreaming, onSend, selectedIndex, showMenu])
+  }))
 
   const syncEditorState = (editorInstance: TiptapEditor) => {
     const value = getEditorText(editorInstance)
     setInput(value)
     setSelectedIndex(0)
-    const currentActiveSkill = editorStateRef.current.activeSkill
+    const currentActiveSkill = getEditorState().activeSkill
     if (
       currentActiveSkill &&
       !new RegExp(`^/${escapeRegExp(currentActiveSkill)}(?:\\s|$)`).test(value)
@@ -210,7 +193,7 @@ export function ChatInput({
         suggestion: {
           char: "@",
           pluginKey: fileMentionSuggestionKey,
-          items: async ({ query }) => getFileSuggestionItems(sessionIdRef.current, query),
+          items: async ({ query }) => getFileSuggestionItems(getSessionId(), query),
           command: ({ editor: suggestionEditor, props, range }) => {
             const item = props as unknown as FileSuggestionItem
             suggestionEditor
@@ -252,7 +235,7 @@ export function ChatInput({
                     menuRef.current = instance
                   }}
                   {...props}
-                  sessionId={sessionIdRef.current}
+                  sessionId={getSessionId()}
                   onExit={handleExit}
                 />,
               )
@@ -313,7 +296,7 @@ export function ChatInput({
           return false
         },
         keydown: (_view, event) => {
-          const state = editorStateRef.current
+          const state = getEditorState()
           const fileMentionState = editorRef.current
             ? (fileMentionSuggestionKey.getState(editorRef.current.view.state) as
                 | { active?: boolean }
@@ -383,7 +366,7 @@ export function ChatInput({
         paste: (_view, event) => {
           if (event.clipboardData?.files.length) {
             event.preventDefault()
-            void appendFilesRef.current(event.clipboardData.files)
+            void stableAppendFiles(event.clipboardData.files)
             return true
           }
           return false

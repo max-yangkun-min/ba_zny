@@ -1,9 +1,9 @@
 import { ChevronDown, Lightbulb, MessageSquare } from "lucide-react"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useMemo, useState } from "react"
+import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom"
 import { getTextContent, groupMessagesByLoop } from "../../lib/chat"
 import type { ChatMessage } from "../../schemas/message"
 import { useChatStore } from "../../stores/chat-store"
-import { useUiStore } from "../../stores/ui-store"
 import { PlanSummaryCard } from "../plan/PlanSummaryCard"
 import { parsePlanMessages } from "../plan/parse-plan-messages"
 import { MessageBubble } from "./MessageBubble"
@@ -37,55 +37,6 @@ export function MessageList({
   sessionStatus,
   onConfirmPlan,
 }: Props) {
-  const bottomRef = useRef<HTMLDivElement>(null)
-  const containerRef = useRef<HTMLDivElement>(null)
-  const [showScrollBtn, setShowScrollBtn] = useState(false)
-  const isNearBottomRef = useRef(true)
-  const prevHasLivePlanningBlockRef = useRef(false)
-  const isMountRef = useRef(true)
-  const rightPanelCollapsed = useUiStore((state) => state.rightPanelCollapsed)
-  const toggleRightPanel = useUiStore((state) => state.toggleRightPanel)
-  const setActiveRightTab = useUiStore((state) => state.setActiveRightTab)
-
-  const checkScroll = useCallback(() => {
-    const el = containerRef.current
-    if (!el) return
-    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 100
-    isNearBottomRef.current = nearBottom
-    setShowScrollBtn(!nearBottom)
-  }, [])
-
-  // Reset scroll state only on session switch,
-  // so that a stale "scrolled-up" flag from another session doesn't suppress auto-scroll.
-  const prevSessionRef = useRef(sessionId)
-  useEffect(() => {
-    if (prevSessionRef.current !== sessionId) {
-      isNearBottomRef.current = true
-      setShowScrollBtn(false)
-      prevHasLivePlanningBlockRef.current = false
-      isMountRef.current = true
-      prevSessionRef.current = sessionId
-    }
-  }, [sessionId])
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: scroll on content changes
-  useEffect(() => {
-    if (isNearBottomRef.current) {
-      bottomRef.current?.scrollIntoView({ behavior: isStreaming ? "instant" : "smooth" })
-    }
-  }, [messages, streamingText, isStreaming])
-
-  const scrollToBottom = () => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" })
-    setShowScrollBtn(false)
-  }
-
-  // Only animate when we KNOW the session is actively running; default to no-animation
-  const isSessionActive =
-    sessionStatus === "running" ||
-    sessionStatus === "waiting_for_input" ||
-    sessionStatus === "created"
-
   // Agent loop names to filter out child messages (they render inside AgentLoopBlock)
   const agentLoops = useChatStore((s) => s.agentLoops[sessionId])
   const agentLoopNameSet = useMemo(() => new Set(Object.keys(agentLoops ?? {})), [agentLoops])
@@ -160,153 +111,127 @@ export function MessageList({
     return blocks
   }, [messages, agentLoopNameSet])
 
-  const hasLivePlanningBlock = useMemo(
-    () => renderBlocks.some((block) => block.type === "planning_phase" && !block.closed),
-    [renderBlocks],
-  )
-  useEffect(() => {
-    // Skip auto-open on initial render / session switch to avoid forcing tab switch on history hydration
-    if (isMountRef.current) {
-      isMountRef.current = false
-      prevHasLivePlanningBlockRef.current = hasLivePlanningBlock
-      return
-    }
-    const shouldAutoOpen =
-      hasLivePlanningBlock && isSessionActive && !prevHasLivePlanningBlockRef.current
-    prevHasLivePlanningBlockRef.current = hasLivePlanningBlock
-
-    if (!shouldAutoOpen) return
-
-    if (rightPanelCollapsed) {
-      toggleRightPanel()
-    }
-    setActiveRightTab("plan")
-  }, [
-    hasLivePlanningBlock,
-    isSessionActive,
-    rightPanelCollapsed,
-    setActiveRightTab,
-    toggleRightPanel,
-  ])
-
   return (
-    <div
-      ref={containerRef}
-      onScroll={checkScroll}
-      className="relative min-h-0 flex-1 overflow-y-auto px-4 py-6"
-    >
-      <div className="mx-auto flex max-w-3xl flex-col gap-8">
-        {messages.length === 0 && !isStreaming ? (
-          <div className="flex flex-col items-center justify-center gap-3 py-24 text-[hsl(var(--muted-foreground))]">
-            <MessageSquare size={40} strokeWidth={1.5} />
-            <span className="text-base font-medium">开始对话</span>
-            <span className="text-sm opacity-60">在下方输入消息开始聊天</span>
-          </div>
-        ) : (
-          <>
-            {renderBlocks.map((block) => {
-              if (block.type === "planning_divider") {
-                return <PlanningDivider key={block.key} kind={block.kind} />
-              }
-              if (block.type === "planning_phase") {
-                const planData = parsePlanMessages(block.messages)
-                const hasPlanData =
-                  planData.searchResults.length > 0 ||
-                  planData.selectedSkills.length > 0 ||
-                  planData.plan != null ||
-                  planData.askQuestions.length > 0 ||
-                  planData.readFiles.length > 0 ||
-                  planData.lastPauseTool != null
-                return hasPlanData ? (
+    <StickToBottom className="relative min-h-0 flex-1 overflow-y-hidden" resize="smooth">
+      <StickToBottom.Content className="px-4 py-6">
+        <div className="mx-auto flex max-w-3xl flex-col gap-8">
+          {messages.length === 0 && !isStreaming ? (
+            <div className="flex flex-col items-center justify-center gap-3 py-24 text-[hsl(var(--muted-foreground))]">
+              <MessageSquare size={40} strokeWidth={1.5} />
+              <span className="text-base font-medium">开始对话</span>
+              <span className="text-sm opacity-60">在下方输入消息开始聊天</span>
+            </div>
+          ) : (
+            <>
+              {renderBlocks.map((block) => {
+                if (block.type === "planning_divider") {
+                  return <PlanningDivider key={block.key} kind={block.kind} />
+                }
+                if (block.type === "planning_phase") {
+                  const planData = parsePlanMessages(block.messages)
+                  const hasPlanData =
+                    planData.searchResults.length > 0 ||
+                    planData.selectedSkills.length > 0 ||
+                    planData.plan != null ||
+                    planData.askQuestions.length > 0 ||
+                    planData.readFiles.length > 0 ||
+                    planData.lastPauseTool != null
+                  return hasPlanData ? (
+                    <div key={block.key} className="msg-animate">
+                      <PlanSummaryCard
+                        messages={block.messages}
+                        sessionStatus={sessionStatus}
+                        isStreaming={isStreaming}
+                        onConfirmPlan={onConfirmPlan}
+                      />
+                    </div>
+                  ) : (
+                    <div key={block.key} className="msg-animate flex flex-col gap-3">
+                      {block.messages.map((msg, idx) => (
+                        <MessageBubble
+                          key={msg.entry_id ?? `plan-msg-${idx}`}
+                          message={msg}
+                          isStreaming={false}
+                          onAnswer={onAnswer}
+                          sessionStatus={sessionStatus}
+                        />
+                      ))}
+                    </div>
+                  )
+                }
+                // Regular message group
+                const { group } = block
+                return (
                   <div key={block.key} className="msg-animate">
-                    <PlanSummaryCard
-                      messages={block.messages}
-                      sessionStatus={sessionStatus}
-                      isStreaming={isStreaming}
-                      onConfirmPlan={onConfirmPlan}
-                    />
-                  </div>
-                ) : (
-                  <div key={block.key} className="msg-animate flex flex-col gap-3">
-                    {block.messages.map((msg, idx) => (
+                    {group.root && (
                       <MessageBubble
-                        key={msg.entry_id ?? `plan-msg-${idx}`}
-                        message={msg}
+                        message={group.root}
                         isStreaming={false}
+                        onAnswer={onAnswer}
+                        sessionStatus={sessionStatus}
+                      />
+                    )}
+                    {group.childLoops.map((loop) => (
+                      <LoopGroup
+                        key={`${block.key}-${loop.loopName}`}
+                        loopName={loop.loopName}
+                        messages={loop.messages}
                         onAnswer={onAnswer}
                         sessionStatus={sessionStatus}
                       />
                     ))}
                   </div>
                 )
-              }
-              // Regular message group
-              const { group } = block
-              return (
-                <div key={block.key} className="msg-animate">
-                  {group.root && (
-                    <MessageBubble
-                      message={group.root}
-                      isStreaming={false}
-                      onAnswer={onAnswer}
-                      sessionStatus={sessionStatus}
-                    />
-                  )}
-                  {group.childLoops.map((loop) => (
-                    <LoopGroup
-                      key={`${block.key}-${loop.loopName}`}
-                      loopName={loop.loopName}
-                      messages={loop.messages}
-                      onAnswer={onAnswer}
-                      sessionStatus={sessionStatus}
-                    />
-                  ))}
-                </div>
-              )
-            })}
-            {isStreaming &&
-              !agentLoopNameSet.has(streamingLoopName) &&
-              (streamingLoopName === "root" ? (
-                <MessageBubble
-                  message={{
-                    role: "assistant",
-                    content: streamingText,
-                    ...(streamingReasoning ? { reasoning: streamingReasoning } : {}),
-                    loop_name: "root",
-                  }}
-                  isStreaming={true}
-                />
-              ) : (
-                <LoopGroup
-                  loopName={streamingLoopName}
-                  messages={[
-                    {
+              })}
+              {isStreaming &&
+                !agentLoopNameSet.has(streamingLoopName) &&
+                (streamingLoopName === "root" ? (
+                  <MessageBubble
+                    message={{
                       role: "assistant",
                       content: streamingText,
                       ...(streamingReasoning ? { reasoning: streamingReasoning } : {}),
-                      loop_name: streamingLoopName,
-                    },
-                  ]}
-                  isStreaming={true}
-                  onAnswer={onAnswer}
-                  sessionStatus={sessionStatus}
-                />
-              ))}
-          </>
-        )}
-        <div ref={bottomRef} />
-      </div>
-      {showScrollBtn && (
-        <button
-          type="button"
-          onClick={scrollToBottom}
-          className="absolute bottom-4 right-4 flex items-center gap-1 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))] shadow-lg transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-        >
-          <ChevronDown size={14} />
-          <span>滚动到底部</span>
-        </button>
-      )}
-    </div>
+                      loop_name: "root",
+                    }}
+                    isStreaming={true}
+                  />
+                ) : (
+                  <LoopGroup
+                    loopName={streamingLoopName}
+                    messages={[
+                      {
+                        role: "assistant",
+                        content: streamingText,
+                        ...(streamingReasoning ? { reasoning: streamingReasoning } : {}),
+                        loop_name: streamingLoopName,
+                      },
+                    ]}
+                    isStreaming={true}
+                    onAnswer={onAnswer}
+                    sessionStatus={sessionStatus}
+                  />
+                ))}
+            </>
+          )}
+        </div>
+      </StickToBottom.Content>
+      <ScrollToBottomButton />
+    </StickToBottom>
+  )
+}
+
+function ScrollToBottomButton() {
+  const { isAtBottom, scrollToBottom } = useStickToBottomContext()
+  if (isAtBottom) return null
+  return (
+    <button
+      type="button"
+      onClick={() => scrollToBottom()}
+      className="absolute bottom-4 right-4 flex items-center gap-1 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))] shadow-lg transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+    >
+      <ChevronDown size={14} />
+      <span>滚动到底部</span>
+    </button>
   )
 }
 

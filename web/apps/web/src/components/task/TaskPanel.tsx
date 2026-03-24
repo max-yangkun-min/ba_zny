@@ -2,7 +2,7 @@ import { cn } from "@/lib/utils"
 import { useTaskStore } from "@agent/core"
 import type { Task } from "@agent/core"
 import { ChevronDown, ListTodo } from "lucide-react"
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useMemo, useRef, useState } from "react"
 import { TaskItem } from "./TaskItem"
 import { type TaskGroup, computeGroups, findCurrentTask, findNextReadyTask } from "./task-hierarchy"
 
@@ -12,52 +12,60 @@ const COMPLETED_STATUSES = new Set(["done", "skipped"])
 export function TaskPanel({ sessionId }: { sessionId: string }) {
   const tasks = useTaskStore((s) => s.tasks[sessionId] ?? EMPTY_TASKS)
   const [collapsed, setCollapsed] = useState(true)
-  const [manualOverrides, setManualOverrides] = useState<Record<string, boolean>>({})
-  const prevGroupStatusRef = useRef<Record<string, string>>({})
+  const [manualOverrides, setManualOverrides] = useState<
+    Record<string, { expanded: boolean; groupStatus: string }>
+  >({})
 
   const groups = useMemo(() => computeGroups(tasks), [tasks])
 
-  // 当 groupStatus 变化时，清除对应组的手动覆盖
-  useEffect(() => {
+  // Prune stale overrides when group statuses change (no useEffect — render-time ref check)
+  const prevGroupStatusRef = useRef<Record<string, string>>({})
+  const currentGroupStatus = useMemo(
+    () => Object.fromEntries(groups.map((g) => [g.root.id, g.groupStatus])),
+    [groups],
+  )
+  if (prevGroupStatusRef.current !== currentGroupStatus) {
     const prev = prevGroupStatusRef.current
-    const next: Record<string, string> = {}
-    const toClear: string[] = []
-
-    for (const group of groups) {
-      const id = group.root.id
-      next[id] = group.groupStatus
-      if (prev[id] != null && prev[id] !== group.groupStatus) {
-        toClear.push(id)
-      }
-    }
-
-    prevGroupStatusRef.current = next
-
-    if (toClear.length > 0) {
+    prevGroupStatusRef.current = currentGroupStatus
+    // If any group's status changed, clear its manual override
+    const changed = Object.keys(currentGroupStatus).some(
+      (id) => prev[id] !== undefined && prev[id] !== currentGroupStatus[id],
+    )
+    if (changed && Object.keys(manualOverrides).length > 0) {
       setManualOverrides((cur) => {
-        const updated = { ...cur }
-        for (const id of toClear) {
-          delete updated[id]
+        const next: typeof cur = {}
+        for (const [id, override] of Object.entries(cur)) {
+          if (currentGroupStatus[id] === override.groupStatus) {
+            next[id] = override
+          }
         }
-        return updated
+        return Object.keys(next).length === Object.keys(cur).length ? cur : next
       })
     }
-  }, [groups])
+  }
+
+  const visibleOverrides = useMemo(() => {
+    return Object.fromEntries(
+      Object.entries(manualOverrides)
+        .filter(([id, override]) =>
+          groups.some(
+            (group) => group.root.id === id && group.groupStatus === override.groupStatus,
+          ),
+        )
+        .map(([id, override]) => [id, override.expanded]),
+    )
+  }, [groups, manualOverrides])
 
   if (tasks.length === 0) {
     return (
       <div className="border-b bg-[hsl(var(--card))] px-4 py-3">
         <div className="flex items-center gap-2 text-[hsl(var(--muted-foreground))]">
-          <div
-            className="flex h-7 w-7 items-center justify-center rounded-xl bg-[hsl(var(--accent))]"
-          >
+          <div className="flex h-7 w-7 items-center justify-center rounded-xl bg-[hsl(var(--accent))]">
             <ListTodo size={14} />
           </div>
           <div className="min-w-0">
             <p className="text-xs font-medium uppercase tracking-wide">任务</p>
-            <p className="mt-1 text-xs">
-              当前会话尚未生成任务拆解，开始规划或执行后会显示进度。
-            </p>
+            <p className="mt-1 text-xs">当前会话尚未生成任务拆解，开始规划或执行后会显示进度。</p>
           </div>
         </div>
       </div>
@@ -83,9 +91,7 @@ export function TaskPanel({ sessionId }: { sessionId: string }) {
         }
       >
         <ListTodo size={13} className="text-[hsl(var(--primary))]" />
-        <span
-          className="text-xs font-medium uppercase tracking-wide text-[hsl(var(--muted-foreground))]"
-        >
+        <span className="text-xs font-medium uppercase tracking-wide text-[hsl(var(--muted-foreground))]">
           任务
         </span>
         <span className="text-xs tabular-nums text-[hsl(var(--muted-foreground))]">
@@ -118,13 +124,16 @@ export function TaskPanel({ sessionId }: { sessionId: string }) {
             <TaskGroupView
               key={group.root.id}
               group={group}
-              manualOverride={manualOverrides[group.root.id]}
+              manualOverride={visibleOverrides[group.root.id]}
               onToggle={() => {
                 const autoExpanded =
                   group.groupStatus === "in_progress" || group.groupStatus === "failed"
                 setManualOverrides((cur) => ({
                   ...cur,
-                  [group.root.id]: !(cur[group.root.id] ?? autoExpanded),
+                  [group.root.id]: {
+                    expanded: !(visibleOverrides[group.root.id] ?? autoExpanded),
+                    groupStatus: group.groupStatus,
+                  },
                 }))
               }}
             />

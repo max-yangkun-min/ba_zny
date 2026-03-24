@@ -1,18 +1,18 @@
 import { sessionsApi, useSession } from "@agent/core"
 import type { SessionInfo } from "@agent/core"
+import { useQuery } from "@tanstack/react-query"
 import { FolderOpen, RotateCcw } from "lucide-react"
-import { useEffect, useState } from "react"
 
 export function SessionDetail({ session }: { session: SessionInfo }) {
   const dirPath = `workspace/${session.id}/`
   const { setActiveSession } = useSession()
-  const [checkpoints, setCheckpoints] = useState<Array<{ id: string; content: string }>>([])
-
-  useEffect(() => {
-    sessionsApi.getSessionCheckpoints(session.id).then((items) => {
-      setCheckpoints(items.map((item) => ({ id: item.id, content: item.content })))
-    })
-  }, [session.id])
+  const { data: checkpoints = [] } = useQuery({
+    queryKey: ["checkpoints", session.id],
+    queryFn: ({ signal }) =>
+      sessionsApi
+        .getSessionCheckpoints(session.id, { signal })
+        .then((items) => items.map((item) => ({ id: item.id, content: item.content }))),
+  })
 
   return (
     <div className="space-y-3 px-3 py-3">

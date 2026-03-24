@@ -1,5 +1,6 @@
 import { cn } from "@/lib/utils"
-import { sessionsApi, useUiStore } from "@agent/core"
+import { sessionsApi, useSessionStore, useUiStore } from "@agent/core"
+import { useQuery } from "@tanstack/react-query"
 import {
   ChevronRight,
   File,
@@ -11,15 +12,10 @@ import {
   Loader2,
 } from "lucide-react"
 import type { ReactNode } from "react"
-import { useEffect, useEffectEvent, useRef, useState } from "react"
+import { useEffectEvent, useState } from "react"
 import { openFileInPreview } from "../preview/open-file"
 
 type FileEntry = Awaited<ReturnType<typeof sessionsApi.listDir>>[number]
-
-type DirState =
-  | { status: "idle" | "loading"; entries: FileEntry[] }
-  | { status: "ready"; entries: FileEntry[] }
-  | { status: "error"; entries: FileEntry[]; error: string }
 
 const ROOT_PATH = "."
 const INDENT_SIZE = 16
@@ -51,79 +47,36 @@ interface FileTreeProps {
 
 export function FileTree({ sessionId }: FileTreeProps) {
   const pushArtifact = useUiStore((state) => state.pushArtifact)
-  const sessionIdRef = useRef(sessionId)
-  const [dirStates, setDirStates] = useState<Record<string, DirState>>({})
-  const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({})
+  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set([ROOT_PATH]))
   const [openingFilePath, setOpeningFilePath] = useState<string | null>(null)
 
-  useEffect(() => {
-    sessionIdRef.current = sessionId
-  }, [sessionId])
-
-  const loadDir = useEffectEvent(async (dirPath: string) => {
-    const sid = sessionIdRef.current
-    if (!sid) return
-
-    let shouldLoad = false
-    setDirStates((current) => {
-      const existing = current[dirPath]
-      if (existing && (existing.status === "ready" || existing.status === "loading")) {
-        return current
-      }
-
-      shouldLoad = true
-      return { ...current, [dirPath]: { status: "loading", entries: existing?.entries ?? [] } }
-    })
-
-    if (!shouldLoad) return
-
-    try {
-      const entries = await sessionsApi.listDir(sid, dirPath)
-      if (sessionIdRef.current !== sid) return
-
-      setDirStates((current) => ({ ...current, [dirPath]: { status: "ready", entries } }))
-    } catch (error) {
-      if (sessionIdRef.current !== sid) return
-
-      const message = error instanceof Error ? error.message : "加载失败"
-      setDirStates((current) => ({
-        ...current,
-        [dirPath]: { status: "error", entries: [], error: message },
-      }))
-    }
+  // Fetch root directory
+  const {
+    data: rootEntries,
+    isLoading: rootLoading,
+    error: rootError,
+  } = useQuery({
+    queryKey: ["file-tree", sessionId, ROOT_PATH],
+    queryFn: () => sessionsApi.listDir(sessionId!, ROOT_PATH),
+    enabled: !!sessionId,
   })
 
-  useEffect(() => {
-    setDirStates({})
-    setExpandedDirs({})
-    setOpeningFilePath(null)
-
-    if (!sessionId) return
-
-    setExpandedDirs({ [ROOT_PATH]: true })
-    void loadDir(ROOT_PATH)
-  }, [sessionId]) // loadDir is a useEffectEvent — stable ref, must not be in deps
-
-  const handleToggleDir = useEffectEvent(async (entry: FileEntry) => {
-    let shouldExpand = false
-    setExpandedDirs((current) => {
-      shouldExpand = !current[entry.path]
-      return { ...current, [entry.path]: shouldExpand }
+  const handleToggleDir = (path: string) => {
+    setExpandedDirs((prev) => {
+      const next = new Set(prev)
+      if (next.has(path)) next.delete(path)
+      else next.add(path)
+      return next
     })
-
-    if (shouldExpand) {
-      void loadDir(entry.path)
-    }
-  })
+  }
 
   const handleOpenFile = useEffectEvent(async (entry: FileEntry) => {
-    const sid = sessionIdRef.current
-    if (!sid) return
-
+    if (!sessionId) return
+    const currentSessionId = sessionId
     setOpeningFilePath(entry.path)
     try {
-      await openFileInPreview(sid, entry.path, entry.name, pushArtifact, () => {
-        return sessionIdRef.current === sid
+      await openFileInPreview(sessionId, entry.path, entry.name, pushArtifact, () => {
+        return useSessionStore.getState().activeSessionId === currentSessionId
       })
     } finally {
       setOpeningFilePath((current) => (current === entry.path ? null : current))
@@ -140,8 +93,6 @@ export function FileTree({ sessionId }: FileTreeProps) {
     )
   }
 
-  const rootState = dirStates[ROOT_PATH]
-
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--background))]">
       <div className="border-b border-[hsl(var(--border))] px-3 py-2">
@@ -151,15 +102,15 @@ export function FileTree({ sessionId }: FileTreeProps) {
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto py-2">
-        {!rootState || rootState.status === "loading" || rootState.status === "idle" ? (
+        {rootLoading ? (
           <StatusRow icon={<Loader2 size={14} className="animate-spin" />} label="加载中..." />
-        ) : rootState.status === "error" ? (
+        ) : rootError ? (
           <EmptyState
             icon={<FileText size={16} />}
             title="文件树加载失败"
-            description={rootState.error}
+            description={rootError instanceof Error ? rootError.message : "加载失败"}
           />
-        ) : rootState.entries.length === 0 ? (
+        ) : !rootEntries || rootEntries.length === 0 ? (
           <EmptyState
             icon={<FolderOpen size={16} />}
             title="当前工作区为空"
@@ -167,12 +118,12 @@ export function FileTree({ sessionId }: FileTreeProps) {
           />
         ) : (
           <div className="flex flex-col">
-            {rootState.entries.map((entry) => (
+            {rootEntries.map((entry) => (
               <TreeNode
                 key={entry.path}
                 entry={entry}
                 depth={0}
-                dirStates={dirStates}
+                sessionId={sessionId}
                 expandedDirs={expandedDirs}
                 openingFilePath={openingFilePath}
                 onToggleDir={handleToggleDir}
@@ -189,24 +140,23 @@ export function FileTree({ sessionId }: FileTreeProps) {
 interface TreeNodeProps {
   entry: FileEntry
   depth: number
-  dirStates: Record<string, DirState>
-  expandedDirs: Record<string, boolean>
+  sessionId: string
+  expandedDirs: Set<string>
   openingFilePath: string | null
-  onToggleDir: (entry: FileEntry) => Promise<void>
+  onToggleDir: (path: string) => void
   onOpenFile: (entry: FileEntry) => Promise<void>
 }
 
 function TreeNode({
   entry,
   depth,
-  dirStates,
+  sessionId,
   expandedDirs,
   openingFilePath,
   onToggleDir,
   onOpenFile,
 }: TreeNodeProps) {
-  const isExpanded = expandedDirs[entry.path] ?? false
-  const childState = dirStates[entry.path]
+  const isExpanded = expandedDirs.has(entry.path)
 
   if (!entry.is_dir) {
     const isOpening = openingFilePath === entry.path
@@ -236,7 +186,7 @@ function TreeNode({
     <div>
       <button
         type="button"
-        onClick={() => void onToggleDir(entry)}
+        onClick={() => onToggleDir(entry.path)}
         className="flex h-9 w-full items-center gap-2 pr-3 text-left text-sm text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))]"
         style={{ paddingLeft: depth * INDENT_SIZE + 12 }}
         aria-expanded={isExpanded}
@@ -251,43 +201,87 @@ function TreeNode({
           {isExpanded ? <FolderOpen size={14} /> : <Folder size={14} />}
         </span>
         <span className="min-w-0 flex-1 truncate">{entry.name}</span>
-        {childState?.status === "loading" ? (
-          <Loader2
-            size={14}
-            className="shrink-0 animate-spin text-[hsl(var(--muted-foreground))]"
-          />
-        ) : null}
       </button>
 
-      {isExpanded ? (
-        childState?.status === "ready" ? (
-          childState.entries.length > 0 ? (
-            childState.entries.map((childEntry) => (
-              <TreeNode
-                key={childEntry.path}
-                entry={childEntry}
-                depth={depth + 1}
-                dirStates={dirStates}
-                expandedDirs={expandedDirs}
-                openingFilePath={openingFilePath}
-                onToggleDir={onToggleDir}
-                onOpenFile={onOpenFile}
-              />
-            ))
-          ) : (
-            <StatusRow icon={<FolderOpen size={14} />} label="空目录" depth={depth + 1} />
-          )
-        ) : childState?.status === "error" ? (
-          <StatusRow icon={<FileText size={14} />} label={childState.error} depth={depth + 1} />
-        ) : (
-          <StatusRow
-            icon={<Loader2 size={14} className="animate-spin" />}
-            label="加载中..."
-            depth={depth + 1}
-          />
-        )
-      ) : null}
+      {isExpanded && (
+        <DirChildren
+          sessionId={sessionId}
+          dirPath={entry.path}
+          depth={depth + 1}
+          expandedDirs={expandedDirs}
+          openingFilePath={openingFilePath}
+          onToggleDir={onToggleDir}
+          onOpenFile={onOpenFile}
+        />
+      )}
     </div>
+  )
+}
+
+/** Lazily fetches and renders children of an expanded directory. */
+function DirChildren({
+  sessionId,
+  dirPath,
+  depth,
+  expandedDirs,
+  openingFilePath,
+  onToggleDir,
+  onOpenFile,
+}: {
+  sessionId: string
+  dirPath: string
+  depth: number
+  expandedDirs: Set<string>
+  openingFilePath: string | null
+  onToggleDir: (path: string) => void
+  onOpenFile: (entry: FileEntry) => Promise<void>
+}) {
+  const {
+    data: entries,
+    isLoading,
+    error,
+  } = useQuery({
+    queryKey: ["file-tree", sessionId, dirPath],
+    queryFn: () => sessionsApi.listDir(sessionId, dirPath),
+  })
+
+  if (isLoading) {
+    return (
+      <StatusRow
+        icon={<Loader2 size={14} className="animate-spin" />}
+        label="加载中..."
+        depth={depth}
+      />
+    )
+  }
+  if (error) {
+    return (
+      <StatusRow
+        icon={<FileText size={14} />}
+        label={error instanceof Error ? error.message : "加载失败"}
+        depth={depth}
+      />
+    )
+  }
+  if (!entries || entries.length === 0) {
+    return <StatusRow icon={<FolderOpen size={14} />} label="空目录" depth={depth} />
+  }
+
+  return (
+    <>
+      {entries.map((childEntry) => (
+        <TreeNode
+          key={childEntry.path}
+          entry={childEntry}
+          depth={depth}
+          sessionId={sessionId}
+          expandedDirs={expandedDirs}
+          openingFilePath={openingFilePath}
+          onToggleDir={onToggleDir}
+          onOpenFile={onOpenFile}
+        />
+      ))}
+    </>
   )
 }
 
@@ -335,18 +329,8 @@ function EmptyState({
 
 function getFileIcon(fileName: string) {
   const ext = fileName.split(".").pop()?.toLowerCase() ?? ""
-
-  if (IMAGE_EXTS.has(ext)) {
-    return <FileImage size={14} />
-  }
-
-  if (CODE_EXTS.has(ext)) {
-    return <FileCode2 size={14} />
-  }
-
-  if (ext === "md" || ext === "markdown") {
-    return <FileText size={14} />
-  }
-
+  if (IMAGE_EXTS.has(ext)) return <FileImage size={14} />
+  if (CODE_EXTS.has(ext)) return <FileCode2 size={14} />
+  if (ext === "md" || ext === "markdown") return <FileText size={14} />
   return <File size={14} />
 }

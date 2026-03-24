@@ -40,8 +40,9 @@ export async function getSessionMessages(sessionId: string): Promise<
 
 export async function getSessionCheckpoints(
   sessionId: string,
+  init?: RequestInit,
 ): Promise<{ id: string; content: string }[]> {
-  return apiFetch(`/api/sessions/${sessionId}/checkpoints`)
+  return apiFetch(`/api/sessions/${sessionId}/checkpoints`, init)
 }
 
 export async function rewindSession(
@@ -58,16 +59,20 @@ export async function deleteSession(sessionId: string): Promise<{ deleted: boole
   return apiFetch(`/api/sessions/${sessionId}`, { method: "DELETE" })
 }
 
-export async function listBackgroundTasks(sessionId: string): Promise<BackgroundTask[]> {
-  return apiFetch(`/api/sessions/${sessionId}/background-tasks`)
+export async function listBackgroundTasks(
+  sessionId: string,
+  init?: RequestInit,
+): Promise<BackgroundTask[]> {
+  return apiFetch(`/api/sessions/${sessionId}/background-tasks`, init)
 }
 
 export async function getBackgroundTask(
   sessionId: string,
   taskId: string,
   tail = 100,
+  init?: RequestInit,
 ): Promise<BackgroundTask> {
-  return apiFetch(`/api/sessions/${sessionId}/background-tasks/${taskId}?tail=${tail}`)
+  return apiFetch(`/api/sessions/${sessionId}/background-tasks/${taskId}?tail=${tail}`, init)
 }
 
 export async function stopBackgroundTask(

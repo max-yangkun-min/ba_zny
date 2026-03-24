@@ -1,6 +1,7 @@
 import { BookOpen, BrainCircuit, ChevronDown, GitBranch, Search } from "lucide-react"
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useMemo, useRef, useState } from "react"
 import { Streamdown } from "streamdown"
+import { StickToBottom } from "use-stick-to-bottom"
 import { getTextContent } from "../../lib/chat"
 import { cn } from "../../lib/utils"
 import type { ChatMessage } from "../../schemas/message"
@@ -71,13 +72,14 @@ export function PlanVisualization({
     onAnswer
 
   const [selectedTab, setSelectedTab] = useState<number | null>(null)
-  useEffect(() => {
-    if (selectedTab != null && selectedTab > latestIdx) {
-      setSelectedTab(null)
-    }
-  }, [latestIdx, selectedTab])
-
-  const viewIdx = selectedTab ?? latestIdx
+  // Reset manual selection when a new planning cycle starts (latestIdx drops backward)
+  const prevLatestRef = useRef(latestIdx)
+  if (latestIdx < prevLatestRef.current) {
+    setSelectedTab(null)
+  }
+  prevLatestRef.current = latestIdx
+  const activeSelectedTab = selectedTab != null && selectedTab <= latestIdx ? selectedTab : null
+  const viewIdx = activeSelectedTab ?? latestIdx
 
   // Filter out cancelled reads; show done, pending, and error
   const visibleReads = data.readFiles.filter((r) => r.status !== "cancelled")
@@ -136,7 +138,7 @@ export function PlanVisualization({
                     >
                       <Icon size={12} />
                       {p.label}
-                      {latestIdx === i && isSessionActive && selectedTab === null && (
+                      {latestIdx === i && isSessionActive && activeSelectedTab === null && (
                         <span
                           className={cn(
                             "h-1.5 w-1.5 animate-pulse rounded-full",
@@ -239,7 +241,6 @@ function PlanningLog({
   readFiles: PlanData["readFiles"]
   defaultExpanded: boolean
 }) {
-  const scrollRef = useRef<HTMLDivElement>(null)
   const prevLenRef = useRef(0)
   const [manualExpanded, setManualExpanded] = useState<boolean | null>(null)
   // Per-message collapse state (default: last message open, rest closed)
@@ -250,19 +251,13 @@ function PlanningLog({
   const isCollapsed = (i: number) => collapsedMap[i] ?? i < texts.length - 1
   const toggleMsg = (i: number) => setCollapsedMap((m) => ({ ...m, [i]: !isCollapsed(i) }))
 
-  // Auto-scroll to bottom when new text arrives
-  useEffect(() => {
-    if (totalItems > prevLenRef.current) {
-      // Collapse the previously-last message, open the new one
-      if (texts.length > 0) {
-        setCollapsedMap((m) => ({ ...m, [texts.length - 2]: true, [texts.length - 1]: false }))
-      }
-      if (scrollRef.current) {
-        scrollRef.current.scrollTop = scrollRef.current.scrollHeight
-      }
+  // Auto-collapse previous message and open new one when items arrive (render-time)
+  if (totalItems > prevLenRef.current) {
+    if (texts.length > 0) {
+      setCollapsedMap((m) => ({ ...m, [texts.length - 2]: true, [texts.length - 1]: false }))
     }
-    prevLenRef.current = totalItems
-  }, [texts, totalItems])
+  }
+  prevLenRef.current = totalItems
 
   return (
     <div className="flex flex-col gap-1.5 border-t border-[hsl(var(--border))] pt-3">
@@ -277,63 +272,65 @@ function PlanningLog({
         <ChevronDown size={10} className={cn("transition-transform", !expanded && "-rotate-90")} />
       </button>
       {expanded && (
-        <div
-          ref={scrollRef}
-          className="max-h-[200px] overflow-y-auto rounded-lg bg-[hsl(var(--background)/0.5)] px-3 py-2"
+        <StickToBottom
+          className="max-h-[200px] overflow-y-hidden rounded-lg bg-[hsl(var(--background)/0.5)]"
+          resize="smooth"
         >
-          {readFiles.map((file, i) => {
-            const fileName = file.path.split("/").pop() ?? file.path
-            return (
-              <div
-                key={`plan-read-${file.path}-${i}`}
-                className={cn(
-                  "text-[11px] text-[hsl(var(--muted-foreground))]",
-                  i > 0 && "mt-1",
-                  texts.length > 0 &&
-                    i === readFiles.length - 1 &&
-                    "mb-2 border-b border-[hsl(var(--border))] pb-2",
-                )}
-              >
-                {file.status === "pending"
-                  ? "正在读取"
-                  : file.status === "error"
-                    ? "读取失败"
-                    : "读取了"}{" "}
-                {fileName}
-              </div>
-            )
-          })}
-          {texts.map((text, i) => (
-            <div
-              key={`plan-log-${i}`}
-              className={cn(i > 0 && "border-t border-[hsl(var(--border))] mt-2 pt-2")}
-            >
-              <button
-                type="button"
-                onClick={() => toggleMsg(i)}
-                className="flex w-full items-center gap-1 text-left text-[11px] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))] transition-colors"
-              >
-                <ChevronDown
-                  size={10}
-                  className={cn("shrink-0 transition-transform", isCollapsed(i) && "-rotate-90")}
-                />
-                <span className="truncate">
-                  {text.split("\n")[0].slice(0, 60) || `第 ${i + 1} 轮`}
-                </span>
-              </button>
-              {!isCollapsed(i) && (
-                <div className="mt-1 pl-3.5 text-xs text-[hsl(var(--muted-foreground))]">
-                  <Streamdown
-                    className="prose prose-xs prose-invert max-w-none [&_*]:text-[hsl(var(--muted-foreground))]"
-                    controls={{ code: true }}
-                  >
-                    {text}
-                  </Streamdown>
+          <StickToBottom.Content className="px-3 py-2">
+            {readFiles.map((file, i) => {
+              const fileName = file.path.split("/").pop() ?? file.path
+              return (
+                <div
+                  key={`plan-read-${file.path}-${i}`}
+                  className={cn(
+                    "text-[11px] text-[hsl(var(--muted-foreground))]",
+                    i > 0 && "mt-1",
+                    texts.length > 0 &&
+                      i === readFiles.length - 1 &&
+                      "mb-2 border-b border-[hsl(var(--border))] pb-2",
+                  )}
+                >
+                  {file.status === "pending"
+                    ? "正在读取"
+                    : file.status === "error"
+                      ? "读取失败"
+                      : "读取了"}{" "}
+                  {fileName}
                 </div>
-              )}
-            </div>
-          ))}
-        </div>
+              )
+            })}
+            {texts.map((text, i) => (
+              <div
+                key={`plan-log-${i}`}
+                className={cn(i > 0 && "border-t border-[hsl(var(--border))] mt-2 pt-2")}
+              >
+                <button
+                  type="button"
+                  onClick={() => toggleMsg(i)}
+                  className="flex w-full items-center gap-1 text-left text-[11px] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))] transition-colors"
+                >
+                  <ChevronDown
+                    size={10}
+                    className={cn("shrink-0 transition-transform", isCollapsed(i) && "-rotate-90")}
+                  />
+                  <span className="truncate">
+                    {text.split("\n")[0].slice(0, 60) || `第 ${i + 1} 轮`}
+                  </span>
+                </button>
+                {!isCollapsed(i) && (
+                  <div className="mt-1 pl-3.5 text-xs text-[hsl(var(--muted-foreground))]">
+                    <Streamdown
+                      className="prose prose-xs prose-invert max-w-none [&_*]:text-[hsl(var(--muted-foreground))]"
+                      controls={{ code: true }}
+                    >
+                      {text}
+                    </Streamdown>
+                  </div>
+                )}
+              </div>
+            ))}
+          </StickToBottom.Content>
+        </StickToBottom>
       )}
     </div>
   )

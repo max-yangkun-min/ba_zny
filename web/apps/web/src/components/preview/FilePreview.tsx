@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useQuery } from "@tanstack/react-query"
 import { codeToHtml } from "shiki"
 
 const EXT_TO_LANG: Record<string, string> = {
@@ -47,25 +47,12 @@ function getLang(title?: string): string {
 }
 
 export function FilePreview({ content, title }: { content: string; title?: string }) {
-  const [html, setHtml] = useState<string | null>(null)
   const lang = getLang(title)
-
-  useEffect(() => {
-    let cancelled = false
-    if (lang === "text") {
-      setHtml(null)
-      return
-    }
-    codeToHtml(content, {
-      lang,
-      theme: "github-dark-default",
-    }).then((result) => {
-      if (!cancelled) setHtml(result)
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [content, lang])
+  const { data: html = null } = useQuery({
+    queryKey: ["shiki-highlight", content, lang],
+    queryFn: () => codeToHtml(content, { lang, theme: "github-dark-default" }),
+    enabled: lang !== "text",
+  })
 
   return (
     <div className="p-3">

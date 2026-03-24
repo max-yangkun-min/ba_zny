@@ -1,7 +1,9 @@
-import { getTextContent, groupMessagesByLoop, type ChatMessage } from "@agent/core"
+import { type ChatMessage, getTextContent, groupMessagesByLoop } from "@agent/core"
 import { MessageBubble } from "@agent/core/chat"
 import { ChevronDown } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { InView } from "react-intersection-observer"
+import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom"
 import type { StepMessageRange } from "../hooks/use-message-step-map"
 import type { StepInfo } from "../store"
 import { useShipAttackStore } from "../store"
@@ -35,12 +37,8 @@ export function SteppedMessageView({
   onAnswer,
   sessionStatus,
 }: Props) {
-  const containerRef = useRef<HTMLDivElement>(null)
-  const bottomRef = useRef<HTMLDivElement>(null)
   const sectionRefs = useRef(new Map<number, HTMLElement>())
   const isScrollingRef = useRef(false)
-  const isNearBottomRef = useRef(true)
-  const [showScrollBtn, setShowScrollBtn] = useState(false)
 
   const scrollToStep = useShipAttackStore((s) => s.scrollToStep)
   const clearScrollRequest = useShipAttackStore((s) => s.clearScrollRequest)
@@ -88,23 +86,6 @@ export function SteppedMessageView({
     })
   }, [sections, steps])
 
-  // Scroll checking
-  const checkScroll = useCallback(() => {
-    const el = containerRef.current
-    if (!el) return
-    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 100
-    isNearBottomRef.current = nearBottom
-    setShowScrollBtn(!nearBottom)
-  }, [])
-
-  // Auto-scroll to bottom on new content
-  // biome-ignore lint/correctness/useExhaustiveDependencies: scroll on content changes
-  useEffect(() => {
-    if (isNearBottomRef.current) {
-      bottomRef.current?.scrollIntoView({ behavior: isStreaming ? "instant" : "smooth" })
-    }
-  }, [messages, streamingText, isStreaming])
-
   // Click step → scroll to section
   useEffect(() => {
     if (scrollToStep == null) return
@@ -119,147 +100,129 @@ export function SteppedMessageView({
     clearScrollRequest()
   }, [scrollToStep, clearScrollRequest])
 
-  // IntersectionObserver: scroll → highlight step
-  // biome-ignore lint/correctness/useExhaustiveDependencies: re-create observer when sections change
-  useEffect(() => {
-    const container = containerRef.current
-    if (!container) return
-
-    // Suppress the initial observation callback (fires immediately on observe())
-    // to avoid overriding a previously selected step.
-    let initialized = false
-    requestAnimationFrame(() => {
-      initialized = true
-    })
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (!initialized || isScrollingRef.current) return
-        let topmost: IntersectionObserverEntry | null = null
-        for (const entry of entries) {
-          if (entry.isIntersecting) {
-            if (!topmost || entry.boundingClientRect.top < topmost.boundingClientRect.top) {
-              topmost = entry
-            }
-          }
-        }
-        if (topmost) {
-          const stepIdx = Number(topmost.target.getAttribute("data-step-index"))
-          if (!Number.isNaN(stepIdx)) {
-            selectStep(stepIdx)
-          }
-        }
-      },
-      { root: container, rootMargin: "-10% 0px -80% 0px" },
-    )
-
-    for (const el of sectionRefs.current.values()) {
-      observer.observe(el)
-    }
-
-    return () => observer.disconnect()
-  }, [sections, selectStep])
-
-  const scrollToBottom = () => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" })
-    setShowScrollBtn(false)
-  }
+  // Track which step sections are visible; pick the topmost one to highlight
+  const visibleStepsRef = useRef(new Set<number>())
+  const handleStepInView = useCallback(
+    (stepIndex: number, inView: boolean) => {
+      if (isScrollingRef.current) return
+      const set = visibleStepsRef.current
+      if (inView) set.add(stepIndex)
+      else set.delete(stepIndex)
+      // Select the smallest visible step index (topmost in DOM order)
+      if (set.size > 0) {
+        selectStep(Math.min(...set))
+      }
+    },
+    [selectStep],
+  )
 
   return (
-    <div
-      ref={containerRef}
-      onScroll={checkScroll}
-      className="relative min-h-0 flex-1 overflow-y-auto px-4 py-6"
-    >
-      <div className="mx-auto flex max-w-3xl flex-col gap-8">
-        {renderedSections.map((section, sIdx) => (
-          <section
-            key={section.stepNumber != null ? `step-${section.stepNumber}` : `pre-${sIdx}`}
-            ref={(el) => {
-              if (section.stepIndex != null) {
-                if (el) sectionRefs.current.set(section.stepIndex, el)
-                else sectionRefs.current.delete(section.stepIndex)
-              }
-            }}
-            data-step-index={section.stepIndex ?? undefined}
-          >
-            {section.step && (
-              <div className="mb-4 flex items-center gap-2">
-                <div className="h-px flex-1 bg-[hsl(var(--border))]" />
-                <span className="shrink-0 text-xs font-semibold text-[hsl(var(--muted-foreground))]">
-                  步骤 {section.step.stepNumber} · {section.step.stepTitle}
-                </span>
-                <div className="h-px flex-1 bg-[hsl(var(--border))]" />
-              </div>
-            )}
-            <div className="flex flex-col gap-8">
-              {section.groups.map((group, gIdx) => (
-                <div key={group.root?.entry_id ?? `g-${gIdx}`} className="msg-animate">
-                  {group.root && (
-                    <MessageBubble
-                      message={group.root}
-                      isStreaming={false}
-                      onAnswer={onAnswer}
-                      sessionStatus={sessionStatus}
-                    />
-                  )}
-                  {group.childLoops.map((loop) => (
-                    <LoopGroup
-                      key={loop.loopName}
-                      loopName={loop.loopName}
-                      messages={loop.messages}
-                      onAnswer={onAnswer}
-                      sessionStatus={sessionStatus}
-                    />
-                  ))}
-                </div>
-              ))}
-            </div>
-          </section>
-        ))}
-
-        {isStreaming &&
-          (streamingLoopName === "root" ? (
-            <MessageBubble
-              message={{
-                role: "assistant",
-                content: streamingText,
-                ...(streamingReasoning ? { reasoning: streamingReasoning } : {}),
-                loop_name: "root",
+    <StickToBottom className="relative min-h-0 flex-1 overflow-y-hidden" resize="smooth">
+      <StickToBottom.Content className="px-4 py-6">
+        <div className="mx-auto flex max-w-3xl flex-col gap-8">
+          {renderedSections.map((section, sIdx) => (
+            <InView
+              key={section.stepNumber != null ? `step-${section.stepNumber}` : `pre-${sIdx}`}
+              root={null}
+              rootMargin="-10% 0px -80% 0px"
+              onChange={(inView) => {
+                if (section.stepIndex != null) handleStepInView(section.stepIndex, inView)
               }}
-              isStreaming={true}
-            />
-          ) : (
-            <LoopGroup
-              loopName={streamingLoopName}
-              messages={[
-                {
+            >
+              {({ ref: inViewRef }) => (
+                <section
+                  ref={(el) => {
+                    // Forward to both InView and sectionRefs
+                    if (typeof inViewRef === "function") inViewRef(el)
+                    if (section.stepIndex != null) {
+                      if (el) sectionRefs.current.set(section.stepIndex, el)
+                      else sectionRefs.current.delete(section.stepIndex)
+                    }
+                  }}
+                >
+                  {section.step && (
+                    <div className="mb-4 flex items-center gap-2">
+                      <div className="h-px flex-1 bg-[hsl(var(--border))]" />
+                      <span className="shrink-0 text-xs font-semibold text-[hsl(var(--muted-foreground))]">
+                        步骤 {section.step.stepNumber} · {section.step.stepTitle}
+                      </span>
+                      <div className="h-px flex-1 bg-[hsl(var(--border))]" />
+                    </div>
+                  )}
+                  <div className="flex flex-col gap-8">
+                    {section.groups.map((group, gIdx) => (
+                      <div key={group.root?.entry_id ?? `g-${gIdx}`} className="msg-animate">
+                        {group.root && (
+                          <MessageBubble
+                            message={group.root}
+                            isStreaming={false}
+                            onAnswer={onAnswer}
+                            sessionStatus={sessionStatus}
+                          />
+                        )}
+                        {group.childLoops.map((loop) => (
+                          <LoopGroup
+                            key={loop.loopName}
+                            loopName={loop.loopName}
+                            messages={loop.messages}
+                            onAnswer={onAnswer}
+                            sessionStatus={sessionStatus}
+                          />
+                        ))}
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+            </InView>
+          ))}
+
+          {isStreaming &&
+            (streamingLoopName === "root" ? (
+              <MessageBubble
+                message={{
                   role: "assistant",
                   content: streamingText,
                   ...(streamingReasoning ? { reasoning: streamingReasoning } : {}),
-                  loop_name: streamingLoopName,
-                },
-              ]}
-              isStreaming={true}
-              onAnswer={onAnswer}
-              sessionStatus={sessionStatus}
-            />
-          ))}
+                  loop_name: "root",
+                }}
+                isStreaming={true}
+              />
+            ) : (
+              <LoopGroup
+                loopName={streamingLoopName}
+                messages={[
+                  {
+                    role: "assistant",
+                    content: streamingText,
+                    ...(streamingReasoning ? { reasoning: streamingReasoning } : {}),
+                    loop_name: streamingLoopName,
+                  },
+                ]}
+                isStreaming={true}
+                onAnswer={onAnswer}
+                sessionStatus={sessionStatus}
+              />
+            ))}
+        </div>
+      </StickToBottom.Content>
+      <SteppedScrollButton />
+    </StickToBottom>
+  )
+}
 
-        <div ref={bottomRef} />
-      </div>
-
-      {showScrollBtn && (
-        <button
-          type="button"
-          onClick={scrollToBottom}
-          className="absolute bottom-4 right-4 flex items-center gap-1 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))] shadow-lg transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-        >
-          <ChevronDown size={14} />
-          <span>滚动到底部</span>
-        </button>
-      )}
-    </div>
+function SteppedScrollButton() {
+  const { isAtBottom, scrollToBottom } = useStickToBottomContext()
+  if (isAtBottom) return null
+  return (
+    <button
+      type="button"
+      onClick={() => scrollToBottom()}
+      className="absolute bottom-4 right-4 flex items-center gap-1 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))] shadow-lg transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+    >
+      <ChevronDown size={14} />
+      <span>滚动到底部</span>
+    </button>
   )
 }
 

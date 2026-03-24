@@ -2,8 +2,9 @@ import { create } from "zustand"
 import * as sessionsApi from "../api/sessions"
 import { normalizeMessageContent } from "../lib/chat"
 import type { SessionInfo, SessionStatus } from "../schemas/session"
-import { type AgentLoopInfo, useChatStore } from "./chat-store"
+import { type AgentLoopInfo, setChatStoreSessionAccessor, useChatStore } from "./chat-store"
 import { useTaskStore } from "./task-store"
+import { useUiStore } from "./ui-store"
 
 export type SessionMode = "planning" | "executing"
 const DEFAULT_SESSION_MODE: SessionMode = "planning"
@@ -24,6 +25,7 @@ interface SessionState {
   updateSessionIntent: (sessionId: string, intent: string) => void
   setMode: (sessionId: string, mode: SessionMode) => void
   togglePlanningMode: (sessionId: string) => void
+  reset: () => void
 }
 
 // agentSocket will be set after socket init -- see socket.ts
@@ -207,6 +209,17 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
         return state
       })
 
+      // Auto-open plan panel when history contains an active planning phase
+      // (mirrors the live socket path in chat-store.ts addPlanningMarker)
+      // Guard: only apply if this session is still active (user may have switched)
+      if (inferredMode === "planning" && get().activeSessionId === id) {
+        const ui = useUiStore.getState()
+        ui.setActiveRightTab("plan")
+        if (ui.rightPanelCollapsed) {
+          ui.toggleRightPanel()
+        }
+      }
+
       // Skip overwriting messages for fresh sessions — the optimistic seed is
       // correct and the history response is empty; overwriting would erase any
       // message that was sent between create and this response arriving.
@@ -271,4 +284,17 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
     const next = current === "executing" ? "planning" : "executing"
     set((state) => ({ modes: { ...state.modes, [sessionId]: next } }))
   },
+
+  reset: () => {
+    set({
+      sessions: [],
+      activeSessionId: null,
+      loading: false,
+      modes: {},
+      _freshSessions: new Set(),
+    })
+  },
 }))
+
+// Wire up lazy accessor to break circular dependency with chat-store
+setChatStoreSessionAccessor(() => useSessionStore.getState().activeSessionId)

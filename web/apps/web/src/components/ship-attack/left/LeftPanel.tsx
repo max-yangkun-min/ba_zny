@@ -1,17 +1,16 @@
 import {
+  type MessageContent,
+  type RuntimeEvent,
   useChat,
   useRuntimeStore,
   useSessionStore,
-  type MessageContent,
-  type RuntimeEvent,
 } from "@agent/core"
 import { ChatInput } from "@agent/core/chat"
 import { ChevronDown, ChevronUp, Lightbulb, MessageSquare } from "lucide-react"
-import { useCallback, useEffect, useState } from "react"
-import { useMessageStepMap } from "../hooks/use-message-step-map"
-import { useStepSync } from "../hooks/use-step-sync"
-import { useShipAttackStore } from "../store"
+import { useCallback, useState } from "react"
 import { SteppedMessageView } from "../center/SteppedMessageView"
+import { useMessageStepMap } from "../hooks/use-message-step-map"
+import { useShipAttackStore } from "../store"
 import { HorizontalStepBar } from "./HorizontalStepBar"
 import { ResultList } from "./ResultList"
 
@@ -24,7 +23,6 @@ const STATUS_LABELS: Record<string, string> = {
 }
 
 export function LeftPanel() {
-  const fetchSessions = useSessionStore((s) => s.fetchSessions)
   const sessionId = useSessionStore((s) => s.activeSessionId)
   const createSession = useSessionStore((s) => s.createSession)
   const storeMode = useSessionStore((s) => (sessionId ? (s.modes[sessionId] ?? null) : null))
@@ -64,13 +62,6 @@ export function LeftPanel() {
     sessionId ? (s.events[sessionId] ?? EMPTY_EVENTS) : EMPTY_EVENTS,
   )
   const latestEvent = events[events.length - 1]
-
-  useEffect(() => {
-    void fetchSessions()
-  }, [fetchSessions])
-
-  // Step sync — maps tasks → steps in store
-  useStepSync(sessionId)
 
   const handleSend = useCallback(
     async (message: MessageContent) => {
@@ -155,13 +146,9 @@ export function LeftPanel() {
 
       {/* Status bar */}
       {latestEvent && (
-        <div
-          className="flex-shrink-0 border-t border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-1.5"
-        >
+        <div className="flex-shrink-0 border-t border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-1.5">
           <div className="flex items-center gap-2 text-[11px]">
-            <span
-              className="shrink-0 rounded-full bg-[hsl(var(--accent))] px-1.5 py-0.5 text-[hsl(var(--muted-foreground))]"
-            >
+            <span className="shrink-0 rounded-full bg-[hsl(var(--accent))] px-1.5 py-0.5 text-[hsl(var(--muted-foreground))]">
               {STATUS_LABELS[latestEvent.status] ?? latestEvent.status}
             </span>
             <span className="truncate font-medium text-[hsl(var(--foreground))]">
@@ -200,18 +187,12 @@ function PanelEmptyState({
 
   return (
     <div className="flex min-h-0 flex-1 items-center justify-center px-6">
-      <div
-        className="max-w-xs rounded-2xl border border-dashed border-[hsl(var(--border))] bg-[hsl(var(--card))] px-6 py-8 text-center"
-      >
-        <div
-          className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-2xl bg-[hsl(var(--accent))] text-[hsl(var(--muted-foreground))]"
-        >
+      <div className="max-w-xs rounded-2xl border border-dashed border-[hsl(var(--border))] bg-[hsl(var(--card))] px-6 py-8 text-center">
+        <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-2xl bg-[hsl(var(--accent))] text-[hsl(var(--muted-foreground))]">
           <Icon size={20} />
         </div>
         <p className="text-sm font-medium text-[hsl(var(--foreground))]">{title}</p>
-        <p className="mt-2 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
-          {description}
-        </p>
+        <p className="mt-2 text-xs leading-5 text-[hsl(var(--muted-foreground))]">{description}</p>
       </div>
     </div>
   )

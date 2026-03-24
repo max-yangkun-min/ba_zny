@@ -1,6 +1,6 @@
 import { sessionsApi, useBackgroundStore } from "@agent/core"
+import { useQuery } from "@tanstack/react-query"
 import { Loader2, SquareTerminal } from "lucide-react"
-import { useEffect, useState } from "react"
 import { StatusBadge } from "../common/StatusBadge"
 
 const EMPTY_TASKS: Array<{
@@ -19,25 +19,27 @@ export function BackgroundTaskPanel({ sessionId }: { sessionId: string }) {
   const setTasks = useBackgroundStore((s) => s.setTasks)
   const upsertTask = useBackgroundStore((s) => s.upsertTask)
   const selectTask = useBackgroundStore((s) => s.selectTask)
-  const [loading, setLoading] = useState(false)
-
-  useEffect(() => {
-    setLoading(true)
-    sessionsApi
-      .listBackgroundTasks(sessionId)
-      .then((items) => setTasks(sessionId, items))
-      .finally(() => setLoading(false))
-  }, [sessionId, setTasks])
+  const { isLoading: loading, error: fetchError } = useQuery({
+    queryKey: ["background-tasks", sessionId],
+    queryFn: ({ signal }) =>
+      sessionsApi.listBackgroundTasks(sessionId, { signal }).then((items) => {
+        setTasks(sessionId, items)
+        return items
+      }),
+  })
 
   const activeTask = tasks.find((task) => task.id === selectedTaskId) ?? tasks[0] ?? null
   const activeTaskId = activeTask?.id ?? null
 
-  useEffect(() => {
-    if (!activeTaskId) return
-    sessionsApi.getBackgroundTask(sessionId, activeTaskId).then((task) => {
-      upsertTask(sessionId, task)
-    })
-  }, [activeTaskId, sessionId, upsertTask])
+  useQuery({
+    queryKey: ["background-task-detail", sessionId, activeTaskId],
+    queryFn: ({ signal }) =>
+      sessionsApi.getBackgroundTask(sessionId, activeTaskId!, 100, { signal }).then((task) => {
+        upsertTask(sessionId, task)
+        return task
+      }),
+    enabled: activeTaskId != null,
+  })
 
   if (loading && tasks.length === 0) {
     return (
@@ -50,7 +52,7 @@ export function BackgroundTaskPanel({ sessionId }: { sessionId: string }) {
   if (tasks.length === 0) {
     return (
       <div className="flex h-full items-center justify-center px-4 text-sm text-[hsl(var(--muted-foreground))]">
-        <p>暂无后台任务</p>
+        <p>{fetchError ? `加载失败: ${fetchError.message}` : "暂无后台任务"}</p>
       </div>
     )
   }

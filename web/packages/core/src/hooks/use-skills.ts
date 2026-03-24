@@ -1,24 +1,17 @@
-import { useEffect, useState } from "react"
+import { useQuery } from "@tanstack/react-query"
 import { listSkills } from "../api/skills"
 import type { SkillSummary } from "../schemas/skill"
 
-export type SkillsStatus = "loading" | "connected" | "error"
+const EMPTY_SKILLS: SkillSummary[] = []
 
 export function useSkills() {
-  const [skills, setSkills] = useState<SkillSummary[]>([])
-  const [status, setStatus] = useState<SkillsStatus>("loading")
-
-  useEffect(() => {
-    listSkills()
-      .then((data) => {
-        setSkills(data)
-        setStatus("connected")
-      })
-      .catch(() => {
-        setSkills([])
-        setStatus("error")
-      })
-  }, [])
-
-  return { skills, status, count: skills.length }
+  const {
+    data = EMPTY_SKILLS,
+    isLoading: loading,
+    error,
+  } = useQuery({
+    queryKey: ["skills"],
+    queryFn: ({ signal }) => listSkills({ signal }),
+  })
+  return { data, loading, error }
 }

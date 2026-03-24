@@ -33,7 +33,7 @@ function PlanningView({ sessionId }: { sessionId: string }) {
   const isStreaming = useChatStore((s) => s.isStreaming[sessionId] ?? false)
   const sessionStatus = useSessionStore((s) => s.sessions.find((ss) => ss.id === sessionId)?.status)
   const mode = useSessionStore((s) => s.modes[sessionId] ?? "planning")
-  const { skills: allSkills } = useSkills()
+  const { data: allSkills } = useSkills()
 
   const planMessages = useMemo(() => extractLatestPlanMessages(messages), [messages])
   const allSkillNames = useMemo(() => allSkills.map((skill) => skill.name), [allSkills])

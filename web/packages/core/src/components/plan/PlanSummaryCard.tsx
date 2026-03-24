@@ -1,5 +1,5 @@
 import { CheckCircle2, ChevronRight, PencilLine, Play, Sparkles } from "lucide-react"
-import { useEffect, useMemo, useState } from "react"
+import { useMemo, useState } from "react"
 import { cn } from "../../lib/utils"
 import type { ChatMessage } from "../../schemas/message"
 import { useUiStore } from "../../stores/ui-store"
@@ -28,9 +28,6 @@ export function PlanSummaryCard({
   const rightPanelCollapsed = useUiStore((state) => state.rightPanelCollapsed)
   const toggleRightPanel = useUiStore((state) => state.toggleRightPanel)
   const setActiveRightTab = useUiStore((state) => state.setActiveRightTab)
-  const [isEditing, setIsEditing] = useState(false)
-  const [revisionText, setRevisionText] = useState("")
-
   const summaryState = useMemo(() => getSummaryState(data, sessionStatus), [data, sessionStatus])
   const stepCount = useMemo(() => countPlanSteps(data.plan), [data.plan])
   const isWaitingForInput = sessionStatus === "waiting_for_input"
@@ -40,26 +37,11 @@ export function PlanSummaryCard({
     !isStreaming &&
     data.lastPauseTool === "ExitPlanMode"
 
-  useEffect(() => {
-    if (!canConfirm) {
-      setIsEditing(false)
-      setRevisionText("")
-    }
-  }, [canConfirm])
-
   const openPlanPanel = () => {
     if (rightPanelCollapsed) {
       toggleRightPanel()
     }
     setActiveRightTab("plan")
-  }
-
-  const submitRevision = () => {
-    const trimmed = revisionText.trim()
-    if (!canConfirm || !trimmed) return
-    onConfirmPlan?.("revise", trimmed)
-    setRevisionText("")
-    setIsEditing(false)
   }
 
   return (
@@ -127,47 +109,66 @@ export function PlanSummaryCard({
         )}
       </button>
 
-      {canConfirm && (
-        <div className="space-y-3 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background)/0.45)] p-3">
-          <div className="flex flex-wrap gap-2">
+      {canConfirm && <PlanConfirmationPanel onConfirmPlan={onConfirmPlan} />}
+    </div>
+  )
+}
+
+function PlanConfirmationPanel({
+  onConfirmPlan,
+}: {
+  onConfirmPlan?: (action: "execute" | "revise", text?: string) => void
+}) {
+  const [isEditing, setIsEditing] = useState(false)
+  const [revisionText, setRevisionText] = useState("")
+
+  const submitRevision = () => {
+    const trimmed = revisionText.trim()
+    if (!trimmed) return
+    onConfirmPlan?.("revise", trimmed)
+    setRevisionText("")
+    setIsEditing(false)
+  }
+
+  return (
+    <div className="space-y-3 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background)/0.45)] p-3">
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={() => onConfirmPlan?.("execute")}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-[hsl(var(--primary))] px-3 py-2 text-sm font-medium text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90"
+        >
+          <Play size={14} />
+          开始执行
+        </button>
+        <button
+          type="button"
+          onClick={() => setIsEditing((value) => !value)}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-[hsl(var(--border))] px-3 py-2 text-sm text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))]"
+        >
+          <PencilLine size={14} />
+          修改
+        </button>
+      </div>
+
+      {isEditing && (
+        <div className="space-y-2">
+          <textarea
+            value={revisionText}
+            onChange={(event) => setRevisionText(event.target.value)}
+            placeholder="输入修改建议..."
+            className="min-h-24 w-full resize-y rounded-lg border border-[hsl(var(--border))] bg-transparent px-3 py-2 text-sm text-[hsl(var(--foreground))] outline-none placeholder:text-[hsl(var(--muted-foreground))]"
+          />
+          <div className="flex justify-end">
             <button
               type="button"
-              onClick={() => onConfirmPlan?.("execute")}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[hsl(var(--primary))] px-3 py-2 text-sm font-medium text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90"
+              disabled={!revisionText.trim()}
+              onClick={submitRevision}
+              className="rounded-lg bg-[hsl(var(--primary))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90 disabled:opacity-30"
             >
-              <Play size={14} />
-              开始执行
-            </button>
-            <button
-              type="button"
-              onClick={() => setIsEditing((value) => !value)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[hsl(var(--border))] px-3 py-2 text-sm text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))]"
-            >
-              <PencilLine size={14} />
-              修改
+              提交修改意见
             </button>
           </div>
-
-          {isEditing && (
-            <div className="space-y-2">
-              <textarea
-                value={revisionText}
-                onChange={(event) => setRevisionText(event.target.value)}
-                placeholder="输入修改建议..."
-                className="min-h-24 w-full resize-y rounded-lg border border-[hsl(var(--border))] bg-transparent px-3 py-2 text-sm text-[hsl(var(--foreground))] outline-none placeholder:text-[hsl(var(--muted-foreground))]"
-              />
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  disabled={!revisionText.trim()}
-                  onClick={submitRevision}
-                  className="rounded-lg bg-[hsl(var(--primary))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90 disabled:opacity-30"
-                >
-                  提交修改意见
-                </button>
-              </div>
-            </div>
-          )}
         </div>
       )}
     </div>
@@ -199,9 +200,7 @@ function getSummaryState(
 function countPlanSteps(plan: ReturnType<typeof parsePlanMessages>["plan"]): number {
   if (!plan) return 0
 
-  const countNode = (
-    node: (typeof plan.root)["children"][number] | typeof plan.root,
-  ): number => {
+  const countNode = (node: (typeof plan.root)["children"][number] | typeof plan.root): number => {
     return 1 + node.children.reduce((total, child) => total + countNode(child), 0)
   }
 

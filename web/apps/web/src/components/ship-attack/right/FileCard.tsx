@@ -1,6 +1,7 @@
 import { apiFetchText, getBaseUrl, useAuthStore, useUiStore } from "@agent/core"
+import { useQuery } from "@tanstack/react-query"
 import { FileCode2, FileImage, FileJson, FileText } from "lucide-react"
-import { useEffect, useState } from "react"
+import { useEffect, useRef } from "react"
 import { Streamdown } from "streamdown"
 
 const IMG_EXTS = new Set(["png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "bmp"])
@@ -11,6 +12,14 @@ const HTML_EXTS = new Set(["html", "htm"])
 
 function getExt(fileName: string): string {
   return fileName.split(".").pop()?.toLowerCase() ?? ""
+}
+
+function useSessionFileText(sessionId: string, path: string) {
+  return useQuery({
+    queryKey: ["session-file", sessionId, path],
+    queryFn: ({ signal }) =>
+      apiFetchText(`/api/sessions/${sessionId}/files/${encodeURIComponent(path)}`, { signal }),
+  })
 }
 
 /** Sort: figure.png first → explanation.md → mechanism.md → data.json → others */
@@ -33,35 +42,43 @@ export function getFileIcon(fileName: string) {
   return <FileText size={14} />
 }
 
-function ImageCard({ file, sessionId }: { file: { path: string; fileName: string }; sessionId: string }) {
-  const [blobUrl, setBlobUrl] = useState<string | null>(null)
-
-  useEffect(() => {
-    let cancelled = false
-    let url: string | null = null
-    const apiPath = `/api/sessions/${sessionId}/files/${encodeURIComponent(file.path)}`
-    fetch(`${getBaseUrl()}${apiPath}`, {
-      headers: { Authorization: `Bearer ${useAuthStore.getState().token ?? ""}` },
-    })
-      .then((res) => (res.ok ? res.blob() : null))
-      .then((blob) => {
-        if (blob && !cancelled) {
-          url = URL.createObjectURL(blob)
-          setBlobUrl(url)
-        }
+function ImageCard({
+  file,
+  sessionId,
+}: { file: { path: string; fileName: string }; sessionId: string }) {
+  const apiPath = `/api/sessions/${sessionId}/files/${encodeURIComponent(file.path)}`
+  const { data: blobUrl } = useQuery({
+    queryKey: ["session-image", sessionId, file.path],
+    queryFn: async ({ signal }) => {
+      const res = await fetch(`${getBaseUrl()}${apiPath}`, {
+        signal,
+        headers: { Authorization: `Bearer ${useAuthStore.getState().token ?? ""}` },
       })
-      .catch(() => {})
-    return () => {
-      cancelled = true
-      if (url) URL.revokeObjectURL(url)
+      if (!res.ok) throw new Error("Failed to fetch image")
+      const blob = await res.blob()
+      return URL.createObjectURL(blob)
+    },
+  })
+
+  // Revoke ObjectURL on unmount or when blobUrl changes
+  const prevUrlRef = useRef(blobUrl)
+  useEffect(() => {
+    if (prevUrlRef.current && prevUrlRef.current !== blobUrl) {
+      URL.revokeObjectURL(prevUrlRef.current)
     }
-  }, [sessionId, file.path])
+    prevUrlRef.current = blobUrl
+    return () => {
+      if (blobUrl) URL.revokeObjectURL(blobUrl)
+    }
+  }, [blobUrl])
 
   return (
     <div className="overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
       <div className="flex items-center gap-2 border-b border-[hsl(var(--border))] px-3 py-2">
         <FileImage size={14} className="text-[hsl(var(--primary))]" />
-        <span className="truncate font-mono text-xs text-[hsl(var(--foreground))]">{file.fileName}</span>
+        <span className="truncate font-mono text-xs text-[hsl(var(--foreground))]">
+          {file.fileName}
+        </span>
       </div>
       <div className="p-2">
         {blobUrl ? (
@@ -78,30 +95,15 @@ function MarkdownCard({
   file,
   sessionId,
 }: { file: { path: string; fileName: string }; sessionId: string }) {
-  const [content, setContent] = useState<string | null>(null)
-  const [error, setError] = useState(false)
-
-  useEffect(() => {
-    setContent(null)
-    setError(false)
-    let cancelled = false
-    apiFetchText(`/api/sessions/${sessionId}/files/${encodeURIComponent(file.path)}`)
-      .then((text) => {
-        if (!cancelled) setContent(text)
-      })
-      .catch(() => {
-        if (!cancelled) setError(true)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [sessionId, file.path])
+  const { data: content, error } = useSessionFileText(sessionId, file.path)
 
   return (
     <div className="overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
       <div className="flex items-center gap-2 border-b border-[hsl(var(--border))] px-3 py-2">
         <FileText size={14} className="text-[hsl(var(--primary))]" />
-        <span className="truncate font-mono text-xs text-[hsl(var(--foreground))]">{file.fileName}</span>
+        <span className="truncate font-mono text-xs text-[hsl(var(--foreground))]">
+          {file.fileName}
+        </span>
       </div>
       <div className="px-4 py-3">
         {error ? (
@@ -120,36 +122,27 @@ function JsonCard({
   file,
   sessionId,
 }: { file: { path: string; fileName: string }; sessionId: string }) {
-  const [content, setContent] = useState<string | null>(null)
-  const [error, setError] = useState(false)
-
-  useEffect(() => {
-    setContent(null)
-    setError(false)
-    let cancelled = false
-    apiFetchText(`/api/sessions/${sessionId}/files/${encodeURIComponent(file.path)}`)
-      .then((text) => {
-        if (!cancelled) {
-          try {
-            setContent(JSON.stringify(JSON.parse(text), null, 2))
-          } catch {
-            setContent(text)
-          }
+  const { data: content, error } = useQuery({
+    queryKey: ["session-file-json", sessionId, file.path],
+    queryFn: ({ signal }) =>
+      apiFetchText(`/api/sessions/${sessionId}/files/${encodeURIComponent(file.path)}`, {
+        signal,
+      }).then((text) => {
+        try {
+          return JSON.stringify(JSON.parse(text), null, 2)
+        } catch {
+          return text
         }
-      })
-      .catch(() => {
-        if (!cancelled) setError(true)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [sessionId, file.path])
+      }),
+  })
 
   return (
     <div className="overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
       <div className="flex items-center gap-2 border-b border-[hsl(var(--border))] px-3 py-2">
         <FileJson size={14} className="text-[hsl(var(--primary))]" />
-        <span className="truncate font-mono text-xs text-[hsl(var(--foreground))]">{file.fileName}</span>
+        <span className="truncate font-mono text-xs text-[hsl(var(--foreground))]">
+          {file.fileName}
+        </span>
       </div>
       <div className="px-4 py-3">
         {error ? (
@@ -166,7 +159,10 @@ function JsonCard({
   )
 }
 
-function GenericFileCard({ file, sessionId }: { file: { path: string; fileName: string }; sessionId: string }) {
+function GenericFileCard({
+  file,
+  sessionId,
+}: { file: { path: string; fileName: string }; sessionId: string }) {
   const pushArtifact = useUiStore((s) => s.pushArtifact)
 
   const handleClick = async () => {

@@ -72,6 +72,7 @@ export function ChatView({ sessionId }: { sessionId: string }) {
         </div>
       )}
       <MessageList
+        key={sessionId}
         sessionId={sessionId}
         messages={messages}
         streamingText={streamingText}

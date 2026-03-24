@@ -1,10 +1,10 @@
-import { apiFetchText, useSessionStore } from "@agent/core"
+import { apiFetchText } from "@agent/core"
+import { useQuery } from "@tanstack/react-query"
 import { FileText, Layers } from "lucide-react"
-import { useEffect, useState } from "react"
 import { Streamdown } from "streamdown"
 import type { TaskGroupStatus } from "../../task/task-hierarchy"
-import type { StepInfo } from "../store"
 import { getFileIcon } from "../right/FileCard"
+import type { StepInfo } from "../store"
 
 const STATUS_LABELS: Record<TaskGroupStatus, { label: string; className: string }> = {
   done: { label: "已完成", className: "bg-emerald-100 text-emerald-700" },
@@ -14,24 +14,11 @@ const STATUS_LABELS: Record<TaskGroupStatus, { label: string; className: string 
 }
 
 function ExplanationContent({ file, sessionId }: { file: { path: string }; sessionId: string }) {
-  const [content, setContent] = useState<string | null>(null)
-  const [error, setError] = useState(false)
-
-  useEffect(() => {
-    setContent(null)
-    setError(false)
-    let cancelled = false
-    apiFetchText(`/api/sessions/${sessionId}/files/${encodeURIComponent(file.path)}`)
-      .then((text) => {
-        if (!cancelled) setContent(text)
-      })
-      .catch(() => {
-        if (!cancelled) setError(true)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [sessionId, file.path])
+  const { data: content = null, error } = useQuery({
+    queryKey: ["session-file", sessionId, file.path],
+    queryFn: ({ signal }) =>
+      apiFetchText(`/api/sessions/${sessionId}/files/${encodeURIComponent(file.path)}`, { signal }),
+  })
 
   if (error) {
     return <span className="text-xs text-[hsl(var(--muted-foreground))]">无法加载阶段总结</span>
@@ -62,7 +49,9 @@ export function StageCard({ step, sessionId }: StageCardProps) {
         <span className="flex-1 truncate text-sm font-medium text-[hsl(var(--foreground))]">
           {step.stepTitle}
         </span>
-        <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${statusCfg.className}`}>
+        <span
+          className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${statusCfg.className}`}
+        >
           {statusCfg.label}
         </span>
       </div>
