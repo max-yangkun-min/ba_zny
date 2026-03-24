@@ -175,6 +175,7 @@ def make_fork_impl(
     """Create fork tool definition and implementation."""
 
     async def fork_impl(args: dict, parent_history: list[dict[str, Any]]) -> str:
+        tool_call_id = args.pop("_tool_call_id", "")
         skill_id = args.get("skill_id", "")
         prompt = args["prompt"]
         description = args.get("description", "")
@@ -198,6 +199,7 @@ def make_fork_impl(
             skill_id=skill_id,
             prompt=prompt,
             description=description,
+            tool_call_id=tool_call_id,
             loop_name=fork_loop_name,
         )
 

@@ -6,7 +6,7 @@ import {
   useSkills,
   useUiStore,
 } from "@agent/core"
-import { extractLatestPlanMessages, PlanVisualization } from "@agent/core/plan"
+import { PlanVisualization, extractLatestPlanMessages } from "@agent/core/plan"
 import { useCallback, useMemo } from "react"
 import { PreviewPanel } from "../preview/PreviewPanel"
 import { BackgroundTaskPanel } from "../runtime/BackgroundTaskPanel"
@@ -64,9 +64,7 @@ export function RightPanel() {
             )}
             {tab === "skills" && <SkillBrowser />}
             {tab === "plan" && activeSessionId && <PlanTab sessionId={activeSessionId} />}
-            {tab === "preview" && (
-              <PreviewPanel artifacts={artifacts} activeIndex={activeIndex} />
-            )}
+            {tab === "preview" && <PreviewPanel artifacts={artifacts} activeIndex={activeIndex} />}
           </>
         )}
       </div>
@@ -81,7 +79,7 @@ function PlanTab({ sessionId }: { sessionId: string }) {
   )
   const mode = useSessionStore((state) => state.modes[sessionId] ?? "planning")
   const isStreaming = useChatStore((state) => state.isStreaming[sessionId] ?? false)
-  const allSkills = useSkills()
+  const { skills: allSkills } = useSkills()
 
   const planMessages = useMemo(() => extractLatestPlanMessages(messages), [messages])
   const allSkillNames = useMemo(() => allSkills.map((skill) => skill.name), [allSkills])

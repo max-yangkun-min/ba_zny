@@ -1,9 +1,13 @@
 import { EditorContent, type Editor as TiptapEditor, useEditor } from "@tiptap/react"
-import { exitSuggestion, type SuggestionKeyDownProps, type SuggestionProps } from "@tiptap/suggestion"
 import StarterKit from "@tiptap/starter-kit"
+import {
+  type SuggestionKeyDownProps,
+  type SuggestionProps,
+  exitSuggestion,
+} from "@tiptap/suggestion"
 import { ImagePlus, Lightbulb, Send, Square, X } from "lucide-react"
-import { createRoot } from "react-dom/client"
 import { useEffect, useRef, useState } from "react"
+import { createRoot } from "react-dom/client"
 import { useSkills } from "../../hooks/use-skills"
 import { buildMessageContent, transformSlashCommand } from "../../lib/chat"
 import type { MessageContent } from "../../schemas/message"
@@ -19,8 +23,8 @@ import {
 import { SlashCommandMenu, filterSkills } from "./SlashCommandMenu"
 import {
   FileMention,
-  fileMentionSuggestionKey,
   type FileSuggestionItem,
+  fileMentionSuggestionKey,
 } from "./extensions/file-mention"
 
 interface Props {
@@ -85,9 +89,7 @@ function updateSuggestionPosition(
   const estimatedHeight = 320
   const spaceBelow = window.innerHeight - rect.bottom - 8
   const top =
-    spaceBelow >= estimatedHeight
-      ? rect.bottom + 8
-      : Math.max(8, rect.top - estimatedHeight - 8)
+    spaceBelow >= estimatedHeight ? rect.bottom + 8 : Math.max(8, rect.top - estimatedHeight - 8)
   const left = Math.min(Math.max(8, rect.left), window.innerWidth - width - 8)
 
   element.style.display = "block"
@@ -112,7 +114,7 @@ export function ChatInput({
   const [activeSkill, setActiveSkill] = useState<string | null>(null)
   const [isEditorFocused, setIsEditorFocused] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
-  const skills = useSkills()
+  const { skills } = useSkills()
   const editorRef = useRef<TiptapEditor | null>(null)
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const sessionIdRef = useRef<string | null>(activeSessionId)

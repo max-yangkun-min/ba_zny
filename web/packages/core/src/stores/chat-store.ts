@@ -28,6 +28,12 @@ interface LlmResponseData {
   tool_calls?: { id: string; function: { name: string; arguments: string } }[]
 }
 
+export interface AgentLoopInfo {
+  toolCallId: string
+  description: string
+  status: "running" | "done" | "error"
+}
+
 interface ChatState {
   messages: Record<string, MsgInternal[]>
   isStreaming: Record<string, boolean>
@@ -35,6 +41,7 @@ interface ChatState {
   streamingReasoning: Record<string, string>
   streamingLoopName: Record<string, string>
   turnIdx: Record<string, number>
+  agentLoops: Record<string, Record<string, AgentLoopInfo>>
 
   addUserMessage: (sessionId: string, content: MessageContent) => void
   appendDelta: (sessionId: string, content: string, loopName?: string) => void
@@ -59,6 +66,13 @@ interface ChatState {
   setMessages: (sessionId: string, msgs: ChatMessage[]) => void
   addPlanningMarker: (sessionId: string, kind: "planning_enter" | "planning_exit") => void
   clearMessages: (sessionId: string) => void
+  registerAgentLoop: (sessionId: string, loopName: string, info: AgentLoopInfo) => void
+  updateAgentLoopStatus: (
+    sessionId: string,
+    loopName: string,
+    status: AgentLoopInfo["status"],
+  ) => void
+  setAgentLoops: (sessionId: string, loops: Record<string, AgentLoopInfo>) => void
 }
 
 function getMsgs(state: ChatState, sessionId: string): MsgInternal[] {
@@ -76,6 +90,7 @@ export const useChatStore = create<ChatState>()((set) => ({
   streamingReasoning: {},
   streamingLoopName: {},
   turnIdx: {},
+  agentLoops: {},
 
   addUserMessage: (sessionId, content) => {
     set((state) => {
@@ -318,5 +333,33 @@ export const useChatStore = create<ChatState>()((set) => ({
       const { [sessionId]: _, ...rest } = state.messages
       return { messages: rest }
     })
+  },
+
+  registerAgentLoop: (sessionId, loopName, info) => {
+    set((state) => ({
+      agentLoops: {
+        ...state.agentLoops,
+        [sessionId]: { ...state.agentLoops[sessionId], [loopName]: info },
+      },
+    }))
+  },
+
+  updateAgentLoopStatus: (sessionId, loopName, status) => {
+    set((state) => {
+      const sessionLoops = state.agentLoops[sessionId]
+      if (!sessionLoops?.[loopName]) return {}
+      return {
+        agentLoops: {
+          ...state.agentLoops,
+          [sessionId]: { ...sessionLoops, [loopName]: { ...sessionLoops[loopName], status } },
+        },
+      }
+    })
+  },
+
+  setAgentLoops: (sessionId, loops) => {
+    set((state) => ({
+      agentLoops: { ...state.agentLoops, [sessionId]: loops },
+    }))
   },
 }))

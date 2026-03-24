@@ -2,7 +2,7 @@ import { create } from "zustand"
 import * as sessionsApi from "../api/sessions"
 import { normalizeMessageContent } from "../lib/chat"
 import type { SessionInfo, SessionStatus } from "../schemas/session"
-import { useChatStore } from "./chat-store"
+import { type AgentLoopInfo, useChatStore } from "./chat-store"
 import { useTaskStore } from "./task-store"
 
 export type SessionMode = "planning" | "executing"
@@ -32,6 +32,55 @@ export function setOnSessionChange(fn: (sessionId: string) => void) {
   onSessionChange = fn
 }
 
+function parseAgentDescription(argumentsJson: string): string {
+  try {
+    return JSON.parse(argumentsJson)?.description ?? "子智能体"
+  } catch {
+    return "子智能体"
+  }
+}
+
+function rebuildAgentLoops(
+  messages: {
+    role: string
+    loop_name?: string
+    tool_calls?: { id: string; name: string; arguments: string }[]
+    timestamp?: string
+  }[],
+): Record<string, AgentLoopInfo> {
+  // Collect non-root loop_names
+  const childLoopNames = new Set<string>()
+  for (const msg of messages) {
+    const ln = msg.loop_name ?? "root"
+    if (ln !== "root") childLoopNames.add(ln)
+  }
+  if (childLoopNames.size === 0) return {}
+
+  // Find Agent tool calls in root messages
+  const agentToolCalls: { id: string; description: string }[] = []
+  for (const msg of messages) {
+    if (msg.role !== "assistant" || !msg.tool_calls) continue
+    if ((msg.loop_name ?? "root") !== "root") continue
+    for (const tc of msg.tool_calls) {
+      if (tc.name === "Agent") {
+        agentToolCalls.push({ id: tc.id, description: parseAgentDescription(tc.arguments) })
+      }
+    }
+  }
+
+  // Match by order
+  const loopArray = [...childLoopNames]
+  const agentLoops: Record<string, AgentLoopInfo> = {}
+  for (let i = 0; i < loopArray.length && i < agentToolCalls.length; i++) {
+    agentLoops[loopArray[i]] = {
+      toolCallId: agentToolCalls[i].id,
+      description: agentToolCalls[i].description,
+      status: "done",
+    }
+  }
+  return agentLoops
+}
+
 export const useSessionStore = create<SessionState>()((set, get) => ({
   sessions: [],
   activeSessionId: null,
@@ -54,7 +103,9 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       _freshSessions: new Set(state._freshSessions).add(session_id),
     }))
     get().setActiveSession(session_id)
-    get().fetchSessions().catch(() => {})
+    get()
+      .fetchSessions()
+      .catch(() => {})
     return session_id
   },
 
@@ -162,6 +213,10 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       } else {
         useChatStore.getState().setMessages(id, messages)
       }
+
+      // Rebuild agentLoops from history
+      const agentLoops = rebuildAgentLoops(messages)
+      useChatStore.getState().setAgentLoops(id, agentLoops)
     })
     sessionsApi.getSessionTasks(id).then((tasks) => {
       useTaskStore.getState().setTasks(id, tasks)

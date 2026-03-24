@@ -159,17 +159,33 @@ class AgentSocket {
       }
     })
 
-    s.on("agent:start", (data: { skill_id?: string; prompt?: string; description?: string }) => {
-      if (!this.subscribedSession) return
-      const label = data.description || data.skill_id || "agent"
-      useRuntimeStore.getState().addEvent(this.subscribedSession, {
-        type: "agent:start",
-        title: `Agent: ${label}`,
-        status: "running",
-        detail: data.prompt,
-        loopName: label,
-      })
-    })
+    s.on(
+      "agent:start",
+      (data: {
+        skill_id?: string
+        prompt?: string
+        description?: string
+        tool_call_id?: string
+        loop_name?: string
+      }) => {
+        if (!this.subscribedSession) return
+        const label = data.description || data.skill_id || "agent"
+        useRuntimeStore.getState().addEvent(this.subscribedSession, {
+          type: "agent:start",
+          title: `Agent: ${label}`,
+          status: "running",
+          detail: data.prompt,
+          loopName: data.loop_name ?? label,
+        })
+        if (data.loop_name && data.tool_call_id) {
+          useChatStore.getState().registerAgentLoop(this.subscribedSession, data.loop_name, {
+            toolCallId: data.tool_call_id,
+            description: data.description ?? label,
+            status: "running",
+          })
+        }
+      },
+    )
 
     s.on(
       "agent:end",
@@ -178,6 +194,7 @@ class AgentSocket {
         description?: string
         ok: boolean
         error?: string
+        loop_name?: string
       }) => {
         if (!this.subscribedSession) return
         const label = data.description || data.skill_id || "agent"
@@ -186,8 +203,17 @@ class AgentSocket {
           title: `Agent: ${label}`,
           status: data.ok ? "done" : "error",
           detail: data.error,
-          loopName: label,
+          loopName: data.loop_name ?? label,
         })
+        if (data.loop_name) {
+          useChatStore
+            .getState()
+            .updateAgentLoopStatus(
+              this.subscribedSession,
+              data.loop_name,
+              data.ok ? "done" : "error",
+            )
+        }
       },
     )
 

@@ -512,6 +512,14 @@ class ConversationLog:
             ):
                 base["data"] = entry.get("data", {})
             entries_out.append(base)
+        if include_sub_loops:
+            for agent_id in self.list_subagents():
+                sub_log = self.load_subagent(agent_id)
+                if not sub_log:
+                    continue
+                # include_sub_loops=True so child's non-root loop_name entries are kept
+                entries_out.extend(sub_log.build_ui_context(include_sub_loops=True))
+        entries_out.sort(key=lambda entry: entry.get("timestamp") or "")
         return entries_out
 
     def get_pending_tool_calls(self) -> list[tuple[str, dict]]:

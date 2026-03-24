@@ -4,6 +4,7 @@ import { useRuntimeStore } from "../../stores/runtime-store"
 import { useSessionStore } from "../../stores/session-store"
 import { ChatInput } from "./ChatInput"
 import { MessageList } from "./MessageList"
+import { SkillStatusBar } from "./SkillStatusBar"
 
 const EMPTY_EVENTS: Array<{
   id: string
@@ -81,6 +82,7 @@ export function ChatView({ sessionId }: { sessionId: string }) {
         sessionStatus={sessionStatus}
         onConfirmPlan={onConfirmPlan}
       />
+      <SkillStatusBar />
       <ChatInput
         onSend={(msg) => send(msg, mode)}
         onStop={stop}

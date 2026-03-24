@@ -1,4 +1,4 @@
-import { getSocket, useChatStore, useSessionStore, useSkills, type ChatMessage } from "@agent/core"
+import { type ChatMessage, getSocket, useChatStore, useSessionStore, useSkills } from "@agent/core"
 import { PlanVisualization, extractLatestPlanMessages } from "@agent/core/plan"
 import { BrainCircuit, Layers, MessageSquare } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef } from "react"
@@ -31,11 +31,9 @@ export function CenterPanel() {
 function PlanningView({ sessionId }: { sessionId: string }) {
   const messages = useChatStore((s) => s.messages[sessionId] ?? EMPTY_MESSAGES)
   const isStreaming = useChatStore((s) => s.isStreaming[sessionId] ?? false)
-  const sessionStatus = useSessionStore(
-    (s) => s.sessions.find((ss) => ss.id === sessionId)?.status,
-  )
+  const sessionStatus = useSessionStore((s) => s.sessions.find((ss) => ss.id === sessionId)?.status)
   const mode = useSessionStore((s) => s.modes[sessionId] ?? "planning")
-  const allSkills = useSkills()
+  const { skills: allSkills } = useSkills()
 
   const planMessages = useMemo(() => extractLatestPlanMessages(messages), [messages])
   const allSkillNames = useMemo(() => allSkills.map((skill) => skill.name), [allSkills])
@@ -129,18 +127,12 @@ function CenteredEmptyState({
 }) {
   return (
     <div className="flex h-full items-center justify-center px-6">
-      <div
-        className="max-w-sm rounded-3xl border border-dashed border-[hsl(var(--border))] bg-[hsl(var(--card))] px-8 py-10 text-center"
-      >
-        <div
-          className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-[hsl(var(--accent))] text-[hsl(var(--muted-foreground))]"
-        >
+      <div className="max-w-sm rounded-3xl border border-dashed border-[hsl(var(--border))] bg-[hsl(var(--card))] px-8 py-10 text-center">
+        <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-[hsl(var(--accent))] text-[hsl(var(--muted-foreground))]">
           <Icon size={24} />
         </div>
         <p className="text-sm font-medium text-[hsl(var(--foreground))]">{title}</p>
-        <p className="mt-2 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
-          {description}
-        </p>
+        <p className="mt-2 text-xs leading-5 text-[hsl(var(--muted-foreground))]">{description}</p>
       </div>
     </div>
   )

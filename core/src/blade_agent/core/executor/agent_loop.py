@@ -387,6 +387,7 @@ async def agent_loop(
                         fn_args = json.loads(fn_args_raw) if fn_args_raw.strip() else {}
                     except json.JSONDecodeError:
                         fn_args = {}
+                    fn_args["_tool_call_id"] = tc_id
                     result = await builtin_tools["Agent"](fn_args, history)
                     return idx, {
                         "role": "tool",

@@ -2,6 +2,7 @@ import { ChevronDown, Lightbulb, MessageSquare } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { getTextContent, groupMessagesByLoop } from "../../lib/chat"
 import type { ChatMessage } from "../../schemas/message"
+import { useChatStore } from "../../stores/chat-store"
 import { useUiStore } from "../../stores/ui-store"
 import { PlanSummaryCard } from "../plan/PlanSummaryCard"
 import { parsePlanMessages } from "../plan/parse-plan-messages"
@@ -85,11 +86,17 @@ export function MessageList({
     sessionStatus === "waiting_for_input" ||
     sessionStatus === "created"
 
+  // Agent loop names to filter out child messages (they render inside AgentLoopBlock)
+  const agentLoops = useChatStore((s) => s.agentLoops[sessionId])
+  const agentLoopNameSet = useMemo(() => new Set(Object.keys(agentLoops ?? {})), [agentLoops])
+
   // Build render blocks: filter visible messages and split into planning phases and regular groups.
   // Depends on `messages` (stable reference from store) rather than a derived array.
   const renderBlocks = useMemo(() => {
     const visible = messages.filter(
-      (msg) => msg.role !== "tool" || msg.kind === "planning_enter" || msg.kind === "planning_exit",
+      (msg) =>
+        (msg.role !== "tool" || msg.kind === "planning_enter" || msg.kind === "planning_exit") &&
+        !agentLoopNameSet.has(msg.loop_name ?? "root"),
     )
     const blocks: RenderBlock[] = []
     let buffer: ChatMessage[] = []
@@ -151,7 +158,7 @@ export function MessageList({
     flushRegularBuffer()
 
     return blocks
-  }, [messages])
+  }, [messages, agentLoopNameSet])
 
   const hasLivePlanningBlock = useMemo(
     () => renderBlocks.some((block) => block.type === "planning_phase" && !block.closed),
@@ -258,6 +265,7 @@ export function MessageList({
               )
             })}
             {isStreaming &&
+              !agentLoopNameSet.has(streamingLoopName) &&
               (streamingLoopName === "root" ? (
                 <MessageBubble
                   message={{

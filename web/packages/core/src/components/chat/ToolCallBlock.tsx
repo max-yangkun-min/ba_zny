@@ -5,6 +5,7 @@ import { cn } from "../../lib/utils"
 import type { ToolCallInfo } from "../../schemas/message"
 import { useSessionStore } from "../../stores/session-store"
 import { useUiStore } from "../../stores/ui-store"
+import { AgentLoopBlock } from "./AgentLoopBlock"
 import { AskUserQuestionBlock, parseAskUserQuestion } from "./AskUserQuestionBlock"
 
 const TOOL_NAME_MAP: Record<string, string> = {
@@ -102,10 +103,18 @@ interface Props {
   toolCall: ToolCallInfo
   onAnswer?: (answer: string) => void
   answered?: boolean
+  sessionId?: string
 }
 
-export function ToolCallBlock({ toolCall, onAnswer, answered }: Props) {
+export function ToolCallBlock({ toolCall, onAnswer, answered, sessionId }: Props) {
   const [expanded, setExpanded] = useState(toolCall.status === "error")
+  const activeSessionId = useSessionStore((s) => s.activeSessionId)
+  const resolvedSessionId = sessionId ?? activeSessionId ?? ""
+
+  // Agent tool calls render as AgentLoopBlock
+  if (toolCall.name === "Agent" && resolvedSessionId) {
+    return <AgentLoopBlock toolCall={toolCall} sessionId={resolvedSessionId} />
+  }
 
   // Special rendering for AskUserQuestion
   if (toolCall.name === "AskUserQuestion" && toolCall.result) {
