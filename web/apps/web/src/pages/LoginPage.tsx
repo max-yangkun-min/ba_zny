@@ -1,12 +1,30 @@
+import { useConfigStore } from "@/stores/config-store"
 import { useAuthStore } from "@agent/core"
-import { Zap } from "lucide-react"
-import { useState } from "react"
+import { Settings, Zap } from "lucide-react"
+import { useEffect, useState } from "react"
 
 export function LoginPage() {
   const [username, setUsername] = useState("")
   const [password, setPassword] = useState("")
   const [isRegister, setIsRegister] = useState(false)
+  const [showServerConfig, setShowServerConfig] = useState(false)
+  const configBackendUrl = useConfigStore((s) => s.backendUrl)
+  const configInitialized = useConfigStore((s) => s.initialized)
+  const [backendUrl, setBackendUrl] = useState(configBackendUrl)
   const { login, register, loading, error } = useAuthStore()
+
+  // Sync input when config store finishes loading (e.g. from WebDAV)
+  useEffect(() => {
+    if (configInitialized) {
+      setBackendUrl(configBackendUrl)
+    }
+  }, [configInitialized, configBackendUrl])
+
+  const applyBackendUrl = () => {
+    useConfigStore.getState().setBackendUrl(backendUrl.replace(/\/$/, ""))
+  }
+
+  const applyDisabled = loading || !configInitialized
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -83,6 +101,48 @@ export function LoginPage() {
             {isRegister ? "已有账号？去登录" : "没有账号？去注册"}
           </button>
         </form>
+
+        <div className="border-t border-[hsl(var(--border))] pt-4">
+          <button
+            type="button"
+            onClick={() => setShowServerConfig(!showServerConfig)}
+            className="flex w-full items-center justify-center gap-1.5 text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
+          >
+            <Settings size={12} />
+            服务器配置
+          </button>
+          {showServerConfig && (
+            <div className="mt-3 flex flex-col gap-2">
+              <label
+                htmlFor="backendUrl"
+                className="text-xs font-medium text-[hsl(var(--muted-foreground))]"
+              >
+                后端地址
+              </label>
+              <div className="flex gap-2">
+                <input
+                  id="backendUrl"
+                  type="url"
+                  placeholder="例如 https://api.example.com"
+                  value={backendUrl}
+                  onChange={(e) => setBackendUrl(e.target.value)}
+                  className="min-w-0 flex-1 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--input))] px-3 py-2 text-xs text-[hsl(var(--foreground))] placeholder:text-[hsl(var(--muted-foreground))] focus:border-[hsl(var(--ring))] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={applyBackendUrl}
+                  disabled={applyDisabled}
+                  className="shrink-0 rounded-lg bg-[hsl(var(--secondary))] px-3 py-2 text-xs font-medium text-[hsl(var(--secondary-foreground))] transition-opacity hover:opacity-90 disabled:opacity-50"
+                >
+                  应用
+                </button>
+              </div>
+              <p className="text-[10px] text-[hsl(var(--muted-foreground))]">
+                填写后端服务的完整地址（含协议），留空则使用当前域名
+              </p>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   )
