@@ -184,8 +184,11 @@ export function FileBrowserFab({ sessionId }: FileBrowserFabProps) {
   }
 
   const handleFileClick = async (entry: FileEntry) => {
+    const currentSessionId = sessionId
     closePopover()
-    await openFileInPreview(sessionId, entry.path, entry.name, pushArtifact)
+    await openFileInPreview(sessionId, entry.path, entry.name, pushArtifact, () => {
+      return sessionIdRef.current === currentSessionId
+    })
   }
 
   const handleFolderEnter = async (entry: FileEntry, depth: number, element: HTMLButtonElement) => {

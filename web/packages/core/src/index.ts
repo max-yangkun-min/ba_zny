@@ -2,10 +2,10 @@
 
 export * as authApi from "./api/auth"
 // API
-export { apiFetch, apiFetchText, configureClient, getBaseUrl } from "./api/client"
+export { apiFetch, apiFetchText, configureClient, getBaseUrl, setBaseUrl } from "./api/client"
 export * as sessionsApi from "./api/sessions"
 export * as skillsApi from "./api/skills"
-export { agentSocket, getSocket, initSocket } from "./api/socket"
+export { agentSocket, getSocket, initSocket, setSocketBaseUrl } from "./api/socket"
 // Hooks
 export { useChat } from "./hooks/use-chat"
 export { useSession } from "./hooks/use-session"

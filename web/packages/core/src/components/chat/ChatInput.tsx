@@ -1,10 +1,27 @@
+import { EditorContent, type Editor as TiptapEditor, useEditor } from "@tiptap/react"
+import { exitSuggestion, type SuggestionKeyDownProps, type SuggestionProps } from "@tiptap/suggestion"
+import StarterKit from "@tiptap/starter-kit"
 import { ImagePlus, Lightbulb, Send, Square, X } from "lucide-react"
-import { useRef, useState } from "react"
+import { createRoot } from "react-dom/client"
+import { useEffect, useRef, useState } from "react"
 import { useSkills } from "../../hooks/use-skills"
 import { buildMessageContent, transformSlashCommand } from "../../lib/chat"
 import type { MessageContent } from "../../schemas/message"
+import type { SkillSummary } from "../../schemas/skill"
 import type { SessionMode } from "../../stores/session-store"
+import { useSessionStore } from "../../stores/session-store"
+import {
+  FileCompletionMenu,
+  type FileCompletionMenuProps,
+  type FileCompletionMenuRef,
+  getFileSuggestionItems,
+} from "./FileCompletionMenu"
 import { SlashCommandMenu, filterSkills } from "./SlashCommandMenu"
+import {
+  FileMention,
+  fileMentionSuggestionKey,
+  type FileSuggestionItem,
+} from "./extensions/file-mention"
 
 interface Props {
   onSend: (message: MessageContent) => void
@@ -12,6 +29,73 @@ interface Props {
   isStreaming: boolean
   mode?: SessionMode
   onToggleMode?: () => void
+}
+
+interface EditorJSON {
+  type?: string
+  text?: string
+  attrs?: Record<string, unknown>
+  content?: EditorJSON[]
+}
+
+function getEditorText(editor: TiptapEditor | null) {
+  return editor?.getText({ blockSeparator: "\n" }) ?? ""
+}
+
+function serializeEditorContent(node: EditorJSON | null | undefined): string {
+  if (!node) return ""
+
+  if (node.type === "text") {
+    return node.text ?? ""
+  }
+
+  if (node.type === "hardBreak") {
+    return "\n"
+  }
+
+  if (node.type === "fileMention") {
+    const path = typeof node.attrs?.path === "string" ? node.attrs.path : ""
+    return path ? `\`${path}\`` : ""
+  }
+
+  const children = (node.content ?? []).map((child: EditorJSON) => serializeEditorContent(child))
+
+  if (node.type === "doc") {
+    return children.join("\n")
+  }
+
+  return children.join("")
+}
+
+function escapeRegExp(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
+
+function updateSuggestionPosition(
+  element: HTMLDivElement,
+  clientRect?: (() => DOMRect | null) | null,
+) {
+  const rect = clientRect?.()
+  if (!rect) {
+    element.style.display = "none"
+    return
+  }
+
+  const width = Math.min(420, window.innerWidth - 16)
+  const estimatedHeight = 320
+  const spaceBelow = window.innerHeight - rect.bottom - 8
+  const top =
+    spaceBelow >= estimatedHeight
+      ? rect.bottom + 8
+      : Math.max(8, rect.top - estimatedHeight - 8)
+  const left = Math.min(Math.max(8, rect.left), window.innerWidth - width - 8)
+
+  element.style.display = "block"
+  element.style.position = "fixed"
+  element.style.left = `${left}px`
+  element.style.top = `${top}px`
+  element.style.width = `${width}px`
+  element.style.zIndex = "60"
 }
 
 export function ChatInput({
@@ -26,79 +110,21 @@ export function ChatInput({
   const [dragging, setDragging] = useState(false)
   const [selectedIndex, setSelectedIndex] = useState(0)
   const [activeSkill, setActiveSkill] = useState<string | null>(null)
-  const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const [isEditorFocused, setIsEditorFocused] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const skills = useSkills()
+  const editorRef = useRef<TiptapEditor | null>(null)
+  const activeSessionId = useSessionStore((state) => state.activeSessionId)
+  const sessionIdRef = useRef<string | null>(activeSessionId)
 
-  // Slash command state — only show menu when input is exactly `/query` (no space yet)
   const slashMatch = input.match(/^\/(\S*)$/)
   const showMenu = slashMatch !== null && !isStreaming
   const slashQuery = slashMatch?.[1] ?? ""
   const filteredSkills = showMenu ? filterSkills(skills, slashQuery) : []
 
-  const handleSubmit = () => {
-    const text = activeSkill ? transformSlashCommand(activeSkill, input) : input
-    const payload = buildMessageContent(text, imageUrls)
-    if ((typeof payload === "string" ? !payload.trim() : payload.length === 0) || isStreaming) {
-      return
-    }
-    onSend(payload)
-    setInput("")
-    setImageUrls([])
-    setSelectedIndex(0)
-    setActiveSkill(null)
-    if (textareaRef.current) textareaRef.current.style.height = "auto"
-  }
-
-  const handleSelectSkill = (skill: { name: string }) => {
-    setInput(`/${skill.name} `)
-    setActiveSkill(skill.name)
-    setSelectedIndex(0)
-    textareaRef.current?.focus()
-  }
-
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (showMenu && filteredSkills.length > 0) {
-      if (e.key === "ArrowDown") {
-        e.preventDefault()
-        setSelectedIndex((prev) => (prev + 1) % filteredSkills.length)
-        return
-      }
-      if (e.key === "ArrowUp") {
-        e.preventDefault()
-        setSelectedIndex((prev) => (prev - 1 + filteredSkills.length) % filteredSkills.length)
-        return
-      }
-      if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
-        e.preventDefault()
-        handleSelectSkill(filteredSkills[selectedIndex])
-        return
-      }
-      if (e.key === "Escape") {
-        e.preventDefault()
-        setInput("")
-        return
-      }
-    }
-
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault()
-      handleSubmit()
-    }
-  }
-
-  const handleInput = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    const value = e.target.value
-    setInput(value)
-    setSelectedIndex(0)
-    // Clear active skill if user edited away the `/skillname ` prefix
-    if (activeSkill && !value.startsWith(`/${activeSkill} `)) {
-      setActiveSkill(null)
-    }
-    const el = e.target
-    el.style.height = "auto"
-    el.style.height = `${Math.min(el.scrollHeight, 240)}px`
-  }
+  useEffect(() => {
+    sessionIdRef.current = activeSessionId
+  }, [activeSessionId])
 
   const appendFiles = async (files: FileList | File[]) => {
     const nextUrls: string[] = []
@@ -117,6 +143,271 @@ export function ChatInput({
     if (nextUrls.length > 0) {
       setImageUrls((prev) => [...prev, ...nextUrls])
     }
+  }
+
+  const appendFilesRef = useRef(appendFiles)
+  appendFilesRef.current = appendFiles
+
+  const editorStateRef = useRef({
+    showMenu,
+    filteredSkills,
+    selectedIndex,
+    isStreaming,
+    activeSkill,
+    imageUrls,
+    onSend,
+  })
+
+  useEffect(() => {
+    editorStateRef.current = {
+      showMenu,
+      filteredSkills,
+      selectedIndex,
+      isStreaming,
+      activeSkill,
+      imageUrls,
+      onSend,
+    }
+  }, [activeSkill, filteredSkills, imageUrls, isStreaming, onSend, selectedIndex, showMenu])
+
+  const syncEditorState = (editorInstance: TiptapEditor) => {
+    const value = getEditorText(editorInstance)
+    setInput(value)
+    setSelectedIndex(0)
+    const currentActiveSkill = editorStateRef.current.activeSkill
+    if (
+      currentActiveSkill &&
+      !new RegExp(`^/${escapeRegExp(currentActiveSkill)}(?:\\s|$)`).test(value)
+    ) {
+      setActiveSkill(null)
+    }
+  }
+
+  const resetComposer = () => {
+    editorRef.current?.commands.clearContent()
+    setInput("")
+    setImageUrls([])
+    setSelectedIndex(0)
+    setActiveSkill(null)
+  }
+
+  const editor = useEditor({
+    immediatelyRender: false,
+    extensions: [
+      StarterKit.configure({
+        blockquote: false,
+        bulletList: false,
+        codeBlock: false,
+        dropcursor: false,
+        gapcursor: false,
+        heading: false,
+        horizontalRule: false,
+        orderedList: false,
+      }),
+      FileMention.configure({
+        suggestion: {
+          char: "@",
+          pluginKey: fileMentionSuggestionKey,
+          items: async ({ query }) => getFileSuggestionItems(sessionIdRef.current, query),
+          command: ({ editor: suggestionEditor, props, range }) => {
+            const item = props as unknown as FileSuggestionItem
+            suggestionEditor
+              .chain()
+              .focus()
+              .insertContentAt(range, [
+                {
+                  type: "fileMention",
+                  attrs: {
+                    name: item.name,
+                    path: item.path,
+                  },
+                },
+                {
+                  type: "text",
+                  text: " ",
+                },
+              ])
+              .run()
+          },
+          render: () => {
+            let container: HTMLDivElement | null = null
+            let root: ReturnType<typeof createRoot> | null = null
+            const menuRef = { current: null as FileCompletionMenuRef | null }
+
+            const handleExit = () => {
+              const view = editorRef.current?.view
+              if (view) {
+                exitSuggestion(view, fileMentionSuggestionKey)
+              }
+            }
+
+            const renderMenu = (props: FileCompletionMenuProps) => {
+              if (!container || !root) return
+              updateSuggestionPosition(container, props.clientRect)
+              root.render(
+                <FileCompletionMenu
+                  ref={(instance) => {
+                    menuRef.current = instance
+                  }}
+                  {...props}
+                  sessionId={sessionIdRef.current}
+                  onExit={handleExit}
+                />,
+              )
+            }
+
+            return {
+              onStart: (props: SuggestionProps) => {
+                container = document.createElement("div")
+                document.body.appendChild(container)
+                root = createRoot(container)
+                renderMenu(props as unknown as FileCompletionMenuProps)
+              },
+              onUpdate: (props: SuggestionProps) => {
+                renderMenu(props as unknown as FileCompletionMenuProps)
+              },
+              onExit: () => {
+                menuRef.current = null
+                root?.unmount()
+                container?.remove()
+                root = null
+                container = null
+              },
+              onKeyDown: ({ event, view }: SuggestionKeyDownProps) => {
+                if (event.key === "Escape") {
+                  event.preventDefault()
+                  exitSuggestion(view, fileMentionSuggestionKey)
+                  return true
+                }
+
+                return menuRef.current?.onKeyDown(event) ?? false
+              },
+            }
+          },
+        },
+      }),
+    ],
+    content: "",
+    onCreate: ({ editor: editorInstance }) => {
+      editorRef.current = editorInstance
+      syncEditorState(editorInstance)
+    },
+    onUpdate: ({ editor: editorInstance }) => {
+      syncEditorState(editorInstance)
+    },
+    editorProps: {
+      attributes: {
+        "aria-label": "输入消息",
+        class:
+          "min-h-[40px] max-h-[240px] overflow-y-auto px-4 py-3 text-sm leading-relaxed text-[hsl(var(--foreground))] focus:outline-none [&_.file-mention-pill]:inline-flex [&_.file-mention-pill]:items-center [&_.file-mention-pill]:rounded-full [&_.file-mention-pill]:bg-[hsl(var(--accent))] [&_.file-mention-pill]:px-2 [&_.file-mention-pill]:py-0.5 [&_.file-mention-pill]:font-medium [&_.file-mention-pill]:text-[hsl(var(--primary))] [&_.file-mention-pill]:select-none [&_.file-mention-pill]:whitespace-nowrap [&_p:first-child]:mt-0 [&_p:last-child]:mb-0",
+      },
+      handleDOMEvents: {
+        focus: () => {
+          setIsEditorFocused(true)
+          return false
+        },
+        blur: () => {
+          setIsEditorFocused(false)
+          return false
+        },
+        keydown: (_view, event) => {
+          const state = editorStateRef.current
+          const fileMentionState = editorRef.current
+            ? (fileMentionSuggestionKey.getState(editorRef.current.view.state) as
+                | { active?: boolean }
+                | undefined)
+            : undefined
+
+          if (fileMentionState?.active) {
+            return false
+          }
+
+          if (state.showMenu && state.filteredSkills.length > 0) {
+            if (event.key === "ArrowDown") {
+              event.preventDefault()
+              setSelectedIndex((prev) => (prev + 1) % state.filteredSkills.length)
+              return true
+            }
+            if (event.key === "ArrowUp") {
+              event.preventDefault()
+              setSelectedIndex(
+                (prev) => (prev - 1 + state.filteredSkills.length) % state.filteredSkills.length,
+              )
+              return true
+            }
+            if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) {
+              event.preventDefault()
+              const skill = state.filteredSkills[state.selectedIndex]
+              if (skill) {
+                const skillValue = `/${skill.name} `
+                editorRef.current?.commands.setContent(skillValue)
+                editorRef.current?.commands.focus("end")
+                setInput(skillValue)
+                setActiveSkill(skill.name)
+                setSelectedIndex(0)
+              }
+              return true
+            }
+            if (event.key === "Escape") {
+              event.preventDefault()
+              resetComposer()
+              return true
+            }
+          }
+
+          if (event.key === "Enter" && !event.shiftKey) {
+            event.preventDefault()
+            if (state.isStreaming) {
+              return true
+            }
+            const rawText = serializeEditorContent(editorRef.current?.getJSON())
+            const text = state.activeSkill
+              ? transformSlashCommand(state.activeSkill, rawText)
+              : rawText
+            const payload = buildMessageContent(text, state.imageUrls)
+            if (
+              (typeof payload === "string" ? !payload.trim() : payload.length === 0) ||
+              state.isStreaming
+            ) {
+              return true
+            }
+            state.onSend(payload)
+            resetComposer()
+            return true
+          }
+
+          return false
+        },
+        paste: (_view, event) => {
+          if (event.clipboardData?.files.length) {
+            event.preventDefault()
+            void appendFilesRef.current(event.clipboardData.files)
+            return true
+          }
+          return false
+        },
+      },
+    },
+  })
+
+  const handleSubmit = () => {
+    const rawText = serializeEditorContent(editor?.getJSON())
+    const text = activeSkill ? transformSlashCommand(activeSkill, rawText) : rawText
+    const payload = buildMessageContent(text, imageUrls)
+    if ((typeof payload === "string" ? !payload.trim() : payload.length === 0) || isStreaming) {
+      return
+    }
+    onSend(payload)
+    resetComposer()
+  }
+
+  const handleSelectSkill = (skill: SkillSummary) => {
+    const skillValue = `/${skill.name} `
+    editor?.commands.setContent(skillValue)
+    editor?.commands.focus("end")
+    setInput(skillValue)
+    setActiveSkill(skill.name)
+    setSelectedIndex(0)
   }
 
   const removeImage = (url: string) => {
@@ -148,8 +439,12 @@ export function ChatInput({
             />
           )}
           <div
-            className={`overflow-hidden rounded-2xl border bg-[hsl(var(--card))] transition-colors focus-within:border-[hsl(var(--ring))] ${
-              dragging ? "border-[hsl(var(--ring))]" : "border-[hsl(var(--border))]"
+            className={`overflow-hidden rounded-2xl border bg-[hsl(var(--card))] transition-colors ${
+              dragging
+                ? "border-[hsl(var(--ring))]"
+                : isEditorFocused
+                  ? "border-[hsl(var(--ring))]"
+                  : "border-[hsl(var(--border))]"
             }`}
           >
             {imageUrls.length > 0 && (
@@ -172,21 +467,14 @@ export function ChatInput({
                 ))}
               </div>
             )}
-            <textarea
-              ref={textareaRef}
-              value={input}
-              onChange={handleInput}
-              onPaste={(event) => {
-                if (event.clipboardData.files.length > 0) {
-                  void appendFiles(event.clipboardData.files)
-                }
-              }}
-              onKeyDown={handleKeyDown}
-              aria-label="输入消息"
-              placeholder="输入消息，/ 调用技能，或粘贴/拖拽图片..."
-              rows={2}
-              className="w-full resize-none bg-transparent px-4 py-3 text-sm leading-relaxed text-[hsl(var(--foreground))] placeholder:text-[hsl(var(--muted-foreground))] focus:outline-none"
-            />
+            <div className="relative">
+              {input.length === 0 && (
+                <div className="pointer-events-none absolute left-4 top-3 text-sm leading-relaxed text-[hsl(var(--muted-foreground))]">
+                  输入消息...
+                </div>
+              )}
+              <EditorContent editor={editor} />
+            </div>
             <div className="flex items-center justify-between border-t border-[hsl(var(--border))] px-3 py-1.5">
               <div className="flex items-center gap-2">
                 <input
@@ -224,7 +512,7 @@ export function ChatInput({
                   <span>开启规划</span>
                 </button>
                 <span className="text-[10px] text-[hsl(var(--muted-foreground))]">
-                  Enter 发送 · Shift+Enter 换行 · / 调用技能
+                  Enter 发送 · Shift+Enter 换行 · / 调用技能 · @ 引用文件
                 </span>
               </div>
               {isStreaming ? (

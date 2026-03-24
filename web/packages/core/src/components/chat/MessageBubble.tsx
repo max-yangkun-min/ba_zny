@@ -85,7 +85,10 @@ export function MessageBubble({ message, isStreaming, onAnswer, sessionStatus }:
                 </button>
                 {reasoningOpen && (
                   <div className="ml-2 mt-1 border-l-2 border-[hsl(var(--border))] pl-3 text-xs text-[hsl(var(--muted-foreground))]">
-                    <Streamdown className="prose prose-sm prose-invert max-w-none">
+                    <Streamdown
+                      className="prose prose-sm prose-invert max-w-none"
+                      controls={{ code: true }}
+                    >
                       {reasoning}
                     </Streamdown>
                   </div>
@@ -108,7 +111,10 @@ export function MessageBubble({ message, isStreaming, onAnswer, sessionStatus }:
                   </div>
                 )}
                 {trimmedContent ? (
-                  <Streamdown className="prose prose-sm prose-invert max-w-none">
+                  <Streamdown
+                    className="prose prose-sm prose-invert max-w-none"
+                    controls={{ code: true }}
+                  >
                     {textContent}
                   </Streamdown>
                 ) : null}

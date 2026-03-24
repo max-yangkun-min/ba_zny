@@ -323,7 +323,10 @@ function PlanningLog({
               </button>
               {!isCollapsed(i) && (
                 <div className="mt-1 pl-3.5 text-xs text-[hsl(var(--muted-foreground))]">
-                  <Streamdown className="prose prose-xs prose-invert max-w-none [&_*]:text-[hsl(var(--muted-foreground))]">
+                  <Streamdown
+                    className="prose prose-xs prose-invert max-w-none [&_*]:text-[hsl(var(--muted-foreground))]"
+                    controls={{ code: true }}
+                  >
                     {text}
                   </Streamdown>
                 </div>

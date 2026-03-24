@@ -2,8 +2,12 @@ import { useAuthStore } from "../stores/auth-store"
 
 let baseUrl = ""
 
+export function setBaseUrl(nextBaseUrl: string) {
+  baseUrl = nextBaseUrl.trim().replace(/\/$/, "")
+}
+
 export function configureClient(options: { baseUrl: string }) {
-  baseUrl = options.baseUrl.replace(/\/$/, "")
+  setBaseUrl(options.baseUrl)
 }
 
 export function getBaseUrl(): string {

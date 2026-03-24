@@ -1,24 +1,65 @@
-import { configureClient, initSocket, useAuthStore } from "@agent/core"
+import { initSocket, setBaseUrl, setSocketBaseUrl, useAuthStore } from "@agent/core"
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
+import { useConfigStore } from "@/stores/config-store"
 import { App } from "./App"
 import "./app.css"
 
 // Embed mode: accept backend_url from URL params
 const params = new URLSearchParams(location.search)
-const backendUrl = params.get("backend_url") ?? import.meta.env.VITE_BACKEND_URL ?? ""
-configureClient({ baseUrl: backendUrl })
+const embeddedBackendUrl = params.get("backend_url")
+const fallbackBackendUrl = import.meta.env.VITE_BACKEND_URL ?? ""
 
-// Zustand persist hydrates synchronously with localStorage.
-// After store module is imported, token is already available if user was logged in.
-const socketUrl = backendUrl || window.location.origin
+function resolveBackendUrl(configBackendUrl: string) {
+  if (embeddedBackendUrl) {
+    return embeddedBackendUrl
+  }
 
-// Check auth, then init socket (whether auth succeeds or not, socket must be created)
-useAuthStore
-  .getState()
-  .checkAuth()
+  if (configBackendUrl) {
+    return configBackendUrl
+  }
+
+  return fallbackBackendUrl
+}
+
+let currentBackendUrl = resolveBackendUrl(useConfigStore.getState().backendUrl)
+setBaseUrl(currentBackendUrl)
+
+// Wait for WebDAV config to resolve before checking auth,
+// so checkAuth hits the correct backend URL.
+function waitForConfig(): Promise<void> {
+  const state = useConfigStore.getState()
+  if (state.initialized) return Promise.resolve()
+
+  return new Promise<void>((resolve) => {
+    const unsubscribe = useConfigStore.subscribe((next) => {
+      if (next.initialized) {
+        unsubscribe()
+        const nextUrl = resolveBackendUrl(next.backendUrl)
+        if (nextUrl !== currentBackendUrl) {
+          currentBackendUrl = nextUrl
+          setBaseUrl(nextUrl)
+        }
+        resolve()
+      }
+    })
+  })
+}
+
+waitForConfig()
+  .then(() => useAuthStore.getState().checkAuth())
   .finally(() => {
-    initSocket(socketUrl)
+    initSocket(currentBackendUrl)
+    useConfigStore.subscribe((state) => {
+      const nextBackendUrl = resolveBackendUrl(state.backendUrl)
+      if (nextBackendUrl === currentBackendUrl) {
+        return
+      }
+
+      currentBackendUrl = nextBackendUrl
+      setBaseUrl(nextBackendUrl)
+      setSocketBaseUrl(nextBackendUrl)
+    })
   })
 
 createRoot(document.getElementById("root")!).render(

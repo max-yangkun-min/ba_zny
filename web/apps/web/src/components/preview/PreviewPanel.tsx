@@ -3,7 +3,6 @@ import { useUiStore } from "@agent/core"
 import { X } from "lucide-react"
 import { cn } from "../../lib/utils"
 import { DiffPreview } from "./DiffPreview"
-import { FileBrowserFab } from "./FileBrowserFab"
 import { FilePreview } from "./FilePreview"
 import { IframePreview } from "./IframePreview"
 import { ImagePreview } from "./ImagePreview"
@@ -39,10 +38,9 @@ function PreviewContent({ target }: { target: PreviewTarget }) {
 interface Props {
   artifacts: PreviewTarget[]
   activeIndex: number
-  sessionId: string | null
 }
 
-export function PreviewPanel({ artifacts, activeIndex, sessionId }: Props) {
+export function PreviewPanel({ artifacts, activeIndex }: Props) {
   const setActive = useUiStore((s) => s.setActiveArtifact)
   const closeArtifact = useUiStore((s) => s.closeArtifact)
   const clearAll = useUiStore((s) => s.clearArtifacts)
@@ -109,7 +107,6 @@ export function PreviewPanel({ artifacts, activeIndex, sessionId }: Props) {
             </div>
           )}
         </div>
-        <FileBrowserFab sessionId={sessionId} />
       </div>
     </div>
   )

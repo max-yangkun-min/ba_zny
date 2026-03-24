@@ -65,11 +65,7 @@ export function RightPanel() {
             {tab === "skills" && <SkillBrowser />}
             {tab === "plan" && activeSessionId && <PlanTab sessionId={activeSessionId} />}
             {tab === "preview" && (
-              <PreviewPanel
-                artifacts={artifacts}
-                activeIndex={activeIndex}
-                sessionId={activeSessionId}
-              />
+              <PreviewPanel artifacts={artifacts} activeIndex={activeIndex} />
             )}
           </>
         )}

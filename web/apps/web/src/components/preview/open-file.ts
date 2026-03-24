@@ -12,16 +12,19 @@ export async function openFileInPreview(
   filePath: string,
   fileName: string,
   pushArtifact: PushArtifact,
+  shouldOpen: () => boolean = () => true,
 ): Promise<void> {
   const ext = fileName.split(".").pop()?.toLowerCase() ?? ""
   const fileUrl = `${getBaseUrl()}/api/sessions/${sessionId}/files/${encodeURIComponent(filePath)}`
 
   if (IMAGE_EXTS.has(ext)) {
+    if (!shouldOpen()) return
     pushArtifact({ type: "image", content: fileUrl, title: fileName, key: filePath })
     return
   }
 
   if (ext === "pdf") {
+    if (!shouldOpen()) return
     pushArtifact({ type: "pdf", content: fileUrl, title: fileName, key: filePath })
     return
   }
@@ -35,6 +38,10 @@ export async function openFileInPreview(
       : HTML_EXTS.has(ext)
         ? "html"
         : "file"
+
+    if (!shouldOpen()) {
+      return
+    }
 
     pushArtifact({ type, content, title: fileName, key: filePath })
   } catch {

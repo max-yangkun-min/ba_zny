@@ -11,12 +11,26 @@ import type { PreviewTarget } from "../stores/ui-store"
 import { useUiStore } from "../stores/ui-store"
 import { getBaseUrl } from "./client"
 
+function normalizeSocketUrl(backendUrl: string) {
+  const normalizedUrl = backendUrl.trim().replace(/\/$/, "")
+
+  if (normalizedUrl) {
+    return normalizedUrl
+  }
+
+  if (typeof window !== "undefined") {
+    return window.location.origin
+  }
+
+  return ""
+}
+
 class AgentSocket {
   private socket: Socket
   private subscribedSession: string | null = null
 
   constructor(backendUrl: string) {
-    this.socket = io(backendUrl, {
+    this.socket = io(normalizeSocketUrl(backendUrl), {
       transports: ["websocket"],
       autoConnect: false,
       auth: (cb) => {
@@ -349,13 +363,29 @@ class AgentSocket {
   disconnect() {
     this.socket.disconnect()
   }
+
+  destroy() {
+    this.socket.removeAllListeners()
+    this.socket.disconnect()
+  }
+
+  getSubscribedSession() {
+    return this.subscribedSession
+  }
 }
 
 export let agentSocket: AgentSocket | null = null
 
 export function initSocket(backendUrl: string) {
+  agentSocket?.destroy()
   agentSocket = new AgentSocket(backendUrl)
   return agentSocket
+}
+
+export function setSocketBaseUrl(backendUrl: string) {
+  // Don't re-subscribe the old session — it likely doesn't exist on the new backend.
+  // The UI layer will re-subscribe after fetching sessions from the new backend.
+  return initSocket(backendUrl)
 }
 
 export function getSocket(): AgentSocket {
