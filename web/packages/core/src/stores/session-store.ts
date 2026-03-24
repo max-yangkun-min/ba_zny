@@ -6,12 +6,15 @@ import { useChatStore } from "./chat-store"
 import { useTaskStore } from "./task-store"
 
 export type SessionMode = "planning" | "executing"
+const DEFAULT_SESSION_MODE: SessionMode = "planning"
 
 interface SessionState {
   sessions: SessionInfo[]
   activeSessionId: string | null
   loading: boolean
   modes: Record<string, SessionMode>
+  /** Session IDs that were just created and haven't had their first history load yet */
+  _freshSessions: Set<string>
 
   fetchSessions: () => Promise<void>
   createSession: (intent?: string) => Promise<string>
@@ -34,6 +37,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   activeSessionId: null,
   loading: false,
   modes: {},
+  _freshSessions: new Set(),
 
   fetchSessions: async () => {
     set({ loading: true })
@@ -43,17 +47,19 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
 
   createSession: async (intent) => {
     const { session_id } = await sessionsApi.createSession(intent)
-    await get().fetchSessions()
+    useChatStore.getState().setMessages(session_id, [])
+    useTaskStore.getState().setTasks(session_id, [])
+    set((state) => ({
+      modes: { ...state.modes, [session_id]: state.modes[session_id] ?? DEFAULT_SESSION_MODE },
+      _freshSessions: new Set(state._freshSessions).add(session_id),
+    }))
     get().setActiveSession(session_id)
+    get().fetchSessions().catch(() => {})
     return session_id
   },
 
   setActiveSession: (id) => {
-    // Clear mode for fresh load; will be set by getSessionMode or socket event
-    set((state) => {
-      const { [id]: _, ...restModes } = state.modes
-      return { activeSessionId: id, modes: restModes }
-    })
+    set({ activeSessionId: id })
     onSessionChange?.(id)
     sessionsApi.getSessionMessages(id).then((rawMsgs) => {
       const PLANNING_KINDS = new Set(["planning_enter", "planning_exit"])
@@ -126,20 +132,36 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
         }
       }
 
-      // Infer mode from planning markers: if last marker is planning_enter, session is in planning.
-      // Default to "planning" so new sessions start in planning mode.
-      let inferredMode: SessionMode = "planning"
+      // Infer mode from planning markers
+      let inferredMode: SessionMode = DEFAULT_SESSION_MODE
       for (const msg of messages) {
         if (msg.kind === "planning_enter") inferredMode = "planning"
         else if (msg.kind === "planning_exit") inferredMode = "executing"
       }
-      // Only apply if no toggle has already set the mode
       set((state) => {
-        if (state.modes[id] != null) return state
-        return { modes: { ...state.modes, [id]: inferredMode } }
+        if (state.modes[id] == null) {
+          return { modes: { ...state.modes, [id]: inferredMode } }
+        }
+        return state
       })
 
-      useChatStore.getState().setMessages(id, messages)
+      // Skip overwriting messages for fresh sessions — the optimistic seed is
+      // correct and the history response is empty; overwriting would erase any
+      // message that was sent between create and this response arriving.
+      const isFresh = get()._freshSessions.has(id)
+      if (isFresh) {
+        set((state) => {
+          const next = new Set(state._freshSessions)
+          next.delete(id)
+          return { _freshSessions: next }
+        })
+        // Only apply if history is non-empty (e.g. resumed session)
+        if (messages.length > 0) {
+          useChatStore.getState().setMessages(id, messages)
+        }
+      } else {
+        useChatStore.getState().setMessages(id, messages)
+      }
     })
     sessionsApi.getSessionTasks(id).then((tasks) => {
       useTaskStore.getState().setTasks(id, tasks)
@@ -179,7 +201,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   },
 
   togglePlanningMode: (sessionId) => {
-    const current = get().modes[sessionId] ?? "planning"
+    const current = get().modes[sessionId] ?? DEFAULT_SESSION_MODE
     const next = current === "executing" ? "planning" : "executing"
     set((state) => ({ modes: { ...state.modes, [sessionId]: next } }))
   },

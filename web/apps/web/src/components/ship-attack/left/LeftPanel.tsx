@@ -6,7 +6,7 @@ import {
   type RuntimeEvent,
 } from "@agent/core"
 import { ChatInput } from "@agent/core/chat"
-import { ChevronDown, ChevronUp } from "lucide-react"
+import { ChevronDown, ChevronUp, Lightbulb, MessageSquare } from "lucide-react"
 import { useCallback, useEffect, useState } from "react"
 import { useMessageStepMap } from "../hooks/use-message-step-map"
 import { useStepSync } from "../hooks/use-step-sync"
@@ -80,7 +80,7 @@ export function LeftPanel() {
         try {
           const text = typeof message === "string" ? message : "新对话"
           targetId = await createSession(text)
-          // Sync local mode to the new session
+          // Sync pre-session local mode so UI stays consistent with the sent mode
           useSessionStore.getState().setMode(targetId, localMode)
         } finally {
           setCreating(false)
@@ -107,7 +107,11 @@ export function LeftPanel() {
           <button
             type="button"
             onClick={() => setResultListCollapsed(!resultListCollapsed)}
-            className="flex h-5 w-5 items-center justify-center rounded-md text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+            className={
+              "flex h-5 w-5 items-center justify-center rounded-md " +
+              "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] " +
+              "hover:text-[hsl(var(--foreground))]"
+            }
           >
             {resultListCollapsed ? (
               <ChevronDown className="w-3 h-3" />
@@ -146,14 +150,18 @@ export function LeftPanel() {
           />
         </div>
       ) : (
-        <div className="min-h-0 flex-1" />
+        <PanelEmptyState mode={mode} hasSession={sessionId != null} />
       )}
 
       {/* Status bar */}
       {latestEvent && (
-        <div className="flex-shrink-0 border-t border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-1.5">
+        <div
+          className="flex-shrink-0 border-t border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-1.5"
+        >
           <div className="flex items-center gap-2 text-[11px]">
-            <span className="shrink-0 rounded-full bg-[hsl(var(--accent))] px-1.5 py-0.5 text-[hsl(var(--muted-foreground))]">
+            <span
+              className="shrink-0 rounded-full bg-[hsl(var(--accent))] px-1.5 py-0.5 text-[hsl(var(--muted-foreground))]"
+            >
               {STATUS_LABELS[latestEvent.status] ?? latestEvent.status}
             </span>
             <span className="truncate font-medium text-[hsl(var(--foreground))]">
@@ -172,6 +180,38 @@ export function LeftPanel() {
           mode={mode}
           onToggleMode={toggleMode}
         />
+      </div>
+    </div>
+  )
+}
+
+function PanelEmptyState({
+  mode,
+  hasSession,
+}: {
+  mode: "planning" | "executing"
+  hasSession: boolean
+}) {
+  const Icon = hasSession && mode === "planning" ? Lightbulb : MessageSquare
+  const title = hasSession ? "规划阶段暂不显示执行消息" : "发送首条消息后创建会话"
+  const description = hasSession
+    ? "确认计划并切换到执行后，这里会按步骤展示回答与工具产出。"
+    : "新会话准备完成后，这里会展示按步骤组织的执行内容。"
+
+  return (
+    <div className="flex min-h-0 flex-1 items-center justify-center px-6">
+      <div
+        className="max-w-xs rounded-2xl border border-dashed border-[hsl(var(--border))] bg-[hsl(var(--card))] px-6 py-8 text-center"
+      >
+        <div
+          className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-2xl bg-[hsl(var(--accent))] text-[hsl(var(--muted-foreground))]"
+        >
+          <Icon size={20} />
+        </div>
+        <p className="text-sm font-medium text-[hsl(var(--foreground))]">{title}</p>
+        <p className="mt-2 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
+          {description}
+        </p>
       </div>
     </div>
   )

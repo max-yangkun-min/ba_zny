@@ -268,6 +268,12 @@ class AgentSocket {
 
     s.on("session:rewind", (data: { checkpoint_id: string }) => {
       if (!this.subscribedSession) return
+      // Clear mode so history reload can re-infer it
+      const { modes, ...rest } = useSessionStore.getState()
+      const { [this.subscribedSession]: _, ...restModes } = modes
+      useSessionStore.setState({ ...rest, modes: restModes })
+      // Re-load session state
+      useSessionStore.getState().setActiveSession(this.subscribedSession)
       useRuntimeStore.getState().addEvent(this.subscribedSession, {
         type: "session:rewind",
         title: "Conversation rewound",

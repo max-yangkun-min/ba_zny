@@ -44,7 +44,25 @@ export function TaskPanel({ sessionId }: { sessionId: string }) {
     }
   }, [groups])
 
-  if (tasks.length === 0) return null
+  if (tasks.length === 0) {
+    return (
+      <div className="border-b bg-[hsl(var(--card))] px-4 py-3">
+        <div className="flex items-center gap-2 text-[hsl(var(--muted-foreground))]">
+          <div
+            className="flex h-7 w-7 items-center justify-center rounded-xl bg-[hsl(var(--accent))]"
+          >
+            <ListTodo size={14} />
+          </div>
+          <div className="min-w-0">
+            <p className="text-xs font-medium uppercase tracking-wide">任务</p>
+            <p className="mt-1 text-xs">
+              当前会话尚未生成任务拆解，开始规划或执行后会显示进度。
+            </p>
+          </div>
+        </div>
+      </div>
+    )
+  }
 
   const completedCount = tasks.filter((t) => COMPLETED_STATUSES.has(t.status)).length
   const progress = Math.round((completedCount / tasks.length) * 100)
@@ -59,10 +77,15 @@ export function TaskPanel({ sessionId }: { sessionId: string }) {
       <button
         type="button"
         onClick={() => setCollapsed((c) => !c)}
-        className="flex w-full min-w-0 items-center gap-2 px-4 py-2.5 text-left transition-colors hover:bg-[hsl(var(--accent))]"
+        className={
+          "flex w-full min-w-0 items-center gap-2 px-4 py-2.5 text-left " +
+          "transition-colors hover:bg-[hsl(var(--accent))]"
+        }
       >
         <ListTodo size={13} className="text-[hsl(var(--primary))]" />
-        <span className="text-xs font-medium uppercase tracking-wide text-[hsl(var(--muted-foreground))]">
+        <span
+          className="text-xs font-medium uppercase tracking-wide text-[hsl(var(--muted-foreground))]"
+        >
           任务
         </span>
         <span className="text-xs tabular-nums text-[hsl(var(--muted-foreground))]">

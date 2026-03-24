@@ -25,11 +25,44 @@ export function RightPanel() {
     )
   }
 
+  if (steps.length === 0) {
+    return (
+      <div className="flex h-full items-center justify-center px-6">
+        <div
+          className="max-w-xs rounded-2xl border border-dashed border-[hsl(var(--border))] bg-[hsl(var(--card))] px-6 py-8 text-center"
+        >
+          <div
+            className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-2xl bg-[hsl(var(--accent))] text-[hsl(var(--muted-foreground))]"
+          >
+            <FolderOpen size={20} />
+          </div>
+          <p className="text-sm font-medium text-[hsl(var(--foreground))]">步骤产物尚未生成</p>
+          <p className="mt-2 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
+            执行步骤出现后，右侧会按阶段展示文件与说明。
+          </p>
+        </div>
+      </div>
+    )
+  }
+
   if (selectedStepIndex == null || !steps[selectedStepIndex]) {
     return (
-      <div className="flex h-full flex-col items-center justify-center text-[hsl(var(--muted-foreground))]">
-        <MousePointerClick size={32} className="mb-2 opacity-40" />
-        <span className="text-sm">点击左侧流程步骤查看产出文件</span>
+      <div className="flex h-full items-center justify-center px-6">
+        <div
+          className="max-w-xs rounded-2xl border border-dashed border-[hsl(var(--border))] bg-[hsl(var(--card))] px-6 py-8 text-center"
+        >
+          <div
+            className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-2xl bg-[hsl(var(--accent))] text-[hsl(var(--muted-foreground))]"
+          >
+            <MousePointerClick size={20} />
+          </div>
+          <p className="text-sm font-medium text-[hsl(var(--foreground))]">
+            点击左侧流程步骤查看产出文件
+          </p>
+          <p className="mt-2 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
+            选中某个步骤后，这里会展示对应的文件卡片和状态。
+          </p>
+        </div>
       </div>
     )
   }
@@ -49,7 +82,9 @@ export function RightPanel() {
           <span className="flex-1 truncate text-sm font-medium text-[hsl(var(--foreground))]">
             {step.stepTitle}
           </span>
-          <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${statusCfg.className}`}>
+          <span
+            className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${statusCfg.className}`}
+          >
             {statusCfg.label}
           </span>
         </div>

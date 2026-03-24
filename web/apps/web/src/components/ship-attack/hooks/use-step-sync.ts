@@ -72,8 +72,9 @@ export function useStepSync(sessionId: string | null) {
     }
   }, [steps, setSteps, selectStep])
 
-  // Reset selection when session changes
+  // Reset steps and selection when session changes
   useEffect(() => {
+    setSteps([])
     selectStep(null)
-  }, [sessionId, selectStep])
+  }, [sessionId, setSteps, selectStep])
 }

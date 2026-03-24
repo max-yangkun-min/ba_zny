@@ -13,10 +13,11 @@ export function CenterPanel() {
 
   if (!sessionId) {
     return (
-      <div className="flex h-full flex-col items-center justify-center text-[hsl(var(--muted-foreground))]">
-        <MessageSquare size={32} className="mb-2 opacity-40" />
-        <span className="text-sm">选择或创建一个会话</span>
-      </div>
+      <CenteredEmptyState
+        icon={MessageSquare}
+        title="选择或创建一个会话"
+        description="新会话创建后，这里会显示规划可视化或执行阶段摘要。"
+      />
     )
   }
 
@@ -48,11 +49,11 @@ function PlanningView({ sessionId }: { sessionId: string }) {
 
   if (planMessages.length === 0) {
     return (
-      <div className="flex h-full flex-col items-center justify-center text-[hsl(var(--muted-foreground))]">
-        <BrainCircuit size={32} className="mb-2 opacity-40" />
-        <span className="text-sm">规划阶段</span>
-        <span className="mt-1 text-xs">发送消息后将显示规划可视化</span>
-      </div>
+      <CenteredEmptyState
+        icon={BrainCircuit}
+        title="规划阶段"
+        description="发送消息后会在这里生成规划动画，并持续展示最新的计划结果。"
+      />
     )
   }
 
@@ -85,11 +86,11 @@ function StageSummaryView({ sessionId }: { sessionId: string }) {
 
   if (steps.length === 0) {
     return (
-      <div className="flex h-full flex-col items-center justify-center text-[hsl(var(--muted-foreground))]">
-        <Layers size={32} className="mb-2 opacity-40" />
-        <span className="text-sm">等待执行阶段产出</span>
-        <span className="mt-1 text-xs">执行开始后将显示阶段总结卡片</span>
-      </div>
+      <CenteredEmptyState
+        icon={Layers}
+        title="等待执行阶段产出"
+        description="进入执行后，阶段总结卡片会按流程逐步出现在这里。"
+      />
     )
   }
 
@@ -112,6 +113,34 @@ function StageSummaryView({ sessionId }: { sessionId: string }) {
             <StageCard step={step} sessionId={sessionId} />
           </div>
         ))}
+      </div>
+    </div>
+  )
+}
+
+function CenteredEmptyState({
+  icon: Icon,
+  title,
+  description,
+}: {
+  icon: typeof MessageSquare
+  title: string
+  description: string
+}) {
+  return (
+    <div className="flex h-full items-center justify-center px-6">
+      <div
+        className="max-w-sm rounded-3xl border border-dashed border-[hsl(var(--border))] bg-[hsl(var(--card))] px-8 py-10 text-center"
+      >
+        <div
+          className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-[hsl(var(--accent))] text-[hsl(var(--muted-foreground))]"
+        >
+          <Icon size={24} />
+        </div>
+        <p className="text-sm font-medium text-[hsl(var(--foreground))]">{title}</p>
+        <p className="mt-2 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
+          {description}
+        </p>
       </div>
     </div>
   )
