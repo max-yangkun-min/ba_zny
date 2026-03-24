@@ -1,3 +1,4 @@
+import { cn } from "@/lib/utils"
 import { sessionsApi, useUiStore } from "@agent/core"
 import {
   ChevronRight,
@@ -11,7 +12,6 @@ import {
 } from "lucide-react"
 import type { ReactNode } from "react"
 import { useEffect, useEffectEvent, useRef, useState } from "react"
-import { cn } from "@/lib/utils"
 import { openFileInPreview } from "../preview/open-file"
 
 type FileEntry = Awaited<ReturnType<typeof sessionsApi.listDir>>[number]
@@ -61,7 +61,8 @@ export function FileTree({ sessionId }: FileTreeProps) {
   }, [sessionId])
 
   const loadDir = useEffectEvent(async (dirPath: string) => {
-    if (!sessionId) return
+    const sid = sessionIdRef.current
+    if (!sid) return
 
     let shouldLoad = false
     setDirStates((current) => {
@@ -77,12 +78,12 @@ export function FileTree({ sessionId }: FileTreeProps) {
     if (!shouldLoad) return
 
     try {
-      const entries = await sessionsApi.listDir(sessionId, dirPath)
-      if (sessionIdRef.current !== sessionId) return
+      const entries = await sessionsApi.listDir(sid, dirPath)
+      if (sessionIdRef.current !== sid) return
 
       setDirStates((current) => ({ ...current, [dirPath]: { status: "ready", entries } }))
     } catch (error) {
-      if (sessionIdRef.current !== sessionId) return
+      if (sessionIdRef.current !== sid) return
 
       const message = error instanceof Error ? error.message : "加载失败"
       setDirStates((current) => ({
@@ -101,7 +102,7 @@ export function FileTree({ sessionId }: FileTreeProps) {
 
     setExpandedDirs({ [ROOT_PATH]: true })
     void loadDir(ROOT_PATH)
-  }, [loadDir, sessionId])
+  }, [sessionId]) // loadDir is a useEffectEvent — stable ref, must not be in deps
 
   const handleToggleDir = useEffectEvent(async (entry: FileEntry) => {
     let shouldExpand = false
@@ -116,13 +117,13 @@ export function FileTree({ sessionId }: FileTreeProps) {
   })
 
   const handleOpenFile = useEffectEvent(async (entry: FileEntry) => {
-    if (!sessionId) return
+    const sid = sessionIdRef.current
+    if (!sid) return
 
-    const currentSessionId = sessionId
     setOpeningFilePath(entry.path)
     try {
-      await openFileInPreview(sessionId, entry.path, entry.name, pushArtifact, () => {
-        return sessionIdRef.current === currentSessionId
+      await openFileInPreview(sid, entry.path, entry.name, pushArtifact, () => {
+        return sessionIdRef.current === sid
       })
     } finally {
       setOpeningFilePath((current) => (current === entry.path ? null : current))
@@ -241,7 +242,10 @@ function TreeNode({
         aria-expanded={isExpanded}
       >
         <span className="flex h-4 w-4 shrink-0 items-center justify-center text-[hsl(var(--muted-foreground))]">
-          <ChevronRight size={14} className={cn("transition-transform", isExpanded && "rotate-90")} />
+          <ChevronRight
+            size={14}
+            className={cn("transition-transform", isExpanded && "rotate-90")}
+          />
         </span>
         <span className="flex h-4 w-4 shrink-0 items-center justify-center text-[hsl(var(--primary))]">
           {isExpanded ? <FolderOpen size={14} /> : <Folder size={14} />}
@@ -271,11 +275,7 @@ function TreeNode({
               />
             ))
           ) : (
-            <StatusRow
-              icon={<FolderOpen size={14} />}
-              label="空目录"
-              depth={depth + 1}
-            />
+            <StatusRow icon={<FolderOpen size={14} />} label="空目录" depth={depth + 1} />
           )
         ) : childState?.status === "error" ? (
           <StatusRow icon={<FileText size={14} />} label={childState.error} depth={depth + 1} />

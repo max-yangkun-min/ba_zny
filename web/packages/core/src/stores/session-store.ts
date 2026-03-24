@@ -98,7 +98,18 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
     const { session_id } = await sessionsApi.createSession(intent)
     useChatStore.getState().setMessages(session_id, [])
     useTaskStore.getState().setTasks(session_id, [])
+    const now = new Date().toISOString()
     set((state) => ({
+      sessions: [
+        {
+          id: session_id,
+          intent: intent ?? "",
+          status: "created" as const,
+          created_at: now,
+          updated_at: now,
+        },
+        ...state.sessions,
+      ],
       modes: { ...state.modes, [session_id]: state.modes[session_id] ?? DEFAULT_SESSION_MODE },
       _freshSessions: new Set(state._freshSessions).add(session_id),
     }))

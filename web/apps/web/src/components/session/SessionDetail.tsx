@@ -1,11 +1,11 @@
 import { sessionsApi, useSession } from "@agent/core"
 import type { SessionInfo } from "@agent/core"
-import { FolderOpen, RotateCcw, Trash2 } from "lucide-react"
+import { FolderOpen, RotateCcw } from "lucide-react"
 import { useEffect, useState } from "react"
 
 export function SessionDetail({ session }: { session: SessionInfo }) {
   const dirPath = `workspace/${session.id}/`
-  const { setActiveSession, deleteSession } = useSession()
+  const { setActiveSession } = useSession()
   const [checkpoints, setCheckpoints] = useState<Array<{ id: string; content: string }>>([])
 
   useEffect(() => {
@@ -57,15 +57,6 @@ export function SessionDetail({ session }: { session: SessionInfo }) {
           ))}
         </div>
       </div>
-
-      <button
-        type="button"
-        onClick={() => deleteSession(session.id)}
-        className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[hsl(var(--destructive)/0.3)] px-3 py-2 text-xs text-[hsl(var(--destructive))] transition-colors hover:bg-[hsl(var(--destructive)/0.08)]"
-      >
-        <Trash2 size={12} />
-        <span>删除会话</span>
-      </button>
     </div>
   )
 }
