@@ -125,6 +125,7 @@ export const useChatStore = create<ChatState>()((set) => ({
 
       if (
         last?.role === "assistant" &&
+        last._pending &&
         last._turnIdx === currentTurnIdx &&
         (last.loop_name ?? "root") === loopName
       ) {

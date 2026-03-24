@@ -147,6 +147,7 @@ class AgentSocket {
 
     s.on("system:error", (data: { message: string }) => {
       if (this.subscribedSession) {
+        useChatStore.getState().markInterrupted(this.subscribedSession)
         useChatStore.getState().addErrorMessage(this.subscribedSession, data.message)
         useChatStore.getState().setStreaming(this.subscribedSession, false)
         useRuntimeStore.getState().addEvent(this.subscribedSession, {
@@ -158,20 +159,17 @@ class AgentSocket {
       }
     })
 
-    s.on(
-      "agent:start",
-      (data: { skill_id?: string; prompt?: string; description?: string }) => {
-        if (!this.subscribedSession) return
-        const label = data.description || data.skill_id || "agent"
-        useRuntimeStore.getState().addEvent(this.subscribedSession, {
-          type: "agent:start",
-          title: `Agent: ${label}`,
-          status: "running",
-          detail: data.prompt,
-          loopName: label,
-        })
-      },
-    )
+    s.on("agent:start", (data: { skill_id?: string; prompt?: string; description?: string }) => {
+      if (!this.subscribedSession) return
+      const label = data.description || data.skill_id || "agent"
+      useRuntimeStore.getState().addEvent(this.subscribedSession, {
+        type: "agent:start",
+        title: `Agent: ${label}`,
+        status: "running",
+        detail: data.prompt,
+        loopName: label,
+      })
+    })
 
     s.on(
       "agent:end",
