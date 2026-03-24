@@ -38,7 +38,7 @@ interface LlmResponseData {
 export interface AgentLoopInfo {
   toolCallId: string
   description: string
-  status: "running" | "done" | "error"
+  status: "running" | "done" | "error" | "cancelled"
 }
 
 interface ChatState {
@@ -287,7 +287,23 @@ export const useChatStore = create<ChatState>()((set) => ({
           ),
         }
       })
-      return withMsgs(state, sessionId, msgs)
+
+      // Also cancel any running agent loops
+      const loops = state.agentLoops[sessionId]
+      let updatedLoops = loops
+      if (loops) {
+        updatedLoops = { ...loops }
+        for (const [name, info] of Object.entries(updatedLoops)) {
+          if (info.status === "running") {
+            updatedLoops[name] = { ...info, status: "cancelled" }
+          }
+        }
+      }
+
+      return {
+        ...withMsgs(state, sessionId, msgs),
+        agentLoops: { ...state.agentLoops, [sessionId]: updatedLoops },
+      }
     })
   },
 

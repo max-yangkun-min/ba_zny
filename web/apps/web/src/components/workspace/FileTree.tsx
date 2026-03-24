@@ -1,6 +1,6 @@
 import { cn } from "@/lib/utils"
-import { sessionsApi, useSessionStore, useUiStore } from "@agent/core"
-import { useQuery } from "@tanstack/react-query"
+import { sessionsApi, useChatStore, useSessionStore, useUiStore } from "@agent/core"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   ChevronRight,
   File,
@@ -12,7 +12,7 @@ import {
   Loader2,
 } from "lucide-react"
 import type { ReactNode } from "react"
-import { useEffectEvent, useState } from "react"
+import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { openFileInPreview } from "../preview/open-file"
 
 type FileEntry = Awaited<ReturnType<typeof sessionsApi.listDir>>[number]
@@ -49,8 +49,19 @@ export function FileTree({ sessionId }: FileTreeProps) {
   const pushArtifact = useUiStore((state) => state.pushArtifact)
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set([ROOT_PATH]))
   const [openingFilePath, setOpeningFilePath] = useState<string | null>(null)
+  const isStreaming = useChatStore((s) => (sessionId ? (s.isStreaming[sessionId] ?? false) : false))
+  const queryClient = useQueryClient()
+  const prevStreamingRef = useRef(isStreaming)
 
-  // Fetch root directory
+  // Invalidate file tree when streaming stops (catch last-second writes)
+  useEffect(() => {
+    if (prevStreamingRef.current && !isStreaming && sessionId) {
+      queryClient.invalidateQueries({ queryKey: ["file-tree", sessionId] })
+    }
+    prevStreamingRef.current = isStreaming
+  }, [isStreaming, sessionId, queryClient])
+
+  // Fetch root directory — poll every 5s while agent is streaming
   const {
     data: rootEntries,
     isLoading: rootLoading,
@@ -59,6 +70,7 @@ export function FileTree({ sessionId }: FileTreeProps) {
     queryKey: ["file-tree", sessionId, ROOT_PATH],
     queryFn: () => sessionsApi.listDir(sessionId!, ROOT_PATH),
     enabled: !!sessionId,
+    refetchInterval: isStreaming ? 5_000 : false,
   })
 
   const handleToggleDir = (path: string) => {
@@ -126,6 +138,7 @@ export function FileTree({ sessionId }: FileTreeProps) {
                 sessionId={sessionId}
                 expandedDirs={expandedDirs}
                 openingFilePath={openingFilePath}
+                isStreaming={isStreaming}
                 onToggleDir={handleToggleDir}
                 onOpenFile={handleOpenFile}
               />
@@ -143,6 +156,7 @@ interface TreeNodeProps {
   sessionId: string
   expandedDirs: Set<string>
   openingFilePath: string | null
+  isStreaming: boolean
   onToggleDir: (path: string) => void
   onOpenFile: (entry: FileEntry) => Promise<void>
 }
@@ -153,6 +167,7 @@ function TreeNode({
   sessionId,
   expandedDirs,
   openingFilePath,
+  isStreaming,
   onToggleDir,
   onOpenFile,
 }: TreeNodeProps) {
@@ -210,6 +225,7 @@ function TreeNode({
           depth={depth + 1}
           expandedDirs={expandedDirs}
           openingFilePath={openingFilePath}
+          isStreaming={isStreaming}
           onToggleDir={onToggleDir}
           onOpenFile={onOpenFile}
         />
@@ -225,6 +241,7 @@ function DirChildren({
   depth,
   expandedDirs,
   openingFilePath,
+  isStreaming,
   onToggleDir,
   onOpenFile,
 }: {
@@ -233,6 +250,7 @@ function DirChildren({
   depth: number
   expandedDirs: Set<string>
   openingFilePath: string | null
+  isStreaming: boolean
   onToggleDir: (path: string) => void
   onOpenFile: (entry: FileEntry) => Promise<void>
 }) {
@@ -243,6 +261,7 @@ function DirChildren({
   } = useQuery({
     queryKey: ["file-tree", sessionId, dirPath],
     queryFn: () => sessionsApi.listDir(sessionId, dirPath),
+    refetchInterval: isStreaming ? 5_000 : false,
   })
 
   if (isLoading) {
@@ -277,6 +296,7 @@ function DirChildren({
           sessionId={sessionId}
           expandedDirs={expandedDirs}
           openingFilePath={openingFilePath}
+          isStreaming={isStreaming}
           onToggleDir={onToggleDir}
           onOpenFile={onOpenFile}
         />

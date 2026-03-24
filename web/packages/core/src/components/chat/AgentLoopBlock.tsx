@@ -60,6 +60,11 @@ export function AgentLoopBlock({ toolCall, sessionId }: Props) {
         <X size={10} />
         <span>错误</span>
       </span>
+    ) : status === "cancelled" ? (
+      <span className="flex items-center gap-1 rounded-full bg-amber-500/10 px-2 py-0.5 text-[10px] text-amber-400">
+        <X size={10} />
+        <span>已中断</span>
+      </span>
     ) : (
       <span className="flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] text-emerald-400">
         <Check size={10} />

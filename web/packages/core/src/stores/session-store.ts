@@ -46,7 +46,7 @@ function rebuildAgentLoops(
   messages: {
     role: string
     loop_name?: string
-    tool_calls?: { id: string; name: string; arguments: string }[]
+    tool_calls?: { id: string; name: string; arguments: string; status?: string }[]
     timestamp?: string
   }[],
 ): Record<string, AgentLoopInfo> {
@@ -59,25 +59,32 @@ function rebuildAgentLoops(
   if (childLoopNames.size === 0) return {}
 
   // Find Agent tool calls in root messages
-  const agentToolCalls: { id: string; description: string }[] = []
+  const agentToolCalls: { id: string; description: string; status?: string }[] = []
   for (const msg of messages) {
     if (msg.role !== "assistant" || !msg.tool_calls) continue
     if ((msg.loop_name ?? "root") !== "root") continue
     for (const tc of msg.tool_calls) {
       if (tc.name === "Agent") {
-        agentToolCalls.push({ id: tc.id, description: parseAgentDescription(tc.arguments) })
+        agentToolCalls.push({
+          id: tc.id,
+          description: parseAgentDescription(tc.arguments),
+          status: tc.status,
+        })
       }
     }
   }
 
-  // Match by order
+  // Match by order, derive loop status from tool_call status
   const loopArray = [...childLoopNames]
   const agentLoops: Record<string, AgentLoopInfo> = {}
   for (let i = 0; i < loopArray.length && i < agentToolCalls.length; i++) {
+    const tcStatus = agentToolCalls[i].status
+    const loopStatus: AgentLoopInfo["status"] =
+      tcStatus === "cancelled" ? "cancelled" : tcStatus === "error" ? "error" : "done"
     agentLoops[loopArray[i]] = {
       toolCallId: agentToolCalls[i].id,
       description: agentToolCalls[i].description,
-      status: "done",
+      status: loopStatus,
     }
   }
   return agentLoops
@@ -169,7 +176,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
               id: (tc as { id: string }).id,
               name: (tc as { function: { name: string } }).function.name,
               arguments: (tc as { function: { arguments: string } }).function.arguments,
-              status: "done" as const,
+              status: "pending" as "pending" | "done" | "error" | "cancelled",
               result: undefined as string | undefined,
             })),
           }
@@ -186,11 +193,29 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
               ? msg.tool_calls.findIndex((tc) => tc.id === toolCallId)
               : msg.tool_calls.findIndex((tc) => tc.result == null)
             if (tcIdx >= 0) {
+              const resultStr =
+                typeof raw.content === "string" ? raw.content : JSON.stringify(raw.content)
+              const isCancelled = resultStr.includes('"Cancelled by user"')
               msg.tool_calls[tcIdx] = {
                 ...msg.tool_calls[tcIdx],
-                result: typeof raw.content === "string" ? raw.content : JSON.stringify(raw.content),
+                result: resultStr,
+                status: isCancelled ? "cancelled" : "done",
               }
               break
+            }
+          }
+        }
+      }
+
+      // Finalize tool_call statuses: any still-pending after binding = done
+      // (tool result was matched but status remains pending only if no tool msg existed)
+      for (const msg of messages) {
+        if (msg.role !== "assistant" || !msg.tool_calls) continue
+        for (let i = 0; i < msg.tool_calls.length; i++) {
+          if (msg.tool_calls[i].status === "pending") {
+            msg.tool_calls[i] = {
+              ...msg.tool_calls[i],
+              status: msg.tool_calls[i].result != null ? "done" : "cancelled",
             }
           }
         }

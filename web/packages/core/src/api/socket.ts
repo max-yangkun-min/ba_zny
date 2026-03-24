@@ -119,14 +119,18 @@ class AgentSocket {
       },
     )
 
-    s.on("chat:end", () => {
+    s.on("chat:end", (data?: { status?: string }) => {
       if (this.subscribedSession) {
+        const status = data?.status ?? "completed"
+        if (status === "interrupted") {
+          useChatStore.getState().markInterrupted(this.subscribedSession)
+        }
         useChatStore.getState().setStreaming(this.subscribedSession, false)
         useRuntimeStore.getState().addEvent(this.subscribedSession, {
           type: "chat:end",
-          title: "Run completed",
-          status: "done",
-          detail: "Streaming finished",
+          title: status === "interrupted" ? "Run interrupted" : "Run completed",
+          status: status === "interrupted" ? "error" : "done",
+          detail: status === "interrupted" ? "Stopped by user" : "Streaming finished",
         })
       }
     })

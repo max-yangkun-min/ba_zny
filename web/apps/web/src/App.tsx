@@ -1,6 +1,7 @@
 import { useAuthStore } from "@agent/core"
 import { Route, Switch } from "wouter"
 import { AppShell } from "./components/layout/AppShell"
+import { ChatDevPage } from "./pages/ChatDevPage"
 import { EmbedView } from "./pages/EmbedView"
 import { LoginPage } from "./pages/LoginPage"
 import { PlanDevPage } from "./pages/PlanDevPage"
@@ -14,6 +15,7 @@ export function App() {
   return (
     <Switch>
       <Route path="/plan-dev" component={PlanDevPage} />
+      <Route path="/chat-dev" component={ChatDevPage} />
       <Route>{() => <MainApp />}</Route>
     </Switch>
   )
