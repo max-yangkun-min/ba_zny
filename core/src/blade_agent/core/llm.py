@@ -8,6 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import httpx
 from openai import AsyncOpenAI
 from openai.types.chat import ChatCompletionMessage
 from openai.types.chat.chat_completion_chunk import (
@@ -17,7 +18,7 @@ from openai.types.chat.chat_completion_chunk import (
 )
 from openai.types import CompletionUsage
 
-from .config import LLMProfile
+from .config import LLMProfile, get_ssl_verify
 from .openai_compat import OpenAICompat, resolve_compat
 from .tool_loader import ToolDef
 
@@ -271,12 +272,6 @@ async def chat_completion(
         headers["Helicone-Session-Name"] = (
             session_name.replace("\n", " ").replace("\r", " ").encode("utf-8")
         )
-    client = AsyncOpenAI(
-        api_key=profile.api_key or "EMPTY",
-        base_url=profile.api_base or None,
-        default_headers=headers or None,
-    )
-
     # Accumulate content, reasoning, and tool_calls from stream deltas
     content_parts: list[str] = []
     reasoning_parts: list[str] = []
@@ -286,67 +281,75 @@ async def chat_completion(
     usage: CompletionUsage | None = None
     finish_reason: str | None = None
 
-    stream = await client.chat.completions.create(
-        **kwargs,
-        extra_body=request_options.get("extra_body", None),
-    )
-    async for chunk in stream:
-        # Usage arrives in the final chunk (choices may be empty)
-        chunk_usage = getattr(chunk, "usage", None)
-        if chunk_usage:
-            usage = chunk_usage
+    async with httpx.AsyncClient(verify=get_ssl_verify()) as http_client:
+        client = AsyncOpenAI(
+            api_key=profile.api_key or "EMPTY",
+            base_url=profile.api_base or None,
+            default_headers=headers or None,
+            http_client=http_client,
+        )
 
-        if not chunk.choices:
-            continue
+        stream = await client.chat.completions.create(
+            **kwargs,
+            extra_body=request_options.get("extra_body", None),
+        )
+        async for chunk in stream:
+            # Usage arrives in the final chunk (choices may be empty)
+            chunk_usage = getattr(chunk, "usage", None)
+            if chunk_usage:
+                usage = chunk_usage
 
-        choice = chunk.choices[0]
-        delta = choice.delta
+            if not chunk.choices:
+                continue
 
-        if choice.finish_reason:
-            finish_reason = choice.finish_reason
+            choice = chunk.choices[0]
+            delta = choice.delta
 
-        # Reasoning content
-        reasoning_text = _extract_reasoning(delta, compat)
-        if reasoning_text:
-            reasoning_parts.append(reasoning_text)
-            if on_reasoning_delta:
-                on_reasoning_delta(reasoning_text)
-        reasoning_details = _extract_reasoning_details(delta, compat)
-        if reasoning_details:
-            reasoning_details_parts.extend(reasoning_details)
+            if choice.finish_reason:
+                finish_reason = choice.finish_reason
 
-        # Text content
-        if delta.content:
-            content_parts.append(delta.content)
-            if on_delta:
-                on_delta(delta)
+            # Reasoning content
+            reasoning_text = _extract_reasoning(delta, compat)
+            if reasoning_text:
+                reasoning_parts.append(reasoning_text)
+                if on_reasoning_delta:
+                    on_reasoning_delta(reasoning_text)
+            reasoning_details = _extract_reasoning_details(delta, compat)
+            if reasoning_details:
+                reasoning_details_parts.extend(reasoning_details)
 
-        # Tool calls (streamed incrementally)
-        if delta.tool_calls:
-            for tc_delta in delta.tool_calls:
-                idx = tc_delta.index
-                if idx not in tool_calls_acc:
-                    tool_calls_acc[idx] = {"id": "", "name": "", "arguments": ""}
-                acc = tool_calls_acc[idx]
-                if tc_delta.id:
-                    acc["id"] = tc_delta.id
-                if tc_delta.function:
-                    if tc_delta.function.name:
-                        acc["name"] = tc_delta.function.name
-                        # Notify with full ChoiceDeltaToolCall object
-                        if on_tool_call_created:
-                            snapshot = ChoiceDeltaToolCall(
-                                index=idx,
-                                id=acc["id"],
-                                type="function",
-                                function=ChoiceDeltaToolCallFunction(
-                                    name=acc["name"],
-                                    arguments="",
-                                ),
-                            )
-                            on_tool_call_created(snapshot)
-                    if tc_delta.function.arguments:
-                        acc["arguments"] += tc_delta.function.arguments
+            # Text content
+            if delta.content:
+                content_parts.append(delta.content)
+                if on_delta:
+                    on_delta(delta)
+
+            # Tool calls (streamed incrementally)
+            if delta.tool_calls:
+                for tc_delta in delta.tool_calls:
+                    idx = tc_delta.index
+                    if idx not in tool_calls_acc:
+                        tool_calls_acc[idx] = {"id": "", "name": "", "arguments": ""}
+                    acc = tool_calls_acc[idx]
+                    if tc_delta.id:
+                        acc["id"] = tc_delta.id
+                    if tc_delta.function:
+                        if tc_delta.function.name:
+                            acc["name"] = tc_delta.function.name
+                            # Notify with full ChoiceDeltaToolCall object
+                            if on_tool_call_created:
+                                snapshot = ChoiceDeltaToolCall(
+                                    index=idx,
+                                    id=acc["id"],
+                                    type="function",
+                                    function=ChoiceDeltaToolCallFunction(
+                                        name=acc["name"],
+                                        arguments="",
+                                    ),
+                                )
+                                on_tool_call_created(snapshot)
+                        if tc_delta.function.arguments:
+                            acc["arguments"] += tc_delta.function.arguments
 
     full_content = "".join(content_parts)
 

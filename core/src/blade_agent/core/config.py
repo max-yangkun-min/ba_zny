@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -30,6 +31,12 @@ def _find_env_file() -> Path | None:
 _env_path = _find_env_file()
 if _env_path:
     load_dotenv(_env_path)
+
+
+def get_ssl_verify() -> bool:
+    """Return whether SSL certificates should be verified."""
+    val = os.environ.get("SSL_VERIFY", "false").strip().lower()
+    return val in ("true", "1", "yes", "on")
 
 
 @dataclass

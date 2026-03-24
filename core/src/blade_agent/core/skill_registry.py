@@ -11,6 +11,8 @@ from urllib.parse import quote
 import httpx
 from pydantic import BaseModel
 
+from .config import get_ssl_verify
+
 logger = logging.getLogger(__name__)
 
 # ==================== Skill Registry config ====================
@@ -312,7 +314,11 @@ class SkillRegistry:
         if not SKILL_REGISTRY_URL:
             return False, 0
         try:
-            resp = httpx.get(f"{SKILL_REGISTRY_URL}/health", timeout=3)
+            resp = httpx.get(
+                f"{SKILL_REGISTRY_URL}/health",
+                timeout=3,
+                verify=get_ssl_verify(),
+            )
             resp.raise_for_status()
             data = resp.json()
             return True, int(data.get("skill_count", 0))
@@ -339,6 +345,7 @@ class SkillRegistry:
                     f"{SKILL_REGISTRY_URL}/skills/search",
                     params={"q": query, "limit": top_k + 10},
                     timeout=20,
+                    verify=get_ssl_verify(),
                 )
                 resp.raise_for_status()
                 for item in resp.json().get("results", []):
@@ -382,6 +389,7 @@ class SkillRegistry:
                 resp = httpx.get(
                     f"{SKILL_REGISTRY_URL}/skills/{encoded_path}",
                     timeout=10,
+                    verify=get_ssl_verify(),
                 )
                 resp.raise_for_status()
                 return resp.json().get("content")
@@ -415,6 +423,7 @@ class SkillRegistry:
                     resp = httpx.get(
                         f"{SKILL_REGISTRY_URL}/skills/{encoded_path}/download",
                         timeout=30,
+                        verify=get_ssl_verify(),
                     )
                     resp.raise_for_status()
                     break

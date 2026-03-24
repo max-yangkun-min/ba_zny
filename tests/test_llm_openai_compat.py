@@ -122,6 +122,25 @@ def _install_fake_openai(
     monkeypatch.setattr("blade_agent.core.llm.AsyncOpenAI", FakeAsyncOpenAI)
 
 
+def _install_fake_async_client(
+    monkeypatch: pytest.MonkeyPatch,
+    init_calls: list[dict[str, Any]],
+    lifecycle: list[str],
+) -> None:
+    class FakeAsyncClient:
+        def __init__(self, **kwargs: Any) -> None:
+            init_calls.append(kwargs)
+
+        async def __aenter__(self) -> FakeAsyncClient:
+            lifecycle.append("enter")
+            return self
+
+        async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+            lifecycle.append("exit")
+
+    monkeypatch.setattr("blade_agent.core.llm.httpx.AsyncClient", FakeAsyncClient)
+
+
 def test_resolve_compat_for_supported_families():
     minimax = resolve_compat("minimax/minimax-m2.5", "https://openrouter.ai/api/v1")
     assert minimax.thinking_request_format == "openrouter_reasoning"
@@ -270,6 +289,8 @@ async def test_chat_completion_streams_reasoning_and_tool_calls(
     monkeypatch: pytest.MonkeyPatch,
 ):
     calls: list[dict[str, Any]] = []
+    async_client_calls: list[dict[str, Any]] = []
+    lifecycle: list[str] = []
     chunks = [
         _fake_chunk(
             reasoning="step ",
@@ -297,6 +318,8 @@ async def test_chat_completion_streams_reasoning_and_tool_calls(
         SimpleNamespace(choices=[], usage=FakeUsage(total_tokens=42)),
     ]
     _install_fake_openai(monkeypatch, chunks, calls)
+    _install_fake_async_client(monkeypatch, async_client_calls, lifecycle)
+    monkeypatch.setenv("SSL_VERIFY", "true")
 
     reasoning_deltas: list[str] = []
     tool_created: list[str] = []
@@ -314,6 +337,8 @@ async def test_chat_completion_streams_reasoning_and_tool_calls(
     )
 
     assert calls[0]["extra_body"] == {"reasoning": {"enabled": True}}
+    assert async_client_calls == [{"verify": True}]
+    assert lifecycle == ["enter", "exit"]
     assert reasoning_deltas == ["step "]
     assert text_deltas == ["answer"]
     assert tool_created == ["search"]
@@ -324,6 +349,26 @@ async def test_chat_completion_streams_reasoning_and_tool_calls(
     assert result["tool_calls"][0]["function"]["arguments"] == '{"q":"blade"}'
     assert result["_usage"]["total_tokens"] == 42
     assert result["_blocks"][0]["type"] == "thinking"
+
+
+@pytest.mark.asyncio
+async def test_chat_completion_disables_ssl_verification_when_requested(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    calls: list[dict[str, Any]] = []
+    async_client_calls: list[dict[str, Any]] = []
+    lifecycle: list[str] = []
+    _install_fake_openai(monkeypatch, [_fake_chunk(content="ok")], calls)
+    _install_fake_async_client(monkeypatch, async_client_calls, lifecycle)
+    monkeypatch.setenv("SSL_VERIFY", "false")
+
+    profile = LLMProfile(
+        model="minimax/minimax-m2.5", api_base="https://openrouter.ai/api/v1"
+    )
+    await chat_completion(profile, [{"role": "user", "content": "hi"}])
+
+    assert async_client_calls == [{"verify": False}]
+    assert lifecycle == ["enter", "exit"]
 
 
 @pytest.mark.asyncio
