@@ -10,6 +10,13 @@ const EMPTY_TASKS: Task[] = []
 const LABEL_MAP: Record<string, string> = {
   situation: "态势分析",
   threat: "威胁识别",
+  transit: "航渡部署",
+  deployment: "兵力部署",
+  weapons: "武器配置",
+  "3d_strike": "立体打击",
+  routes_tot: "航线规划",
+  salvo: "齐射方案",
+  overview: "综合态势",
   strike: "打击方案",
   assessment: "效果评估",
   plan: "行动计划",

@@ -11,21 +11,28 @@ export function CenterPanel() {
   const sessionId = useSessionStore((s) => s.activeSessionId)
   const mode = useSessionStore((s) => (sessionId ? (s.modes[sessionId] ?? "planning") : "planning"))
 
-  if (!sessionId) {
-    return (
-      <CenteredEmptyState
-        icon={MessageSquare}
-        title="选择或创建一个会话"
-        description="新会话创建后，这里会显示规划可视化或执行阶段摘要。"
-      />
-    )
-  }
-
-  if (mode === "planning") {
-    return <PlanningView sessionId={sessionId} />
-  }
-
-  return <StageSummaryView sessionId={sessionId} />
+  return (
+    <div className="flex h-full flex-col overflow-hidden">
+      <div className="flex-shrink-0 border-b border-[hsl(var(--border))]">
+        <div className="flex items-center gap-2 bg-background px-4 py-3">
+          <h3 className="font-semibold text-sm">成果详情</h3>
+        </div>
+      </div>
+      <div className="min-h-0 flex-1">
+        {!sessionId ? (
+          <CenteredEmptyState
+            icon={MessageSquare}
+            title="选择或创建一个会话"
+            description="新会话创建后，这里会显示规划可视化或执行阶段摘要。"
+          />
+        ) : mode === "planning" ? (
+          <PlanningView sessionId={sessionId} />
+        ) : (
+          <StageSummaryView sessionId={sessionId} />
+        )}
+      </div>
+    </div>
+  )
 }
 
 function PlanningView({ sessionId }: { sessionId: string }) {
