@@ -60,6 +60,15 @@
   color: hsl(var(--primary));
 }
 
+/* 工具调用展开面板：覆盖硬编码深色背景 */
+[data-theme="light"] .bg-\[\#0D0D12\] {
+  background-color: hsl(220 20% 96%);
+}
+
+[data-theme="light"] .bg-black\/30 {
+  background-color: hsl(220 14% 92%);
+}
+
 /* ChatInput 在窄面板中的适配 */
 [data-theme="light"] .max-w-3xl {
   max-width: none;

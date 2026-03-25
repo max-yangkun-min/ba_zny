@@ -7,7 +7,7 @@ import { useTaskStore } from "./task-store"
 import { useUiStore } from "./ui-store"
 
 export type SessionMode = "planning" | "executing"
-const DEFAULT_SESSION_MODE: SessionMode = "planning"
+const DEFAULT_SESSION_MODE: SessionMode = "executing"
 
 interface SessionState {
   sessions: SessionInfo[]

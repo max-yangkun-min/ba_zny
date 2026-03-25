@@ -26,7 +26,7 @@ export function LeftPanel() {
   const sessionId = useSessionStore((s) => s.activeSessionId)
   const createSession = useSessionStore((s) => s.createSession)
   const storeMode = useSessionStore((s) => (sessionId ? (s.modes[sessionId] ?? null) : null))
-  const [localMode, setLocalMode] = useState<"planning" | "executing">("planning")
+  const [localMode, setLocalMode] = useState<"planning" | "executing">("executing")
   const mode = storeMode ?? localMode
 
   const toggleMode = useCallback(() => {
@@ -93,7 +93,7 @@ export function LeftPanel() {
     <div className="flex h-full flex-col overflow-hidden">
       {/* Session list — collapsible */}
       <div className="flex-shrink-0 border-b border-[hsl(var(--border))] bg-secondary/30">
-        <div className="flex items-center gap-2 bg-background px-4 py-3">
+        <div className="flex items-center gap-2 border-b border-[hsl(var(--border))] bg-background px-4 py-3">
           <h3 className="font-semibold text-sm">成果表</h3>
           <button
             type="button"
@@ -112,20 +112,13 @@ export function LeftPanel() {
           </button>
         </div>
         {!resultListCollapsed && (
-          <div className="max-h-[200px] overflow-auto px-4 pb-4">
+          <div className="max-h-[200px] overflow-auto px-4 pb-4 pt-2">
             <div className="space-y-2 pr-2">
               <ResultList />
             </div>
           </div>
         )}
       </div>
-
-      {/* Horizontal step bar — only show when steps exist */}
-      {steps.length > 0 && (
-        <div className="flex-shrink-0 border-b border-[hsl(var(--border))]">
-          <HorizontalStepBar />
-        </div>
-      )}
 
       {/* Section title */}
       <div className="flex-shrink-0 border-b border-[hsl(var(--border))]">
@@ -152,6 +145,13 @@ export function LeftPanel() {
         </div>
       ) : (
         <PanelEmptyState mode={mode} hasSession={sessionId != null} hasSteps={steps.length > 0} />
+      )}
+
+      {/* Horizontal step bar — fixed below conversation */}
+      {steps.length > 0 && (
+        <div className="flex-shrink-0 border-t border-[hsl(var(--border))]">
+          <HorizontalStepBar />
+        </div>
       )}
 
       {/* Status bar */}

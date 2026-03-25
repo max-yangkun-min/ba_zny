@@ -109,10 +109,10 @@ function StageSummaryView({ sessionId }: { sessionId: string }) {
               if (el) cardRefs.current.set(idx, el)
               else cardRefs.current.delete(idx)
             }}
-            className={`rounded-xl transition-colors ${
+            className={`pl-1 transition-colors ${
               selectedStepIndex === idx
-                ? "border-l-2 border-[hsl(var(--primary))] bg-[hsl(var(--accent)/0.3)]"
-                : "border-l-2 border-transparent"
+                ? "border-l-[3px] border-[hsl(var(--primary))]"
+                : "border-l-[3px] border-transparent"
             }`}
           >
             <StageCard step={step} sessionId={sessionId} />
