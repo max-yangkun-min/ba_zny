@@ -7,6 +7,7 @@ export function SkillStatusBar({ sessionId }: { sessionId: string }) {
   const runningTasks = tasks.filter((task) => task.status === "running").length
   const statsReady = !loading && !error
   const skillStoreConnected = statsReady && skillStats.remote_connected
+  const loadedSkillNames = skillStats.loaded_skill_names ?? []
 
   const items = [
     {
@@ -36,7 +37,31 @@ export function SkillStatusBar({ sessionId }: { sessionId: string }) {
             <div key={item.key} className="flex items-center gap-2">
               {index > 0 && <span className="text-[hsl(var(--border))]">·</span>}
               <span className={`inline-block h-1.5 w-1.5 rounded-full ${item.dotClass}`} />
-              <span className="font-mono">{item.text}</span>
+              {item.key === "loaded" ? (
+                <div className="group relative">
+                  <span className="cursor-help font-mono">{item.text}</span>
+                  {statsReady && loadedSkillNames.length > 0 ? (
+                    <div className="pointer-events-none absolute bottom-full left-1/2 z-20 mb-2 hidden w-64 max-w-[min(20rem,calc(100vw-2rem))] -translate-x-1/2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-[11px] text-slate-100 shadow-xl group-hover:block">
+                      <div className="mb-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-slate-400">
+                        已加载技能
+                      </div>
+                      <div className="max-h-40 overflow-y-auto">
+                        {loadedSkillNames.map((skillName) => (
+                          <div
+                            key={skillName}
+                            className="flex items-start gap-2 py-1 leading-relaxed"
+                          >
+                            <span className="mt-1.5 inline-block h-2 w-2 shrink-0 rounded-full border border-emerald-300 bg-transparent" />
+                            <span className="break-words">{skillName}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              ) : (
+                <span className="font-mono">{item.text}</span>
+              )}
             </div>
           ))}
         </div>

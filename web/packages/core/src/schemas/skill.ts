@@ -9,6 +9,7 @@ export interface SkillSummary {
 
 export interface SkillStats {
   loaded_skill_count: number
+  loaded_skill_names: string[]
   remote_connected: boolean
   remote_skill_count: number
 }

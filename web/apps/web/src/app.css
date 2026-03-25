@@ -47,6 +47,16 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+::selection {
+  background: hsl(214 72% 34% / 0.9);
+  color: hsl(210 18% 96%);
+}
+
+::-moz-selection {
+  background: hsl(214 72% 34% / 0.9);
+  color: hsl(210 18% 96%);
+}
+
 /* Custom scrollbar — always visible, semi-transparent */
 ::-webkit-scrollbar {
   width: 6px;

@@ -101,6 +101,53 @@ def _build_plan_summary(plan_yaml: str) -> str:
     return "\n".join(lines)
 
 
+def _parse_session_skill_name(skill_dir: Path) -> str:
+    skill_doc = skill_dir / "SKILL.md"
+    if not skill_doc.is_file():
+        skill_doc = skill_dir / "COMMAND.md"
+    if not skill_doc.is_file():
+        return skill_dir.name
+
+    try:
+        content = skill_doc.read_text(encoding="utf-8")
+    except OSError:
+        return skill_dir.name
+
+    if not content.startswith("---\n"):
+        return skill_dir.name
+
+    _, _, rest = content.partition("---\n")
+    frontmatter, _, _ = rest.partition("\n---\n")
+    if not frontmatter:
+        return skill_dir.name
+
+    try:
+        data = yaml.safe_load(frontmatter)
+    except yaml.YAMLError:
+        return skill_dir.name
+    if isinstance(data, dict):
+        name = str(data.get("name", "")).strip()
+        if name:
+            return name
+    return skill_dir.name
+
+
+def _session_skill_cache_key(skills_dir: Path) -> tuple[tuple[str, int, int], ...]:
+    entries: list[tuple[str, int, int]] = []
+    for child in sorted(skills_dir.iterdir(), key=lambda item: item.name):
+        if not child.is_dir() or child.name.startswith("."):
+            continue
+        skill_doc = child / "SKILL.md"
+        if not skill_doc.is_file():
+            skill_doc = child / "COMMAND.md"
+        if skill_doc.is_file():
+            stat = skill_doc.stat()
+            entries.append((child.name, stat.st_mtime_ns, stat.st_size))
+        else:
+            entries.append((child.name, 0, 0))
+    return tuple(entries)
+
+
 class Engine:
     """Core engine orchestrating agent sessions.
 
@@ -130,6 +177,9 @@ class Engine:
         )
         self._index = SessionIndex(self._workspace)
         self._profile = self._config.create_profile()
+        self._session_skill_name_cache: dict[
+            str, tuple[tuple[tuple[str, int, int], ...], list[str]]
+        ] = {}
 
         # Hook system: load from user + project + local settings
         self._hook_runner = HookRunner(
@@ -222,24 +272,37 @@ class Engine:
     def get_skill_stats(self, session_id: str | None = None) -> dict:
         """Return skill status info for a session.
 
-        - loaded_skill_count: direct child directory count under
-          ``<session>/.agent/skills``.
+        - loaded_skill_count: parsed skill count under ``<session>/.agent/skills``.
         - remote_skill_count: remote registry count reported by ``/health``.
         """
-        loaded_skill_count = 0
+        loaded_skill_names: list[str] = []
         if session_id:
             skills_dir = self.get_session_sandbox(session_id) / ".agent" / "skills"
             if skills_dir.exists() and skills_dir.is_dir():
-                loaded_skill_count = sum(
-                    1
-                    for child in skills_dir.iterdir()
-                    if child.is_dir() and not child.name.startswith(".")
-                )
+                cache_key = _session_skill_cache_key(skills_dir)
+                cached = self._session_skill_name_cache.get(session_id)
+                if cached and cached[0] == cache_key:
+                    loaded_skill_names = cached[1]
+                else:
+                    loaded_skill_names = [
+                        _parse_session_skill_name(child)
+                        for child in sorted(
+                            skills_dir.iterdir(), key=lambda item: item.name
+                        )
+                        if child.is_dir() and not child.name.startswith(".")
+                    ]
+                    loaded_skill_names.sort()
+                    self._session_skill_name_cache[session_id] = (
+                        cache_key,
+                        loaded_skill_names,
+                    )
+        loaded_skill_count = len(loaded_skill_names)
 
         remote_connected, remote_skill_count = self._registry.check_remote()
 
         return {
             "loaded_skill_count": loaded_skill_count,
+            "loaded_skill_names": loaded_skill_names,
             "remote_connected": remote_connected,
             "remote_skill_count": remote_skill_count,
         }
@@ -692,6 +755,7 @@ class Engine:
         self._interact_counters.pop(session_id, None)
         self._session_modes.pop(session_id, None)
         self._agent_ask_locks.pop(session_id, None)
+        self._session_skill_name_cache.pop(session_id, None)
 
         conv_log = ConversationLog(self._workspace / session_id)
         conv_log.delete_files()

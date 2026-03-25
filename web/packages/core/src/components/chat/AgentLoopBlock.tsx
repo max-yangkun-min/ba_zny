@@ -197,9 +197,9 @@ export function AgentLoopBlock({ toolCall, sessionId }: Props) {
               正在启动...
             </div>
           ) : toolCall.result ? (
-            <div className="px-3 py-2 text-[11px] text-[hsl(var(--muted-foreground))]">
+            <pre className="max-h-[400px] overflow-auto px-3 py-2 whitespace-pre-wrap text-[11px] text-[hsl(var(--muted-foreground))]">
               {toolCall.result}
-            </div>
+            </pre>
           ) : null}
         </div>
       )}
