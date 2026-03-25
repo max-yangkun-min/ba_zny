@@ -169,7 +169,7 @@ export function ToolCallBlock({
               </div>
               <pre
                 className={cn(
-                  "overflow-x-auto whitespace-pre-wrap rounded-md p-2 font-mono text-[11px]",
+                  "max-h-[400px] overflow-auto whitespace-pre-wrap rounded-md p-2 font-mono text-[11px]",
                   toolCall.status === "error"
                     ? "bg-[hsl(var(--destructive)/0.05)] text-[hsl(var(--destructive))]"
                     : "bg-black/30 text-[hsl(var(--foreground))]",

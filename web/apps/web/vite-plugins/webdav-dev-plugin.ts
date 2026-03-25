@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import { existsSync } from "node:fs"
-import { dirname, join, normalize, resolve, sep } from "node:path"
 import type { IncomingMessage, ServerResponse } from "node:http"
+import { dirname, join, normalize, resolve, sep } from "node:path"
 import type { Plugin } from "vite"
 
 const WEBDAV_BASE_PATH = "/frontend_config"

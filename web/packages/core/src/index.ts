@@ -3,6 +3,7 @@
 export * as authApi from "./api/auth"
 // API
 export { apiFetch, apiFetchText, configureClient, getBaseUrl, setBaseUrl } from "./api/client"
+export * as licensesApi from "./api/licenses"
 export * as sessionsApi from "./api/sessions"
 export * as skillsApi from "./api/skills"
 export { agentSocket, getSocket, initSocket, setSocketBaseUrl } from "./api/socket"
@@ -14,6 +15,7 @@ export { useSkills } from "./hooks/use-skills"
 // Utilities
 export { cn } from "./lib/utils"
 export { groupMessagesByLoop, getTextContent } from "./lib/chat"
+export { MarkdownContent } from "./components/markdown/MarkdownContent"
 export type { BackgroundTask } from "./schemas/background"
 export type {
   ChatEnd,

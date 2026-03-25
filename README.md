@@ -50,11 +50,37 @@ uv run python -m blade_agent.tui --prompt "your prompt here"
 
 ```bash
 # 后端 (port 8927)
-uvicorn blade_agent.server.app:create_app --factory --reload --port 8927
+uv run uvicorn blade_agent.server.app:create_app --factory --reload --port 8927
 
 # 前端 (port 5927，自动代理 /api 和 /socket.io 到后端)
 cd web && pnpm install && pnpm dev
 ```
+
+## Docker 镜像
+
+生产环境使用单镜像方案，前端构建产物会被后端直接托管：
+
+- 页面静态资源由后端提供
+- API 仍走 `/api`
+- Socket.IO 仍走 `/socket.io`
+- 前端配置文件通过 `/frontend_config/settings.json` 读写
+
+本地构建：
+
+```bash
+docker build -f cicd/Dockerfile -t blade-agent:latest .
+```
+
+运行并挂载持久化的前端配置目录：
+
+```bash
+docker run --rm \
+  -p 8927:8927 \
+  -v blade-agent-frontend-config:/app/data/frontend_config \
+  blade-agent:latest
+```
+
+如需覆盖数据目录位置，可设置 `FRONTEND_CONFIG_DIR`；如需覆盖前端产物目录，可设置 `FRONTEND_DIST_DIR`。
 
 ## 开发
 
@@ -81,8 +107,8 @@ cd web && pnpm typecheck
 
 项目配置了 `.githooks/pre-commit`，对暂存文件自动执行：
 
-- Python: ruff format + ruff check --fix
-- TypeScript: biome check --write + tsc 类型检查
+- Python: ruff check --fix（自动修复可修复的 lint 问题）
+- TypeScript: tsc 类型检查
 
 首次安装前端依赖时自动激活（`pnpm install` 会执行 `git config core.hooksPath .githooks`）。手动激活：
 
@@ -109,3 +135,9 @@ git config core.hooksPath .githooks
 | `SILICONFLOW_API_KEY` | 技能语义搜索 embedding 服务 |
 | `CLAWHUB_TOKEN` | ClawhHub 远程技能发现 |
 | `JWT_SECRET` | Server 模式 JWT 密钥 |
+| `BLADE_AGENT_HOST` | Server 监听地址 |
+| `BLADE_AGENT_PORT` | Server 监听端口 |
+| `WORKSPACE_PATH` | Session 工作区目录 |
+| `SKILLS_PATH` | 额外技能目录 |
+| `FRONTEND_DIST_DIR` | 前端构建产物目录 |
+| `FRONTEND_CONFIG_DIR` | `/frontend_config` 持久化目录 |

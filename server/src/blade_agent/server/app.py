@@ -6,13 +6,56 @@ import os
 from pathlib import Path
 
 import socketio
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from .deps import init_deps
-from .routes import auth, sessions, skills, swagger
+from .routes import auth, frontend_config, licenses, sessions, skills, swagger
 from .socketio_handlers import register_handlers
+
+_SPA_EXCLUDED_PREFIXES = {"api", "frontend_config", "static"}
+
+
+def _resolve_frontend_dist_dir() -> Path:
+    configured = os.environ.get("FRONTEND_DIST_DIR")
+    if configured:
+        return Path(configured).expanduser().resolve()
+
+    repo_root = Path(__file__).resolve().parents[4]
+    return repo_root / "web" / "apps" / "web" / "dist"
+
+
+def _serve_frontend(frontend_dir: Path, requested_path: str) -> FileResponse:
+    index_file = frontend_dir / "index.html"
+    if not frontend_dir.is_dir() or not index_file.is_file():
+        raise HTTPException(status_code=404, detail="Frontend not available")
+
+    normalized_path = requested_path.strip("/")
+    if normalized_path:
+        first_segment = normalized_path.split("/", 1)[0]
+        if first_segment in _SPA_EXCLUDED_PREFIXES:
+            raise HTTPException(status_code=404, detail="Not Found")
+
+        candidate = (frontend_dir / normalized_path).resolve()
+        try:
+            candidate.relative_to(frontend_dir)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail="Not Found") from exc
+
+        if candidate.is_file():
+            return FileResponse(candidate)
+
+        if candidate.is_dir():
+            nested_index = candidate / "index.html"
+            if nested_index.is_file():
+                return FileResponse(nested_index)
+
+        if Path(normalized_path).suffix:
+            raise HTTPException(status_code=404, detail="Not Found")
+
+    return FileResponse(index_file)
 
 
 def create_app(
@@ -51,9 +94,31 @@ def create_app(
     app.include_router(auth.router)
     app.include_router(sessions.router)
     app.include_router(skills.router)
+    app.include_router(licenses.router)
     app.include_router(swagger.router)
+    app.include_router(frontend_config.router)
 
     app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+
+    frontend_dist_dir = _resolve_frontend_dist_dir()
+    if frontend_dist_dir.is_dir():
+        app.state.frontend_dist_dir = frontend_dist_dir
+
+        async def serve_frontend_root() -> FileResponse:
+            return _serve_frontend(frontend_dist_dir, "")
+
+        async def serve_frontend_path(full_path: str) -> FileResponse:
+            return _serve_frontend(frontend_dist_dir, full_path)
+
+        app.add_api_route(
+            "/", serve_frontend_root, methods=["GET"], include_in_schema=False
+        )
+        app.add_api_route(
+            "/{full_path:path}",
+            serve_frontend_path,
+            methods=["GET"],
+            include_in_schema=False,
+        )
 
     # Mount Socket.IO as ASGI sub-app
     asgi_app = socketio.ASGIApp(sio, other_asgi_app=app)

@@ -524,6 +524,10 @@ class ConversationLog:
         entries_out.sort(key=lambda entry: entry.get("timestamp") or "")
         return entries_out
 
+    def resolve_message_content(self, message: dict[str, Any]) -> dict[str, Any]:
+        """Return a message with any file-backed content inlined."""
+        return self._maybe_internalize(message)
+
     def get_pending_tool_calls(self) -> list[tuple[str, dict]]:
         """Find tool_calls in the last assistant message that have no tool result."""
         last_assistant = None

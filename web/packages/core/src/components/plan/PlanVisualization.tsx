@@ -1,11 +1,11 @@
 import { BookOpen, BrainCircuit, ChevronDown, GitBranch, Search } from "lucide-react"
 import { useMemo, useRef, useState } from "react"
-import { Streamdown } from "streamdown"
 import { StickToBottom } from "use-stick-to-bottom"
 import { getTextContent } from "../../lib/chat"
 import { cn } from "../../lib/utils"
 import type { ChatMessage } from "../../schemas/message"
 import { AskUserQuestionBlock } from "../chat/AskUserQuestionBlock"
+import { MarkdownContent } from "../markdown/MarkdownContent"
 import { parsePlanMessages } from "./parse-plan-messages"
 import { PlanTree } from "./phases/PlanTree"
 import { SkillAnalysis } from "./phases/SkillAnalysis"
@@ -319,12 +319,12 @@ function PlanningLog({
                 </button>
                 {!isCollapsed(i) && (
                   <div className="mt-1 pl-3.5 text-xs text-[hsl(var(--muted-foreground))]">
-                    <Streamdown
+                    <MarkdownContent
                       className="prose prose-xs prose-invert max-w-none [&_*]:text-[hsl(var(--muted-foreground))]"
                       controls={{ code: true }}
                     >
                       {text}
-                    </Streamdown>
+                    </MarkdownContent>
                   </div>
                 )}
               </div>

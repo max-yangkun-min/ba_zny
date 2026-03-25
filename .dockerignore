@@ -1,6 +1,3 @@
-# Frontend（backend base 与后端应用构建上下文为仓库根）
-web/
-
 .git
 .gitignore
 .githooks/
@@ -14,6 +11,11 @@ web/
 **/*.egg-info
 dist/
 build/
+
+# Frontend
+web/**/node_modules
+web/apps/web/dist
+web/.turbo
 
 # Local / IDE
 .env

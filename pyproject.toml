@@ -7,6 +7,7 @@ dependencies = [
     "blade-agent-core[pdf]",
     "blade-agent-tui",
     "blade-agent-server",
+    "ecdsa>=0.19.1",
 ]
 
 [tool.uv.sources]

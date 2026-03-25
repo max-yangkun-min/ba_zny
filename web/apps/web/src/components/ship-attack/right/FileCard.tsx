@@ -1,8 +1,7 @@
-import { apiFetchText, getBaseUrl, useAuthStore, useUiStore } from "@agent/core"
+import { MarkdownContent, apiFetchText, getBaseUrl, useAuthStore, useUiStore } from "@agent/core"
 import { useQuery } from "@tanstack/react-query"
 import { ChevronDown, ChevronUp, FileCode2, FileImage, FileJson, FileText } from "lucide-react"
 import { useCallback, useEffect, useRef, useState } from "react"
-import { Streamdown } from "streamdown"
 
 const COLLAPSED_HEIGHT = 200
 
@@ -149,7 +148,9 @@ function MarkdownCard({
           ) : content == null ? (
             <span className="text-xs text-[hsl(var(--muted-foreground))]">加载中...</span>
           ) : (
-            <Streamdown className="prose prose-sm prose-invert max-w-none">{content}</Streamdown>
+            <MarkdownContent className="prose prose-sm prose-invert max-w-none">
+              {content}
+            </MarkdownContent>
           )}
         </div>
         {needsCollapse && !expanded && (

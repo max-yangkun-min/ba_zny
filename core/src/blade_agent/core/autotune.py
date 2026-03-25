@@ -191,7 +191,7 @@ class AutotuneEventHandler(EventHandler):
         self._log.write(f"{line}\n")
         self._log.write(f"总耗时: {self._format_duration(int(result['duration_s']))}\n")
         if subagent_stats:
-            self._log.write(f"\n--- 子智能体详情 ---\n")
+            self._log.write("\n--- 子智能体详情 ---\n")
             for s in subagent_stats:
                 step = s.get("step", "?")
                 run_tools = s.get("RunSkillTool", 0)

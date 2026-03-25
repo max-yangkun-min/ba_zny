@@ -90,4 +90,3 @@
 [data-theme="light"] textarea[aria-label="输入消息"] ~ div > div:first-child > span {
   display: none;
 }
-

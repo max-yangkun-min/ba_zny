@@ -73,6 +73,11 @@ export function LeftPanel() {
           targetId = await createSession(text)
           // Sync pre-session local mode so UI stays consistent with the sent mode
           useSessionStore.getState().setMode(targetId, localMode)
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          alert(`创建对话失败: ${message}`)
+          setCreating(false)
+          return
         } finally {
           setCreating(false)
         }

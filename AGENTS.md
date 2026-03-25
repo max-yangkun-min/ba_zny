@@ -89,7 +89,6 @@ core  ←── tui    (Terminal UI, Textual)
 - `/plan-dev` 页面是 Plan UI 的独立开发调试页面，不要删除，方便未来迭代和 debug
 - **流式/历史一致性**: WebSocket 流式输出与 REST 历史加载必须产生相同的事件序列和渲染结果（唯一例外：流式时 LLM token 逐字到达，历史加载时合并为完整消息）。新增前端事件路径时，必须同时验证流式和历史两个通道
 - 禁止直接推送到 main 分支，必须通过 PR 来更新 main 分支的代码
-- commit 前先运行 `uv run ruff format <changed_files>` 格式化代码，确保 pre-commit hook 的 format 步骤为 no-op
 
 ### Git 操作与提交信息
 

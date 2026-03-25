@@ -15,7 +15,10 @@ function isBrowser() {
 
 function normalizeConfig(config: Partial<FrontendConfig> | null | undefined): FrontendConfig {
   return {
-    backendUrl: typeof config?.backendUrl === "string" ? config.backendUrl : DEFAULT_FRONTEND_CONFIG.backendUrl,
+    backendUrl:
+      typeof config?.backendUrl === "string"
+        ? config.backendUrl
+        : DEFAULT_FRONTEND_CONFIG.backendUrl,
   }
 }
 
