@@ -1,9 +1,9 @@
 import { ChevronRight } from "lucide-react"
 import { useState } from "react"
-import { Streamdown } from "streamdown"
 import { getImageParts } from "../../lib/chat"
 import { cn } from "../../lib/utils"
 import type { ChatMessage } from "../../schemas/message"
+import { MarkdownContent } from "../markdown/MarkdownContent"
 import { AgentLoopBlock } from "./AgentLoopBlock"
 import { ToolCallBlock } from "./ToolCallBlock"
 import {
@@ -152,12 +152,12 @@ function AssistantMessageContent({
 function AssistantText({ text, isStreaming }: { text: string; isStreaming: boolean }) {
   return (
     <div className="text-[15px] leading-8 text-[hsl(var(--foreground))]">
-      <Streamdown
+      <MarkdownContent
         className="prose prose-sm prose-invert max-w-none [&_li>p]:inline [&_p]:mb-3 [&_p:last-child]:mb-0"
         controls={{ code: true }}
       >
         {text}
-      </Streamdown>
+      </MarkdownContent>
       {isStreaming && (
         <span className="ml-0.5 inline-block h-[1em] w-[3px] animate-pulse rounded-sm bg-current opacity-60" />
       )}
@@ -180,12 +180,12 @@ function ReasoningDisclosure({ reasoning }: { reasoning: string }) {
       </button>
       {open && (
         <div className="ml-4 border-l border-[hsl(var(--border))] pl-3 text-xs text-[hsl(var(--muted-foreground))]">
-          <Streamdown
+          <MarkdownContent
             className="prose prose-sm prose-invert max-w-none [&_li>p]:inline [&_p]:mb-3 [&_p:last-child]:mb-0"
             controls={{ code: true }}
           >
             {reasoning}
-          </Streamdown>
+          </MarkdownContent>
         </div>
       )}
     </div>

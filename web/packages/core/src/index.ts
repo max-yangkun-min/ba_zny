@@ -14,6 +14,7 @@ export { useSkills } from "./hooks/use-skills"
 // Utilities
 export { cn } from "./lib/utils"
 export { groupMessagesByLoop, getTextContent } from "./lib/chat"
+export { MarkdownContent } from "./components/markdown/MarkdownContent"
 export type { BackgroundTask } from "./schemas/background"
 export type {
   ChatEnd,

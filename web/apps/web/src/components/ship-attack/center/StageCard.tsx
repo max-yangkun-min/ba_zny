@@ -1,7 +1,6 @@
-import { apiFetchText } from "@agent/core"
+import { MarkdownContent, apiFetchText } from "@agent/core"
 import { useQuery } from "@tanstack/react-query"
 import { FileText, Layers } from "lucide-react"
-import { Streamdown } from "streamdown"
 import type { TaskGroupStatus } from "../../task/task-hierarchy"
 import { getFileIcon } from "../right/FileCard"
 import type { StepInfo } from "../store"
@@ -26,7 +25,9 @@ function ExplanationContent({ file, sessionId }: { file: { path: string }; sessi
   if (content == null) {
     return <span className="text-xs text-[hsl(var(--muted-foreground))]">加载中...</span>
   }
-  return <Streamdown className="prose prose-sm prose-invert max-w-none">{content}</Streamdown>
+  return (
+    <MarkdownContent className="prose prose-sm prose-invert max-w-none">{content}</MarkdownContent>
+  )
 }
 
 interface StageCardProps {

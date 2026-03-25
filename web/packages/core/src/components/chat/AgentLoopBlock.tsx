@@ -1,9 +1,9 @@
 import { Bot, Check, ChevronRight, Loader2, X } from "lucide-react"
 import { useMemo, useState } from "react"
-import { Streamdown } from "streamdown"
 import { cn } from "../../lib/utils"
 import type { ChatMessage, ToolCallInfo } from "../../schemas/message"
 import { useChatStore } from "../../stores/chat-store"
+import { MarkdownContent } from "../markdown/MarkdownContent"
 import { ToolCallBlock } from "./ToolCallBlock"
 import { type UserChatMessage, UserMessageBubble } from "./UserMessageBubble"
 import {
@@ -275,12 +275,12 @@ function ChildReasoningDisclosure({ reasoning }: { reasoning: string }) {
       </button>
       {open && (
         <div className="border-l border-[hsl(var(--border))] pl-3 text-[11px] text-[hsl(var(--muted-foreground))]">
-          <Streamdown
+          <MarkdownContent
             className="prose prose-sm prose-invert max-w-none [&_li>p]:inline [&_p]:mb-2 [&_p:last-child]:mb-0"
             controls={{ code: true }}
           >
             {reasoning}
-          </Streamdown>
+          </MarkdownContent>
         </div>
       )}
     </div>
@@ -290,12 +290,12 @@ function ChildReasoningDisclosure({ reasoning }: { reasoning: string }) {
 function ChildText({ text, isStreaming }: { text: string; isStreaming: boolean }) {
   return (
     <div className="pl-8 text-[12px] leading-6 text-[hsl(var(--foreground))]">
-      <Streamdown
+      <MarkdownContent
         className="prose prose-sm prose-invert max-w-none [&_li>p]:inline [&_p]:mb-2 [&_p:last-child]:mb-0"
         controls={{ code: true }}
       >
         {text}
-      </Streamdown>
+      </MarkdownContent>
       {isStreaming && (
         <span className="ml-0.5 inline-block h-[1em] w-[3px] animate-pulse rounded-sm bg-current opacity-60" />
       )}

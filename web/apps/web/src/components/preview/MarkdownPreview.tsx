@@ -1,9 +1,11 @@
-import { Streamdown } from "streamdown"
+import { MarkdownContent } from "@agent/core"
 
 export function MarkdownPreview({ content }: { content: string }) {
   return (
     <div className="p-4">
-      <Streamdown className="prose prose-sm prose-invert max-w-none">{content}</Streamdown>
+      <MarkdownContent className="prose prose-sm prose-invert max-w-none">
+        {content}
+      </MarkdownContent>
     </div>
   )
 }
