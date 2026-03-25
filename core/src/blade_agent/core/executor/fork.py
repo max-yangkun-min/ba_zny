@@ -487,7 +487,7 @@ def make_fork_impl(
             "properties": {
                 "description": {
                     "type": "string",
-                    "description": "10字以内的简短摘要",
+                    "description": "5 词以内的简短摘要",
                 },
                 "prompt": {
                     "type": "string",

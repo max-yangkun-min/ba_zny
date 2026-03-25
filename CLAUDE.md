@@ -95,6 +95,7 @@ core  ←── tui    (Terminal UI, Textual)
 - **React 前端禁止滥用 `useEffect` 和 `useRef`**：除非万不得已（DOM 测量、第三方库集成、定时器 cleanup 等），否则不要使用。优先使用成熟的包（如 TanStack Query 替代 fetch+useEffect、`use-stick-to-bottom` 替代自动滚动、`react-intersection-observer` 替代 IntersectionObserver），次优选择是参考 GitHub 高星项目的实现。派生状态用 `useMemo` 内联计算，数据获取用 `useQuery`，状态管理用 Zustand。需要在回调中读取最新 props/state 时，用 `useEffectEvent` 替代 `useRef` + 手动赋值的模式
 - `/plan-dev` 页面是 Plan UI 的独立开发调试页面，不要删除，方便未来迭代和 debug
 - **流式/历史一致性**: WebSocket 流式输出与 REST 历史加载必须产生相同的事件序列和渲染结果（唯一例外：流式时 LLM token 逐字到达，历史加载时合并为完整消息）。新增前端事件路径时，必须同时验证流式和历史两个通道
+- **LLM 工具参数中的长度限制必须用"词数"而非"字数"**：LLM 通过 tokenizer 理解文本，token 没有字数概念，只有词数。例如 `description` 参数应写"5 词以内"而非"10 字以内"
 - 禁止直接推送到 main 分支，必须通过 PR 来更新 main 分支的代码
 
 ### Git 操作与提交信息
