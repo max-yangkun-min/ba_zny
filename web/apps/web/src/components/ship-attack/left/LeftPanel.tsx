@@ -6,7 +6,7 @@ import {
   useSessionStore,
 } from "@agent/core"
 import { ChatInput } from "@agent/core/chat"
-import { ChevronDown, ChevronUp, Lightbulb, MessageSquare } from "lucide-react"
+import { ChevronDown, ChevronUp, Clock, MessageSquare } from "lucide-react"
 import { useCallback, useState } from "react"
 import { SteppedMessageView } from "../center/SteppedMessageView"
 import { useMessageStepMap } from "../hooks/use-message-step-map"
@@ -92,7 +92,7 @@ export function LeftPanel() {
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Session list — collapsible */}
-      <div className="flex-shrink-0 border-b bg-secondary/30">
+      <div className="flex-shrink-0 border-b border-[hsl(var(--border))] bg-secondary/30">
         <div className="flex items-center gap-2 bg-background px-4 py-3">
           <h3 className="font-semibold text-sm">成果表</h3>
           <button
@@ -120,10 +120,12 @@ export function LeftPanel() {
         )}
       </div>
 
-      {/* Horizontal step bar — fixed height */}
-      <div className="flex-shrink-0 border-b border-[hsl(var(--border))]">
-        <HorizontalStepBar />
-      </div>
+      {/* Horizontal step bar — only show when steps exist */}
+      {steps.length > 0 && (
+        <div className="flex-shrink-0 border-b border-[hsl(var(--border))]">
+          <HorizontalStepBar />
+        </div>
+      )}
 
       {/* Section title */}
       <div className="flex-shrink-0 border-b border-[hsl(var(--border))]">
@@ -149,7 +151,7 @@ export function LeftPanel() {
           />
         </div>
       ) : (
-        <PanelEmptyState mode={mode} hasSession={sessionId != null} />
+        <PanelEmptyState mode={mode} hasSession={sessionId != null} hasSteps={steps.length > 0} />
       )}
 
       {/* Status bar */}
@@ -183,15 +185,24 @@ export function LeftPanel() {
 function PanelEmptyState({
   mode,
   hasSession,
+  hasSteps,
 }: {
   mode: "planning" | "executing"
   hasSession: boolean
+  hasSteps: boolean
 }) {
-  const Icon = hasSession && mode === "planning" ? Lightbulb : MessageSquare
-  const title = hasSession ? "规划阶段暂不显示执行消息" : "发送首条消息后创建会话"
-  const description = hasSession
-    ? "确认计划并切换到执行后，这里会按步骤展示回答与工具产出。"
-    : "新会话准备完成后，这里会展示按步骤组织的执行内容。"
+  const waiting = hasSession && !hasSteps
+  const Icon = waiting ? Clock : MessageSquare
+  const title = !hasSession
+    ? "发送首条消息后创建会话"
+    : waiting
+      ? "等待执行流程"
+      : "规划阶段暂不显示执行消息"
+  const description = !hasSession
+    ? "新会话准备完成后，这里会展示按步骤组织的执行内容。"
+    : waiting
+      ? "确认计划并切换到执行后，这里会按步骤展示回答与工具产出。"
+      : "切换到执行模式后，这里会按步骤展示回答与工具产出。"
 
   return (
     <div className="flex min-h-0 flex-1 items-center justify-center px-6">

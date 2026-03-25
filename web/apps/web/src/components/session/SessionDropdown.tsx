@@ -1,17 +1,15 @@
 import { cn } from "@/lib/utils"
 import { useSession } from "@agent/core"
 import { ChevronDown, ChevronRight, Loader2, Plus, Trash2 } from "lucide-react"
-import { type CSSProperties, useId, useRef, useState } from "react"
+import { useRef, useState } from "react"
 import { StatusBadge } from "../common/StatusBadge"
 
 export function SessionDropdown() {
   const { sessions, activeSessionId, loading, createSession, setActiveSession, deleteSession } =
     useSession()
-  const popoverId = useId()
   const popoverRef = useRef<HTMLDivElement | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const [open, setOpen] = useState(false)
-  const [popoverStyle, setPopoverStyle] = useState<CSSProperties>({})
   const [creating, setCreating] = useState(false)
   const [deletingId, setDeletingId] = useState<string | null>(null)
 
@@ -42,13 +40,33 @@ export function SessionDropdown() {
     }
   }
 
+  const handleTogglePopover = () => {
+    const popover = popoverRef.current
+    if (!popover) return
+
+    // When open, the click on the trigger already light-dismissed the popover
+    // (popover="auto" closes on outside click). Just bail out so it stays closed.
+    if (open) return
+
+    // Calculate position BEFORE showing to prevent flash
+    if (triggerRef.current) {
+      const rect = triggerRef.current.getBoundingClientRect()
+      Object.assign(popover.style, {
+        position: "fixed",
+        top: `${rect.bottom + 8}px`,
+        left: `${rect.left}px`,
+        width: `${rect.width + 48}px`,
+      })
+    }
+    popover.showPopover()
+  }
+
   return (
     <div className="relative flex items-center gap-2">
       <button
         ref={triggerRef}
         type="button"
-        popoverTarget={popoverId}
-        popoverTargetAction="toggle"
+        onClick={handleTogglePopover}
         className={cn(
           "flex min-w-0 flex-1 items-center justify-between rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2.5 text-left transition-all hover:border-[hsl(var(--ring))] hover:bg-[hsl(var(--accent))]",
           open && "border-[hsl(var(--ring))] bg-[hsl(var(--accent))]",
@@ -80,24 +98,12 @@ export function SessionDropdown() {
 
       <div
         ref={popoverRef}
-        id={popoverId}
         popover="auto"
         role="menu"
         onToggle={() => {
-          const isOpen = popoverRef.current?.matches(":popover-open") ?? false
-          setOpen(isOpen)
-          if (isOpen && triggerRef.current) {
-            const rect = triggerRef.current.getBoundingClientRect()
-            setPopoverStyle({
-              position: "fixed",
-              top: rect.bottom + 8,
-              left: rect.left,
-              width: rect.width + 48, // include the + button width
-            })
-          }
+          setOpen(popoverRef.current?.matches(":popover-open") ?? false)
         }}
         className="m-0 overflow-hidden rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] text-[hsl(var(--popover-foreground))] shadow-2xl"
-        style={popoverStyle}
       >
         <div className="max-h-[min(60vh,22rem)] overflow-y-auto p-1.5">
           {loading ? (
