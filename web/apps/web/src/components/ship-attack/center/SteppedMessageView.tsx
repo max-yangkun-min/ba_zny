@@ -7,8 +7,7 @@ import {
   isUserMessage,
 } from "@agent/core/chat"
 import { ChevronDown } from "lucide-react"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { InView } from "react-intersection-observer"
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react"
 import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom"
 import type { StepMessageRange } from "../hooks/use-message-step-map"
 import type { StepInfo } from "../store"
@@ -108,88 +107,102 @@ export function SteppedMessageView({
     clearScrollRequest()
   }, [scrollToStep, clearScrollRequest])
 
-  // Track which step sections are visible; pick the topmost one to highlight
-  const visibleStepsRef = useRef(new Set<number>())
-  const handleStepInView = useCallback(
-    (stepIndex: number, inView: boolean) => {
-      if (isScrollingRef.current) return
-      const set = visibleStepsRef.current
-      if (inView) set.add(stepIndex)
-      else set.delete(stepIndex)
-      // Select the smallest visible step index (topmost in DOM order)
-      if (set.size > 0) {
-        selectStep(Math.min(...set))
+  // Scroll-based step tracking: listen for scroll events on StickToBottom's internal
+  // scroll container to determine which step section is at the top of the visible area.
+  // IntersectionObserver with root=null (viewport) doesn't work here because the content
+  // scrolls inside a nested container, not the viewport.
+  const contentRef = useRef<HTMLDivElement>(null)
+
+  const onScroll = useEffectEvent(() => {
+    if (isScrollingRef.current) return
+    const container = scrollContainerRef.current
+    if (!container) return
+    const containerRect = container.getBoundingClientRect()
+    const targetY = containerRect.top + containerRect.height * 0.15
+    let bestStep: number | null = null
+    let bestDistance = Number.POSITIVE_INFINITY
+    for (const [stepIndex, el] of sectionRefs.current) {
+      const rect = el.getBoundingClientRect()
+      if (rect.bottom < containerRect.top || rect.top > containerRect.bottom) continue
+      const distance = Math.abs(rect.top - targetY)
+      if (distance < bestDistance) {
+        bestDistance = distance
+        bestStep = stepIndex
       }
-    },
-    [selectStep],
-  )
+    }
+    if (bestStep != null) {
+      selectStep(bestStep)
+    }
+  })
+
+  // Find the scroll container (StickToBottom.Content renders a scroll wrapper div)
+  const scrollContainerRef = useRef<HTMLElement | null>(null)
+  useEffect(() => {
+    let el: HTMLElement | null = contentRef.current
+    while (el) {
+      const overflow = getComputedStyle(el).overflowY
+      if (overflow === "auto" || overflow === "scroll") {
+        scrollContainerRef.current = el
+        break
+      }
+      el = el.parentElement
+    }
+    const scrollEl = scrollContainerRef.current
+    if (!scrollEl) return
+    scrollEl.addEventListener("scroll", onScroll, { passive: true })
+    return () => scrollEl.removeEventListener("scroll", onScroll)
+  }, [onScroll])
 
   return (
     <StickToBottom className="relative min-h-0 flex-1 overflow-y-hidden" resize="smooth">
       <StickToBottom.Content className="px-4 py-6">
-        <div className="mx-auto flex max-w-3xl flex-col gap-8">
+        <div ref={contentRef} className="mx-auto flex max-w-3xl flex-col gap-8">
           {renderedSections.map((section, sIdx) => (
-            <InView
+            <SectionBlock
               key={section.stepNumber != null ? `step-${section.stepNumber}` : `pre-${sIdx}`}
-              root={null}
-              rootMargin="-10% 0px -80% 0px"
-              onChange={(inView) => {
-                if (section.stepIndex != null) handleStepInView(section.stepIndex, inView)
-              }}
+              stepIndex={section.stepIndex}
+              sectionRefs={sectionRefs}
             >
-              {({ ref: inViewRef }) => (
-                <section
-                  ref={(el) => {
-                    // Forward to both InView and sectionRefs
-                    if (typeof inViewRef === "function") inViewRef(el)
-                    if (section.stepIndex != null) {
-                      if (el) sectionRefs.current.set(section.stepIndex, el)
-                      else sectionRefs.current.delete(section.stepIndex)
-                    }
-                  }}
-                >
-                  {section.step && (
-                    <div className="mb-4 flex items-center gap-2">
-                      <div className="h-px flex-1 bg-[hsl(var(--border))]" />
-                      <span className="shrink-0 text-xs font-semibold text-[hsl(var(--muted-foreground))]">
-                        步骤 {section.step.stepNumber} · {section.step.stepTitle}
-                      </span>
-                      <div className="h-px flex-1 bg-[hsl(var(--border))]" />
-                    </div>
-                  )}
-                  <div className="flex flex-col gap-8">
-                    {section.groups.map((group, gIdx) => (
-                      <div key={group.root?.entry_id ?? `g-${gIdx}`} className="msg-animate">
-                        {group.root &&
-                          (group.root.role === "assistant" ? (
-                            <AssistantTurnBlock
-                              sessionId={sessionId ?? "ship-attack"}
-                              messages={[group.root]}
-                              isStreaming={false}
-                              onAnswer={onAnswer}
-                              sessionStatus={sessionStatus}
-                            />
-                          ) : isUserMessage(group.root) ? (
-                            <UserMessageBubble message={group.root} />
-                          ) : isErrorMessage(group.root) ? (
-                            <ErrorMessageBlock message={group.root} />
-                          ) : null)}
-                        {group.childLoops.map((loop) => (
-                          <LoopGroup
-                            key={loop.loopName}
-                            sessionId={sessionId}
-                            loopName={loop.loopName}
-                            messages={loop.messages}
-                            onAnswer={onAnswer}
-                            sessionStatus={sessionStatus}
-                          />
-                        ))}
-                      </div>
+              {section.step && (
+                <div className="mb-4 flex items-center gap-2">
+                  <div className="h-px flex-1 bg-[hsl(var(--border))]" />
+                  <span className="shrink-0 text-xs font-semibold text-[hsl(var(--muted-foreground))]">
+                    步骤 {section.step.stepNumber} · {section.step.stepTitle}
+                  </span>
+                  <div className="h-px flex-1 bg-[hsl(var(--border))]" />
+                </div>
+              )}
+              <div className="flex flex-col gap-8">
+                {section.groups.map((group, gIdx) => (
+                  <div key={group.root?.entry_id ?? `g-${gIdx}`} className="msg-animate">
+                    {group.root &&
+                      (group.root.role === "assistant" ? (
+                        <AssistantTurnBlock
+                          sessionId={sessionId ?? "ship-attack"}
+                          messages={[group.root]}
+                          isStreaming={false}
+                          onAnswer={onAnswer}
+                          sessionStatus={sessionStatus}
+                        />
+                      ) : isUserMessage(group.root) ? (
+                        <UserMessageBubble message={group.root} />
+                      ) : isErrorMessage(group.root) ? (
+                        <ErrorMessageBlock message={group.root} />
+                      ) : null)}
+                    {group.childLoops.map((loop) => (
+                      <LoopGroup
+                        key={loop.loopName}
+                        sessionId={sessionId}
+                        loopName={loop.loopName}
+                        messages={loop.messages}
+                        onAnswer={onAnswer}
+                        sessionStatus={sessionStatus}
+                      />
                     ))}
                   </div>
-                </section>
-              )}
-            </InView>
+                ))}
+              </div>
+            </SectionBlock>
           ))}
 
           {isStreaming &&
@@ -231,6 +244,28 @@ export function SteppedMessageView({
       <SteppedScrollButton />
     </StickToBottom>
   )
+}
+
+function SectionBlock({
+  stepIndex,
+  sectionRefs,
+  children,
+}: {
+  stepIndex: number | null
+  sectionRefs: React.MutableRefObject<Map<number, HTMLElement>>
+  children: React.ReactNode
+}) {
+  const ref = useCallback(
+    (el: HTMLElement | null) => {
+      if (stepIndex != null) {
+        if (el) sectionRefs.current.set(stepIndex, el)
+        else sectionRefs.current.delete(stepIndex)
+      }
+    },
+    [stepIndex, sectionRefs],
+  )
+
+  return <section ref={ref}>{children}</section>
 }
 
 function SteppedScrollButton() {

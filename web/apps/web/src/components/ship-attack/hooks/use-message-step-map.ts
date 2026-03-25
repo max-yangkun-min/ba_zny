@@ -52,7 +52,30 @@ export function useMessageStepMap(messages: ChatMessage[], steps: StepInfo[]): S
       const stepNum = findStepInMessage(messages[i])
       if (stepNum != null && stepNumbers.has(stepNum) && !seen.has(stepNum)) {
         seen.add(stepNum)
-        ranges.push({ stepNumber: stepNum, startIndex: i })
+        // Walk backwards to include the preceding Q&A turn (question + user answer)
+        // that logically belongs to this step but doesn't contain the step pattern.
+        const prevBound = ranges.length > 0 ? ranges[ranges.length - 1].startIndex + 1 : 0
+        let start = i
+        let foundUser = false
+        for (let j = i - 1; j >= prevBound; j--) {
+          const msg = messages[j]
+          // Stop if this message explicitly belongs to a different step
+          const msgStep = findStepInMessage(msg)
+          if (msgStep != null && msgStep !== stepNum) break
+          if (msg.role === "user") {
+            start = j
+            foundUser = true
+            continue
+          }
+          // Only include the preceding assistant question if a user reply was found,
+          // otherwise this assistant message belongs to the previous step.
+          if (msg.role === "assistant" && foundUser) {
+            start = j
+            break
+          }
+          break
+        }
+        ranges.push({ stepNumber: stepNum, startIndex: start })
       }
     }
 
