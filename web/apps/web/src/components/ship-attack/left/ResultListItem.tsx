@@ -41,9 +41,7 @@ export function ResultListItem({ session, isActive, onClick }: Props) {
         <MessageSquare className="w-4 h-4 mt-0.5 flex-shrink-0 text-muted-foreground" />
         <div className="flex-1 min-w-0 space-y-1.5">
           <div className="flex items-center gap-2">
-            <div className="text-xs font-medium truncate flex-1">
-              {session.intent || "新会话"}
-            </div>
+            <div className="text-xs font-medium truncate flex-1">{session.intent || "新会话"}</div>
             <span
               className={cn(
                 "shrink-0 rounded-md border px-1.5 py-0.5 text-xs font-semibold h-5 inline-flex items-center",

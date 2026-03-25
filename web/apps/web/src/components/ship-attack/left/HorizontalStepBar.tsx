@@ -65,7 +65,10 @@ export function HorizontalStepBar() {
   }
 
   return (
-    <div ref={scrollRef} className="flex items-center gap-1.5 overflow-x-auto px-3 py-2 scrollbar-none">
+    <div
+      ref={scrollRef}
+      className="flex items-center gap-1.5 overflow-x-auto px-3 py-2 scrollbar-none"
+    >
       {steps.map((step, idx) => {
         const colors = STATUS_COLORS[step.status]
         const isSelected = selectedStepIndex === idx

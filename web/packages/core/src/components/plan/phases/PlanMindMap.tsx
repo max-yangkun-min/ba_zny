@@ -91,11 +91,7 @@ function MindMapSubtree({
               <div key={child.id} className="flex items-center">
                 {/* Horizontal branch line */}
                 <div className="h-px w-4 shrink-0 bg-[hsl(var(--border))]" />
-                <MindMapSubtree
-                  node={child}
-                  expandedIds={expandedIds}
-                  onToggle={onToggle}
-                />
+                <MindMapSubtree node={child} expandedIds={expandedIds} onToggle={onToggle} />
               </div>
             ))}
           </VerticalRail>

@@ -1,10 +1,10 @@
-import { create } from "zustand"
 import {
   DEFAULT_FRONTEND_CONFIG,
   getStoredConfigSnapshot,
   readConfig,
   writeConfig,
 } from "@/lib/webdav-config"
+import { create } from "zustand"
 
 interface ConfigState {
   backendUrl: string
