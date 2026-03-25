@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import Any
+
 from blade_agent.core import Engine
 
 
@@ -106,7 +109,7 @@ def cmd_help(_engine: Engine, _args: str) -> str:
     return "\n".join(lines)
 
 
-COMMANDS: dict[str, callable] = {
+COMMANDS: dict[str, Callable[..., Any]] = {
     "/list": cmd_list,
     "/status": cmd_status,
     "/skills": cmd_skills,

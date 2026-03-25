@@ -172,7 +172,7 @@ def make_fork_impl(
     conversation_log: ConversationLog | None = None,
     bg_manager: BackgroundManager | None = None,
     max_turns: int = 100,
-    pending_questions: dict[str, asyncio.Future] | None = None,
+    pending_questions: dict[str, tuple[str, asyncio.Future[str]]] | None = None,
     ask_lock: asyncio.Lock | None = None,
     exclude_tools: set[str] | None = None,
 ) -> tuple[ToolDef, Any]:
@@ -399,7 +399,8 @@ def make_fork_impl(
                     future: asyncio.Future[str] = (
                         asyncio.get_running_loop().create_future()
                     )
-                    pending_questions[agent_id] = (session_id, future)
+                    pq = pending_questions
+                    pq[agent_id] = (session_id, future)
 
                     async def _wait_for_response() -> str:
                         emit(
@@ -415,7 +416,7 @@ def make_fork_impl(
                         except (asyncio.TimeoutError, asyncio.CancelledError):
                             return "(用户未回复，超时)"
                         finally:
-                            pending_questions.pop(agent_id, None)
+                            pq.pop(agent_id, None)
 
                     if ask_lock:
                         async with ask_lock:

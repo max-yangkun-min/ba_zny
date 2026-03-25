@@ -291,7 +291,7 @@ class ConversationLog:
                     self.leaf_id = eid
                     rewind_target = _SENTINEL
         if rewind_target is not _SENTINEL:
-            self.leaf_id = rewind_target
+            self.leaf_id = str(rewind_target) if rewind_target is not None else None
         return True
 
     def load_subagent(self, agent_id: str) -> ConversationLog | None:

@@ -63,7 +63,7 @@ class EngineConfig(BaseSettings):
     """
 
     model: str = Field(default="", validation_alias=AliasChoices("MODEL_ID", "model"))
-    api_key: str = Field(validation_alias=AliasChoices("API_KEY", "api_key"))
+    api_key: str = Field(default="", validation_alias=AliasChoices("API_KEY", "api_key"))
     base_url: str = Field(
         default="", validation_alias=AliasChoices("BASE_URL", "base_url")
     )

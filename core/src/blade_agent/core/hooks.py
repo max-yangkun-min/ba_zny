@@ -372,7 +372,7 @@ class HookRunner:
         # 合并结果: 任一 deny 胜出，最后的 override 胜出
         merged = HookResult()
         for r in results:
-            if isinstance(r, Exception):
+            if isinstance(r, BaseException):
                 continue
             if r.decision == "deny":
                 merged.decision = "deny"

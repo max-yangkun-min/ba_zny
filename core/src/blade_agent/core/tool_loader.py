@@ -222,10 +222,11 @@ def _extract_schema(lc_tool: Any) -> dict:
     schema: dict | None = None
     if hasattr(lc_tool, "tool_call_schema") and lc_tool.tool_call_schema:
         try:
-            schema = lc_tool.tool_call_schema.model_json_schema()
-            schema.pop("title", None)
-            schema.pop("description", None)
-            schema.pop("$defs", None)
+            s = lc_tool.tool_call_schema.model_json_schema()
+            s.pop("title", None)
+            s.pop("description", None)
+            s.pop("$defs", None)
+            schema = s
         except Exception:
             pass
     if schema is None:

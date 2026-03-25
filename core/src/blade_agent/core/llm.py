@@ -267,10 +267,10 @@ async def chat_completion(
     if session_id:
         headers["Helicone-Session-Id"] = session_id
         headers["Helicone-Session-Path"] = (
-            session_path.replace("\n", " ").replace("\r", " ").encode("utf-8")
+            session_path.replace("\n", " ").replace("\r", " ")
         )
         headers["Helicone-Session-Name"] = (
-            session_name.replace("\n", " ").replace("\r", " ").encode("utf-8")
+            session_name.replace("\n", " ").replace("\r", " ")
         )
     # Accumulate content, reasoning, and tool_calls from stream deltas
     content_parts: list[str] = []

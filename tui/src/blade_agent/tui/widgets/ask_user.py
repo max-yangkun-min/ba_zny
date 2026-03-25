@@ -134,6 +134,7 @@ class AskUserQuestionWidget(Widget, can_focus=True):
             is_input = self._is_input_item(kind, opt_i)
 
             if kind == "option":
+                assert opt_i is not None
                 opt = self._opts[opt_i]
                 label = opt.get("label", "")
                 desc = opt.get("description", "")
@@ -302,7 +303,7 @@ class AskUserQuestionWidget(Widget, can_focus=True):
             event.stop()
             if on_input:
                 self._insert_char(kind, opt_i, " ")
-            elif self._multi and kind == "option":
+            elif self._multi and kind == "option" and opt_i is not None:
                 self._checked[self._q_idx].symmetric_difference_update({opt_i})
                 self.refresh()
 
@@ -347,6 +348,7 @@ class AskUserQuestionWidget(Widget, can_focus=True):
         kind, opt_i = items[self._cursor]
 
         if kind == "option":
+            assert opt_i is not None
             opt = self._opts[opt_i]
             if opt.get("isInput", False):
                 # Submit typed text

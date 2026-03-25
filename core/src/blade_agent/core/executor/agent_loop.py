@@ -324,6 +324,7 @@ async def agent_loop(
                             )
                     continue
                 if hook_runner:
+                    assert _hook_ctx is not None
                     stop_result = await hook_runner.check_stop(_hook_ctx, last_text)
                     if stop_result.decision == "deny":
                         deny_msg = {"role": "user", "content": stop_result.reason}

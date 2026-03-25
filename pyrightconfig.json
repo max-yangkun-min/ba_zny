@@ -1,0 +1,6 @@
+{
+  "pythonVersion": "3.12",
+  "typeCheckingMode": "basic",
+  "include": ["core/src", "server/src", "tui/src"],
+  "exclude": ["**/__pycache__", "**/node_modules", ".venv"]
+}

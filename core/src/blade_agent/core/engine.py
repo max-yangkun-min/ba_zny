@@ -338,7 +338,7 @@ class Engine:
         self._session_modes: dict[str, str] = {}  # "planning" | "executing"
 
         # Sub-agent question routing: agent_id -> (session_id, Future)
-        self._pending_agent_questions: dict[str, tuple[str, asyncio.Future]] = {}
+        self._pending_agent_questions: dict[str, tuple[str, asyncio.Future[str]]] = {}
         self._agent_ask_locks: dict[str, asyncio.Lock] = {}  # per-session
 
     @property
@@ -668,7 +668,7 @@ class Engine:
                 cwd=str(session_dir),
                 _event_handler=self._event_handler,
             )
-            chat_result = await self._hook_runner.check_chat_start(chat_ctx, message)
+            chat_result = await self._hook_runner.check_chat_start(chat_ctx, _extract_message_text(message))
             if chat_result.decision == "deny":
                 self._index.update_status(session_id, SessionStatus.COMPLETED)
                 return chat_result.reason

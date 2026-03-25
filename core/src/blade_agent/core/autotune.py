@@ -413,7 +413,7 @@ class AutotuneEventHandler(EventHandler):
                 or (isinstance(data.get("result"), dict) and "error" in data["result"])
             ):
                 return  # Exclude failed calls
-            tool_name = self._stringify((data or {}).get("tool_name"))
+            tool_name = self._stringify(data.get("tool_name") if isinstance(data, dict) else None)
             if tool_name:
                 self._called_tools.add(tool_name)
         elif function_name == "ListSkillTools" and isinstance(data, dict):
@@ -473,7 +473,8 @@ class AutotuneEventHandler(EventHandler):
                     for tool_call in message.get("tool_calls", []) or []:
                         function = tool_call.get("function", {})
                         name = self._stringify(function.get("name"))
-                        arguments = self._parse_json(function.get("arguments")) or {}
+                        parsed_args = self._parse_json(function.get("arguments"))
+                        arguments = parsed_args if isinstance(parsed_args, dict) else {}
                         call_map[tool_call.get("id", "")] = (name, arguments)
                         if name == "GetSkillContent":
                             skill = self._stringify(arguments.get("skill_name"))

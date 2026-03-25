@@ -40,7 +40,7 @@ class _PromptTextArea(TextArea):
         "ctrl+end": "action_scroll_to_bottom",
     }
 
-    def _on_key(self, event: events.Key) -> None:
+    async def _on_key(self, event: events.Key) -> None:
         action_name = self._SCROLL_KEY_ACTIONS.get(event.key)
         if action_name:
             event.prevent_default()
@@ -62,7 +62,7 @@ class _PromptTextArea(TextArea):
             event.stop()
             self.post_message(self.TabPressed())
             return
-        super()._on_key(event)
+        await super()._on_key(event)
 
     def on_text_area_changed(self) -> None:
         self.post_message(self.TextChanged(self.text))

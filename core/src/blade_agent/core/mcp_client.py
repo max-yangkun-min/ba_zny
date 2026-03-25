@@ -82,7 +82,7 @@ class McpClient:
             parts = []
             for item in result.content:
                 if hasattr(item, "text"):
-                    parts.append(item.text)
+                    parts.append(item.text)  # type: ignore[union-attr]
                 else:
                     parts.append(str(item))
             return "\n".join(parts) if parts else ""

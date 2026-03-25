@@ -34,19 +34,19 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
     async def disconnect(sid: str) -> None:
         pass  # background sessions keep running
 
-    @sio.on("session:subscribe")
+    @sio.on("session:subscribe")  # type: ignore[misc]
     async def subscribe(sid: str, data: dict) -> None:
         session_id = data.get("session_id", "")
         if session_id:
             await sio.enter_room(sid, session_id)
 
-    @sio.on("session:unsubscribe")
+    @sio.on("session:unsubscribe")  # type: ignore[misc]
     async def unsubscribe(sid: str, data: dict) -> None:
         session_id = data.get("session_id", "")
         if session_id:
             await sio.leave_room(sid, session_id)
 
-    @sio.on("chat:send")
+    @sio.on("chat:send")  # type: ignore[misc]
     async def chat_send(sid: str, data: dict) -> None:
         session_id = data.get("session_id", "")
         message = data.get("message", "")
@@ -118,7 +118,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         task = asyncio.create_task(_run())
         bg[session_id] = task
 
-    @sio.on("chat:stop")
+    @sio.on("chat:stop")  # type: ignore[misc]
     async def chat_stop(sid: str, data: dict) -> None:
         session_id = data.get("session_id", "")
         bg = get_background_sessions()
