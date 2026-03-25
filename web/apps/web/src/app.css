@@ -114,6 +114,14 @@ body {
   }
 }
 
+/* Streamdown emits Tailwind arbitrary variants (e.g. [&>p]:inline) on list
+   items, but Tailwind v4 JIT doesn't scan node_modules so those classes are
+   never generated. Use data-streamdown attributes to apply the styles directly. */
+[data-streamdown="list-item"] > p {
+  display: inline;
+  margin: 0;
+}
+
 .shimmer-text {
   background: linear-gradient(
     90deg,

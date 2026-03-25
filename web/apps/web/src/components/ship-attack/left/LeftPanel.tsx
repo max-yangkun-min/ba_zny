@@ -86,7 +86,7 @@ export function LeftPanel() {
         }
       }
     },
-    [sessionId, createSession, send, mode],
+    [sessionId, createSession, send, mode, localMode],
   )
 
   return (
@@ -123,6 +123,13 @@ export function LeftPanel() {
       {/* Horizontal step bar — fixed height */}
       <div className="flex-shrink-0 border-b border-[hsl(var(--border))]">
         <HorizontalStepBar />
+      </div>
+
+      {/* Section title */}
+      <div className="flex-shrink-0 border-b border-[hsl(var(--border))]">
+        <div className="flex items-center gap-2 bg-background px-4 py-3">
+          <h3 className="font-semibold text-sm">对话窗</h3>
+        </div>
       </div>
 
       {/* Stepped message view — flex-1, scrollable (only in executing mode) */}

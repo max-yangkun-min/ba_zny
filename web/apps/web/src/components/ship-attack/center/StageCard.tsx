@@ -36,8 +36,8 @@ interface StageCardProps {
 
 export function StageCard({ step, sessionId }: StageCardProps) {
   const statusCfg = STATUS_LABELS[step.status]
-  const explanationFile = step.files.find((f) => f.fileName === "explanation.md")
-  const otherFiles = step.files.filter((f) => f.fileName !== "explanation.md")
+  const summaryFile = step.files.find((f) => f.fileName === "summary.md")
+  const otherFiles = step.files.filter((f) => f.fileName !== "summary.md")
 
   return (
     <div className="overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
@@ -62,8 +62,8 @@ export function StageCard({ step, sessionId }: StageCardProps) {
           <Layers size={12} />
           阶段总结
         </h4>
-        {explanationFile ? (
-          <ExplanationContent file={explanationFile} sessionId={sessionId} />
+        {summaryFile ? (
+          <ExplanationContent file={summaryFile} sessionId={sessionId} />
         ) : (
           <span className="text-xs text-[hsl(var(--muted-foreground))]">暂无阶段总结</span>
         )}

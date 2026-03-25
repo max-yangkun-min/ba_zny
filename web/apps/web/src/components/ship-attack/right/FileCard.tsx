@@ -1,8 +1,32 @@
 import { apiFetchText, getBaseUrl, useAuthStore, useUiStore } from "@agent/core"
 import { useQuery } from "@tanstack/react-query"
-import { FileCode2, FileImage, FileJson, FileText } from "lucide-react"
-import { useEffect, useRef } from "react"
+import { ChevronDown, ChevronUp, FileCode2, FileImage, FileJson, FileText } from "lucide-react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { Streamdown } from "streamdown"
+
+const COLLAPSED_HEIGHT = 200
+
+function useCollapsible() {
+  const contentRef = useRef<HTMLDivElement>(null)
+  const [expanded, setExpanded] = useState(false)
+  const [needsCollapse, setNeedsCollapse] = useState(false)
+
+  const measure = useCallback(() => {
+    if (contentRef.current) {
+      setNeedsCollapse(contentRef.current.scrollHeight > COLLAPSED_HEIGHT)
+    }
+  }, [])
+
+  useEffect(() => {
+    measure()
+    // Re-measure when images or fonts finish loading
+    const observer = new ResizeObserver(measure)
+    if (contentRef.current) observer.observe(contentRef.current)
+    return () => observer.disconnect()
+  }, [measure])
+
+  return { contentRef, expanded, setExpanded, needsCollapse }
+}
 
 const IMG_EXTS = new Set(["png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "bmp"])
 const MD_EXTS = new Set(["md", "markdown"])
@@ -12,14 +36,6 @@ const HTML_EXTS = new Set(["html", "htm"])
 
 function getExt(fileName: string): string {
   return fileName.split(".").pop()?.toLowerCase() ?? ""
-}
-
-function useSessionFileText(sessionId: string, path: string) {
-  return useQuery({
-    queryKey: ["session-file", sessionId, path],
-    queryFn: ({ signal }) =>
-      apiFetchText(`/api/sessions/${sessionId}/files/${encodeURIComponent(path)}`, { signal }),
-  })
 }
 
 /** Sort: figure.png first → explanation.md → mechanism.md → data.json → others */
@@ -95,7 +111,25 @@ function MarkdownCard({
   file,
   sessionId,
 }: { file: { path: string; fileName: string }; sessionId: string }) {
-  const { data: content, error } = useSessionFileText(sessionId, file.path)
+  const [content, setContent] = useState<string | null>(null)
+  const [error, setError] = useState(false)
+  const { contentRef, expanded, setExpanded, needsCollapse } = useCollapsible()
+
+  useEffect(() => {
+    setContent(null)
+    setError(false)
+    let cancelled = false
+    apiFetchText(`/api/sessions/${sessionId}/files/${encodeURIComponent(file.path)}`)
+      .then((text) => {
+        if (!cancelled) setContent(text)
+      })
+      .catch(() => {
+        if (!cancelled) setError(true)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [sessionId, file.path])
 
   return (
     <div className="overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
@@ -105,15 +139,34 @@ function MarkdownCard({
           {file.fileName}
         </span>
       </div>
-      <div className="px-4 py-3">
-        {error ? (
-          <span className="text-xs text-[hsl(var(--muted-foreground))]">无法加载文件内容</span>
-        ) : content == null ? (
-          <span className="text-xs text-[hsl(var(--muted-foreground))]">加载中...</span>
-        ) : (
-          <Streamdown className="prose prose-sm prose-invert max-w-none">{content}</Streamdown>
+      <div className="relative">
+        <div
+          ref={contentRef}
+          className="px-4 py-3 overflow-hidden transition-[max-height] duration-300"
+          style={needsCollapse && !expanded ? { maxHeight: COLLAPSED_HEIGHT } : undefined}
+        >
+          {error ? (
+            <span className="text-xs text-[hsl(var(--muted-foreground))]">无法加载文件内容</span>
+          ) : content == null ? (
+            <span className="text-xs text-[hsl(var(--muted-foreground))]">加载中...</span>
+          ) : (
+            <Streamdown className="prose prose-sm prose-invert max-w-none">{content}</Streamdown>
+          )}
+        </div>
+        {needsCollapse && !expanded && (
+          <div className="pointer-events-none absolute bottom-0 left-0 right-0 h-16 bg-gradient-to-t from-[hsl(var(--card))] to-transparent" />
         )}
       </div>
+      {needsCollapse && (
+        <button
+          type="button"
+          onClick={() => setExpanded(!expanded)}
+          className="flex w-full items-center justify-center gap-1 border-t border-[hsl(var(--border))] py-1.5 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+        >
+          {expanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+          {expanded ? "收起" : "展开全部"}
+        </button>
+      )}
     </div>
   )
 }
@@ -122,19 +175,31 @@ function JsonCard({
   file,
   sessionId,
 }: { file: { path: string; fileName: string }; sessionId: string }) {
-  const { data: content, error } = useQuery({
-    queryKey: ["session-file-json", sessionId, file.path],
-    queryFn: ({ signal }) =>
-      apiFetchText(`/api/sessions/${sessionId}/files/${encodeURIComponent(file.path)}`, {
-        signal,
-      }).then((text) => {
-        try {
-          return JSON.stringify(JSON.parse(text), null, 2)
-        } catch {
-          return text
+  const [content, setContent] = useState<string | null>(null)
+  const [error, setError] = useState(false)
+  const { contentRef, expanded, setExpanded, needsCollapse } = useCollapsible()
+
+  useEffect(() => {
+    setContent(null)
+    setError(false)
+    let cancelled = false
+    apiFetchText(`/api/sessions/${sessionId}/files/${encodeURIComponent(file.path)}`)
+      .then((text) => {
+        if (!cancelled) {
+          try {
+            setContent(JSON.stringify(JSON.parse(text), null, 2))
+          } catch {
+            setContent(text)
+          }
         }
-      }),
-  })
+      })
+      .catch(() => {
+        if (!cancelled) setError(true)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [sessionId, file.path])
 
   return (
     <div className="overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
@@ -144,17 +209,36 @@ function JsonCard({
           {file.fileName}
         </span>
       </div>
-      <div className="px-4 py-3">
-        {error ? (
-          <span className="text-xs text-[hsl(var(--muted-foreground))]">无法加载文件内容</span>
-        ) : content == null ? (
-          <span className="text-xs text-[hsl(var(--muted-foreground))]">加载中...</span>
-        ) : (
-          <pre className="overflow-auto rounded-lg bg-[hsl(var(--muted))] p-3 text-xs text-[hsl(var(--foreground))]">
-            {content}
-          </pre>
+      <div className="relative">
+        <div
+          ref={contentRef}
+          className="px-4 py-3 overflow-hidden transition-[max-height] duration-300"
+          style={needsCollapse && !expanded ? { maxHeight: COLLAPSED_HEIGHT } : undefined}
+        >
+          {error ? (
+            <span className="text-xs text-[hsl(var(--muted-foreground))]">无法加载文件内容</span>
+          ) : content == null ? (
+            <span className="text-xs text-[hsl(var(--muted-foreground))]">加载中...</span>
+          ) : (
+            <pre className="overflow-auto rounded-lg bg-[hsl(var(--muted))] p-3 text-xs text-[hsl(var(--foreground))]">
+              {content}
+            </pre>
+          )}
+        </div>
+        {needsCollapse && !expanded && (
+          <div className="pointer-events-none absolute bottom-0 left-0 right-0 h-16 bg-gradient-to-t from-[hsl(var(--card))] to-transparent" />
         )}
       </div>
+      {needsCollapse && (
+        <button
+          type="button"
+          onClick={() => setExpanded(!expanded)}
+          className="flex w-full items-center justify-center gap-1 border-t border-[hsl(var(--border))] py-1.5 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+        >
+          {expanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+          {expanded ? "收起" : "展开全部"}
+        </button>
+      )}
     </div>
   )
 }
