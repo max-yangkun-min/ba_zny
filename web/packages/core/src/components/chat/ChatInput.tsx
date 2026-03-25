@@ -399,8 +399,11 @@ export function ChatInput({
     setImageUrls((prev) => prev.filter((item) => item !== url))
   }
 
+  const isPlanning = mode === "planning"
+  const placeholder = isPlanning ? "规划进行中... 可输入补充需求或等待完成" : "输入消息..."
+
   return (
-    <div className="bg-[hsl(var(--background))] px-4 py-3">
+    <div className="bg-[hsl(var(--background))] px-5 py-3">
       <div className="mx-auto max-w-3xl">
         <div
           className="relative"
@@ -426,10 +429,16 @@ export function ChatInput({
           <div
             className={`overflow-hidden rounded-2xl border bg-[hsl(var(--card))] transition-colors ${
               dragging
-                ? "border-[hsl(var(--ring))]"
+                ? isPlanning
+                  ? "border-amber-400/60"
+                  : "border-emerald-400/60"
                 : isEditorFocused
-                  ? "border-[hsl(var(--ring))]"
-                  : "border-[hsl(var(--border))]"
+                  ? isPlanning
+                    ? "border-amber-400/60"
+                    : "border-emerald-400/60"
+                  : isPlanning
+                    ? "border-amber-400/30"
+                    : "border-[hsl(var(--border))]"
             }`}
           >
             {imageUrls.length > 0 && (
@@ -455,7 +464,7 @@ export function ChatInput({
             <div className="relative">
               {input.length === 0 && (
                 <div className="pointer-events-none absolute left-4 top-3 text-sm leading-relaxed text-[hsl(var(--muted-foreground))]">
-                  输入消息...
+                  {placeholder}
                 </div>
               )}
               <EditorContent editor={editor} />
@@ -488,13 +497,13 @@ export function ChatInput({
                   onClick={onToggleMode}
                   disabled={isStreaming}
                   className={`flex h-7 items-center gap-1 rounded-lg border px-2 text-[10px] transition-colors ${
-                    mode === "planning"
-                      ? "border-amber-500/50 bg-amber-500/10 text-amber-400"
-                      : "border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))]"
+                    isPlanning
+                      ? "border-amber-500/45 bg-amber-500 text-black"
+                      : "border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:border-amber-500/35 hover:text-[hsl(var(--foreground))]"
                   } disabled:opacity-50`}
                 >
                   <Lightbulb size={12} />
-                  <span>开启规划</span>
+                  <span>{isPlanning ? "规划中" : "开启规划"}</span>
                 </button>
                 <span className="text-[10px] text-[hsl(var(--muted-foreground))]">
                   Enter 发送 · Shift+Enter 换行 · / 调用技能 · @ 引用文件
@@ -515,7 +524,9 @@ export function ChatInput({
                   onClick={handleSubmit}
                   disabled={!input.trim() && imageUrls.length === 0}
                   aria-label="发送消息"
-                  className="flex h-7 w-7 items-center justify-center rounded-lg bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-80 disabled:opacity-25"
+                  className={`flex h-7 w-7 items-center justify-center rounded-lg text-black transition-opacity hover:opacity-80 disabled:opacity-25 ${
+                    isPlanning ? "bg-amber-400" : "bg-emerald-400"
+                  }`}
                 >
                   <Send size={13} />
                 </button>

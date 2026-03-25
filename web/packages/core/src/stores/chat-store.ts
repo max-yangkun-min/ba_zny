@@ -340,7 +340,7 @@ export const useChatStore = create<ChatState>()((set) => ({
   addPlanningMarker: (sessionId, kind) => {
     if (kind === "planning_enter" && _getActiveSessionId?.() === sessionId) {
       const ui = useUiStore.getState()
-      ui.setActiveRightTab("plan")
+      ui.setActiveRightTab("situation")
       if (ui.rightPanelCollapsed) {
         ui.toggleRightPanel()
       }

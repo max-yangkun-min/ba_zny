@@ -5,6 +5,13 @@ import type {
   MessageContentPart,
 } from "../schemas/message"
 
+const SYSTEM_REMINDER_PATTERN = /^<system-reminder>\s*[\s\S]*?\s*<\/system-reminder>$/i
+const LEGACY_FORK_CONTEXT_MARKERS = [
+  "父智能体在派生你之前已经完成了一些操作。",
+  "可通过 `read_file` 读取。",
+  "# 你的任务",
+]
+
 export function normalizeMessageContent(content: unknown): MessageContent {
   if (typeof content === "string") return content
   if (Array.isArray(content)) return content as MessageContentPart[]
@@ -17,6 +24,21 @@ export function getTextContent(content: MessageContent): string {
     .filter((part) => part.type === "text")
     .map((part) => part.text)
     .join("")
+}
+
+export function isSystemReminderText(text: string): boolean {
+  return SYSTEM_REMINDER_PATTERN.test(text.trim())
+}
+
+export function isLegacyForkContextText(text: string): boolean {
+  const normalized = text.trim()
+  return LEGACY_FORK_CONTEXT_MARKERS.every((marker) => normalized.includes(marker))
+}
+
+export function isHiddenInternalMessage(message: Pick<ChatMessage, "role" | "content">): boolean {
+  if (message.role !== "user") return false
+  const text = getTextContent(normalizeMessageContent(message.content))
+  return isSystemReminderText(text) || isLegacyForkContextText(text)
 }
 
 export function buildMessageContent(text: string, imageUrls: string[]): MessageContent {

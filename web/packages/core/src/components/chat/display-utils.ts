@@ -1,0 +1,298 @@
+import type { ChatMessage, ToolCallInfo } from "../../schemas/message"
+
+const TOOL_NAME_ALIASES: Record<string, string> = {
+  Bash: "Bash",
+  Read: "Read",
+  Write: "Write",
+  Edit: "Edit",
+  Agent: "Agent",
+  AskUserQuestion: "AskUserQuestion",
+  search_skills: "SearchSkills",
+  get_skill_content: "GetSkillContent",
+  list_skill_tools: "ListSkillTools",
+  run_skill_tool: "RunSkillTool",
+}
+
+const OUTPUT_TOOL_ICONS: Record<string, string> = {
+  Write: "📄",
+  Edit: "📝",
+  RunSkillTool: "📄",
+}
+
+const PRIORITY_FILE_KEYS = [
+  "file_path",
+  "output_file",
+  "output_path",
+  "path",
+  "filepath",
+  "target_file",
+  "destination",
+  "filename",
+]
+
+export type ToolTone = "emerald" | "blue" | "amber" | "red"
+
+export interface ToolSummaryTag {
+  key: string
+  label: string
+  tone: "emerald" | "blue"
+}
+
+function safeParseJson(value: string | null | undefined): unknown {
+  if (!value) return null
+  try {
+    return JSON.parse(value)
+  } catch {
+    return null
+  }
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value)
+}
+
+function findFileLikeValue(value: unknown, depth = 0): string | null {
+  if (depth > 3) return null
+  if (typeof value === "string") {
+    const trimmed = value.trim()
+    if (!trimmed) return null
+    if (trimmed.includes("/") || /\.[a-z0-9]{1,8}$/i.test(trimmed)) {
+      return trimmed
+    }
+    return null
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const found = findFileLikeValue(item, depth + 1)
+      if (found) return found
+    }
+    return null
+  }
+  if (isPlainObject(value)) {
+    for (const key of PRIORITY_FILE_KEYS) {
+      const direct = findFileLikeValue(value[key], depth + 1)
+      if (direct) return direct
+    }
+    for (const nested of Object.values(value)) {
+      const found = findFileLikeValue(nested, depth + 1)
+      if (found) return found
+    }
+  }
+  return null
+}
+
+export function formatToolName(name: string): string {
+  return TOOL_NAME_ALIASES[name] ?? name
+}
+
+export function getToolTone(status?: ToolCallInfo["status"]): ToolTone {
+  if (status === "error" || status === "cancelled") return "red"
+  if (status === "pending") return "blue"
+  return "emerald"
+}
+
+export function getToolStatusLabel(status?: ToolCallInfo["status"]): string {
+  if (status === "pending") return "运行中"
+  if (status === "error") return "错误"
+  if (status === "cancelled") return "已取消"
+  return "完成"
+}
+
+export function getAggregateToolTone(toolCalls: ToolCallInfo[]): ToolTone {
+  if (
+    toolCalls.some((toolCall) => toolCall.status === "error" || toolCall.status === "cancelled")
+  ) {
+    return "red"
+  }
+  if (toolCalls.some((toolCall) => toolCall.status === "pending")) {
+    return "blue"
+  }
+  return "emerald"
+}
+
+export function extractToolFilePath(toolCall: ToolCallInfo): string | null {
+  const formattedName = formatToolName(toolCall.name)
+  const argsValue = safeParseJson(toolCall.arguments)
+  const resultValue = safeParseJson(toolCall.result)
+
+  if (formattedName === "Write" || formattedName === "Edit") {
+    return findFileLikeValue(argsValue)
+  }
+  if (formattedName === "RunSkillTool") {
+    return findFileLikeValue(resultValue) ?? findFileLikeValue(argsValue)
+  }
+  return null
+}
+
+export function getToolOutputTag(toolCall: ToolCallInfo): ToolSummaryTag | null {
+  const toolName = formatToolName(toolCall.name)
+  const filePath = extractToolFilePath(toolCall)
+  const icon = OUTPUT_TOOL_ICONS[toolName]
+
+  if (!icon || !filePath) return null
+
+  return {
+    key: `${toolCall.id}-${filePath}`,
+    label: `${icon} ${filePath.split("/").pop() ?? filePath}`,
+    tone: "blue",
+  }
+}
+
+export function isSuccessfulToolCall(toolCall: ToolCallInfo): boolean {
+  if (toolCall.status === "error" || toolCall.status === "cancelled") return false
+  if (toolCall.status === "pending") return false
+  return toolCall.status === "done" || toolCall.result != null || toolCall.status == null
+}
+
+export function countSuccessfulToolCalls(toolCalls: ToolCallInfo[]): number {
+  return toolCalls.filter(isSuccessfulToolCall).length
+}
+
+export function countPendingToolCalls(toolCalls: ToolCallInfo[]): number {
+  return toolCalls.filter((toolCall) => toolCall.status === "pending").length
+}
+
+export function formatToolCallCount(count: number): string {
+  return `已执行 ${count} 次工具调用`
+}
+
+export function summarizeToolCalls(toolCalls: ToolCallInfo[]): ToolSummaryTag[] {
+  const outputTagMap = new Map<string, ToolSummaryTag>()
+  const counts = new Map<string, number>()
+
+  for (const toolCall of toolCalls.filter(isSuccessfulToolCall)) {
+    const label = formatToolName(toolCall.name)
+    const outputTag = getToolOutputTag(toolCall)
+    if (outputTag && label !== "FinishTask") {
+      const fileLabel = outputTag.label.replace(/^[^\s]+\s+/, "")
+      const existing = outputTagMap.get(fileLabel)
+      if (existing?.label.startsWith("📄")) {
+        continue
+      }
+      outputTagMap.set(fileLabel, {
+        ...outputTag,
+        key: fileLabel,
+        label:
+          formatToolName(toolCall.name) === "Write" || existing?.label.startsWith("📝")
+            ? `📄 ${fileLabel}`
+            : outputTag.label,
+      })
+      continue
+    }
+
+    if (label === "FinishTask") continue
+    counts.set(label, (counts.get(label) ?? 0) + 1)
+  }
+
+  const aggregatedCountTags: ToolSummaryTag[] = []
+  for (const [label, count] of counts.entries()) {
+    aggregatedCountTags.push({
+      key: `${label}-${count}`,
+      label: `${label} ×${count}`,
+      tone: "emerald",
+    })
+  }
+
+  const outputTags = [...outputTagMap.values()].sort((left, right) =>
+    left.label.localeCompare(right.label),
+  )
+  const sortedCountTags = aggregatedCountTags.sort((left, right) =>
+    left.label.localeCompare(right.label),
+  )
+  const merged = [...outputTags, ...sortedCountTags]
+
+  if (merged.length <= 5) return merged
+
+  return [
+    ...merged.slice(0, 5),
+    {
+      key: `overflow-${merged.length - 5}`,
+      label: `+${merged.length - 5} more`,
+      tone: "emerald",
+    },
+  ]
+}
+
+function getMessageText(message: ChatMessage): string {
+  if (typeof message.content === "string") return message.content
+  return message.content
+    .filter((part) => part.type === "text")
+    .map((part) => part.text)
+    .join("")
+}
+
+export function hasNaturalLanguageText(message: ChatMessage): boolean {
+  return getMessageText(message).trim().length > 0
+}
+
+export function findAnchorMessageIndex(messages: ChatMessage[]): number {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (hasNaturalLanguageText(messages[index])) {
+      return index
+    }
+  }
+  return Math.max(messages.length - 1, 0)
+}
+
+export function getCollapsedTurnSegments(messages: ChatMessage[]): {
+  anchorIndex: number
+  summaryMessages: ChatMessage[]
+  visibleMessages: ChatMessage[]
+} {
+  if (messages.length === 0) {
+    return { anchorIndex: 0, summaryMessages: [], visibleMessages: [] }
+  }
+
+  const anchorIndex = findAnchorMessageIndex(messages)
+  return {
+    anchorIndex,
+    summaryMessages: messages.slice(0, anchorIndex),
+    visibleMessages: messages.slice(anchorIndex),
+  }
+}
+
+export function getLatestPendingToolName(toolCalls: ToolCallInfo[]): string | null {
+  for (let index = toolCalls.length - 1; index >= 0; index -= 1) {
+    if (toolCalls[index].status === "pending") {
+      return formatToolName(toolCalls[index].name)
+    }
+  }
+  return null
+}
+
+export function getFinishTaskTitle(toolCalls: ToolCallInfo[]): string | null {
+  for (let index = toolCalls.length - 1; index >= 0; index -= 1) {
+    if (formatToolName(toolCalls[index].name) !== "FinishTask") continue
+    const args = safeParseJson(toolCalls[index].arguments)
+    if (!isPlainObject(args)) continue
+    const title = typeof args.title === "string" ? args.title.trim() : ""
+    if (title) return title
+  }
+  return null
+}
+
+export function getTextContentSegments(messages: ChatMessage[]): string[] {
+  return messages
+    .map((message) => {
+      if (typeof message.content === "string") return message.content
+      return message.content
+        .filter((part) => part.type === "text")
+        .map((part) => part.text)
+        .join("")
+    })
+    .map((text) => text.trim())
+    .filter(Boolean)
+}
+
+export function getLastTextSegment(messages: ChatMessage[]): string {
+  const texts = getTextContentSegments(messages)
+  return texts[texts.length - 1] ?? ""
+}
+
+export function countMessageLines(message: ChatMessage): number {
+  const text = typeof message.content === "string" ? message.content : ""
+  const reasoningLines = message.reasoning ? message.reasoning.split("\n").length : 0
+  const textLines = text.trim() ? text.trim().split("\n").length : 0
+  const toolLines = message.tool_calls?.length ?? 0
+  return reasoningLines + textLines + toolLines
+}

@@ -1,8 +1,12 @@
-import type { SkillDetail, SkillSummary } from "../schemas/skill"
+import type { SkillDetail, SkillStats, SkillSummary } from "../schemas/skill"
 import { apiFetch } from "./client"
 
 export async function listSkills(init?: RequestInit): Promise<SkillSummary[]> {
   return apiFetch("/api/skills", init)
+}
+
+export async function getSkillStats(sessionId: string, init?: RequestInit): Promise<SkillStats> {
+  return apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/skill-stats`, init)
 }
 
 export async function getSkill(skillName: string, init?: RequestInit): Promise<SkillDetail> {

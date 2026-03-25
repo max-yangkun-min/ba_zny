@@ -1,5 +1,11 @@
 import { type ChatMessage, getTextContent, groupMessagesByLoop } from "@agent/core"
-import { MessageBubble } from "@agent/core/chat"
+import {
+  AssistantTurnBlock,
+  ErrorMessageBlock,
+  UserMessageBubble,
+  isErrorMessage,
+  isUserMessage,
+} from "@agent/core/chat"
 import { ChevronDown } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { InView } from "react-intersection-observer"
@@ -9,6 +15,7 @@ import type { StepInfo } from "../store"
 import { useShipAttackStore } from "../store"
 
 interface Props {
+  sessionId?: string
   messages: ChatMessage[]
   stepRanges: StepMessageRange[]
   steps: StepInfo[]
@@ -27,6 +34,7 @@ interface Section {
 }
 
 export function SteppedMessageView({
+  sessionId,
   messages,
   stepRanges,
   steps,
@@ -152,17 +160,24 @@ export function SteppedMessageView({
                   <div className="flex flex-col gap-8">
                     {section.groups.map((group, gIdx) => (
                       <div key={group.root?.entry_id ?? `g-${gIdx}`} className="msg-animate">
-                        {group.root && (
-                          <MessageBubble
-                            message={group.root}
-                            isStreaming={false}
-                            onAnswer={onAnswer}
-                            sessionStatus={sessionStatus}
-                          />
-                        )}
+                        {group.root &&
+                          (group.root.role === "assistant" ? (
+                            <AssistantTurnBlock
+                              sessionId={sessionId ?? "ship-attack"}
+                              messages={[group.root]}
+                              isStreaming={false}
+                              onAnswer={onAnswer}
+                              sessionStatus={sessionStatus}
+                            />
+                          ) : isUserMessage(group.root) ? (
+                            <UserMessageBubble message={group.root} />
+                          ) : isErrorMessage(group.root) ? (
+                            <ErrorMessageBlock message={group.root} />
+                          ) : null)}
                         {group.childLoops.map((loop) => (
                           <LoopGroup
                             key={loop.loopName}
+                            sessionId={sessionId}
                             loopName={loop.loopName}
                             messages={loop.messages}
                             onAnswer={onAnswer}
@@ -179,17 +194,24 @@ export function SteppedMessageView({
 
           {isStreaming &&
             (streamingLoopName === "root" ? (
-              <MessageBubble
-                message={{
-                  role: "assistant",
-                  content: streamingText,
-                  ...(streamingReasoning ? { reasoning: streamingReasoning } : {}),
-                  loop_name: "root",
-                }}
+              <AssistantTurnBlock
+                sessionId={sessionId ?? "ship-attack"}
+                messages={[
+                  {
+                    role: "assistant",
+                    content: streamingText,
+                    ...(streamingReasoning ? { reasoning: streamingReasoning } : {}),
+                    loop_name: "root",
+                  },
+                ]}
                 isStreaming={true}
+                onAnswer={onAnswer}
+                sessionStatus={sessionStatus}
+                forceExpanded
               />
             ) : (
               <LoopGroup
+                sessionId={sessionId}
                 loopName={streamingLoopName}
                 messages={[
                   {
@@ -228,12 +250,14 @@ function SteppedScrollButton() {
 
 /** Inline LoopGroup — simplified copy of the one in MessageList (not exported). */
 function LoopGroup({
+  sessionId,
   loopName,
   messages,
   isStreaming = false,
   onAnswer,
   sessionStatus,
 }: {
+  sessionId?: string
   loopName: string
   messages: ChatMessage[]
   isStreaming?: boolean
@@ -261,13 +285,22 @@ function LoopGroup({
         <div className="border-t border-[hsl(var(--border))] px-3 py-3">
           <div className="flex flex-col gap-3">
             {messages.map((message, idx) => (
-              <MessageBubble
-                key={message.entry_id ?? `${loopName}-${message.timestamp}`}
-                message={message}
-                isStreaming={isStreaming && idx === messages.length - 1}
-                onAnswer={onAnswer}
-                sessionStatus={sessionStatus}
-              />
+              <div key={message.entry_id ?? `${loopName}-${message.timestamp}`}>
+                {message.role === "assistant" ? (
+                  <AssistantTurnBlock
+                    sessionId={sessionId ?? loopName}
+                    messages={[message]}
+                    isStreaming={isStreaming && idx === messages.length - 1}
+                    onAnswer={onAnswer}
+                    sessionStatus={sessionStatus}
+                    forceExpanded={isStreaming && idx === messages.length - 1}
+                  />
+                ) : isUserMessage(message) ? (
+                  <UserMessageBubble message={message} />
+                ) : isErrorMessage(message) ? (
+                  <ErrorMessageBlock message={message} />
+                ) : null}
+              </div>
             ))}
           </div>
         </div>

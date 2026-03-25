@@ -252,17 +252,18 @@ class AgentSocket {
       })
     })
 
-    s.on("bg:started", (data: { task_id: string; command: string }) => {
+    s.on("bg:started", (data: { task_id: string; command: string; description?: string }) => {
       if (!this.subscribedSession) return
       useBackgroundStore.getState().upsertTask(this.subscribedSession, {
         id: data.task_id,
         command: data.command,
+        description: data.description,
         status: "running",
         elapsed_seconds: 0,
       })
       useRuntimeStore.getState().addEvent(this.subscribedSession, {
         type: "bg:started",
-        title: `Background: ${data.task_id}`,
+        title: data.description || `Background: ${data.task_id}`,
         status: "running",
         detail: data.command,
       })

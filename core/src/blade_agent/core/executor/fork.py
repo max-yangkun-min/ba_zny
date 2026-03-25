@@ -32,6 +32,10 @@ if TYPE_CHECKING:
 _FILTERED_TOOLS = {"plan", "confirm_plan", "ExitPlanMode"}
 
 
+def _wrap_system_reminder(content: str) -> str:
+    return f"<system-reminder>\n{content}\n</system-reminder>"
+
+
 def _dump_tool_results_to_files(
     parent_history: list[dict[str, Any]],
     ctx_dir: Path,
@@ -305,8 +309,10 @@ def make_fork_impl(
         )
 
         # Build child messages
-        summary_msg = _build_summary_message(
-            prompt, plan_content, tool_summaries, skill_id=skill_id
+        summary_msg = _wrap_system_reminder(
+            _build_summary_message(
+                prompt, plan_content, tool_summaries, skill_id=skill_id
+            )
         )
 
         if skill_meta:

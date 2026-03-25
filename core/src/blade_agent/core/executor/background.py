@@ -23,6 +23,7 @@ class BgTaskStatus(str, Enum):
 class BgTask:
     id: str
     command: str
+    description: str = ""
     status: BgTaskStatus = BgTaskStatus.RUNNING
     output_lines: list[str] = field(default_factory=list)
     exit_code: int | None = None
@@ -43,7 +44,11 @@ class BackgroundManager:
         self._output_read: set[str] = set()  # task IDs whose output agent already read
 
     async def run(
-        self, command: str, task_id: str | None = None, cwd: str | None = None
+        self,
+        command: str,
+        description: str = "",
+        task_id: str | None = None,
+        cwd: str | None = None,
     ) -> str:
         """Start a background command. Returns task_id immediately."""
         self._counter += 1
@@ -59,6 +64,7 @@ class BackgroundManager:
         bg_task = BgTask(
             id=tid,
             command=command,
+            description=description,
             status=BgTaskStatus.RUNNING,
             started_at=time.monotonic(),
             _process=process,
@@ -105,10 +111,12 @@ class BackgroundManager:
         return {
             "id": task.id,
             "command": task.command,
+            "description": task.description,
             "status": task.status.value,
             "exit_code": task.exit_code,
             "elapsed_seconds": round(elapsed, 1),
             "output_lines_count": len(task.output_lines),
+            "output_preview": task.output_lines[-5:],
         }
 
     def get_output(self, task_id: str, tail: int = 50) -> str | None:

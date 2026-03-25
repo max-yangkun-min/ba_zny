@@ -1,7 +1,6 @@
 import { useSessionStore } from "@agent/core"
 import { ChatView } from "@agent/core/chat"
 import { MessageSquare } from "lucide-react"
-import { TaskPanel } from "../task/TaskPanel"
 
 export function CenterPanel() {
   const activeSessionId = useSessionStore((s) => s.activeSessionId)
@@ -24,7 +23,6 @@ export function CenterPanel() {
 
   return (
     <div className="flex h-full flex-col">
-      <TaskPanel key={activeSessionId} sessionId={activeSessionId} />
       <ChatView sessionId={activeSessionId} />
     </div>
   )

@@ -106,14 +106,8 @@ export function FileTree({ sessionId }: FileTreeProps) {
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--background))]">
-      <div className="border-b border-[hsl(var(--border))] px-3 py-2">
-        <div className="text-[11px] font-medium tracking-[0.12em] text-[hsl(var(--muted-foreground))] uppercase">
-          Workspace
-        </div>
-      </div>
-
-      <div className="min-h-0 flex-1 overflow-y-auto py-2">
+    <div className="flex h-full min-h-0 flex-col overflow-hidden">
+      <div className="min-h-0 flex-1 overflow-y-auto py-1">
         {rootLoading ? (
           <StatusRow icon={<Loader2 size={14} className="animate-spin" />} label="加载中..." />
         ) : rootError ? (
@@ -336,7 +330,7 @@ function EmptyState({
 }) {
   return (
     <div className="flex h-full min-h-[12rem] flex-col items-center justify-center gap-3 px-6 text-center">
-      <div className="flex h-10 w-10 items-center justify-center rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]">
+      <div className="flex h-10 w-10 items-center justify-center text-[hsl(var(--muted-foreground))]">
         {icon}
       </div>
       <div className="space-y-1">

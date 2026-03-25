@@ -41,7 +41,7 @@ export function PlanSummaryCard({
     if (rightPanelCollapsed) {
       toggleRightPanel()
     }
-    setActiveRightTab("plan")
+    setActiveRightTab("situation")
   }
 
   return (

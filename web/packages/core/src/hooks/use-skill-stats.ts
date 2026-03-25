@@ -1,0 +1,25 @@
+import { useQuery } from "@tanstack/react-query"
+import { getSkillStats } from "../api/skills"
+import type { SkillStats } from "../schemas/skill"
+
+const EMPTY_SKILL_STATS: SkillStats = {
+  loaded_skill_count: 0,
+  remote_connected: false,
+  remote_skill_count: 0,
+}
+
+export function useSkillStats(sessionId: string | null | undefined) {
+  const query = useQuery({
+    queryKey: ["skill-stats", sessionId],
+    queryFn: ({ signal }) => getSkillStats(sessionId!, { signal }),
+    enabled: Boolean(sessionId),
+    refetchInterval: 5000,
+  })
+
+  return {
+    data: query.data ?? EMPTY_SKILL_STATS,
+    loading: query.isLoading,
+    error: query.error,
+    refetch: query.refetch,
+  }
+}

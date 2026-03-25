@@ -199,6 +199,30 @@ class TestBuildUiContext:
         assert "planning q1" in message_contents
         assert "after planning" in message_contents
 
+    def test_subagent_ui_context_does_not_recurse_root_subagent_index(self, tmp_path):
+        session_dir = tmp_path / "test-session"
+        log = ConversationLog(session_dir)
+        log.create("test", "model", "intent")
+        log.append_message({"role": "user", "content": "root user"})
+
+        child = log.create_subagent("fork-agent-1", "agent")
+        child.append_message({"role": "assistant", "content": "subagent reply"})
+
+        reloaded = ConversationLog(session_dir)
+        assert reloaded.load() is True
+
+        child_log = reloaded.load_subagent("fork-agent-1")
+        assert child_log is not None
+        assert child_log.list_subagents() == []
+
+        ui = reloaded.build_ui_context(include_sub_loops=True)
+        contents = [
+            entry.get("content", "")
+            for entry in ui
+            if entry["kind"] == EntryKind.MESSAGE
+        ]
+        assert contents == ["root user", "subagent reply"]
+
 
 # ---------------------------------------------------------------------------
 # ConversationLog: persistence and reload

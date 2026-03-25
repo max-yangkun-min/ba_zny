@@ -219,6 +219,31 @@ class Engine:
             for skill in self._registry.all_unique()
         ]
 
+    def get_skill_stats(self, session_id: str | None = None) -> dict:
+        """Return skill status info for a session.
+
+        - loaded_skill_count: direct child directory count under
+          ``<session>/.agent/skills``.
+        - remote_skill_count: remote registry count reported by ``/health``.
+        """
+        loaded_skill_count = 0
+        if session_id:
+            skills_dir = self.get_session_sandbox(session_id) / ".agent" / "skills"
+            if skills_dir.exists() and skills_dir.is_dir():
+                loaded_skill_count = sum(
+                    1
+                    for child in skills_dir.iterdir()
+                    if child.is_dir() and not child.name.startswith(".")
+                )
+
+        remote_connected, remote_skill_count = self._registry.check_remote()
+
+        return {
+            "loaded_skill_count": loaded_skill_count,
+            "remote_connected": remote_connected,
+            "remote_skill_count": remote_skill_count,
+        }
+
     def get_skill(self, name: str) -> dict | None:
         try:
             meta = self._registry.get(name)

@@ -1,6 +1,6 @@
 import { useConfigStore } from "@/stores/config-store"
 import { useAuthStore, useSession } from "@agent/core"
-import { Check, Pencil, X, Zap } from "lucide-react"
+import { Check, FolderTree, Pencil, X } from "lucide-react"
 import { useState } from "react"
 import { SessionDetail } from "../session/SessionDetail"
 import { SessionDropdown } from "../session/SessionDropdown"
@@ -30,19 +30,16 @@ export function LeftPanel() {
   return (
     <div className="flex h-full flex-col bg-[hsl(var(--card))]">
       <div className="border-b px-3 py-3">
-        <div className="flex items-center gap-2">
-          <div className="flex h-6 w-6 items-center justify-center rounded-md bg-[hsl(var(--primary))]">
-            <Zap size={13} className="text-[hsl(var(--primary-foreground))]" fill="currentColor" />
-          </div>
-          <span className="text-sm font-semibold tracking-tight text-[hsl(var(--foreground))]">
-            Blade
-          </span>
+        <div className="mb-2 text-[10px] font-medium tracking-[0.18em] text-[hsl(var(--muted-foreground))] uppercase">
+          会话
         </div>
-      </div>
-      <div className="border-b px-3 py-3">
         <SessionDropdown />
       </div>
       <div className="min-h-0 flex-1 px-3 py-3">
+        <div className="mb-2 flex items-center gap-2 text-[10px] font-medium tracking-[0.18em] text-[hsl(var(--muted-foreground))] uppercase">
+          <FolderTree size={12} />
+          工作区
+        </div>
         <FileTree sessionId={activeSession?.id ?? null} />
       </div>
       {activeSession && (

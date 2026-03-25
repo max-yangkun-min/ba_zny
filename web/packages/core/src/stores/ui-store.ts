@@ -10,7 +10,7 @@ export interface PreviewTarget {
   oldContent?: string
 }
 
-export type ActiveRightTab = "background" | "skills" | "plan" | "preview"
+export type ActiveRightTab = "situation" | "preview"
 
 interface UiState {
   leftPanelSize: number
@@ -26,6 +26,7 @@ interface UiState {
 
   setLeftPanelSize: (size: number) => void
   setRightPanelSize: (size: number) => void
+  setLeftPanelCollapsed: (collapsed: boolean) => void
   toggleLeftPanel: () => void
   toggleRightPanel: () => void
   setActiveRightTab: (tab: ActiveRightTab) => void
@@ -47,13 +48,14 @@ export const useUiStore = create<UiState>()((set) => ({
   rightPanelSize: 25,
   leftPanelCollapsed: false,
   rightPanelCollapsed: false,
-  activeRightTab: "background",
+  activeRightTab: "situation",
   artifacts: [],
   activeArtifactIndex: -1,
   theme: "system",
 
   setLeftPanelSize: (size) => set({ leftPanelSize: size }),
   setRightPanelSize: (size) => set({ rightPanelSize: size }),
+  setLeftPanelCollapsed: (collapsed) => set({ leftPanelCollapsed: collapsed }),
   toggleLeftPanel: () => set((s) => ({ leftPanelCollapsed: !s.leftPanelCollapsed })),
   toggleRightPanel: () => set((s) => ({ rightPanelCollapsed: !s.rightPanelCollapsed })),
   setActiveRightTab: (tab) => set({ activeRightTab: tab }),

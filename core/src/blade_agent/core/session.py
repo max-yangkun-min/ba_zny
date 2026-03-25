@@ -209,6 +209,7 @@ class ConversationLog:
         # 确保使用绝对路径，避免 cwd 变化导致路径解析错误
         self._session_dir = Path(session_dir).resolve()
         self._agent_dir = self._session_dir / ".agent"
+        self._subagents_dir = self._agent_dir / "subagents"
         self._session_file = self._agent_dir / "session.jsonl"
         self.entries: list[dict[str, Any]] = []
         self.by_id: dict[str, dict[str, Any]] = {}
@@ -238,13 +239,13 @@ class ConversationLog:
 
     def create_subagent(self, agent_id: str, skill_name: str) -> ConversationLog:
         """Create a child JSONL under .agent/subagents/."""
-        subagents_dir = self._agent_dir / "subagents"
-        subagents_dir.mkdir(parents=True, exist_ok=True)
+        self._subagents_dir.mkdir(parents=True, exist_ok=True)
 
         child = ConversationLog.__new__(ConversationLog)
         child._session_dir = self._session_dir
         child._agent_dir = self._agent_dir
-        child._session_file = subagents_dir / f"agent-{agent_id}.jsonl"
+        child._subagents_dir = None
+        child._session_file = self._subagents_dir / f"agent-{agent_id}.jsonl"
         child.entries = []
         child.by_id = {}
         child.leaf_id = None
@@ -294,12 +295,13 @@ class ConversationLog:
         return True
 
     def load_subagent(self, agent_id: str) -> ConversationLog | None:
-        subagent_file = self._agent_dir / "subagents" / f"agent-{agent_id}.jsonl"
+        subagent_file = self._subagents_dir / f"agent-{agent_id}.jsonl"
         if not subagent_file.exists():
             return None
         child = ConversationLog.__new__(ConversationLog)
         child._session_dir = self._session_dir
         child._agent_dir = self._agent_dir
+        child._subagents_dir = None
         child._session_file = subagent_file
         child.entries = []
         child.by_id = {}
@@ -550,12 +552,11 @@ class ConversationLog:
         ]
 
     def list_subagents(self) -> list[str]:
-        subagents_dir = self._agent_dir / "subagents"
-        if not subagents_dir.exists():
+        if self._subagents_dir is None or not self._subagents_dir.exists():
             return []
         return [
             f.stem.removeprefix("agent-")
-            for f in sorted(subagents_dir.glob("agent-*.jsonl"))
+            for f in sorted(self._subagents_dir.glob("agent-*.jsonl"))
         ]
 
     # ---- internal ----

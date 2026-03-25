@@ -1,6 +1,6 @@
 import { create } from "zustand"
 import * as sessionsApi from "../api/sessions"
-import { normalizeMessageContent } from "../lib/chat"
+import { isHiddenInternalMessage, normalizeMessageContent } from "../lib/chat"
 import type { SessionInfo, SessionStatus } from "../schemas/session"
 import { type AgentLoopInfo, setChatStoreSessionAccessor, useChatStore } from "./chat-store"
 import { useTaskStore } from "./task-store"
@@ -142,6 +142,14 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
           if (HIDDEN_KINDS.has(kind ?? "")) return false
           // Keep planning marker entries; filter out tool messages
           if (PLANNING_KINDS.has(kind ?? "")) return true
+          if (
+            isHiddenInternalMessage({
+              role: (m.role as "user" | "assistant" | "tool" | "error") ?? "assistant",
+              content: normalizeMessageContent(m.content ?? ""),
+            })
+          ) {
+            return false
+          }
           return m.role !== "tool"
         })
         .map((m) => {
@@ -239,7 +247,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       // Guard: only apply if this session is still active (user may have switched)
       if (inferredMode === "planning" && get().activeSessionId === id) {
         const ui = useUiStore.getState()
-        ui.setActiveRightTab("plan")
+        ui.setActiveRightTab("situation")
         if (ui.rightPanelCollapsed) {
           ui.toggleRightPanel()
         }

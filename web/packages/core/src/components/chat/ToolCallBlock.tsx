@@ -5,59 +5,26 @@ import { cn } from "../../lib/utils"
 import type { ToolCallInfo } from "../../schemas/message"
 import { useSessionStore } from "../../stores/session-store"
 import { useUiStore } from "../../stores/ui-store"
-import { AgentLoopBlock } from "./AgentLoopBlock"
 import { AskUserQuestionBlock, parseAskUserQuestion } from "./AskUserQuestionBlock"
+import {
+  extractToolFilePath,
+  formatToolName,
+  getToolStatusLabel,
+  getToolTone,
+} from "./display-utils"
 
-const TOOL_NAME_MAP: Record<string, string> = {
-  Bash: "执行命令",
-  Read: "读取文件",
-  Write: "写入文件",
-  Edit: "编辑文件",
-  Agent: "调用技能",
-  AskUserQuestion: "提问用户",
-  TaskCreate: "创建任务",
-  TaskUpdate: "更新任务",
-  TaskList: "任务列表",
-  BgTaskOutput: "任务输出",
-  BgTaskStop: "停止任务",
-  plan: "生成计划",
-  sync_plan_task: "同步任务",
-}
-
-/** Tools that have a file_path in their arguments */
-const FILE_TOOLS = new Set(["Read", "Write", "Edit"])
-
-function displayToolName(name: string, argsStr?: string): string {
-  if (name === "Agent" && argsStr) {
-    try {
-      const args = JSON.parse(argsStr)
-      if (args.skill_id) return `选择了 ${args.skill_id} 技能`
-    } catch {}
-  }
-  return TOOL_NAME_MAP[name] ?? name
-}
-
-function extractFilePath(toolName: string, argsStr: string): string | null {
-  if (!FILE_TOOLS.has(toolName)) return null
-  try {
-    const args = JSON.parse(argsStr)
-    return args.file_path ?? null
-  } catch {
-    return null
-  }
-}
-
-function FilePathLink({ filePath }: { filePath: string }) {
-  const sessionId = useSessionStore((s) => s.activeSessionId)
+function FilePathLink({ filePath, sessionId }: { filePath: string; sessionId?: string }) {
+  const activeSessionId = useSessionStore((s) => s.activeSessionId)
   const pushArtifact = useUiStore((s) => s.pushArtifact)
+  const resolvedSessionId = sessionId ?? activeSessionId
 
   const fileName = filePath.split("/").pop() ?? filePath
 
   const handleClick = async () => {
-    if (!sessionId) return
+    if (!resolvedSessionId) return
     const ext = fileName.split(".").pop()?.toLowerCase() ?? ""
     const imgExts = ["png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "bmp"]
-    const fileUrl = `${getBaseUrl()}/api/sessions/${sessionId}/files/${encodeURIComponent(filePath)}`
+    const fileUrl = `${getBaseUrl()}/api/sessions/${resolvedSessionId}/files/${encodeURIComponent(filePath)}`
 
     // Image: open directly with API URL
     if (imgExts.includes(ext)) {
@@ -72,7 +39,7 @@ function FilePathLink({ filePath }: { filePath: string }) {
     // Text files: fetch content
     try {
       const content = await apiFetchText(
-        `/api/sessions/${sessionId}/files/${encodeURIComponent(filePath)}`,
+        `/api/sessions/${resolvedSessionId}/files/${encodeURIComponent(filePath)}`,
       )
       const mdExts = ["md", "markdown"]
       const htmlExts = ["html", "htm"]
@@ -104,17 +71,19 @@ interface Props {
   onAnswer?: (answer: string) => void
   answered?: boolean
   sessionId?: string
+  level?: 1 | 2
 }
 
-export function ToolCallBlock({ toolCall, onAnswer, answered, sessionId }: Props) {
+export function ToolCallBlock({
+  toolCall,
+  onAnswer,
+  answered,
+  sessionId: providedSessionId,
+  level = 1,
+}: Props) {
   const [expanded, setExpanded] = useState(toolCall.status === "error")
   const activeSessionId = useSessionStore((s) => s.activeSessionId)
-  const resolvedSessionId = sessionId ?? activeSessionId ?? ""
-
-  // Agent tool calls render as AgentLoopBlock
-  if (toolCall.name === "Agent" && resolvedSessionId) {
-    return <AgentLoopBlock toolCall={toolCall} sessionId={resolvedSessionId} />
-  }
+  const resolvedSessionId = providedSessionId ?? activeSessionId ?? undefined
 
   // Special rendering for AskUserQuestion
   if (toolCall.name === "AskUserQuestion" && toolCall.result) {
@@ -124,61 +93,73 @@ export function ToolCallBlock({ toolCall, onAnswer, answered, sessionId }: Props
     }
   }
 
-  const filePath = extractFilePath(toolCall.name, toolCall.arguments)
+  const filePath = extractToolFilePath(toolCall)
+  const tone = getToolTone(toolCall.status)
+  const displayName = formatToolName(toolCall.name)
+  const borderWidthClass = level === 2 ? "border-l-[2px]" : "border-l-[3px]"
+  const indentClass = level === 2 ? "ml-3" : "ml-4"
+  const toneClass =
+    tone === "red"
+      ? "border-l-red-500"
+      : tone === "amber"
+        ? "border-l-amber-400"
+        : tone === "blue"
+          ? "border-l-blue-500"
+          : "border-l-emerald-500"
 
-  const statusBadge =
+  const statusIcon =
     toolCall.status === "pending" ? (
-      <span className="flex items-center gap-1 rounded-full bg-[hsl(var(--muted))] px-2 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
-        <Loader2 size={10} className="animate-spin" />
-        <span>运行中</span>
-      </span>
-    ) : toolCall.status === "cancelled" ? (
-      <span className="flex items-center gap-1 rounded-full bg-amber-500/10 px-2 py-0.5 text-[10px] text-amber-300">
-        <X size={10} />
-        <span>已取消</span>
-      </span>
-    ) : toolCall.status === "error" ? (
-      <span className="flex items-center gap-1 rounded-full bg-[hsl(var(--destructive)/0.1)] px-2 py-0.5 text-[10px] text-[hsl(var(--destructive))]">
-        <X size={10} />
-        <span>错误</span>
-      </span>
+      <Loader2 size={11} className="animate-spin" />
+    ) : toolCall.status === "cancelled" || toolCall.status === "error" ? (
+      <X size={11} />
     ) : (
-      <span className="flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] text-emerald-400">
-        <Check size={10} />
-        <span>完成</span>
-      </span>
+      <Check size={11} />
     )
 
+  const statusTextClass =
+    tone === "red"
+      ? "text-red-300"
+      : tone === "amber"
+        ? "text-amber-300"
+        : tone === "blue"
+          ? "text-blue-300"
+          : "text-emerald-300"
+
   return (
-    <div className="ml-4 overflow-hidden rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] text-xs">
-      <button
-        type="button"
-        onClick={() => setExpanded(!expanded)}
-        className="flex w-full items-center gap-1.5 rounded-t-2xl px-3 py-2 text-left font-mono transition-colors hover:bg-[hsl(var(--accent))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
+    <div className={cn(indentClass, "text-xs")}>
+      <div
+        className={cn(borderWidthClass, toneClass, "flex items-center gap-2 px-3 py-2 font-mono")}
       >
-        <ChevronRight
-          size={11}
-          className={cn(
-            "text-[hsl(var(--muted-foreground))] transition-transform",
-            expanded && "rotate-90",
-          )}
-        />
-        {statusBadge}
-        <span className="font-medium text-[hsl(var(--primary))]">
-          {displayToolName(toolCall.name, toolCall.arguments)}
-        </span>
+        <button
+          type="button"
+          onClick={() => setExpanded(!expanded)}
+          className="flex min-w-0 flex-1 items-center gap-2 text-left transition-colors hover:bg-white/3 focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
+        >
+          <ChevronRight
+            size={11}
+            className={cn(
+              "shrink-0 text-[hsl(var(--muted-foreground))] transition-transform",
+              expanded && "rotate-90",
+            )}
+          />
+          <span className={cn("flex shrink-0 items-center gap-1 text-[10px]", statusTextClass)}>
+            {statusIcon}
+            <span>{getToolStatusLabel(toolCall.status)}</span>
+          </span>
+          <span className="truncate font-medium text-[hsl(var(--foreground))]">{displayName}</span>
+        </button>
         {filePath && (
-          <span className="ml-1 text-[hsl(var(--muted-foreground))]">
-            <FilePathLink filePath={filePath} />
+          <span className="min-w-0 shrink-0 text-[hsl(var(--muted-foreground))]">
+            <FilePathLink filePath={filePath} sessionId={resolvedSessionId} />
           </span>
         )}
-      </button>
+      </div>
       {expanded && (
-        <div className="border-t border-[hsl(var(--border))] px-3 py-2">
+        <div className="ml-4 mt-1 rounded-xl bg-[#0D0D12] px-3 py-3">
           <div className="mb-1 text-[10px] uppercase tracking-wider text-[hsl(var(--muted-foreground))]">
             参数
           </div>
-          <pre className="overflow-x-auto whitespace-pre-wrap rounded-md bg-[hsl(var(--muted))] p-2 font-mono text-[11px] text-[hsl(var(--foreground))]">
+          <pre className="overflow-x-auto whitespace-pre-wrap rounded-md bg-black/30 p-2 font-mono text-[11px] text-[hsl(var(--foreground))]">
             {formatArgs(toolCall.arguments)}
           </pre>
           {toolCall.result != null && (
@@ -191,18 +172,13 @@ export function ToolCallBlock({ toolCall, onAnswer, answered, sessionId }: Props
                   "overflow-x-auto whitespace-pre-wrap rounded-md p-2 font-mono text-[11px]",
                   toolCall.status === "error"
                     ? "bg-[hsl(var(--destructive)/0.05)] text-[hsl(var(--destructive))]"
-                    : "bg-[hsl(var(--muted))] text-[hsl(var(--foreground))]",
+                    : "bg-black/30 text-[hsl(var(--foreground))]",
                 )}
               >
                 {toolCall.result}
               </pre>
             </>
           )}
-        </div>
-      )}
-      {!expanded && toolCall.result != null && (
-        <div className="border-t border-[hsl(var(--border))] px-3 py-1.5 text-[hsl(var(--muted-foreground))] truncate">
-          {toolCall.result}
         </div>
       )}
     </div>

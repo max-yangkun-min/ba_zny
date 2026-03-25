@@ -8,6 +8,7 @@ export * as skillsApi from "./api/skills"
 export { agentSocket, getSocket, initSocket, setSocketBaseUrl } from "./api/socket"
 // Hooks
 export { useChat } from "./hooks/use-chat"
+export { useBackgroundTasks } from "./hooks/use-background-tasks"
 export { useSession } from "./hooks/use-session"
 export { useSkills } from "./hooks/use-skills"
 // Utilities

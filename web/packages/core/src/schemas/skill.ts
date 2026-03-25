@@ -7,6 +7,12 @@ export interface SkillSummary {
   local: boolean
 }
 
+export interface SkillStats {
+  loaded_skill_count: number
+  remote_connected: boolean
+  remote_skill_count: number
+}
+
 export interface SkillDetail extends SkillSummary {
   content: string
 }

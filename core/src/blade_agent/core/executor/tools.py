@@ -174,7 +174,9 @@ def make_bash_tools(
             return "错误: description 参数必填"
 
         if run_in_background:
-            tid = await bg_manager.run(command, cwd=cwd or None)
+            tid = await bg_manager.run(
+                command, description=description, cwd=cwd or None
+            )
             emit(
                 event_handler,
                 "bg:started",
