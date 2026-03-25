@@ -75,6 +75,7 @@ export function GlobalHeader() {
       </header>
 
       {settingsOpen && (
+        // biome-ignore lint/a11y/useKeyWithClickEvents: backdrop overlay, not interactive
         <div
           className="fixed inset-0 z-50 flex items-start justify-end bg-black/40 p-4"
           onClick={() => {
@@ -83,6 +84,7 @@ export function GlobalHeader() {
             }
           }}
         >
+          {/* biome-ignore lint/a11y/useKeyWithClickEvents: stop propagation on modal container */}
           <div
             className="mt-10 w-full max-w-sm rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-2xl"
             onClick={(event) => event.stopPropagation()}

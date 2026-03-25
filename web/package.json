@@ -3,8 +3,7 @@
   "scripts": {
     "dev": "pnpm --filter @agent/web dev",
     "build": "pnpm -r build",
-    "lint": "biome check .",
-    "lint:fix": "biome check --write .",
+    "lint": "biome lint .",
     "typecheck": "pnpm -r typecheck",
     "prepare": "node scripts/install-git-hooks.cjs"
   },

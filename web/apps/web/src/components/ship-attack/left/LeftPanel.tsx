@@ -75,7 +75,7 @@ export function LeftPanel() {
           useSessionStore.getState().setMode(targetId, localMode)
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
-          alert("创建对话失败: " + message)
+          alert(`创建对话失败: ${message}`)
           setCreating(false)
           return
         } finally {

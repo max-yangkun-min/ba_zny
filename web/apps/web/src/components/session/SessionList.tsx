@@ -14,7 +14,7 @@ export function SessionList({ sessions }: { sessions: SessionInfo[] }) {
       await createSession()
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
-      setError("创建对话失败: " + message)
+      setError(`创建对话失败: ${message}`)
       // Auto-hide error after 5 seconds
       setTimeout(() => setError(null), 5000)
     }

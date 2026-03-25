@@ -39,7 +39,7 @@ function CreateSessionView({ onCreated }: { onCreated: (id: string) => void }) {
       onCreated(id)
     } catch (err) {
       const message = err instanceof Error ? err.message : String(error)
-      setError("创建对话失败。"+message)
+      setError(`创建对话失败。${message}`)
       setLoading(false)
     }
   }

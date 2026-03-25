@@ -130,6 +130,7 @@ export function LicenseView() {
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-medium text-[hsl(var(--foreground))]">证书</h2>
             <button
+              type="button"
               onClick={handleValidate}
               disabled={validating || loading}
               className="flex items-center gap-1.5 rounded-lg bg-[hsl(var(--primary))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90 disabled:opacity-50"

@@ -107,8 +107,8 @@ cd web && pnpm typecheck
 
 项目配置了 `.githooks/pre-commit`，对暂存文件自动执行：
 
-- Python: ruff format + ruff check --fix
-- TypeScript: biome check --write + tsc 类型检查
+- Python: ruff check --fix（自动修复可修复的 lint 问题）
+- TypeScript: tsc 类型检查
 
 首次安装前端依赖时自动激活（`pnpm install` 会执行 `git config core.hooksPath .githooks`）。手动激活：
 

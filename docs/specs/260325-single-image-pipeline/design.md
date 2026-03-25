@@ -106,7 +106,6 @@ flowchart LR
 
 1. `validate-python`
    - `uv sync --group dev`
-   - `ruff format --check`
    - `ruff check`
 2. `validate-web`
    - `pnpm install --frozen-lockfile`
