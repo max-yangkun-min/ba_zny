@@ -19,7 +19,6 @@ function useCollapsible() {
 
   useEffect(() => {
     measure()
-    // Re-measure when images or fonts finish loading
     const observer = new ResizeObserver(measure)
     if (contentRef.current) observer.observe(contentRef.current)
     return () => observer.disconnect()
@@ -143,7 +142,7 @@ function MarkdownCard({
         <div
           ref={contentRef}
           className="px-4 py-3 overflow-hidden transition-[max-height] duration-300"
-          style={needsCollapse && !expanded ? { maxHeight: COLLAPSED_HEIGHT } : undefined}
+          style={!expanded ? { maxHeight: COLLAPSED_HEIGHT } : undefined}
         >
           {error ? (
             <span className="text-xs text-[hsl(var(--muted-foreground))]">无法加载文件内容</span>
@@ -213,7 +212,7 @@ function JsonCard({
         <div
           ref={contentRef}
           className="px-4 py-3 overflow-hidden transition-[max-height] duration-300"
-          style={needsCollapse && !expanded ? { maxHeight: COLLAPSED_HEIGHT } : undefined}
+          style={!expanded ? { maxHeight: COLLAPSED_HEIGHT } : undefined}
         >
           {error ? (
             <span className="text-xs text-[hsl(var(--muted-foreground))]">无法加载文件内容</span>

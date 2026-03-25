@@ -1,4 +1,4 @@
-import { Check, Circle, Clock, Loader2, X } from "lucide-react"
+import { Check, Circle, Loader2, X } from "lucide-react"
 import { useEffect, useRef } from "react"
 import type { TaskGroupStatus } from "../../task/task-hierarchy"
 import { useShipAttackStore } from "../store"
@@ -56,16 +56,14 @@ export function HorizontalStepBar() {
   }, [selectedStepIndex])
 
   if (steps.length === 0) {
-    return (
-      <div className="flex items-center justify-center px-4 py-2 text-[hsl(var(--muted-foreground))]">
-        <Clock size={12} className="mr-1.5 opacity-40" />
-        <span className="text-[11px]">等待执行流程</span>
-      </div>
-    )
+    return null
   }
 
   return (
-    <div ref={scrollRef} className="flex items-center gap-1.5 overflow-x-auto px-3 py-2 scrollbar-none">
+    <div
+      ref={scrollRef}
+      className="flex items-center gap-1.5 overflow-x-auto px-3 py-2 scrollbar-none"
+    >
       {steps.map((step, idx) => {
         const colors = STATUS_COLORS[step.status]
         const isSelected = selectedStepIndex === idx
