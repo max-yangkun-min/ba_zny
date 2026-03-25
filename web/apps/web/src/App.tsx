@@ -3,6 +3,7 @@ import { Route, Switch } from "wouter"
 import { AppShell } from "./components/layout/AppShell"
 import { ChatDevPage } from "./pages/ChatDevPage"
 import { EmbedView } from "./pages/EmbedView"
+import { LicenseView } from "./pages/LicenseView"
 import { LoginPage } from "./pages/LoginPage"
 import { PlanDevPage } from "./pages/PlanDevPage"
 import { ShipAttackPage } from "./pages/ShipAttackPage"
@@ -35,6 +36,7 @@ function MainApp() {
   return (
     <Switch>
       <Route path="/ship-attack" component={ShipAttackPage} />
+      <Route path="/license" component={LicenseView} />
       <Route component={AppShell} />
     </Switch>
   )

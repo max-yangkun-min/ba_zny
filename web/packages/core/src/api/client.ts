@@ -26,7 +26,14 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
   const res = await fetch(`${baseUrl}${path}`, { ...init, headers })
   if (!res.ok) {
     const body = await res.text()
-    throw new Error(`API ${res.status}: ${body}`)
+    let detail: string | undefined
+    try {
+      const errorData = JSON.parse(body)
+      detail = errorData.detail
+    } catch {
+      // Not JSON
+    }
+    throw new Error(detail || `API ${res.status}: ${body}`)
   }
   return res.json()
 }

@@ -9,6 +9,7 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel
 
 from blade_agent.server.deps import get_current_user_id, get_engine
+from blade_agent.services.license import check_license, is_license_check_enabled
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 
@@ -36,6 +37,12 @@ def list_sessions(user_id: str = Depends(get_current_user_id)):
 def create_session(
     body: CreateSessionRequest, user_id: str = Depends(get_current_user_id)
 ):
+    # Check license if enabled
+    if is_license_check_enabled():
+        result = check_license()
+        if not result["validate"]:
+            raise HTTPException(500, "License无效  " + result.get("message", ""))
+
     engine = get_engine()
     session_id = engine.create_session(body.intent, user_id=user_id)
     return {"session_id": session_id}
