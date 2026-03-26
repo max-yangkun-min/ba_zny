@@ -24,11 +24,44 @@
   --input: 222 12% 13%;
   --ring: 38 88% 60%;
   --radius: 0.4rem;
+  --sidebar: 222 20% 8%;
+  --sidebar-foreground: 210 18% 88%;
 
   /* Message bubble colors */
   --user-msg-bg: 38 22% 12%;
   --user-msg-fg: 38 65% 80%;
   --user-msg-border: 38 30% 19%;
+}
+
+/* Register CSS variables as Tailwind theme values (v4)
+   so classes like bg-background, text-muted-foreground work
+   in streamdown, ai-elements, and other third-party components */
+@theme inline {
+  --color-background: hsl(var(--background));
+  --color-foreground: hsl(var(--foreground));
+  --color-card: hsl(var(--card));
+  --color-card-foreground: hsl(var(--card-foreground));
+  --color-popover: hsl(var(--popover));
+  --color-popover-foreground: hsl(var(--popover-foreground));
+  --color-primary: hsl(var(--primary));
+  --color-primary-foreground: hsl(var(--primary-foreground));
+  --color-secondary: hsl(var(--secondary));
+  --color-secondary-foreground: hsl(var(--secondary-foreground));
+  --color-muted: hsl(var(--muted));
+  --color-muted-foreground: hsl(var(--muted-foreground));
+  --color-accent: hsl(var(--accent));
+  --color-accent-foreground: hsl(var(--accent-foreground));
+  --color-destructive: hsl(var(--destructive));
+  --color-destructive-foreground: hsl(var(--destructive-foreground));
+  --color-border: hsl(var(--border));
+  --color-input: hsl(var(--input));
+  --color-ring: hsl(var(--ring));
+  --color-sidebar: hsl(var(--sidebar));
+  --color-sidebar-foreground: hsl(var(--sidebar-foreground));
+  --radius-sm: calc(var(--radius) - 0.125rem);
+  --radius-md: var(--radius);
+  --radius-lg: calc(var(--radius) + 0.125rem);
+  --radius-xl: calc(var(--radius) + 0.25rem);
 }
 
 * {

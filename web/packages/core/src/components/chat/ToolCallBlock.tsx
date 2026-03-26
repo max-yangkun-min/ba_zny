@@ -8,7 +8,7 @@ import { useUiStore } from "../../stores/ui-store"
 import { AskUserQuestionBlock, parseAskUserQuestion } from "./AskUserQuestionBlock"
 import {
   extractToolFilePath,
-  formatToolName,
+  getToolDisplayLabel,
   getToolStatusLabel,
   getToolTone,
 } from "./display-utils"
@@ -95,7 +95,7 @@ export function ToolCallBlock({
 
   const filePath = extractToolFilePath(toolCall)
   const tone = getToolTone(toolCall.status)
-  const displayName = formatToolName(toolCall.name)
+  const displayName = getToolDisplayLabel(toolCall)
   const borderWidthClass = level === 2 ? "border-l-[2px]" : "border-l-[3px]"
   const indentClass = level === 2 ? "ml-3" : "ml-4"
   const toneClass =
@@ -128,7 +128,7 @@ export function ToolCallBlock({
   return (
     <div className={cn(indentClass, "text-xs")}>
       <div
-        className={cn(borderWidthClass, toneClass, "flex items-center gap-2 px-3 py-2 font-mono")}
+        className={cn(borderWidthClass, toneClass, "flex items-center gap-2 px-3 py-2")}
       >
         <button
           type="button"

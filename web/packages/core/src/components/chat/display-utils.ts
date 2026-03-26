@@ -13,10 +13,36 @@ const TOOL_NAME_ALIASES: Record<string, string> = {
   run_skill_tool: "RunSkillTool",
 }
 
+/** System tool Chinese display labels */
+const TOOL_DISPLAY_LABELS: Record<string, string> = {
+  Bash: "执行命令",
+  Read: "读取文件",
+  Write: "写入文件",
+  Edit: "编辑文件",
+  SearchSkills: "搜索技能",
+  GetSkillContent: "读取技能",
+  ListSkillTools: "查看工具列表",
+  RunSkillTool: "执行技能工具",
+  FinishTask: "任务完成",
+  ExitPlanMode: "提交计划",
+}
+
+/** Summary format: "动词 + N + 量词" style, e.g. "读取 4 个技能" */
+const TOOL_SUMMARY_TEMPLATES: Record<string, (n: number) => string> = {
+  Bash: (n) => `执行 ${n} 条命令`,
+  Read: (n) => `读取 ${n} 个文件`,
+  Write: (n) => `写入 ${n} 个文件`,
+  Edit: (n) => `编辑 ${n} 个文件`,
+  SearchSkills: (n) => `搜索 ${n} 次技能`,
+  GetSkillContent: (n) => `读取 ${n} 个技能`,
+  ListSkillTools: (n) => `查看 ${n} 个工具列表`,
+  RunSkillTool: (n) => `执行 ${n} 个技能工具`,
+  Agent: (n) => `调用 ${n} 个子智能体`,
+}
+
 const OUTPUT_TOOL_ICONS: Record<string, string> = {
   Write: "📄",
   Edit: "📝",
-  RunSkillTool: "📄",
 }
 
 const PRIORITY_FILE_KEYS = [
@@ -85,6 +111,50 @@ export function formatToolName(name: string): string {
   return TOOL_NAME_ALIASES[name] ?? name
 }
 
+/**
+ * Returns a context-aware Chinese display label for a tool call.
+ * Uses tool arguments to provide specific context (e.g., skill name, file path).
+ */
+export function getToolDisplayLabel(toolCall: ToolCallInfo): string {
+  const normalized = formatToolName(toolCall.name)
+  const args = safeParseJson(toolCall.arguments) as Record<string, unknown> | null
+
+  switch (normalized) {
+    case "RunSkillTool": {
+      // Prefer display_name from LLM (sourced from langchain metadata)
+      const displayName =
+        args && typeof args.display_name === "string" ? args.display_name : ""
+      if (displayName) return displayName
+      // Fall back to tool_name
+      const toolName = args && typeof args.tool_name === "string" ? args.tool_name : ""
+      if (toolName) return toolName
+      return TOOL_DISPLAY_LABELS.RunSkillTool ?? normalized
+    }
+    case "GetSkillContent": {
+      const skillName = args && typeof args.skill_name === "string" ? args.skill_name : ""
+      const base = TOOL_DISPLAY_LABELS.GetSkillContent ?? normalized
+      return skillName ? `${base}「${skillName}」` : base
+    }
+    case "SearchSkills": {
+      const query = args && typeof args.query === "string" ? args.query : ""
+      const base = TOOL_DISPLAY_LABELS.SearchSkills ?? normalized
+      return query ? `${base}「${query}」` : base
+    }
+    case "ListSkillTools": {
+      const skillId = args && typeof args.skill_id === "string" ? args.skill_id : ""
+      const base = TOOL_DISPLAY_LABELS.ListSkillTools ?? normalized
+      return skillId ? `${base}「${skillId}」` : base
+    }
+    case "FinishTask": {
+      const title = args && typeof args.title === "string" ? args.title : ""
+      const base = TOOL_DISPLAY_LABELS.FinishTask ?? normalized
+      return title ? `${base}：${title}` : base
+    }
+    default:
+      return TOOL_DISPLAY_LABELS[normalized] ?? normalized
+  }
+}
+
 export function getToolTone(status?: ToolCallInfo["status"]): ToolTone {
   if (status === "error" || status === "cancelled") return "red"
   if (status === "pending") return "blue"
@@ -113,13 +183,9 @@ export function getAggregateToolTone(toolCalls: ToolCallInfo[]): ToolTone {
 export function extractToolFilePath(toolCall: ToolCallInfo): string | null {
   const formattedName = formatToolName(toolCall.name)
   const argsValue = safeParseJson(toolCall.arguments)
-  const resultValue = safeParseJson(toolCall.result)
 
   if (formattedName === "Write" || formattedName === "Edit") {
     return findFileLikeValue(argsValue)
-  }
-  if (formattedName === "RunSkillTool") {
-    return findFileLikeValue(resultValue) ?? findFileLikeValue(argsValue)
   }
   return null
 }
@@ -161,9 +227,9 @@ export function summarizeToolCalls(toolCalls: ToolCallInfo[]): ToolSummaryTag[] 
   const counts = new Map<string, number>()
 
   for (const toolCall of toolCalls.filter(isSuccessfulToolCall)) {
-    const label = formatToolName(toolCall.name)
+    const normalized = formatToolName(toolCall.name)
     const outputTag = getToolOutputTag(toolCall)
-    if (outputTag && label !== "FinishTask") {
+    if (outputTag && normalized !== "FinishTask") {
       const fileLabel = outputTag.label.replace(/^[^\s]+\s+/, "")
       const existing = outputTagMap.get(fileLabel)
       if (existing?.label.startsWith("📄")) {
@@ -173,22 +239,24 @@ export function summarizeToolCalls(toolCalls: ToolCallInfo[]): ToolSummaryTag[] 
         ...outputTag,
         key: fileLabel,
         label:
-          formatToolName(toolCall.name) === "Write" || existing?.label.startsWith("📝")
+          normalized === "Write" || existing?.label.startsWith("📝")
             ? `📄 ${fileLabel}`
             : outputTag.label,
       })
       continue
     }
 
-    if (label === "FinishTask") continue
-    counts.set(label, (counts.get(label) ?? 0) + 1)
+    if (normalized === "FinishTask") continue
+    counts.set(normalized, (counts.get(normalized) ?? 0) + 1)
   }
 
   const aggregatedCountTags: ToolSummaryTag[] = []
-  for (const [label, count] of counts.entries()) {
+  for (const [normalized, count] of counts.entries()) {
+    const template = TOOL_SUMMARY_TEMPLATES[normalized]
+    const label = template ? template(count) : `${TOOL_DISPLAY_LABELS[normalized] ?? normalized} ×${count}`
     aggregatedCountTags.push({
-      key: `${label}-${count}`,
-      label: `${label} ×${count}`,
+      key: `${normalized}-${count}`,
+      label,
       tone: "emerald",
     })
   }
@@ -207,7 +275,7 @@ export function summarizeToolCalls(toolCalls: ToolCallInfo[]): ToolSummaryTag[] 
     ...merged.slice(0, 5),
     {
       key: `overflow-${merged.length - 5}`,
-      label: `+${merged.length - 5} more`,
+      label: `+${merged.length - 5} 更多`,
       tone: "emerald",
     },
   ]

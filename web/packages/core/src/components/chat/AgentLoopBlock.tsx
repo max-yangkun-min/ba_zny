@@ -3,6 +3,7 @@ import { useMemo, useState } from "react"
 import { cn } from "../../lib/utils"
 import type { ChatMessage, ToolCallInfo } from "../../schemas/message"
 import { useChatStore } from "../../stores/chat-store"
+import { Reasoning, ReasoningContent, ReasoningTrigger } from "../ai-elements/reasoning"
 import { MarkdownContent } from "../markdown/MarkdownContent"
 import { ToolCallBlock } from "./ToolCallBlock"
 import { type UserChatMessage, UserMessageBubble } from "./UserMessageBubble"
@@ -235,7 +236,12 @@ function ExpandedChildAssistantMessage({
 
   return (
     <div className="flex flex-col gap-2">
-      {message.reasoning && <ChildReasoningDisclosure reasoning={message.reasoning} />}
+      {message.reasoning && (
+        <Reasoning defaultOpen={false}>
+          <ReasoningTrigger />
+          <ReasoningContent>{message.reasoning}</ReasoningContent>
+        </Reasoning>
+      )}
       {text ? <ChildText text={text} isStreaming={isStreaming} /> : null}
       {!text && isStreaming && (
         <span className="pl-8 text-[12px] text-[hsl(var(--muted-foreground))]">正在生成...</span>
@@ -254,33 +260,6 @@ function ExpandedChildAssistantMessage({
               />
             ),
           )}
-        </div>
-      )}
-    </div>
-  )
-}
-
-function ChildReasoningDisclosure({ reasoning }: { reasoning: string }) {
-  const [open, setOpen] = useState(false)
-
-  return (
-    <div className="flex flex-col gap-1 pl-8">
-      <button
-        type="button"
-        onClick={() => setOpen((value) => !value)}
-        className="inline-flex w-fit items-center gap-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
-      >
-        <ChevronRight size={11} className={cn("transition-transform", open && "rotate-90")} />
-        <span>思考过程</span>
-      </button>
-      {open && (
-        <div className="border-l border-[hsl(var(--border))] pl-3 text-[11px] text-[hsl(var(--muted-foreground))]">
-          <MarkdownContent
-            className="prose prose-sm prose-invert max-w-none [&_li>p]:inline [&_p]:mb-2 [&_p:last-child]:mb-0"
-            controls={{ code: true }}
-          >
-            {reasoning}
-          </MarkdownContent>
         </div>
       )}
     </div>

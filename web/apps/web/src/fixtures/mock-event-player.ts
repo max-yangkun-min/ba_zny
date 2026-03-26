@@ -2,13 +2,17 @@
  * Plays a sequence of MockEvents into the Zustand stores,
  * simulating the Socket.IO event stream for UI development.
  */
-import { useChatStore } from "@agent/core"
+import { useChatStore, useSessionStore } from "@agent/core"
 import type { MockEvent } from "./chat-mock"
 
+/**
+ * @param speed - 播放速度倍率，默认 3（即所有间隔放大 3 倍）。值越大越慢。
+ */
 export function playEvents(
   sessionId: string,
   events: MockEvent[],
   signal?: AbortSignal,
+  speed = 3,
 ): Promise<void> {
   const store = useChatStore.getState
 
@@ -22,6 +26,7 @@ export function playEvents(
       }
 
       const event = events[idx++]
+      const gap = event.delay - (idx > 1 ? events[idx - 2].delay : 0)
 
       setTimeout(
         () => {
@@ -32,7 +37,7 @@ export function playEvents(
           dispatch(sessionId, event, store)
           next()
         },
-        event.delay - (idx > 1 ? events[idx - 2].delay : 0),
+        gap * speed,
       )
     }
 
@@ -110,6 +115,16 @@ function dispatch(sessionId: string, event: MockEvent, store: typeof useChatStor
 
     case "mark_interrupted":
       s.markInterrupted(sessionId)
+      break
+
+    case "planning_enter":
+      useSessionStore.getState().setMode(sessionId, "planning")
+      s.addPlanningMarker(sessionId, "planning_enter")
+      break
+
+    case "planning_exit":
+      useSessionStore.getState().setMode(sessionId, "executing")
+      s.addPlanningMarker(sessionId, "planning_exit")
       break
   }
 }

@@ -4,6 +4,7 @@ import { getSocket } from "../../api/socket"
 import { getImageParts } from "../../lib/chat"
 import { cn } from "../../lib/utils"
 import type { ChatMessage } from "../../schemas/message"
+import { Reasoning, ReasoningContent, ReasoningTrigger } from "../ai-elements/reasoning"
 import { CardContext, type CardContextValue } from "../card/CardContext"
 import { MarkdownContent } from "../markdown/MarkdownContent"
 import { AgentLoopBlock } from "./AgentLoopBlock"
@@ -78,7 +79,12 @@ export function AssistantTurnBlock({
           key={message.entry_id ?? `${message.timestamp ?? "assistant"}-${index}`}
           className="flex flex-col gap-3"
         >
-          {message.reasoning && <ReasoningDisclosure reasoning={message.reasoning} />}
+          {message.reasoning && (
+            <Reasoning isStreaming={isStreaming && index === messagesToRender.length - 1}>
+              <ReasoningTrigger />
+              <ReasoningContent>{message.reasoning}</ReasoningContent>
+            </Reasoning>
+          )}
           <AssistantMessageContent
             message={message}
             isStreaming={isStreaming && index === messagesToRender.length - 1}
@@ -196,33 +202,6 @@ function AssistantText({
       </CardContext.Provider>
       {isStreaming && (
         <span className="ml-0.5 inline-block h-[1em] w-[3px] animate-pulse rounded-sm bg-current opacity-60" />
-      )}
-    </div>
-  )
-}
-
-function ReasoningDisclosure({ reasoning }: { reasoning: string }) {
-  const [open, setOpen] = useState(false)
-
-  return (
-    <div className="flex flex-col gap-1">
-      <button
-        type="button"
-        onClick={() => setOpen((value) => !value)}
-        className="inline-flex w-fit items-center gap-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
-      >
-        <ChevronRight size={11} className={cn("transition-transform", open && "rotate-90")} />
-        <span>已深度思考</span>
-      </button>
-      {open && (
-        <div className="ml-4 border-l border-[hsl(var(--border))] pl-3 text-xs text-[hsl(var(--muted-foreground))]">
-          <MarkdownContent
-            className="prose prose-sm prose-invert max-w-none [&_li>p]:inline [&_p]:mb-3 [&_p:last-child]:mb-0"
-            controls={{ code: true }}
-          >
-            {reasoning}
-          </MarkdownContent>
-        </div>
       )}
     </div>
   )

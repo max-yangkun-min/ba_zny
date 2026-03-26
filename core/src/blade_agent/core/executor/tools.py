@@ -611,15 +611,17 @@ def make_builtin_tools(
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8")
         content_type = _infer_content_type(p)
-        emit(
-            event_handler,
-            "artifact:created",
-            session_id,
-            file_path=str(p),
-            content_type=content_type,
-            title=p.name,
-            content="" if _is_binary(content_type) else content,
-        )
+        # PLAN.yaml has a dedicated visualization — skip preview auto-open
+        if p.name != "PLAN.yaml":
+            emit(
+                event_handler,
+                "artifact:created",
+                session_id,
+                file_path=str(p),
+                content_type=content_type,
+                title=p.name,
+                content="" if _is_binary(content_type) else content,
+            )
         return f"已写入 {len(content)} 字符到 {p}"
 
     async def edit_impl(args: dict, _history: list) -> str:
@@ -1179,16 +1181,23 @@ def make_skill_tool_tools(
             )
 
         tool_count = len(tool_defs)
+        tools_list = []
+        for td in tool_defs:
+            tool_info: dict[str, Any] = {
+                "name": td.name,
+                "description": td.description,
+                "args_schema": td.parameters,
+            }
+            if td.display_name:
+                tool_info["display_name"] = td.display_name
+                # 注入显示名称到描述中，让 LLM 知道中文名
+                tool_info["description"] = (
+                    f"[显示名称: {td.display_name}] {td.description}"
+                )
+            tools_list.append(tool_info)
         result_obj: dict[str, Any] = {
             "skill_id": skill_id,
-            "tools": [
-                {
-                    "name": td.name,
-                    "description": td.description,
-                    "args_schema": td.parameters,
-                }
-                for td in tool_defs
-            ],
+            "tools": tools_list,
         }
         if tool_count > 0:
             result_obj["instruction"] = (
@@ -1296,6 +1305,7 @@ def make_skill_tool_tools(
             description=(
                 "执行技能中的某个工具，系统自动注入 session_dir。"
                 "使用前请先调用 ListSkillTools 查看可用工具和参数。"
+                "如果工具有 display_name，必须原样填写。"
             ),
             parameters={
                 "type": "object",
@@ -1307,6 +1317,13 @@ def make_skill_tool_tools(
                     "tool_name": {
                         "type": "string",
                         "description": "工具名称（从 ListSkillTools 结果中获取）",
+                    },
+                    "display_name": {
+                        "type": "string",
+                        "description": (
+                            "工具的中文显示名称"
+                            "（从 ListSkillTools 的 display_name 获取，如有则必填）"
+                        ),
                     },
                     "args": {
                         "type": "object",

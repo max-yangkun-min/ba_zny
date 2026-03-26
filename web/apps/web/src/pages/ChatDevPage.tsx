@@ -25,6 +25,14 @@ export function ChatDevPage() {
   const streamingReasoning = useChatStore((s) => s.streamingReasoning[MOCK_SESSION_ID] ?? "")
   const streamingLoopName = useChatStore((s) => s.streamingLoopName[MOCK_SESSION_ID] ?? "root")
   const activeScenarioDef = activeScenario ? mockScenarios[activeScenario] : null
+  // After planning scenarios complete playback, simulate "waiting_for_input" if ExitPlanMode was called
+  const isPlanningScenarioDone =
+    activeScenarioDef?.group === "planning" && !playing && !isStreaming
+  const sessionStatus = isPlanningScenarioDone ? "waiting_for_input" : isStreaming ? "running" : "idle"
+
+  const handleConfirmPlan = useCallback((action: "execute" | "revise", text?: string) => {
+    console.log("[ChatDev] onConfirmPlan:", action, text)
+  }, [])
 
   const play = useCallback(async (scenarioKey: string) => {
     // Abort any previous playback
@@ -131,6 +139,8 @@ export function ChatDevPage() {
           streamingReasoning={streamingReasoning}
           streamingLoopName={streamingLoopName}
           isStreaming={isStreaming}
+          sessionStatus={sessionStatus}
+          onConfirmPlan={handleConfirmPlan}
         />
       </div>
     </div>

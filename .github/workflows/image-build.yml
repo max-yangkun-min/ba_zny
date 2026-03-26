@@ -187,8 +187,17 @@ jobs:
                   "tag": "div",
                   "text": {
                     "tag": "lark_md",
-                    "content": "**启动命令：**\n\`\`\`\ndocker run --rm --platform linux/amd64 -p 8927:8927 \\\\\n  -e API_KEY=sk-******* \\\\\n  -e BASE_URL=******** \\\\\n  -e MODEL_ID=minimax/minimax-m2.5 \\\\\n  -e SKILL_REGISTRY_URL=http://host.docker.internal:8765 \\\\\n  ${image}:${tag}\n\`\`\`"
+                    "content": "**最简启动命令：**\n\`\`\`\ndocker run --rm --platform linux/amd64 -p 8927:8927 \\\\\n  -e API_KEY=sk-******* \\\\\n  -e BASE_URL=******** \\\\\n  -e MODEL_ID=minimax/minimax-m2.5 \\\\\n  -e SKILL_REGISTRY_URL=http://host.docker.internal:8765 \\\\\n  ${image}:${tag}\n\`\`\`"
                   }
+                },
+                {
+                  "tag": "note",
+                  "elements": [
+                    {
+                      "tag": "plain_text",
+                      "content": "⚠️ 以上为最简启动命令，未挂载持久化卷，重启后会话记录和工作区文件将丢失。"
+                    }
+                  ]
                 },
                 {
                   "tag": "action",

@@ -60,12 +60,14 @@ export type MockEvent =
     }
   | { delay: number; type: "error"; message: string }
   | { delay: number; type: "mark_interrupted" }
+  | { delay: number; type: "planning_enter" }
+  | { delay: number; type: "planning_exit" }
 
 export interface MockScenarioDefinition {
   key: string
   label: string
   description: string
-  group: "text" | "tools" | "agents"
+  group: "text" | "tools" | "agents" | "planning"
   events: MockEvent[]
 }
 
@@ -488,7 +490,7 @@ const scenarioAgentCompleted: MockScenarioDefinition = {
       "agent_done_run",
       0,
       "run_skill_tool",
-      { tool_name: "generate_situation_map", output_file: "战场态势图.png" },
+      { tool_name: "generate_situation_map", display_name: "生成态势图", output_file: "战场态势图.png" },
       "agent-done-loop",
     ),
     tool(
@@ -607,7 +609,7 @@ const scenarioAgentNoTextCompleted: MockScenarioDefinition = {
       "agent_silent_run",
       0,
       "run_skill_tool",
-      { tool_name: "analyze_enemy_forces", output_file: "敌情态势图.png" },
+      { tool_name: "analyze_enemy_forces", display_name: "分析敌方兵力", output_file: "敌情态势图.png" },
       "agent-silent-loop",
     ),
     tool(
@@ -726,14 +728,14 @@ const scenarioAgentRunning: MockScenarioDefinition = {
       "agent_running_run_2",
       0,
       "run_skill_tool",
-      { tool_name: "analyze_own_forces" },
+      { tool_name: "analyze_own_forces", display_name: "分析己方兵力" },
       "agent-running-loop",
     ),
     done(1560, {
       loopName: "agent-running-loop",
       content: "态势图工具仍未实现，继续分析己方兵力。",
       toolCalls: [
-        toolCall("agent_running_run_2", "run_skill_tool", { tool_name: "analyze_own_forces" }),
+        toolCall("agent_running_run_2", "run_skill_tool", { tool_name: "analyze_own_forces", display_name: "分析己方兵力" }),
       ],
     }),
     stop(1680),
@@ -769,7 +771,7 @@ const scenarioAgentInterrupted: MockScenarioDefinition = {
       "agent_interrupt_run",
       0,
       "run_skill_tool",
-      { tool_name: "collect_market_signals" },
+      { tool_name: "collect_market_signals", display_name: "收集市场信号" },
       "agent-interrupt-loop",
     ),
     done(920, {
@@ -784,6 +786,420 @@ const scenarioAgentInterrupted: MockScenarioDefinition = {
     error(1120, "用户中断了执行"),
     interrupted(1200),
     stop(1280),
+  ],
+}
+
+// ─── Planning mode helpers ─────────────────────────────────
+
+function planEnter(delay: number): MockEvent {
+  return { delay, type: "planning_enter" }
+}
+
+function planExit(delay: number): MockEvent {
+  return { delay, type: "planning_exit" }
+}
+
+const PLAN_YAML_FLEET = [
+  "title: 敌方舰队多轴打击方案",
+  "objective: 制定针对敌方舰队的水面战多轴饱和打击方案，涵盖态势分析、弱点识别、打击规划与对抗推演全流程",
+  "notes:",
+  "  - 本计划基于航母编队多轴反舰饱和打击技能框架",
+  "  - 整合敌弱点分析、火力支援计划和蓝方行动建模三大技能",
+  "steps:",
+  "  - label: 第一阶段：态势感知与威胁评估",
+  "    skill: 航母编队多轴反舰饱和打击",
+  "    children:",
+  "      - label: 1.1 态势感知",
+  "        skill: 航母编队多轴反舰饱和打击",
+  "      - label: 1.2 敌编队威胁评估",
+  "        skill: 航母编队多轴反舰饱和打击",
+  "      - label: 1.3 高价值目标识别",
+  "        skill: 敌弱点要害分析",
+  "  - label: 第二阶段：弱点分析与目标优先级",
+  "    skill: 敌弱点要害分析",
+  "    children:",
+  "      - label: 2.1 结构性与能力性弱点分析",
+  "        skill: 敌弱点要害分析",
+  "      - label: 2.2 打击优先级综合排序",
+  "        skill: 敌弱点要害分析",
+  "  - label: 第三阶段：航渡机动与阵型展开",
+  "    skill: 航母编队多轴反舰饱和打击",
+  "    children:",
+  "      - label: 3.1 航渡机动规划",
+  "        skill: 航母编队多轴反舰饱和打击",
+  "      - label: 3.2 多轴攻击阵型展开",
+  "        skill: 航母编队多轴反舰饱和打击",
+  "  - label: 第四阶段：火力打击规划",
+  "    skill: 火力支援计划",
+  "    children:",
+  "      - label: 4.1 打击目标清单构建",
+  "        skill: 火力支援计划",
+  "      - label: 4.2 武器-目标分配",
+  "        skill: 航母编队多轴反舰饱和打击",
+  "  - label: 第五阶段：对抗推演",
+  "    skill: 蓝方行动建模",
+  "    children:",
+  "      - label: 5.1 蓝方行动方案设计",
+  "        skill: 蓝方行动建模",
+  "      - label: 5.2 萨尔沃交换推演",
+  "        skill: 航母编队多轴反舰饱和打击",
+].join("\n")
+
+const PLAN_YAML_ONBOARDING = [
+  "title: 后端工程师入职环境开通",
+  "objective: 为 3 名后端工程师完成账号、权限与开发环境准备",
+  "steps:",
+  "  - label: IT环境开通 - 整体编排",
+  "    skill: IT环境开通",
+  "    children:",
+  "      - label: 账号开通 - 创建系统账号和权限分配",
+  "        skill: 账号开通",
+  "        children:",
+  "          - label: 收集3名后端工程师基本信息",
+  "          - label: 批量创建公司统一认证账号（LDAP/AD）",
+  "          - label: 分配标准后端工程师权限套餐",
+  "          - label: 将账号加入用户增长组",
+  "      - label: 开发环境配置",
+  "        skill: 开发环境配置",
+  "        children:",
+  "          - label: 代码仓库权限配置",
+  "          - label: CI/CD pipeline 权限配置",
+  "          - label: 本地开发工具链配置",
+  "          - label: 配置验证 - 环境就绪检查",
+  "notes:",
+  "  - 先执行账号开通，再执行开发环境配置",
+  "  - 入职日期为 2026-03-09，需提前完成全部准备",
+].join("\n")
+
+// ─── Planning scenarios ─────────────────────────────────
+
+/**
+ * 完整规划流程：search_skills → get_skill_content → Write PLAN.yaml → ExitPlanMode
+ * 验证三阶段可视化（技能发现 → 技能分析 → 计划生成）完整渲染
+ */
+const scenarioPlanFullFlow: MockScenarioDefinition = {
+  key: "plan_full_flow",
+  label: "完整规划流程",
+  description:
+    "验证 planning_enter/exit 标记、三阶段可视化（搜索→分析→计划树）、PlanSummaryCard 渲染。",
+  group: "planning",
+  events: [
+    user(0, "帮我规划 3 名后端工程师的入职流程"),
+    planEnter(80),
+    start(160),
+    // Turn 1: search skills
+    delta(240, "我来帮你规划入职流程。先搜索相关技能。\n"),
+    tool(360, "plan_search_1", 0, "search_skills", { query: "入职 账号开通 IT 环境配置" }),
+    done(480, {
+      content: "我来帮你规划入职流程。先搜索相关技能。\n",
+      toolCalls: [
+        toolCall("plan_search_1", "search_skills", { query: "入职 账号开通 IT 环境配置" }),
+      ],
+    }),
+    result(
+      600,
+      "plan_search_1",
+      "search_skills",
+      json([
+        { name: "IT环境开通", description: "为新员工执行 IT 入职开通流程" },
+        { name: "账号开通", description: "创建和管理系统账号，包括 LDAP/AD 账号" },
+        { name: "开发环境配置", description: "配置开发环境，包括代码仓库、CI/CD、工具链" },
+        { name: "权限审批", description: "处理系统权限的申请、审批和变更流程" },
+        { name: "VPN配置", description: "为员工配置 VPN 连接" },
+      ]),
+    ),
+    // Turn 2: get skill content
+    delta(720, ""),
+    tool(800, "plan_get_1", 0, "get_skill_content", { skill_name: "IT环境开通" }),
+    tool(880, "plan_get_2", 1, "get_skill_content", { skill_name: "账号开通" }),
+    tool(960, "plan_get_3", 2, "get_skill_content", { skill_name: "开发环境配置" }),
+    done(1080, {
+      content: "",
+      toolCalls: [
+        toolCall("plan_get_1", "get_skill_content", { skill_name: "IT环境开通" }),
+        toolCall("plan_get_2", "get_skill_content", { skill_name: "账号开通" }),
+        toolCall("plan_get_3", "get_skill_content", { skill_name: "开发环境配置" }),
+      ],
+    }),
+    result(
+      1200,
+      "plan_get_1",
+      "get_skill_content",
+      json({
+        name: "IT环境开通",
+        description: "为新员工执行 IT 入职开通流程",
+        content:
+          "# IT环境开通\n\n## 执行指南\n典型工作流：账号开通 → 开发环境配置\n\n引用技能：[[账号开通]]、[[开发环境配置]]",
+      }),
+    ),
+    result(
+      1280,
+      "plan_get_2",
+      "get_skill_content",
+      json({
+        name: "账号开通",
+        description: "创建和管理系统账号",
+        content:
+          "# 账号开通\n\n## 步骤\n1. 收集员工信息\n2. 创建 LDAP/AD 账号\n3. 分配权限套餐\n4. 加入部门组",
+      }),
+    ),
+    result(
+      1360,
+      "plan_get_3",
+      "get_skill_content",
+      json({
+        name: "开发环境配置",
+        description: "配置开发环境",
+        content:
+          "# 开发环境配置\n\n## 步骤\n1. 代码仓库权限\n2. CI/CD pipeline\n3. 本地工具链\n4. 环境就绪检查",
+      }),
+    ),
+    // Turn 3: write plan + exit
+    delta(1480, "基于技能分析，已制定入职计划。\n"),
+    tool(1600, "plan_write_1", 0, "Write", {
+      file_path: "PLAN.yaml",
+      content: PLAN_YAML_ONBOARDING,
+    }),
+    tool(1680, "plan_exit_1", 1, "ExitPlanMode", {}),
+    done(1800, {
+      content: "基于技能分析，已制定入职计划。\n",
+      toolCalls: [
+        toolCall("plan_write_1", "Write", {
+          file_path: "PLAN.yaml",
+          content: PLAN_YAML_ONBOARDING,
+        }),
+        toolCall("plan_exit_1", "ExitPlanMode", {}),
+      ],
+    }),
+    result(1920, "plan_write_1", "Write", "已写入 PLAN.yaml"),
+    result(
+      2000,
+      "plan_exit_1",
+      "ExitPlanMode",
+      json({ status: "awaiting_confirmation", plan: PLAN_YAML_ONBOARDING }),
+    ),
+    stop(2100),
+    planExit(2200),
+  ],
+}
+
+/**
+ * 模拟真实 session 的流程：跳过 search_skills，直接 GetSkillContent
+ * 这是自动搜索预填充后的实际行为，验证 Phase 1 缺失时的 UI 降级
+ */
+const scenarioPlanNoSearch: MockScenarioDefinition = {
+  key: "plan_no_search",
+  label: "无搜索直接规划",
+  description:
+    "验证跳过 search_skills 时，Phase 1（技能发现）如何降级显示，以及 get_skill_content 直接进入 Phase 2。",
+  group: "planning",
+  events: [
+    user(0, "帮我制定一个打击敌方舰队的多轴打击方案"),
+    planEnter(80),
+    start(160),
+    // Turn 1: directly fetch skills (auto-search pre-filled)
+    delta(240, "我来帮你制定打击方案。首先获取相关技能的详细内容。\n"),
+    tool(360, "nosearch_get_1", 0, "get_skill_content", {
+      skill_name: "航母编队多轴反舰饱和打击",
+    }),
+    tool(440, "nosearch_get_2", 1, "get_skill_content", { skill_name: "敌弱点要害分析" }),
+    tool(520, "nosearch_get_3", 2, "get_skill_content", { skill_name: "火力支援计划" }),
+    tool(600, "nosearch_get_4", 3, "get_skill_content", { skill_name: "蓝方行动建模" }),
+    done(720, {
+      content: "我来帮你制定打击方案。首先获取相关技能的详细内容。\n",
+      toolCalls: [
+        toolCall("nosearch_get_1", "get_skill_content", {
+          skill_name: "航母编队多轴反舰饱和打击",
+        }),
+        toolCall("nosearch_get_2", "get_skill_content", { skill_name: "敌弱点要害分析" }),
+        toolCall("nosearch_get_3", "get_skill_content", { skill_name: "火力支援计划" }),
+        toolCall("nosearch_get_4", "get_skill_content", { skill_name: "蓝方行动建模" }),
+      ],
+    }),
+    result(
+      840,
+      "nosearch_get_1",
+      "get_skill_content",
+      json({
+        name: "航母编队多轴反舰饱和打击",
+        description: "模拟航母编队对敌水面舰艇编队实施多方向同时到达饱和打击",
+        content:
+          "# 航母编队多轴反舰饱和打击\n\n## 概述\n9个步骤形成严格的计算链\n\n引用技能：[[敌弱点要害分析]]、[[火力支援计划]]",
+      }),
+    ),
+    result(
+      920,
+      "nosearch_get_2",
+      "get_skill_content",
+      json({
+        name: "敌弱点要害分析",
+        description: "分析敌方编队结构性和能力性弱点",
+        content: "# 敌弱点要害分析\n\n## 步骤\n1. 结构性弱点分析\n2. 能力性弱点分析\n3. 打击优先级排序",
+      }),
+    ),
+    result(
+      1000,
+      "nosearch_get_3",
+      "get_skill_content",
+      json({
+        name: "火力支援计划",
+        description: "制定火力支援计划",
+        content: "# 火力支援计划\n\n## 步骤\n1. 目标清单构建\n2. 武器-目标分配\n3. 时间窗口计算",
+      }),
+    ),
+    result(
+      1080,
+      "nosearch_get_4",
+      "get_skill_content",
+      json({
+        name: "蓝方行动建模",
+        description: "为红蓝对抗推演提供蓝方行动基准",
+        content: "# 蓝方行动建模\n\n## 步骤\n1. 蓝方行动方案设计\n2. 蓝方反应推演\n3. 行动组合矩阵构建",
+      }),
+    ),
+    // Turn 2: write plan + exit
+    delta(1200, "已获取技能内容，现在制定打击方案计划。\n"),
+    tool(1320, "nosearch_write_1", 0, "Write", {
+      file_path: "PLAN.yaml",
+      content: PLAN_YAML_FLEET,
+    }),
+    tool(1400, "nosearch_exit_1", 1, "ExitPlanMode", {}),
+    done(1520, {
+      content: "已获取技能内容，现在制定打击方案计划。\n",
+      toolCalls: [
+        toolCall("nosearch_write_1", "Write", {
+          file_path: "PLAN.yaml",
+          content: PLAN_YAML_FLEET,
+        }),
+        toolCall("nosearch_exit_1", "ExitPlanMode", {}),
+      ],
+    }),
+    result(1640, "nosearch_write_1", "Write", "已写入 PLAN.yaml"),
+    result(
+      1720,
+      "nosearch_exit_1",
+      "ExitPlanMode",
+      json({ status: "awaiting_confirmation", plan: PLAN_YAML_FLEET }),
+    ),
+    stop(1820),
+    planExit(1920),
+  ],
+}
+
+/**
+ * 模拟真实 session 工具名：GetSkillContent（大驼峰）而非 get_skill_content
+ * 验证前端解析器对工具名大小写的兼容性（当前已知 bug）
+ */
+const scenarioPlanRealToolNames: MockScenarioDefinition = {
+  key: "plan_real_tool_names",
+  label: "真实工具名（大驼峰）",
+  description:
+    "验证后端返回 GetSkillContent 而非 get_skill_content 时，解析器是否正常工作（已知 bug 复现）。",
+  group: "planning",
+  events: [
+    user(0, "帮我制定一个打击敌方舰队的多轴打击方案"),
+    planEnter(80),
+    start(160),
+    delta(240, "我来帮你制定打击方案。\n"),
+    tool(360, "real_get_1", 0, "GetSkillContent", {
+      skill_name: "航母编队多轴反舰饱和打击",
+    }),
+    tool(440, "real_get_2", 1, "GetSkillContent", { skill_name: "敌弱点要害分析" }),
+    done(560, {
+      content: "我来帮你制定打击方案。\n",
+      toolCalls: [
+        toolCall("real_get_1", "GetSkillContent", {
+          skill_name: "航母编队多轴反舰饱和打击",
+        }),
+        toolCall("real_get_2", "GetSkillContent", { skill_name: "敌弱点要害分析" }),
+      ],
+    }),
+    result(
+      680,
+      "real_get_1",
+      "GetSkillContent",
+      json({
+        name: "航母编队多轴反舰饱和打击",
+        description: "模拟航母编队多方向打击",
+        content: "# 航母编队多轴反舰饱和打击\n\n引用技能：[[敌弱点要害分析]]",
+      }),
+    ),
+    result(
+      760,
+      "real_get_2",
+      "GetSkillContent",
+      json({
+        name: "敌弱点要害分析",
+        description: "分析敌方弱点",
+        content: "# 敌弱点要害分析\n\n## 步骤\n1. 结构性弱点分析\n2. 打击优先级排序",
+      }),
+    ),
+    delta(880, "制定计划中。\n"),
+    tool(1000, "real_write_1", 0, "Write", {
+      file_path: "PLAN.yaml",
+      content: PLAN_YAML_FLEET,
+    }),
+    tool(1080, "real_exit_1", 1, "ExitPlanMode", {}),
+    done(1200, {
+      content: "制定计划中。\n",
+      toolCalls: [
+        toolCall("real_write_1", "Write", { file_path: "PLAN.yaml", content: PLAN_YAML_FLEET }),
+        toolCall("real_exit_1", "ExitPlanMode", {}),
+      ],
+    }),
+    result(1320, "real_write_1", "Write", "已写入 PLAN.yaml"),
+    result(
+      1400,
+      "real_exit_1",
+      "ExitPlanMode",
+      json({ status: "awaiting_confirmation", plan: PLAN_YAML_FLEET }),
+    ),
+    stop(1500),
+    planExit(1600),
+  ],
+}
+
+/**
+ * 规划流式进行中：planning_enter 后尚未 planning_exit
+ * 验证流式过程中规划可视化的实时更新
+ */
+const scenarioPlanStreaming: MockScenarioDefinition = {
+  key: "plan_streaming",
+  label: "规划进行中（流式）",
+  description:
+    "验证规划过程中 planning_enter 后持续流式输出时的可视化状态，未到 planning_exit。",
+  group: "planning",
+  events: [
+    user(0, "帮我规划入职流程"),
+    planEnter(80),
+    start(160),
+    delta(240, "我来帮你规划。先搜索技能。\n"),
+    tool(360, "stream_plan_search", 0, "search_skills", { query: "入职 IT 环境" }),
+    done(480, {
+      content: "我来帮你规划。先搜索技能。\n",
+      toolCalls: [
+        toolCall("stream_plan_search", "search_skills", { query: "入职 IT 环境" }),
+      ],
+    }),
+    result(
+      600,
+      "stream_plan_search",
+      "search_skills",
+      json([
+        { name: "IT环境开通", description: "为新员工执行 IT 入职开通流程" },
+        { name: "账号开通", description: "创建和管理系统账号" },
+        { name: "开发环境配置", description: "配置开发环境" },
+      ]),
+    ),
+    delta(720, "正在获取技能详细内容……\n"),
+    tool(840, "stream_plan_get_1", 0, "get_skill_content", { skill_name: "IT环境开通" }),
+    done(960, {
+      content: "正在获取技能详细内容……\n",
+      toolCalls: [
+        toolCall("stream_plan_get_1", "get_skill_content", { skill_name: "IT环境开通" }),
+      ],
+    }),
+    // No stop() and no planning_exit — stays in streaming planning state
   ],
 }
 
@@ -810,6 +1226,16 @@ export const mockScenarioGroups: MockScenarioGroup[] = [
       scenarioAgentNoTextCompleted,
       scenarioAgentRunning,
       scenarioAgentInterrupted,
+    ],
+  },
+  {
+    key: "planning",
+    label: "规划模式",
+    scenarios: [
+      scenarioPlanFullFlow,
+      scenarioPlanNoSearch,
+      scenarioPlanRealToolNames,
+      scenarioPlanStreaming,
     ],
   },
 ]

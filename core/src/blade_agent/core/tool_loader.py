@@ -23,6 +23,7 @@ class ToolDef:
     name: str
     description: str
     parameters: dict
+    display_name: str = ""  # 用户可见的中文名称（来自 metadata["display_name"]）
 
 
 def ensure_dirs_on_path(dirs: list[Path]) -> None:
@@ -131,11 +132,14 @@ class ToolLoader:
         defs = []
         for lc_tool in lc_tools:
             self._lc_registry[lc_tool.name] = lc_tool
+            metadata = getattr(lc_tool, "metadata", None) or {}
+            display_name = metadata.get("display_name", "")
             defs.append(
                 ToolDef(
                     name=lc_tool.name,
                     description=lc_tool.description.strip()[:800],
                     parameters=_extract_schema(lc_tool),
+                    display_name=display_name,
                 )
             )
 

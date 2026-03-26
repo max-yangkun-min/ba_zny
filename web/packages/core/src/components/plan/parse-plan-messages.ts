@@ -17,7 +17,9 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
   let intent = ""
   for (const msg of allMessages) {
     if (!msg.tool_calls) continue
-    const searchTc = msg.tool_calls.find((tc) => tc.name === "search_skills")
+    const searchTc = msg.tool_calls.find(
+      (tc) => tc.name === "search_skills" || tc.name === "SearchSkills",
+    )
     if (searchTc) {
       try {
         intent = JSON.parse(searchTc.arguments).query ?? ""
@@ -40,7 +42,7 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
   for (const msg of plannerMsgs) {
     if (!msg.tool_calls) continue
     for (const tc of msg.tool_calls) {
-      if (tc.name === "search_skills" && tc.result) {
+      if ((tc.name === "search_skills" || tc.name === "SearchSkills") && tc.result) {
         try {
           const results: { name: string; description: string }[] = JSON.parse(tc.result)
           for (const r of results) {
@@ -52,11 +54,20 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
           }
         } catch {}
       }
-      if (tc.name === "get_skill_content" && tc.result) {
+      if (
+        (tc.name === "get_skill_content" || tc.name === "GetSkillContent") &&
+        tc.result
+      ) {
         try {
           const data = JSON.parse(tc.result)
-          const existing = searchMap.get(data.name)
-          if (existing && !selectedSet.has(data.name)) {
+          if (!selectedSet.has(data.name)) {
+            let existing = searchMap.get(data.name)
+            if (!existing) {
+              // Skill fetched directly without prior search — auto-add to searchResults
+              existing = { name: data.name, description: data.description ?? "" }
+              searchMap.set(data.name, existing)
+              searchResults.push(existing)
+            }
             existing.content = data.content
             existing.references = extractRefs(data.content)
             selectedSkills.push(existing)

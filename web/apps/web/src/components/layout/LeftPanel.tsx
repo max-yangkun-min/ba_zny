@@ -16,12 +16,14 @@ export function LeftPanel() {
         </div>
         <SessionDropdown />
       </div>
-      <div className="min-h-0 flex-1 px-3 py-3">
-        <div className="mb-2 flex items-center gap-2 text-[10px] font-medium tracking-[0.18em] text-[hsl(var(--muted-foreground))] uppercase">
+      <div className="flex min-h-0 flex-1 flex-col px-3 py-3">
+        <div className="mb-2 flex shrink-0 items-center gap-2 text-[10px] font-medium tracking-[0.18em] text-[hsl(var(--muted-foreground))] uppercase">
           <FolderTree size={12} />
           工作区
         </div>
-        <FileTree sessionId={activeSession?.id ?? null} />
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <FileTree sessionId={activeSession?.id ?? null} />
+        </div>
       </div>
       {activeSession && (
         <div className="border-t">
