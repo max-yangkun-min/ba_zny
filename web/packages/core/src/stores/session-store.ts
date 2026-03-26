@@ -1,6 +1,7 @@
 import { create } from "zustand"
 import * as sessionsApi from "../api/sessions"
 import { isHiddenInternalMessage, normalizeMessageContent } from "../lib/chat"
+import { inferToolStatus } from "../schemas/message"
 import type { SessionInfo, SessionStatus } from "../schemas/session"
 import { type AgentLoopInfo, setChatStoreSessionAccessor, useChatStore } from "./chat-store"
 import { useTaskStore } from "./task-store"
@@ -203,11 +204,10 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
             if (tcIdx >= 0) {
               const resultStr =
                 typeof raw.content === "string" ? raw.content : JSON.stringify(raw.content)
-              const isCancelled = resultStr.includes('"Cancelled by user"')
               msg.tool_calls[tcIdx] = {
                 ...msg.tool_calls[tcIdx],
                 result: resultStr,
-                status: isCancelled ? "cancelled" : "done",
+                status: inferToolStatus(resultStr),
               }
               break
             }

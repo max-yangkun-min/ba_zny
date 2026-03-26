@@ -1,5 +1,6 @@
 import { create } from "zustand"
 import { normalizeMessageContent } from "../lib/chat"
+import { inferToolStatus } from "../schemas/message"
 import type { ChatMessage, MessageContent, ToolCallInfo } from "../schemas/message"
 import { useUiStore } from "./ui-store"
 
@@ -188,7 +189,11 @@ export const useChatStore = create<ChatState>()((set) => ({
           const tcIdx = msg.tool_calls.findIndex((tc) => tc.id === data.tool_call_id)
           if (tcIdx >= 0) {
             const updatedCalls = [...msg.tool_calls]
-            updatedCalls[tcIdx] = { ...updatedCalls[tcIdx], result: data.content, status: "done" }
+            updatedCalls[tcIdx] = {
+              ...updatedCalls[tcIdx],
+              result: data.content,
+              status: inferToolStatus(data.content),
+            }
             msgs[i] = { ...msg, tool_calls: updatedCalls }
             break
           }

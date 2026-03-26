@@ -21,6 +21,28 @@ export interface ToolCallInfo {
   status?: "pending" | "done" | "error" | "cancelled"
 }
 
+/** Derive tool status from the result content string. */
+export function inferToolStatus(
+  resultStr: string,
+): "done" | "error" | "cancelled" {
+  if (resultStr.includes('"Cancelled by user"')) return "cancelled"
+  try {
+    const parsed = JSON.parse(resultStr)
+    if (typeof parsed === "object" && parsed !== null) {
+      // Direct error: {"error": "..."}
+      if ("error" in parsed && parsed.error) return "error"
+      // RunSkillTool wraps output as {"result": {"error": "..."}, ...}
+      const nested = parsed.result
+      if (typeof nested === "object" && nested !== null && "error" in nested && nested.error) {
+        return "error"
+      }
+    }
+  } catch {
+    // not JSON, treat as success
+  }
+  return "done"
+}
+
 export interface ChatMessage {
   role: "user" | "assistant" | "tool" | "error"
   content: MessageContent

@@ -1218,7 +1218,8 @@ def make_skill_tool_tools(
         # Initialize progress tracking for this skill
         if skill_id not in _skill_progress:
             _skill_progress[skill_id] = {
-                "called": set(),
+                "succeeded": set(),
+                "failed": {},  # tool_name -> error message
                 "total": [td.name for td in tool_defs_for_progress],
             }
         progress = _skill_progress[skill_id]
@@ -1228,11 +1229,14 @@ def make_skill_tool_tools(
             tool_name, tool_args, session_dir=str(sandbox_root)
         )
 
-        # Only count as called if execution succeeded (no error in result)
         parsed_result = json.loads(result) if result.startswith(("{", "[")) else result
         is_error = isinstance(parsed_result, dict) and "error" in parsed_result
-        if not is_error:
-            progress["called"].add(tool_name)
+        if is_error and isinstance(parsed_result, dict):
+            progress["failed"][tool_name] = parsed_result["error"]
+            progress["succeeded"].discard(tool_name)
+        else:
+            progress["succeeded"].add(tool_name)
+            progress["failed"].pop(tool_name, None)
 
         result_obj: dict[str, Any] = {
             "skill_id": skill_id,
@@ -1242,17 +1246,29 @@ def make_skill_tool_tools(
 
         # Append progress info
         total = progress["total"]
-        called = progress["called"]
-        remaining = [t for t in total if t not in called]
-        if remaining:
+        succeeded = progress["succeeded"]
+        failed = progress["failed"]
+        not_called = [t for t in total if t not in succeeded and t not in failed]
+        n_ok = len(succeeded)
+        n_fail = len(failed)
+        n_total = len(total)
+
+        parts = [f"{skill_id}: {n_ok}/{n_total} 成功"]
+        if n_fail:
+            parts.append(f"{n_fail} 失败")
+        if not_called:
+            parts.append(f"未调用: {', '.join(not_called)}")
+            result_obj["progress"] = "。".join(parts) + "。请继续调用未调用的工具。"
+        elif n_fail:
+            fail_summary = "; ".join(
+                f"{t}: {e}" for t, e in failed.items()
+            )
             result_obj["progress"] = (
-                f"{skill_id}: 已调用 {len(called)}/{len(total)}。"
-                f"剩余: {', '.join(remaining)}。请继续调用。"
+                "。".join(parts) + f"。失败详情: {fail_summary}。"
+                "不要重试已失败的工具，直接调用 FinishTask 汇报结果。"
             )
         else:
-            result_obj["progress"] = (
-                f"{skill_id}: {len(called)}/{len(total)} 全部完成 ✅"
-            )
+            result_obj["progress"] = f"{skill_id}: {n_ok}/{n_total} 全部完成 ✅"
 
         return json.dumps(result_obj, ensure_ascii=False)
 
