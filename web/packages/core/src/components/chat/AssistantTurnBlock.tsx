@@ -1,8 +1,10 @@
 import { ChevronRight } from "lucide-react"
-import { useState } from "react"
+import { useCallback, useMemo, useState } from "react"
+import { getSocket } from "../../api/socket"
 import { getImageParts } from "../../lib/chat"
 import { cn } from "../../lib/utils"
 import type { ChatMessage } from "../../schemas/message"
+import { CardContext, type CardContextValue } from "../card/CardContext"
 import { MarkdownContent } from "../markdown/MarkdownContent"
 import { AgentLoopBlock } from "./AgentLoopBlock"
 import { ToolCallBlock } from "./ToolCallBlock"
@@ -80,6 +82,7 @@ export function AssistantTurnBlock({
           <AssistantMessageContent
             message={message}
             isStreaming={isStreaming && index === messagesToRender.length - 1}
+            sessionId={sessionId}
           />
 
           {message.tool_calls && message.tool_calls.length > 0 && (
@@ -109,9 +112,11 @@ export function AssistantTurnBlock({
 function AssistantMessageContent({
   message,
   isStreaming,
+  sessionId,
 }: {
   message: ChatMessage
   isStreaming: boolean
+  sessionId: string
 }) {
   const imageParts = getImageParts(message.content)
   const text =
@@ -141,7 +146,14 @@ function AssistantMessageContent({
           ))}
         </div>
       )}
-      {text ? <AssistantText text={text} isStreaming={isStreaming} /> : null}
+      {text ? (
+        <AssistantText
+          text={text}
+          isStreaming={isStreaming}
+          sessionId={sessionId}
+          messageId={message.entry_id}
+        />
+      ) : null}
       {!text && isStreaming && (
         <span className="text-sm text-[hsl(var(--muted-foreground))]">正在生成...</span>
       )}
@@ -149,15 +161,39 @@ function AssistantMessageContent({
   )
 }
 
-function AssistantText({ text, isStreaming }: { text: string; isStreaming: boolean }) {
+function AssistantText({
+  text,
+  isStreaming,
+  sessionId,
+  messageId,
+}: {
+  text: string
+  isStreaming: boolean
+  sessionId: string
+  messageId?: string
+}) {
+  const sendMessage = useCallback(
+    async (content: string) => {
+      getSocket().send(sessionId, content)
+    },
+    [sessionId],
+  )
+
+  const cardCtx = useMemo<CardContextValue>(
+    () => ({ sessionId, messageId, sendMessage }),
+    [sessionId, messageId, sendMessage],
+  )
+
   return (
     <div className="text-[15px] leading-8 text-[hsl(var(--foreground))]">
-      <MarkdownContent
-        className="prose prose-sm prose-invert max-w-none [&_li>p]:inline [&_p]:mb-3 [&_p:last-child]:mb-0"
-        controls={{ code: true }}
-      >
-        {text}
-      </MarkdownContent>
+      <CardContext.Provider value={cardCtx}>
+        <MarkdownContent
+          className="prose prose-sm prose-invert max-w-none [&_li>p]:inline [&_p]:mb-3 [&_p:last-child]:mb-0"
+          controls={{ code: true }}
+        >
+          {text}
+        </MarkdownContent>
+      </CardContext.Provider>
       {isStreaming && (
         <span className="ml-0.5 inline-block h-[1em] w-[3px] animate-pulse rounded-sm bg-current opacity-60" />
       )}

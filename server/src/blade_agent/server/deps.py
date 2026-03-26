@@ -51,3 +51,23 @@ def get_current_user_id(request: Request) -> str:
     if not payload:
         raise HTTPException(401, "Invalid auth token")
     return payload["sub"]
+
+
+def get_current_user_id_with_query_token(request: Request) -> str:
+    """Extract user_id from Authorization header or ``token`` query param.
+
+    The query param fallback is needed for binary file preview where the browser
+    loads resources via ``<img src>`` or ``<iframe src>`` and cannot attach
+    ``Authorization`` headers.
+    """
+    auth = request.headers.get("Authorization", "")
+    if auth.startswith("Bearer "):
+        token = auth[7:]
+    else:
+        token = request.query_params.get("token", "")
+    if not token:
+        raise HTTPException(401, "Missing auth token")
+    payload = verify_token(token)
+    if not payload:
+        raise HTTPException(401, "Invalid auth token")
+    return payload["sub"]

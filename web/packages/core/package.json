@@ -9,7 +9,8 @@
     ".": "./src/index.ts",
     "./api/licenses": "./src/api/licenses.ts",
     "./chat": "./src/components/chat/index.ts",
-    "./plan": "./src/components/plan/index.ts"
+    "./plan": "./src/components/plan/index.ts",
+    "./cards/register": "./src/components/card/register.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

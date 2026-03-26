@@ -2,11 +2,15 @@ import type { PreviewTarget } from "@agent/core"
 import { useUiStore } from "@agent/core"
 import { X } from "lucide-react"
 import { cn } from "../../lib/utils"
+import { CardPreview } from "./CardPreview"
 import { DiffPreview } from "./DiffPreview"
+import { DocxPreview } from "./DocxPreview"
 import { FilePreview } from "./FilePreview"
+import { HtmlPreview } from "./HtmlPreview"
 import { IframePreview } from "./IframePreview"
 import { ImagePreview } from "./ImagePreview"
 import { MarkdownPreview } from "./MarkdownPreview"
+import { PdfPreview } from "./PdfPreview"
 
 function PreviewContent({ target }: { target: PreviewTarget }) {
   switch (target.type) {
@@ -19,9 +23,13 @@ function PreviewContent({ target }: { target: PreviewTarget }) {
     case "url":
       return <IframePreview url={target.content} />
     case "html":
-      return <IframePreview html={target.content} />
+      return <HtmlPreview content={target.content} />
     case "pdf":
-      return <IframePreview url={target.content} />
+      return <PdfPreview url={target.content} title={target.title} />
+    case "docx":
+      return <DocxPreview src={target.content} />
+    case "card":
+      return <CardPreview content={target.content} />
     case "diff":
       return (
         <DiffPreview

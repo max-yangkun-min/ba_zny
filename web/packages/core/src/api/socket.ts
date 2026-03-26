@@ -3,13 +3,14 @@ import { contentPreview } from "../lib/chat"
 import type { MessageContent } from "../schemas/message"
 import { useAuthStore } from "../stores/auth-store"
 import { useBackgroundStore } from "../stores/background-store"
+import { useCardStateStore } from "../stores/card-state-store"
 import { useChatStore } from "../stores/chat-store"
 import { useRuntimeStore } from "../stores/runtime-store"
 import { setOnSessionChange, useSessionStore } from "../stores/session-store"
 import { useTaskStore } from "../stores/task-store"
 import type { PreviewTarget } from "../stores/ui-store"
 import { useUiStore } from "../stores/ui-store"
-import { getBaseUrl } from "./client"
+import { getAuthedUrl, getBaseUrl } from "./client"
 
 function normalizeSocketUrl(backendUrl: string) {
   const normalizedUrl = backendUrl.trim().replace(/\/$/, "")
@@ -326,14 +327,15 @@ class AgentSocket {
         html: "html",
         image: "image",
         pdf: "pdf",
+        docx: "docx",
       }
       const type = typeMap[data.content_type] ?? "file"
-      // For binary types (image/pdf), construct API URL instead of using content
+      // For binary types (image/pdf/docx), construct authed API URL
       let content = data.content
-      if (type === "image" || type === "pdf") {
+      if (type === "image" || type === "pdf" || type === "docx") {
         const sessionId = this.subscribedSession
         const encodedPath = encodeURIComponent(data.file_path)
-        content = `${getBaseUrl()}/api/sessions/${sessionId}/files/${encodedPath}`
+        content = getAuthedUrl(`/api/sessions/${sessionId}/files/${encodedPath}`)
       }
       const target: PreviewTarget = { type, content, title: data.title, key: data.file_path }
       useUiStore.getState().pushArtifact(target)
@@ -362,8 +364,9 @@ class AgentSocket {
       this.socket.emit("session:unsubscribe", { session_id: this.subscribedSession })
     }
     this.subscribedSession = sessionId
-    // Clear artifacts from previous session
+    // Clear artifacts and card states from previous session
     useUiStore.getState().clearArtifacts()
+    useCardStateStore.getState().clearAllStates()
     this.socket.emit("session:subscribe", { session_id: sessionId })
   }
 

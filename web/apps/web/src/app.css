@@ -132,6 +132,19 @@ body {
   margin: 0;
 }
 
+/* DOCX preview — ensure wrapper fills available width */
+.docx-wrapper {
+  width: 100% !important;
+  max-width: 100% !important;
+  display: flex;
+  justify-content: center;
+}
+
+.docx-wrapper > section {
+  width: 100% !important;
+  max-width: 100% !important;
+}
+
 .shimmer-text {
   background: linear-gradient(
     90deg,

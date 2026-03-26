@@ -1,4 +1,4 @@
-import { MarkdownContent, apiFetchText, getBaseUrl, useAuthStore, useUiStore } from "@agent/core"
+import { MarkdownContent, apiFetchText, getAuthedUrl, getBaseUrl, useAuthStore, useUiStore } from "@agent/core"
 import { useQuery } from "@tanstack/react-query"
 import { ChevronDown, ChevronUp, FileCode2, FileImage, FileJson, FileText } from "lucide-react"
 import { useCallback, useEffect, useRef, useState } from "react"
@@ -251,7 +251,7 @@ function GenericFileCard({
 
   const handleClick = async () => {
     const ext = getExt(file.fileName)
-    const fileUrl = `${getBaseUrl()}/api/sessions/${sessionId}/files/${encodeURIComponent(file.path)}`
+    const fileUrl = getAuthedUrl(`/api/sessions/${sessionId}/files/${encodeURIComponent(file.path)}`)
 
     if (PDF_EXTS.has(ext)) {
       pushArtifact({ type: "pdf", content: fileUrl, title: file.fileName, key: file.path })

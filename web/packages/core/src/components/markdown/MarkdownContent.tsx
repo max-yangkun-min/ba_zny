@@ -1,5 +1,6 @@
 import type { ComponentProps } from "react"
 import { Streamdown } from "streamdown"
+import { CardCodeBlock } from "../card/CardCodeBlock"
 
 type StreamdownProps = ComponentProps<typeof Streamdown>
 
@@ -20,6 +21,7 @@ export function MarkdownContent({ allowedTags, components, ...props }: Streamdow
         ...HIDDEN_SYSTEM_REMINDER_TAGS,
       }}
       components={{
+        code: CardCodeBlock,
         ...(components ?? {}),
         ...HIDDEN_SYSTEM_REMINDER_COMPONENTS,
       }}

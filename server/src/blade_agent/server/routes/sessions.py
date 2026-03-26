@@ -8,7 +8,11 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel
 
-from blade_agent.server.deps import get_current_user_id, get_engine
+from blade_agent.server.deps import (
+    get_current_user_id,
+    get_current_user_id_with_query_token,
+    get_engine,
+)
 from blade_agent.services.license import check_license, is_license_check_enabled
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
@@ -188,7 +192,9 @@ def list_dir(
 
 @router.get("/{session_id}/files/{file_path:path}")
 def read_file(
-    session_id: str, file_path: str, user_id: str = Depends(get_current_user_id)
+    session_id: str,
+    file_path: str,
+    user_id: str = Depends(get_current_user_id_with_query_token),
 ):
     """Read a file from a session's sandbox directory."""
     engine = get_engine()

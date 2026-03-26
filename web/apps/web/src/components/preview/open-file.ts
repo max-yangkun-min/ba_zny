@@ -1,7 +1,8 @@
 import type { PreviewTarget } from "@agent/core"
-import { apiFetchText, getBaseUrl } from "@agent/core"
+import { apiFetchText, getAuthedUrl } from "@agent/core"
 
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "bmp"])
+const DOCX_EXTS = new Set(["docx", "doc"])
 const MARKDOWN_EXTS = new Set(["md", "markdown"])
 const HTML_EXTS = new Set(["html", "htm"])
 
@@ -15,7 +16,7 @@ export async function openFileInPreview(
   shouldOpen: () => boolean = () => true,
 ): Promise<void> {
   const ext = fileName.split(".").pop()?.toLowerCase() ?? ""
-  const fileUrl = `${getBaseUrl()}/api/sessions/${sessionId}/files/${encodeURIComponent(filePath)}`
+  const fileUrl = getAuthedUrl(`/api/sessions/${sessionId}/files/${encodeURIComponent(filePath)}`)
 
   if (IMAGE_EXTS.has(ext)) {
     if (!shouldOpen()) return
@@ -26,6 +27,12 @@ export async function openFileInPreview(
   if (ext === "pdf") {
     if (!shouldOpen()) return
     pushArtifact({ type: "pdf", content: fileUrl, title: fileName, key: filePath })
+    return
+  }
+
+  if (DOCX_EXTS.has(ext)) {
+    if (!shouldOpen()) return
+    pushArtifact({ type: "docx", content: fileUrl, title: fileName, key: filePath })
     return
   }
 

@@ -353,6 +353,8 @@ _BINARY_EXTS = frozenset(
     _IMAGE_EXTS
     | {
         ".pdf",
+        ".docx",
+        ".doc",
         ".zip",
         ".tar",
         ".gz",
@@ -397,6 +399,8 @@ def _infer_content_type(file_path: Path) -> str:
         return "image"
     if ext == ".pdf":
         return "pdf"
+    if ext in (".docx", ".doc"):
+        return "docx"
     if ext in (".md", ".markdown"):
         return "markdown"
     if ext in (".html", ".htm"):
@@ -405,7 +409,7 @@ def _infer_content_type(file_path: Path) -> str:
 
 
 def _is_binary(content_type: str) -> bool:
-    return content_type in ("image", "pdf")
+    return content_type in ("image", "pdf", "docx")
 
 
 _UTF_BOMS = (

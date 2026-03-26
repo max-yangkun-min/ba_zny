@@ -1,6 +1,6 @@
 import { Check, ChevronRight, Loader2, X } from "lucide-react"
 import { useState } from "react"
-import { apiFetchText, getBaseUrl } from "../../api/client"
+import { apiFetchText, getAuthedUrl } from "../../api/client"
 import { cn } from "../../lib/utils"
 import type { ToolCallInfo } from "../../schemas/message"
 import { useSessionStore } from "../../stores/session-store"
@@ -24,7 +24,7 @@ function FilePathLink({ filePath, sessionId }: { filePath: string; sessionId?: s
     if (!resolvedSessionId) return
     const ext = fileName.split(".").pop()?.toLowerCase() ?? ""
     const imgExts = ["png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "bmp"]
-    const fileUrl = `${getBaseUrl()}/api/sessions/${resolvedSessionId}/files/${encodeURIComponent(filePath)}`
+    const fileUrl = getAuthedUrl(`/api/sessions/${resolvedSessionId}/files/${encodeURIComponent(filePath)}`)
 
     // Image: open directly with API URL
     if (imgExts.includes(ext)) {

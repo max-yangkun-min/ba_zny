@@ -2,7 +2,14 @@
 
 export * as authApi from "./api/auth"
 // API
-export { apiFetch, apiFetchText, configureClient, getBaseUrl, setBaseUrl } from "./api/client"
+export {
+  apiFetch,
+  apiFetchText,
+  configureClient,
+  getAuthedUrl,
+  getBaseUrl,
+  setBaseUrl,
+} from "./api/client"
 export * as licensesApi from "./api/licenses"
 export * as sessionsApi from "./api/sessions"
 export * as skillsApi from "./api/skills"
@@ -37,6 +44,12 @@ export type {
 export { SessionInfo, SessionStatus } from "./schemas/session"
 export type { SkillDetail, SkillSummary } from "./schemas/skill"
 export { Task, TaskStatus } from "./schemas/task"
+// Card system
+export { cardRegistry, CardJSON } from "./lib/card-registry"
+export type { Card, CardComponent, CardComponentProps } from "./lib/card-registry"
+export { CardContext, useCardContext } from "./components/card/CardContext"
+export { useCardStateStore } from "./stores/card-state-store"
+export { useCardState } from "./hooks/use-card-state"
 // Stores
 export { useAuthStore } from "./stores/auth-store"
 export { useBackgroundStore } from "./stores/background-store"

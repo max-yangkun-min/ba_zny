@@ -14,6 +14,17 @@ export function getBaseUrl(): string {
   return baseUrl
 }
 
+/**
+ * Build a full API URL with the auth token as a query parameter.
+ * Used for binary file URLs that are loaded via `<img src>`, `<iframe src>`,
+ * or `fetch()` where custom Authorization headers cannot be attached.
+ */
+export function getAuthedUrl(path: string): string {
+  const token = useAuthStore.getState().token
+  const url = `${baseUrl}${path}`
+  return token ? `${url}${url.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}` : url
+}
+
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const token = useAuthStore.getState().token
   const headers: Record<string, string> = {
