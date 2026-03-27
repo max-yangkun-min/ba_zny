@@ -68,6 +68,8 @@ const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
 })
 
+;(globalThis as { __agentQueryClient?: QueryClient }).__agentQueryClient = queryClient
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>

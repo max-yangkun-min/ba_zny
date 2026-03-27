@@ -10,7 +10,17 @@ import { setOnSessionChange, useSessionStore } from "../stores/session-store"
 import { useTaskStore } from "../stores/task-store"
 import type { PreviewTarget } from "../stores/ui-store"
 import { useUiStore } from "../stores/ui-store"
-import { getAuthedUrl, getBaseUrl } from "./client"
+import { getAuthedUrl } from "./client"
+
+type QueryClientLike = {
+  invalidateQueries: (options: { queryKey: readonly unknown[] }) => Promise<unknown>
+}
+
+function invalidateSessionCheckpoints(sessionId: string) {
+  const queryClient = (globalThis as { __agentQueryClient?: QueryClientLike }).__agentQueryClient
+  if (!queryClient) return
+  void queryClient.invalidateQueries({ queryKey: ["checkpoints", sessionId] })
+}
 
 function normalizeSocketUrl(backendUrl: string) {
   const normalizedUrl = backendUrl.trim().replace(/\/$/, "")
@@ -298,18 +308,20 @@ class AgentSocket {
 
     s.on("session:rewind", (data: { checkpoint_id: string }) => {
       if (!this.subscribedSession) return
+      const sessionId = this.subscribedSession
       // Clear mode so history reload can re-infer it
       const { modes, ...rest } = useSessionStore.getState()
-      const { [this.subscribedSession]: _, ...restModes } = modes
+      const { [sessionId]: _, ...restModes } = modes
       useSessionStore.setState({ ...rest, modes: restModes })
       // Re-load session state
-      useSessionStore.getState().setActiveSession(this.subscribedSession)
-      useRuntimeStore.getState().addEvent(this.subscribedSession, {
+      useSessionStore.getState().setActiveSession(sessionId)
+      useRuntimeStore.getState().addEvent(sessionId, {
         type: "session:rewind",
         title: "Conversation rewound",
         status: "info",
         detail: data.checkpoint_id,
       })
+      invalidateSessionCheckpoints(sessionId)
     })
 
     const handleArtifact = (data: {

@@ -6,7 +6,7 @@ import {
   exitSuggestion,
 } from "@tiptap/suggestion"
 import { ImagePlus, Lightbulb, Send, Square, X } from "lucide-react"
-import { useEffectEvent, useRef, useState } from "react"
+import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { useSkills } from "../../hooks/use-skills"
 import { buildMessageContent, transformSlashCommand } from "../../lib/chat"
@@ -117,6 +117,10 @@ export function ChatInput({
   const { data: skills } = useSkills()
   const editorRef = useRef<TiptapEditor | null>(null)
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
+  const rewindDraft = useSessionStore((state) =>
+    activeSessionId ? state.rewindDrafts[activeSessionId] : undefined,
+  )
+  const setRewindDraft = useSessionStore((state) => state.setRewindDraft)
   const getSessionId = useEffectEvent(() => activeSessionId)
 
   const slashMatch = input.match(/^\/(\S*)$/)
@@ -374,6 +378,21 @@ export function ChatInput({
       },
     },
   })
+
+  useEffect(() => {
+    if (!editor || !activeSessionId || rewindDraft == null) {
+      return
+    }
+
+    editor.commands.clearContent()
+    if (rewindDraft) {
+      editor.commands.insertContent({ type: "text", text: rewindDraft })
+    }
+    editor.commands.focus("end")
+    setActiveSkill(null)
+    setSelectedIndex(0)
+    setRewindDraft(activeSessionId, null)
+  }, [activeSessionId, editor, rewindDraft, setRewindDraft])
 
   const handleSubmit = () => {
     const rawText = serializeEditorContent(editor?.getJSON())

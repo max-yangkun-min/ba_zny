@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import mimetypes
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse
@@ -26,8 +27,28 @@ class RewindRequest(BaseModel):
     checkpoint_id: str
 
 
+class CheckoutRequest(BaseModel):
+    checkpoint_id: str
+    position: Literal["before", "turn_end"] = "before"
+
+
 class BgTaskOutputRequest(BaseModel):
     tail: int = 100
+
+
+def _get_owned_session(engine, session_id: str, user_id: str):
+    get_session_info = getattr(engine, "get_session_info", None)
+    session = (
+        get_session_info(session_id)
+        if callable(get_session_info)
+        else engine._index.get(session_id)
+    )
+    if not session:
+        raise HTTPException(404, "Session not found")
+    session_user_id = getattr(session, "user_id", None)
+    if session_user_id != user_id:
+        raise HTTPException(403, "Access denied")
+    return session
 
 
 @router.get("")
@@ -81,6 +102,7 @@ def get_session_messages(session_id: str, user_id: str = Depends(get_current_use
 @router.get("/{session_id}/checkpoints")
 def list_checkpoints(session_id: str, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
+    _get_owned_session(engine, session_id, user_id)
     return engine.list_checkpoints(session_id)
 
 
@@ -89,7 +111,32 @@ async def rewind(
     session_id: str, body: RewindRequest, user_id: str = Depends(get_current_user_id)
 ):
     engine = get_engine()
+    _get_owned_session(engine, session_id, user_id)
     return await engine.rewind(session_id, body.checkpoint_id)
+
+
+@router.post("/{session_id}/checkout")
+async def checkout(
+    session_id: str, body: CheckoutRequest, user_id: str = Depends(get_current_user_id)
+):
+    engine = get_engine()
+    _get_owned_session(engine, session_id, user_id)
+    try:
+        return await engine.checkout(session_id, body.checkpoint_id, body.position)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/{session_id}/switch-branch")
+async def switch_branch(
+    session_id: str, body: RewindRequest, user_id: str = Depends(get_current_user_id)
+):
+    engine = get_engine()
+    _get_owned_session(engine, session_id, user_id)
+    try:
+        return await engine.switch_branch(session_id, body.checkpoint_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @router.get("/{session_id}/tasks")

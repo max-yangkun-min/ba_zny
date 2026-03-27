@@ -844,20 +844,25 @@ class Engine:
             if not interrupted and bg_manager.has_running():
                 await bg_manager.stop_all()
 
-    def list_checkpoints(self, session_id: str) -> list[dict]:
+    def list_checkpoints(self, session_id: str) -> dict:
         """List all user message checkpoints for a session."""
         session_dir = self._workspace / session_id
         conv_log = ConversationLog(session_dir)
         if not conv_log.load():
-            return []
+            return {"nodes": [], "leaf_id": None}
         return conv_log.list_user_checkpoints()
 
-    async def rewind(self, session_id: str, checkpoint_id: str) -> dict:
-        """Rewind a session to just before the given user message checkpoint.
+    def _reset_checkout_state(self, session_id: str) -> None:
+        self._cancel_pending_questions(session_id)
+        if session_id in self._bg_managers:
+            self._bg_managers[session_id].reset_tracking()
+        self._turn_counters.pop(session_id, None)
+        self._interact_counters.pop(session_id, None)
+        self._session_modes.pop(session_id, None)
 
-        Returns checkpoint info {id, content}.
-        Resets task tracker, bg tracking, and turn counter.
-        """
+    async def _checkout_internal(
+        self, session_id: str, checkpoint_id: str, position: str
+    ) -> tuple[dict, str | None]:
         session_info = self._index.get(session_id)
         if not session_info:
             raise ValueError(f"Session '{session_id}' not found")
@@ -866,15 +871,9 @@ class Engine:
         conv_log = ConversationLog(session_dir)
         conv_log.load()
 
-        checkpoint = conv_log.rewind_to(checkpoint_id)
+        checkpoint = conv_log.checkout(checkpoint_id, position)
 
-        # Reset in-memory state for this session
-        self._cancel_pending_questions(session_id)
-        if session_id in self._bg_managers:
-            self._bg_managers[session_id].reset_tracking()
-        self._turn_counters.pop(session_id, None)
-        self._interact_counters.pop(session_id, None)
-        self._session_modes.pop(session_id, None)
+        self._reset_checkout_state(session_id)
 
         self._index.update_status(session_id, SessionStatus.INTERRUPTED)
         emit(
@@ -884,7 +883,28 @@ class Engine:
             checkpoint_id=checkpoint_id,
         )
 
+        return checkpoint, conv_log.leaf_id
+
+    async def checkout(
+        self, session_id: str, checkpoint_id: str, position: str
+    ) -> dict:
+        """Checkout a session to a position relative to a user checkpoint."""
+        checkpoint, _ = await self._checkout_internal(
+            session_id, checkpoint_id, position
+        )
         return checkpoint
+
+    async def rewind(self, session_id: str, checkpoint_id: str) -> dict:
+        """Rewind a session to just before the given user message checkpoint."""
+        checkpoint = await self.checkout(session_id, checkpoint_id, "before")
+        return {"id": checkpoint["id"], "content": checkpoint["content"]}
+
+    async def switch_branch(self, session_id: str, checkpoint_id: str) -> dict:
+        """Switch a session to the branch ending at the given user checkpoint."""
+        checkpoint, leaf_id = await self._checkout_internal(
+            session_id, checkpoint_id, "turn_end"
+        )
+        return {"id": checkpoint["id"], "leaf_id": leaf_id}
 
     def list_resumable_sessions(self) -> list[SessionInfo]:
         """List sessions that can be resumed (interrupted or running)."""

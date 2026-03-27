@@ -256,7 +256,7 @@ class TestPersistence:
         log.append_entry(PlanningExitEntry(id="", parent_id=None, timestamp=_now()))
         log.append_message({"role": "user", "content": "q2"})
 
-        checkpoints = log.list_user_checkpoints()
+        checkpoints = log.list_user_checkpoints()["nodes"]
         # Should have q1, plan q, q2
         assert len(checkpoints) == 3
 

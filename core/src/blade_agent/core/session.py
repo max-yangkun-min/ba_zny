@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import threading
 from datetime import datetime
@@ -36,6 +37,10 @@ from .models import SessionInfo, SessionStatus
 
 TOOL_RESULT_THRESHOLD = 10 * 1024  # 10KB
 FILE_REF_PREFIX = "__FILE__:"
+_SYSTEM_REMINDER_RE = re.compile(
+    r"^\s*<system-reminder>\s*[\s\S]*?\s*</system-reminder>\s*$",
+    re.IGNORECASE,
+)
 
 
 def _generate_id(existing: set[str]) -> str:
@@ -43,6 +48,22 @@ def _generate_id(existing: set[str]) -> str:
         eid = os.urandom(4).hex()
         if eid not in existing:
             return eid
+
+
+def _extract_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            part.get("text", "")
+            for part in content
+            if isinstance(part, dict) and part.get("type") == "text"
+        )
+    return str(content)
+
+
+def _is_system_reminder(content: Any) -> bool:
+    return bool(_SYSTEM_REMINDER_RE.match(_extract_text(content)))
 
 
 # ---------------------------------------------------------------------------
@@ -312,17 +333,15 @@ class ConversationLog:
 
     # ---- resume ----
 
-    def list_user_checkpoints(self) -> list[dict]:
-        """Return all user message entries as resumable checkpoints.
-
-        Excludes compaction/planning summaries (synthetic user messages).
-        """
+    def list_user_checkpoints(self) -> dict[str, Any]:
+        """Return user message checkpoints as a tree plus active leaf."""
         from .executor.compaction import COMPACTION_SUMMARY_PREFIX
 
-        checkpoints: list[dict] = []
+        user_ids: set[str] = set()
+        user_entries: list[dict[str, Any]] = []
+
         for entry in self.entries:
-            kind = entry.get("kind")
-            if kind != EntryKind.MESSAGE:
+            if entry.get("kind") != EntryKind.MESSAGE:
                 continue
             msg = entry.get("message", {})
             if msg.get("role") != "user":
@@ -330,19 +349,56 @@ class ConversationLog:
             content = msg.get("content", "")
             if isinstance(content, str) and COMPACTION_SUMMARY_PREFIX in content:
                 continue
-            preview = content[:80] if isinstance(content, str) else str(content)[:80]
-            checkpoints.append(
+            if _is_system_reminder(content):
+                continue
+            user_ids.add(entry["id"])
+            user_entries.append(entry)
+
+        ancestor_cache: dict[str, str | None] = {}
+
+        def find_user_ancestor(entry_id: str | None) -> str | None:
+            if entry_id is None:
+                return None
+            cached = ancestor_cache.get(entry_id)
+            if entry_id in ancestor_cache:
+                return cached
+
+            path: list[str] = []
+            current = entry_id
+            result: str | None = None
+
+            while current:
+                if current in ancestor_cache:
+                    result = ancestor_cache[current]
+                    break
+                if current in user_ids:
+                    result = current
+                    break
+                path.append(current)
+                current = self.by_id.get(current, {}).get("parent_id")
+
+            for node_id in path:
+                ancestor_cache[node_id] = result
+            ancestor_cache[entry_id] = result
+            return result
+
+        nodes: list[dict[str, Any]] = []
+        for entry in user_entries:
+            text = _extract_text(entry.get("message", {}).get("content", ""))
+            nodes.append(
                 {
                     "id": entry["id"],
+                    "parent_id": find_user_ancestor(entry.get("parent_id")),
                     "timestamp": entry.get("timestamp", ""),
-                    "content_preview": preview,
-                    "content": content,
+                    "content_preview": text[:80],
+                    "content": text,
                 }
             )
-        return checkpoints
 
-    def rewind_to(self, entry_id: str) -> dict:
-        """Rewind conversation to just before the given user message entry."""
+        return {"nodes": nodes, "leaf_id": find_user_ancestor(self.leaf_id)}
+
+    def checkout(self, entry_id: str, position: str = "before") -> dict[str, Any]:
+        """Checkout conversation to a specific position relative to a user message."""
         entry = self.by_id.get(entry_id)
         if not entry:
             raise ValueError(f"Entry '{entry_id}' not found")
@@ -350,13 +406,45 @@ class ConversationLog:
         if msg.get("role") != "user":
             raise ValueError(f"Entry '{entry_id}' is not a user message")
 
-        parent_id = entry.get("parent_id")
-        self.leaf_id = parent_id
+        if position == "before":
+            parent_id = entry.get("parent_id")
+            self.leaf_id = parent_id
+            marker = RewindMarkerEntry(timestamp=_now(), target_id=parent_id)
+            self._persist_entry(marker)
+            return {
+                "id": entry_id,
+                "content": _extract_text(msg.get("content", "")),
+                "position": "before",
+            }
 
-        marker = RewindMarkerEntry(timestamp=_now(), target_id=parent_id)
-        self._persist_entry(marker)
+        if position == "turn_end":
+            children_map: dict[str, list[str]] = {}
+            for current_entry in self.entries:
+                eid = current_entry.get("id")
+                pid = current_entry.get("parent_id")
+                if eid and pid:
+                    children_map.setdefault(pid, []).append(eid)
 
-        return {"id": entry_id, "content": msg.get("content", "")}
+            current = entry_id
+            while current in children_map:
+                current = children_map[current][-1]
+
+            self.leaf_id = current
+            marker = RewindMarkerEntry(timestamp=_now(), target_id=current)
+            self._persist_entry(marker)
+            return {"id": entry_id, "content": "", "position": "turn_end"}
+
+        raise ValueError(f"Invalid position: {position}")
+
+    def rewind_to(self, entry_id: str) -> dict:
+        """Rewind conversation to just before the given user message entry."""
+        result = self.checkout(entry_id, "before")
+        return {"id": result["id"], "content": result["content"]}
+
+    def switch_to_branch(self, entry_id: str) -> dict:
+        """Switch to the branch ending at the given user message."""
+        result = self.checkout(entry_id, "turn_end")
+        return {"id": result["id"], "leaf_id": self.leaf_id}
 
     # ---- write ----
 

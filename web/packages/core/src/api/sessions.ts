@@ -4,6 +4,14 @@ import type { SessionInfo } from "../schemas/session"
 import type { Task } from "../schemas/task"
 import { apiFetch } from "./client"
 
+export interface CheckpointNode {
+  id: string
+  parent_id: string | null
+  content_preview: string
+  content: string
+  timestamp: string
+}
+
 export async function listSessions(): Promise<SessionInfo[]> {
   return apiFetch("/api/sessions")
 }
@@ -41,15 +49,34 @@ export async function getSessionMessages(sessionId: string): Promise<
 export async function getSessionCheckpoints(
   sessionId: string,
   init?: RequestInit,
-): Promise<{ id: string; content: string }[]> {
+): Promise<{ nodes: CheckpointNode[]; leaf_id: string | null }> {
   return apiFetch(`/api/sessions/${sessionId}/checkpoints`, init)
+}
+
+export async function checkoutSession(
+  sessionId: string,
+  checkpointId: string,
+  position: "before" | "turn_end",
+): Promise<{ id: string; content: string; position: string }> {
+  return apiFetch(`/api/sessions/${sessionId}/checkout`, {
+    method: "POST",
+    body: JSON.stringify({ checkpoint_id: checkpointId, position }),
+  })
 }
 
 export async function rewindSession(
   sessionId: string,
   checkpointId: string,
 ): Promise<{ id: string; content: string }> {
-  return apiFetch(`/api/sessions/${sessionId}/rewind`, {
+  const result = await checkoutSession(sessionId, checkpointId, "before")
+  return { id: result.id, content: result.content }
+}
+
+export async function switchBranch(
+  sessionId: string,
+  checkpointId: string,
+): Promise<{ id: string; leaf_id: string }> {
+  return apiFetch(`/api/sessions/${sessionId}/switch-branch`, {
     method: "POST",
     body: JSON.stringify({ checkpoint_id: checkpointId }),
   })

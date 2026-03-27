@@ -15,6 +15,7 @@ interface SessionState {
   activeSessionId: string | null
   loading: boolean
   modes: Record<string, SessionMode>
+  rewindDrafts: Record<string, string>
   /** Session IDs that were just created and haven't had their first history load yet */
   _freshSessions: Set<string>
 
@@ -24,6 +25,7 @@ interface SessionState {
   deleteSession: (id: string) => Promise<void>
   updateSessionStatus: (sessionId: string, status: SessionStatus) => void
   updateSessionIntent: (sessionId: string, intent: string) => void
+  setRewindDraft: (sessionId: string, text: string | null) => void
   setMode: (sessionId: string, mode: SessionMode) => void
   togglePlanningMode: (sessionId: string) => void
   reset: () => void
@@ -96,6 +98,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   activeSessionId: null,
   loading: false,
   modes: {},
+  rewindDrafts: {},
   _freshSessions: new Set(),
 
   fetchSessions: async () => {
@@ -308,6 +311,22 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
     }))
   },
 
+  setRewindDraft: (sessionId, text) => {
+    set((state) => {
+      if (text == null) {
+        const { [sessionId]: _, ...rest } = state.rewindDrafts
+        return { rewindDrafts: rest }
+      }
+
+      return {
+        rewindDrafts: {
+          ...state.rewindDrafts,
+          [sessionId]: text,
+        },
+      }
+    })
+  },
+
   setMode: (sessionId, mode) => {
     set((state) => ({ modes: { ...state.modes, [sessionId]: mode } }))
   },
@@ -324,6 +343,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       activeSessionId: null,
       loading: false,
       modes: {},
+      rewindDrafts: {},
       _freshSessions: new Set(),
     })
   },

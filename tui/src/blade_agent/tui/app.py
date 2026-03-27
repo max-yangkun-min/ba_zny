@@ -678,7 +678,8 @@ class AgentApp(App):
             self.call_from_thread(self._set_running, False)
 
     def _handle_rewind(self, args: str) -> None:
-        checkpoints = self.engine.list_checkpoints(self._session_id)
+        tree = self.engine.list_checkpoints(self._session_id)
+        checkpoints = tree.get("nodes", []) if isinstance(tree, dict) else tree
         if not checkpoints:
             self._add_notice("No checkpoints found in this session.")
             return
