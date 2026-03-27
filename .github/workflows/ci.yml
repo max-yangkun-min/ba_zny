@@ -84,6 +84,10 @@ jobs:
         working-directory: web
         run: pnpm lint
 
+      - name: Browser compat check (Chrome >= 103)
+        working-directory: web
+        run: pnpm lint:compat
+
       - name: TypeScript type check
         working-directory: web
         run: pnpm typecheck

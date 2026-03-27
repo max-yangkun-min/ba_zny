@@ -4,13 +4,20 @@
     "dev": "pnpm --filter @agent/web dev",
     "build": "pnpm -r build",
     "lint": "biome lint .",
+    "lint:compat": "eslint .",
     "typecheck": "pnpm -r typecheck",
     "prepare": "node scripts/install-git-hooks.cjs"
   },
+  "browserslist": [
+    "Chrome >= 103"
+  ],
   "devDependencies": {
     "@biomejs/biome": "^1.9.0",
     "@types/react-dom": "^19.2.3",
-    "typescript": "^5.7.0"
+    "eslint": "^10.1.0",
+    "eslint-plugin-compat": "^7.0.1",
+    "typescript": "^5.7.0",
+    "typescript-eslint": "^8.57.2"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.95.2",

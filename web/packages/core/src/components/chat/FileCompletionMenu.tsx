@@ -1,6 +1,6 @@
 import type { SuggestionProps } from "@tiptap/suggestion"
 import { ChevronRight, File, Folder } from "lucide-react"
-import { forwardRef, useImperativeHandle, useMemo, useState } from "react"
+import { forwardRef, useCallback, useImperativeHandle, useMemo, useState } from "react"
 import * as sessionsApi from "../../api/sessions"
 import { useSessionStore } from "../../stores/session-store"
 import type { FileSuggestionItem } from "./extensions/file-mention"
@@ -141,7 +141,6 @@ export const FileCompletionMenu = forwardRef<FileCompletionMenuRef, FileCompleti
         key={`${sessionId ?? "none"}:${dirPath}:${filterQuery}`}
         ref={ref}
         command={command}
-        dirPath={dirPath}
         editor={editor}
         filterQuery={filterQuery}
         items={items as FileEntry[]}
@@ -157,7 +156,6 @@ const FileCompletionMenuContent = forwardRef<
   FileCompletionMenuRef,
   {
     command: FileCompletionMenuProps["command"]
-    dirPath: string
     editor: FileCompletionMenuProps["editor"]
     filterQuery: string
     items: FileEntry[]
@@ -166,7 +164,7 @@ const FileCompletionMenuContent = forwardRef<
     sessionId?: string | null
   }
 >(function FileCompletionMenuContent(
-  { command, dirPath, editor, filterQuery, items, onExit, range, sessionId },
+  { command, editor, filterQuery, items, onExit, range, sessionId },
   ref,
 ) {
   const [rawSelectedIndex, setRawSelectedIndex] = useState(0)
@@ -174,19 +172,22 @@ const FileCompletionMenuContent = forwardRef<
   const selectedIndex =
     filteredEntries.length === 0 ? 0 : Math.min(rawSelectedIndex, filteredEntries.length - 1)
 
-  const handleSelect = (entry: FileEntry) => {
-    if (entry.is_dir) {
-      const nextValue = entry.path === ROOT_DIR ? "@" : `@${entry.path}/`
-      editor.chain().focus().insertContentAt(range, nextValue).run()
-      return
-    }
+  const handleSelect = useCallback(
+    (entry: FileEntry) => {
+      if (entry.is_dir) {
+        const nextValue = entry.path === ROOT_DIR ? "@" : `@${entry.path}/`
+        editor.chain().focus().insertContentAt(range, nextValue).run()
+        return
+      }
 
-    command({
-      is_dir: false,
-      name: entry.name,
-      path: entry.path,
-    })
-  }
+      command({
+        is_dir: false,
+        name: entry.name,
+        path: entry.path,
+      })
+    },
+    [command, editor, range],
+  )
 
   useImperativeHandle(
     ref,
@@ -228,7 +229,7 @@ const FileCompletionMenuContent = forwardRef<
         return false
       },
     }),
-    [command, editor, filteredEntries, onExit, range, selectedIndex],
+    [filteredEntries, handleSelect, onExit, selectedIndex],
   )
 
   return (

@@ -88,7 +88,7 @@ export const useUiStore = create<UiState>()((set) => ({
 
   closeArtifact: (index) =>
     set((s) => {
-      const next = s.artifacts.filter((_, i) => i !== index)
+      const next = s.artifacts.filter((_: PreviewTarget, i: number) => i !== index)
       let nextActive = s.activeArtifactIndex
       if (next.length === 0) {
         return { artifacts: [], activeArtifactIndex: -1, rightPanelCollapsed: true }
@@ -101,7 +101,7 @@ export const useUiStore = create<UiState>()((set) => ({
 
   clearArtifacts: () => set({ artifacts: [], activeArtifactIndex: -1 }),
 
-  setPreviewTarget: (target) =>
+  setPreviewTarget: (target: PreviewTarget | null) =>
     set(() => {
       if (target === null) {
         return { artifacts: [], activeArtifactIndex: -1 }
@@ -115,5 +115,5 @@ export const useUiStore = create<UiState>()((set) => ({
       }
     }),
 
-  setTheme: (theme) => set({ theme }),
+  setTheme: (theme: "light" | "dark" | "system") => set({ theme }),
 }))

@@ -149,7 +149,7 @@ export function LeftPanel() {
           />
         </div>
       ) : (
-        <PanelEmptyState mode={mode} hasSession={sessionId != null} hasSteps={steps.length > 0} />
+        <PanelEmptyState hasSession={sessionId != null} hasSteps={steps.length > 0} />
       )}
 
       {/* Horizontal step bar — fixed below conversation */}
@@ -188,11 +188,9 @@ export function LeftPanel() {
 }
 
 function PanelEmptyState({
-  mode,
   hasSession,
   hasSteps,
 }: {
-  mode: "planning" | "executing"
   hasSession: boolean
   hasSteps: boolean
 }) {

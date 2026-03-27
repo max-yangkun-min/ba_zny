@@ -1,22 +1,52 @@
 import { cn } from "@/lib/utils"
 import { useSession } from "@agent/core"
 import { ChevronDown, ChevronRight, Loader2, Plus, Trash2 } from "lucide-react"
-import { useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { StatusBadge } from "../common/StatusBadge"
 
 export function SessionDropdown() {
   const { sessions, activeSessionId, loading, createSession, setActiveSession, deleteSession } =
     useSession()
-  const popoverRef = useRef<HTMLDivElement | null>(null)
+  const containerRef = useRef<HTMLDivElement | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const [open, setOpen] = useState(false)
   const [creating, setCreating] = useState(false)
   const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [menuStyle, setMenuStyle] = useState<React.CSSProperties>({})
+
+  const close = useCallback(() => setOpen(false), [])
+
+  // Dismiss on outside click, Escape, scroll, and resize
+  useEffect(() => {
+    if (!open) return
+    const onPointerDown = (e: PointerEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        close()
+      }
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close()
+    }
+    document.addEventListener("pointerdown", onPointerDown)
+    document.addEventListener("keydown", onKeyDown)
+    const onScroll = (e: Event) => {
+      // Ignore scroll inside the dropdown menu itself
+      if (containerRef.current?.contains(e.target as Node)) return
+      close()
+    }
+    window.addEventListener("resize", close)
+    window.addEventListener("scroll", onScroll, true)
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown)
+      document.removeEventListener("keydown", onKeyDown)
+      window.removeEventListener("resize", close)
+      window.removeEventListener("scroll", onScroll, true)
+    }
+  }, [open, close])
 
   const handleCreateSession = async () => {
     setCreating(true)
-    popoverRef.current?.hidePopover()
-    setOpen(false)
+    close()
     try {
       await createSession()
     } finally {
@@ -26,8 +56,7 @@ export function SessionDropdown() {
 
   const handleSelectSession = (sessionId: string) => {
     setActiveSession(sessionId)
-    popoverRef.current?.hidePopover()
-    setOpen(false)
+    close()
   }
 
   const handleDeleteSession = async (event: React.MouseEvent, sessionId: string) => {
@@ -41,28 +70,26 @@ export function SessionDropdown() {
   }
 
   const handleTogglePopover = () => {
-    const popover = popoverRef.current
-    if (!popover) return
+    if (open) {
+      close()
+      return
+    }
 
-    // When open, the click on the trigger already light-dismissed the popover
-    // (popover="auto" closes on outside click). Just bail out so it stays closed.
-    if (open) return
-
-    // Calculate position BEFORE showing to prevent flash
+    // Calculate position before showing
     if (triggerRef.current) {
       const rect = triggerRef.current.getBoundingClientRect()
-      Object.assign(popover.style, {
+      setMenuStyle({
         position: "fixed",
         top: `${rect.bottom + 8}px`,
         left: `${rect.left}px`,
         width: `${rect.width + 48}px`,
       })
     }
-    popover.showPopover()
+    setOpen(true)
   }
 
   return (
-    <div className="relative flex items-center gap-2">
+    <div ref={containerRef} className="relative flex items-center gap-2">
       <button
         ref={triggerRef}
         type="button"
@@ -96,52 +123,50 @@ export function SessionDropdown() {
         {creating ? <Loader2 size={15} className="animate-spin" /> : <Plus size={15} />}
       </button>
 
-      <div
-        ref={popoverRef}
-        popover="auto"
-        role="menu"
-        onToggle={() => {
-          setOpen(popoverRef.current?.matches(":popover-open") ?? false)
-        }}
-        className="m-0 overflow-hidden rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] text-[hsl(var(--popover-foreground))] shadow-2xl"
-      >
-        <div className="max-h-[min(60vh,22rem)] overflow-y-auto p-1.5">
-          {loading ? (
-            <div className="flex items-center justify-center py-8 text-[hsl(var(--muted-foreground))]">
-              <Loader2 size={16} className="animate-spin" />
-            </div>
-          ) : sessions.length === 0 ? (
-            <div className="px-3 py-6 text-center text-sm text-[hsl(var(--muted-foreground))]">
-              暂无历史会话
-            </div>
-          ) : (
-            <div className="flex flex-col gap-0.5">
-              {sessions.map((session) => (
-                <SessionItem
-                  key={session.id}
-                  session={session}
-                  active={session.id === activeSessionId}
-                  deleting={deletingId === session.id}
-                  onClick={() => handleSelectSession(session.id)}
-                  onDelete={(e) => void handleDeleteSession(e, session.id)}
-                />
-              ))}
-            </div>
-          )}
-        </div>
+      {open && (
+        <div
+          role="menu"
+          style={menuStyle}
+          className="z-50 m-0 overflow-hidden rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] text-[hsl(var(--popover-foreground))] shadow-2xl"
+        >
+          <div className="max-h-[min(60vh,22rem)] overflow-y-auto p-1.5">
+            {loading ? (
+              <div className="flex items-center justify-center py-8 text-[hsl(var(--muted-foreground))]">
+                <Loader2 size={16} className="animate-spin" />
+              </div>
+            ) : sessions.length === 0 ? (
+              <div className="px-3 py-6 text-center text-sm text-[hsl(var(--muted-foreground))]">
+                暂无历史会话
+              </div>
+            ) : (
+              <div className="flex flex-col gap-0.5">
+                {sessions.map((session) => (
+                  <SessionItem
+                    key={session.id}
+                    session={session}
+                    active={session.id === activeSessionId}
+                    deleting={deletingId === session.id}
+                    onClick={() => handleSelectSession(session.id)}
+                    onDelete={(e) => void handleDeleteSession(e, session.id)}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
 
-        <div className="border-t border-[hsl(var(--border))] p-1.5">
-          <button
-            type="button"
-            onClick={() => void handleCreateSession()}
-            disabled={creating}
-            className="flex w-full items-center gap-2 rounded-xl border border-dashed border-[hsl(var(--border))] px-3 py-2 text-sm text-[hsl(var(--muted-foreground))] transition-all hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--primary))] disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {creating ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />}
-            <span>新建会话</span>
-          </button>
+          <div className="border-t border-[hsl(var(--border))] p-1.5">
+            <button
+              type="button"
+              onClick={() => void handleCreateSession()}
+              disabled={creating}
+              className="flex w-full items-center gap-2 rounded-xl border border-dashed border-[hsl(var(--border))] px-3 py-2 text-sm text-[hsl(var(--muted-foreground))] transition-all hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--primary))] disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {creating ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />}
+              <span>新建会话</span>
+            </button>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   )
 }

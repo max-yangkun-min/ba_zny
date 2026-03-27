@@ -100,8 +100,9 @@ function FileBrowserFabInner({ sessionId }: { sessionId: string }) {
     return () => {
       window.removeEventListener("resize", updatePosition)
     }
-  }, [isOpen, sessionId])
+  }, [isOpen, sessionId, getSessionId])
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: handleDismiss is a useEffectEvent (stable ref)
   useEffect(() => {
     if (!isOpen) return
 
