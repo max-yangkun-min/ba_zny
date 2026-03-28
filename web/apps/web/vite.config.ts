@@ -6,6 +6,35 @@ import { webdavDevPlugin } from "./vite-plugins/webdav-dev-plugin"
 
 export default defineConfig({
   plugins: [react(), tailwindcss(), webdavDevPlugin()],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (
+            id.includes("/shiki@") ||
+            id.includes("/node_modules/shiki/") ||
+            id.includes("/@shikijs/")
+          ) {
+            return "syntax-highlighter"
+          }
+
+          if (
+            id.includes("/streamdown@") ||
+            id.includes("/node_modules/streamdown/") ||
+            id.includes("/@streamdown/")
+          ) {
+            return "markdown-renderer"
+          }
+
+          if (id.includes("/docx-preview@") || id.includes("/node_modules/docx-preview/")) {
+            return "docx-preview"
+          }
+
+          return undefined
+        },
+      },
+    },
+  },
   resolve: {
     alias: {
       "@": resolve(__dirname, "src"),

@@ -16,9 +16,10 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@shikijs/langs": "^4.0.1",
+    "@shikijs/themes": "^4.0.1",
     "@radix-ui/react-use-controllable-state": "^1.2.2",
     "@streamdown/cjk": "^1.0.3",
-    "@streamdown/code": "^1.0.3",
     "@streamdown/math": "^1.0.2",
     "@streamdown/mermaid": "^1.0.2",
     "@tiptap/extension-mention": "^3.20.4",
@@ -33,6 +34,7 @@
     "motion": "^12.38.0",
     "radix-ui": "^1.4.3",
     "socket.io-client": "^4.8.0",
+    "shiki": "^4.0.1",
     "streamdown": "^2.0.0",
     "tailwind-merge": "^2.6.0",
     "zustand": "^5.0.0"

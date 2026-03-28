@@ -1,24 +1,37 @@
 import { useAuthStore } from "@agent/core"
+import type { ComponentType } from "react"
+import { Suspense, lazy } from "react"
 import { Route, Switch } from "wouter"
-import { AppShell } from "./components/layout/AppShell"
-import { ChatDevPage } from "./pages/ChatDevPage"
-import { EmbedView } from "./pages/EmbedView"
-import { LicenseView } from "./pages/LicenseView"
-import { LoginPage } from "./pages/LoginPage"
-import { PlanDevPage } from "./pages/PlanDevPage"
-import { ShipAttackPage } from "./pages/ShipAttackPage"
 
 const params = new URLSearchParams(location.search)
 const isEmbed = params.get("mode") === "embed"
 const embedSessionId = params.get("session_id")
 
+// biome-ignore lint/suspicious/noExplicitAny: ComponentType generic requires any for dynamic module loading
+function lazyNamed<TModule extends Record<string, ComponentType<any>>, TName extends keyof TModule>(
+  loader: () => Promise<TModule>,
+  name: TName,
+) {
+  return lazy(async () => ({ default: (await loader())[name] }))
+}
+
+const AppShell = lazyNamed(() => import("./components/layout/AppShell"), "AppShell")
+const ChatDevPage = lazyNamed(() => import("./pages/ChatDevPage"), "ChatDevPage")
+const EmbedView = lazyNamed(() => import("./pages/EmbedView"), "EmbedView")
+const LicenseView = lazyNamed(() => import("./pages/LicenseView"), "LicenseView")
+const LoginPage = lazyNamed(() => import("./pages/LoginPage"), "LoginPage")
+const PlanDevPage = lazyNamed(() => import("./pages/PlanDevPage"), "PlanDevPage")
+const ShipAttackPage = lazyNamed(() => import("./pages/ShipAttackPage"), "ShipAttackPage")
+
 export function App() {
   return (
-    <Switch>
-      <Route path="/plan-dev" component={PlanDevPage} />
-      <Route path="/chat-dev" component={ChatDevPage} />
-      <Route>{() => <MainApp />}</Route>
-    </Switch>
+    <Suspense fallback={<AppLoading />}>
+      <Switch>
+        <Route path="/plan-dev" component={PlanDevPage} />
+        <Route path="/chat-dev" component={ChatDevPage} />
+        <Route>{() => <MainApp />}</Route>
+      </Switch>
+    </Suspense>
   )
 }
 
@@ -39,5 +52,13 @@ function MainApp() {
       <Route path="/license" component={LicenseView} />
       <Route component={AppShell} />
     </Switch>
+  )
+}
+
+function AppLoading() {
+  return (
+    <div className="flex min-h-screen items-center justify-center text-sm text-[hsl(var(--muted-foreground))]">
+      <p>加载页面中...</p>
+    </div>
   )
 }

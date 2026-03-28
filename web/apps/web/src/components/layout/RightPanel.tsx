@@ -6,12 +6,23 @@ import {
   useSkills,
   useUiStore,
 } from "@agent/core"
-import { PlanVisualization, extractLatestPlanMessages } from "@agent/core/plan"
+import { extractLatestPlanMessages } from "@agent/core/plan"
 import { FileText, PanelRightOpen } from "lucide-react"
-import { useCallback, useMemo } from "react"
-import { PreviewPanel } from "../preview/PreviewPanel"
+import type { ComponentType } from "react"
+import { Suspense, lazy, useCallback, useMemo } from "react"
 
 const EMPTY_MESSAGES: never[] = []
+
+function lazyNamed<TName extends string>(
+  // biome-ignore lint/suspicious/noExplicitAny: ComponentType generic requires any for dynamic module loading
+  loader: () => Promise<Record<TName, ComponentType<any>>>,
+  name: TName,
+) {
+  return lazy(async () => ({ default: (await loader())[name] }))
+}
+
+const PlanVisualization = lazyNamed(() => import("@agent/core/plan"), "PlanVisualization")
+const PreviewPanel = lazyNamed(() => import("../preview/PreviewPanel"), "PreviewPanel")
 
 function TabBar({
   tabs,
@@ -72,7 +83,9 @@ export function RightPanel() {
       <TabBar tabs={tabs} tab={effectiveTab} setTab={setTab} />
       <div className="min-h-0 flex-1">
         {effectiveTab === "preview" ? (
-          <PreviewPanel artifacts={artifacts} activeIndex={activeIndex} />
+          <Suspense fallback={<PanelLoading label="加载预览面板中..." />}>
+            <PreviewPanel artifacts={artifacts} activeIndex={activeIndex} />
+          </Suspense>
         ) : activeSessionId ? (
           <PlanPanel sessionId={activeSessionId} />
         ) : (
@@ -125,13 +138,23 @@ function PlanPanel({ sessionId }: { sessionId: string }) {
           {mode === "planning" ? "嵌入式规划视图" : "最新计划"}
         </div>
       </div>
-      <PlanVisualization
-        messages={planMessages}
-        allSkillNames={allSkillNames}
-        onAnswer={onAnswer}
-        sessionStatus={sessionStatus}
-        isStreaming={isStreaming}
-      />
+      <Suspense fallback={<PanelLoading label="加载规划视图中..." />}>
+        <PlanVisualization
+          messages={planMessages}
+          allSkillNames={allSkillNames}
+          onAnswer={onAnswer}
+          sessionStatus={sessionStatus}
+          isStreaming={isStreaming}
+        />
+      </Suspense>
+    </div>
+  )
+}
+
+function PanelLoading({ label }: { label: string }) {
+  return (
+    <div className="flex h-full items-center justify-center px-6 text-sm text-[hsl(var(--muted-foreground))]">
+      <p>{label}</p>
     </div>
   )
 }

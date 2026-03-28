@@ -22,7 +22,9 @@ export { useSkills } from "./hooks/use-skills"
 // Utilities
 export { cn } from "./lib/utils"
 export { groupMessagesByLoop, getTextContent } from "./lib/chat"
+export { normalizeCodeLanguage, useHighlightedCodeHtml } from "./lib/code-highlight"
 export { MarkdownContent } from "./components/markdown/MarkdownContent"
+export { CardCodeBlock } from "./components/card/CardCodeBlock"
 export type { BackgroundTask } from "./schemas/background"
 export type {
   ChatEnd,

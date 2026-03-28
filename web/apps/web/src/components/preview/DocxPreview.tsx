@@ -1,4 +1,3 @@
-import { renderAsync } from "docx-preview"
 import { Download, Loader2 } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 
@@ -22,6 +21,7 @@ export function DocxPreview({ src }: Props) {
       setError(null)
 
       try {
+        const { renderAsync } = await import("docx-preview")
         const response = await fetch(src, { credentials: "include" })
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
         const blob = await response.blob()

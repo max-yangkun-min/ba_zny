@@ -1,5 +1,4 @@
-import { useQuery } from "@tanstack/react-query"
-import { codeToHtml } from "shiki"
+import { useHighlightedCodeHtml } from "@agent/core"
 
 const EXT_TO_LANG: Record<string, string> = {
   ".js": "javascript",
@@ -9,62 +8,44 @@ const EXT_TO_LANG: Record<string, string> = {
   ".py": "python",
   ".rs": "rust",
   ".go": "go",
-  ".java": "java",
-  ".rb": "ruby",
   ".sh": "bash",
   ".bash": "bash",
   ".zsh": "bash",
-  ".css": "css",
-  ".scss": "scss",
-  ".html": "html",
-  ".htm": "html",
   ".json": "json",
   ".yaml": "yaml",
   ".yml": "yaml",
-  ".toml": "toml",
-  ".xml": "xml",
-  ".sql": "sql",
   ".md": "markdown",
-  ".c": "c",
-  ".cpp": "cpp",
-  ".h": "c",
-  ".hpp": "cpp",
-  ".swift": "swift",
-  ".kt": "kotlin",
-  ".vue": "vue",
-  ".svelte": "svelte",
-  ".dockerfile": "dockerfile",
+  ".css": "css",
+  ".scss": "css",
+  ".html": "html",
+  ".htm": "html",
 }
 
-function getLang(title?: string): string {
-  if (!title) return "text"
+function getLang(title?: string): string | null {
+  if (!title) return null
   const dot = title.lastIndexOf(".")
-  if (dot < 0) return "text"
+  if (dot < 0) return null
   const ext = title.slice(dot).toLowerCase()
-  // Dockerfile special case
-  if (title.toLowerCase() === "dockerfile") return "dockerfile"
-  return EXT_TO_LANG[ext] ?? "text"
+  return EXT_TO_LANG[ext] ?? null
 }
 
 export function FilePreview({ content, title }: { content: string; title?: string }) {
   const lang = getLang(title)
-  const { data: html = null } = useQuery({
-    queryKey: ["shiki-highlight", content, lang],
-    queryFn: () => codeToHtml(content, { lang, theme: "github-dark-default" }),
-    enabled: lang !== "text",
-  })
+  const { highlightedHtml } = useHighlightedCodeHtml(content, lang)
 
   return (
     <div className="p-3">
       {title && (
         <div className="mb-2 text-xs font-mono text-[hsl(var(--muted-foreground))]">{title}</div>
       )}
-      {html ? (
-        <div
-          className="overflow-x-auto rounded text-xs [&_pre]:p-3 [&_pre]:!bg-[hsl(var(--muted))] [&_code]:font-mono"
-          // biome-ignore lint/security/noDangerouslySetInnerHtml: shiki output is trusted (generated locally)
-          dangerouslySetInnerHTML={{ __html: html }}
-        />
+      {highlightedHtml ? (
+        <pre className="overflow-x-auto rounded bg-[hsl(var(--muted))] p-3 text-xs">
+          <code
+            className="font-mono"
+            // biome-ignore lint/security/noDangerouslySetInnerHtml: syntax highlighting output is generated locally
+            dangerouslySetInnerHTML={{ __html: highlightedHtml }}
+          />
+        </pre>
       ) : (
         <pre className="overflow-x-auto whitespace-pre-wrap rounded bg-[hsl(var(--muted))] p-3 font-mono text-xs">
           {content}
