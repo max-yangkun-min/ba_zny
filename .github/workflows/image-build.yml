@@ -159,8 +159,10 @@ jobs:
           tags: |
             ${{ steps.prep.outputs.ghcr_image }}:${{ steps.prep.outputs.tag }}
             ${{ steps.prep.outputs.aliyun_image }}:${{ steps.prep.outputs.tag }}
-          cache-from: type=gha,scope=${{ env.CACHE_SCOPE }}
-          cache-to: type=gha,scope=${{ env.CACHE_SCOPE }},mode=max
+          cache-from: |
+            type=gha,scope=${{ env.CACHE_SCOPE }}-${{ github.ref_type == 'tag' && 'tag' || 'branch' }}
+            type=gha,scope=${{ env.CACHE_SCOPE }}-branch
+          cache-to: type=gha,scope=${{ env.CACHE_SCOPE }}-${{ github.ref_type == 'tag' && 'tag' || 'branch' }},mode=max
 
   notify:
     needs: build-and-publish

@@ -281,7 +281,7 @@ async def chat_completion(
     usage: CompletionUsage | None = None
     finish_reason: str | None = None
 
-    async with httpx.AsyncClient(verify=get_ssl_verify()) as http_client:
+    async with httpx.AsyncClient(verify=get_ssl_verify(), timeout=httpx.Timeout(300, connect=10)) as http_client:
         client = AsyncOpenAI(
             api_key=profile.api_key or "EMPTY",
             base_url=profile.api_base or None,
