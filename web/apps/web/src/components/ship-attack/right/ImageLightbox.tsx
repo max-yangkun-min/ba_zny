@@ -15,6 +15,7 @@ export function ImageLightbox({ open, onOpenChange, src, alt }: ImageLightboxPro
   const dragging = useRef(false)
   const dragStart = useRef({ x: 0, y: 0 })
   const translateStart = useRef({ x: 0, y: 0 })
+  const imgRef = useRef<HTMLImageElement>(null)
 
   const reset = useCallback(() => {
     setScale(1)
@@ -84,9 +85,12 @@ export function ImageLightbox({ open, onOpenChange, src, alt }: ImageLightboxPro
     reset()
   }, [reset])
 
-  const handleOverlayClick = useCallback(
+  // Close when clicking outside the image (on the padding area)
+  const handleAreaClick = useCallback(
     (e: React.MouseEvent) => {
-      if (e.target === e.currentTarget) close()
+      if (imgRef.current && !imgRef.current.contains(e.target as Node)) {
+        close()
+      }
     },
     [close],
   )
@@ -94,9 +98,10 @@ export function ImageLightbox({ open, onOpenChange, src, alt }: ImageLightboxPro
   if (!open) return null
 
   return createPortal(
+    // biome-ignore lint/a11y/useKeyWithClickEvents: ESC handler is registered via useEffect
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80"
-      onClick={handleOverlayClick}
+      className="fixed inset-0 z-50 bg-black/80"
+      onClick={handleAreaClick}
     >
       {/* Close button */}
       <button
@@ -137,7 +142,7 @@ export function ImageLightbox({ open, onOpenChange, src, alt }: ImageLightboxPro
 
       {/* Image area */}
       <div
-        className="h-full w-full overflow-hidden"
+        className="flex h-full w-full items-center justify-center overflow-hidden p-12"
         style={{ cursor: scale > 1 ? "grab" : "default" }}
         onWheel={handleWheel}
         onMouseDown={handleMouseDown}
@@ -146,18 +151,17 @@ export function ImageLightbox({ open, onOpenChange, src, alt }: ImageLightboxPro
         onMouseLeave={handleMouseUp}
         onDoubleClick={handleDoubleClick}
       >
-        <div className="flex h-full w-full items-center justify-center p-12">
-          <img
-            src={src}
-            alt={alt}
-            draggable={false}
-            className="max-h-full max-w-full select-none object-contain"
-            style={{
-              transform: `scale(${scale}) translate(${translate.x / scale}px, ${translate.y / scale}px)`,
-              transition: dragging.current ? "none" : "transform 0.2s ease",
-            }}
-          />
-        </div>
+        <img
+          ref={imgRef}
+          src={src}
+          alt={alt}
+          draggable={false}
+          className="max-h-full max-w-full select-none object-contain"
+          style={{
+            transform: `scale(${scale}) translate(${translate.x / scale}px, ${translate.y / scale}px)`,
+            transition: dragging.current ? "none" : "transform 0.2s ease",
+          }}
+        />
       </div>
     </div>,
     document.body,

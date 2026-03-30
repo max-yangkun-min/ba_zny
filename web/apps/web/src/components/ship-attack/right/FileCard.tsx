@@ -53,7 +53,7 @@ function CardWrapper({
         <span className="shrink-0 text-[hsl(var(--primary))]">{icon}</span>
         <span className="truncate font-mono text-xs text-[hsl(var(--foreground))]">{fileName}</span>
       </button>
-      {!collapsed && children}
+      <div className={collapsed ? "hidden" : undefined}>{children}</div>
     </div>
   )
 }
@@ -124,12 +124,17 @@ function ImageCard({
       <div className="p-2">
         {blobUrl ? (
           <>
-            <img
-              src={blobUrl}
-              alt={file.fileName}
-              className="w-full cursor-pointer rounded-lg object-contain transition-opacity hover:opacity-90"
+            <button
+              type="button"
               onClick={() => setLightboxOpen(true)}
-            />
+              className="w-full cursor-pointer rounded-lg transition-opacity hover:opacity-90"
+            >
+              <img
+                src={blobUrl}
+                alt={file.fileName}
+                className="w-full rounded-lg object-contain"
+              />
+            </button>
             <ImageLightbox
               open={lightboxOpen}
               onOpenChange={setLightboxOpen}
