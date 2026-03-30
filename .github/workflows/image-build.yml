@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - main
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+*"
     paths:
       - ".github/workflows/image-build.yml"
       - ".dockerignore"
@@ -96,18 +98,29 @@ jobs:
         id: prep
         shell: bash
         run: |
-          branch="$(echo "${GITHUB_REF_NAME}" | tr '[:upper:]' '[:lower:]' | sed 's#[^a-z0-9._/-]#-#g; s#/#-#g; s#--*#-#g; s#^-##; s#-$##')"
           owner="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
-          tag="${branch}-${GITHUB_RUN_NUMBER}"
           ghcr_image="ghcr.io/${owner}/${IMAGE_NAME}"
           aliyun_image="${ALIYUN_REGISTRY}/${ALIYUN_NAMESPACE}/${IMAGE_NAME}"
 
+          # tag 触发：使用 git tag 名称，构建双架构
+          # branch 触发：使用 branch-runNumber，仅构建 amd64
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            tag="${GITHUB_REF_NAME}"
+            platforms="linux/amd64,linux/arm64"
+          else
+            branch="$(echo "${GITHUB_REF_NAME}" | tr '[:upper:]' '[:lower:]' | sed 's#[^a-z0-9._/-]#-#g; s#/#-#g; s#--*#-#g; s#^-##; s#-$##')"
+            tag="${branch}-${GITHUB_RUN_NUMBER}"
+            platforms="linux/amd64"
+          fi
+
           {
-            echo "branch=${branch}"
             echo "tag=${tag}"
             echo "ghcr_image=${ghcr_image}"
             echo "aliyun_image=${aliyun_image}"
+            echo "platforms=${platforms}"
           } >> "${GITHUB_OUTPUT}"
+
+      - uses: docker/setup-qemu-action@v3
 
       - uses: docker/setup-buildx-action@v3
 
@@ -141,12 +154,11 @@ jobs:
         with:
           context: .
           file: cicd/Dockerfile
+          platforms: ${{ steps.prep.outputs.platforms }}
           push: true
           tags: |
             ${{ steps.prep.outputs.ghcr_image }}:${{ steps.prep.outputs.tag }}
-            ${{ github.ref_name == 'main' && format('{0}:latest', steps.prep.outputs.ghcr_image) || '' }}
             ${{ steps.prep.outputs.aliyun_image }}:${{ steps.prep.outputs.tag }}
-            ${{ github.ref_name == 'main' && format('{0}:latest', steps.prep.outputs.aliyun_image) || '' }}
           cache-from: type=gha,scope=${{ env.CACHE_SCOPE }}
           cache-to: type=gha,scope=${{ env.CACHE_SCOPE }},mode=max
 
@@ -163,8 +175,13 @@ jobs:
           owner="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
           ghcr_image="ghcr.io/${owner}/${IMAGE_NAME}"
           aliyun_image="${ALIYUN_REGISTRY}/${ALIYUN_NAMESPACE}/${IMAGE_NAME}"
-          branch="$(echo "${GITHUB_REF_NAME}" | tr '[:upper:]' '[:lower:]' | sed 's#[^a-z0-9._/-]#-#g; s#/#-#g; s#--*#-#g; s#^-##; s#-$##')"
-          tag="${branch}-${GITHUB_RUN_NUMBER}"
+
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            tag="${GITHUB_REF_NAME}"
+          else
+            branch="$(echo "${GITHUB_REF_NAME}" | tr '[:upper:]' '[:lower:]' | sed 's#[^a-z0-9._/-]#-#g; s#/#-#g; s#--*#-#g; s#^-##; s#-$##')"
+            tag="${branch}-${GITHUB_RUN_NUMBER}"
+          fi
           run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           trigger_time="$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S')"
           commit_sha="${GITHUB_SHA:0:7}"
@@ -195,7 +212,7 @@ jobs:
                   "tag": "div",
                   "fields": [
                     { "is_short": true, "text": { "tag": "lark_md", "content": "**触发人：**${GITHUB_ACTOR}" } },
-                    { "is_short": true, "text": { "tag": "lark_md", "content": "**触发事件：**push to ${GITHUB_REF_NAME}" } },
+                    { "is_short": true, "text": { "tag": "lark_md", "content": "**触发事件：**${GITHUB_REF_NAME} (${GITHUB_REF_TYPE})" } },
                     { "is_short": true, "text": { "tag": "lark_md", "content": "**触发时间：**${trigger_time}" } },
                     { "is_short": true, "text": { "tag": "lark_md", "content": "**提交：**${commit_sha}" } }
                   ]
