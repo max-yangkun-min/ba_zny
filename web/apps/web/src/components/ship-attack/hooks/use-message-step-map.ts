@@ -7,34 +7,50 @@ export interface StepMessageRange {
   startIndex: number
 }
 
-const STEP_PATTERN = /step(\d+)[_\/]/
+const STEP_PATTERN = /step(\d+)[_\/]/g
 
+/**
+ * Extract a unique step number from text.
+ * Returns the step number only if exactly one distinct step is mentioned.
+ * If multiple different steps are mentioned (e.g. a tool listing), returns null
+ * to avoid mis-tagging overview/listing messages.
+ */
 function extractStepNumber(text: string): number | null {
-  const m = text.match(STEP_PATTERN)
-  return m ? Number.parseInt(m[1], 10) : null
+  const matches = text.matchAll(STEP_PATTERN)
+  const nums = new Set<number>()
+  for (const m of matches) {
+    nums.add(Number.parseInt(m[1], 10))
+  }
+  return nums.size === 1 ? nums.values().next().value! : null
 }
 
 function findStepInMessage(msg: ChatMessage): number | null {
+  // Collect all text fragments from the message to check holistically
+  const fragments: string[] = []
+
   if (msg.tool_calls) {
     for (const tc of msg.tool_calls) {
-      const fromArgs = extractStepNumber(tc.arguments ?? "")
-      if (fromArgs != null) return fromArgs
-      const fromResult = extractStepNumber(tc.result ?? "")
-      if (fromResult != null) return fromResult
+      if (tc.arguments) fragments.push(tc.arguments)
+      if (tc.result) fragments.push(tc.result)
     }
   }
 
   const content = msg.content
   if (typeof content === "string") {
-    return extractStepNumber(content)
-  }
-  if (Array.isArray(content)) {
+    fragments.push(content)
+  } else if (Array.isArray(content)) {
     for (const part of content) {
       if (part.type === "text") {
-        const n = extractStepNumber(part.text)
-        if (n != null) return n
+        fragments.push(part.text)
       }
     }
+  }
+
+  // Check each fragment individually — return the first fragment
+  // that references exactly one step
+  for (const frag of fragments) {
+    const n = extractStepNumber(frag)
+    if (n != null) return n
   }
 
   return null

@@ -1,7 +1,8 @@
 import { MarkdownContent, apiFetchText, getAuthedUrl, getBaseUrl, useAuthStore, useUiStore } from "@agent/core"
 import { useQuery } from "@tanstack/react-query"
-import { ChevronDown, ChevronUp, FileCode2, FileImage, FileJson, FileText } from "lucide-react"
-import { useCallback, useEffect, useRef, useState } from "react"
+import { ChevronDown, ChevronRight, ChevronUp, FileCode2, FileImage, FileJson, FileText } from "lucide-react"
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
+import { ImageLightbox } from "./ImageLightbox"
 
 const COLLAPSED_HEIGHT = 200
 
@@ -24,6 +25,37 @@ function useCollapsible() {
   }, [measure])
 
   return { contentRef, expanded, setExpanded, needsCollapse }
+}
+
+function CardWrapper({
+  fileName,
+  icon,
+  children,
+}: {
+  fileName: string
+  icon: ReactNode
+  children: ReactNode
+}) {
+  const [collapsed, setCollapsed] = useState(false)
+
+  return (
+    <div className="overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
+      <button
+        type="button"
+        onClick={() => setCollapsed(!collapsed)}
+        className="flex w-full items-center gap-2 border-b border-[hsl(var(--border))] px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent)/0.5)]"
+      >
+        {collapsed ? (
+          <ChevronRight size={14} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
+        ) : (
+          <ChevronDown size={14} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
+        )}
+        <span className="shrink-0 text-[hsl(var(--primary))]">{icon}</span>
+        <span className="truncate font-mono text-xs text-[hsl(var(--foreground))]">{fileName}</span>
+      </button>
+      {!collapsed && children}
+    </div>
+  )
 }
 
 const IMG_EXTS = new Set(["png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "bmp"])
@@ -60,6 +92,7 @@ function ImageCard({
   file,
   sessionId,
 }: { file: { path: string; fileName: string }; sessionId: string }) {
+  const [lightboxOpen, setLightboxOpen] = useState(false)
   const apiPath = `/api/sessions/${sessionId}/files/${encodeURIComponent(file.path)}`
   const { data: blobUrl } = useQuery({
     queryKey: ["session-image", sessionId, file.path],
@@ -87,21 +120,28 @@ function ImageCard({
   }, [blobUrl])
 
   return (
-    <div className="overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
-      <div className="flex items-center gap-2 border-b border-[hsl(var(--border))] px-3 py-2">
-        <FileImage size={14} className="text-[hsl(var(--primary))]" />
-        <span className="truncate font-mono text-xs text-[hsl(var(--foreground))]">
-          {file.fileName}
-        </span>
-      </div>
+    <CardWrapper fileName={file.fileName} icon={<FileImage size={14} />}>
       <div className="p-2">
         {blobUrl ? (
-          <img src={blobUrl} alt={file.fileName} className="w-full rounded-lg object-contain" />
+          <>
+            <img
+              src={blobUrl}
+              alt={file.fileName}
+              className="w-full cursor-pointer rounded-lg object-contain transition-opacity hover:opacity-90"
+              onClick={() => setLightboxOpen(true)}
+            />
+            <ImageLightbox
+              open={lightboxOpen}
+              onOpenChange={setLightboxOpen}
+              src={blobUrl}
+              alt={file.fileName}
+            />
+          </>
         ) : (
           <span className="text-xs text-[hsl(var(--muted-foreground))]">加载中...</span>
         )}
       </div>
-    </div>
+    </CardWrapper>
   )
 }
 
@@ -130,13 +170,7 @@ function MarkdownCard({
   }, [sessionId, file.path])
 
   return (
-    <div className="overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
-      <div className="flex items-center gap-2 border-b border-[hsl(var(--border))] px-3 py-2">
-        <FileText size={14} className="text-[hsl(var(--primary))]" />
-        <span className="truncate font-mono text-xs text-[hsl(var(--foreground))]">
-          {file.fileName}
-        </span>
-      </div>
+    <CardWrapper fileName={file.fileName} icon={<FileText size={14} />}>
       <div className="relative">
         <div
           ref={contentRef}
@@ -167,7 +201,7 @@ function MarkdownCard({
           {expanded ? "收起" : "展开全部"}
         </button>
       )}
-    </div>
+    </CardWrapper>
   )
 }
 
@@ -202,13 +236,7 @@ function JsonCard({
   }, [sessionId, file.path])
 
   return (
-    <div className="overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
-      <div className="flex items-center gap-2 border-b border-[hsl(var(--border))] px-3 py-2">
-        <FileJson size={14} className="text-[hsl(var(--primary))]" />
-        <span className="truncate font-mono text-xs text-[hsl(var(--foreground))]">
-          {file.fileName}
-        </span>
-      </div>
+    <CardWrapper fileName={file.fileName} icon={<FileJson size={14} />}>
       <div className="relative">
         <div
           ref={contentRef}
@@ -239,7 +267,7 @@ function JsonCard({
           {expanded ? "收起" : "展开全部"}
         </button>
       )}
-    </div>
+    </CardWrapper>
   )
 }
 
