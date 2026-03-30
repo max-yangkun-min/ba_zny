@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import httpx
 from dotenv import load_dotenv
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings
+
+logger = logging.getLogger(__name__)
 
 # Load .env by traversing upward from this file until we find one.
 # Uses .git as the project root boundary to avoid loading unrelated .env files
@@ -39,6 +43,30 @@ def get_ssl_verify() -> bool:
     return val in ("true", "1", "yes", "on")
 
 
+def detect_backend(base_url: str, api_key: str = "") -> str:
+    """Probe /v1/models to detect backend type (sglang, vllm, or empty).
+
+    Makes a single sync HTTP request at startup. Returns "" on failure.
+    """
+    if not base_url or "openrouter.ai" in base_url.lower():
+        return ""
+    url = f"{base_url.rstrip('/')}/models"
+    headers: dict[str, str] = {}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    try:
+        resp = httpx.get(url, timeout=5, verify=False, headers=headers)
+        data = resp.json()
+        owned_by = (data.get("data") or [{}])[0].get("owned_by", "")
+        if "sglang" in owned_by.lower():
+            return "sglang"
+        if "vllm" in owned_by.lower():
+            return "vllm"
+    except Exception as exc:
+        logger.debug("Backend detection failed for %s: %s", base_url, exc)
+    return ""
+
+
 @dataclass
 class LLMProfile:
     """Encapsulates all parameters needed to call an OpenAI-compatible model.
@@ -54,6 +82,8 @@ class LLMProfile:
     extra_headers: dict[str, str] = field(default_factory=dict)
     drop_params: bool = False
     provider_order: list[str] = field(default_factory=list)
+    enable_thinking: bool = True
+    backend: str = ""
 
 
 class EngineConfig(BaseSettings):
@@ -83,6 +113,14 @@ class EngineConfig(BaseSettings):
         default=100,
         validation_alias=AliasChoices("MAX_TURNS", "max_turns"),
     )
+    enable_thinking: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("ENABLE_THINKING", "enable_thinking"),
+    )
+    llm_backend: str = Field(
+        default="",
+        validation_alias=AliasChoices("LLM_BACKEND", "llm_backend"),
+    )
 
     def create_profile(self) -> LLMProfile:
         """Create an LLMProfile from this config."""
@@ -94,6 +132,9 @@ class EngineConfig(BaseSettings):
             if self.provider_order
             else []
         )
+        backend = self.llm_backend or detect_backend(self.base_url, self.api_key)
+        if backend:
+            logger.info("LLM backend detected: %s", backend)
         return LLMProfile(
             model=self.model,
             api_base=self.base_url,
@@ -101,4 +142,6 @@ class EngineConfig(BaseSettings):
             extra_headers=headers,
             drop_params=self.drop_params,
             provider_order=provider_list,
+            enable_thinking=self.enable_thinking,
+            backend=backend,
         )

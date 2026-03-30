@@ -210,14 +210,11 @@ def _build_request_kwargs(
         kwargs["tools"] = tools_to_openai_schema(tool_defs)
 
     extra_body: dict[str, Any] = {}
-    if compat.thinking_request_format == "openrouter_reasoning":
-        extra_body["reasoning"] = {"enabled": True}
-    elif compat.thinking_request_format == "zai_thinking":
-        extra_body["thinking"] = {"type": "enabled"}
-    elif compat.thinking_request_format == "qwen_enable_thinking":
-        extra_body["enable_thinking"] = True
-    elif compat.thinking_request_format == "openai_reasoning_effort":
-        kwargs["reasoning_effort"] = "medium"
+    thinking_extra, thinking_kwargs = compat.build_thinking_params(
+        profile.enable_thinking
+    )
+    extra_body.update(thinking_extra)
+    kwargs.update(thinking_kwargs)
 
     if profile.provider_order and "openrouter.ai" in (profile.api_base or "").lower():
         extra_body["provider"] = {
@@ -256,7 +253,7 @@ async def chat_completion(
                               name first appears in the stream.
         on_reasoning_delta: Called with reasoning text as it arrives.
     """
-    compat = resolve_compat(profile.model, profile.api_base)
+    compat = resolve_compat(profile.model, profile.api_base, profile.backend)
     sanitized = _prepare_messages_for_request(messages, compat)
     kwargs, request_options = _build_request_kwargs(
         profile, sanitized, tool_defs, compat
