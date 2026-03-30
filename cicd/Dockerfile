@@ -32,7 +32,9 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /app
 
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends curl git pandoc && \
+    apt-get install -y --no-install-recommends \
+        curl git pandoc \
+        g++ libgeos-dev libproj-dev && \
     rm -rf /var/lib/apt/lists/*
 
 COPY --from=ghcr.io/astral-sh/uv:0.9.18 /uv /uvx /usr/local/bin/
