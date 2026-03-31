@@ -55,6 +55,35 @@ RUN --mount=type=cache,id=blade-agent-uv-cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev
 
 
+FROM python:3.12-slim AS third-party-build
+
+ENV PYTHONUNBUFFERED=1 \
+    UV_COMPILE_BYTECODE=1
+
+WORKDIR /third-party
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+        g++ libgeos-dev libproj-dev && \
+    rm -rf /var/lib/apt/lists/*
+
+COPY --from=ghcr.io/astral-sh/uv:0.9.18 /uv /uvx /usr/local/bin/
+
+COPY cicd/third-party/pyproject.toml ./
+
+# 逐包安装：单个包失败（如无 ARM wheel 且编译失败）只跳过，不阻塞整体
+RUN --mount=type=cache,id=blade-agent-uv-cache,target=/root/.cache/uv \
+    uv venv /third-party/.venv && \
+    python -c "\
+import tomllib, pathlib; \
+deps = tomllib.loads(pathlib.Path('pyproject.toml').read_text())['project']['dependencies']; \
+pathlib.Path('packages.txt').write_text('\n'.join(deps))" && \
+    while IFS= read -r pkg; do \
+        uv pip install --python /third-party/.venv/bin/python "$pkg" \
+            || echo "WARN: skipped $pkg"; \
+    done < packages.txt
+
+
 FROM python:3.12-slim AS runtime
 
 ENV PATH="/app/.venv/bin:$PATH" \
@@ -64,16 +93,20 @@ ENV PATH="/app/.venv/bin:$PATH" \
     FRONTEND_DIST_DIR=/app/web/apps/web/dist \
     FRONTEND_CONFIG_DIR=/app/data/frontend_config \
     WORKSPACE_PATH=/app/workspace \
-    SKILLS_PATH=/app/agent_env/skills
+    SKILLS_PATH=/app/agent_env/skills \
+    THIRD_PARTY_VENV=/app/third-party/.venv
 
 WORKDIR /app
 
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends curl git pandoc && \
+    apt-get install -y --no-install-recommends \
+        curl git pandoc \
+        libgeos-dev libproj-dev && \
     rm -rf /var/lib/apt/lists/*
 
 COPY --from=python-build /app /app
 COPY --from=web-build /app/web/apps/web/dist /app/web/apps/web/dist
+COPY --from=third-party-build /third-party/.venv /app/third-party/.venv
 
 RUN mkdir -p /app/data/frontend_config /app/workspace /app/agent_env/skills
 
