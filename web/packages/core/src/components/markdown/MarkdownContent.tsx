@@ -1,5 +1,7 @@
-import type { ComponentProps } from "react"
-import { Streamdown } from "streamdown"
+import { Check, Copy, Download } from "lucide-react"
+import { type ComponentProps, type ComponentPropsWithRef, useEffect, useRef, useState } from "react"
+import { type ExtraProps, Streamdown } from "streamdown"
+import { cn } from "../../lib/utils"
 import { CardCodeBlock } from "../card/CardCodeBlock"
 
 type StreamdownProps = ComponentProps<typeof Streamdown>
@@ -12,6 +14,72 @@ const HIDDEN_SYSTEM_REMINDER_COMPONENTS = {
   [SYSTEM_REMINDER_TAG]: () => null,
 } as NonNullable<StreamdownProps["components"]>
 
+type PreProps = ComponentPropsWithRef<"pre"> & ExtraProps
+
+function CodeBlockPre({ children, node: _node, ...props }: PreProps) {
+  const preRef = useRef<HTMLPreElement>(null)
+  const [copied, setCopied] = useState(false)
+  const [hasCodeNode, setHasCodeNode] = useState(false)
+
+  useEffect(() => {
+    setHasCodeNode(!!preRef.current?.querySelector("code"))
+  }, [])
+
+  const getRawCode = () => preRef.current?.querySelector("code")?.textContent ?? ""
+
+  const handleCopy = async () => {
+    await navigator.clipboard.writeText(getRawCode())
+    setCopied(true)
+    setTimeout(() => setCopied(false), 2000)
+  }
+
+  const handleDownload = () => {
+    const codeEl = preRef.current?.querySelector("code")
+    const text = codeEl?.textContent ?? ""
+    const ext = codeEl?.className.match(/language-(\S+)/)?.[1] ?? "txt"
+    const blob = new Blob([text], { type: "text/plain" })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement("a")
+    a.href = url
+    a.download = `code.${ext}`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
+
+  return (
+    <div className="relative group">
+      <pre ref={preRef} {...props}>
+        {children}
+      </pre>
+      {hasCodeNode && (
+        <div className="absolute top-2 right-2 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+          <button
+            type="button"
+            onClick={handleCopy}
+            className={cn(
+              "flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition-colors",
+              copied
+                ? "text-emerald-400"
+                : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))]",
+            )}
+          >
+            {copied ? <Check size={12} /> : <Copy size={12} />}
+            <span>{copied ? "已复制" : "复制"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleDownload}
+            className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition-colors text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))]"
+          >
+            <Download size={12} />
+            <span>下载</span>
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function MarkdownContent({ allowedTags, components, ...props }: StreamdownProps) {
   return (
     <Streamdown
@@ -22,6 +90,7 @@ export function MarkdownContent({ allowedTags, components, ...props }: Streamdow
       }}
       components={{
         code: CardCodeBlock,
+        pre: CodeBlockPre,
         ...(components ?? {}),
         ...HIDDEN_SYSTEM_REMINDER_COMPONENTS,
       }}
