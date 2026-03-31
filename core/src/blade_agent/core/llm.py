@@ -9,20 +9,22 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from openai import AsyncOpenAI
-from openai.types.chat import ChatCompletionMessage
+from openai import AsyncOpenAI, OpenAI
+from openai.types import CompletionUsage
+from openai.types.chat import ChatCompletionMessage, ChatCompletionUserMessageParam
 from openai.types.chat.chat_completion_chunk import (
     ChoiceDelta,
     ChoiceDeltaToolCall,
     ChoiceDeltaToolCallFunction,
 )
-from openai.types import CompletionUsage
 
 from .config import LLMProfile, get_ssl_verify
 from .openai_compat import OpenAICompat, resolve_compat
 from .tool_loader import ToolDef
 
 logger = logging.getLogger(__name__)
+
+_LLM_STARTUP_FAILURE_MESSAGE = "LLM自检失败"
 
 
 def tools_to_openai_schema(tool_defs: list[ToolDef]) -> list[dict]:
@@ -225,6 +227,40 @@ def _build_request_kwargs(
     if extra_body:
         request_options["extra_body"] = extra_body
     return kwargs, request_options
+
+
+def check_llm_startup(profile: LLMProfile) -> None:
+    """Fail fast when the configured LLM is unavailable at startup."""
+    if not profile.model or not profile.api_key:
+        raise RuntimeError(_LLM_STARTUP_FAILURE_MESSAGE)
+
+    startup_messages: list[ChatCompletionUserMessageParam] = [
+        {"role": "user", "content": "ping"}
+    ]
+
+    try:
+        with httpx.Client(
+            verify=get_ssl_verify(),
+            timeout=httpx.Timeout(30, connect=10),
+        ) as http_client:
+            client = OpenAI(
+                api_key=profile.api_key or "EMPTY",
+                base_url=profile.api_base or None,
+                default_headers=profile.extra_headers or None,
+                http_client=http_client,
+            )
+            client.chat.completions.create(
+                model=profile.model,
+                messages=startup_messages,
+                max_tokens=1,
+            )
+    except Exception as exc:
+        logger.exception(
+            "LLM startup check failed. model=%s base_url=%s",
+            profile.model,
+            profile.api_base or "default",
+        )
+        raise RuntimeError(_LLM_STARTUP_FAILURE_MESSAGE) from exc
 
 
 # ---------------------------------------------------------------------------

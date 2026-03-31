@@ -2,9 +2,11 @@
 
 import asyncio
 from pathlib import Path
+import sys
 
 import pytest
 
+import blade_agent.core.engine as engine_module
 from blade_agent.core.config import EngineConfig
 from blade_agent.core.engine import Engine
 from blade_agent.core.executor.background import BackgroundManager
@@ -145,8 +147,11 @@ async def test_tail_output(bg_manager: BackgroundManager):
 
 
 @pytest.mark.asyncio
-async def test_delete_session_stops_running_background_tasks(tmp_path: Path):
+async def test_delete_session_stops_running_background_tasks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     """Deleting a session stops background processes before dropping the manager."""
+    monkeypatch.setattr(engine_module, "check_llm_startup", lambda profile: None)
     skills_path = tmp_path / "skills"
     skills_path.mkdir()
     workspace = tmp_path / "workspace"
@@ -160,7 +165,9 @@ async def test_delete_session_stops_running_background_tasks(tmp_path: Path):
 
     session_id = engine.create_session("background cleanup")
     bg_manager = engine._get_bg_manager(session_id)
-    task_id = await bg_manager.run("sleep 10")
+    task_id = await bg_manager.run(
+        f'"{sys.executable}" -c "import time; time.sleep(10)"'
+    )
     await asyncio.sleep(0.1)
 
     deleted = await engine.delete_session(session_id)

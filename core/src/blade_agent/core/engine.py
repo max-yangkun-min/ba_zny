@@ -18,6 +18,7 @@ from .executor.agent_loop import agent_loop
 from .hooks import HookContext, HookRunner
 from .executor.background import BackgroundManager
 from .executor.fork import make_fork_impl
+from .llm import check_llm_startup
 from .executor.tasks import (
     _extract_execution_steps,
     format_step_list,
@@ -315,6 +316,7 @@ class Engine:
         )
         self._index = SessionIndex(self._workspace)
         self._profile = self._config.create_profile()
+        check_llm_startup(self._profile)
         self._session_skill_name_cache: dict[
             str, tuple[tuple[tuple[str, int, int], ...], list[str]]
         ] = {}
