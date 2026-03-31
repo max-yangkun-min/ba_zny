@@ -237,6 +237,16 @@ def list_dir(
     return entries
 
 
+@router.get("/{session_id}/check-skill-file")
+def check_skill_file(session_id: str) -> dict[str, bool]:
+    """Check if skill_data/SKILL.md exists in the session sandbox."""
+    engine = get_engine()
+    sandbox = engine.get_session_sandbox(session_id).resolve()
+    skill_file = sandbox / "skill_data" / "SKILL.md"
+    exists = skill_file.exists() and skill_file.is_file()
+    return {"exists": exists}
+
+
 @router.get("/{session_id}/files/{file_path:path}")
 def read_file(
     session_id: str,
