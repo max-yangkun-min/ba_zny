@@ -7,50 +7,112 @@ export interface StepMessageRange {
   startIndex: number
 }
 
-const STEP_PATTERN = /step(\d+)[_\/]/g
+// Strategy 1: file-path pattern — matches step1_xxx/, step2/ etc.
+const STEP_PATH_PATTERN = /step(\d+)[_\/]/g
 
 /**
- * Extract a unique step number from text.
- * Returns the step number only if exactly one distinct step is mentioned.
- * If multiple different steps are mentioned (e.g. a tool listing), returns null
- * to avoid mis-tagging overview/listing messages.
+ * Extract a unique step number from text via file-path pattern.
+ * Returns null if zero or multiple distinct steps are detected (ambiguous).
  */
 function extractStepNumber(text: string): number | null {
-  const matches = text.matchAll(STEP_PATTERN)
   const nums = new Set<number>()
-  for (const m of matches) {
+  for (const m of text.matchAll(STEP_PATH_PATTERN)) {
     nums.add(Number.parseInt(m[1], 10))
   }
   return nums.size === 1 ? nums.values().next().value! : null
 }
 
-function findStepInMessage(msg: ChatMessage): number | null {
-  // Collect all text fragments from the message to check holistically
-  const fragments: string[] = []
+/** Check if a message content looks like a RunSkillTool result */
+function isRunSkillToolResult(text: string): boolean {
+  return text.includes('"tool_name"') && text.includes('"skill_id"')
+}
 
+/** Collect all text fragments from a message (content + tool_calls arguments/results) */
+function collectFragments(msg: ChatMessage): string[] {
+  const fragments: string[] = []
   if (msg.tool_calls) {
     for (const tc of msg.tool_calls) {
       if (tc.arguments) fragments.push(tc.arguments)
       if (tc.result) fragments.push(tc.result)
     }
   }
-
   const content = msg.content
   if (typeof content === "string") {
     fragments.push(content)
   } else if (Array.isArray(content)) {
     for (const part of content) {
-      if (part.type === "text") {
-        fragments.push(part.text)
+      if (part.type === "text") fragments.push(part.text)
+    }
+  }
+  return fragments
+}
+
+/**
+ * Build a mapping from tool_name → step number.
+ *
+ * Tries two sources:
+ * 1. ListSkillTools results — JSON with `tools` array, each tool.description contains "步骤N"
+ * 2. RunSkillTool results in sequential order — the Nth unique RunSkillTool call maps
+ *    to the Nth step (sorted by step number). This works because skill tools are
+ *    designed to be called in step order.
+ */
+function buildToolStepMap(messages: ChatMessage[], sortedStepNumbers: number[]): Map<string, number> {
+  const map = new Map<string, number>()
+  const stepPattern = /步骤\s*(\d+)/
+
+  // Source 1: ListSkillTools results with tool descriptions
+  for (const msg of messages) {
+    for (const frag of collectFragments(msg)) {
+      if (!frag.includes('"tools"')) continue
+      try {
+        const parsed = JSON.parse(frag)
+        if (!Array.isArray(parsed.tools)) continue
+        for (const tool of parsed.tools) {
+          const m = tool.description?.match(stepPattern)
+          if (m && tool.name) {
+            map.set(tool.name, Number.parseInt(m[1], 10))
+          }
+        }
+      } catch {
+        // not valid JSON, skip
       }
     }
   }
+  if (map.size > 0) return map
 
-  // Check each fragment individually — return the first fragment
-  // that references exactly one step
+  // Source 2: sequential RunSkillTool result order → step number mapping
+  let seqIndex = 0
+  for (const msg of messages) {
+    for (const frag of collectFragments(msg)) {
+      if (!isRunSkillToolResult(frag)) continue
+      const m = frag.match(/"tool_name":\s*"([^"]+)"/)
+      if (!m || map.has(m[1])) continue
+      if (seqIndex < sortedStepNumbers.length) {
+        map.set(m[1], sortedStepNumbers[seqIndex])
+        seqIndex++
+      }
+    }
+  }
+  return map
+}
+
+function findStepInMessage(msg: ChatMessage, toolStepMap: Map<string, number>): number | null {
+  const fragments = collectFragments(msg)
+
+  // Strategy 1: file-path pattern (highest confidence)
   for (const frag of fragments) {
     const n = extractStepNumber(frag)
     if (n != null) return n
+  }
+
+  // Strategy 2: match tool_name from RunSkillTool results
+  for (const frag of fragments) {
+    if (!isRunSkillToolResult(frag)) continue
+    const m = frag.match(/"tool_name":\s*"([^"]+)"/)
+    if (m) {
+      const step = toolStepMap.get(m[1])
+      if (step != null) return step
+    }
   }
 
   return null
@@ -60,12 +122,17 @@ export function useMessageStepMap(messages: ChatMessage[], steps: StepInfo[]): S
   return useMemo(() => {
     if (steps.length === 0) return []
 
-    const stepNumbers = new Set(steps.map((s) => s.stepNumber))
+    const sortedStepNumbers = steps.map((s) => s.stepNumber).sort((a, b) => a - b)
+    const stepNumbers = new Set(sortedStepNumbers)
+
+    // Pre-pass: build tool_name → step_number mapping
+    const toolStepMap = buildToolStepMap(messages, sortedStepNumbers)
+
     const ranges: StepMessageRange[] = []
     const seen = new Set<number>()
 
     for (let i = 0; i < messages.length; i++) {
-      const stepNum = findStepInMessage(messages[i])
+      const stepNum = findStepInMessage(messages[i], toolStepMap)
       if (stepNum != null && stepNumbers.has(stepNum) && !seen.has(stepNum)) {
         seen.add(stepNum)
         // Walk backwards to include the preceding Q&A turn (question + user answer)
@@ -76,7 +143,7 @@ export function useMessageStepMap(messages: ChatMessage[], steps: StepInfo[]): S
         for (let j = i - 1; j >= prevBound; j--) {
           const msg = messages[j]
           // Stop if this message explicitly belongs to a different step
-          const msgStep = findStepInMessage(msg)
+          const msgStep = findStepInMessage(msg, toolStepMap)
           if (msgStep != null && msgStep !== stepNum) break
           if (msg.role === "user") {
             start = j
