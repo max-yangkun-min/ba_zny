@@ -43,6 +43,7 @@ from .mcp_registry import McpRegistry
 from .models import SessionInfo, SessionStatus
 from .session import ConversationLog, SessionIndex
 from .skill_registry import SkillRegistry
+from .llm import chat_completion
 
 _AUTO_SKILL_SEARCH_RESULT_LIMIT = 5
 _AUTO_SKILL_SEARCH_MIN_LENGTH = 18
@@ -85,6 +86,13 @@ _AUTO_SKILL_SEARCH_SKIP_RE = re.compile(
     r"谢谢|多谢|thanks?|thx"
     r")[\s!！?？~。,.，、]*$",
     re.IGNORECASE,
+)
+_SESSION_TITLE_SYSTEM_PROMPT = (
+    "你是一个会话标题生成器。"
+    "请根据第一次用户输入和第一次助手输出，生成一个简短的中文标题。"
+    "标题的生成要更多的考虑用户输入的内容和意图，而不是助手输出的细节。"
+    "只输出标题本身，不要解释，不要换行，不要引号，不要前缀。"
+    "标题尽量控制在 25 个中文字符以内。"
 )
 
 
@@ -162,6 +170,55 @@ def _extract_message_text(message: object) -> str:
                 parts.append(text.strip())
         return "\n".join(parts).strip()
     return str(message).strip()
+
+
+def _fallback_session_title(first_user_input: str) -> str | None:
+    title = re.sub(r"\s+", " ", first_user_input).strip()
+    title = title[:80].strip()
+    return title or None
+
+
+async def _maybe_generate_session_title(
+    profile,
+    first_user_input: str,
+    first_assistant_output: str,
+    *,
+    session_id: str,
+    session_path: str,
+    session_name: str,
+) -> str | None:
+    fallback_title = _fallback_session_title(first_user_input)
+    prompt = (
+        "第一次用户输入：\n"
+        f"{first_user_input.strip() or '(空)'}\n\n"
+        "第一次助手输出：\n"
+        f"{first_assistant_output.strip() or '(空)'}\n\n"
+        "请生成标题。"
+    )
+
+    try:
+        response = await chat_completion(
+            profile,
+            [
+                {"role": "system", "content": _SESSION_TITLE_SYSTEM_PROMPT},
+                {"role": "user", "content": prompt},
+            ],
+            session_id=session_id,
+            session_path=f"{session_path}/title",
+            session_name=f"{session_name}-title",
+        )
+    except Exception:
+        return fallback_title
+
+    title = _extract_message_text(response.get("content", "")).strip()
+    if not title:
+        return fallback_title
+    title = title.splitlines()[0].strip()
+    title = re.sub(r"^\s*(?:标题|title)\s*[:：-]\s*", "", title, flags=re.IGNORECASE)
+    title = title.strip("\"'`“”‘’「」『』[]()（）【】<>《》")
+    title = re.sub(r"\s+", " ", title).strip().rstrip("。．.!！？?：:;,，；")
+    title = title[:16].strip()
+    return title or fallback_title
 
 
 def _should_auto_search_skills(message: object) -> bool:
@@ -338,6 +395,7 @@ class Engine:
         self._interact_counters: dict[str, int] = {}  # session-wide interaction counter
         self._turn_counters: dict[str, int] = {}  # session-wide agent loop turn counter
         self._session_modes: dict[str, str] = {}  # "planning" | "executing"
+        self._pending_session_titles: dict[str, dict[str, str]] = {}
 
         # Sub-agent question routing: agent_id -> (session_id, Future)
         self._pending_agent_questions: dict[str, tuple[str, asyncio.Future[str]]] = {}
@@ -615,11 +673,8 @@ class Engine:
         # Rebuild history from log
         history = conv_log.build_context()
         message_preview = self._message_preview(message)
-
-        # Set intent from first user message
-        if not history and not session_info.intent:
-            self._index.update_intent(session_id, message_preview[:80])
-
+        should_generate_title = not history and not session_info.intent
+        
         transformed_message = message
         auto_search_used = _conversation_log_has_auto_skill_search_reminder(conv_log)
         if not auto_search_used and _should_auto_search_skills(message):
@@ -802,6 +857,14 @@ class Engine:
                     duration_ms=duration_ms,
                 )
 
+            if should_generate_title:
+                self._pending_session_titles[session_id] = {
+                    "first_user_input": _extract_message_text(message) or message_preview,
+                    "first_assistant_output": output,
+                    "session_path": trace_prefix,
+                    "session_name": trace_name,
+                }
+
             return output
 
         except asyncio.CancelledError:
@@ -861,6 +924,7 @@ class Engine:
         self._turn_counters.pop(session_id, None)
         self._interact_counters.pop(session_id, None)
         self._session_modes.pop(session_id, None)
+        self._pending_session_titles.pop(session_id, None)
 
     async def _checkout_internal(
         self, session_id: str, checkpoint_id: str, position: str
@@ -922,6 +986,30 @@ class Engine:
         """Return the sandbox directory for a session."""
         return self._workspace / session_id
 
+    def take_pending_session_title(self, session_id: str) -> dict[str, str] | None:
+        return self._pending_session_titles.pop(session_id, None)
+
+    async def finalize_pending_session_title(
+        self, session_id: str, pending: dict[str, str] | None
+    ) -> None:
+        if not pending:
+            return
+
+        session_info = self._index.get(session_id)
+        if not session_info or session_info.intent:
+            return
+
+        generated_title = await _maybe_generate_session_title(
+            self._profile,
+            pending["first_user_input"],
+            first_assistant_output=pending["first_assistant_output"],
+            session_id=session_id,
+            session_path=pending["session_path"],
+            session_name=pending["session_name"],
+        )
+        if generated_title:
+            self._index.update_intent(session_id, generated_title)
+
     async def delete_session(self, session_id: str) -> bool:
         """Delete persisted data and in-memory state for a session."""
         session = self._index.get(session_id)
@@ -937,6 +1025,7 @@ class Engine:
         self._turn_counters.pop(session_id, None)
         self._interact_counters.pop(session_id, None)
         self._session_modes.pop(session_id, None)
+        self._pending_session_titles.pop(session_id, None)
         self._agent_ask_locks.pop(session_id, None)
         self._session_skill_name_cache.pop(session_id, None)
 
