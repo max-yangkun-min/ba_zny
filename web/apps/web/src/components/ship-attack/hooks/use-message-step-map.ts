@@ -78,17 +78,18 @@ function buildToolStepMap(messages: ChatMessage[], sortedStepNumbers: number[]):
       }
     }
   }
-  if (map.size > 0) return map
-
-  // Source 2: sequential RunSkillTool result order → step number mapping
+  // Source 2: fill remaining steps by sequential RunSkillTool call order.
+  // Each skill step has exactly one tool; skip steps already mapped by Source 1.
+  const assignedSteps = new Set(map.values())
+  const remainingSteps = sortedStepNumbers.filter((n) => !assignedSteps.has(n))
   let seqIndex = 0
   for (const msg of messages) {
     for (const frag of collectFragments(msg)) {
       if (!isRunSkillToolResult(frag)) continue
       const m = frag.match(/"tool_name":\s*"([^"]+)"/)
       if (!m || map.has(m[1])) continue
-      if (seqIndex < sortedStepNumbers.length) {
-        map.set(m[1], sortedStepNumbers[seqIndex])
+      if (seqIndex < remainingSteps.length) {
+        map.set(m[1], remainingSteps[seqIndex])
         seqIndex++
       }
     }
