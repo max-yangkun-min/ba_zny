@@ -1,0 +1,30 @@
+[project]
+name = "blade-agent-third-party"
+version = "0.1.0"
+description = "Third-party computation libraries for agent tool execution"
+requires-python = ">=3.12"
+
+# 逐包安装，单个失败不阻塞整体（见 Dockerfile install 脚本）
+dependencies = [
+    # 数值 / 符号计算
+    "numpy>=2.0",
+    "pandas>=2.2",
+    "scipy>=1.14",
+    "sympy>=1.13",
+    # 机器学习 / 统计
+    "scikit-learn>=1.5",
+    "statsmodels>=0.14",
+    # 画图 / 可视化
+    "matplotlib>=3.10",
+    "seaborn>=0.13",
+    "cartopy>=0.24",
+    "pillow>=11.0",
+    # 图论 / 地理 / 单位
+    "networkx>=3.3",
+    "shapely>=2.0",
+    "pyproj>=3.7",
+    "geopy>=2.4",
+    "pint>=0.24",
+    # 表格 / 文件
+    "openpyxl>=3.1",
+]
