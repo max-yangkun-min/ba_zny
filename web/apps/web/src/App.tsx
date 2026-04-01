@@ -22,6 +22,7 @@ const LicenseView = lazyNamed(() => import("./pages/LicenseView"), "LicenseView"
 const LoginPage = lazyNamed(() => import("./pages/LoginPage"), "LoginPage")
 const PlanDevPage = lazyNamed(() => import("./pages/PlanDevPage"), "PlanDevPage")
 const ShipAttackPage = lazyNamed(() => import("./pages/ShipAttackPage"), "ShipAttackPage")
+const SkillTestPage = lazyNamed(() => import("./pages/SkillTestPage"), "SkillTestPage")
 
 export function App() {
   return (
@@ -49,6 +50,7 @@ function MainApp() {
   return (
     <Switch>
       <Route path="/ship-attack" component={ShipAttackPage} />
+      <Route path="/skill_test" component={SkillTestPage} />
       <Route path="/license" component={LicenseView} />
       <Route component={AppShell} />
     </Switch>

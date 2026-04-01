@@ -1,6 +1,7 @@
 export { ChatView } from "./ChatView"
 export { ChatInput } from "./ChatInput"
 export { MessageList } from "./MessageList"
+export { SkillStatusBar } from "./SkillStatusBar"
 export { AssistantTurnBlock } from "./AssistantTurnBlock"
 export {
   UserMessageBubble,

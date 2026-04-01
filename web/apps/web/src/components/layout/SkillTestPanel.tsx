@@ -1,29 +1,9 @@
-import { ChatInput, getSocket, useChatStore, useSessionStore, type MessageContent } from "@agent/core"
-import { useCallback } from "react"
+import { useSessionStore } from "@agent/core"
+import { useState } from "react"
 
 export function SkillTestPanel() {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
-  const mode = useSessionStore((state) => state.modes[activeSessionId ?? ""] ?? "executing")
-  const isStreaming = useChatStore((state) => state.isStreaming[activeSessionId ?? ""] ?? false)
-  const toggleMode = useSessionStore((state) => state.togglePlanningMode)
-
-  const handleSend = useCallback(
-    (message: MessageContent) => {
-      if (!activeSessionId) return
-      getSocket().send(activeSessionId, message, mode)
-    },
-    [activeSessionId, mode],
-  )
-
-  const handleStop = useCallback(() => {
-    if (!activeSessionId) return
-    getSocket().stop(activeSessionId)
-  }, [activeSessionId])
-
-  const handleToggleMode = useCallback(() => {
-    if (!activeSessionId) return
-    toggleMode(activeSessionId)
-  }, [activeSessionId, toggleMode])
+  const [showTest, setShowTest] = useState(false)
 
   if (!activeSessionId) {
     return (
@@ -33,20 +13,25 @@ export function SkillTestPanel() {
     )
   }
 
-  return (
-    <div className="flex h-full min-h-0 flex-col justify-end bg-[hsl(var(--background))] p-4">
-      <div className="mb-3 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3">
-        <div className="mb-2 text-xs font-medium text-[hsl(var(--muted-foreground))] uppercase tracking-[0.12em]">
-          测试 SKILL
-        </div>
-        <ChatInput
-          onSend={handleSend}
-          onStop={handleStop}
-          isStreaming={isStreaming}
-          mode={mode}
-          onToggleMode={handleToggleMode}
-        />
+  if (!showTest) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-4">
+        <p className="text-sm text-[hsl(var(--muted-foreground))]">Start testing SKILL</p>
+        <button
+          onClick={() => setShowTest(true)}
+          className="px-4 py-2 rounded bg-blue-500 text-white hover:bg-blue-600 text-sm"
+        >
+          Open Test Environment
+        </button>
       </div>
-    </div>
+    )
+  }
+
+  return (
+    <iframe
+      src={`/skill_test/?test_session_id=${encodeURIComponent(activeSessionId)}`}
+      className="w-full h-full border-none"
+      title="SKILL Test"
+    />
   )
 }
