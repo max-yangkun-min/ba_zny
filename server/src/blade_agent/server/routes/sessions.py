@@ -238,6 +238,7 @@ def get_skill_info(session_id: str) -> dict:
     """
     获取session目录里创建的skill信息 用于调试
     位置skill_data/SKILL.md
+    同时返回关联的skill_test_session_id（如果存在）
     """
     import yaml
 
@@ -245,8 +246,20 @@ def get_skill_info(session_id: str) -> dict:
     sandbox = engine.get_session_sandbox(session_id).resolve()
     skill_file = sandbox / "skill_data" / "SKILL.md"
 
+    result = {"name": None, "description": None, "skill_test_session_id": None}
+
+    # Try to read skill_test_session_id from .agent directory
+    skill_test_session_id_file = sandbox / ".agent" / "SKILL_TEST_SESSION_ID"
+    if skill_test_session_id_file.exists():
+        try:
+            skill_test_session_id = skill_test_session_id_file.read_text(encoding="utf-8").strip()
+            if skill_test_session_id:
+                result["skill_test_session_id"] = skill_test_session_id
+        except Exception:
+            pass
+
     if not skill_file.exists() or not skill_file.is_file():
-        return {"name": None, "description": None}
+        return result
 
     try:
         content = skill_file.read_text(encoding="utf-8")
@@ -258,24 +271,102 @@ def get_skill_info(session_id: str) -> dict:
             if len(parts) >= 2:
                 metadata = yaml.safe_load(parts[1])
                 print(metadata)
-                return {
-                    "name": metadata.get("name") if isinstance(metadata, dict) else None,
-                    "description": metadata.get("description") if isinstance(metadata, dict) else None,
-                }
+                result["name"] = metadata.get("name") if isinstance(metadata, dict) else None
+                result["description"] = metadata.get("description") if isinstance(metadata, dict) else None
+                return result
         # Fallback: try to extract name from markdown heading
         lines = content.split("\n")
         for line in lines:
             if line.startswith("# "):
-                return {"name": line[2:].strip(), "description": None}
-        return {"name": None, "description": None}
+                result["name"] = line[2:].strip()
+                result["description"] = None
+                return result
+        return result
     except Exception as e:
         print(e)
-        return {"name": None, "description": None}
+        return result
+
+
+@router.post("/{session_id}/create-skill-test-session")
+def create_skill_test_session(session_id: str, body: dict, user_id: str = Depends(get_current_user_id)) -> dict:
+    """Create a new skill test session and save its ID.
+
+    Creates a new session, initializes it with skill test data from the source session,
+    and saves the test session ID to .agent/SKILL_TEST_SESSION_ID.
+
+    Returns: {"test_session_id": "xxx"}
+    """
+    import shutil
+
+    source_session_id = session_id
+    engine = get_engine()
+
+    try:
+        # Create a new test session
+        test_session_id = engine.create_session(f"SKILL Test for {source_session_id}", user_id=user_id)
+
+        # Initialize the test session with skill_data from the source session
+        source_sandbox = engine.get_session_sandbox(source_session_id).resolve()
+        source_skill = source_sandbox / "skill_data"
+
+        if source_skill.exists() and source_skill.is_dir():
+            from blade_agent.core.skill_registry import _extract_skill_meta_from_content
+
+            try:
+                # Read SKILL.md from source_skill directory
+                skill_md = source_skill / "SKILL.md"
+                if skill_md.exists() and skill_md.is_file():
+                    content = skill_md.read_text(encoding="utf-8")
+                    skill_name, _ = _extract_skill_meta_from_content(content, fallback_name="skill_data")
+
+                    # Determine destination directory with skill name
+                    test_sandbox = engine.get_session_sandbox(test_session_id).resolve()
+                    test_skill_dest = test_sandbox / ".agent" / "skills" / f"local_develop____{skill_name}"
+
+                    # Copy skill_data
+                    if test_skill_dest.exists():
+                        shutil.rmtree(test_skill_dest)
+                    shutil.copytree(source_skill, test_skill_dest)
+            except Exception:
+                pass
+
+        # Save test session ID to source session's .agent directory
+        agent_dir = source_sandbox / ".agent"
+        agent_dir.mkdir(parents=True, exist_ok=True)
+        session_id_file = agent_dir / "SKILL_TEST_SESSION_ID"
+        session_id_file.write_text(test_session_id, encoding="utf-8")
+
+        return {"test_session_id": test_session_id}
+    except Exception as e:
+        import logging
+
+        logging.error(f"Failed to create skill test session: {e}")
+        raise HTTPException(500, f"Failed to create skill test session: {e}")
+
+
+@router.post("/{session_id}/reset-skill-test")
+def reset_skill_test(session_id: str, body: dict) -> dict[str, bool]:
+    """Reset a skill test session by clearing history and regenerating skills.
+
+    Keeps the session_id unchanged, deletes the conversation history (session.jsonl),
+    and regenerates the .agent/skills directory from the source session.
+
+    Body: { "source_session_id": "xxx" } (optional - for reinitializing skills)
+    """
+    engine = get_engine()
+    source_session_id = body.get("source_session_id")
+
+    success = engine.reset_skill_test(session_id, source_session_id)
+    return {"success": success}
 
 
 @router.post("/{session_id}/init-skill-test")
 def init_skill_test(session_id: str, body: dict) -> dict[str, bool]:
-    """Initialize a skill test session by copying skill_data from source session."""
+    """Initialize a skill test session by copying skill_data from source session.
+
+    Reads the source_skill's SKILL.md, extracts the skill name, and copies to
+    a destination directory named local_develop____{name}.
+    """
     import shutil
 
     source_session_id = body.get("source_session_id")
@@ -289,9 +380,20 @@ def init_skill_test(session_id: str, body: dict) -> dict[str, bool]:
     if not source_skill.exists() or not source_skill.is_dir():
         return {"success": False}
 
+    from blade_agent.core.skill_registry import _extract_skill_meta_from_content
+
     try:
+        # Read SKILL.md from source_skill directory
+        skill_md = source_skill / "SKILL.md"
+        if not skill_md.exists() or not skill_md.is_file():
+            return {"success": False}
+
+        content = skill_md.read_text(encoding="utf-8")
+        skill_name, _ = _extract_skill_meta_from_content(content, fallback_name="skill_data")
+
+        # Determine destination directory with skill name
         test_sandbox = engine.get_session_sandbox(session_id).resolve()
-        test_skill_dest = test_sandbox / ".agent/skills/dev____skill_data"
+        test_skill_dest = test_sandbox / ".agent" / "skills" / f"local_develop____{skill_name}"
 
         # Copy skill_data
         if test_skill_dest.exists():

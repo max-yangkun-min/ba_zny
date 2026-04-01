@@ -1134,3 +1134,69 @@ class Engine:
         conv_log = ConversationLog(self._workspace / session_id)
         conv_log.delete_files()
         return self._index.delete(session_id)
+
+    def reset_skill_test(self, session_id: str, source_session_id: str | None = None) -> bool:
+        """Reset a skill test session by clearing history and regenerating skills.
+
+        Deletes session.jsonl to clear conversation history, recreates .agent/skills
+        directory with builtin skills, and optionally copies skills from source session.
+
+        Args:
+            session_id: The test session to reset
+            source_session_id: Optional source session to copy local_develop skills from
+
+        Returns:
+            True if successful, False otherwise
+        """
+        import shutil
+
+        session_dir = self._workspace / session_id
+        if not session_dir.exists():
+            return False
+
+        try:
+            # Delete session.jsonl to clear conversation history
+            session_jsonl = session_dir / ".agent" / "session.jsonl"
+            if session_jsonl.exists():
+                session_jsonl.unlink()
+
+            # Delete and regenerate .agent/skills directory
+            skills_dir = session_dir / ".agent" / "skills"
+            if skills_dir.exists():
+                shutil.rmtree(skills_dir)
+
+            # Recreate skills directory and copy builtin skills
+            skills_dir.mkdir(parents=True, exist_ok=True)
+            _copy_builtin_skills(session_dir)
+
+            # If source_session_id is provided, copy skills from source
+            if source_session_id:
+                from blade_agent.core.skill_registry import _extract_skill_meta_from_content
+
+                source_dir = self._workspace / source_session_id
+                source_skill = source_dir / "skill_data"
+
+                if source_skill.exists() and source_skill.is_dir():
+                    try:
+                        skill_md = source_skill / "SKILL.md"
+                        if skill_md.exists() and skill_md.is_file():
+                            content = skill_md.read_text(encoding="utf-8")
+                            skill_name, _ = _extract_skill_meta_from_content(
+                                content, fallback_name="skill_data"
+                            )
+
+                            test_skill_dest = (
+                                session_dir / ".agent" / "skills" / f"local_develop____{skill_name}"
+                            )
+                            if test_skill_dest.exists():
+                                shutil.rmtree(test_skill_dest)
+                            shutil.copytree(source_skill, test_skill_dest)
+                    except Exception:
+                        pass
+
+            return True
+        except Exception as e:
+            import logging
+
+            logging.error(f"Failed to reset skill test: {e}")
+            return False
