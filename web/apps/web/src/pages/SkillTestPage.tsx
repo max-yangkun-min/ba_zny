@@ -1,13 +1,12 @@
 import {
-  ChatView,
   apiFetch,
   sessionsApi,
   useSessionStore,
   useUiStore,
 } from "@agent/core"
 import { useQuery } from "@tanstack/react-query"
-import { Info, Share2 } from "lucide-react"
-import { useCallback, useEffect, useRef, useState } from "react"
+import { Share2 } from "lucide-react"
+import { useEffect, useRef, useState } from "react"
 import { useLocation } from "wouter"
 import {
   Panel,
@@ -20,7 +19,6 @@ import { CenterPanel } from "../components/layout/CenterPanel"
 
 export function SkillTestPage() {
   const [, setLocation] = useLocation()
-  const [isCreatingSession, setIsCreatingSession] = useState(false)
 
   // Get parameters from URL query params
   const params = new URLSearchParams(window.location.search)
@@ -34,6 +32,7 @@ export function SkillTestPage() {
         <div className="text-center">
           <p className="text-lg font-medium mb-4">Missing test session parameter</p>
           <button
+            type="button"
             onClick={() => setLocation("/")}
             className="px-4 py-2 rounded bg-blue-500 text-white hover:bg-blue-600"
           >
@@ -65,7 +64,6 @@ export function SkillTestPage() {
       initializingRef.current = true
       const initializeSession = async () => {
         try {
-          setIsCreatingSession(true)
           const response = await sessionsApi.createSession(`SKILL Test for ${sourceSessionId}`)
           const newTestSessionId = response.session_id
 
@@ -86,7 +84,6 @@ export function SkillTestPage() {
           setLocation(`/skill_test/?test_session_id=${encodeURIComponent(sourceSessionId)}&session_id=${encodeURIComponent(newTestSessionId)}`)
         } catch (error) {
           console.error("Failed to create test session:", error)
-          setIsCreatingSession(false)
           initializingRef.current = false
         }
       }
@@ -104,8 +101,6 @@ export function SkillTestPage() {
   }, [actualTestSessionId, sessionIdFromUrl])
 
   const rightPanelCollapsed = useUiStore((s) => s.rightPanelCollapsed)
-  const artifacts = useUiStore((s) => s.artifacts)
-  const activeIndex = useUiStore((s) => s.activeArtifactIndex)
 
   const handleShare = () => {
     const fullUrl = `http://localhost:5927/skill_test/?test_session_id=${encodeURIComponent(sourceSessionId)}&session_id=${encodeURIComponent(sessionIdFromUrl || actualTestSessionId || sourceSessionId)}`
@@ -212,6 +207,7 @@ function SkillTestHeader({
         <div className="flex items-center gap-3">
           {onReset && (
             <button
+              type="button"
               onClick={onReset}
               className="px-2 py-1 text-xs rounded text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))] transition-colors"
               title="Reset test session"
@@ -221,6 +217,7 @@ function SkillTestHeader({
           )}
           {embedMode && onShare && (
             <button
+              type="button"
               onClick={onShare}
               className="flex items-center gap-1 px-2 py-1 text-xs rounded text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))] transition-colors"
               title="Open in full window"

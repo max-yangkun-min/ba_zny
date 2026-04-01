@@ -86,7 +86,7 @@ export function RightPanel() {
   useEffect(() => {
     // Refetch when session changes
     void refetchSkillFile()
-  }, [activeSessionId, refetchSkillFile])
+  }, [refetchSkillFile])
 
   const tabs = useMemo<[ActiveRightTab, string][]>(() => {
     const result: [ActiveRightTab, string][] = []
