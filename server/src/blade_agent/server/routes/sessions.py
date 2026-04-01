@@ -246,7 +246,7 @@ def get_skill_info(session_id: str) -> dict:
     sandbox = engine.get_session_sandbox(session_id).resolve()
     skill_file = sandbox / "skill_data" / "SKILL.md"
 
-    result = {"name": None, "description": None, "skill_test_session_id": None}
+    result: dict[str, str | None] = {"name": None, "description": None, "skill_test_session_id": None}
 
     # Try to read skill_test_session_id from .agent directory
     skill_test_session_id_file = sandbox / ".agent" / "SKILL_TEST_SESSION_ID"
