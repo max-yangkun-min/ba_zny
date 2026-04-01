@@ -263,14 +263,10 @@ def get_skill_info(session_id: str) -> dict:
 
     try:
         content = skill_file.read_text(encoding="utf-8")
-        print(content.startswith("---"))
         if content.startswith("---"):
-            print(content)
             parts = content.split("---", 2)
-            print(parts)
             if len(parts) >= 2:
                 metadata = yaml.safe_load(parts[1])
-                print(metadata)
                 result["name"] = metadata.get("name") if isinstance(metadata, dict) else None
                 result["description"] = metadata.get("description") if isinstance(metadata, dict) else None
                 return result
@@ -282,8 +278,7 @@ def get_skill_info(session_id: str) -> dict:
                 result["description"] = None
                 return result
         return result
-    except Exception as e:
-        print(e)
+    except Exception:
         return result
 
 
