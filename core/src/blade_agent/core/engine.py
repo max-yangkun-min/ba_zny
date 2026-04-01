@@ -42,15 +42,15 @@ from .executor.tools import (
 from .mcp_registry import McpRegistry
 from .models import SessionInfo, SessionStatus
 from .session import ConversationLog, SessionIndex
-from .skill_registry import SkillRegistry
+from .skill_registry import (
+    SkillRegistry,
+    _extract_skill_meta_from_content,
+)
 from .llm import chat_completion
 
 _AUTO_SKILL_SEARCH_RESULT_LIMIT = 5
 _AUTO_SKILL_SEARCH_MIN_LENGTH = 18
 _AUTO_SKILL_SEARCH_SKIP_SHORT_LENGTH = 8
-_AUTO_SKILL_SEARCH_MARKER = (
-    "以下是系统针对当前用户请求预先检索到的 Skill Registry 结果。"
-)
 _AUTO_SKILL_SEARCH_KEYWORDS = (
     "如何",
     "怎么",
@@ -94,6 +94,8 @@ _SESSION_TITLE_SYSTEM_PROMPT = (
     "只输出标题本身，不要解释，不要换行，不要引号，不要前缀。"
     "标题尽量控制在 25 个中文字符以内。"
 )
+_LOCAL_SKILLS_INJECTED_MARKER = "<!-- blade:local-skills-injected -->"
+_REMOTE_SKILLS_SEARCHED_MARKER = "<!-- blade:remote-skills-searched -->"
 
 
 def _resolve_builtin_skills_dir() -> Path | None:
@@ -242,29 +244,6 @@ def _should_auto_search_skills(message: object) -> bool:
     return len(normalized) >= _AUTO_SKILL_SEARCH_MIN_LENGTH
 
 
-def _build_auto_skill_search_reminder(query: str, results: list[dict[str, str]]) -> str:
-    escaped_query = escape(query, quote=False)
-    lines = [
-        _AUTO_SKILL_SEARCH_MARKER,
-        f"查询：{escaped_query}",
-        "结果：",
-    ]
-    for index, item in enumerate(results, 1):
-        name = escape(item["name"].strip(), quote=False)
-        description = escape(item["description"].strip(), quote=False)
-        lines.append(
-            f"{index}. {name}: {description}" if description else f"{index}. {name}"
-        )
-    lines.extend(
-        [
-            "",
-            "如果这些结果相关，请优先继续探索 skill registry，而不是立刻反问用户。",
-            "如果结果不相关，可忽略此提醒。",
-        ]
-    )
-    return f"<system-reminder>\n{'\n'.join(lines)}\n</system-reminder>"
-
-
 def _append_message_reminder(message: object, reminder: str) -> object:
     if isinstance(message, str):
         return f"{message.rstrip()}\n\n{reminder}"
@@ -273,28 +252,103 @@ def _append_message_reminder(message: object, reminder: str) -> object:
     return message
 
 
-def _history_has_auto_skill_search_reminder(
-    history: list[dict[str, object]],
-) -> bool:
-    for msg in history:
-        content = _extract_message_text(msg.get("content", ""))
-        if _AUTO_SKILL_SEARCH_MARKER in content:
-            return True
-    return False
-
-
-def _conversation_log_has_auto_skill_search_reminder(
-    conversation_log: ConversationLog,
-) -> bool:
+def _has_marker_in_log(conversation_log: ConversationLog, marker: str) -> bool:
+    has_local_marker, has_remote_marker = _scan_markers_in_log(
+        conversation_log,
+        [_LOCAL_SKILLS_INJECTED_MARKER, _REMOTE_SKILLS_SEARCHED_MARKER],
+    )
+    if marker == _LOCAL_SKILLS_INJECTED_MARKER:
+        return has_local_marker
+    if marker == _REMOTE_SKILLS_SEARCHED_MARKER:
+        return has_remote_marker
     for entry in conversation_log.entries:
         message = entry.get("message")
         if not isinstance(message, dict):
             continue
         resolved_message = conversation_log.resolve_message_content(message)
         content = _extract_message_text(resolved_message.get("content", ""))
-        if _AUTO_SKILL_SEARCH_MARKER in content:
+        if marker in content:
             return True
     return False
+
+
+def _scan_markers_in_log(
+    conversation_log: ConversationLog, markers: list[str]
+) -> tuple[bool, bool]:
+    scan_local = _LOCAL_SKILLS_INJECTED_MARKER in markers
+    scan_remote = _REMOTE_SKILLS_SEARCHED_MARKER in markers
+    found_local = False
+    found_remote = False
+
+    for entry in conversation_log.entries:
+        message = entry.get("message")
+        if not isinstance(message, dict):
+            continue
+        resolved_message = conversation_log.resolve_message_content(message)
+        content = _extract_message_text(resolved_message.get("content", ""))
+
+        if scan_local and not found_local and _LOCAL_SKILLS_INJECTED_MARKER in content:
+            found_local = True
+        if scan_remote and not found_remote and _REMOTE_SKILLS_SEARCHED_MARKER in content:
+            found_remote = True
+
+        if (not scan_local or found_local) and (not scan_remote or found_remote):
+            break
+
+    return found_local, found_remote
+
+
+def _build_skills_reminder(
+    local_skills: list[dict],
+    remote_skills: list[dict],
+) -> str | None:
+    if not local_skills and not remote_skills:
+        return None
+
+    lines = [
+        "<system-reminder>",
+        "<skills>",
+    ]
+
+    if local_skills:
+        lines.append(_LOCAL_SKILLS_INJECTED_MARKER)
+        for skill in local_skills:
+            name = escape(str(skill.get("name", "")).strip(), quote=True)
+            description = escape(str(skill.get("description", "")).strip(), quote=False)
+            lines.append(
+                f'  <skill name="{name}" source="local">{description}</skill>'
+            )
+
+    if remote_skills:
+        lines.append(_REMOTE_SKILLS_SEARCHED_MARKER)
+        for skill in remote_skills:
+            name = escape(str(skill.get("name", "")).strip(), quote=True)
+            description = escape(str(skill.get("description", "")).strip(), quote=False)
+            lines.append(
+                f'  <skill name="{name}" source="remote">{description}</skill>'
+            )
+
+    lines.append("</skills>")
+
+    if remote_skills:
+        lines.extend(
+            [
+                "<instructions>",
+            ]
+        )
+        if local_skills:
+            lines.append("- local 技能已在本地，可直接使用")
+        lines.extend(
+            [
+                "- remote 技能需要先调用 GetSkillContent 下载到本地后再使用",
+                "- 如果这些结果相关，请优先继续探索 skill registry，而不是立刻反问用户",
+                "- 如果结果不相关，可忽略此提醒",
+                "</instructions>",
+            ]
+        )
+
+    lines.append("</system-reminder>")
+    return "\n".join(lines)
 
 
 def _parse_session_skill_name(skill_dir: Path) -> str:
@@ -326,6 +380,46 @@ def _parse_session_skill_name(skill_dir: Path) -> str:
         if name:
             return name
     return skill_dir.name
+
+
+def _parse_session_skill_meta(skill_dir: Path) -> tuple[str, str]:
+    skill_doc = skill_dir / "SKILL.md"
+    if not skill_doc.is_file():
+        skill_doc = skill_dir / "COMMAND.md"
+    if not skill_doc.is_file():
+        return skill_dir.name, ""
+
+    try:
+        content = skill_doc.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return skill_dir.name, ""
+
+    try:
+        name, description = _extract_skill_meta_from_content(content, skill_dir.name)
+    except Exception:
+        return skill_dir.name, ""
+    return str(name).strip(), str(description).strip()
+
+
+def _get_session_local_skills(session_dir: Path) -> list[dict[str, str]]:
+    skills_dir = session_dir / ".agent" / "skills"
+    if not skills_dir.is_dir():
+        return []
+
+    results: list[dict[str, str]] = []
+    seen_names: set[str] = set()
+    for child in sorted(skills_dir.iterdir(), key=lambda p: p.name):
+        if not child.is_dir() or child.name.startswith("."):
+            continue
+        if not ((child / "SKILL.md").is_file() or (child / "COMMAND.md").is_file()):
+            continue
+
+        name, description = _parse_session_skill_meta(child)
+        if name in seen_names:
+            continue
+        seen_names.add(name)
+        results.append({"name": name, "description": description})
+    return results
 
 
 def _session_skill_cache_key(skills_dir: Path) -> tuple[tuple[str, int, int], ...]:
@@ -674,29 +768,37 @@ class Engine:
         history = conv_log.build_context()
         message_preview = self._message_preview(message)
         should_generate_title = not history and not session_info.intent
-        
+
         transformed_message = message
-        auto_search_used = _conversation_log_has_auto_skill_search_reminder(conv_log)
-        if not auto_search_used and _should_auto_search_skills(message):
+        local_injected, remote_searched = _scan_markers_in_log(
+            conv_log, [_LOCAL_SKILLS_INJECTED_MARKER, _REMOTE_SKILLS_SEARCHED_MARKER]
+        )
+
+        local_skills: list[dict[str, str]] = []
+        if not local_injected:
+            local_skills = _get_session_local_skills(session_dir)
+
+        remote_skills: list[dict[str, str]] = []
+        if not remote_searched and _should_auto_search_skills(message):
             query = _extract_message_text(message)
             try:
+                # Request extra results: local matches are prepended by
+                # search() and then sliced to top_k, so we ask for more
+                # to ensure remote hits survive the filter below.
                 search_results = self._registry.search(
-                    query, top_k=_AUTO_SKILL_SEARCH_RESULT_LIMIT
+                    query, top_k=_AUTO_SKILL_SEARCH_RESULT_LIMIT * 3
                 )
             except Exception:
                 search_results = []
-            if search_results:
-                reminder = _build_auto_skill_search_reminder(
-                    query,
-                    [
-                        {
-                            "name": skill.name,
-                            "description": skill.description[:120],
-                        }
-                        for skill in search_results[:_AUTO_SKILL_SEARCH_RESULT_LIMIT]
-                    ],
-                )
-                transformed_message = _append_message_reminder(message, reminder)
+            remote_skills = [
+                {"name": skill.name, "description": skill.description[:120]}
+                for skill in search_results
+                if not skill.local
+            ][:_AUTO_SKILL_SEARCH_RESULT_LIMIT]
+
+        reminder = _build_skills_reminder(local_skills, remote_skills)
+        if reminder:
+            transformed_message = _append_message_reminder(message, reminder)
 
         # Append user message
         user_msg = {"role": "user", "content": transformed_message}
