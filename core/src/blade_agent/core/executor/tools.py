@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -135,7 +136,7 @@ CHILD_SYSTEM_PROMPT = """\
 
 def _resolve_path(file_path: str, sandbox_root: Path) -> Path:
     """Resolve a file path within the sandbox root."""
-    p = Path(file_path)
+    p = Path(os.path.normpath(file_path))
     if p.is_absolute():
         try:
             p.relative_to(sandbox_root)
@@ -144,8 +145,10 @@ def _resolve_path(file_path: str, sandbox_root: Path) -> Path:
             pass
         if p.exists():
             return p
-        return sandbox_root / file_path.lstrip("/")
-    return sandbox_root / file_path
+        # 移除路径的根部分（兼容 Unix "/" 和 Windows "C:\"）
+        relative = p.relative_to(p.anchor)
+        return sandbox_root / relative
+    return sandbox_root / p
 
 
 def _checksum(content: str) -> str:

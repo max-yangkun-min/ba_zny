@@ -162,7 +162,7 @@ class ToolLoader:
             return json.dumps({"error": str(e), "tool": name})
 
     async def execute_tool_with_injection(
-        self, name: str, arguments: dict, *, session_dir: str
+        self, name: str, arguments: dict, *, session_dir: str | Path
     ) -> str:
         """Execute a tool, auto-injecting session_dir for InjectedToolArg fields."""
         lc_tool = self._lc_registry.get(name)
@@ -172,7 +172,7 @@ class ToolLoader:
         injected = _injected_field_names(lc_tool)
         final_args = {k: v for k, v in arguments.items() if k not in injected}
         if "session_dir" in injected:
-            final_args["session_dir"] = session_dir
+            final_args["session_dir"] = str(session_dir)
 
         try:
             result = await lc_tool.ainvoke(final_args)
