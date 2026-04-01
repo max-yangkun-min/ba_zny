@@ -422,6 +422,7 @@ class AgentSocket {
   getSubscribedSession() {
     return this.subscribedSession
   }
+
 }
 
 export let agentSocket: AgentSocket | null = null

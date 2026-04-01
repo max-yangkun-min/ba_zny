@@ -10,6 +10,7 @@ export {
   getBaseUrl,
   setBaseUrl,
 } from "./api/client"
+export type * from "./api/client"
 export * as licensesApi from "./api/licenses"
 export * as sessionsApi from "./api/sessions"
 export * as skillsApi from "./api/skills"
@@ -17,6 +18,7 @@ export { agentSocket, getSocket, initSocket, setSocketBaseUrl } from "./api/sock
 // Hooks
 export { useChat } from "./hooks/use-chat"
 export { useBackgroundTasks } from "./hooks/use-background-tasks"
+export { useCheckSkillFile } from "./hooks/use-check-skill-file"
 export { useSession } from "./hooks/use-session"
 export { useSkills } from "./hooks/use-skills"
 // Utilities
@@ -25,6 +27,7 @@ export { groupMessagesByLoop, getTextContent } from "./lib/chat"
 export { normalizeCodeLanguage, useHighlightedCodeHtml } from "./lib/code-highlight"
 export { MarkdownContent } from "./components/markdown/MarkdownContent"
 export { CardCodeBlock } from "./components/card/CardCodeBlock"
+export { ChatInput, ChatView, MessageList, SkillStatusBar } from "./components/chat"
 export type { BackgroundTask } from "./schemas/background"
 export type {
   ChatEnd,

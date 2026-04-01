@@ -1,0 +1,89 @@
+import { apiFetch, useSessionStore } from "@agent/core"
+import { useEffect, useState } from "react"
+
+export function SkillTestPanel() {
+  const activeSessionId = useSessionStore((state) => state.activeSessionId)
+  const [testSessionId, setTestSessionId] = useState<string | null>(null)
+  const [isLoading, setIsLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!activeSessionId) {
+      setTestSessionId(null)
+      setError(null)
+      return
+    }
+
+    const initializeTestSession = async () => {
+      setIsLoading(true)
+      setError(null)
+
+      try {
+        // Get skill info including test session id
+        const skillInfo = (await apiFetch(
+          `/api/sessions/${encodeURIComponent(activeSessionId)}/skill-info`
+        )) as { skill_test_session_id?: string }
+
+        let currentTestSessionId = skillInfo.skill_test_session_id
+
+        // If test session doesn't exist, create one
+        if (!currentTestSessionId) {
+          const createResponse = (await apiFetch(
+            `/api/sessions/${encodeURIComponent(activeSessionId)}/create-skill-test-session`,
+            { method: "POST", body: JSON.stringify({}) }
+          )) as { test_session_id: string }
+          currentTestSessionId = createResponse.test_session_id
+        }
+
+        setTestSessionId(currentTestSessionId)
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Failed to open test environment")
+        console.error("Error opening test environment:", err)
+      } finally {
+        setIsLoading(false)
+      }
+    }
+
+    initializeTestSession()
+  }, [activeSessionId])
+
+  if (!activeSessionId) {
+    return (
+      <div className="flex h-full items-center justify-center px-6 text-sm text-[hsl(var(--muted-foreground))]">
+        <p>选择一个会话以测试 SKILL</p>
+      </div>
+    )
+  }
+
+  if (isLoading) {
+    return (
+      <div className="flex h-full items-center justify-center">
+        <p className="text-sm text-[hsl(var(--muted-foreground))]">加载测试环境中...</p>
+      </div>
+    )
+  }
+
+  if (error) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-4 px-6">
+        <p className="text-sm text-red-500">{error}</p>
+      </div>
+    )
+  }
+
+  if (!testSessionId) {
+    return (
+      <div className="flex h-full items-center justify-center">
+        <p className="text-sm text-[hsl(var(--muted-foreground))]">准备测试环境中...</p>
+      </div>
+    )
+  }
+
+  return (
+    <iframe
+      src={`http://localhost:5927/skill_test/?test_session_id=${encodeURIComponent(activeSessionId)}&session_id=${encodeURIComponent(testSessionId)}&embed=1`}
+      className="w-full h-full border-none"
+      title="SKILL Test"
+    />
+  )
+}

@@ -2,6 +2,7 @@ import {
   type ActiveRightTab,
   getSocket,
   useChatStore,
+  useCheckSkillFile,
   useSessionStore,
   useSkills,
   useUiStore,
@@ -9,7 +10,7 @@ import {
 import { extractLatestPlanMessages } from "@agent/core/plan"
 import { FileText, PanelRightOpen } from "lucide-react"
 import type { ComponentType } from "react"
-import { Suspense, lazy, useCallback, useMemo } from "react"
+import { Suspense, lazy, useCallback, useEffect, useMemo } from "react"
 
 const EMPTY_MESSAGES: never[] = []
 
@@ -23,6 +24,7 @@ function lazyNamed<TName extends string>(
 
 const PlanVisualization = lazyNamed(() => import("@agent/core/plan"), "PlanVisualization")
 const PreviewPanel = lazyNamed(() => import("../preview/PreviewPanel"), "PreviewPanel")
+const SkillTestPanel = lazyNamed(() => import("./SkillTestPanel"), "SkillTestPanel")
 
 function TabBar({
   tabs,
@@ -60,6 +62,10 @@ export function RightPanel() {
   const setTab = useUiStore((state) => state.setActiveRightTab)
   const artifacts = useUiStore((state) => state.artifacts)
   const activeIndex = useUiStore((state) => state.activeArtifactIndex)
+  const { exists: hasSkillTest } = useCheckSkillFile(activeSessionId)
+  const isStreaming = useChatStore(
+    (state) => (activeSessionId ? state.isStreaming[activeSessionId] : false) ?? false,
+  )
 
   // Check if there are planning messages to decide whether to show the "规划" tab
   const messages = useChatStore(
@@ -68,15 +74,32 @@ export function RightPanel() {
   const planMessages = useMemo(() => extractLatestPlanMessages(messages), [messages])
   const hasPlan = planMessages.length > 0
 
+  // Refetch skill file status when streaming completes or session changes
+  const { refetch: refetchSkillFile } = useCheckSkillFile(activeSessionId)
+  useEffect(() => {
+    if (!isStreaming) {
+      // Refetch when agent completes
+      void refetchSkillFile()
+    }
+  }, [isStreaming, refetchSkillFile])
+
+  useEffect(() => {
+    // Refetch when session changes
+    void refetchSkillFile()
+  }, [refetchSkillFile])
+
   const tabs = useMemo<[ActiveRightTab, string][]>(() => {
     const result: [ActiveRightTab, string][] = []
     if (hasPlan) result.push(["situation", "规划"])
     result.push(["preview", "预览"])
+    if (hasSkillTest) result.push(["skill-test", "测试 SKILL"])
     return result
-  }, [hasPlan])
+  }, [hasPlan, hasSkillTest])
 
   // If current tab is "situation" but no plan, fall back to "preview"
-  const effectiveTab = tab === "situation" && !hasPlan ? "preview" : tab
+  // If current tab is "skill-test" but no skill test file, fall back to "preview"
+  const effectiveTab =
+    tab === "situation" && !hasPlan ? "preview" : tab === "skill-test" && !hasSkillTest ? "preview" : tab
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-[hsl(var(--background))]">
@@ -85,6 +108,10 @@ export function RightPanel() {
         {effectiveTab === "preview" ? (
           <Suspense fallback={<PanelLoading label="加载预览面板中..." />}>
             <PreviewPanel artifacts={artifacts} activeIndex={activeIndex} />
+          </Suspense>
+        ) : effectiveTab === "skill-test" ? (
+          <Suspense fallback={<PanelLoading label="加载测试面板中..." />}>
+            <SkillTestPanel />
           </Suspense>
         ) : activeSessionId ? (
           <PlanPanel sessionId={activeSessionId} />

@@ -30,9 +30,10 @@ const CODE_EXTS = new Set([
 
 interface FileTreeProps {
   sessionId: string | null
+  checkActiveSession?: boolean
 }
 
-export function FileTree({ sessionId }: FileTreeProps) {
+export function FileTree({ sessionId, checkActiveSession = true }: FileTreeProps) {
   const pushArtifact = useUiStore((state) => state.pushArtifact)
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set([ROOT_PATH]))
   const [selectedPath, setSelectedPath] = useState<string | undefined>()
@@ -66,7 +67,7 @@ export function FileTree({ sessionId }: FileTreeProps) {
     setSelectedPath(path)
     try {
       await openFileInPreview(sessionId, path, name, pushArtifact, () => {
-        return useSessionStore.getState().activeSessionId === currentSessionId
+        return checkActiveSession ? useSessionStore.getState().activeSessionId === currentSessionId : true
       })
     } finally {
       setOpeningFilePath((current) => (current === path ? null : current))

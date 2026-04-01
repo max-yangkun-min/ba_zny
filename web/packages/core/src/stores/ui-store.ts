@@ -10,7 +10,7 @@ export interface PreviewTarget {
   oldContent?: string
 }
 
-export type ActiveRightTab = "situation" | "preview"
+export type ActiveRightTab = "situation" | "preview" | "skill-test"
 
 interface UiState {
   leftPanelSize: number

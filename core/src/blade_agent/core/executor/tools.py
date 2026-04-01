@@ -981,6 +981,120 @@ def make_planning_tools(
 # ---------------------------------------------------------------------------
 
 
+def _find_skill_md_file(skill_dir: Path) -> Path | None:
+    """Find skill.md or SKILL.md file in the skill directory."""
+    for name in ("skill.md", "SKILL.md"):
+        path = skill_dir / name
+        if path.exists():
+            return path
+    return None
+
+
+def _parse_skill_md_description(skill_md_path: Path) -> str:
+    """Parse description from skill.md frontmatter or first line.
+
+    Returns description string (empty string if not found or error).
+    """
+    try:
+        content = skill_md_path.read_text(encoding="utf-8")
+        lines = content.split("\n")
+        in_frontmatter = False
+        # Try frontmatter description first
+        for line in lines:
+            stripped = line.strip()
+            if stripped == "---":
+                if in_frontmatter:
+                    break
+                in_frontmatter = True
+                continue
+            if in_frontmatter and stripped.startswith("description:"):
+                return stripped[len("description:") :].strip().strip('"\'')
+        # Fallback: use first non-empty non-frontmatter line
+        for line in lines:
+            stripped = line.strip()
+            if stripped and not stripped.startswith("---"):
+                return stripped[:100]
+    except Exception as e:
+        logger.warning(f"Failed to parse skill.md: {e}")
+    return ""
+
+
+def _get_local_develop_skills(sandbox_root: Path | None) -> list[dict[str, str]]:
+    """Scan .agent/skills/ for local_develop____ skills and extract metadata.
+
+    Returns a list of dicts with 'name' and 'description' keys.
+    local_develop____xxx directory is converted to local_develop/xxx.
+    Description is parsed from skill.md or SKILL.md.
+    """
+    skills = []
+    if not sandbox_root:
+        return skills
+
+    skills_dir = sandbox_root / ".agent" / "skills"
+    if not skills_dir.exists():
+        return skills
+
+    for dir_entry in skills_dir.iterdir():
+        if not dir_entry.is_dir():
+            continue
+        if not dir_entry.name.startswith("local_develop____"):
+            continue
+
+        # Extract skill name by removing "local_develop____" prefix
+        skill_name_suffix = dir_entry.name[len("local_develop____") :]
+        display_name = f"local_develop/{skill_name_suffix}"
+
+        # Parse description from skill.md or SKILL.md
+        description = ""
+        skill_md_path = _find_skill_md_file(dir_entry)
+        if skill_md_path:
+            description = _parse_skill_md_description(skill_md_path)
+
+        skills.append(
+            {
+                "name": display_name,
+                "description": description,
+            }
+        )
+
+    return skills
+
+
+def _get_local_develop_skill_content(
+    skill_name: str, sandbox_root: Path | None
+) -> dict[str, str] | None:
+    """Get content of a local_develop skill.
+
+    skill_name should be in format 'local_develop/xxx'.
+    Returns dict with 'name', 'description', 'content' keys, or None if not found.
+    """
+    if not skill_name.startswith("local_develop/") or not sandbox_root:
+        return None
+
+    skill_suffix = skill_name[len("local_develop/") :]
+    dir_name = f"local_develop____{skill_suffix}"
+    skill_dir = sandbox_root / ".agent" / "skills" / dir_name
+
+    if not skill_dir.exists():
+        return None
+
+    skill_md_path = _find_skill_md_file(skill_dir)
+    if not skill_md_path:
+        return None
+
+    try:
+        content = skill_md_path.read_text(encoding="utf-8")
+        description = _parse_skill_md_description(skill_md_path)
+        return {
+            "name": skill_name,
+            "description": description,
+            "content": content,
+        }
+    except Exception as e:
+        logger.error(f"[GetSkillContent] Failed to read {skill_md_path}: {e}")
+        return None
+
+
 def make_skill_search_tools(
     registry: SkillRegistry,
     sandbox_root: Path | None = None,
@@ -1007,16 +1121,19 @@ def make_skill_search_tools(
             return json.dumps({"error": "query 参数必填"}, ensure_ascii=False)
         try:
             results = registry.search(query)
-            return json.dumps(
-                [
-                    {
-                        "name": s.name,
-                        "description": s.description[:100],
-                    }
-                    for s in results
-                ],
-                ensure_ascii=False,
-            )
+            results_list = [
+                {
+                    "name": s.name,
+                    "description": s.description[:100],
+                }
+                for s in results
+            ]
+
+            # Add local_develop skills from .agent/skills/
+            local_skills = _get_local_develop_skills(sandbox_root)
+            results_list.extend(local_skills)
+
+            return json.dumps(results_list, ensure_ascii=False)
         except Exception as e:
             logger.error("[SearchSkills] exception: %s", e)
             return json.dumps(
@@ -1033,6 +1150,11 @@ def make_skill_search_tools(
         if not skill_name:
             return json.dumps({"error": "skill_name 参数必填"}, ensure_ascii=False)
         try:
+            # Check for local_develop skills first
+            local_skill = _get_local_develop_skill_content(skill_name, sandbox_root)
+            if local_skill:
+                return json.dumps(local_skill, ensure_ascii=False)
+
             if registry.has(skill_name):
                 meta = registry.get(skill_name)
                 if meta.local:

@@ -29,9 +29,7 @@ class SkillMeta(BaseModel):
     local: bool = True  # True=local, False=remote registry
 
 
-def _extract_skill_meta_from_content(
-    content: str, fallback_name: str = ""
-) -> tuple[str, str]:
+def _extract_skill_meta_from_content(content: str, fallback_name: str = "") -> tuple[str, str]:
     """Extract (name, description) from markdown content with YAML frontmatter."""
     fm_match = re.match(r"^---\n(.*?)\n---\n", content, re.DOTALL)
     if not fm_match:
@@ -61,11 +59,7 @@ class SkillRegistry:
             parts = rel.parts
             if "versions" in parts:
                 versions_idx = parts.index("versions")
-                dir_name = (
-                    str(Path(*parts[:versions_idx]))
-                    if versions_idx > 0
-                    else md_file.parent.name
-                )
+                dir_name = str(Path(*parts[:versions_idx])) if versions_idx > 0 else md_file.parent.name
             elif "commands" in parts:
                 # Unversioned: commands/<name>/COMMAND.md → dir_name = commands/<name>
                 cmd_idx = parts.index("commands")
@@ -91,9 +85,7 @@ class SkillRegistry:
                     )
                 self._skills[name] = info
                 if dir_name != name:
-                    if dir_name in self._skills and id(self._skills[dir_name]) != id(
-                        info
-                    ):
+                    if dir_name in self._skills and id(self._skills[dir_name]) != id(info):
                         logger.warning(
                             "Skill alias conflict: '%s' from %s overwrites %s",
                             dir_name,
@@ -180,11 +172,7 @@ class SkillRegistry:
             body = self.get_body(skill_name)
         except KeyError:
             return []
-        return [
-            info.name
-            for info in self.all_unique()
-            if info.name != skill_name and f"[[{info.name}]]" in body
-        ]
+        return [info.name for info in self.all_unique() if info.name != skill_name and f"[[{info.name}]]" in body]
 
     def _extract_refs(self, body: str) -> list[str]:
         """Extract [[name]] references from body, in order, deduped."""
@@ -227,9 +215,7 @@ class SkillRegistry:
         lines: list[str] = []
         expanded: set[str] = set()
         namespace = self._extract_namespace(skill_name)
-        self._build_tree_recursive(
-            refs, "", set(), expanded, lines, depth=1, namespace=namespace
-        )
+        self._build_tree_recursive(refs, "", set(), expanded, lines, depth=1, namespace=namespace)
         return "\n".join(lines) if lines else None
 
     def _resolve_body(self, name: str, *, namespace: str) -> str | None:
@@ -430,9 +416,7 @@ class SkillRegistry:
                 except Exception:
                     resp = None
             if resp is None:
-                raise RuntimeError(
-                    f"Download failed for all candidates of '{skill_name}'"
-                )
+                raise RuntimeError(f"Download failed for all candidates of '{skill_name}'")
 
             # Extract into a temp location first, then move to canonical name
             flat_name = skill_name.replace("/", "__")
@@ -455,9 +439,7 @@ class SkillRegistry:
                 if md_path:
                     break
             if not md_path:
-                logger.warning(
-                    "Downloaded skill '%s' has no SKILL.md/COMMAND.md", skill_name
-                )
+                logger.warning("Downloaded skill '%s' has no SKILL.md/COMMAND.md", skill_name)
                 return None
 
             # Move the extracted skill directory to canonical location
@@ -498,9 +480,7 @@ class SkillRegistry:
             dest_md = dest_skill_dir / md_name
             if dest_md.exists():
                 content = dest_md.read_text(encoding="utf-8")
-                name, description = _extract_skill_meta_from_content(
-                    content, skill_name
-                )
+                name, description = _extract_skill_meta_from_content(content, skill_name)
                 return SkillMeta(
                     name=name or skill_name,
                     dir_name=flat_name,
