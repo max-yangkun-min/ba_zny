@@ -9,7 +9,7 @@ import {
 import { extractLatestPlanMessages } from "@agent/core/plan"
 import { FileText, PanelRightOpen } from "lucide-react"
 import type { ComponentType } from "react"
-import { Suspense, lazy, useCallback, useEffect, useMemo } from "react"
+import { Suspense, lazy, useCallback, useMemo } from "react"
 
 const EMPTY_MESSAGES: never[] = []
 
@@ -24,6 +24,7 @@ function lazyNamed<TName extends string>(
 const PlanVisualization = lazyNamed(() => import("@agent/core/plan"), "PlanVisualization")
 const SkillTestPanel = lazyNamed(() => import("./SkillTestPanel"), "SkillTestPanel")
 const TextEditor = lazyNamed(() => import("../editor/TextEditor"), "TextEditor")
+const SkillVisualization = lazyNamed(() => import("../editor/SkillVisualization"), "SkillVisualization")
 
 function TabBar(
   {
@@ -42,7 +43,7 @@ function TabBar(
         <button
           key={id}
           type="button"
-          onClick={() => setTab(id)}
+          onClick={() => setTab(id as ActiveRightTab)}
           className={`relative px-3 py-2.5 text-xs font-medium transition-colors ${
             tab === id
               ? "text-[hsl(var(--foreground))]"
@@ -61,9 +62,6 @@ export function SkillCreatorPanel() {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const tab = useUiStore((state) => state.activeRightTab)
   const setTab = useUiStore((state) => state.setActiveRightTab)
-  const isStreaming = useChatStore(
-    (state) => (activeSessionId ? state.isStreaming[activeSessionId] : false) ?? false,
-  )
   const { exists: hasSkillTest } = useCheckSkillFile(activeSessionId)
 
   // Check if there are planning messages to decide whether to show the "规划" tab
@@ -101,8 +99,16 @@ export function SkillCreatorPanel() {
             title="选择一个会话"
             description="选择左侧文件进行编辑。"
           />
-        ) : effectiveTab === "visualization" ? (
-          <PanelLoading label="可视化编辑器（开发中）" />
+        ) : effectiveTab === "visualization" ? activeSessionId ? (
+          <Suspense fallback={<PanelLoading label="加载可视化视图中..." />}>
+            <SkillVisualization sessionId={activeSessionId} />
+          </Suspense>
+        ) : (
+          <EmptyState
+            icon={PanelRightOpen}
+            title="选择一个会话"
+            description="选择左侧文件查看可视化视图。"
+          />
         ) : effectiveTab === "skill-test" ? (
           <Suspense fallback={<PanelLoading label="加载测试面板中..." />}>
             <SkillTestPanel />

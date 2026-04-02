@@ -128,7 +128,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     return state.openedFiles[key] || null
   },
 
-  getActiveFile: (sessionId: string) => {
+  getActiveFile: (_sessionId: string) => {
     const state = get()
     if (!state.activeFile) return null
     return state.openedFiles[state.activeFile] || null

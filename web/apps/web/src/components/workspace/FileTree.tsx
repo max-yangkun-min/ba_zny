@@ -1,4 +1,4 @@
-import { apiFetch, apiFetchText, sessionsApi, useChatStore, useSessionStore, useUiStore } from "@agent/core"
+import { apiFetchText, sessionsApi, useChatStore, useSessionStore, useUiStore } from "@agent/core"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   FileCode2,

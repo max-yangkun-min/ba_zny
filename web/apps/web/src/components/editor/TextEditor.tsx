@@ -1,6 +1,6 @@
 import { apiFetch } from "@agent/core"
 import { Save, X } from "lucide-react"
-import { useEffect, useState } from "react"
+import { useEffect, useEffectEvent, useState } from "react"
 import { useEditorStore } from "@/stores/editor-store"
 
 interface TextEditorProps {
@@ -12,7 +12,6 @@ export function TextEditor({ sessionId }: TextEditorProps) {
   const activeFile = useEditorStore((state) => state.activeFile)
   const updateContent = useEditorStore((state) => state.updateContent)
   const closeFile = useEditorStore((state) => state.closeFile)
-  const setFileLoading = useEditorStore((state) => state.setFileLoading)
   const setActiveFile = useEditorStore((state) => state.setActiveFile)
   const clearDirty = useEditorStore((state) => state.clearDirty)
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved">("idle")
@@ -24,7 +23,7 @@ export function TextEditor({ sessionId }: TextEditorProps) {
 
   // Get current file - check if activeFile belongs to current session
   const currentFile =
-    activeFile && activeFile.startsWith(`${sessionId}:`) ? openedFiles[activeFile] : null
+    activeFile?.startsWith(`${sessionId}:`) ? openedFiles[activeFile] : null
 
   if (!currentFile) {
     return (
@@ -34,7 +33,7 @@ export function TextEditor({ sessionId }: TextEditorProps) {
     )
   }
 
-  const handleSave = async () => {
+  const handleSave = useEffectEvent(async () => {
     if (!currentFile) return
     setSaveStatus("saving")
     try {
@@ -54,7 +53,7 @@ export function TextEditor({ sessionId }: TextEditorProps) {
       alert("保存失败")
       setSaveStatus("idle")
     }
-  }
+  })
 
   // Handle Ctrl+S keyboard shortcut
   useEffect(() => {
@@ -67,7 +66,7 @@ export function TextEditor({ sessionId }: TextEditorProps) {
 
     window.addEventListener("keydown", handleKeyDown)
     return () => window.removeEventListener("keydown", handleKeyDown)
-  }, [currentFile, sessionId])
+  }, [handleSave])
 
   return (
     <div className="flex h-full flex-col bg-[hsl(var(--background))]">
@@ -80,7 +79,15 @@ export function TextEditor({ sessionId }: TextEditorProps) {
           return (
             <div
               key={fileKey}
+              role="tab"
+              tabIndex={0}
               onClick={() => setActiveFile(sessionId, file.path)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault()
+                  setActiveFile(sessionId, file.path)
+                }
+              }}
               className={`group flex items-center gap-2 border-b-2 px-3 py-2 text-sm cursor-pointer transition-colors ${
                 isActive
                   ? "border-emerald-400 text-[hsl(var(--foreground))]"
