@@ -14,6 +14,7 @@ export type * from "./api/client"
 export * as licensesApi from "./api/licenses"
 export * as sessionsApi from "./api/sessions"
 export * as skillsApi from "./api/skills"
+export * from "./api/registry"
 export { agentSocket, getSocket, initSocket, setSocketBaseUrl } from "./api/socket"
 // Hooks
 export { useChat } from "./hooks/use-chat"
@@ -47,6 +48,13 @@ export type {
   ToolCallInfo,
 } from "./schemas/message"
 export { SessionInfo, SessionStatus } from "./schemas/session"
+export * from "./schemas/studio/resource-base"
+export * from "./schemas/studio/database"
+export * from "./schemas/studio/tool"
+export * from "./schemas/studio/knowledge"
+export * from "./schemas/studio/agent"
+export * from "./schemas/studio/scene"
+export * from "./schemas/studio/env"
 export type { SkillDetail, SkillSummary } from "./schemas/skill"
 export { Task, TaskStatus } from "./schemas/task"
 // Card system
