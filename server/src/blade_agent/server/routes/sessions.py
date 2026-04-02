@@ -477,6 +477,63 @@ def init_skill_test(session_id: str, body: dict) -> dict[str, bool]:
         return {"success": False}
 
 
+@router.post("/{session_id}/init-skill-creator")
+def init_skill_creator(session_id: str, body: dict) -> dict[str, bool]:
+    """Initialize a skill creator session with empty skill_data directory structure.
+
+    Creates the following directory structure:
+    skill_data/
+    ├── resource/
+    │   ├── agent/
+    │   ├── datasource/
+    │   ├── knowledge/
+    │   └── tool/
+    ├── scripts/
+    ├── SKILL.md (with basic yaml header)
+    └── tools.py (with __all__=[])
+
+    Body: { "name": "skill_name", "description": "skill_description" }
+    """
+    engine = get_engine()
+    sandbox = engine.get_session_sandbox(session_id).resolve()
+    skill_data = sandbox / "skill_data"
+
+    skill_name = body.get("name", "skill_data")
+    skill_description = body.get("description", "")
+
+    try:
+        # Create skill_data directory
+        skill_data.mkdir(parents=True, exist_ok=True)
+
+        # Create subdirectories
+        (skill_data / "resource" / "agent").mkdir(parents=True, exist_ok=True)
+        (skill_data / "resource" / "datasource").mkdir(parents=True, exist_ok=True)
+        (skill_data / "resource" / "knowledge").mkdir(parents=True, exist_ok=True)
+        (skill_data / "resource" / "tool").mkdir(parents=True, exist_ok=True)
+        (skill_data / "scripts").mkdir(parents=True, exist_ok=True)
+
+        # Create SKILL.md with basic yaml header
+        skill_md_content = f"""---
+name: {skill_name}
+description: "{skill_description}"
+---
+
+# {skill_name}
+"""
+        (skill_data / "SKILL.md").write_text(skill_md_content, encoding="utf-8")
+
+        # Create tools.py
+        tools_py_content = "__all__ = []\n"
+        (skill_data / "tools.py").write_text(tools_py_content, encoding="utf-8")
+
+        return {"success": True}
+    except Exception as e:
+        import logging
+
+        logging.error(f"Failed to init skill creator: {e}")
+        raise HTTPException(500, f"Failed to init skill creator: {e}")
+
+
 @router.get("/{session_id}/files/{file_path:path}")
 def read_file(
     session_id: str,
