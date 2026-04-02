@@ -1,2 +1,5 @@
 # Enforce LF line endings for all text files
 * text=auto eol=lf
+
+# Treat .pen files as binary
+*.pen binary
