@@ -98,7 +98,7 @@ def list_sessions_with_skill_data(user_id: str = Depends(get_current_user_id)):
         skill_md = skill_data_dir / "SKILL.md"
 
         if skill_data_dir.exists() and skill_data_dir.is_dir():
-            skill_info = {"session": session.model_dump(mode="json")}
+            skill_info: dict[str, Any] = {"session": session.model_dump(mode="json")}
 
             # Try to extract skill name and description from SKILL.md
             if skill_md.exists() and skill_md.is_file():
