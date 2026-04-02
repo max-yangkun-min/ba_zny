@@ -1,11 +1,14 @@
 import {
   apiFetch,
+  getSocket,
+  useChatStore,
   useSessionStore,
   useUiStore,
 } from "@agent/core"
 import { useQuery } from "@tanstack/react-query"
 import { useEffect } from "react"
 import { useLocation } from "wouter"
+import { useSkillCreatorStore } from "@/stores/skill-creator-store"
 import {
   Panel,
   PanelGroup,
@@ -56,6 +59,25 @@ export function SkillCreatorPage() {
     const store = useSessionStore.getState()
     store.setMode(sessionId, "executing")
     store.setActiveSession(sessionId)
+  }, [sessionId])
+
+  // Send initial message if this is a new skill creation and no history messages
+  useEffect(() => {
+    const getSkillInfo = useSkillCreatorStore.getState().getSkillInfo
+    const clearSkillInfo = useSkillCreatorStore.getState().clearSkillInfo
+    const skillInfo = getSkillInfo(sessionId)
+
+    if (skillInfo) {
+      // Check if there are any messages in the current session
+      const messages = useChatStore.getState().messages[sessionId] ?? []
+
+      if (messages.length === 0) {
+        const message = `用户想要创建 ${skillInfo.name} SKILL。当前已经初始化了目录skill_data。查看文件内容并引导用户继续编辑`
+        getSocket().send(sessionId, message, "executing")
+      }
+
+      clearSkillInfo(sessionId)
+    }
   }, [sessionId])
 
   const rightPanelCollapsed = useUiStore((s) => s.rightPanelCollapsed)

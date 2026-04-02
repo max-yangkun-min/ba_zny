@@ -2,6 +2,7 @@ import { apiFetch, sessionsApi } from "@agent/core"
 import { useLocation } from "wouter"
 import { useState } from "react"
 import { X } from "lucide-react"
+import { useSkillCreatorStore } from "@/stores/skill-creator-store"
 
 type MockSkill = {
   id: string
@@ -61,6 +62,7 @@ const MOCK_SKILLS_GROUPS: GroupedSkills[] = [
 
 export function SkillsPage() {
   const [, setLocation] = useLocation()
+  const setSkillInfo = useSkillCreatorStore((state) => state.setSkillInfo)
   const [showDialog, setShowDialog] = useState(false)
   const [skillName, setSkillName] = useState("")
   const [skillDescription, setSkillDescription] = useState("")
@@ -91,6 +93,12 @@ export function SkillsPage() {
           name: skillName,
           description: skillDescription,
         }),
+      })
+
+      // Store skill info for initial message
+      setSkillInfo(sessionId, {
+        name: skillName,
+        description: skillDescription,
       })
 
       // Navigate to SkillCreatorPage
@@ -168,10 +176,14 @@ export function SkillsPage() {
 
             <div className="space-y-4">
               <div>
-                <label className="block text-sm font-medium text-[hsl(var(--foreground))] mb-1">
+                <label
+                  htmlFor="skill-name"
+                  className="block text-sm font-medium text-[hsl(var(--foreground))] mb-1"
+                >
                   技能名称
                 </label>
                 <input
+                  id="skill-name"
                   type="text"
                   value={skillName}
                   onChange={(e) => setSkillName(e.target.value)}
@@ -182,10 +194,14 @@ export function SkillsPage() {
               </div>
 
               <div>
-                <label className="block text-sm font-medium text-[hsl(var(--foreground))] mb-1">
+                <label
+                  htmlFor="skill-description"
+                  className="block text-sm font-medium text-[hsl(var(--foreground))] mb-1"
+                >
                   技能描述
                 </label>
                 <textarea
+                  id="skill-description"
                   value={skillDescription}
                   onChange={(e) => setSkillDescription(e.target.value)}
                   disabled={isCreating}
