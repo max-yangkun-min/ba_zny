@@ -83,6 +83,42 @@ def list_sessions(user_id: str = Depends(get_current_user_id)):
     return [s.model_dump(mode="json") for s in sessions]
 
 
+@router.get("/with-skill-data")
+def list_sessions_with_skill_data(user_id: str = Depends(get_current_user_id)):
+    """List sessions that have skill_data directory (skills being developed)."""
+    from blade_agent.core.skill_registry import _extract_skill_meta_from_content
+
+    engine = get_engine()
+    sessions = engine.list_sessions(user_id=user_id)
+    result = []
+
+    for session in sessions:
+        sandbox = engine.get_session_sandbox(session.id).resolve()
+        skill_data_dir = sandbox / "skill_data"
+        skill_md = skill_data_dir / "SKILL.md"
+
+        if skill_data_dir.exists() and skill_data_dir.is_dir():
+            skill_info = {"session": session.model_dump(mode="json")}
+
+            # Try to extract skill name and description from SKILL.md
+            if skill_md.exists() and skill_md.is_file():
+                try:
+                    content = skill_md.read_text(encoding="utf-8")
+                    name, description = _extract_skill_meta_from_content(content, fallback_name="")
+                    skill_info["skill_name"] = name
+                    skill_info["skill_description"] = description
+                except Exception:
+                    skill_info["skill_name"] = ""
+                    skill_info["skill_description"] = ""
+            else:
+                skill_info["skill_name"] = ""
+                skill_info["skill_description"] = ""
+
+            result.append(skill_info)
+
+    return result
+
+
 @router.post("")
 def create_session(body: CreateSessionRequest, user_id: str = Depends(get_current_user_id)):
     # Check license if enabled
@@ -532,6 +568,63 @@ description: "{skill_description}"
 
         logging.error(f"Failed to init skill creator: {e}")
         raise HTTPException(500, f"Failed to init skill creator: {e}")
+
+
+@router.post("/{session_id}/init-skill-from-registry")
+def init_skill_from_registry(session_id: str, body: dict, user_id: str = Depends(get_current_user_id)) -> dict:
+    """Initialize skill_data by downloading/copying a skill from the registry.
+
+    This resolves the skill (local copy or remote download) and places it
+    in the session's skill_data directory for development.
+
+    Body: { "skill_name": "org/skill_name" }
+    """
+    import shutil
+
+    skill_name = body.get("skill_name")
+    if not skill_name:
+        raise HTTPException(400, "skill_name required")
+
+    engine = get_engine()
+    session = engine.get_session(session_id)
+    if not session:
+        raise HTTPException(404, "Session not found")
+    if session.user_id != user_id:
+        raise HTTPException(403, "Access denied")
+
+    sandbox = engine.get_session_sandbox(session_id).resolve()
+    skill_data = sandbox / "skill_data"
+
+    try:
+        # Use engine's registry to resolve the skill
+        resolved = engine._registry.resolve_skill(skill_name, sandbox / ".tmp_skills")
+
+        if not resolved:
+            raise HTTPException(404, f"Skill '{skill_name}' not found")
+
+        # Move the resolved skill directory to skill_data
+        resolved_dir = (sandbox / ".tmp_skills" / resolved.dir_name).resolve()
+        if skill_data.exists():
+            shutil.rmtree(skill_data)
+        shutil.move(str(resolved_dir), str(skill_data))
+
+        # Clean up temp directory
+        tmp_dir = sandbox / ".tmp_skills"
+        if tmp_dir.exists():
+            shutil.rmtree(tmp_dir)
+
+        return {
+            "success": True,
+            "skill_name": resolved.name,
+            "description": resolved.description,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        import logging
+
+        logging.error(f"Failed to init skill from registry: {e}")
+        raise HTTPException(500, f"Failed to init skill from registry: {e}")
 
 
 @router.get("/{session_id}/files/{file_path:path}")

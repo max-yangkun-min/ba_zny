@@ -25,14 +25,6 @@ export function TextEditor({ sessionId }: TextEditorProps) {
   const currentFile =
     activeFile?.startsWith(`${sessionId}:`) ? openedFiles[activeFile] : null
 
-  if (!currentFile) {
-    return (
-      <div className="flex h-full items-center justify-center text-[hsl(var(--muted-foreground))]">
-        <p>选择左侧文件进行编辑</p>
-      </div>
-    )
-  }
-
   const handleSave = useEffectEvent(async () => {
     if (!currentFile) return
     setSaveStatus("saving")
@@ -67,6 +59,14 @@ export function TextEditor({ sessionId }: TextEditorProps) {
     window.addEventListener("keydown", handleKeyDown)
     return () => window.removeEventListener("keydown", handleKeyDown)
   }, [handleSave])
+
+  if (!currentFile) {
+    return (
+      <div className="flex h-full items-center justify-center text-[hsl(var(--muted-foreground))]">
+        <p>选择左侧文件进行编辑</p>
+      </div>
+    )
+  }
 
   return (
     <div className="flex h-full flex-col bg-[hsl(var(--background))]">

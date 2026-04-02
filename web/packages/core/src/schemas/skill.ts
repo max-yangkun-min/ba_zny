@@ -7,6 +7,13 @@ export interface SkillSummary {
   local: boolean
 }
 
+export interface SkillSearchResult {
+  name: string
+  dir_name: string
+  description: string
+  local: boolean
+}
+
 export interface SkillStats {
   loaded_skill_count: number
   loaded_skill_names: string[]
