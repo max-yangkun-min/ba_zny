@@ -1,0 +1,136 @@
+import { create } from "zustand"
+
+export interface OpenedFile {
+  path: string
+  content: string
+  isDirty: boolean
+  isLoading: boolean
+}
+
+interface EditorState {
+  openedFiles: Record<string, OpenedFile>
+  activeFile: string | null
+  openFile: (sessionId: string, filePath: string, content: string) => void
+  closeFile: (sessionId: string, filePath: string) => void
+  setActiveFile: (sessionId: string, filePath: string | null) => void
+  updateContent: (sessionId: string, filePath: string, content: string) => void
+  setFileLoading: (sessionId: string, filePath: string, isLoading: boolean) => void
+  clearDirty: (sessionId: string, filePath: string) => void
+  getFile: (sessionId: string, filePath: string) => OpenedFile | null
+  getActiveFile: (sessionId: string) => OpenedFile | null
+}
+
+export const useEditorStore = create<EditorState>((set, get) => ({
+  openedFiles: {},
+  activeFile: null,
+
+  openFile: (sessionId: string, filePath: string, content: string) => {
+    set((state) => ({
+      openedFiles: {
+        ...state.openedFiles,
+        [`${sessionId}:${filePath}`]: {
+          path: filePath,
+          content,
+          isDirty: false,
+          isLoading: false,
+        },
+      },
+      activeFile: `${sessionId}:${filePath}`,
+    }))
+  },
+
+  closeFile: (sessionId: string, filePath: string) => {
+    set((state) => {
+      const key = `${sessionId}:${filePath}`
+      const { [key]: _, ...rest } = state.openedFiles
+
+      // If closing the active file, find another file in the same session to activate
+      let newActiveFile = state.activeFile
+      if (state.activeFile === key) {
+        const remainingFiles = Object.entries(rest).filter(([k]) =>
+          k.startsWith(`${sessionId}:`),
+        )
+        if (remainingFiles.length > 0) {
+          newActiveFile = remainingFiles[0][0]
+        } else {
+          newActiveFile = null
+        }
+      }
+
+      return {
+        openedFiles: rest,
+        activeFile: newActiveFile,
+      }
+    })
+  },
+
+  setActiveFile: (sessionId: string, filePath: string | null) => {
+    set({
+      activeFile: filePath ? `${sessionId}:${filePath}` : null,
+    })
+  },
+
+  updateContent: (sessionId: string, filePath: string, content: string) => {
+    const key = `${sessionId}:${filePath}`
+    set((state) => ({
+      openedFiles: {
+        ...state.openedFiles,
+        [key]: {
+          ...state.openedFiles[key],
+          content,
+          isDirty: true,
+        },
+      },
+    }))
+  },
+
+  setFileLoading: (sessionId: string, filePath: string, isLoading: boolean) => {
+    const key = `${sessionId}:${filePath}`
+    set((state) => {
+      const existingFile = state.openedFiles[key]
+      if (!existingFile) {
+        return state
+      }
+      return {
+        openedFiles: {
+          ...state.openedFiles,
+          [key]: {
+            ...existingFile,
+            isLoading,
+          },
+        },
+      }
+    })
+  },
+
+  clearDirty: (sessionId: string, filePath: string) => {
+    const key = `${sessionId}:${filePath}`
+    set((state) => {
+      const existingFile = state.openedFiles[key]
+      if (!existingFile) {
+        return state
+      }
+      return {
+        openedFiles: {
+          ...state.openedFiles,
+          [key]: {
+            ...existingFile,
+            isDirty: false,
+          },
+        },
+      }
+    })
+  },
+
+  getFile: (sessionId: string, filePath: string) => {
+    const state = get()
+    const key = `${sessionId}:${filePath}`
+    return state.openedFiles[key] || null
+  },
+
+  getActiveFile: (_sessionId: string) => {
+    const state = get()
+    if (!state.activeFile) return null
+    return state.openedFiles[state.activeFile] || null
+  },
+}))

@@ -5,9 +5,11 @@ from __future__ import annotations
 import mimetypes
 from typing import Literal
 
+from typing import Any
+
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from blade_agent.server.deps import (
     get_current_user_id,
@@ -34,6 +36,33 @@ class CheckoutRequest(BaseModel):
 
 class BgTaskOutputRequest(BaseModel):
     tail: int = 100
+
+
+class SkillAddResourceRequest(BaseModel):
+    """Request body for adding a resource to a skill.
+
+    Example:
+    {
+        "id": "ds_mysql_001",
+        "name": "订单中心MySQL",
+        "description": "订单中心主库",
+        "tags": ["order", "production"],
+        "type": "datasource",
+        "subtype": "db",
+        "driver": "mysql",
+        "config": { ... }
+    }
+    """
+
+    id: str
+    name: str
+    description: str = ""
+    tags: list[str] = Field(default_factory=list)
+    type: str  # 'datasource', 'knowledge', 'tools', or 'agent'
+    subtype: str  # e.g., 'db', 'api'
+    config: dict[str, Any] = Field(default_factory=dict)
+    driver: str = ""  # Optional driver field
+    model_config = {"extra": "allow"}  # Allow additional fields like 'driver'
 
 
 def _get_owned_session(engine, session_id: str, user_id: str):
@@ -237,16 +266,19 @@ def check_skill_file(session_id: str) -> dict[str, bool]:
 def get_skill_info(session_id: str) -> dict:
     """
     获取session目录里创建的skill信息 用于调试
-    位置skill_data/SKILL.md
+    位置skill_data/SKILL.md和skill_data/resource/
     同时返回关联的skill_test_session_id（如果存在）
     """
-    import yaml
+    from blade_agent.core.skill_info import get_skill_metadata_with_resources
 
     engine = get_engine()
     sandbox = engine.get_session_sandbox(session_id).resolve()
-    skill_file = sandbox / "skill_data" / "SKILL.md"
+    skill_data_dir = sandbox / "skill_data"
 
-    result: dict[str, str | None] = {"name": None, "description": None, "skill_test_session_id": None}
+    # Get complete skill info including metadata and resources
+    skill_info = (
+        get_skill_metadata_with_resources(skill_data_dir) if skill_data_dir.exists() and skill_data_dir.is_dir() else {}
+    )
 
     # Try to read skill_test_session_id from .agent directory
     skill_test_session_id_file = sandbox / ".agent" / "SKILL_TEST_SESSION_ID"
@@ -254,32 +286,75 @@ def get_skill_info(session_id: str) -> dict:
         try:
             skill_test_session_id = skill_test_session_id_file.read_text(encoding="utf-8").strip()
             if skill_test_session_id:
-                result["skill_test_session_id"] = skill_test_session_id
+                skill_info["skill_test_session_id"] = skill_test_session_id
         except Exception:
             pass
 
-    if not skill_file.exists() or not skill_file.is_file():
-        return result
+    return skill_info
 
+
+@router.post("/{session_id}/skill-add-resource")
+def skill_add_resource(
+    session_id: str,
+    body: SkillAddResourceRequest,
+    user_id: str = Depends(get_current_user_id),
+) -> dict:
+    """
+    Add a new resource to a skill.
+
+    Request body should be the resource data object containing:
+    - type: 'datasource', 'knowledge', 'tools', or 'agent'
+    - subtype: subtype of the resource (e.g., 'db', 'api')
+    - id: resource id
+    - (other fields): all other configuration fields
+
+    Example:
+    {
+        "id": "ds_mysql_001",
+        "name": "订单中心MySQL",
+        "type": "datasource",
+        "subtype": "db",
+        "driver": "mysql",
+        "config": { ... }
+    }
+
+    Returns:
+    {
+        "success": bool,
+        "message": str,
+        "filename": str (if successful),
+        "filepath": str (if successful)
+    }
+    """
+    from blade_agent.core.skill_info import add_skill_resource
+
+    engine = get_engine()
+    sandbox = engine.get_session_sandbox(session_id).resolve()
+    skill_data_dir = sandbox / "skill_data"
+
+    # Verify session ownership
+    session = engine.get_session(session_id)
+    if not session:
+        raise HTTPException(404, "Session not found")
+    if session.user_id != user_id:
+        raise HTTPException(403, "Access denied")
+
+    # Verify skill_data directory exists
+    if not skill_data_dir.exists() or not skill_data_dir.is_dir():
+        raise HTTPException(400, "skill_data directory not found in session")
+
+    # Add resource - convert body to dict
     try:
-        content = skill_file.read_text(encoding="utf-8")
-        if content.startswith("---"):
-            parts = content.split("---", 2)
-            if len(parts) >= 2:
-                metadata = yaml.safe_load(parts[1])
-                result["name"] = metadata.get("name") if isinstance(metadata, dict) else None
-                result["description"] = metadata.get("description") if isinstance(metadata, dict) else None
-                return result
-        # Fallback: try to extract name from markdown heading
-        lines = content.split("\n")
-        for line in lines:
-            if line.startswith("# "):
-                result["name"] = line[2:].strip()
-                result["description"] = None
-                return result
-        return result
-    except Exception:
-        return result
+        resource_data = body.model_dump()
+        result = add_skill_resource(skill_data_dir, resource_data)
+        if result["success"]:
+            return result
+        else:
+            raise HTTPException(400, result["message"])
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    except Exception as e:
+        raise HTTPException(500, f"Failed to add resource: {str(e)}") from e
 
 
 @router.post("/{session_id}/create-skill-test-session")
@@ -402,6 +477,63 @@ def init_skill_test(session_id: str, body: dict) -> dict[str, bool]:
         return {"success": False}
 
 
+@router.post("/{session_id}/init-skill-creator")
+def init_skill_creator(session_id: str, body: dict) -> dict[str, bool]:
+    """Initialize a skill creator session with empty skill_data directory structure.
+
+    Creates the following directory structure:
+    skill_data/
+    ├── resource/
+    │   ├── agent/
+    │   ├── datasource/
+    │   ├── knowledge/
+    │   └── tool/
+    ├── scripts/
+    ├── SKILL.md (with basic yaml header)
+    └── tools.py (with __all__=[])
+
+    Body: { "name": "skill_name", "description": "skill_description" }
+    """
+    engine = get_engine()
+    sandbox = engine.get_session_sandbox(session_id).resolve()
+    skill_data = sandbox / "skill_data"
+
+    skill_name = body.get("name", "skill_data")
+    skill_description = body.get("description", "")
+
+    try:
+        # Create skill_data directory
+        skill_data.mkdir(parents=True, exist_ok=True)
+
+        # Create subdirectories
+        (skill_data / "resource" / "agent").mkdir(parents=True, exist_ok=True)
+        (skill_data / "resource" / "datasource").mkdir(parents=True, exist_ok=True)
+        (skill_data / "resource" / "knowledge").mkdir(parents=True, exist_ok=True)
+        (skill_data / "resource" / "tool").mkdir(parents=True, exist_ok=True)
+        (skill_data / "scripts").mkdir(parents=True, exist_ok=True)
+
+        # Create SKILL.md with basic yaml header
+        skill_md_content = f"""---
+name: {skill_name}
+description: "{skill_description}"
+---
+
+# {skill_name}
+"""
+        (skill_data / "SKILL.md").write_text(skill_md_content, encoding="utf-8")
+
+        # Create tools.py
+        tools_py_content = "__all__ = []\n"
+        (skill_data / "tools.py").write_text(tools_py_content, encoding="utf-8")
+
+        return {"success": True}
+    except Exception as e:
+        import logging
+
+        logging.error(f"Failed to init skill creator: {e}")
+        raise HTTPException(500, f"Failed to init skill creator: {e}")
+
+
 @router.get("/{session_id}/files/{file_path:path}")
 def read_file(
     session_id: str,
@@ -433,3 +565,36 @@ def read_file(
     except (UnicodeDecodeError, ValueError):
         return FileResponse(resolved, media_type=mime or "application/octet-stream")
     return PlainTextResponse(content)
+
+
+@router.put("/{session_id}/files/{file_path:path}")
+def write_file(
+    session_id: str,
+    file_path: str,
+    body: dict,
+    user_id: str = Depends(get_current_user_id_with_query_token),
+):
+    """Write content to a file in a session's sandbox directory."""
+    engine = get_engine()
+    session = engine.get_session(session_id)
+    if not session:
+        raise HTTPException(404, "Session not found")
+    if session.user_id != user_id:
+        raise HTTPException(403, "Access denied")
+    sandbox = engine.get_session_sandbox(session_id)
+    resolved = (sandbox / file_path).resolve()
+    # Prevent path traversal outside sandbox
+    try:
+        resolved.relative_to(sandbox.resolve())
+    except ValueError:
+        raise HTTPException(403, "Access denied")
+
+    # Create parent directories if needed
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+
+    content = body.get("content", "")
+    try:
+        resolved.write_text(content, encoding="utf-8")
+        return {"success": True}
+    except Exception as e:
+        raise HTTPException(500, f"Failed to write file: {e}")

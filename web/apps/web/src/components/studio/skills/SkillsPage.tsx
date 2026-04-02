@@ -1,3 +1,9 @@
+import { apiFetch, sessionsApi } from "@agent/core"
+import { useLocation } from "wouter"
+import { useState } from "react"
+import { X } from "lucide-react"
+import { useSkillCreatorStore } from "@/stores/skill-creator-store"
+
 type MockSkill = {
   id: string
   name: string
@@ -55,6 +61,57 @@ const MOCK_SKILLS_GROUPS: GroupedSkills[] = [
 ]
 
 export function SkillsPage() {
+  const [, setLocation] = useLocation()
+  const setSkillInfo = useSkillCreatorStore((state) => state.setSkillInfo)
+  const [showDialog, setShowDialog] = useState(false)
+  const [skillName, setSkillName] = useState("")
+  const [skillDescription, setSkillDescription] = useState("")
+  const [isCreating, setIsCreating] = useState(false)
+
+  const handleOpenDialog = () => {
+    setSkillName("")
+    setSkillDescription("")
+    setShowDialog(true)
+  }
+
+  const handleConfirm = async () => {
+    if (!skillName.trim()) {
+      alert("请输入技能名称")
+      return
+    }
+
+    setIsCreating(true)
+    try {
+      // Create a new session
+      const response = await sessionsApi.createSession(`SKILL Creator: ${skillName}`)
+      const sessionId = response.session_id
+
+      // Initialize skill_data directory structure with name and description
+      await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/init-skill-creator`, {
+        method: "POST",
+        body: JSON.stringify({
+          name: skillName,
+          description: skillDescription,
+        }),
+      })
+
+      // Store skill info for initial message
+      setSkillInfo(sessionId, {
+        name: skillName,
+        description: skillDescription,
+      })
+
+      // Navigate to SkillCreatorPage
+      setLocation(`/skill_creator?session_id=${encodeURIComponent(sessionId)}`)
+    } catch (error) {
+      console.error("Failed to create skill:", error)
+      alert("Failed to create skill")
+    } finally {
+      setIsCreating(false)
+      setShowDialog(false)
+    }
+  }
+
   return (
     <div className="min-h-[calc(100vh-3.5rem)] bg-[hsl(var(--background))] p-6 text-[hsl(var(--foreground))]">
       <div className="rounded-xl border border-white/10 bg-[hsl(var(--card))] p-4">
@@ -62,6 +119,7 @@ export function SkillsPage() {
           <h2 className="text-sm font-semibold text-white">技能管理</h2>
           <button
             type="button"
+            onClick={handleOpenDialog}
             className="h-9 rounded-md bg-[hsl(var(--studio-primary))] px-3 text-sm font-medium text-[hsl(var(--studio-primary-fg))] transition-colors hover:bg-[hsl(265_70%_50%)]"
           >
             + 新建技能
@@ -99,6 +157,82 @@ export function SkillsPage() {
           ))}
         </div>
       </div>
+
+      {/* Create Skill Dialog */}
+      {showDialog && (
+        <div className="fixed inset-0 flex items-center justify-center bg-black/50 z-50">
+          <div className="rounded-lg bg-[hsl(var(--card))] p-6 w-full max-w-md shadow-lg">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-lg font-semibold text-white">新建技能</h3>
+              <button
+                type="button"
+                onClick={() => setShowDialog(false)}
+                disabled={isCreating}
+                className="text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <div className="space-y-4">
+              <div>
+                <label
+                  htmlFor="skill-name"
+                  className="block text-sm font-medium text-[hsl(var(--foreground))] mb-1"
+                >
+                  技能名称
+                </label>
+                <input
+                  id="skill-name"
+                  type="text"
+                  value={skillName}
+                  onChange={(e) => setSkillName(e.target.value)}
+                  disabled={isCreating}
+                  placeholder="输入技能名称..."
+                  className="w-full px-3 py-2 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] text-[hsl(var(--foreground))] placeholder-[hsl(var(--muted-foreground))] focus:outline-none focus:ring-2 focus:ring-[hsl(var(--studio-primary))] disabled:opacity-50"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="skill-description"
+                  className="block text-sm font-medium text-[hsl(var(--foreground))] mb-1"
+                >
+                  技能描述
+                </label>
+                <textarea
+                  id="skill-description"
+                  value={skillDescription}
+                  onChange={(e) => setSkillDescription(e.target.value)}
+                  disabled={isCreating}
+                  placeholder="输入技能描述..."
+                  rows={3}
+                  className="w-full px-3 py-2 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] text-[hsl(var(--foreground))] placeholder-[hsl(var(--muted-foreground))] focus:outline-none focus:ring-2 focus:ring-[hsl(var(--studio-primary))] disabled:opacity-50 resize-none"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-3 mt-6">
+              <button
+                type="button"
+                onClick={() => setShowDialog(false)}
+                disabled={isCreating}
+                className="px-4 py-2 rounded-md border border-[hsl(var(--border))] text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))] transition-colors disabled:opacity-50"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirm}
+                disabled={isCreating || !skillName.trim()}
+                className="px-4 py-2 rounded-md bg-[hsl(var(--studio-primary))] text-[hsl(var(--studio-primary-fg))] font-medium hover:bg-[hsl(265_70%_50%)] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {isCreating ? "创建中..." : "确认"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
