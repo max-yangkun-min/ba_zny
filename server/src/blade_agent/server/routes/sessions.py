@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 import mimetypes
 from typing import Literal
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse, PlainTextResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from blade_agent.server.deps import (
@@ -19,6 +20,24 @@ from blade_agent.server.deps import (
 from blade_agent.services.license import check_license, is_license_check_enabled
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
+
+MAX_UPLOAD_FILE_SIZE = 100 * 1024 * 1024
+EXCEL_EXTENSIONS = {".xlsx", ".xls", ".xlsm", ".xlsb"}
+EXCEL_MIME_TYPES = {
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.ms-excel",
+    "application/vnd.ms-excel.sheet.macroEnabled.12",
+    "application/vnd.ms-excel.sheet.binary.macroEnabled.12",
+}
+
+
+def _safe_unlink_file(path: Path) -> None:
+    """Safely remove a file that may have been partially written."""
+    try:
+        if path.is_file():
+            path.unlink()
+    except Exception:
+        return
 
 
 class CreateSessionRequest(BaseModel):
@@ -67,7 +86,11 @@ class SkillAddResourceRequest(BaseModel):
 
 def _get_owned_session(engine, session_id: str, user_id: str):
     get_session_info = getattr(engine, "get_session_info", None)
-    session = get_session_info(session_id) if callable(get_session_info) else engine._index.get(session_id)
+    session = (
+        get_session_info(session_id)
+        if callable(get_session_info)
+        else engine._index.get(session_id)
+    )
     if not session:
         raise HTTPException(404, "Session not found")
     session_user_id = getattr(session, "user_id", None)
@@ -104,7 +127,9 @@ def list_sessions_with_skill_data(user_id: str = Depends(get_current_user_id)):
             if skill_md.exists() and skill_md.is_file():
                 try:
                     content = skill_md.read_text(encoding="utf-8")
-                    name, description = _extract_skill_meta_from_content(content, fallback_name="")
+                    name, description = _extract_skill_meta_from_content(
+                        content, fallback_name=""
+                    )
                     skill_info["skill_name"] = name
                     skill_info["skill_description"] = description
                 except Exception:
@@ -120,7 +145,9 @@ def list_sessions_with_skill_data(user_id: str = Depends(get_current_user_id)):
 
 
 @router.post("")
-def create_session(body: CreateSessionRequest, user_id: str = Depends(get_current_user_id)):
+def create_session(
+    body: CreateSessionRequest, user_id: str = Depends(get_current_user_id)
+):
     # Check license if enabled
     if is_license_check_enabled():
         result = check_license()
@@ -166,14 +193,18 @@ def list_checkpoints(session_id: str, user_id: str = Depends(get_current_user_id
 
 
 @router.post("/{session_id}/rewind")
-async def rewind(session_id: str, body: RewindRequest, user_id: str = Depends(get_current_user_id)):
+async def rewind(
+    session_id: str, body: RewindRequest, user_id: str = Depends(get_current_user_id)
+):
     engine = get_engine()
     _get_owned_session(engine, session_id, user_id)
     return await engine.rewind(session_id, body.checkpoint_id)
 
 
 @router.post("/{session_id}/checkout")
-async def checkout(session_id: str, body: CheckoutRequest, user_id: str = Depends(get_current_user_id)):
+async def checkout(
+    session_id: str, body: CheckoutRequest, user_id: str = Depends(get_current_user_id)
+):
     engine = get_engine()
     _get_owned_session(engine, session_id, user_id)
     try:
@@ -183,7 +214,9 @@ async def checkout(session_id: str, body: CheckoutRequest, user_id: str = Depend
 
 
 @router.post("/{session_id}/switch-branch")
-async def switch_branch(session_id: str, body: RewindRequest, user_id: str = Depends(get_current_user_id)):
+async def switch_branch(
+    session_id: str, body: RewindRequest, user_id: str = Depends(get_current_user_id)
+):
     engine = get_engine()
     _get_owned_session(engine, session_id, user_id)
     try:
@@ -258,7 +291,9 @@ async def stop_background_task(
 
 
 @router.get("/{session_id}/ls/{dir_path:path}")
-def list_dir(session_id: str, dir_path: str, user_id: str = Depends(get_current_user_id)):
+def list_dir(
+    session_id: str, dir_path: str, user_id: str = Depends(get_current_user_id)
+):
     """List files in a directory under a session's sandbox."""
     engine = get_engine()
     session = engine.get_session(session_id)
@@ -313,14 +348,18 @@ def get_skill_info(session_id: str) -> dict:
 
     # Get complete skill info including metadata and resources
     skill_info = (
-        get_skill_metadata_with_resources(skill_data_dir) if skill_data_dir.exists() and skill_data_dir.is_dir() else {}
+        get_skill_metadata_with_resources(skill_data_dir)
+        if skill_data_dir.exists() and skill_data_dir.is_dir()
+        else {}
     )
 
     # Try to read skill_test_session_id from .agent directory
     skill_test_session_id_file = sandbox / ".agent" / "SKILL_TEST_SESSION_ID"
     if skill_test_session_id_file.exists():
         try:
-            skill_test_session_id = skill_test_session_id_file.read_text(encoding="utf-8").strip()
+            skill_test_session_id = skill_test_session_id_file.read_text(
+                encoding="utf-8"
+            ).strip()
             if skill_test_session_id:
                 skill_info["skill_test_session_id"] = skill_test_session_id
         except Exception:
@@ -394,7 +433,9 @@ def skill_add_resource(
 
 
 @router.post("/{session_id}/create-skill-test-session")
-def create_skill_test_session(session_id: str, body: dict, user_id: str = Depends(get_current_user_id)) -> dict:
+def create_skill_test_session(
+    session_id: str, body: dict, user_id: str = Depends(get_current_user_id)
+) -> dict:
     """Create a new skill test session and save its ID.
 
     Creates a new session, initializes it with skill test data from the source session,
@@ -409,7 +450,9 @@ def create_skill_test_session(session_id: str, body: dict, user_id: str = Depend
 
     try:
         # Create a new test session
-        test_session_id = engine.create_session(f"SKILL Test for {source_session_id}", user_id=user_id)
+        test_session_id = engine.create_session(
+            f"SKILL Test for {source_session_id}", user_id=user_id
+        )
 
         # Initialize the test session with skill_data from the source session
         source_sandbox = engine.get_session_sandbox(source_session_id).resolve()
@@ -423,11 +466,18 @@ def create_skill_test_session(session_id: str, body: dict, user_id: str = Depend
                 skill_md = source_skill / "SKILL.md"
                 if skill_md.exists() and skill_md.is_file():
                     content = skill_md.read_text(encoding="utf-8")
-                    skill_name, _ = _extract_skill_meta_from_content(content, fallback_name="skill_data")
+                    skill_name, _ = _extract_skill_meta_from_content(
+                        content, fallback_name="skill_data"
+                    )
 
                     # Determine destination directory with skill name
                     test_sandbox = engine.get_session_sandbox(test_session_id).resolve()
-                    test_skill_dest = test_sandbox / ".agent" / "skills" / f"local_develop____{skill_name}"
+                    test_skill_dest = (
+                        test_sandbox
+                        / ".agent"
+                        / "skills"
+                        / f"local_develop____{skill_name}"
+                    )
 
                     # Copy skill_data
                     if test_skill_dest.exists():
@@ -495,11 +545,15 @@ def init_skill_test(session_id: str, body: dict) -> dict[str, bool]:
             return {"success": False}
 
         content = skill_md.read_text(encoding="utf-8")
-        skill_name, _ = _extract_skill_meta_from_content(content, fallback_name="skill_data")
+        skill_name, _ = _extract_skill_meta_from_content(
+            content, fallback_name="skill_data"
+        )
 
         # Determine destination directory with skill name
         test_sandbox = engine.get_session_sandbox(session_id).resolve()
-        test_skill_dest = test_sandbox / ".agent" / "skills" / f"local_develop____{skill_name}"
+        test_skill_dest = (
+            test_sandbox / ".agent" / "skills" / f"local_develop____{skill_name}"
+        )
 
         # Copy skill_data
         if test_skill_dest.exists():
@@ -571,7 +625,9 @@ description: "{skill_description}"
 
 
 @router.post("/{session_id}/init-skill-from-registry")
-def init_skill_from_registry(session_id: str, body: dict, user_id: str = Depends(get_current_user_id)) -> dict:
+def init_skill_from_registry(
+    session_id: str, body: dict, user_id: str = Depends(get_current_user_id)
+) -> dict:
     """Initialize skill_data by downloading/copying a skill from the registry.
 
     This resolves the skill (local copy or remote download) and places it
@@ -627,6 +683,108 @@ def init_skill_from_registry(session_id: str, body: dict, user_id: str = Depends
         raise HTTPException(500, f"Failed to init skill from registry: {e}")
 
 
+@router.post("/{session_id}/upload/{dir_path:path}")
+async def upload_files(
+    session_id: str,
+    dir_path: str,
+    files: list[UploadFile] | None = File(default=None),
+    user_id: str = Depends(get_current_user_id_with_query_token),
+):  # type: ignore[return]
+    """Upload files to a directory under a session's sandbox."""
+    if not files:
+        raise HTTPException(400, "No files uploaded")
+
+    engine = get_engine()
+    session = engine.get_session(session_id)
+    if not session:
+        raise HTTPException(404, "Session not found")
+    if session.user_id != user_id:
+        raise HTTPException(403, "Access denied")
+
+    sandbox = engine.get_session_sandbox(session_id)
+    target_dir = (sandbox / dir_path).resolve()
+    # Prevent path traversal outside sandbox
+    try:
+        target_dir.relative_to(sandbox.resolve())
+    except ValueError:
+        raise HTTPException(403, "Access denied")
+
+    if target_dir.exists() and not target_dir.is_dir():
+        raise HTTPException(400, "Upload path is not a directory")
+
+    # Create target directory if it does not exist
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    uploaded: list[str] = []
+    failed: list[str] = []
+    has_oversized_file = False
+
+    for upload in files:
+        filename = upload.filename or ""
+        filename = Path(filename).name
+        if not filename or filename in {".", ".."}:
+            failed.append("unknown")
+            await upload.close()
+            continue
+
+        target_file = (target_dir / filename).resolve()
+        # Prevent symlink escape outside sandbox
+        try:
+            target_file.relative_to(sandbox.resolve())
+        except ValueError:
+            failed.append(filename)
+            await upload.close()
+            continue
+        # Write to a temp file first to avoid destroying existing files on failure
+        tmp_file = target_file.with_suffix(target_file.suffix + ".tmp")
+        # Remove any pre-existing symlink at tmp path to prevent sandbox escape
+        if tmp_file.is_symlink():
+            tmp_file.unlink()
+        # Validate tmp_file resolves within sandbox
+        try:
+            tmp_file.resolve().relative_to(sandbox.resolve())
+        except ValueError:
+            failed.append(filename)
+            await upload.close()
+            continue
+        size = 0
+        too_large = False
+        try:
+            with tmp_file.open("wb") as fp:
+                while True:
+                    chunk = await upload.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    if size > MAX_UPLOAD_FILE_SIZE:
+                        too_large = True
+                        break
+                    fp.write(chunk)
+
+                if too_large:
+                    has_oversized_file = True
+                    _safe_unlink_file(tmp_file)
+                    failed.append(filename)
+                    while await upload.read(1024 * 1024):
+                        pass
+                else:
+                    tmp_file.replace(target_file)
+                    uploaded.append(filename)
+        except Exception:
+            _safe_unlink_file(tmp_file)
+            failed.append(filename)
+        finally:
+            await upload.close()
+
+    if has_oversized_file:
+        return JSONResponse(
+            status_code=413,
+            content={"uploaded": uploaded, "failed": failed},
+        )
+
+    return {"uploaded": uploaded, "failed": failed}
+
+
 @router.get("/{session_id}/files/{file_path:path}")
 def read_file(
     session_id: str,
@@ -649,9 +807,25 @@ def read_file(
         raise HTTPException(403, "Access denied")
     if not resolved.exists() or resolved.is_dir():
         raise HTTPException(404, "File not found")
-    # Serve binary files (images, PDF) as FileResponse
+    # Serve binary files (images, PDF, Excel) as FileResponse
     mime, _ = mimetypes.guess_type(str(resolved))
-    if mime and (mime.startswith("image/") or mime == "application/pdf"):
+    ext = resolved.suffix.lower()
+    if (
+        mime
+        and (
+            mime.startswith("image/")
+            or mime == "application/pdf"
+            or mime in EXCEL_MIME_TYPES
+        )
+    ) or ext in EXCEL_EXTENSIONS:
+        if not mime:
+            fallback_mime = {
+                ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                ".xls": "application/vnd.ms-excel",
+                ".xlsm": "application/vnd.ms-excel.sheet.macroEnabled.12",
+                ".xlsb": "application/vnd.ms-excel.sheet.binary.macroEnabled.12",
+            }.get(ext, "application/octet-stream")
+            return FileResponse(resolved, media_type=fallback_mime)
         return FileResponse(resolved, media_type=mime)
     try:
         content = resolved.read_text(encoding="utf-8")

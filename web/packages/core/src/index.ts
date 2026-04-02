@@ -13,6 +13,7 @@ export {
 export type * from "./api/client"
 export * as licensesApi from "./api/licenses"
 export * as sessionsApi from "./api/sessions"
+export { uploadFiles } from "./api/sessions"
 export * as skillsApi from "./api/skills"
 export * from "./api/registry"
 export { agentSocket, getSocket, initSocket, setSocketBaseUrl } from "./api/socket"

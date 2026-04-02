@@ -3,6 +3,7 @@ import { apiFetchText, getAuthedUrl } from "@agent/core"
 
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "bmp"])
 const DOCX_EXTS = new Set(["docx", "doc"])
+const EXCEL_EXTS = new Set(["xlsx", "xls", "xlsm", "xlsb"])
 const MARKDOWN_EXTS = new Set(["md", "markdown"])
 const HTML_EXTS = new Set(["html", "htm"])
 
@@ -33,6 +34,12 @@ export async function openFileInPreview(
   if (DOCX_EXTS.has(ext)) {
     if (!shouldOpen()) return
     pushArtifact({ type: "docx", content: fileUrl, title: fileName, key: filePath })
+    return
+  }
+
+  if (EXCEL_EXTS.has(ext)) {
+    if (!shouldOpen()) return
+    pushArtifact({ type: "excel", content: fileUrl, title: fileName, key: filePath })
     return
   }
 

@@ -33,6 +33,7 @@
     "streamdown": "^2.3.0",
     "tailwind-merge": "^2.6.0",
     "wouter": "^3.9.0",
+    "xlsx-js-style": "^1.2.0",
     "zustand": "^5.0.11"
   },
   "devDependencies": {

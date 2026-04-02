@@ -2,7 +2,8 @@ import type { BackgroundTask } from "../schemas/background"
 import type { MessageContent } from "../schemas/message"
 import type { SessionInfo } from "../schemas/session"
 import type { Task } from "../schemas/task"
-import { apiFetch } from "./client"
+import { apiFetch, getBaseUrl } from "./client"
+import { useAuthStore } from "../stores/auth-store"
 
 export interface CheckpointNode {
   id: string
@@ -129,4 +130,49 @@ export interface FileEntry {
 
 export async function listDir(sessionId: string, dirPath: string): Promise<FileEntry[]> {
   return apiFetch(`/api/sessions/${sessionId}/ls/${encodeURIComponent(dirPath)}`)
+}
+
+export async function uploadFiles(
+  sessionId: string,
+  dirPath: string,
+  files: FileList | File[],
+): Promise<{ uploaded: string[]; failed: string[] }> {
+  const formData = new FormData()
+  for (const file of Array.from(files)) {
+    formData.append("files", file)
+  }
+
+  const token = useAuthStore.getState().token
+  const headers: Record<string, string> = {}
+  if (token) {
+    headers.Authorization = `Bearer ${token}`
+  }
+
+  const response = await fetch(
+    `${getBaseUrl()}/api/sessions/${sessionId}/upload/${encodeURIComponent(dirPath)}`,
+    {
+      method: "POST",
+      headers,
+      body: formData,
+    },
+  )
+
+  // 413 means some files exceeded size limit but others may have succeeded
+  if (response.status === 413) {
+    return response.json()
+  }
+
+  if (!response.ok) {
+    const errorText = await response.text()
+    let detail: string | undefined
+    try {
+      const errorData = JSON.parse(errorText)
+      detail = errorData.detail
+    } catch {
+      // Not JSON
+    }
+    throw new Error(detail || errorText)
+  }
+
+  return response.json()
 }

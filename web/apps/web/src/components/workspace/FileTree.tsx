@@ -1,9 +1,17 @@
-import { apiFetchText, sessionsApi, useChatStore, useSessionStore, useUiStore } from "@agent/core"
+import {
+  apiFetchText,
+  getAuthedUrl,
+  sessionsApi,
+  useChatStore,
+  useSessionStore,
+  useUiStore,
+} from "@agent/core"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   FileCode2,
   FileIcon,
   FileImage,
+  Download,
   FileText,
   FolderOpen,
   Loader2,
@@ -13,6 +21,7 @@ import { useEffect, useEffectEvent, useRef, useState } from "react"
 import {
   FileTree as AIFileTree,
   FileTreeFile,
+  FileTreeActions,
   FileTreeFolder,
   FileTreeIcon,
   FileTreeName,
@@ -33,9 +42,15 @@ interface FileTreeProps {
   sessionId: string | null
   checkActiveSession?: boolean
   enableEditor?: boolean
+  onExpandedDirsChange?: (dirs: Set<string>) => void
 }
 
-export function FileTree({ sessionId, checkActiveSession = true, enableEditor = false }: FileTreeProps) {
+export function FileTree({
+  sessionId,
+  checkActiveSession = true,
+  enableEditor = false,
+  onExpandedDirsChange,
+}: FileTreeProps) {
   const pushArtifact = useUiStore((state) => state.pushArtifact)
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set([ROOT_PATH]))
   const [selectedPath, setSelectedPath] = useState<string | undefined>()
@@ -50,6 +65,20 @@ export function FileTree({ sessionId, checkActiveSession = true, enableEditor = 
     }
     prevStreamingRef.current = isStreaming
   }, [isStreaming, sessionId, queryClient])
+
+  // Sync initial expanded dirs to parent on mount (covers session-switch remount via key)
+  const onExpandedDirsChangeStable = useEffectEvent((dirs: Set<string>) => {
+    onExpandedDirsChange?.(dirs)
+  })
+  // biome-ignore lint/correctness/useExhaustiveDependencies: mount-only effect, intentionally empty deps
+  useEffect(() => {
+    onExpandedDirsChangeStable(expandedDirs)
+  }, [])
+
+  const handleExpandedChange = (dirs: Set<string>) => {
+    setExpandedDirs(dirs)
+    onExpandedDirsChange?.(dirs)
+  }
 
   const {
     data: rootEntries,
@@ -129,7 +158,7 @@ export function FileTree({ sessionId, checkActiveSession = true, enableEditor = 
   return (
     <AIFileTree
       expanded={expandedDirs}
-      onExpandedChange={setExpandedDirs}
+      onExpandedChange={handleExpandedChange}
       selectedPath={selectedPath}
       onSelect={handleSelect}
       className="border-none bg-transparent"
@@ -149,6 +178,7 @@ export function FileTree({ sessionId, checkActiveSession = true, enableEditor = 
             key={entry.path}
             entry={entry}
             openingFilePath={openingFilePath}
+            sessionId={sessionId}
             onOpenFile={handleOpenFile}
           />
         ),
@@ -185,19 +215,24 @@ function FolderNode({
 
 function FileNode({
   entry,
+  sessionId,
   openingFilePath,
   onOpenFile,
 }: {
   entry: FileEntry
+  sessionId: string
   openingFilePath: string | null
   onOpenFile: (path: string, name: string) => Promise<void>
 }) {
   const isOpening = openingFilePath === entry.path
 
+  const downloadUrl = getAuthedUrl(`/api/sessions/${sessionId}/files/${encodeURIComponent(entry.path)}`)
+
   return (
     <FileTreeFile
       path={entry.path}
       name={entry.name}
+      className="group"
       onClick={() => void onOpenFile(entry.path, entry.name)}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
@@ -205,13 +240,29 @@ function FileNode({
           void onOpenFile(entry.path, entry.name)
         }
       }}
-    >
+      >
       {/* Spacer for alignment with folder chevrons */}
       <span className="size-4 shrink-0" />
       <FileTreeIcon>{getFileIcon(entry.name)}</FileTreeIcon>
       <FileTreeName>{entry.name}</FileTreeName>
-      {isOpening && (
+      {isOpening ? (
         <Loader2 size={12} className="ml-auto shrink-0 animate-spin text-[hsl(var(--muted-foreground))]" />
+      ) : (
+        <FileTreeActions className="ml-auto shrink-0 opacity-0 transition-opacity group-hover:opacity-100">
+          {/* biome-ignore lint/a11y/useKeyWithClickEvents: download action inside FileTreeActions which handles event propagation */}
+          <span
+            onClick={(e) => {
+              e.stopPropagation()
+              const a = document.createElement("a")
+              a.href = downloadUrl
+              a.download = entry.name
+              a.click()
+            }}
+            className="flex cursor-pointer items-center rounded p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted-foreground))/10] hover:text-[hsl(var(--foreground))]"
+          >
+            <Download size={12} />
+          </span>
+        </FileTreeActions>
       )}
     </FileTreeFile>
   )
@@ -278,6 +329,7 @@ function LazyDirChildren({
             key={child.path}
             entry={child}
             openingFilePath={openingFilePath}
+            sessionId={sessionId}
             onOpenFile={onOpenFile}
           />
         ),

@@ -20,6 +20,7 @@ const FilePreview = lazyNamed(() => import("./FilePreview"), "FilePreview")
 const HtmlPreview = lazyNamed(() => import("./HtmlPreview"), "HtmlPreview")
 const IframePreview = lazyNamed(() => import("./IframePreview"), "IframePreview")
 const ImagePreview = lazyNamed(() => import("./ImagePreview"), "ImagePreview")
+const ExcelPreview = lazyNamed(() => import("./ExcelPreview"), "ExcelPreview")
 const MarkdownPreview = lazyNamed(() => import("./MarkdownPreview"), "MarkdownPreview")
 const PdfPreview = lazyNamed(() => import("./PdfPreview"), "PdfPreview")
 
@@ -40,6 +41,8 @@ function PreviewContent({ target }: { target: PreviewTarget }) {
         return <PdfPreview url={target.content} title={target.title} />
       case "docx":
         return <DocxPreview src={target.content} />
+      case "excel":
+        return <ExcelPreview src={target.content} title={target.title} />
       case "card":
         return <CardPreview content={target.content} />
       case "diff":
