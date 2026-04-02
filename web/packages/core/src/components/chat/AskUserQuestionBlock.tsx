@@ -231,7 +231,16 @@ export function parseAskUserQuestion(
   if (!toolResult) return null
   try {
     const parsed = JSON.parse(toolResult)
-    if (Array.isArray(parsed?.questions)) return parsed as AskUserQuestionData
+    let questions = parsed?.questions
+    // 容错：LLM 偶尔将 questions 输出为 JSON 字符串而非数组
+    if (typeof questions === "string") {
+      try {
+        questions = JSON.parse(questions)
+      } catch {
+        return null
+      }
+    }
+    if (Array.isArray(questions)) return { ...parsed, questions } as AskUserQuestionData
   } catch {
     // not JSON
   }

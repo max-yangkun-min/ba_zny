@@ -677,8 +677,21 @@ def make_builtin_tools(
 
     async def ask_user_impl(args: dict, _history: list) -> str:
         """Return args as-is; agent_loop pauses by detecting tool name."""
-        if not args.get("questions"):
+        questions = args.get("questions")
+        if not questions:
             return json.dumps({"error": "questions 参数必填"}, ensure_ascii=False)
+        if isinstance(questions, str):
+            try:
+                questions = json.loads(questions)
+            except (json.JSONDecodeError, TypeError):
+                return json.dumps({"error": "questions 必须是数组"}, ensure_ascii=False)
+        if not isinstance(questions, list):
+            return json.dumps({"error": "questions 必须是数组"}, ensure_ascii=False)
+        if len(questions) == 0:
+            return json.dumps({"error": "questions 不能为空"}, ensure_ascii=False)
+        if len(questions) > 4:
+            return json.dumps({"error": "questions 最多支持 4 个"}, ensure_ascii=False)
+        args["questions"] = questions
         return json.dumps(args, ensure_ascii=False)
 
     tool_defs = [

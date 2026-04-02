@@ -1,4 +1,5 @@
 import type { ChatMessage } from "../../schemas/message"
+import { parseAskUserQuestion } from "../chat/AskUserQuestionBlock"
 import { parsePlanTree } from "./parse-plan-tree"
 import type { PlanData, SkillInfo } from "./types"
 
@@ -76,12 +77,10 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
         } catch {}
       }
       if (tc.name === "AskUserQuestion" && tc.result) {
-        try {
-          const data = JSON.parse(tc.result)
-          if (Array.isArray(data?.questions)) {
-            askQuestions.push({ toolCallId: tc.id, data })
-          }
-        } catch {}
+        const data = parseAskUserQuestion(tc.result)
+        if (data) {
+          askQuestions.push({ toolCallId: tc.id, data })
+        }
       }
       if (tc.name === "Read" && tc.arguments) {
         try {
