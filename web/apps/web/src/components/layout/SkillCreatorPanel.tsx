@@ -1,0 +1,203 @@
+import {
+  type ActiveRightTab,
+  getSocket,
+  useCheckSkillFile,
+  useChatStore,
+  useSessionStore,
+  useUiStore,
+} from "@agent/core"
+import { extractLatestPlanMessages } from "@agent/core/plan"
+import { FileText, PanelRightOpen } from "lucide-react"
+import type { ComponentType } from "react"
+import { Suspense, lazy, useCallback, useEffect, useMemo } from "react"
+
+const EMPTY_MESSAGES: never[] = []
+
+function lazyNamed<TName extends string>(
+  // biome-ignore lint/suspicious/noExplicitAny: ComponentType generic requires any for dynamic module loading
+  loader: () => Promise<Record<TName, ComponentType<any>>>,
+  name: TName,
+) {
+  return lazy(async () => ({ default: (await loader())[name] }))
+}
+
+const PlanVisualization = lazyNamed(() => import("@agent/core/plan"), "PlanVisualization")
+const SkillTestPanel = lazyNamed(() => import("./SkillTestPanel"), "SkillTestPanel")
+const TextEditor = lazyNamed(() => import("../editor/TextEditor"), "TextEditor")
+
+function TabBar(
+  {
+    tabs,
+    tab,
+    setTab,
+  }: {
+    tabs: [string, string][]
+    tab: string
+    setTab: (tab: ActiveRightTab) => void
+  },
+) {
+  return (
+    <div className="flex border-b border-[hsl(var(--border))] bg-black/40 px-3">
+      {tabs.map(([id, label]) => (
+        <button
+          key={id}
+          type="button"
+          onClick={() => setTab(id)}
+          className={`relative px-3 py-2.5 text-xs font-medium transition-colors ${
+            tab === id
+              ? "text-[hsl(var(--foreground))]"
+              : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+          }`}
+        >
+          {label}
+          {tab === id && <span className="absolute inset-x-2 bottom-0 h-px bg-emerald-400" />}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+export function SkillCreatorPanel() {
+  const activeSessionId = useSessionStore((state) => state.activeSessionId)
+  const tab = useUiStore((state) => state.activeRightTab)
+  const setTab = useUiStore((state) => state.setActiveRightTab)
+  const isStreaming = useChatStore(
+    (state) => (activeSessionId ? state.isStreaming[activeSessionId] : false) ?? false,
+  )
+  const { exists: hasSkillTest } = useCheckSkillFile(activeSessionId)
+
+  // Check if there are planning messages to decide whether to show the "规划" tab
+  const messages = useChatStore(
+    (state) => (activeSessionId ? state.messages[activeSessionId] : null) ?? EMPTY_MESSAGES,
+  )
+  const planMessages = useMemo(() => extractLatestPlanMessages(messages), [messages])
+  const hasPlan = planMessages.length > 0
+
+  const tabs = useMemo<[string, string][]>(() => {
+    const result: [string, string][] = []
+    if (hasPlan) result.push(["situation", "规划"])
+    result.push(["text-editor", "文本编辑"])
+    result.push(["visualization", "可视化"])
+    if (hasSkillTest) result.push(["skill-test", "SKILL 测试"])
+    return result
+  }, [hasPlan, hasSkillTest])
+
+  // If current tab is "situation" but no plan, fall back to "text-editor"
+  // If current tab is "skill-test" but no skill test file, fall back to "text-editor"
+  const effectiveTab =
+    tab === "situation" && !hasPlan ? "text-editor" : tab === "skill-test" && !hasSkillTest ? "text-editor" : (tab as string)
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-[hsl(var(--background))]">
+      <TabBar tabs={tabs} tab={effectiveTab} setTab={setTab} />
+      <div className="min-h-0 flex-1">
+        {effectiveTab === "text-editor" ? activeSessionId ? (
+          <Suspense fallback={<PanelLoading label="加载编辑器中..." />}>
+            <TextEditor sessionId={activeSessionId} />
+          </Suspense>
+        ) : (
+          <EmptyState
+            icon={PanelRightOpen}
+            title="选择一个会话"
+            description="选择左侧文件进行编辑。"
+          />
+        ) : effectiveTab === "visualization" ? (
+          <PanelLoading label="可视化编辑器（开发中）" />
+        ) : effectiveTab === "skill-test" ? (
+          <Suspense fallback={<PanelLoading label="加载测试面板中..." />}>
+            <SkillTestPanel />
+          </Suspense>
+        ) : activeSessionId ? (
+          <PlanPanel sessionId={activeSessionId} />
+        ) : (
+          <EmptyState
+            icon={PanelRightOpen}
+            title="选择一个会话"
+            description="右侧会显示规划进度和文件预览。"
+          />
+        )}
+      </div>
+    </div>
+  )
+}
+
+function PlanPanel({ sessionId }: { sessionId: string }) {
+  const messages = useChatStore((state) => state.messages[sessionId] ?? EMPTY_MESSAGES)
+  const sessionStatus = useSessionStore(
+    (state) => state.sessions.find((session) => session.id === sessionId)?.status,
+  )
+  const mode = useSessionStore((state) => state.modes[sessionId] ?? "planning")
+  const isStreaming = useChatStore((state) => state.isStreaming[sessionId] ?? false)
+  const planMessages = useMemo(() => extractLatestPlanMessages(messages), [messages])
+  const allSkillNames: string[] = []
+  const onAnswer = useCallback(
+    (message: string) => {
+      getSocket().send(sessionId, message, mode)
+    },
+    [mode, sessionId],
+  )
+
+  if (planMessages.length === 0) {
+    return (
+      <EmptyState
+        icon={FileText}
+        title="暂无规划内容"
+        description="进入规划模式后，这里会显示技能探索和计划结构。"
+      />
+    )
+  }
+
+  return (
+    <div className="h-full min-h-0 overflow-y-auto p-3">
+      <div className="mb-2 flex items-center justify-between px-1">
+        <div className="text-[10px] font-medium tracking-[0.18em] text-[hsl(var(--muted-foreground))] uppercase">
+          {mode === "planning" ? "技能探索" : "执行计划"}
+        </div>
+        <div className="text-[10px] text-[hsl(var(--muted-foreground))]">
+          {mode === "planning" ? "嵌入式规划视图" : "最新计划"}
+        </div>
+      </div>
+      <Suspense fallback={<PanelLoading label="加载规划视图中..." />}>
+        <PlanVisualization
+          messages={planMessages}
+          allSkillNames={allSkillNames}
+          onAnswer={onAnswer}
+          sessionStatus={sessionStatus}
+          isStreaming={isStreaming}
+        />
+      </Suspense>
+    </div>
+  )
+}
+
+function PanelLoading({ label }: { label: string }) {
+  return (
+    <div className="flex h-full items-center justify-center px-6 text-sm text-[hsl(var(--muted-foreground))]">
+      <p>{label}</p>
+    </div>
+  )
+}
+
+function EmptyState(
+  {
+    icon: Icon,
+    title,
+    description,
+  }: {
+    icon: typeof PanelRightOpen
+    title: string
+    description: string
+  },
+) {
+  return (
+    <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
+      <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--muted-foreground))]">
+        <Icon size={18} />
+      </div>
+      <div>
+        <p className="text-sm font-medium text-[hsl(var(--foreground))]">{title}</p>
+        <p className="mt-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">{description}</p>
+      </div>
+    </div>
+  )
+}

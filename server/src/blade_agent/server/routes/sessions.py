@@ -565,3 +565,36 @@ def read_file(
     except (UnicodeDecodeError, ValueError):
         return FileResponse(resolved, media_type=mime or "application/octet-stream")
     return PlainTextResponse(content)
+
+
+@router.put("/{session_id}/files/{file_path:path}")
+def write_file(
+    session_id: str,
+    file_path: str,
+    body: dict,
+    user_id: str = Depends(get_current_user_id_with_query_token),
+):
+    """Write content to a file in a session's sandbox directory."""
+    engine = get_engine()
+    session = engine.get_session(session_id)
+    if not session:
+        raise HTTPException(404, "Session not found")
+    if session.user_id != user_id:
+        raise HTTPException(403, "Access denied")
+    sandbox = engine.get_session_sandbox(session_id)
+    resolved = (sandbox / file_path).resolve()
+    # Prevent path traversal outside sandbox
+    try:
+        resolved.relative_to(sandbox.resolve())
+    except ValueError:
+        raise HTTPException(403, "Access denied")
+
+    # Create parent directories if needed
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+
+    content = body.get("content", "")
+    try:
+        resolved.write_text(content, encoding="utf-8")
+        return {"success": True}
+    except Exception as e:
+        raise HTTPException(500, f"Failed to write file: {e}")

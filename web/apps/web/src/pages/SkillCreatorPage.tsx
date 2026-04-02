@@ -15,7 +15,7 @@ import {
   PanelResizeHandle,
 } from "react-resizable-panels"
 import { FileTree } from "../components/workspace/FileTree"
-import { RightPanel } from "../components/layout/RightPanel"
+import { SkillCreatorPanel } from "../components/layout/SkillCreatorPanel"
 import { CenterPanel } from "../components/layout/CenterPanel"
 
 export function SkillCreatorPage() {
@@ -105,19 +105,19 @@ export function SkillCreatorPage() {
           skillName={skillName}
         />
         <PanelGroup direction="horizontal" className="h-full">
-          <Panel defaultSize={20} minSize={16} collapsedSize={0} collapsible>
+          <Panel defaultSize={18} minSize={16} collapsedSize={0} collapsible>
             <SkillCreatorLeftPanel sessionId={sessionId} />
           </Panel>
           <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
           {!rightPanelCollapsed && (
             <>
               <Panel defaultSize={42} minSize={24} collapsible>
-                <RightPanel />
+                <SkillCreatorPanel />
               </Panel>
               <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
             </>
           )}
-          <Panel defaultSize={42} minSize={28}>
+          <Panel defaultSize={24} minSize={28}>
             <CenterPanel />
           </Panel>
         </PanelGroup>
@@ -161,7 +161,7 @@ function SkillCreatorLeftPanel({
         </div>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
-        <FileTree sessionId={sessionId} />
+        <FileTree sessionId={sessionId} enableEditor />
       </div>
     </div>
   )

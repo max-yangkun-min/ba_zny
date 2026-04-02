@@ -1,4 +1,4 @@
-import { sessionsApi, useChatStore, useSessionStore, useUiStore } from "@agent/core"
+import { apiFetch, apiFetchText, sessionsApi, useChatStore, useSessionStore, useUiStore } from "@agent/core"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   FileCode2,
@@ -18,6 +18,7 @@ import {
   FileTreeName,
 } from "../ai-elements/file-tree"
 import { openFileInPreview } from "../preview/open-file"
+import { useEditorStore } from "@/stores/editor-store"
 
 type FileEntry = Awaited<ReturnType<typeof sessionsApi.listDir>>[number]
 
@@ -31,9 +32,10 @@ const CODE_EXTS = new Set([
 interface FileTreeProps {
   sessionId: string | null
   checkActiveSession?: boolean
+  enableEditor?: boolean
 }
 
-export function FileTree({ sessionId, checkActiveSession = true }: FileTreeProps) {
+export function FileTree({ sessionId, checkActiveSession = true, enableEditor = false }: FileTreeProps) {
   const pushArtifact = useUiStore((state) => state.pushArtifact)
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set([ROOT_PATH]))
   const [selectedPath, setSelectedPath] = useState<string | undefined>()
@@ -66,9 +68,29 @@ export function FileTree({ sessionId, checkActiveSession = true }: FileTreeProps
     setOpeningFilePath(path)
     setSelectedPath(path)
     try {
-      await openFileInPreview(sessionId, path, name, pushArtifact, () => {
-        return checkActiveSession ? useSessionStore.getState().activeSessionId === currentSessionId : true
-      })
+      if (enableEditor) {
+        // Open in editor
+        const { openFile, setFileLoading } = useEditorStore.getState()
+        // Create file entry with loading state
+        openFile(sessionId, path, "")
+        setFileLoading(sessionId, path, true)
+        try {
+          const content = await apiFetchText(
+            `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(path)}`,
+          )
+          openFile(sessionId, path, content)
+        } catch (error) {
+          console.error("Failed to open file:", error)
+          alert("打开文件失败")
+        } finally {
+          setFileLoading(sessionId, path, false)
+        }
+      } else {
+        // Open in preview
+        await openFileInPreview(sessionId, path, name, pushArtifact, () => {
+          return checkActiveSession ? useSessionStore.getState().activeSessionId === currentSessionId : true
+        })
+      }
     } finally {
       setOpeningFilePath((current) => (current === path ? null : current))
     }
