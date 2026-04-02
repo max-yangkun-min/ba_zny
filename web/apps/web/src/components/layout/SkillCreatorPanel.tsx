@@ -1,6 +1,7 @@
 import {
   type ActiveRightTab,
   getSocket,
+  type ResourceBase,
   useCheckSkillFile,
   useChatStore,
   useSessionStore,
@@ -24,7 +25,7 @@ function lazyNamed<TName extends string>(
 const PlanVisualization = lazyNamed(() => import("@agent/core/plan"), "PlanVisualization")
 const SkillTestPanel = lazyNamed(() => import("./SkillTestPanel"), "SkillTestPanel")
 const TextEditor = lazyNamed(() => import("../editor/TextEditor"), "TextEditor")
-const SkillVisualization = lazyNamed(() => import("../editor/SkillVisualization"), "SkillVisualization")
+const SkillVisualization = lazyNamed(() => import("../skill-editor/FlowView"), "FlowView")
 
 function TabBar(
   {
@@ -84,6 +85,9 @@ export function SkillCreatorPanel() {
   // If current tab is "skill-test" but no skill test file, fall back to "text-editor"
   const effectiveTab =
     tab === "situation" && !hasPlan ? "text-editor" : tab === "skill-test" && !hasSkillTest ? "text-editor" : (tab as string)
+  const handleSelectResource = useCallback((resource: ResourceBase) => {
+    void resource
+  }, [])
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-[hsl(var(--background))]">
@@ -101,7 +105,7 @@ export function SkillCreatorPanel() {
           />
         ) : effectiveTab === "visualization" ? activeSessionId ? (
           <Suspense fallback={<PanelLoading label="加载可视化视图中..." />}>
-            <SkillVisualization sessionId={activeSessionId} />
+            <SkillVisualization sessionId={activeSessionId} onSelectResource={handleSelectResource} />
           </Suspense>
         ) : (
           <EmptyState

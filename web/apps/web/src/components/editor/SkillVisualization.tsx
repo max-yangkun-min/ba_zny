@@ -17,6 +17,7 @@ import {
 
 interface SkillVisualizationProps {
   sessionId: string
+  hideResources?: boolean
 }
 
 interface SkillInfo {
@@ -315,7 +316,7 @@ function SectionContent({ section, category }: { section: SkillSection; category
   )
 }
 
-export function SkillVisualization({ sessionId }: SkillVisualizationProps) {
+export function SkillVisualization({ sessionId, hideResources = false }: SkillVisualizationProps) {
   // Fetch SKILL.md content
   const { data: skillContent, isLoading: contentLoading } = useQuery({
     queryKey: ["skill-content", sessionId],
@@ -396,7 +397,7 @@ export function SkillVisualization({ sessionId }: SkillVisualizationProps) {
               return (
                 <div
                   key={index}
-                  className={`rounded-lg border ${style.borderColor} bg-[hsl(var(--card))] p-4`}
+                  className={`nowheel rounded-lg border ${style.borderColor} bg-[hsl(var(--card))] p-4 max-h-60 overflow-y-auto`}
                 >
                   <h3 className={`mb-3 flex items-center gap-2 text-sm font-medium ${style.color}`}>
                     <Icon size={14} />
@@ -415,26 +416,28 @@ export function SkillVisualization({ sessionId }: SkillVisualizationProps) {
       </div>
 
       {/* Right sidebar - Resources */}
-      <div className="w-48 shrink-0 space-y-3">
-        <div className="text-xs font-medium text-white/50 uppercase tracking-wide mb-2">
-          关联资源
-        </div>
-        {allResources.length > 0 ? (
-          allResources.map((item, index) => (
-            <div
-              key={item.id || index}
-              className={`flex items-center gap-2 rounded-lg border bg-[hsl(var(--card))] px-3 py-2 ${getResourceColor(item, index)}`}
-            >
-              {getResourceIcon(item)}
-              <span className="text-sm text-white/90">{getResourceName(item)}</span>
-            </div>
-          ))
-        ) : (
-          <div className="text-center text-xs text-white/40">
-            暂无资源
+      {!hideResources && (
+        <div className="w-48 shrink-0 space-y-3">
+          <div className="text-xs font-medium text-white/50 uppercase tracking-wide mb-2">
+            关联资源
           </div>
-        )}
-      </div>
+          {allResources.length > 0 ? (
+            allResources.map((item, index) => (
+              <div
+                key={item.id || index}
+                className={`flex items-center gap-2 rounded-lg border bg-[hsl(var(--card))] px-3 py-2 ${getResourceColor(item, index)}`}
+              >
+                {getResourceIcon(item)}
+                <span className="text-sm text-white/90">{getResourceName(item)}</span>
+              </div>
+            ))
+          ) : (
+            <div className="text-center text-xs text-white/40">
+              暂无资源
+            </div>
+          )}
+        </div>
+      )}
     </div>
   )
 }

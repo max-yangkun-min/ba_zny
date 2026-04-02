@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from .deps import init_deps
-from .routes import auth, frontend_config, licenses, sessions, skills, swagger
+from .routes import auth, frontend_config, licenses, registry, sessions, skills, swagger
 from .socketio_handlers import register_handlers
 
 _SPA_EXCLUDED_PREFIXES = {"api", "frontend_config", "static"}
@@ -94,6 +94,7 @@ def create_app(
     app.include_router(auth.router)
     app.include_router(sessions.router)
     app.include_router(skills.router)
+    app.include_router(registry.router)
     app.include_router(licenses.router)
     app.include_router(swagger.router)
     app.include_router(frontend_config.router)

@@ -1,12 +1,17 @@
 import {
   apiFetch,
   getSocket,
+  useAgents,
   useChatStore,
+  useDataSources,
+  useKnowledgeBases,
   useSessionStore,
+  useToolProviders,
   useUiStore,
 } from "@agent/core"
 import { useQuery } from "@tanstack/react-query"
-import { useEffect, useState } from "react"
+import { ChevronDown, ChevronRight, Search, Database, BookOpen, Wrench, Bot, Settings } from "lucide-react"
+import { useEffect, useMemo, useState, type ReactNode } from "react"
 import { useLocation } from "wouter"
 import { useSkillCreatorStore } from "@/stores/skill-creator-store"
 import {
@@ -17,16 +22,23 @@ import {
 import { FileTree } from "../components/workspace/FileTree"
 import { SkillCreatorPanel } from "../components/layout/SkillCreatorPanel"
 import { CenterPanel } from "../components/layout/CenterPanel"
-import {
-  ChevronDown,
-  ChevronRight,
-  Database,
-  Settings,
-  Bot,
-  Wrench,
-  BookOpen,
-  Plus,
-} from "lucide-react"
+
+type ResourceCategoryKey = "database" | "knowledge" | "tools" | "agent" | "env"
+
+type ResourceCategoryConfig = {
+  key: ResourceCategoryKey
+  icon: ReactNode
+  label: string
+  colorClass: string
+  items: string[]
+}
+
+type ResourceDragPayload = {
+  name: string
+  type: string
+  category: string
+  label?: string
+}
 
 export function SkillCreatorPage() {
   const [, setLocation] = useLocation()
@@ -103,13 +115,13 @@ export function SkillCreatorPage() {
 
   return (
     <div className="flex h-screen flex-col bg-[hsl(var(--background))]">
+      <SkillCreatorHeader
+        sessionId={sessionId}
+        skillName={skillName}
+      />
       <div className="min-h-0 flex-1">
-        <SkillCreatorHeader
-          sessionId={sessionId}
-          skillName={skillName}
-        />
         <PanelGroup direction="horizontal" className="h-full">
-          <Panel defaultSize={18} minSize={16} collapsedSize={0} collapsible>
+          <Panel defaultSize={18} minSize={16} collapsible>
             <SkillCreatorLeftPanel sessionId={sessionId} />
           </Panel>
           <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
@@ -156,9 +168,33 @@ function SkillCreatorLeftPanel({
 }: {
   sessionId: string
 }) {
-  const [expandedResources, setExpandedResources] = useState<Set<string>>(new Set())
+  const [query, setQuery] = useState("")
+  const [expandedResources, setExpandedResources] = useState<Set<ResourceCategoryKey>>(
+    new Set(["database", "knowledge", "tools", "agent", "env"]),
+  )
 
-  const toggleResource = (type: string) => {
+  const {
+    data: toolProviders = [],
+    loading: toolsLoading,
+    error: toolsError,
+  } = useToolProviders()
+  const {
+    data: dataSources = [],
+    loading: dataSourcesLoading,
+    error: dataSourcesError,
+  } = useDataSources()
+  const {
+    data: knowledgeBases = [],
+    loading: knowledgeLoading,
+    error: knowledgeError,
+  } = useKnowledgeBases()
+  const {
+    data: agents = [],
+    loading: agentsLoading,
+    error: agentsError,
+  } = useAgents()
+
+  const toggleResource = (type: ResourceCategoryKey) => {
     setExpandedResources((prev) => {
       const next = new Set(prev)
       if (next.has(type)) {
@@ -170,6 +206,73 @@ function SkillCreatorLeftPanel({
     })
   }
 
+  const envVariables = useMemo(() => [
+    "API_KEY",
+    "DATABASE_URL",
+    "SECRET_KEY",
+  ], [])
+
+  const resourceCategories = useMemo<ResourceCategoryConfig[]>(() => {
+    const filteredTools = toolProviders
+      .map((tool) => tool.name)
+      .sort((a, b) => a.localeCompare(b))
+    const filteredDataSources = dataSources
+      .map((source) => source.name)
+      .sort((a, b) => a.localeCompare(b))
+    const filteredKnowledge = knowledgeBases
+      .map((knowledge) => knowledge.name)
+      .sort((a, b) => a.localeCompare(b))
+    const filteredAgents = agents
+      .map((agent) => agent.name)
+      .sort((a, b) => a.localeCompare(b))
+    const filteredEnv = envVariables
+
+    const matchQuery = query.trim().toLowerCase()
+    const filterItems = (items: string[]) =>
+      matchQuery.length === 0 ? items : items.filter((item) => item.toLowerCase().includes(matchQuery))
+
+    return [
+      {
+        key: "tools",
+        icon: <Wrench size={14} />,
+        label: "工具",
+        colorClass: "text-orange-500",
+        items: filterItems(filteredTools),
+      },
+      {
+        key: "database",
+        icon: <Database size={14} />,
+        label: "数据库",
+        colorClass: "text-blue-500",
+        items: filterItems(filteredDataSources),
+      },
+      {
+        key: "knowledge",
+        icon: <BookOpen size={14} />,
+        label: "知识库",
+        colorClass: "text-green-500",
+        items: filterItems(filteredKnowledge),
+      },
+      {
+        key: "agent",
+        icon: <Bot size={14} />,
+        label: "智能体",
+        colorClass: "text-violet-500",
+        items: filterItems(filteredAgents),
+      },
+      {
+        key: "env",
+        icon: <Settings size={14} />,
+        label: "环境变量",
+        colorClass: "text-yellow-500",
+        items: filterItems(filteredEnv),
+      },
+    ]
+  }, [toolProviders, dataSources, knowledgeBases, agents, query, envVariables])
+
+  const loading = toolsLoading || dataSourcesLoading || knowledgeLoading || agentsLoading
+  const hasError = Boolean(toolsError || dataSourcesError || knowledgeError || agentsError)
+
   return (
     <div className="flex h-full flex-col bg-[hsl(var(--card))]">
       {/* 工作区 */}
@@ -177,7 +280,22 @@ function SkillCreatorLeftPanel({
         <div className="text-[10px] font-medium tracking-[0.18em] text-[hsl(var(--muted-foreground))] uppercase">
           工作区
         </div>
+        <div className="mt-3">
+          <div className="relative">
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[hsl(var(--muted-foreground))]"
+              size={14}
+            />
+            <input
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="搜索文件..."
+              className="h-9 w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] pl-9 pr-3 text-sm text-[hsl(var(--foreground))] placeholder:text-[hsl(var(--muted-foreground))] outline-none focus-visible:border-[hsl(var(--ring))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))]"
+            />
+          </div>
+        </div>
       </div>
+
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="px-3 py-3">
           <FileTree sessionId={sessionId} enableEditor />
@@ -189,61 +307,45 @@ function SkillCreatorLeftPanel({
             <span className="text-[10px] font-medium tracking-[0.18em] text-[hsl(var(--muted-foreground))] uppercase">
               可用资源
             </span>
-            <button
-              type="button"
-              className="p-1 rounded hover:bg-[hsl(var(--accent))] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))] transition-colors"
-              title="添加资源"
-            >
-              <Plus size={14} />
-            </button>
+            {loading ? (
+              <span className="text-[10px] text-[hsl(var(--muted-foreground))]">加载中...</span>
+            ) : null}
           </div>
-
-          <div className="px-2 pb-4">
-            <ResourceCategory
-              icon={<Database size={14} />}
-              label="数据库"
-              count={2}
-              expanded={expandedResources.has("database")}
-              onToggle={() => toggleResource("database")}
-              items={["MySQL", "PostgreSQL"]}
-              color="text-blue-400"
-            />
-            <ResourceCategory
-              icon={<BookOpen size={14} />}
-              label="知识库"
-              count={1}
-              expanded={expandedResources.has("knowledge")}
-              onToggle={() => toggleResource("knowledge")}
-              items={["RAG 知识检索"]}
-              color="text-green-400"
-            />
-            <ResourceCategory
-              icon={<Wrench size={14} />}
-              label="工具"
-              count={2}
-              expanded={expandedResources.has("tools")}
-              onToggle={() => toggleResource("tools")}
-              items={["飞书认证工具集", "飞书邮箱工具集"]}
-              color="text-orange-400"
-            />
-            <ResourceCategory
-              icon={<Bot size={14} />}
-              label="智能体"
-              count={1}
-              expanded={expandedResources.has("agent")}
-              onToggle={() => toggleResource("agent")}
-              items={["Dify 助手"]}
-              color="text-purple-400"
-            />
-            <ResourceCategory
-              icon={<Settings size={14} />}
-              label="环境变量"
-              count={3}
-              expanded={expandedResources.has("env")}
-              onToggle={() => toggleResource("env")}
-              items={["API_KEY", "DATABASE_URL", "SECRET_KEY"]}
-              color="text-gray-400"
-            />
+          {hasError ? (
+            <div className="px-3 pb-2 text-xs text-amber-300">
+              资源加载失败，请检查网络或后端代理配置
+            </div>
+          ) : null}
+        <div className="px-2 pb-4">
+            {resourceCategories.map((category) => (
+              <ResourceCategory
+                key={category.key}
+                icon={category.icon}
+                label={category.label}
+                count={category.items.length}
+                expanded={expandedResources.has(category.key)}
+                onToggle={() => toggleResource(category.key)}
+                items={category.items}
+                dotClass={category.colorClass}
+                category={category.key}
+                onItemDragStart={(event, item, categoryKey, label) => {
+                  event.dataTransfer.setData(
+                    "application/json",
+                    JSON.stringify({
+                      name: item,
+                      type: categoryKey,
+                      category: categoryKey,
+                      label,
+                    } satisfies ResourceDragPayload),
+                  )
+                  event.dataTransfer.effectAllowed = "copy"
+                  event.currentTarget.style.opacity = "0.6"
+                }}
+                onItemDragEnd={(event) => {
+                  event.currentTarget.style.opacity = ""
+                }}
+              />
+            ))}
           </div>
         </div>
       </div>
@@ -258,16 +360,34 @@ function ResourceCategory({
   expanded,
   onToggle,
   items,
-  color,
+  dotClass,
+  category,
+  onItemDragStart,
+  onItemDragEnd,
 }: {
-  icon: React.ReactNode
+  icon: ReactNode
   label: string
   count: number
   expanded: boolean
   onToggle: () => void
   items: string[]
-  color: string
+  dotClass: string
+  category: ResourceCategoryKey
+  onItemDragStart: (
+    event: React.DragEvent<HTMLDivElement>,
+    item: string,
+    category: ResourceCategoryKey,
+    label: string,
+  ) => void
+  onItemDragEnd: (event: React.DragEvent<HTMLDivElement>) => void
 }) {
+  const resolveDotClass = (value: string) => {
+    if (value.startsWith("text-")) {
+      return `bg-${value.slice(5)}`
+    }
+    return "bg-slate-400"
+  }
+
   return (
     <div className="mb-1">
       <button
@@ -280,21 +400,30 @@ function ResourceCategory({
         ) : (
           <ChevronRight size={14} className="text-[hsl(var(--muted-foreground))]" />
         )}
-        <span className={color}>{icon}</span>
+        <span className={dotClass}>{icon}</span>
         <span className="text-sm text-[hsl(var(--foreground))]">{label}</span>
         <span className="ml-auto text-xs text-[hsl(var(--muted-foreground))]">{count}</span>
       </button>
       {expanded && (
         <div className="ml-6 space-y-0.5">
-          {items.map((item) => (
-            <div
-              key={item}
-              className="flex items-center gap-2 px-2 py-1 text-sm text-[hsl(var(--muted-foreground))]"
-            >
-              <span className={`w-1.5 h-1.5 rounded-full ${color.replace("text-", "bg-")}`} />
-              {item}
+          {items.length === 0 ? (
+            <div className="px-2 py-1 text-xs text-[hsl(var(--muted-foreground))]">
+              无匹配资源
             </div>
-          ))}
+          ) : (
+            items.map((item) => (
+              <div
+                key={item}
+                draggable
+                onDragStart={(event) => onItemDragStart(event, item, category, label)}
+                onDragEnd={(event) => onItemDragEnd(event)}
+                className="cursor-grab flex items-center gap-2 px-2 py-1 text-sm text-[hsl(var(--muted-foreground))] transition-opacity"
+              >
+                <span className={`w-1.5 h-1.5 rounded-full ${resolveDotClass(dotClass)}`} />
+                {item}
+              </div>
+            ))
+          )}
         </div>
       )}
     </div>

@@ -1,14 +1,83 @@
 import { apiFetch, apiFetchText } from "./client"
+import type { AgentResource } from "../schemas/studio/agent"
+import type { DatabaseResource } from "../schemas/studio/database"
+import type { ToolResource } from "../schemas/studio/tool"
+import type { KnowledgeResource } from "../schemas/studio/knowledge"
 
 export const REGISTRY_PREFIX = "/api-registry"
 
-export function createResourceApi<T>(resourcePath: string) {
+type RawRegistryResource = {
+  id: number | string
+  name: string
+  description: string
+  tags?: string | string[]
+  config_json?: string | null
+  [key: string]: unknown
+}
+
+function parseResourceTags(value: string | string[] | undefined): string[] {
+  if (!value) return []
+  if (Array.isArray(value)) {
+    return value
+      .filter((tag): tag is string => typeof tag === "string")
+      .map((tag) => tag.trim())
+      .filter(Boolean)
+  }
+  return value
+    .split(",")
+    .map((tag) => tag.trim())
+    .filter(Boolean)
+}
+
+function parseResourceConfig(
+  value: string | Record<string, unknown> | null | undefined,
+): Record<string, unknown> {
+  if (!value) return {}
+  if (typeof value === "string") {
+    try {
+      const parsed = JSON.parse(value)
+      return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : {}
+    } catch {
+      return {}
+    }
+  }
+  return value
+}
+
+export function normalizeResource<T extends Record<string, unknown>>(raw: RawRegistryResource): T {
+  const { config_json: _, ...rest } = raw
+  return {
+    ...rest,
+    id: String(raw.id),
+    tags: parseResourceTags(raw.tags),
+    config: parseResourceConfig(raw.config_json),
+  } as unknown as T
+}
+
+export function createResourceApi<T, R = T>(
+  resourcePath: string,
+  normalize?: (raw: R) => T,
+) {
   return {
     list(init?: RequestInit): Promise<T[]> {
-      return apiFetch(`${REGISTRY_PREFIX}${resourcePath}`, init)
+      if (normalize) {
+        return apiFetch<unknown>(`${REGISTRY_PREFIX}${resourcePath}`, init).then((items) => {
+          if (!Array.isArray(items)) return []
+          return items.map((item) => normalize(item as R))
+        })
+      }
+      return apiFetch<T[]>(`${REGISTRY_PREFIX}${resourcePath}`, init)
     },
     get(id: string, init?: RequestInit): Promise<T> {
-      return apiFetch(`${REGISTRY_PREFIX}${resourcePath}/${encodeURIComponent(id)}`, init)
+      if (normalize) {
+        return apiFetch<R>(
+          `${REGISTRY_PREFIX}${resourcePath}/${encodeURIComponent(id)}`,
+          init,
+        ).then((item) => normalize(item))
+      }
+      return apiFetch<T>(`${REGISTRY_PREFIX}${resourcePath}/${encodeURIComponent(id)}`, init)
     },
     create(data: T, init?: RequestInit): Promise<T> {
       return apiFetch(`${REGISTRY_PREFIX}${resourcePath}`, {
@@ -35,9 +104,21 @@ export function createResourceApi<T>(resourcePath: string) {
   }
 }
 
-export const databaseApi = createResourceApi<unknown>("/resources/databases") // TODO: 待对齐 skill_registry 的实际路径与返回结构
-export const toolApi = createResourceApi<unknown>("/resources/tools") // TODO: 待对齐 skill_registry 的实际路径与返回结构
-export const knowledgeApi = createResourceApi<unknown>("/resources/knowledge") // TODO: 待对齐 skill_registry 的实际路径与返回结构
-export const agentApi = createResourceApi<unknown>("/resources/agents") // TODO: 待对齐 skill_registry 的实际路径与返回结构
-export const sceneApi = createResourceApi<unknown>("/resources/scenes") // TODO: 待对齐 skill_registry 的实际路径与返回结构
+export const databaseApi = createResourceApi<DatabaseResource, RawRegistryResource>(
+  "/data-sources",
+  (raw) => normalizeResource<DatabaseResource>(raw),
+)
+export const toolApi = createResourceApi<ToolResource, RawRegistryResource>(
+  "/tools/providers",
+  (raw) => normalizeResource<ToolResource>(raw),
+)
+export const knowledgeApi = createResourceApi<KnowledgeResource, RawRegistryResource>(
+  "/knowledge-bases",
+  (raw) => normalizeResource<KnowledgeResource>(raw),
+)
+export const agentApi = createResourceApi<AgentResource, RawRegistryResource>(
+  "/agents",
+  (raw) => normalizeResource<AgentResource>(raw),
+)
+export const sceneApi = createResourceApi<unknown, RawRegistryResource>("/scenarios")
 export const envApi = createResourceApi<unknown>("/resources/env") // TODO: 待对齐 skill_registry 的实际路径与返回结构

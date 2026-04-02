@@ -22,6 +22,7 @@ export { useBackgroundTasks } from "./hooks/use-background-tasks"
 export { useCheckSkillFile } from "./hooks/use-check-skill-file"
 export { useSession } from "./hooks/use-session"
 export { useSkills } from "./hooks/use-skills"
+export { useAgents, useDataSources, useKnowledgeBases, useToolProviders } from "./hooks/use-registry"
 // Utilities
 export { cn } from "./lib/utils"
 export { groupMessagesByLoop, getTextContent } from "./lib/chat"
