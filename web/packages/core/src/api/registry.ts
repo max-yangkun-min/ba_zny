@@ -1,4 +1,4 @@
-import { apiFetch } from "./client"
+import { apiFetch, apiFetchText } from "./client"
 
 export const REGISTRY_PREFIX = "/api-registry"
 
@@ -26,8 +26,8 @@ export function createResourceApi<T>(resourcePath: string) {
         ...init,
       })
     },
-    delete(id: string, init?: RequestInit): Promise<void> {
-      return apiFetch(`${REGISTRY_PREFIX}${resourcePath}/${encodeURIComponent(id)}`, {
+    async delete(id: string, init?: RequestInit): Promise<void> {
+      await apiFetchText(`${REGISTRY_PREFIX}${resourcePath}/${encodeURIComponent(id)}`, {
         method: "DELETE",
         ...init,
       })
