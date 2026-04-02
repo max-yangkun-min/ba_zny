@@ -20,6 +20,7 @@ const ChatDevPage = lazyNamed(() => import("./pages/ChatDevPage"), "ChatDevPage"
 const EmbedView = lazyNamed(() => import("./pages/EmbedView"), "EmbedView")
 const LicenseView = lazyNamed(() => import("./pages/LicenseView"), "LicenseView")
 const LoginPage = lazyNamed(() => import("./pages/LoginPage"), "LoginPage")
+const StudioPage = lazyNamed(() => import("./pages/StudioPage"), "StudioPage")
 const PlanDevPage = lazyNamed(() => import("./pages/PlanDevPage"), "PlanDevPage")
 const ShipAttackPage = lazyNamed(() => import("./pages/ShipAttackPage"), "ShipAttackPage")
 const SkillTestPage = lazyNamed(() => import("./pages/SkillTestPage"), "SkillTestPage")
@@ -30,6 +31,8 @@ export function App() {
       <Switch>
         <Route path="/plan-dev" component={PlanDevPage} />
         <Route path="/chat-dev" component={ChatDevPage} />
+        <Route path="/studio" component={StudioPage} />
+        <Route path="/studio/:rest*" component={StudioPage} />
         <Route>{() => <MainApp />}</Route>
       </Switch>
     </Suspense>

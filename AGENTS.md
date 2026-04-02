@@ -79,6 +79,7 @@ core  ←── tui    (Terminal UI, Textual)
 **web** (pnpm monorepo)
 - `packages/core` (`@agent/core`): Zustand stores (7 个)、API client (REST + Socket.IO)、Chat 和 Plan 组件、Arktype schemas、custom hooks (useChat, useSession, useSkills)
 - `apps/web` (`@agent/web`): Vite + React 19 + Tailwind CSS 4 + Wouter 路由，业务域组件 (runtime, session, skill, task, preview)
+- **Studio 构建态**（`/studio` 路由）：资源管理界面，各模块开发指南见 [docs/studio-dev-guide.md](docs/studio-dev-guide.md)
 
 ## 关键约定
 

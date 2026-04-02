@@ -33,6 +33,13 @@
   --user-msg-border: 38 30% 19%;
 }
 
+.studio {
+  --studio-primary: 265 70% 55%;
+  --studio-primary-fg: 0 0% 100%;
+  --studio-accent: 265 30% 15%;
+  --studio-accent-fg: 265 60% 80%;
+}
+
 /* Register CSS variables as Tailwind theme values (v4)
    so classes like bg-background, text-muted-foreground work
    in streamdown, ai-elements, and other third-party components */
