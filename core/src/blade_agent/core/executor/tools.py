@@ -16,7 +16,7 @@ from ..events import EventHandler, emit
 from ..skill_registry import SkillRegistry
 from ..tool_loader import ToolDef, ToolLoader
 from .background import BackgroundManager
-from .tasks import validate_plan_yaml
+from .tasks import assign_step_ids, validate_plan_yaml
 
 logger = logging.getLogger(__name__)
 
@@ -945,6 +945,9 @@ def make_planning_tools(
             errors = validate_plan_yaml(data)
             if errors:
                 return "错误: PLAN.yaml 校验失败，拒绝写入:\n- " + "\n- ".join(errors)
+            assign_step_ids(data.get("steps", []))
+            content = yaml.dump(data, allow_unicode=True, sort_keys=False)
+            args["content"] = content
 
         result = await original_write(args, history)
         if (

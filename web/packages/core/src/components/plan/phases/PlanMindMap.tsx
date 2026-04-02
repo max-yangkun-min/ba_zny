@@ -2,6 +2,7 @@ import { ChevronRight, Workflow } from "lucide-react"
 import type { ReactNode } from "react"
 import { cn } from "../../../lib/utils"
 import type { PlanNode } from "../types"
+import { PlanStatusIcon } from "./PlanStatusIcon"
 
 interface Props {
   root: PlanNode
@@ -61,6 +62,7 @@ function MindMapSubtree({
         )}
       >
         <span className="flex items-center gap-1.5">
+          <PlanStatusIcon status={node.status} size={14} />
           {node.skillRef && <Workflow size={12} className="text-[hsl(var(--primary))]" />}
           {node.label}
           {hasChildren && (

@@ -1,8 +1,15 @@
-import { CheckSquare, ChevronRight, GitBranch, List, Workflow } from "lucide-react"
+import {
+  CheckSquare,
+  ChevronRight,
+  GitBranch,
+  List,
+  Workflow,
+} from "lucide-react"
 import { useCallback, useMemo, useState } from "react"
 import { cn } from "../../../lib/utils"
 import type { PlanNode } from "../types"
 import { PlanMindMap } from "./PlanMindMap"
+import { PlanStatusIcon } from "./PlanStatusIcon"
 
 type ViewMode = "mindmap" | "tree"
 
@@ -124,6 +131,8 @@ function TreeNode({ node }: { node: PlanNode }) {
         ) : (
           <span className="w-4 shrink-0" />
         )}
+
+        <PlanStatusIcon status={node.status} />
 
         {node.skillRef ? (
           <Workflow size={15} className="shrink-0 text-[hsl(var(--primary))]" />

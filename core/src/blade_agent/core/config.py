@@ -121,6 +121,9 @@ class EngineConfig(BaseSettings):
         default="",
         validation_alias=AliasChoices("LLM_BACKEND", "llm_backend"),
     )
+    fast_model: str = Field(default="", validation_alias=AliasChoices("FAST_MODEL", "fast_model"))
+    fast_base_url: str = Field(default="", validation_alias=AliasChoices("FAST_BASE_URL", "fast_base_url"))
+    fast_api_key: str = Field(default="", validation_alias=AliasChoices("FAST_API_KEY", "fast_api_key"))
 
     def create_profile(self) -> LLMProfile:
         """Create an LLMProfile from this config."""
@@ -143,5 +146,25 @@ class EngineConfig(BaseSettings):
             drop_params=self.drop_params,
             provider_order=provider_list,
             enable_thinking=self.enable_thinking,
+            backend=backend,
+        )
+
+    def fast_profile(self) -> LLMProfile:
+        """Return a lightweight LLM profile for plan progress updates."""
+        if not self.fast_model:
+            return self.create_profile()
+
+        base_profile = self.create_profile()
+        fast_base = self.fast_base_url or self.base_url
+        # Reset backend when FAST endpoint differs from base — let auto-detect handle it
+        backend = base_profile.backend if fast_base == self.base_url else ""
+        return LLMProfile(
+            model=self.fast_model,
+            api_base=fast_base,
+            api_key=self.fast_api_key or self.api_key,
+            extra_headers=base_profile.extra_headers,
+            drop_params=base_profile.drop_params,
+            provider_order=base_profile.provider_order,
+            enable_thinking=False,
             backend=backend,
         )

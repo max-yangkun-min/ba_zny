@@ -300,6 +300,27 @@ class AgentSocket {
       useChatStore.getState().addPlanningMarker(data.session_id, "planning_exit")
     })
 
+    s.on(
+      "plan:status:update",
+      (data: {
+        _statuses: Record<string, string>
+        plan_yaml: string
+        session_id: string
+      }) => {
+        const messages = useChatStore.getState().messages[data.session_id]
+        if (!messages?.length) {
+          return
+        }
+
+        const nextMessages = this._patchPlanWriteArguments(messages, data.plan_yaml)
+        if (!nextMessages) {
+          return
+        }
+
+        useChatStore.getState().setMessages(data.session_id, nextMessages)
+      },
+    )
+
     s.on("task:synced", (data: { tasks: unknown[] }) => {
       if (this.subscribedSession) {
         useTaskStore.getState().setTasks(this.subscribedSession, data.tasks as never[])
@@ -369,6 +390,51 @@ class AgentSocket {
         handleArtifact(data)
       }
     })
+  }
+
+  private _patchPlanWriteArguments(
+    messages: ReturnType<typeof useChatStore.getState>["messages"][string],
+    planYaml: string,
+  ): ReturnType<typeof useChatStore.getState>["messages"][string] | null {
+    for (let msgIndex = messages.length - 1; msgIndex >= 0; msgIndex -= 1) {
+      const message = messages[msgIndex]
+      if (message.role !== "assistant" || !message.tool_calls?.length) {
+        continue
+      }
+
+      const nextToolCalls = [...message.tool_calls]
+      for (let toolIdx = 0; toolIdx < nextToolCalls.length; toolIdx += 1) {
+        const tc = nextToolCalls[toolIdx]
+        if (tc.name !== "Write") {
+          continue
+        }
+
+        try {
+          const args = JSON.parse(tc.arguments)
+          if (
+            typeof args !== "object" ||
+            args == null ||
+            typeof args.file_path !== "string" ||
+            (args.file_path !== "PLAN.yaml" && !args.file_path.endsWith("/PLAN.yaml"))
+          ) {
+            continue
+          }
+
+          const patch = { ...args, content: planYaml }
+          if (patch.content === args.content) {
+            return null
+          }
+          nextToolCalls[toolIdx] = { ...tc, arguments: JSON.stringify(patch) }
+          const nextMessages = [...messages]
+          nextMessages[msgIndex] = { ...message, tool_calls: nextToolCalls }
+          return nextMessages
+        } catch {
+          /* JSON parse failed, skip this tool call */
+        }
+      }
+    }
+
+    return null
   }
 
   subscribe(sessionId: string) {

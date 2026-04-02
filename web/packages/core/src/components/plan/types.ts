@@ -11,6 +11,7 @@ export interface PlanNode {
   skillRef: string | null // skill name or null for generic tasks
   children: PlanNode[]
   depth: number
+  status: "pending" | "running" | "done" | "failed"
 }
 
 export type Phase = "discovering" | "analyzing" | "generating"

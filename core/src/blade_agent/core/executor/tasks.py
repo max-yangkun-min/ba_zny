@@ -5,6 +5,19 @@ from __future__ import annotations
 from typing import Any
 
 
+def assign_step_ids(steps: list[dict], prefix: str = "") -> list[dict]:
+    """Assign hierarchical ids to plan steps via deterministic DFS numbering."""
+    for index, step in enumerate(steps, 1):
+        if not isinstance(step, dict):
+            continue
+        step_id = f"{prefix}{index}" if not prefix else f"{prefix}.{index}"
+        step["id"] = step_id
+        children = step.get("children")
+        if isinstance(children, list) and children:
+            assign_step_ids(children, step_id)
+    return steps
+
+
 def _check_no_circular_refs(data: Any, _seen: set[int] | None = None) -> None:
     """Detect circular references produced by YAML anchors/aliases."""
     if _seen is None:
@@ -70,6 +83,11 @@ def _validate_step_list(
         has_children = isinstance(children, list) and len(children) > 0
         if has_children and skill is None:
             errors.append(f"{step_prefix}.skill 为非叶子节点必填")
+        status = step.get("status")
+        if status is not None and status not in {"pending", "running", "done", "failed"}:
+            errors.append(
+                f"{step_prefix}.status 必须是 pending、running、done、failed 之一"
+            )
         if has_children:
             _validate_step_list(children, errors, f"{step_prefix}.children", False)
 

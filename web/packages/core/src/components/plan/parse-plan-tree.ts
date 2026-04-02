@@ -4,6 +4,8 @@ import type { PlanNode } from "./types"
 interface PlanStep {
   label: string
   skill?: string
+  id?: string
+  status?: string
   children?: PlanStep[]
 }
 
@@ -43,6 +45,14 @@ function isPlanDocument(value: unknown): value is PlanDocument {
   return true
 }
 
+function toPlanStatus(value: unknown): PlanNode["status"] {
+  if (!isNonEmptyString(value)) return "pending"
+  const normalized = value.trim().toLowerCase()
+  return normalized === "pending" || normalized === "running" || normalized === "done" || normalized === "failed"
+    ? normalized
+    : "pending"
+}
+
 export function parsePlanTree(content: string): { root: PlanNode; notes: string[] } | null {
   if (!content.trim()) return null
 
@@ -59,9 +69,10 @@ export function parsePlanTree(content: string): { root: PlanNode; notes: string[
   const createNode = (step: PlanStep, depth: number): PlanNode => {
     const children = Array.isArray(step.children) ? step.children : []
     return {
-      id: `plan-node-${nodeId++}`,
+      id: isNonEmptyString(step.id) ? step.id.trim() : `plan-node-${nodeId++}`,
       label: step.label.trim(),
       skillRef: isNonEmptyString(step.skill) ? step.skill.trim() : null,
+      status: toPlanStatus(step.status),
       children: children.map((child) => createNode(child, depth + 1)),
       depth,
     }
@@ -71,6 +82,7 @@ export function parsePlanTree(content: string): { root: PlanNode; notes: string[
     id: "plan-root",
     label: parsed.title.trim(),
     skillRef: null,
+    status: "pending",
     children: parsed.steps.map((step) => createNode(step, 1)),
     depth: 0,
   }

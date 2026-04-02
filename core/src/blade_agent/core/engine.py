@@ -18,6 +18,7 @@ from .executor.agent_loop import agent_loop
 from .hooks import HookContext, HookRunner
 from .executor.background import BackgroundManager
 from .executor.fork import make_fork_impl
+from .executor.plan_progress import PlanProgressTracker
 from .llm import check_llm_startup
 from .executor.tasks import (
     _extract_execution_steps,
@@ -850,6 +851,7 @@ class Engine:
         try:
             sandbox = session_dir
             mode = self.get_mode(session_id)
+            plan_tracker: PlanProgressTracker | None = None
 
             if mode == "planning":
                 # Planning mode: restricted tool set + base system prompt
@@ -875,6 +877,15 @@ class Engine:
                 system_prompt = EXECUTOR_SYSTEM_PROMPT
             else:
                 # Execution mode: full tool set
+                plan_file = sandbox / "PLAN.yaml"
+                if plan_file.exists() and self._event_handler is not None:
+                    plan_tracker = PlanProgressTracker(
+                        plan_yaml_path=plan_file,
+                        profile=self._config.fast_profile(),
+                        event_handler=self._event_handler,
+                        session_id=session_id,
+                    )
+
                 builtin_defs, builtin_impls = make_builtin_tools(
                     self._skills_path,
                     sandbox,
@@ -931,24 +942,30 @@ class Engine:
 
             turn_offset = self._turn_counters.get(session_id, 0)
             self._running_task = asyncio.current_task()
-            output, _, turns_used, pause_tool = await agent_loop(
-                self._profile,
-                system_prompt,
-                history,
-                all_tool_defs,
-                max_turns=self._config.max_turns,
-                builtin_tools=all_builtins,
-                event_handler=self._event_handler,
-                session_id=session_id,
-                session_path=trace_prefix,
-                session_name=trace_name,
-                loop_name="root",
-                conversation_log=conv_log,
-                bg_manager=bg_manager,
-                hook_runner=self._hook_runner if self._hook_runner.has_hooks else None,
-                turn_offset=turn_offset,
-                cwd=str(session_dir),
-            )
+            try:
+                output, _, turns_used, pause_tool = await agent_loop(
+                    self._profile,
+                    system_prompt,
+                    history,
+                    all_tool_defs,
+                    max_turns=self._config.max_turns,
+                    builtin_tools=all_builtins,
+                    event_handler=self._event_handler,
+                    session_id=session_id,
+                    session_path=trace_prefix,
+                    session_name=trace_name,
+                    loop_name="root",
+                    conversation_log=conv_log,
+                    bg_manager=bg_manager,
+                    hook_runner=self._hook_runner if self._hook_runner.has_hooks else None,
+                    turn_offset=turn_offset,
+                    cwd=str(session_dir),
+                    plan_tracker=plan_tracker,
+                )
+            except BaseException:
+                if plan_tracker is not None:
+                    await plan_tracker.finalize()
+                raise
             self._turn_counters[session_id] = turn_offset + turns_used
 
             duration_ms = int((time.monotonic() - t0) * 1000)

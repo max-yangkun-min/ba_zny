@@ -20,6 +20,7 @@ from ..mcp_client import McpClient
 from ..tool_loader import ToolDef
 from .background import BackgroundManager
 from .compaction import CompactionSettings, apply_compaction, compact
+from .plan_progress import PlanProgressTracker
 
 if TYPE_CHECKING:
     from ..session import ConversationLog
@@ -99,6 +100,7 @@ async def _execute_tool(
     history: list[dict[str, Any]],
     hook_runner: HookRunner | None,
     hook_ctx: HookContext | None,
+    plan_tracker: PlanProgressTracker | None = None,
 ) -> str:
     """执行单个工具调用，包含 PreToolUse / PostToolUse hook。
 
@@ -130,6 +132,10 @@ async def _execute_tool(
         elif post.tool_result is not None:
             result = post.tool_result
 
+    # --- Plan progress tracking (PostToolUse timing) ---
+    if plan_tracker and plan_tracker.should_trigger(fn_name):
+        plan_tracker.schedule_update(fn_name, fn_args, result)
+
     return result
 
 
@@ -157,6 +163,7 @@ async def agent_loop(
     stream_id: str = "root",
     cwd: str = "",
     require_tool_exit: bool = False,
+    plan_tracker: PlanProgressTracker | None = None,
 ) -> tuple[str, list[dict[str, Any]], int, str | None]:
     """Run the agent loop until completion or max_turns.
 
@@ -371,6 +378,7 @@ async def agent_loop(
                     history,
                     hook_runner,
                     _hook_ctx,
+                    plan_tracker,
                 )
                 tool_results[idx] = {
                     "role": "tool",
@@ -389,7 +397,17 @@ async def agent_loop(
                     except json.JSONDecodeError:
                         fn_args = {}
                     fn_args["_tool_call_id"] = tc_id
-                    result = await builtin_tools["Agent"](fn_args, history)
+                    result = await _execute_tool(
+                        "Agent",
+                        fn_args,
+                        builtin_tools,
+                        mcp_client,
+                        tool_executor,
+                        history,
+                        hook_runner,
+                        _hook_ctx,
+                        plan_tracker,
+                    )
                     return idx, {
                         "role": "tool",
                         "tool_call_id": tc_id,
@@ -520,5 +538,8 @@ async def agent_loop(
 
     if not last_text:
         last_text = _build_fallback_summary(history, actual_turns, max_turns, loop_name)
+
+    if plan_tracker is not None:
+        await plan_tracker.finalize()
 
     return last_text, history, actual_turns, pause_tool
