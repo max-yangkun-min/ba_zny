@@ -9,6 +9,8 @@ from typing import Any
 
 import yaml
 
+from blade_agent.core.tool_loader import load_langchain_tools, _extract_schema
+
 logger = logging.getLogger(__name__)
 
 
@@ -173,6 +175,40 @@ def get_skill_info(skill_path: str | Path) -> dict[str, Any]:
     return processor.get_skill_info(skill_path)
 
 
+def _load_tools_by_skill(skill_data_path: Path) -> list[dict[str, Any]]:
+    """
+    Load tool definitions from tools.py in the skill directory.
+
+    Uses importlib to dynamically import tools.py and extract tool metadata
+    (name, description, parameters) from LangChain @tool functions.
+
+    Args:
+        skill_data_path: Path to the skill_data directory
+
+    Returns:
+        List of tool definition dicts with name, description, parameters
+    """
+    tools_py = skill_data_path / "tools.py"
+    if not tools_py.exists():
+        return []
+
+    skill_dir_name = skill_data_path.name
+    try:
+        lc_tools = load_langchain_tools(tools_py, skill_dir_name)
+    except Exception as e:
+        logger.error(f"Failed to load tools.py from {skill_data_path}: {e}")
+        return []
+
+    tool_defs = []
+    for lc_tool in lc_tools:
+        tool_defs.append({
+            "name": lc_tool.name,
+            "description": (lc_tool.description or "").strip(),
+            "parameters": _extract_schema(lc_tool),
+        })
+    return tool_defs
+
+
 def get_skill_metadata_with_resources(skill_data_path: str | Path) -> dict[str, Any]:
     """
     Load complete skill information including metadata and resources.
@@ -185,6 +221,7 @@ def get_skill_metadata_with_resources(skill_data_path: str | Path) -> dict[str, 
         - name: Skill name (from SKILL.md metadata or heading)
         - description: Skill description (from SKILL.md metadata)
         - resources: All resources including data, knowledge, tools, agent
+        - tools_by_skill: Tool definitions loaded from tools.py
     """
     skill_data_path = Path(skill_data_path)
     result: dict[str, Any] = {
@@ -196,6 +233,7 @@ def get_skill_metadata_with_resources(skill_data_path: str | Path) -> dict[str, 
             "tools": [],
             "agent": [],
         },
+        "tools_by_skill": [],
     }
 
     # Parse SKILL.md for metadata
@@ -207,6 +245,9 @@ def get_skill_metadata_with_resources(skill_data_path: str | Path) -> dict[str, 
     # Load resources
     resources = get_skill_info(skill_data_path)
     result["resources"] = resources
+
+    # Load tool definitions from tools.py
+    result["tools_by_skill"] = _load_tools_by_skill(skill_data_path)
 
     return result
 

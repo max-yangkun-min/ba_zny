@@ -21,6 +21,22 @@ interface SkillVisualizationProps {
   hideResources?: boolean
 }
 
+interface ToolParameter {
+  title?: string
+  type: string
+  description?: string
+}
+
+interface ToolBySkill {
+  name: string
+  description: string
+  parameters: {
+    type: string
+    properties: Record<string, ToolParameter>
+    required?: string[]
+  }
+}
+
 interface SkillInfo {
   name: string | null
   description: string | null
@@ -30,6 +46,7 @@ interface SkillInfo {
     tools: ResourceItem[]
     agent: ResourceItem[]
   }
+  tools_by_skill?: ToolBySkill[]
 }
 
 interface ResourceItem {
@@ -574,27 +591,79 @@ export function SkillVisualization({ sessionId, hideResources = false }: SkillVi
         </div>
       </div>
 
-      {/* Right sidebar - Resources */}
+      {/* Right sidebar - Tools & Resources */}
       {!hideResources && (
-        <div className="w-48 shrink-0 space-y-3">
-          <div className="text-xs font-medium text-white/50 uppercase tracking-wide mb-2">
-            关联资源
-          </div>
-          {allResources.length > 0 ? (
-            allResources.map((item, index) => (
-              <div
-                key={item.id || index}
-                className={`flex items-center gap-2 rounded-lg border bg-[hsl(var(--card))] px-3 py-2 ${getResourceColor(item, index)}`}
-              >
-                {getResourceIcon(item)}
-                <span className="text-sm text-white/90">{getResourceName(item)}</span>
+        <div className="w-56 shrink-0 space-y-4">
+          {/* Embedded Tools Section */}
+          {skillInfo?.tools_by_skill && skillInfo.tools_by_skill.length > 0 && (
+            <div>
+              <div className="text-xs font-medium text-white/50 uppercase tracking-wide mb-2 flex items-center gap-1.5">
+                <Wrench size={12} />
+                SKILL内嵌工具
               </div>
-            ))
-          ) : (
-            <div className="text-center text-xs text-white/40">
-              暂无资源
+              <div className="space-y-2">
+                {skillInfo.tools_by_skill.map((tool, index) => {
+                  const paramNames = tool.parameters?.required || Object.keys(tool.parameters?.properties || {})
+                  const hasParams = paramNames.length > 0
+                  return (
+                    <div
+                      key={index}
+                      className="rounded-lg border border-cyan-500/30 bg-cyan-500/5 p-2.5"
+                    >
+                      <div className="flex items-center gap-1.5 mb-1">
+                        <Wrench size={12} className="text-cyan-400 shrink-0" />
+                        <span className="text-xs font-medium text-cyan-300 font-mono truncate" title={tool.name}>
+                          {tool.name}
+                        </span>
+                      </div>
+                      {tool.description && (
+                        <p className="text-xs text-white/50 mb-1.5 line-clamp-2" title={tool.description}>
+                          {tool.description.split("\n")[0]}
+                        </p>
+                      )}
+                      {hasParams && (
+                        <div className="flex flex-wrap gap-1">
+                          {paramNames.map((param) => (
+                            <span
+                              key={param}
+                              className="text-[10px] px-1.5 py-0.5 rounded bg-white/5 text-white/40 font-mono"
+                              title={tool.parameters?.properties?.[param]?.type}
+                            >
+                              {param}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
             </div>
           )}
+
+          {/* Resources Section */}
+          <div>
+            <div className="text-xs font-medium text-white/50 uppercase tracking-wide mb-2">
+              关联资源
+            </div>
+            {allResources.length > 0 ? (
+              <div className="space-y-2">
+                {allResources.map((item, index) => (
+                  <div
+                    key={item.id || index}
+                    className={`flex items-center gap-2 rounded-lg border bg-[hsl(var(--card))] px-3 py-2 ${getResourceColor(item, index)}`}
+                  >
+                    {getResourceIcon(item)}
+                    <span className="text-sm text-white/90">{getResourceName(item)}</span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="text-center text-xs text-white/40">
+                暂无资源
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>
