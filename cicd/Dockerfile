@@ -101,7 +101,12 @@ WORKDIR /app
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
         curl git pandoc \
-        libgeos-dev libproj-dev && \
+        libgeos-dev libproj-dev \
+        # 数据源 CLI 客户端
+        default-mysql-client \
+        postgresql-client \
+        redis-tools \
+        sshpass && \
     rm -rf /var/lib/apt/lists/*
 
 COPY --from=python-build /app /app
