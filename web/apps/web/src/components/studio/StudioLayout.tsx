@@ -80,7 +80,7 @@ export function StudioLayout({ children }: StudioLayoutProps) {
               >
                 {tab.label}
               </button>
-              )
+            )
           })}
         </nav>
 

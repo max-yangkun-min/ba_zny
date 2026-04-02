@@ -40,4 +40,4 @@ export const toolApi = createResourceApi<unknown>("/resources/tools") // TODO: �
 export const knowledgeApi = createResourceApi<unknown>("/resources/knowledge") // TODO: 待对齐 skill_registry 的实际路径与返回结构
 export const agentApi = createResourceApi<unknown>("/resources/agents") // TODO: 待对齐 skill_registry 的实际路径与返回结构
 export const sceneApi = createResourceApi<unknown>("/resources/scenes") // TODO: 待对齐 skill_registry 的实际路径与返回结构
-export const envApi = createResourceApi<unknown>("/resources/envs") // TODO: 待对齐 skill_registry 的实际路径与返回结构
+export const envApi = createResourceApi<unknown>("/resources/env") // TODO: 待对齐 skill_registry 的实际路径与返回结构
