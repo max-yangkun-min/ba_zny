@@ -39,6 +39,7 @@ function normalizeSocketUrl(backendUrl: string) {
 class AgentSocket {
   private socket: Socket
   private subscribedSession: string | null = null
+  private _pendingPlanYaml: Map<string, string> = new Map()
 
   constructor(backendUrl: string) {
     this.socket = io(normalizeSocketUrl(backendUrl), {
@@ -307,19 +308,24 @@ class AgentSocket {
         plan_yaml: string
         session_id: string
       }) => {
+        this._pendingPlanYaml.set(data.session_id, data.plan_yaml)
+
+        // Also apply immediately if messages already exist (runtime updates)
         const messages = useChatStore.getState().messages[data.session_id]
-        if (!messages?.length) {
-          return
-        }
+        if (!messages?.length) return
 
         const nextMessages = this._patchPlanWriteArguments(messages, data.plan_yaml)
-        if (!nextMessages) {
-          return
-        }
+        if (!nextMessages) return
 
         useChatStore.getState().setMessages(data.session_id, nextMessages)
       },
     )
+    s.on("workspace:changed", () => {
+      if (!this.subscribedSession) return
+      const queryClient = (globalThis as { __agentQueryClient?: QueryClientLike }).__agentQueryClient
+      if (!queryClient) return
+      void queryClient.invalidateQueries({ queryKey: ["file-tree", this.subscribedSession] })
+    })
 
     s.on("task:synced", (data: { tasks: unknown[] }) => {
       if (this.subscribedSession) {
@@ -408,6 +414,8 @@ class AgentSocket {
         if (tc.name !== "Write") {
           continue
         }
+        if (tc.status && tc.status !== "done") continue
+        if (typeof tc.result === "string" && tc.result.startsWith("错误")) continue
 
         try {
           const args = JSON.parse(tc.arguments)
@@ -438,6 +446,7 @@ class AgentSocket {
   }
 
   subscribe(sessionId: string) {
+    this._pendingPlanYaml.delete(sessionId)
     if (this.subscribedSession) {
       this.socket.emit("session:unsubscribe", { session_id: this.subscribedSession })
     }
@@ -446,6 +455,20 @@ class AgentSocket {
     useUiStore.getState().clearArtifacts()
     useCardStateStore.getState().clearAllStates()
     this.socket.emit("session:subscribe", { session_id: sessionId })
+  }
+
+  applyPendingPlanYaml(sessionId: string) {
+    const planYaml = this._pendingPlanYaml.get(sessionId)
+    this._pendingPlanYaml.delete(sessionId)
+    if (!planYaml) return
+
+    const messages = useChatStore.getState().messages[sessionId]
+    const nextMessages = messages ? this._patchPlanWriteArguments(messages, planYaml) : null
+    if (!nextMessages) {
+      return
+    }
+
+    useChatStore.getState().setMessages(sessionId, nextMessages)
   }
 
   unsubscribe() {

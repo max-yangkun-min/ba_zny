@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
+from typing import Any
 
 import socketio
 
@@ -12,6 +14,8 @@ from blade_agent.server.bridge import SocketBridge
 from blade_agent.server.deps import get_background_sessions, get_engine
 
 log = logging.getLogger(__name__)
+
+_SESSION_ID_RE = re.compile(r"^[a-z0-9-]{8,64}$")
 
 
 def register_handlers(sio: socketio.AsyncServer) -> None:
@@ -34,20 +38,63 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
     async def disconnect(sid: str) -> None:
         pass  # background sessions keep running
 
+    async def _require_session_owner(sid: str, session_id: str) -> bool:
+        if not isinstance(session_id, str) or not _SESSION_ID_RE.fullmatch(session_id):
+            return False
+
+        socket_session = await sio.get_session(sid)
+        if not isinstance(socket_session, dict):
+            return False
+        user_id = socket_session.get("user_id")
+        if not isinstance(user_id, str):
+            return False
+
+        engine = get_engine()
+        session = engine.get_session(session_id)
+        if not session:
+            return False
+        if session.user_id and session.user_id != user_id:
+            return False
+        return True
+
     @sio.on("session:subscribe")  # type: ignore[misc]
-    async def subscribe(sid: str, data: dict) -> None:
+    async def subscribe(sid: str, data: dict[str, Any]) -> None:
         session_id = data.get("session_id", "")
-        if session_id:
-            await sio.enter_room(sid, session_id)
+        if not isinstance(session_id, str) or not session_id:
+            return
+        if not await _require_session_owner(sid, session_id):
+            await sio.emit(
+                "system:error", {"message": "Access denied for session"}, to=sid
+            )
+            return
+
+        await sio.enter_room(sid, session_id)
+        try:
+            engine = get_engine()
+            plan_file = engine.get_session_sandbox(session_id) / "PLAN.yaml"
+            if plan_file.exists():
+                plan_yaml = await asyncio.to_thread(plan_file.read_text, encoding="utf-8")
+                if plan_yaml.strip():
+                    await sio.emit(
+                        "plan:status:update",
+                        {
+                            "plan_yaml": plan_yaml,
+                            "session_id": session_id,
+                            "_statuses": {},
+                        },
+                        to=sid,
+                    )
+        except Exception:
+            log.exception("Failed to read PLAN.yaml for session %s", session_id)
 
     @sio.on("session:unsubscribe")  # type: ignore[misc]
-    async def unsubscribe(sid: str, data: dict) -> None:
+    async def unsubscribe(sid: str, data: dict[str, Any]) -> None:
         session_id = data.get("session_id", "")
-        if session_id:
+        if isinstance(session_id, str) and session_id:
             await sio.leave_room(sid, session_id)
 
     @sio.on("chat:send")  # type: ignore[misc]
-    async def chat_send(sid: str, data: dict) -> None:
+    async def chat_send(sid: str, data: dict[str, Any]) -> None:
         session_id = data.get("session_id", "")
         message = data.get("message", "")
         mode = data.get("mode")  # optional: "planning" | "executing"
@@ -55,6 +102,9 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             await sio.emit(
                 "system:error", {"message": "Missing session_id or message"}, to=sid
             )
+            return
+        if not isinstance(session_id, str) or not await _require_session_owner(sid, session_id):
+            await sio.emit("system:error", {"message": "Access denied for session"}, to=sid)
             return
 
         engine = get_engine()

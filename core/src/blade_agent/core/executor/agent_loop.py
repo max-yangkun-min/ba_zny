@@ -426,22 +426,31 @@ async def agent_loop(
                 history.append(tool_msg)
                 if conversation_log:
                     conversation_log.append_message(tool_msg, loop_name=loop_name)
+                tc = tool_calls[idx]
+                fn_name = tc["function"]["name"]
 
                 emit(
                     event_handler,
                     "tool:result:done",
                     session_id,
                     loop_name=loop_name,
-                    tool_call_id=tool_calls[idx]["id"],
-                    function={"name": tool_calls[idx]["function"]["name"]},
+                    tool_call_id=tc["id"],
+                    function={"name": fn_name},
                     content=tool_msg["content"]
                     if isinstance(tool_msg["content"], str)
                     else "",
                 )
+                if fn_name in {"Write", "Edit", "RunSkillTool"}:
+                    emit(
+                        event_handler,
+                        "workspace:changed",
+                        session_id,
+                        loop_name=loop_name,
+                        tool_call_id=tc["id"],
+                        function={"name": fn_name},
+                    )
 
                 # Detect repeated failures
-                tc = tool_calls[idx]
-                fn_name = tc["function"]["name"]
                 fn_args_raw = tc["function"]["arguments"]
                 result_content = tool_msg["content"]
                 if '"error"' in result_content:

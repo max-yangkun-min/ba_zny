@@ -1,5 +1,6 @@
 import { create } from "zustand"
 import * as sessionsApi from "../api/sessions"
+import { agentSocket } from "../api/socket"
 import { isHiddenInternalMessage, normalizeMessageContent } from "../lib/chat"
 import { inferToolStatus } from "../schemas/message"
 import type { SessionInfo, SessionStatus } from "../schemas/session"
@@ -277,6 +278,8 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       // Rebuild agentLoops from history
       const agentLoops = rebuildAgentLoops(messages)
       useChatStore.getState().setAgentLoops(id, agentLoops)
+
+      agentSocket?.applyPendingPlanYaml(id)
     })
     sessionsApi.getSessionTasks(id).then((tasks) => {
       useTaskStore.getState().setTasks(id, tasks)

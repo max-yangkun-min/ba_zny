@@ -88,7 +88,7 @@ export function FileTree({
     queryKey: ["file-tree", sessionId, ROOT_PATH],
     queryFn: () => sessionsApi.listDir(sessionId!, ROOT_PATH),
     enabled: !!sessionId,
-    refetchInterval: isStreaming ? 5_000 : false,
+    refetchInterval: isStreaming ? 60_000 : false,
   })
 
   const handleOpenFile = useEffectEvent(async (path: string, name: string) => {
@@ -288,7 +288,7 @@ function LazyDirChildren({
   } = useQuery({
     queryKey: ["file-tree", sessionId, dirPath],
     queryFn: () => sessionsApi.listDir(sessionId, dirPath),
-    refetchInterval: isStreaming ? 5_000 : false,
+    refetchInterval: isStreaming ? 60_000 : false,
   })
 
   if (isLoading) {

@@ -14,7 +14,7 @@ export function useSkillStats(sessionId: string | null | undefined) {
     queryKey: ["skill-stats", sessionId],
     queryFn: ({ signal }) => getSkillStats(sessionId!, { signal }),
     enabled: Boolean(sessionId),
-    refetchInterval: 5000,
+    refetchInterval: 300_000,
   })
 
   return {
