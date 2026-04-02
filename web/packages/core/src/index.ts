@@ -55,7 +55,7 @@ export * from "./schemas/studio/knowledge"
 export * from "./schemas/studio/agent"
 export * from "./schemas/studio/scene"
 export * from "./schemas/studio/env"
-export type { SkillDetail, SkillSummary } from "./schemas/skill"
+export type { SkillDetail, SkillSearchResult, SkillSummary } from "./schemas/skill"
 export { Task, TaskStatus } from "./schemas/task"
 // Card system
 export { cardRegistry, CardJSON } from "./lib/card-registry"

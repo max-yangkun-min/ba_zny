@@ -1,64 +1,12 @@
 import { apiFetch, sessionsApi } from "@agent/core"
+import { useQuery } from "@tanstack/react-query"
 import { useLocation } from "wouter"
 import { useState } from "react"
-import { X } from "lucide-react"
+import { FileText, Loader2, Plus, X } from "lucide-react"
 import { useSkillCreatorStore } from "@/stores/skill-creator-store"
+import { SkillsLeftPanel } from "./SkillsLeftPanel"
 
-type MockSkill = {
-  id: string
-  name: string
-  org: string
-  version: string
-  description: string
-  tags: string[]
-  resources: string[]
-}
-
-type GroupedSkills = {
-  org: string
-  skills: MockSkill[]
-}
-
-const MOCK_SKILLS_GROUPS: GroupedSkills[] = [
-  {
-    org: "daily",
-    skills: [
-      {
-        id: "skill-daily-invoice-reimbursement",
-        org: "daily",
-        name: "领钞发票报销",
-        version: "v1.0.1",
-        description:
-          "基于财务规则自动生成报销凭证与付款单，支持预算校验与税率推算。",
-        tags: ["财务", "自动化", "流程化"],
-        resources: ["PostgreSQL用户行为分析库", "HTTP Dify 营销助手", "MCP智能体"],
-      },
-      {
-        id: "skill-daily-kpi-dashboard",
-        org: "daily",
-        name: "KPI看板生成",
-        version: "v0.9.4",
-        description: "按天/周/月生成运营 KPI 看板，支持趋势对比和异常指标提示。",
-        tags: ["运营", "看板", "数据分析"],
-        resources: ["MySQL订单中心", "PostgreSQL用户行为分析库"],
-      },
-    ],
-  },
-  {
-    org: "ops",
-    skills: [
-      {
-        id: "skill-ops-environment",
-        org: "ops",
-        name: "IT环境开通",
-        version: "v1.2.0",
-        description: "自动化处理环境申请、权限分配与资源配额审批。",
-        tags: ["运维", "审批", "权限"],
-        resources: ["MCP智能体", "HTTP智能体", "OPENAI_API_KEY"],
-      },
-    ],
-  },
-]
+type TabType = "developing" | "published"
 
 export function SkillsPage() {
   const [, setLocation] = useLocation()
@@ -67,6 +15,14 @@ export function SkillsPage() {
   const [skillName, setSkillName] = useState("")
   const [skillDescription, setSkillDescription] = useState("")
   const [isCreating, setIsCreating] = useState(false)
+  const [selectedSkill, setSelectedSkill] = useState<string | null>(null)
+  const [activeTab, setActiveTab] = useState<TabType>("developing")
+
+  // Fetch sessions with skill_data
+  const { data: devSessions, isLoading: isLoadingDevSessions } = useQuery({
+    queryKey: ["sessions-with-skill-data"],
+    queryFn: () => sessionsApi.listSessionsWithSkillData(),
+  })
 
   const handleOpenDialog = () => {
     setSkillName("")
@@ -112,49 +68,162 @@ export function SkillsPage() {
     }
   }
 
+  const handleOpenDevSession = (sessionId: string) => {
+    setLocation(`/skill_creator?session_id=${encodeURIComponent(sessionId)}`)
+  }
+
   return (
-    <div className="min-h-[calc(100vh-3.5rem)] bg-[hsl(var(--background))] p-6 text-[hsl(var(--foreground))]">
-      <div className="rounded-xl border border-white/10 bg-[hsl(var(--card))] p-4">
-        <header className="mb-4 flex items-center justify-between gap-3">
-          <h2 className="text-sm font-semibold text-white">技能管理</h2>
-          <button
-            type="button"
-            onClick={handleOpenDialog}
-            className="h-9 rounded-md bg-[hsl(var(--studio-primary))] px-3 text-sm font-medium text-[hsl(var(--studio-primary-fg))] transition-colors hover:bg-[hsl(265_70%_50%)]"
-          >
-            + 新建技能
-          </button>
-        </header>
+    <div className="flex h-[calc(100vh-3.5rem)] bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
+      {/* Left Panel - Skills List */}
+      <div className="w-64 shrink-0">
+        <SkillsLeftPanel
+          selectedSkill={selectedSkill}
+          onSelectSkill={setSelectedSkill}
+          onCreateSkill={handleOpenDialog}
+        />
+      </div>
 
-        <div className="space-y-6">
-          {MOCK_SKILLS_GROUPS.map((group) => (
-            <section key={group.org} className="space-y-3">
-              <h3 className="text-sm font-semibold text-white">{group.org}</h3>
-              <div className="grid gap-4 md:grid-cols-3">
-                {group.skills.map((skill) => (
-                  <article
-                    key={skill.id}
-                    className="flex min-h-[200px] flex-col rounded-lg border border-white/12 bg-[hsl(var(--background))] p-4"
-                  >
-                    <div className="mb-2">
-                      <h4 className="text-sm font-semibold text-white">{skill.name}</h4>
-                      <p className="text-xs text-white/60">版本号：{skill.version}</p>
-                    </div>
+      {/* Main Content Area */}
+      <div className="flex-1 flex flex-col overflow-hidden">
+        {/* Centered Tab Bar */}
+        <div className="flex justify-center border-b border-[hsl(var(--border))] bg-black/20 px-4">
+          <div className="flex">
+            <button
+              type="button"
+              onClick={() => setActiveTab("developing")}
+              className={`relative px-6 py-3 text-sm font-medium transition-colors ${
+                activeTab === "developing"
+                  ? "text-[hsl(var(--foreground))]"
+                  : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+              }`}
+            >
+              开发中技能
+              {activeTab === "developing" && (
+                <span className="absolute inset-x-2 bottom-0 h-0.5 bg-[hsl(var(--studio-primary))]" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("published")}
+              className={`relative px-6 py-3 text-sm font-medium transition-colors ${
+                activeTab === "published"
+                  ? "text-[hsl(var(--foreground))]"
+                  : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+              }`}
+            >
+              已发布技能
+              {activeTab === "published" && (
+                <span className="absolute inset-x-2 bottom-0 h-0.5 bg-[hsl(var(--studio-primary))]" />
+              )}
+            </button>
+          </div>
+        </div>
 
-                    <p className="mb-3 text-xs text-white/65">{skill.description}</p>
-
-                    <div className="mb-3 text-xs text-white/75">
-                      tags：{skill.tags.join(" / ")}
-                    </div>
-
-                    <p className="mt-auto text-xs text-white/80">
-                      引用资源：{skill.resources.length}
-                    </p>
-                  </article>
-                ))}
+        {/* Tab Content */}
+        <div className="flex-1 overflow-auto p-6">
+          {activeTab === "developing" ? (
+            <div>
+              {/* Header with Create Button */}
+              <div className="mb-6 flex items-center justify-between">
+                <h2 className="text-lg font-semibold text-white">开发中技能</h2>
+                <button
+                  type="button"
+                  onClick={handleOpenDialog}
+                  className="flex items-center gap-2 rounded-md bg-[hsl(var(--studio-primary))] px-4 py-2 text-sm font-medium text-[hsl(var(--studio-primary-fg))] transition-colors hover:bg-[hsl(265_70%_50%)]"
+                >
+                  <Plus size={16} />
+                  新建技能
+                </button>
               </div>
-            </section>
-          ))}
+
+              {/* Loading State */}
+              {isLoadingDevSessions && (
+                <div className="flex items-center justify-center py-12">
+                  <Loader2 className="animate-spin text-[hsl(var(--muted-foreground))]" size={24} />
+                </div>
+              )}
+
+              {/* Sessions Grid */}
+              {!isLoadingDevSessions && devSessions && devSessions.length > 0 && (
+                <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+                  {devSessions.map((item) => (
+                    <button
+                      type="button"
+                      key={item.session.id}
+                      onClick={() => handleOpenDevSession(item.session.id)}
+                      className="flex flex-col items-start text-left rounded-lg border border-white/12 bg-[hsl(var(--card))] p-4 cursor-pointer transition-colors hover:border-[hsl(var(--studio-primary))]/50 hover:bg-[hsl(var(--card))]/80"
+                    >
+                      <div className="mb-3 flex items-start gap-3">
+                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-purple-500/20 text-purple-400">
+                          <FileText size={20} />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <h3 className="text-sm font-semibold text-white truncate">
+                            {item.skill_name || "未命名技能"}
+                          </h3>
+                          <p className="text-xs text-white/50 truncate">
+                            {item.session.intent || item.session.id}
+                          </p>
+                        </div>
+                      </div>
+
+                      {item.skill_description && (
+                        <p className="mb-3 text-xs text-white/65 line-clamp-2">
+                          {item.skill_description}
+                        </p>
+                      )}
+
+                      <div className="mt-auto flex items-center justify-between text-xs text-white/40">
+                        <span>
+                          {new Date(item.session.created_at).toLocaleDateString("zh-CN")}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded ${
+                            item.session.status === "running"
+                              ? "bg-green-500/20 text-green-400"
+                              : "bg-gray-500/20 text-gray-400"
+                          }`}
+                        >
+                          {item.session.status === "running" ? "运行中" : "空闲"}
+                        </span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Empty State */}
+              {!isLoadingDevSessions && (!devSessions || devSessions.length === 0) && (
+                <div className="flex flex-col items-center justify-center py-16 text-center">
+                  <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
+                    <FileText size={28} className="text-[hsl(var(--muted-foreground))]" />
+                  </div>
+                  <h3 className="text-lg font-medium text-white">暂无开发中的技能</h3>
+                  <p className="mt-2 text-sm text-white/50">
+                    点击"新建技能"开始创建您的第一个技能
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleOpenDialog}
+                    className="mt-6 flex items-center gap-2 rounded-md bg-[hsl(var(--studio-primary))] px-4 py-2 text-sm font-medium text-[hsl(var(--studio-primary-fg))] transition-colors hover:bg-[hsl(265_70%_50%)]"
+                  >
+                    <Plus size={16} />
+                    新建技能
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="flex flex-col items-center justify-center py-16 text-center">
+              <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
+                <FileText size={28} className="text-[hsl(var(--muted-foreground))]" />
+              </div>
+              <h3 className="text-lg font-medium text-white">暂无已发布的技能</h3>
+              <p className="mt-2 text-sm text-white/50">
+                技能开发完成后可以发布到技能库
+              </p>
+            </div>
+          )}
         </div>
       </div>
 

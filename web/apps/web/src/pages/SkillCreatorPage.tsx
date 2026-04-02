@@ -6,7 +6,7 @@ import {
   useUiStore,
 } from "@agent/core"
 import { useQuery } from "@tanstack/react-query"
-import { useEffect } from "react"
+import { useEffect, useState } from "react"
 import { useLocation } from "wouter"
 import { useSkillCreatorStore } from "@/stores/skill-creator-store"
 import {
@@ -17,6 +17,16 @@ import {
 import { FileTree } from "../components/workspace/FileTree"
 import { SkillCreatorPanel } from "../components/layout/SkillCreatorPanel"
 import { CenterPanel } from "../components/layout/CenterPanel"
+import {
+  ChevronDown,
+  ChevronRight,
+  Database,
+  Settings,
+  Bot,
+  Wrench,
+  BookOpen,
+  Plus,
+} from "lucide-react"
 
 export function SkillCreatorPage() {
   const [, setLocation] = useLocation()
@@ -152,6 +162,20 @@ function SkillCreatorLeftPanel({
 }: {
   sessionId: string
 }) {
+  const [expandedResources, setExpandedResources] = useState<Set<string>>(new Set())
+
+  const toggleResource = (type: string) => {
+    setExpandedResources((prev) => {
+      const next = new Set(prev)
+      if (next.has(type)) {
+        next.delete(type)
+      } else {
+        next.add(type)
+      }
+      return next
+    })
+  }
+
   return (
     <div className="flex h-full flex-col bg-[hsl(var(--card))]">
       {/* 工作区 */}
@@ -160,9 +184,125 @@ function SkillCreatorLeftPanel({
           工作区
         </div>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
-        <FileTree sessionId={sessionId} enableEditor />
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="px-3 py-3">
+          <FileTree sessionId={sessionId} enableEditor />
+        </div>
+
+        {/* Resources Section */}
+        <div className="border-t border-[hsl(var(--border))]">
+          <div className="flex items-center justify-between px-3 py-2">
+            <span className="text-[10px] font-medium tracking-[0.18em] text-[hsl(var(--muted-foreground))] uppercase">
+              可用资源
+            </span>
+            <button
+              type="button"
+              className="p-1 rounded hover:bg-[hsl(var(--accent))] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))] transition-colors"
+              title="添加资源"
+            >
+              <Plus size={14} />
+            </button>
+          </div>
+
+          <div className="px-2 pb-4">
+            <ResourceCategory
+              icon={<Database size={14} />}
+              label="数据库"
+              count={2}
+              expanded={expandedResources.has("database")}
+              onToggle={() => toggleResource("database")}
+              items={["MySQL", "PostgreSQL"]}
+              color="text-blue-400"
+            />
+            <ResourceCategory
+              icon={<BookOpen size={14} />}
+              label="知识库"
+              count={1}
+              expanded={expandedResources.has("knowledge")}
+              onToggle={() => toggleResource("knowledge")}
+              items={["RAG 知识检索"]}
+              color="text-green-400"
+            />
+            <ResourceCategory
+              icon={<Wrench size={14} />}
+              label="工具"
+              count={2}
+              expanded={expandedResources.has("tools")}
+              onToggle={() => toggleResource("tools")}
+              items={["飞书认证工具集", "飞书邮箱工具集"]}
+              color="text-orange-400"
+            />
+            <ResourceCategory
+              icon={<Bot size={14} />}
+              label="智能体"
+              count={1}
+              expanded={expandedResources.has("agent")}
+              onToggle={() => toggleResource("agent")}
+              items={["Dify 助手"]}
+              color="text-purple-400"
+            />
+            <ResourceCategory
+              icon={<Settings size={14} />}
+              label="环境变量"
+              count={3}
+              expanded={expandedResources.has("env")}
+              onToggle={() => toggleResource("env")}
+              items={["API_KEY", "DATABASE_URL", "SECRET_KEY"]}
+              color="text-gray-400"
+            />
+          </div>
+        </div>
       </div>
+    </div>
+  )
+}
+
+function ResourceCategory({
+  icon,
+  label,
+  count,
+  expanded,
+  onToggle,
+  items,
+  color,
+}: {
+  icon: React.ReactNode
+  label: string
+  count: number
+  expanded: boolean
+  onToggle: () => void
+  items: string[]
+  color: string
+}) {
+  return (
+    <div className="mb-1">
+      <button
+        type="button"
+        onClick={onToggle}
+        className="flex w-full items-center gap-2 px-2 py-1.5 rounded hover:bg-[hsl(var(--accent))] text-left transition-colors"
+      >
+        {expanded ? (
+          <ChevronDown size={14} className="text-[hsl(var(--muted-foreground))]" />
+        ) : (
+          <ChevronRight size={14} className="text-[hsl(var(--muted-foreground))]" />
+        )}
+        <span className={color}>{icon}</span>
+        <span className="text-sm text-[hsl(var(--foreground))]">{label}</span>
+        <span className="ml-auto text-xs text-[hsl(var(--muted-foreground))]">{count}</span>
+      </button>
+      {expanded && (
+        <div className="ml-6 space-y-0.5">
+          {items.map((item) => (
+            <div
+              key={item}
+              className="flex items-center gap-2 px-2 py-1 text-sm text-[hsl(var(--muted-foreground))]"
+            >
+              <span className={`w-1.5 h-1.5 rounded-full ${color.replace("text-", "bg-")}`} />
+              {item}
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   )
 }

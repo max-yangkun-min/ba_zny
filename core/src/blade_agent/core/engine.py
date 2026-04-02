@@ -614,6 +614,19 @@ class Engine:
             "local": meta.local,
         }
 
+    def search_skills(self, query: str, top_k: int = 10) -> list[dict]:
+        """Search skills by query using semantic search."""
+        results = self._registry.search(query, top_k=top_k)
+        return [
+            {
+                "name": skill.name,
+                "dir_name": skill.dir_name,
+                "description": skill.description,
+                "local": skill.local,
+            }
+            for skill in results
+        ]
+
     # ---- planning mode ----
 
     def get_mode(self, session_id: str) -> str:

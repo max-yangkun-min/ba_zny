@@ -16,6 +16,16 @@ export async function listSessions(): Promise<SessionInfo[]> {
   return apiFetch("/api/sessions")
 }
 
+export interface SkillDevSession {
+  session: SessionInfo
+  skill_name: string
+  skill_description: string
+}
+
+export async function listSessionsWithSkillData(): Promise<SkillDevSession[]> {
+  return apiFetch("/api/sessions/with-skill-data")
+}
+
 export async function createSession(intent?: string): Promise<{ session_id: string }> {
   return apiFetch("/api/sessions", {
     method: "POST",
