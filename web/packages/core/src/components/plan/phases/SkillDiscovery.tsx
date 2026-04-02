@@ -18,7 +18,11 @@ function sizeClass(name: string): string {
   return sizes[hash % sizes.length]
 }
 
-function shortName(name: string): string {
+function shortName(name: string | undefined | null): string {
+  if (!name) {
+    return ""
+  }
+
   const idx = name.lastIndexOf("/")
   return idx >= 0 ? name.slice(idx + 1) : name
 }
@@ -30,15 +34,22 @@ export function SkillDiscovery({
   allSkillNames,
   active,
 }: Props) {
-  const searchNames = useMemo(() => new Set(searchResults.map((s) => s.name)), [searchResults])
-  const selectedNames = useMemo(() => new Set(selectedSkills.map((s) => s.name)), [selectedSkills])
+  const searchNames = useMemo(
+    () => new Set(searchResults.filter((s) => !!s.name).map((s) => s.name)),
+    [searchResults],
+  )
+  const selectedNames = useMemo(
+    () => new Set(selectedSkills.filter((s) => !!s.name).map((s) => s.name)),
+    [selectedSkills],
+  )
 
   const cloudItems = useMemo(() => {
-    const searchShortNames = new Set(searchResults.map((s) => shortName(s.name)))
+    const validSearchResults = searchResults.filter((s) => !!s.name)
+    const searchShortNames = new Set(validSearchResults.map((s) => shortName(s.name)))
     const bgItems = allSkillNames
       .filter((name) => !searchNames.has(name) && !searchShortNames.has(name))
       .map((name) => ({ name, key: `bg:${name}`, isSearch: false, isSelected: false }))
-    const searchItems = searchResults.map((s) => ({
+    const searchItems = validSearchResults.map((s) => ({
       name: shortName(s.name),
       key: `search:${s.name}`,
       isSearch: true,

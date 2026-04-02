@@ -36,6 +36,39 @@ export function SkillCreatorPage() {
   const sessionId = params.get("session_id")
   const embedMode = params.get("embed") === "1"
 
+  // Get skill info from session
+  const { data: skillInfo } = useQuery({
+    queryKey: ["sessions", sessionId, "skill-info"],
+    queryFn: async () => {
+      const response = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId!)}/skill-info`)
+      return response as { name?: string; description?: string } | null
+    },
+    enabled: !!sessionId,
+  })
+
+  const skillName = skillInfo?.name || "SKILL"
+
+  // Initialize session and send seed message on mount
+  useEffect(() => {
+    if (!sessionId) return
+    const sessionStore = useSessionStore.getState()
+    sessionStore.setMode(sessionId, "executing")
+    sessionStore.setActiveSession(sessionId)
+
+    const skillCreatorStore = useSkillCreatorStore.getState()
+    const skillInfo = skillCreatorStore.getSkillInfo(sessionId)
+    if (skillInfo) {
+      const messages = useChatStore.getState().messages[sessionId] ?? []
+      if (messages.length === 0) {
+        const message = `用户想要创建 ${skillInfo.name} SKILL。当前已经初始化了目录skill_data。查看文件内容并引导用户继续编辑`
+        getSocket().send(sessionId, message, "executing")
+      }
+      skillCreatorStore.clearSkillInfo(sessionId)
+    }
+  }, [sessionId])
+
+  const rightPanelCollapsed = useUiStore((s) => s.rightPanelCollapsed)
+
   if (!sessionId) {
     return (
       <div className="flex h-screen items-center justify-center bg-[hsl(var(--background))]">
@@ -52,45 +85,6 @@ export function SkillCreatorPage() {
       </div>
     )
   }
-
-  // Get skill info from session
-  const { data: skillInfo } = useQuery({
-    queryKey: ["sessions", sessionId, "skill-info"],
-    queryFn: async () => {
-      const response = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/skill-info`)
-      return response as { name?: string; description?: string } | null
-    },
-  })
-
-  const skillName = skillInfo?.name || "SKILL"
-
-  // Initialize session when page loads
-  useEffect(() => {
-    const store = useSessionStore.getState()
-    store.setMode(sessionId, "executing")
-    store.setActiveSession(sessionId)
-  }, [sessionId])
-
-  // Send initial message if this is a new skill creation and no history messages
-  useEffect(() => {
-    const getSkillInfo = useSkillCreatorStore.getState().getSkillInfo
-    const clearSkillInfo = useSkillCreatorStore.getState().clearSkillInfo
-    const skillInfo = getSkillInfo(sessionId)
-
-    if (skillInfo) {
-      // Check if there are any messages in the current session
-      const messages = useChatStore.getState().messages[sessionId] ?? []
-
-      if (messages.length === 0) {
-        const message = `用户想要创建 ${skillInfo.name} SKILL。当前已经初始化了目录skill_data。查看文件内容并引导用户继续编辑`
-        getSocket().send(sessionId, message, "executing")
-      }
-
-      clearSkillInfo(sessionId)
-    }
-  }, [sessionId])
-
-  const rightPanelCollapsed = useUiStore((s) => s.rightPanelCollapsed)
 
   // In embed mode, only show center panel
   if (embedMode) {
