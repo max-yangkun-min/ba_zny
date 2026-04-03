@@ -59,11 +59,11 @@ export function contentPreview(content: MessageContent, maxLen = 80): string {
 }
 
 /**
- * Transform a slash command input into a natural language skill invocation.
- * Strips the `/skillName ` prefix from the raw input and prepends the instruction.
+ * Transform a skill mention into a natural language skill invocation.
+ * Strips the `<skill>name</skill>` tag from the raw input and prepends the instruction.
  */
 export function transformSlashCommand(skillName: string, rawInput: string): string {
-  const prompt = rawInput.replace(new RegExp(`^/${skillName}\\s*`), "").trim()
+  const prompt = rawInput.replace(`<skill>${skillName}</skill>`, "").trim()
   return prompt
     ? `请使用 ${skillName} skill 完成任务\n${prompt}`
     : `请使用 ${skillName} skill 完成任务`

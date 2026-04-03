@@ -259,6 +259,17 @@ def get_skill_stats(session_id: str, user_id: str = Depends(get_current_user_id)
     return engine.get_skill_stats(session_id)
 
 
+@router.get("/{session_id}/skills")
+def list_session_skills(session_id: str, user_id: str = Depends(get_current_user_id)):
+    engine = get_engine()
+    session = engine.get_session(session_id)
+    if not session:
+        raise HTTPException(404, "Session not found")
+    if session.user_id != user_id:
+        raise HTTPException(403, "Access denied")
+    return engine.list_session_skills(session_id)
+
+
 @router.get("/{session_id}/background-tasks/{task_id}")
 def get_background_task(
     session_id: str,

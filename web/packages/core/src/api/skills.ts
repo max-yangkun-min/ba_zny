@@ -5,6 +5,13 @@ export async function listSkills(init?: RequestInit): Promise<SkillSummary[]> {
   return apiFetch("/api/skills", init)
 }
 
+export async function listSessionSkills(
+  sessionId: string,
+  init?: RequestInit,
+): Promise<SkillSummary[]> {
+  return apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/skills`, init)
+}
+
 export async function searchSkills(
   query: string,
   limit = 10,

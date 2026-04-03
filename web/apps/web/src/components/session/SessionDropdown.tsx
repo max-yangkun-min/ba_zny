@@ -1,5 +1,5 @@
 import { cn } from "@/lib/utils"
-import { useSession } from "@agent/core"
+import { useChatStore, useSession } from "@agent/core"
 import { ChevronDown, ChevronRight, Loader2, Plus, Trash2 } from "lucide-react"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { StatusBadge } from "../common/StatusBadge"
@@ -7,12 +7,17 @@ import { StatusBadge } from "../common/StatusBadge"
 export function SessionDropdown() {
   const { sessions, activeSessionId, loading, createSession, setActiveSession, deleteSession } =
     useSession()
+  const activeMessages = useChatStore((state) =>
+    activeSessionId ? state.messages[activeSessionId] : undefined,
+  )
   const containerRef = useRef<HTMLDivElement | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const [open, setOpen] = useState(false)
   const [creating, setCreating] = useState(false)
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [menuStyle, setMenuStyle] = useState<React.CSSProperties>({})
+  const isCurrentSessionEmpty =
+    activeSessionId != null && activeMessages !== undefined && activeMessages.length === 0
 
   const close = useCallback(() => setOpen(false), [])
 
@@ -116,7 +121,7 @@ export function SessionDropdown() {
       <button
         type="button"
         onClick={() => void handleCreateSession()}
-        disabled={creating}
+        disabled={creating || isCurrentSessionEmpty}
         className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-dashed border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] transition-all hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--primary))] disabled:cursor-not-allowed disabled:opacity-60"
         aria-label="新建会话"
       >
@@ -158,7 +163,7 @@ export function SessionDropdown() {
             <button
               type="button"
               onClick={() => void handleCreateSession()}
-              disabled={creating}
+              disabled={creating || isCurrentSessionEmpty}
               className="flex w-full items-center gap-2 rounded-xl border border-dashed border-[hsl(var(--border))] px-3 py-2 text-sm text-[hsl(var(--muted-foreground))] transition-all hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--primary))] disabled:cursor-not-allowed disabled:opacity-60"
             >
               {creating ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />}

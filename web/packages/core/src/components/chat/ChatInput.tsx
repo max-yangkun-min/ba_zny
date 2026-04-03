@@ -8,10 +8,9 @@ import {
 import { ImagePlus, Lightbulb, Send, Square, X } from "lucide-react"
 import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
-import { useSkills } from "../../hooks/use-skills"
+import { listSessionSkills, searchSkills } from "../../api/skills"
 import { buildMessageContent, transformSlashCommand } from "../../lib/chat"
 import type { MessageContent } from "../../schemas/message"
-import type { SkillSummary } from "../../schemas/skill"
 import type { SessionMode } from "../../stores/session-store"
 import { useSessionStore } from "../../stores/session-store"
 import {
@@ -20,12 +19,20 @@ import {
   type FileCompletionMenuRef,
   getFileSuggestionItems,
 } from "./FileCompletionMenu"
-import { SlashCommandMenu, filterSkills } from "./SlashCommandMenu"
+import {
+  SkillCompletionMenu,
+  type SkillCompletionMenuRef,
+} from "./SkillCompletionMenu"
 import {
   FileMention,
   type FileSuggestionItem,
   fileMentionSuggestionKey,
 } from "./extensions/file-mention"
+import {
+  SkillMention,
+  type SkillSuggestionItem,
+  skillMentionSuggestionKey,
+} from "./extensions/skill-mention"
 
 interface Props {
   onSend: (message: MessageContent) => void
@@ -62,6 +69,11 @@ function serializeEditorContent(node: EditorJSON | null | undefined): string {
     return path ? `\`${path}\`` : ""
   }
 
+  if (node.type === "skillMention") {
+    const name = typeof node.attrs?.name === "string" ? node.attrs.name : ""
+    return name ? `<skill>${name}</skill>` : ""
+  }
+
   const children = (node.content ?? []).map((child: EditorJSON) => serializeEditorContent(child))
 
   if (node.type === "doc") {
@@ -71,8 +83,94 @@ function serializeEditorContent(node: EditorJSON | null | undefined): string {
   return children.join("")
 }
 
-function escapeRegExp(value: string) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+function findLeadingSkillMention(node: EditorJSON | null | undefined): string | null {
+  const result = scanLeadingSkillMention(node, false)
+  return result.name
+}
+
+function scanLeadingSkillMention(
+  node: EditorJSON | null | undefined,
+  seenContent: boolean,
+): { name: string | null; seenContent: boolean } {
+  if (!node) {
+    return { name: null, seenContent }
+  }
+
+  if (node.type === "text") {
+    return { name: null, seenContent: seenContent || /\S/.test(node.text ?? "") }
+  }
+
+  if (node.type === "hardBreak" || node.type === "fileMention") {
+    return { name: null, seenContent: true }
+  }
+
+  if (node.type === "skillMention") {
+    return {
+      name: seenContent ? null : (typeof node.attrs?.name === "string" ? node.attrs.name : null),
+      seenContent: true,
+    }
+  }
+
+  let nextSeenContent = seenContent
+  for (const child of node.content ?? []) {
+    const result = scanLeadingSkillMention(child, nextSeenContent)
+    if (result.name) {
+      return result
+    }
+    nextSeenContent = result.seenContent
+  }
+
+  return { name: null, seenContent: nextSeenContent }
+}
+
+async function getSkillSuggestionItems(
+  sessionId: string | null,
+  query: string,
+): Promise<SkillSuggestionItem[]> {
+  const loadSessionSkills = async () => {
+    if (!sessionId) {
+      return []
+    }
+    try {
+      return await listSessionSkills(sessionId)
+    } catch {
+      return []
+    }
+  }
+
+  if (!query) {
+    const source = await loadSessionSkills()
+    return source.map((s) => ({
+      name: s.name,
+      description: s.description,
+      local: s.local,
+    }))
+  }
+
+  const q = query.toLowerCase()
+  const sessionSkills = await loadSessionSkills()
+  const localMatches = sessionSkills
+    .filter((s) => s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q))
+    .map((s) => ({
+      name: s.name,
+      description: s.description,
+      local: s.local,
+    }))
+
+  try {
+    const remoteResults = await searchSkills(query, 10)
+    const seen = new Set(localMatches.map((s) => s.name))
+    const dedupedRemote = remoteResults
+      .filter((r) => !seen.has(r.name))
+      .map((r) => ({
+        name: r.name,
+        description: r.description,
+        local: r.local,
+      }))
+    return [...localMatches, ...dedupedRemote]
+  } catch {
+    return localMatches
+  }
 }
 
 function updateSuggestionPosition(
@@ -110,11 +208,8 @@ export function ChatInput({
   const [input, setInput] = useState("")
   const [imageUrls, setImageUrls] = useState<string[]>([])
   const [dragging, setDragging] = useState(false)
-  const [selectedIndex, setSelectedIndex] = useState(0)
-  const [activeSkill, setActiveSkill] = useState<string | null>(null)
   const [isEditorFocused, setIsEditorFocused] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
-  const { data: skills } = useSkills()
   const editorRef = useRef<TiptapEditor | null>(null)
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const rewindDraft = useSessionStore((state) =>
@@ -122,11 +217,6 @@ export function ChatInput({
   )
   const setRewindDraft = useSessionStore((state) => state.setRewindDraft)
   const getSessionId = useEffectEvent(() => activeSessionId)
-
-  const slashMatch = input.match(/^\/(\S*)$/)
-  const showMenu = slashMatch !== null && !isStreaming
-  const slashQuery = slashMatch?.[1] ?? ""
-  const filteredSkills = showMenu ? filterSkills(skills, slashQuery) : []
 
   const appendFiles = async (files: FileList | File[]) => {
     const nextUrls: string[] = []
@@ -150,11 +240,7 @@ export function ChatInput({
   const stableAppendFiles = useEffectEvent((files: FileList | File[]) => appendFiles(files))
 
   const getEditorState = useEffectEvent(() => ({
-    showMenu,
-    filteredSkills,
-    selectedIndex,
     isStreaming,
-    activeSkill,
     imageUrls,
     onSend,
   }))
@@ -162,22 +248,12 @@ export function ChatInput({
   const syncEditorState = (editorInstance: TiptapEditor) => {
     const value = getEditorText(editorInstance)
     setInput(value)
-    setSelectedIndex(0)
-    const currentActiveSkill = getEditorState().activeSkill
-    if (
-      currentActiveSkill &&
-      !new RegExp(`^/${escapeRegExp(currentActiveSkill)}(?:\\s|$)`).test(value)
-    ) {
-      setActiveSkill(null)
-    }
   }
 
   const resetComposer = () => {
     editorRef.current?.commands.clearContent()
     setInput("")
     setImageUrls([])
-    setSelectedIndex(0)
-    setActiveSkill(null)
   }
 
   const editor = useEditor({
@@ -275,6 +351,80 @@ export function ChatInput({
           },
         },
       }),
+      SkillMention.configure({
+        suggestion: {
+          char: "/",
+          pluginKey: skillMentionSuggestionKey,
+          items: async ({ query }) => getSkillSuggestionItems(getSessionId(), query),
+          command: ({ editor: suggestionEditor, props, range }) => {
+            const item = props as unknown as SkillSuggestionItem
+            suggestionEditor
+              .chain()
+              .focus()
+              .insertContentAt(range, [
+                {
+                  type: "skillMention",
+                  attrs: {
+                    name: item.name,
+                    description: item.description,
+                  },
+                },
+                {
+                  type: "text",
+                  text: " ",
+                },
+              ])
+              .run()
+          },
+          render: () => {
+            let container: HTMLDivElement | null = null
+            let root: ReturnType<typeof createRoot> | null = null
+            const menuRef = { current: null as SkillCompletionMenuRef | null }
+
+            const renderMenu = (props: SuggestionProps) => {
+              if (!container || !root) return
+              updateSuggestionPosition(container, props.clientRect)
+              root.render(
+                <SkillCompletionMenu
+                  ref={(instance) => {
+                    menuRef.current = instance
+                  }}
+                  items={props.items as SkillSuggestionItem[]}
+                  command={(item) => props.command(item)}
+                />,
+              )
+            }
+
+            return {
+              onStart: (props: SuggestionProps) => {
+                container = document.createElement("div")
+                document.body.appendChild(container)
+                root = createRoot(container)
+                renderMenu(props)
+              },
+              onUpdate: (props: SuggestionProps) => {
+                renderMenu(props)
+              },
+              onExit: () => {
+                menuRef.current = null
+                root?.unmount()
+                container?.remove()
+                root = null
+                container = null
+              },
+              onKeyDown: ({ event, view }: SuggestionKeyDownProps) => {
+                if (event.key === "Escape") {
+                  event.preventDefault()
+                  exitSuggestion(view, skillMentionSuggestionKey)
+                  return true
+                }
+
+                return menuRef.current?.onKeyDown(event) ?? false
+              },
+            }
+          },
+        },
+      }),
     ],
     content: "",
     onCreate: ({ editor: editorInstance }) => {
@@ -288,7 +438,7 @@ export function ChatInput({
       attributes: {
         "aria-label": "输入消息",
         class:
-          "min-h-[40px] max-h-[240px] overflow-y-auto px-4 py-3 text-sm leading-relaxed text-[hsl(var(--foreground))] focus:outline-none [&_.file-mention-pill]:inline-flex [&_.file-mention-pill]:items-center [&_.file-mention-pill]:rounded-full [&_.file-mention-pill]:bg-[hsl(var(--accent))] [&_.file-mention-pill]:px-2 [&_.file-mention-pill]:py-0.5 [&_.file-mention-pill]:font-medium [&_.file-mention-pill]:text-[hsl(var(--primary))] [&_.file-mention-pill]:select-none [&_.file-mention-pill]:whitespace-nowrap [&_p:first-child]:mt-0 [&_p:last-child]:mb-0",
+          "min-h-[40px] max-h-[240px] overflow-y-auto px-4 py-3 text-sm leading-relaxed text-[hsl(var(--foreground))] focus:outline-none [&_.file-mention-pill]:inline-flex [&_.file-mention-pill]:items-center [&_.file-mention-pill]:rounded-full [&_.file-mention-pill]:bg-[hsl(var(--accent))] [&_.file-mention-pill]:px-2 [&_.file-mention-pill]:py-0.5 [&_.file-mention-pill]:font-medium [&_.file-mention-pill]:text-[hsl(var(--primary))] [&_.file-mention-pill]:select-none [&_.file-mention-pill]:whitespace-nowrap [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-[hsl(var(--primary)/0.15)] [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-[hsl(var(--primary))] [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap [&_p:first-child]:mt-0 [&_p:last-child]:mb-0",
       },
       handleDOMEvents: {
         focus: () => {
@@ -311,37 +461,14 @@ export function ChatInput({
             return false
           }
 
-          if (state.showMenu && state.filteredSkills.length > 0) {
-            if (event.key === "ArrowDown") {
-              event.preventDefault()
-              setSelectedIndex((prev) => (prev + 1) % state.filteredSkills.length)
-              return true
-            }
-            if (event.key === "ArrowUp") {
-              event.preventDefault()
-              setSelectedIndex(
-                (prev) => (prev - 1 + state.filteredSkills.length) % state.filteredSkills.length,
-              )
-              return true
-            }
-            if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) {
-              event.preventDefault()
-              const skill = state.filteredSkills[state.selectedIndex]
-              if (skill) {
-                const skillValue = `/${skill.name} `
-                editorRef.current?.commands.setContent(skillValue)
-                editorRef.current?.commands.focus("end")
-                setInput(skillValue)
-                setActiveSkill(skill.name)
-                setSelectedIndex(0)
-              }
-              return true
-            }
-            if (event.key === "Escape") {
-              event.preventDefault()
-              resetComposer()
-              return true
-            }
+          const skillMentionState = editorRef.current
+            ? (skillMentionSuggestionKey.getState(editorRef.current.view.state) as
+                | { active?: boolean }
+                | undefined)
+            : undefined
+
+          if (skillMentionState?.active) {
+            return false
           }
 
           if (event.key === "Enter" && !event.shiftKey) {
@@ -349,10 +476,10 @@ export function ChatInput({
             if (state.isStreaming) {
               return true
             }
-            const rawText = serializeEditorContent(editorRef.current?.getJSON())
-            const text = state.activeSkill
-              ? transformSlashCommand(state.activeSkill, rawText)
-              : rawText
+            const json = editorRef.current?.getJSON()
+            const rawText = serializeEditorContent(json)
+            const skillName = findLeadingSkillMention(json)
+            const text = skillName ? transformSlashCommand(skillName, rawText) : rawText
             const payload = buildMessageContent(text, state.imageUrls)
             if (
               (typeof payload === "string" ? !payload.trim() : payload.length === 0) ||
@@ -389,29 +516,20 @@ export function ChatInput({
       editor.commands.insertContent({ type: "text", text: rewindDraft })
     }
     editor.commands.focus("end")
-    setActiveSkill(null)
-    setSelectedIndex(0)
     setRewindDraft(activeSessionId, null)
   }, [activeSessionId, editor, rewindDraft, setRewindDraft])
 
   const handleSubmit = () => {
-    const rawText = serializeEditorContent(editor?.getJSON())
-    const text = activeSkill ? transformSlashCommand(activeSkill, rawText) : rawText
+    const json = editor?.getJSON()
+    const rawText = serializeEditorContent(json)
+    const skillName = findLeadingSkillMention(json)
+    const text = skillName ? transformSlashCommand(skillName, rawText) : rawText
     const payload = buildMessageContent(text, imageUrls)
     if ((typeof payload === "string" ? !payload.trim() : payload.length === 0) || isStreaming) {
       return
     }
     onSend(payload)
     resetComposer()
-  }
-
-  const handleSelectSkill = (skill: SkillSummary) => {
-    const skillValue = `/${skill.name} `
-    editor?.commands.setContent(skillValue)
-    editor?.commands.focus("end")
-    setInput(skillValue)
-    setActiveSkill(skill.name)
-    setSelectedIndex(0)
   }
 
   const removeImage = (url: string) => {
@@ -437,14 +555,6 @@ export function ChatInput({
             void appendFiles(event.dataTransfer.files)
           }}
         >
-          {showMenu && filteredSkills.length > 0 && (
-            <SlashCommandMenu
-              skills={filteredSkills}
-              query={slashQuery}
-              selectedIndex={selectedIndex}
-              onSelect={handleSelectSkill}
-            />
-          )}
           <div
             className={`overflow-hidden rounded-2xl border bg-[hsl(var(--card))] transition-colors ${
               dragging
