@@ -1549,6 +1549,28 @@ def make_skill_tool_tools(
             _loader = ToolLoader(search_dirs)
         return _loader
 
+    def _structured_skill_error(
+        skill_id: str,
+        tool_name: str,
+        error: str,
+        *,
+        source_root: str | None = None,
+        sandbox_type: str | None = None,
+        cache_key: str | None = None,
+    ) -> str:
+        result_obj: dict[str, Any] = {
+            "skill_id": skill_id,
+            "tool_name": tool_name,
+            "result": {"error": error},
+        }
+        if source_root is not None:
+            result_obj["source_root"] = source_root
+        if sandbox_type is not None:
+            result_obj["sandbox_type"] = sandbox_type
+        if cache_key is not None:
+            result_obj["cache_key"] = cache_key
+        return json.dumps(result_obj, ensure_ascii=False)
+
     def _ensure_runner_in_workspace() -> str:
         if not runner_workspace_path.exists():
             runner_workspace_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1833,12 +1855,29 @@ def make_skill_tool_tools(
             else:
                 _, tool_defs_for_progress = _resolve_and_load(skill_id)
         except ImportError as e:
-            return json.dumps(
-                {"error": f"技能 '{skill_id}' 工具加载失败: {e}"},
-                ensure_ascii=False,
+            return _structured_skill_error(
+                skill_id,
+                tool_name,
+                f"技能 '{skill_id}' 工具加载失败: {e}",
+                source_root=locals().get("source_root"),
+                sandbox_type=locals().get("sandbox_type"),
+                cache_key=locals().get("cache_key"),
             )
         except FileNotFoundError as e:
-            return json.dumps({"error": str(e)}, ensure_ascii=False)
+            return _structured_skill_error(
+                skill_id,
+                tool_name,
+                str(e),
+            )
+        except Exception as e:
+            return _structured_skill_error(
+                skill_id,
+                tool_name,
+                str(e),
+                source_root=locals().get("source_root"),
+                sandbox_type=locals().get("sandbox_type"),
+                cache_key=locals().get("cache_key"),
+            )
 
         # Initialize progress tracking for this skill
         if skill_id not in _skill_progress:
@@ -1859,16 +1898,14 @@ def make_skill_tool_tools(
                     pyproject_path=pyproject_path,
                 )
             except Exception as e:
-                parsed_result = {"error": str(e)}
-                result_obj = {
-                    "skill_id": skill_id,
-                    "tool_name": tool_name,
-                    "result": parsed_result,
-                    "source_root": source_root,
-                    "sandbox_type": sandbox_type,
-                    "cache_key": cache_key,
-                }
-                return json.dumps(result_obj, ensure_ascii=False)
+                return _structured_skill_error(
+                    skill_id,
+                    tool_name,
+                    str(e),
+                    source_root=source_root,
+                    sandbox_type=sandbox_type,
+                    cache_key=cache_key,
+                )
 
         request = {
             "action": "invoke",

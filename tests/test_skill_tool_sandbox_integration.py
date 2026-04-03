@@ -289,6 +289,47 @@ async def test_install_requirements_receives_correct_sandbox_type(tmp_path: Path
 
 
 @pytest.mark.asyncio
+async def test_run_skill_tool_returns_structured_error_when_progress_install_fails(
+    tmp_path: Path,
+) -> None:
+    """supports_deps_install=True 时，早期依赖安装失败也应返回结构化错误。"""
+    workspace = tmp_path / "workspace" / "session-1"
+    skills_root = tmp_path / "skills"
+    workspace.mkdir(parents=True)
+    skills_root.mkdir()
+
+    skill_dir = skills_root / "broken"
+    _write_skill(skill_dir, sandbox_type="python-data", return_value="data")
+    (skill_dir / "requirements.txt").write_text("not-a-real-package===9999\n", encoding="utf-8")
+
+    registry = SkillRegistry(skills_root)
+    provider = LocalSandboxProvider(workspace)
+    sandbox = Sandbox(provider)
+
+    async def _mock_install(**kwargs: Any) -> None:
+        raise RuntimeError("pip install failed")
+
+    sandbox.supports_deps_install = lambda: True  # type: ignore[method-assign]
+    sandbox.install_requirements = _mock_install  # type: ignore[method-assign]
+
+    _, impls = make_skill_tool_tools(registry, skills_root, sandbox)
+
+    result = json.loads(
+        await impls["RunSkillTool"](
+            {"skill_id": "broken", "tool_name": "echo", "args": {}},
+            [],
+        )
+    )
+
+    assert result["skill_id"] == "broken"
+    assert result["tool_name"] == "echo"
+    assert result["source_root"] == "builtin"
+    assert result["sandbox_type"] == "python-data"
+    assert result["cache_key"] == "builtin:broken"
+    assert result["result"]["error"] == "pip install failed"
+
+
+@pytest.mark.asyncio
 async def test_local_runner_uses_current_python_interpreter(tmp_path: Path) -> None:
     """本地模式下 runner 应使用当前解释器，而不是硬编码 python3。"""
     workspace = tmp_path / "workspace" / "session-1"
