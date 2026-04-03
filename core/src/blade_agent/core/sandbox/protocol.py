@@ -181,7 +181,7 @@ class InteractiveSession:
 class StreamingProvider(Protocol):
     """支持流式命令输出的 provider。"""
 
-    async def execute_stream(
+    def execute_stream(
         self,
         command: str,
         *,

@@ -272,7 +272,7 @@ class DockerSandboxProvider:
             self._containers[sandbox_type] = container
 
             # 容器代际变化检测 → 清除旧依赖缓存
-            container_id = container.id
+            container_id: str = container.id or container.short_id or ""
             previous_id = self._container_ids.get(sandbox_type)
             if previous_id is not None and previous_id != container_id:
                 self._deps_installed = {
@@ -438,6 +438,7 @@ class DockerSandboxProvider:
         后台线程消费同步生成器，通过 loop.call_soon_threadsafe 推入 asyncio.Queue。
         超时通过容器内 timeout 命令实现，宿主侧做 5 秒兜底。
         """
+        assert container.client is not None, "Container has no Docker client"
         api = container.client.api
         timeout_sec = max(1, math.ceil(timeout))
         wrapped_cmd = f"timeout {timeout_sec} bash -c {_shell_quote(command)}"
@@ -602,6 +603,7 @@ class DockerSandboxProvider:
         """
         container = await self._ensure_container("default")
         workdir = f"{WORKSPACE_MOUNT_PATH}/{cwd}" if cwd and cwd != "." else WORKSPACE_MOUNT_PATH
+        assert container.client is not None, "Container has no Docker client"
         api = container.client.api
 
         resp = await _to_thread(
@@ -619,7 +621,9 @@ class DockerSandboxProvider:
         )
 
         session = InteractiveSession()
-        raw_sock = sock._sock if hasattr(sock, "_sock") else sock
+        # docker exec_start(socket=True) 返回的对象可能是 SocketIO 包装器，
+        # 底层 socket 在 _sock 属性中。Pyright 不知道这些内部类型。
+        raw_sock: Any = getattr(sock, "_sock", sock)
 
         async def _send_stdin(data: str) -> None:
             try:
@@ -742,7 +746,7 @@ class DockerSandboxProvider:
         同一容器+同一 cache_key 不重复安装。容器重建后缓存自动失效。
         """
         container = await self._ensure_container(sandbox_type)
-        container_id = container.id
+        container_id: str = container.id or container.short_id or ""
 
         memo_key = (container_id, sandbox_type, cache_key)
         if memo_key in self._deps_installed:
