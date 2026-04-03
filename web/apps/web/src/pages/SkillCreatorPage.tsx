@@ -11,7 +11,7 @@ import {
 } from "@agent/core"
 import { useQuery } from "@tanstack/react-query"
 import { ChevronDown, ChevronRight, Search, Database, BookOpen, Wrench, Bot, Settings } from "lucide-react"
-import { useEffect, useMemo, useState, type ReactNode } from "react"
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { useLocation } from "wouter"
 import { useSkillCreatorStore } from "@/stores/skill-creator-store"
 import {
@@ -60,9 +60,14 @@ export function SkillCreatorPage() {
 
   const skillName = skillInfo?.name || "SKILL"
 
+  // Track initialization to prevent StrictMode double-execution
+  const initializedRef = useRef(false)
+
   // Initialize session and send seed message on mount
   useEffect(() => {
-    if (!sessionId) return
+    if (!sessionId || initializedRef.current) return
+    initializedRef.current = true
+
     const sessionStore = useSessionStore.getState()
     sessionStore.setMode(sessionId, "executing")
     sessionStore.setActiveSession(sessionId)
