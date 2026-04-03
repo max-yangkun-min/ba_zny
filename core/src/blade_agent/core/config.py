@@ -132,6 +132,10 @@ class EngineConfig(BaseSettings):
         default="blade-sandbox",
         validation_alias=AliasChoices("SANDBOX_IMAGE_PREFIX", "sandbox_image_prefix"),
     )
+    enable_memory: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("ENABLE_MEMORY", "enable_memory"),
+    )
 
     def create_profile(self) -> LLMProfile:
         """Create an LLMProfile from this config."""
