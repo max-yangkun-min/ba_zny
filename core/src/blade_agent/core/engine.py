@@ -869,6 +869,7 @@ class Engine:
             chat_result = await self._hook_runner.check_chat_start(chat_ctx, _extract_message_text(message))
             if chat_result.decision == "deny":
                 self._index.update_status(session_id, SessionStatus.COMPLETED)
+                emit(self._event_handler, "chat:end", session_id, status="completed", duration_ms=0)
                 return chat_result.reason
 
         interrupted = False
@@ -1050,6 +1051,7 @@ class Engine:
             return "[interrupted by user]"
 
         except Exception as e:
+            duration_ms = int((time.monotonic() - t0) * 1000)
             self._index.update_status(session_id, SessionStatus.FAILED)
             emit(
                 self._event_handler,
@@ -1057,6 +1059,13 @@ class Engine:
                 session_id,
                 message=str(e),
                 recoverable=False,
+            )
+            emit(
+                self._event_handler,
+                "chat:end",
+                session_id,
+                status="failed",
+                duration_ms=duration_ms,
             )
             raise
         finally:

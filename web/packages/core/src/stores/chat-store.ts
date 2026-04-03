@@ -70,6 +70,7 @@ interface ChatState {
   finalizeAssistantMessage: (sessionId: string, data: LlmResponseData) => void
   addErrorMessage: (sessionId: string, content: string) => void
   markInterrupted: (sessionId: string) => void
+  markFailed: (sessionId: string) => void
   setStreaming: (sessionId: string, streaming: boolean) => void
   setMessages: (sessionId: string, msgs: ChatMessage[]) => void
   addPlanningMarker: (sessionId: string, kind: "planning_enter" | "planning_exit") => void
@@ -301,6 +302,41 @@ export const useChatStore = create<ChatState>()((set) => ({
         for (const [name, info] of Object.entries(updatedLoops)) {
           if (info.status === "running") {
             updatedLoops[name] = { ...info, status: "cancelled" }
+          }
+        }
+      }
+
+      return {
+        ...withMsgs(state, sessionId, msgs),
+        agentLoops: { ...state.agentLoops, [sessionId]: updatedLoops },
+      }
+    })
+  },
+
+  markFailed: (sessionId) => {
+    set((state) => {
+      const msgs = getMsgs(state, sessionId).map((msg) => {
+        if (msg.role !== "assistant" || !msg.tool_calls) {
+          return msg
+        }
+        if (!msg.tool_calls.some((tc) => tc.status === "pending")) {
+          return msg
+        }
+        return {
+          ...msg,
+          tool_calls: msg.tool_calls.map((tc) =>
+            tc.status === "pending" ? { ...tc, status: "error" as const } : tc,
+          ),
+        }
+      })
+
+      const loops = state.agentLoops[sessionId]
+      let updatedLoops = loops
+      if (loops) {
+        updatedLoops = { ...loops }
+        for (const [name, info] of Object.entries(updatedLoops)) {
+          if (info.status === "running") {
+            updatedLoops[name] = { ...info, status: "error" }
           }
         }
       }

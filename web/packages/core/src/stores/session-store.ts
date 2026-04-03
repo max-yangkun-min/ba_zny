@@ -303,8 +303,17 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
     set((state) => ({
       sessions: state.sessions.map((s) => (s.id === sessionId ? { ...s, status } : s)),
     }))
-    if (status === "interrupted") {
-      useChatStore.getState().markInterrupted(sessionId)
+    // Only reset streaming on terminal statuses to avoid race conditions
+    // where a stale status update from a previous run could cancel streaming
+    // for a new in-flight run. The primary streaming reset is via chat:end;
+    // this serves as a fallback for missed chat:end events.
+    if (status === "failed" || status === "interrupted") {
+      useChatStore.getState().setStreaming(sessionId, false)
+      if (status === "interrupted") {
+        useChatStore.getState().markInterrupted(sessionId)
+      } else {
+        useChatStore.getState().markFailed(sessionId)
+      }
     }
   },
 

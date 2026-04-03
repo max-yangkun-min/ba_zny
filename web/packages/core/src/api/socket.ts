@@ -71,20 +71,24 @@ class AgentSocket {
     this.socket.on("disconnect", (reason) => console.log("[agent-socket] disconnected:", reason))
   }
 
+  private _resolveSessionId(data?: { session_id?: string | null }): string | null {
+    return data?.session_id ?? this.subscribedSession
+  }
+
   private _bindStoreHandlers() {
     const s = this.socket
 
-    s.on("llm:content:delta", (data: { content: string; loop_name?: string }) => {
-      if (this.subscribedSession) {
-        useChatStore.getState().appendDelta(this.subscribedSession, data.content, data.loop_name)
+    s.on("llm:content:delta", (data: { content: string; loop_name?: string; session_id?: string }) => {
+      const sessionId = this._resolveSessionId(data)
+      if (sessionId) {
+        useChatStore.getState().appendDelta(sessionId, data.content, data.loop_name)
       }
     })
 
-    s.on("llm:thinking:delta", (data: { content: string; loop_name?: string }) => {
-      if (this.subscribedSession) {
-        useChatStore
-          .getState()
-          .appendReasoningDelta(this.subscribedSession, data.content, data.loop_name)
+    s.on("llm:thinking:delta", (data: { content: string; loop_name?: string; session_id?: string }) => {
+      const sessionId = this._resolveSessionId(data)
+      if (sessionId) {
+        useChatStore.getState().appendReasoningDelta(sessionId, data.content, data.loop_name)
       }
     })
 
@@ -94,10 +98,12 @@ class AgentSocket {
         id: string
         index: number
         loop_name?: string
+        session_id?: string
         function: { name: string; arguments: string }
       }) => {
-        if (this.subscribedSession) {
-          useChatStore.getState().addPendingToolCall(this.subscribedSession, data)
+        const sessionId = this._resolveSessionId(data)
+        if (sessionId) {
+          useChatStore.getState().addPendingToolCall(sessionId, data)
         }
       },
     )
@@ -107,11 +113,13 @@ class AgentSocket {
       (data: {
         tool_call_id: string
         loop_name?: string
+        session_id?: string
         function: { name: string }
         content: string
       }) => {
-        if (this.subscribedSession) {
-          useChatStore.getState().appendToolResult(this.subscribedSession, data)
+        const sessionId = this._resolveSessionId(data)
+        if (sessionId) {
+          useChatStore.getState().appendToolResult(sessionId, data)
         }
       },
     )
@@ -123,34 +131,49 @@ class AgentSocket {
         content?: string | null
         reasoning?: string | null
         loop_name?: string
+        session_id?: string
         tool_calls?: { id: string; function: { name: string; arguments: string } }[]
       }) => {
-        if (this.subscribedSession) {
-          useChatStore.getState().finalizeAssistantMessage(this.subscribedSession, data)
+        const sessionId = this._resolveSessionId(data)
+        if (sessionId) {
+          useChatStore.getState().finalizeAssistantMessage(sessionId, data)
         }
       },
     )
 
-    s.on("chat:end", (data?: { status?: string }) => {
-      if (this.subscribedSession) {
+    s.on("chat:end", (data?: { status?: string; session_id?: string }) => {
+      const sessionId = this._resolveSessionId(data)
+      if (sessionId) {
         const status = data?.status ?? "completed"
         if (status === "interrupted") {
-          useChatStore.getState().markInterrupted(this.subscribedSession)
+          useChatStore.getState().markInterrupted(sessionId)
+        } else if (status === "failed") {
+          useChatStore.getState().markFailed(sessionId)
         }
-        useChatStore.getState().setStreaming(this.subscribedSession, false)
-        useRuntimeStore.getState().addEvent(this.subscribedSession, {
+        useChatStore.getState().setStreaming(sessionId, false)
+        useRuntimeStore.getState().addEvent(sessionId, {
           type: "chat:end",
-          title: status === "interrupted" ? "Run interrupted" : "Run completed",
-          status: status === "interrupted" ? "error" : "done",
-          detail: status === "interrupted" ? "Stopped by user" : "Streaming finished",
+          title:
+            status === "interrupted"
+              ? "Run interrupted"
+              : status === "failed"
+                ? "Run failed"
+                : "Run completed",
+          status: status === "interrupted" || status === "failed" ? "error" : "done",
+          detail:
+            status === "interrupted"
+              ? "Stopped by user"
+              : status === "failed"
+                ? "Streaming failed"
+                : "Streaming finished",
         })
       }
     })
 
-    s.on("task:updated", (data: { tasks: unknown[] }) => {
-      if (this.subscribedSession) {
-        // Trust server data shape here
-        useTaskStore.getState().setTasks(this.subscribedSession, data.tasks as never[])
+    s.on("task:updated", (data: { tasks: unknown[]; session_id?: string }) => {
+      const sessionId = this._resolveSessionId(data)
+      if (sessionId) {
+        useTaskStore.getState().setTasks(sessionId, data.tasks as never[])
       }
     })
 
@@ -161,12 +184,13 @@ class AgentSocket {
       }
     })
 
-    s.on("system:error", (data: { message: string }) => {
-      if (this.subscribedSession) {
-        useChatStore.getState().markInterrupted(this.subscribedSession)
-        useChatStore.getState().addErrorMessage(this.subscribedSession, data.message)
-        useChatStore.getState().setStreaming(this.subscribedSession, false)
-        useRuntimeStore.getState().addEvent(this.subscribedSession, {
+    s.on("system:error", (data: { message: string; session_id?: string }) => {
+      const sessionId = this._resolveSessionId(data)
+      if (sessionId) {
+        useChatStore.getState().markFailed(sessionId)
+        useChatStore.getState().addErrorMessage(sessionId, data.message)
+        useChatStore.getState().setStreaming(sessionId, false)
+        useRuntimeStore.getState().addEvent(sessionId, {
           type: "system:error",
           title: "Runtime error",
           status: "error",
@@ -183,10 +207,12 @@ class AgentSocket {
         description?: string
         tool_call_id?: string
         loop_name?: string
+        session_id?: string
       }) => {
-        if (!this.subscribedSession) return
+        const sessionId = this._resolveSessionId(data)
+        if (!sessionId) return
         const label = data.description || data.skill_id || "agent"
-        useRuntimeStore.getState().addEvent(this.subscribedSession, {
+        useRuntimeStore.getState().addEvent(sessionId, {
           type: "agent:start",
           title: `Agent: ${label}`,
           status: "running",
@@ -194,7 +220,7 @@ class AgentSocket {
           loopName: data.loop_name ?? label,
         })
         if (data.loop_name && data.tool_call_id) {
-          useChatStore.getState().registerAgentLoop(this.subscribedSession, data.loop_name, {
+          useChatStore.getState().registerAgentLoop(sessionId, data.loop_name, {
             toolCallId: data.tool_call_id,
             description: data.description ?? label,
             status: "running",
@@ -211,10 +237,12 @@ class AgentSocket {
         ok: boolean
         error?: string
         loop_name?: string
+        session_id?: string
       }) => {
-        if (!this.subscribedSession) return
+        const sessionId = this._resolveSessionId(data)
+        if (!sessionId) return
         const label = data.description || data.skill_id || "agent"
-        useRuntimeStore.getState().addEvent(this.subscribedSession, {
+        useRuntimeStore.getState().addEvent(sessionId, {
           type: "agent:end",
           title: `Agent: ${label}`,
           status: data.ok ? "done" : "error",
@@ -224,18 +252,15 @@ class AgentSocket {
         if (data.loop_name) {
           useChatStore
             .getState()
-            .updateAgentLoopStatus(
-              this.subscribedSession,
-              data.loop_name,
-              data.ok ? "done" : "error",
-            )
+            .updateAgentLoopStatus(sessionId, data.loop_name, data.ok ? "done" : "error")
         }
       },
     )
 
-    s.on("loop:turn", (data: { loop_name?: string; turn: number }) => {
-      if (!this.subscribedSession) return
-      useRuntimeStore.getState().addEvent(this.subscribedSession, {
+    s.on("loop:turn", (data: { loop_name?: string; turn: number; session_id?: string }) => {
+      const sessionId = this._resolveSessionId(data)
+      if (!sessionId) return
+      useRuntimeStore.getState().addEvent(sessionId, {
         type: "loop:turn",
         title: `Turn ${data.turn}`,
         status: "info",
@@ -244,9 +269,10 @@ class AgentSocket {
       })
     })
 
-    s.on("system:compaction:start", (data: { estimated_tokens: number }) => {
-      if (!this.subscribedSession) return
-      useRuntimeStore.getState().addEvent(this.subscribedSession, {
+    s.on("system:compaction:start", (data: { estimated_tokens: number; session_id?: string }) => {
+      const sessionId = this._resolveSessionId(data)
+      if (!sessionId) return
+      useRuntimeStore.getState().addEvent(sessionId, {
         type: "system:compaction:start",
         title: "Context compaction",
         status: "running",
@@ -254,36 +280,45 @@ class AgentSocket {
       })
     })
 
-    s.on("system:compaction:end", (data: { before_tokens: number; after_tokens: number }) => {
-      if (!this.subscribedSession) return
-      useRuntimeStore.getState().addEvent(this.subscribedSession, {
-        type: "system:compaction:end",
-        title: "Context compacted",
-        status: "done",
-        detail: `${data.before_tokens} -> ${data.after_tokens}`,
-      })
-    })
+    s.on(
+      "system:compaction:end",
+      (data: { before_tokens: number; after_tokens: number; session_id?: string }) => {
+        const sessionId = this._resolveSessionId(data)
+        if (!sessionId) return
+        useRuntimeStore.getState().addEvent(sessionId, {
+          type: "system:compaction:end",
+          title: "Context compacted",
+          status: "done",
+          detail: `${data.before_tokens} -> ${data.after_tokens}`,
+        })
+      },
+    )
 
-    s.on("bg:started", (data: { task_id: string; command: string; description?: string }) => {
-      if (!this.subscribedSession) return
-      useBackgroundStore.getState().upsertTask(this.subscribedSession, {
+    s.on(
+      "bg:started",
+      (data: { task_id: string; command: string; description?: string; session_id?: string }) => {
+        const sessionId = this._resolveSessionId(data)
+        if (!sessionId) return
+        useBackgroundStore.getState().upsertTask(sessionId, {
         id: data.task_id,
         command: data.command,
         description: data.description,
         status: "running",
         elapsed_seconds: 0,
       })
-      useRuntimeStore.getState().addEvent(this.subscribedSession, {
+        useRuntimeStore.getState().addEvent(sessionId, {
         type: "bg:started",
         title: data.description || `Background: ${data.task_id}`,
         status: "running",
         detail: data.command,
       })
-    })
+      },
+    )
 
-    s.on("bg:tasks_completed", (data: { task_ids: string[] }) => {
-      if (!this.subscribedSession) return
-      useRuntimeStore.getState().addEvent(this.subscribedSession, {
+    s.on("bg:tasks_completed", (data: { task_ids: string[]; session_id?: string }) => {
+      const sessionId = this._resolveSessionId(data)
+      if (!sessionId) return
+      useRuntimeStore.getState().addEvent(sessionId, {
         type: "bg:tasks_completed",
         title: "Background tasks completed",
         status: "done",
@@ -327,9 +362,10 @@ class AgentSocket {
       void queryClient.invalidateQueries({ queryKey: ["file-tree", this.subscribedSession] })
     })
 
-    s.on("task:synced", (data: { tasks: unknown[] }) => {
-      if (this.subscribedSession) {
-        useTaskStore.getState().setTasks(this.subscribedSession, data.tasks as never[])
+    s.on("task:synced", (data: { tasks: unknown[]; session_id?: string }) => {
+      const sessionId = this._resolveSessionId(data)
+      if (sessionId) {
+        useTaskStore.getState().setTasks(sessionId, data.tasks as never[])
       }
     })
 
