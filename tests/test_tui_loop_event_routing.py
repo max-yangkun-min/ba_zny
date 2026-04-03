@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 
 import pytest
 
@@ -110,3 +111,104 @@ async def test_bg_tasks_completed_event_includes_loop_name(monkeypatch) -> None:
     ]
     assert len(completed_events) == 1
     assert completed_events[0].payload["loop_name"] == "worker-4"
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_waits_for_late_background_completion(monkeypatch) -> None:
+    recorder = _EventRecorder()
+    bg_manager = BackgroundManager()
+    await bg_manager.run(
+        f'"{sys.executable}" -c "import time; time.sleep(0.2); print(\'done\')"'
+    )
+
+    calls = 0
+
+    async def fake_chat_completion(*args, **kwargs) -> dict[str, object]:
+        nonlocal calls
+        calls += 1
+        return {"role": "assistant", "content": f"第{calls}轮", "tool_calls": []}
+
+    monkeypatch.setattr(
+        "blade_agent.core.executor.agent_loop.chat_completion",
+        fake_chat_completion,
+    )
+
+    output, history, *_ = await agent_loop(
+        LLMProfile(model="test-model"),
+        "system prompt",
+        [{"role": "user", "content": "等待后台任务"}],
+        [],
+        max_turns=1,
+        event_handler=recorder,
+        session_id="session-1",
+        loop_name="worker-5",
+        bg_manager=bg_manager,
+    )
+
+    assert output == "第2轮"
+    assert calls == 2
+    assert any(
+        msg.get("role") == "user" and "以下后台任务已完成" in msg.get("content", "")
+        for msg in history
+    )
+    completed_events = [
+        event for event in recorder.events if event.type == "bg:tasks_completed"
+    ]
+    assert len(completed_events) == 1
+    assert completed_events[0].payload["loop_name"] == "worker-5"
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_wakes_on_completed_task_while_another_still_runs(
+    monkeypatch,
+) -> None:
+    recorder = _EventRecorder()
+    bg_manager = BackgroundManager()
+    monkeypatch.setattr(
+        "blade_agent.core.executor.agent_loop._BG_TASK_COMPLETION_WAIT_SECONDS",
+        0.2,
+    )
+    long_tid = await bg_manager.run(
+        f'"{sys.executable}" -c "import time; time.sleep(1); print(\'long\')"'
+    )
+    await bg_manager.run(
+        f'"{sys.executable}" -c "import time; time.sleep(0.05); print(\'short\')"'
+    )
+
+    calls = 0
+
+    async def fake_chat_completion(*args, **kwargs) -> dict[str, object]:
+        nonlocal calls
+        calls += 1
+        return {"role": "assistant", "content": f"第{calls}轮", "tool_calls": []}
+
+    monkeypatch.setattr(
+        "blade_agent.core.executor.agent_loop.chat_completion",
+        fake_chat_completion,
+    )
+
+    output, history, *_ = await agent_loop(
+        LLMProfile(model="test-model"),
+        "system prompt",
+        [{"role": "user", "content": "等待后台任务"}],
+        [],
+        max_turns=1,
+        event_handler=recorder,
+        session_id="session-1",
+        loop_name="worker-6",
+        bg_manager=bg_manager,
+    )
+
+    await bg_manager.stop(long_tid)
+
+    assert output == "第2轮"
+    assert calls == 2
+    assert any(
+        msg.get("role") == "user" and "以下后台任务已完成" in msg.get("content", "")
+        for msg in history
+    )
+    completed_events = [
+        event for event in recorder.events if event.type == "bg:tasks_completed"
+    ]
+    assert len(completed_events) == 1
+    assert completed_events[0].payload["loop_name"] == "worker-6"

@@ -99,6 +99,48 @@ async def test_drain_skips_read_tasks(bg_manager: BackgroundManager):
 
 
 @pytest.mark.asyncio
+async def test_wait_for_completion_returns_when_running_task_finishes(
+    bg_manager: BackgroundManager,
+):
+    """Wait returns once a running task completes."""
+    tid = await bg_manager.run(
+        f'"{sys.executable}" -c "import time; time.sleep(0.2); print(\'done\')"'
+    )
+
+    completed = await bg_manager.wait_for_completion(timeout=1.0)
+
+    assert completed is True
+    status = bg_manager.get_status(tid)
+    assert status is not None
+    assert status["status"] == "done"
+
+
+@pytest.mark.asyncio
+async def test_wait_for_completion_does_not_block_on_other_running_tasks(
+    bg_manager: BackgroundManager,
+):
+    """Wait returns when one task finishes even if another is still running."""
+    short_tid = await bg_manager.run(
+        f'"{sys.executable}" -c "import time; time.sleep(0.2); print(\'short\')"'
+    )
+    long_tid = await bg_manager.run(
+        f'"{sys.executable}" -c "import time; time.sleep(10); print(\'long\')"'
+    )
+
+    completed = await bg_manager.wait_for_completion(timeout=1.0)
+
+    assert completed is True
+    short_status = bg_manager.get_status(short_tid)
+    assert short_status is not None
+    assert short_status["status"] == "done"
+    long_status = bg_manager.get_status(long_tid)
+    assert long_status is not None
+    assert long_status["status"] == "running"
+
+    await bg_manager.stop(long_tid)
+
+
+@pytest.mark.asyncio
 async def test_stop_task(bg_manager: BackgroundManager):
     """Can stop a running task."""
     tid = await bg_manager.run("sleep 10")

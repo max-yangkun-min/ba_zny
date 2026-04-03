@@ -42,6 +42,7 @@ class BackgroundManager:
         self._max_output_lines = max_output_lines
         self._completed_queue: list[str] = []  # task IDs with results to drain
         self._output_read: set[str] = set()  # task IDs whose output agent already read
+        self._completion_event = asyncio.Event()
 
     async def run(
         self,
@@ -95,12 +96,18 @@ class BackgroundManager:
                 BgTaskStatus.DONE if task.exit_code == 0 else BgTaskStatus.FAILED
             )
             task.finished_at = time.monotonic()
-            self._completed_queue.append(task.id)
+            self._mark_completed(task)
         except Exception as e:
             task.status = BgTaskStatus.FAILED
             task.output_lines.append(f"[ERROR] {e}")
             task.finished_at = time.monotonic()
+            self._mark_completed(task)
+
+    def _mark_completed(self, task: BgTask) -> None:
+        """Record a finished task and wake any waiter. Idempotent per task."""
+        if task.id not in self._completed_queue:
             self._completed_queue.append(task.id)
+        self._completion_event.set()
 
     def get_status(self, task_id: str) -> dict | None:
         """Get status summary for a task."""
@@ -179,6 +186,30 @@ class BackgroundManager:
         """Check if any tasks are still running."""
         return any(t.status == BgTaskStatus.RUNNING for t in self._tasks.values())
 
+    async def wait_for_completion(self, timeout: float | None = None) -> bool:
+        """Wait until at least one running task completes or timeout expires.
+
+        Race-safe: clears the event first, then checks if completions already
+        arrived between the caller's drain and this call.
+        """
+        self._completion_event.clear()
+
+        # Check if a completion already landed after the caller's drain
+        if self._completed_queue:
+            return True
+        if not self.has_running():
+            return True
+
+        try:
+            if timeout is None:
+                await self._completion_event.wait()
+            else:
+                await asyncio.wait_for(self._completion_event.wait(), timeout=timeout)
+        except asyncio.TimeoutError:
+            return False
+
+        return True
+
     async def stop(self, task_id: str) -> str:
         """Stop a running background task."""
         task = self._tasks.get(task_id)
@@ -194,6 +225,7 @@ class BackgroundManager:
                 task._process.kill()
         task.status = BgTaskStatus.DONE
         task.finished_at = time.monotonic()
+        self._mark_completed(task)
         return f"Task '{task_id}' stopped"
 
     async def stop_all(self) -> None:

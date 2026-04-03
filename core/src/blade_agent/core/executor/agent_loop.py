@@ -38,6 +38,8 @@ _DATE_REMINDER_TMPL = (
     "</system-reminder>"
 )
 
+_BG_TASK_COMPLETION_WAIT_SECONDS = 5.0
+
 
 def _inject_date_reminder(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """在第一条 user message 内容开头注入当前日期提示（不持久化）。"""
@@ -497,6 +499,11 @@ async def agent_loop(
 
         if bg_manager:
             completed = bg_manager.drain_completed()
+            if not completed and bg_manager.has_running():
+                await bg_manager.wait_for_completion(
+                    timeout=_BG_TASK_COMPLETION_WAIT_SECONDS
+                )
+                completed = bg_manager.drain_completed()
             if completed:
                 task_ids = [r["task_id"] for r in completed]
                 parts = [
