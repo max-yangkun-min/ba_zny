@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 import uuid
 from pathlib import Path
@@ -13,6 +14,7 @@ from ..config import LLMProfile
 from ..events import EventHandler, emit
 from ..mcp_client import McpClient
 from ..mcp_registry import McpRegistry
+from ..memory import MemoryStore, format_for_injection
 from ..sandbox import Sandbox
 from ..skill_registry import SkillRegistry
 from ..tool_loader import ToolDef
@@ -29,6 +31,8 @@ from .tools import (
 
 if TYPE_CHECKING:
     from ..session import ConversationLog
+
+logger = logging.getLogger(__name__)
 
 _FILTERED_TOOLS = {"plan", "confirm_plan", "ExitPlanMode"}
 
@@ -176,6 +180,8 @@ def make_fork_impl(
     pending_questions: dict[str, tuple[str, asyncio.Future[str]]] | None = None,
     ask_lock: asyncio.Lock | None = None,
     exclude_tools: set[str] | None = None,
+    memory_store: MemoryStore | None = None,
+    memory_user_id: str | None = None,
 ) -> tuple[ToolDef, Any]:
     """Create fork tool definition and implementation."""
     sandbox_root = sandbox.root
@@ -363,6 +369,37 @@ def make_fork_impl(
         t0 = time.monotonic()
         try:
             child_system = CHILD_SYSTEM_PROMPT
+
+            # Inject memories for child agent:
+            # - With skill_id: skill-scoped + general, trying both raw and canonical names
+            # - Without skill_id: general (NULL) memories only
+            if memory_store:
+                skill_memories = memory_store.list_recent(
+                    user_id=memory_user_id,
+                    skill_name=skill_id or None,
+                )
+                if skill_id:
+                    canon_name = skill_meta.name if skill_meta else ""
+                    if canon_name and canon_name != skill_id:
+                        canon_memories = memory_store.list_recent(
+                            user_id=memory_user_id,
+                            skill_name=canon_name,
+                        )
+                        seen = {m["id"] for m in skill_memories}
+                        for m in canon_memories:
+                            if m["id"] not in seen:
+                                skill_memories.append(m)
+                if skill_memories:
+                    child_system += "\n\n" + format_for_injection(skill_memories)
+                    memory_store.increment_hit_count(
+                        [m["id"] for m in skill_memories]
+                    )
+                    logger.info(
+                        "[Memory:召回] fork skill=%s 注入 %d 条记忆（技能+通用）",
+                        skill_id, len(skill_memories),
+                    )
+                else:
+                    logger.info("[Memory:召回] fork skill=%s 无可用记忆", skill_id)
 
             remaining_turns = max_turns
             loop_messages = child_messages  # messages without system prefix

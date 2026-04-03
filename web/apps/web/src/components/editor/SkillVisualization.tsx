@@ -13,11 +13,28 @@ import {
   Wrench,
   Target,
   Info,
+  ChevronRight,
 } from "lucide-react"
 
 interface SkillVisualizationProps {
   sessionId: string
   hideResources?: boolean
+}
+
+interface ToolParameter {
+  title?: string
+  type: string
+  description?: string
+}
+
+interface ToolBySkill {
+  name: string
+  description: string
+  parameters: {
+    type: string
+    properties: Record<string, ToolParameter>
+    required?: string[]
+  }
 }
 
 interface SkillInfo {
@@ -29,6 +46,7 @@ interface SkillInfo {
     tools: ResourceItem[]
     agent: ResourceItem[]
   }
+  tools_by_skill?: ToolBySkill[]
 }
 
 interface ResourceItem {
@@ -40,9 +58,15 @@ interface ResourceItem {
   [key: string]: unknown
 }
 
+interface SubSection {
+  title: string
+  content: string[]
+}
+
 interface SkillSection {
   title: string
   content: string[]
+  subsections: SubSection[]
 }
 
 // Section category types
@@ -50,10 +74,10 @@ type SectionCategory = "purpose" | "steps" | "warnings" | "prerequisites" | "too
 
 // Keywords to categorize sections
 const SECTION_KEYWORDS: Record<SectionCategory, string[]> = {
-  purpose: ["目的", "目标", "简介", "概述", "介绍", "说明"],
+  purpose: ["目的", "目标", "简介", "概述", "介绍", "说明", "何时使用"],
   steps: ["步骤", "流程", "执行", "操作", "过程", "方法"],
   warnings: ["警告", "注意", "警告项", "注意事项", "提示", "重要"],
-  prerequisites: ["前置条件", "前提", "条件", "依赖", "要求", "准备"],
+  prerequisites: ["前置条件", "前提", "条件", "依赖", "要求", "准备", "产物规范"],
   tools: ["工具", "使用工具", "可用工具", "工具集"],
   generic: [],
 }
@@ -90,7 +114,7 @@ function getCategoryStyle(category: SectionCategory) {
   }
 }
 
-// Parse markdown content into sections
+// Parse markdown content into sections with subsections
 function parseSkillMarkdown(rawContent: string): {
   name: string
   description: string
@@ -122,22 +146,61 @@ function parseSkillMarkdown(rawContent: string): {
 
   // Parse sections by ## headers
   const sectionRegex = /^##\s+(.+)$/gm
-  const matches: Array<{ title: string; start: number }> = []
-  for (let match = sectionRegex.exec(content); match !== null; match = sectionRegex.exec(content)) {
-    matches.push({ title: match[1], start: match.index })
+  const sectionMatches: Array<{ title: string; start: number; end: number }> = []
+  for (const match of content.matchAll(sectionRegex)) {
+    sectionMatches.push({ title: match[1], start: match.index!, end: match.index! + match[0].length })
   }
 
-  matches.forEach((m, i) => {
-    const nextStart = i < matches.length - 1 ? matches[i + 1].start : content.length
-    const sectionContent = content.slice(m.start + m.title.length + 3, nextStart).trim()
-    const lines = sectionContent
-      .split("\n")
-      .map((l) => l.trim())
-      .filter((l) => l.length > 0)
+  sectionMatches.forEach((m, i) => {
+    const nextStart = i < sectionMatches.length - 1 ? sectionMatches[i + 1].start : content.length
+    const sectionContent = content.slice(m.end, nextStart).trim()
+
+    // Parse subsections by ### headers within this section
+    const subsectionRegex = /^###\s+(.+)$/gm
+    const subsectionMatches: Array<{ title: string; start: number; end: number }> = []
+    for (const subMatch of sectionContent.matchAll(subsectionRegex)) {
+      subsectionMatches.push({ title: subMatch[1], start: subMatch.index!, end: subMatch.index! + subMatch[0].length })
+    }
+
+    const subsections: SubSection[] = []
+    let mainContent: string[] = []
+
+    if (subsectionMatches.length > 0) {
+      // Content before first subsection
+      const beforeFirst = sectionContent.slice(0, subsectionMatches[0].start).trim()
+      if (beforeFirst) {
+        mainContent = beforeFirst
+          .split("\n")
+          .map((l) => l.trim())
+          .filter((l) => l.length > 0)
+      }
+
+      // Parse each subsection
+      subsectionMatches.forEach((sub, j) => {
+        const subNextStart = j < subsectionMatches.length - 1 ? subsectionMatches[j + 1].start : sectionContent.length
+        const subContent = sectionContent.slice(sub.end, subNextStart).trim()
+        const subLines = subContent
+          .split("\n")
+          .map((l) => l.trim())
+          .filter((l) => l.length > 0)
+
+        subsections.push({
+          title: sub.title,
+          content: subLines,
+        })
+      })
+    } else {
+      // No subsections, all content is main content
+      mainContent = sectionContent
+        .split("\n")
+        .map((l) => l.trim())
+        .filter((l) => l.length > 0)
+    }
 
     result.sections.push({
       title: m.title,
-      content: lines,
+      content: mainContent,
+      subsections,
     })
   })
 
@@ -189,40 +252,203 @@ function getResourceName(item: ResourceItem) {
   return filename.replace(".json", "")
 }
 
-// Render section content based on its type
-function SectionContent({ section, category }: { section: SkillSection; category: SectionCategory }) {
-  const lines = section.content
+// Render content lines (list items or plain text)
+function ContentLines({ lines, category }: { lines: string[]; category: SectionCategory }) {
+  if (lines.length === 0) return null
 
-  // Check content type
   const hasListItems = lines.some((l) => /^[-*]\s/.test(l))
   const hasNumberedItems = lines.some((l) => /^\d+\.\s/.test(l))
 
-  // For steps category with numbered items, render as flow
+  // For warnings/prerequisites, render with colored indicators
+  if (category === "warnings" || category === "prerequisites") {
+    const items = hasListItems
+      ? lines.filter((l) => /^[-*]\s/.test(l))
+      : hasNumberedItems
+        ? lines.filter((l) => /^\d+\.\s/.test(l))
+        : lines
+
+    return (
+      <div className="space-y-1.5">
+        {items.map((line, i) => {
+          const text = line.replace(/^[-*\d.]\s*/, "").trim()
+          const isWarning = text.includes("不") || text.includes("禁止") || text.includes("警告") || text.includes("必须")
+          return (
+            <div key={i} className="flex items-start gap-2 text-xs">
+              <span
+                className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${
+                  isWarning ? "bg-orange-500" : "bg-emerald-500"
+                }`}
+              />
+              <span className="text-white/70">{text}</span>
+            </div>
+          )
+        })}
+      </div>
+    )
+  }
+
+  // For list items, render as bullet points
+  if (hasListItems || hasNumberedItems) {
+    const items = lines.filter((l) => /^[-*\d.]\s/.test(l))
+    return (
+      <div className="space-y-1.5">
+        {items.map((line, i) => {
+          const text = line.replace(/^[-*\d.]\s*/, "").trim()
+          return (
+            <div key={i} className="flex items-start gap-2 text-xs">
+              <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-white/40" />
+              <span className="text-white/70">{text}</span>
+            </div>
+          )
+        })}
+      </div>
+    )
+  }
+
+  // Plain text
+  return (
+    <p className="text-xs leading-relaxed text-white/70">
+      {lines.join(" ")}
+    </p>
+  )
+}
+
+// Render section content based on its type
+function SectionContent({ section, category }: { section: SkillSection; category: SectionCategory }) {
+  const { content, subsections } = section
+
+  // If has subsections, handle specially based on category
+  if (subsections.length > 0) {
+    // Steps category with subsections: render as flow diagram
+    if (category === "steps") {
+      return (
+        <div className="space-y-3">
+          {/* Main content if any */}
+          {content.length > 0 && (
+            <ContentLines lines={content} category={category} />
+          )}
+          {/* Steps flow */}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="rounded-full bg-purple-500/30 px-3 py-1 text-xs text-purple-300">
+              开始
+            </div>
+            {subsections.map((sub, i) => {
+              // Extract step name from title like "步骤 1：创建射击任务" -> "创建射击任务"
+              let stepName = sub.title
+              const colonIdx = Math.max(stepName.indexOf("："), stepName.indexOf(":"))
+              if (colonIdx > 0) {
+                stepName = stepName.slice(colonIdx + 1).trim()
+              }
+              // Shorten if too long
+              if (stepName.length > 10) {
+                stepName = `${stepName.slice(0, 10)}...`
+              }
+              return (
+                <div key={i} className="flex items-center gap-2">
+                  <ChevronRight size={14} className="text-white/30" />
+                  <div
+                    className="rounded-md border border-blue-500/50 bg-blue-500/10 px-2 py-1 text-xs text-blue-300"
+                    title={sub.title}
+                  >
+                    {stepName}
+                  </div>
+                </div>
+              )
+            })}
+            <ChevronRight size={14} className="text-white/30" />
+            <div className="rounded-full bg-emerald-500/30 px-3 py-1 text-xs text-emerald-300">
+              完成
+            </div>
+          </div>
+        </div>
+      )
+    }
+
+    // Tools category with subsections: render as tool cards
+    if (category === "tools") {
+      return (
+        <div className="space-y-3">
+          {/* Main content if any */}
+          {content.length > 0 && (
+            <ContentLines lines={content} category={category} />
+          )}
+          {/* Tool cards */}
+          <div className="grid gap-2">
+            {subsections.map((sub, i) => {
+              // Tool name is the title (may include params like "check_status(task_id: str)")
+              const toolName = sub.title
+              // Description is the content
+              const description = sub.content.join(" ").slice(0, 100) + (sub.content.join(" ").length > 100 ? "..." : "")
+              return (
+                <div
+                  key={i}
+                  className="rounded-md border border-cyan-500/30 bg-cyan-500/5 p-2"
+                >
+                  <div className="flex items-center gap-1.5 mb-1">
+                    <Wrench size={12} className="text-cyan-400" />
+                    <span className="text-xs font-medium text-cyan-300 font-mono">{toolName}</span>
+                  </div>
+                  {description && (
+                    <p className="text-xs text-white/50 pl-4">{description}</p>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      )
+    }
+
+    // Generic subsections: render with titles
+    return (
+      <div className="space-y-3">
+        {/* Main content if any */}
+        {content.length > 0 && (
+          <ContentLines lines={content} category={category} />
+        )}
+        {/* Subsections */}
+        {subsections.map((sub, i) => (
+          <div key={i} className="border-l-2 border-white/10 pl-3">
+            <h4 className="text-xs font-medium text-white/80 mb-1">{sub.title}</h4>
+            <ContentLines lines={sub.content} category="generic" />
+          </div>
+        ))}
+      </div>
+    )
+  }
+
+  // No subsections - check content type
+  const hasListItems = content.some((l) => /^[-*]\s/.test(l))
+  const hasNumberedItems = content.some((l) => /^\d+\.\s/.test(l))
+
+  // For steps category with numbered items (no subsections), render as flow
   if (category === "steps" && hasNumberedItems) {
-    const numberedItems = lines.filter((l) => /^\d+\.\s/.test(l))
+    const numberedItems = content.filter((l) => /^\d+\.\s/.test(l))
     return (
       <div className="flex flex-wrap items-center gap-2">
         <div className="rounded-full bg-purple-500/30 px-3 py-1 text-xs text-purple-300">
           开始
         </div>
-        <div className="h-px w-3 bg-white/20" />
         {numberedItems.map((line, i) => {
           const text = line.replace(/^\d+\.\s*/, "").replace(/\*\*/g, "").trim()
-          const stepName = text.includes("：")
+          let stepName = text.includes("：")
             ? text.split("：")[0]
             : text.includes(":")
               ? text.split(":")[0]
               : text.slice(0, 12)
+          if (stepName.length > 10) {
+            stepName = `${stepName.slice(0, 10)}...`
+          }
           return (
             <div key={i} className="flex items-center gap-2">
+              <ChevronRight size={14} className="text-white/30" />
               <div className="rounded-md border border-blue-500/50 bg-blue-500/10 px-2 py-1 text-xs text-blue-300">
                 {stepName}
               </div>
-              {i < numberedItems.length - 1 && <div className="h-px w-3 bg-white/20" />}
             </div>
           )
         })}
-        <div className="h-px w-3 bg-white/20" />
+        <ChevronRight size={14} className="text-white/30" />
         <div className="rounded-full bg-emerald-500/30 px-3 py-1 text-xs text-emerald-300">
           完成
         </div>
@@ -233,10 +459,10 @@ function SectionContent({ section, category }: { section: SkillSection; category
   // For tools category, render as tool badges
   if (category === "tools") {
     const toolItems = hasListItems
-      ? lines.filter((l) => /^[-*]\s/.test(l))
+      ? content.filter((l) => /^[-*]\s/.test(l))
       : hasNumberedItems
-        ? lines.filter((l) => /^\d+\.\s/.test(l))
-        : lines
+        ? content.filter((l) => /^\d+\.\s/.test(l))
+        : content
 
     return (
       <div className="flex flex-wrap gap-2">
@@ -262,58 +488,8 @@ function SectionContent({ section, category }: { section: SkillSection; category
     )
   }
 
-  // For warnings/notes, render with indicators
-  if (category === "warnings" || category === "prerequisites") {
-    const items = hasListItems
-      ? lines.filter((l) => /^[-*]\s/.test(l))
-      : hasNumberedItems
-        ? lines.filter((l) => /^\d+\.\s/.test(l))
-        : lines
-
-    return (
-      <div className="space-y-1.5">
-        {items.map((line, i) => {
-          const text = line.replace(/^[-*\d.]\s*/, "").trim()
-          const isWarning = text.includes("不") || text.includes("禁止") || text.includes("警告")
-          return (
-            <div key={i} className="flex items-start gap-2 text-xs">
-              <span
-                className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${
-                  isWarning ? "bg-red-500" : "bg-emerald-500"
-                }`}
-              />
-              <span className="text-white/70">{text}</span>
-            </div>
-          )
-        })}
-      </div>
-    )
-  }
-
-  // For purpose/generic, render as paragraphs or list
-  if (hasListItems || hasNumberedItems) {
-    const items = lines.filter((l) => /^[-*\d.]\s/.test(l))
-    return (
-      <div className="space-y-1.5">
-        {items.map((line, i) => {
-          const text = line.replace(/^[-*\d.]\s*/, "").trim()
-          return (
-            <div key={i} className="flex items-start gap-2 text-xs">
-              <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-white/40" />
-              <span className="text-white/70">{text}</span>
-            </div>
-          )
-        })}
-      </div>
-    )
-  }
-
-  // Plain text
-  return (
-    <p className="text-xs leading-relaxed text-white/70">
-      {lines.join(" ")}
-    </p>
-  )
+  // Default: use ContentLines
+  return <ContentLines lines={content} category={category} />
 }
 
 export function SkillVisualization({ sessionId, hideResources = false }: SkillVisualizationProps) {
@@ -415,27 +591,79 @@ export function SkillVisualization({ sessionId, hideResources = false }: SkillVi
         </div>
       </div>
 
-      {/* Right sidebar - Resources */}
+      {/* Right sidebar - Tools & Resources */}
       {!hideResources && (
-        <div className="w-48 shrink-0 space-y-3">
-          <div className="text-xs font-medium text-white/50 uppercase tracking-wide mb-2">
-            关联资源
-          </div>
-          {allResources.length > 0 ? (
-            allResources.map((item, index) => (
-              <div
-                key={item.id || index}
-                className={`flex items-center gap-2 rounded-lg border bg-[hsl(var(--card))] px-3 py-2 ${getResourceColor(item, index)}`}
-              >
-                {getResourceIcon(item)}
-                <span className="text-sm text-white/90">{getResourceName(item)}</span>
+        <div className="w-56 shrink-0 space-y-4">
+          {/* Embedded Tools Section */}
+          {skillInfo?.tools_by_skill && skillInfo.tools_by_skill.length > 0 && (
+            <div>
+              <div className="text-xs font-medium text-white/50 uppercase tracking-wide mb-2 flex items-center gap-1.5">
+                <Wrench size={12} />
+                SKILL内嵌工具
               </div>
-            ))
-          ) : (
-            <div className="text-center text-xs text-white/40">
-              暂无资源
+              <div className="space-y-2">
+                {skillInfo.tools_by_skill.map((tool, index) => {
+                  const paramNames = tool.parameters?.required || Object.keys(tool.parameters?.properties || {})
+                  const hasParams = paramNames.length > 0
+                  return (
+                    <div
+                      key={index}
+                      className="rounded-lg border border-cyan-500/30 bg-cyan-500/5 p-2.5"
+                    >
+                      <div className="flex items-center gap-1.5 mb-1">
+                        <Wrench size={12} className="text-cyan-400 shrink-0" />
+                        <span className="text-xs font-medium text-cyan-300 font-mono truncate" title={tool.name}>
+                          {tool.name}
+                        </span>
+                      </div>
+                      {tool.description && (
+                        <p className="text-xs text-white/50 mb-1.5 line-clamp-2" title={tool.description}>
+                          {tool.description.split("\n")[0]}
+                        </p>
+                      )}
+                      {hasParams && (
+                        <div className="flex flex-wrap gap-1">
+                          {paramNames.map((param) => (
+                            <span
+                              key={param}
+                              className="text-[10px] px-1.5 py-0.5 rounded bg-white/5 text-white/40 font-mono"
+                              title={tool.parameters?.properties?.[param]?.type}
+                            >
+                              {param}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
             </div>
           )}
+
+          {/* Resources Section */}
+          <div>
+            <div className="text-xs font-medium text-white/50 uppercase tracking-wide mb-2">
+              关联资源
+            </div>
+            {allResources.length > 0 ? (
+              <div className="space-y-2">
+                {allResources.map((item, index) => (
+                  <div
+                    key={item.id || index}
+                    className={`flex items-center gap-2 rounded-lg border bg-[hsl(var(--card))] px-3 py-2 ${getResourceColor(item, index)}`}
+                  >
+                    {getResourceIcon(item)}
+                    <span className="text-sm text-white/90">{getResourceName(item)}</span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="text-center text-xs text-white/40">
+                暂无资源
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>

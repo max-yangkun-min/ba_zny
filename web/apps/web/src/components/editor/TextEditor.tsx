@@ -88,13 +88,13 @@ export function TextEditor({ sessionId }: TextEditorProps) {
                   setActiveFile(sessionId, file.path)
                 }
               }}
-              className={`group flex items-center gap-2 border-b-2 px-3 py-2 text-sm cursor-pointer transition-colors ${
+              className={`group relative mt-2 flex items-center gap-2 rounded-t-sm border px-3 py-2 pr-8 text-sm cursor-pointer transition-colors ${
                 isActive
-                  ? "border-emerald-400 text-[hsl(var(--foreground))]"
-                  : "border-transparent text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+                  ? "border-[hsl(var(--border))] border-b-[hsl(var(--background))] bg-[hsl(var(--background))] text-[hsl(var(--foreground))]"
+                  : "border-transparent text-[hsl(var(--muted-foreground))] hover:border-[hsl(var(--border))] hover:text-[hsl(var(--foreground))]"
               }`}
             >
-              <span>{fileName}</span>
+              <span className="truncate">{fileName}</span>
               {file.isDirty && <span className="text-emerald-400">●</span>}
               <button
                 type="button"
@@ -102,7 +102,7 @@ export function TextEditor({ sessionId }: TextEditorProps) {
                   e.stopPropagation()
                   closeFile(sessionId, file.path)
                 }}
-                className="ml-1 hidden rounded p-0.5 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] group-hover:inline-block"
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-[hsl(var(--muted-foreground))] opacity-0 transition-opacity hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] group-hover:opacity-100"
                 title="关闭文件"
               >
                 <X size={14} />

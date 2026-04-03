@@ -56,6 +56,17 @@ export function normalizeResource<T extends Record<string, unknown>>(raw: RawReg
   } as unknown as T
 }
 
+type PaginatedResponse<T> = { items: T[]; total: number }
+
+function extractItems<T>(response: unknown): T[] {
+  if (Array.isArray(response)) return response
+  if (response && typeof response === "object" && "items" in response) {
+    const paginated = response as PaginatedResponse<T>
+    return Array.isArray(paginated.items) ? paginated.items : []
+  }
+  return []
+}
+
 export function createResourceApi<T, R = T>(
   resourcePath: string,
   normalize?: (raw: R) => T,
@@ -63,12 +74,14 @@ export function createResourceApi<T, R = T>(
   return {
     list(init?: RequestInit): Promise<T[]> {
       if (normalize) {
-        return apiFetch<unknown>(`${REGISTRY_PREFIX}${resourcePath}`, init).then((items) => {
-          if (!Array.isArray(items)) return []
-          return items.map((item) => normalize(item as R))
+        return apiFetch<unknown>(`${REGISTRY_PREFIX}${resourcePath}`, init).then((response) => {
+          const items = extractItems<R>(response)
+          return items.map((item) => normalize(item))
         })
       }
-      return apiFetch<T[]>(`${REGISTRY_PREFIX}${resourcePath}`, init)
+      return apiFetch<unknown>(`${REGISTRY_PREFIX}${resourcePath}`, init).then(
+        (response) => extractItems<T>(response),
+      )
     },
     get(id: string, init?: RequestInit): Promise<T> {
       if (normalize) {
