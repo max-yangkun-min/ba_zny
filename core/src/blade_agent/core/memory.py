@@ -210,10 +210,10 @@ def detect_skill_from_messages(messages: list[dict[str, Any]]) -> str | None:
         - _MULTI_SKILL sentinel if multiple different skills were invoked
         - None if no skills were invoked
     """
-    # Map: tool_name -> argument key that holds the skill identifier
-    _SKILL_TOOL_KEYS = {
-        "Agent": "skill_id",
-        "GetSkillContent": "skill_name",
+    # Map: tool_name -> list of argument keys to check (first non-empty wins)
+    _SKILL_TOOL_KEYS: dict[str, list[str]] = {
+        "Agent": ["skill_id"],
+        "GetSkillContent": ["skill_name", "skill_id"],
     }
 
     skill_ids: set[str] = set()
@@ -222,14 +222,18 @@ def detect_skill_from_messages(messages: list[dict[str, Any]]) -> str | None:
             continue
         for tc in msg.get("tool_calls", []):
             fn = tc.get("function", {})
-            arg_key = _SKILL_TOOL_KEYS.get(fn.get("name", ""))
-            if not arg_key:
+            keys = _SKILL_TOOL_KEYS.get(fn.get("name", ""))
+            if not keys:
                 continue
             try:
                 args = json.loads(fn.get("arguments", "{}"))
             except (json.JSONDecodeError, TypeError):
                 continue
-            sid = args.get(arg_key, "")
+            sid = ""
+            for k in keys:
+                sid = args.get(k, "")
+                if sid:
+                    break
             if sid:
                 skill_ids.add(sid)
     if len(skill_ids) == 1:
