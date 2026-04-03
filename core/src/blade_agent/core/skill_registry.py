@@ -18,11 +18,24 @@ logger = logging.getLogger(__name__)
 
 # ==================== Skill Registry config ====================
 SKILL_REGISTRY_URL = os.environ.get("SKILL_REGISTRY_URL", "http://localhost:8765")
+_DISK_SEP = "____"
+
+
+def canonical_to_disk(canonical_id: str) -> str:
+    return canonical_id.replace("/", _DISK_SEP, 1)
+
+
+def disk_to_canonical(dir_name: str) -> str:
+    """Only convert the unambiguous four-underscore disk separator."""
+    if _DISK_SEP in dir_name:
+        return dir_name.replace(_DISK_SEP, "/", 1)
+    return dir_name
 
 
 class SkillMeta(BaseModel):
     """Lightweight skill metadata for planning."""
 
+    skill_id: str = ""
     name: str
     dir_name: str
     description: str
@@ -64,6 +77,21 @@ class SkillRegistry:
 
     def _scan(self) -> None:
         assert self._skills_path is not None
+
+        def register(alias: str, info: SkillMeta, *, conflict_label: str) -> None:
+            if not alias:
+                return
+            existing = self._skills.get(alias)
+            if existing is not None and id(existing) != id(info):
+                logger.warning(
+                    "%s conflict: '%s' from %s overwrites %s",
+                    conflict_label,
+                    alias,
+                    md_file,
+                    existing.md_path,
+                )
+            self._skills[alias] = info
+
         for md_file in sorted(self._skills_path.rglob("*.md")):
             # Versioned layout: <skill_dir>/versions/<ver>/SKILL.md
             # or: commands/<skill_dir>/versions/<ver>/COMMAND.md
@@ -82,7 +110,9 @@ class SkillRegistry:
 
             if md_file.name == "SKILL.md" or md_file.name == "COMMAND.md":
                 name, description, sandbox_type, agent = _extract_skill_attrs_from_content(content, dir_name)
+                skill_id = disk_to_canonical(dir_name)
                 info = SkillMeta(
+                    skill_id=skill_id,
                     name=name,
                     dir_name=dir_name,
                     description=description,
@@ -90,28 +120,16 @@ class SkillRegistry:
                     sandbox_type=sandbox_type,
                     agent=agent,
                 )
-                if name in self._skills:
-                    logger.warning(
-                        "Skill name conflict: '%s' from %s overwrites %s",
-                        name,
-                        md_file,
-                        self._skills[name].md_path,
-                    )
-                self._skills[name] = info
-                if dir_name != name:
-                    if dir_name in self._skills and id(self._skills[dir_name]) != id(info):
-                        logger.warning(
-                            "Skill alias conflict: '%s' from %s overwrites %s",
-                            dir_name,
-                            md_file,
-                            self._skills[dir_name].md_path,
-                        )
-                    self._skills[dir_name] = info
+                register(skill_id, info, conflict_label="Skill ID")
+                register(name, info, conflict_label="Skill name")
+                register(dir_name, info, conflict_label="Skill alias")
             else:
                 name, description, sandbox_type, agent = _extract_skill_attrs_from_content(content)
                 if not name:
                     continue
+                skill_id = disk_to_canonical(dir_name)
                 info = SkillMeta(
+                    skill_id=skill_id,
                     name=name,
                     dir_name=dir_name,
                     description=description,
@@ -119,30 +137,47 @@ class SkillRegistry:
                     sandbox_type=sandbox_type,
                     agent=agent,
                 )
-                if name in self._skills:
+                if self._resolve_name(name) is not None:
                     logger.warning(
                         "Skill name conflict: '%s' from %s skipped (kept %s)",
                         name,
                         md_file,
-                        self._skills[name].md_path,
+                        self.get(name).md_path,
                     )
                 else:
-                    self._skills[name] = info
+                    register(skill_id, info, conflict_label="Skill ID")
+                    register(name, info, conflict_label="Skill name")
+                    register(dir_name, info, conflict_label="Skill alias")
 
     @property
     def count(self) -> int:
         return len(set(id(v) for v in self._skills.values()))
 
+    def _resolve_name(self, name: str) -> str | None:
+        if name in self._skills:
+            return name
+        canonical = disk_to_canonical(name)
+        if canonical != name and canonical in self._skills:
+            return canonical
+        disk = canonical_to_disk(name)
+        if disk != name and disk in self._skills:
+            return disk
+        for candidate in self._id_candidates(name):
+            if candidate in self._skills:
+                return candidate
+        return None
+
     def has(self, name: str) -> bool:
-        return name in self._skills
+        return self._resolve_name(name) is not None
 
     def get(self, name: str) -> SkillMeta:
-        if name in self._skills:
-            return self._skills[name]
+        resolved = self._resolve_name(name)
+        if resolved is not None:
+            return self._skills[resolved]
         raise KeyError(f"Skill '{name}' not found. Available: {self.names()}")
 
     def names(self) -> list[str]:
-        return [s.name for s in self.all_unique()]
+        return [s.skill_id or s.name for s in self.all_unique()]
 
     def all_unique(self) -> list[SkillMeta]:
         """Return deduplicated list of skills."""
@@ -356,6 +391,7 @@ class SkillRegistry:
                         continue
                     results.append(
                         SkillMeta(
+                            skill_id=skill_id,
                             name=skill_id,
                             dir_name=skill_id,
                             description=item.get("description", ""),
@@ -372,11 +408,12 @@ class SkillRegistry:
         query_lower = query.lower()
         local_matches: list[SkillMeta] = []
         for s in self.all_unique():
-            if s.name in seen:
+            local_key = s.skill_id or s.name
+            if local_key in seen:
                 continue
             if query_lower in s.name.lower() or query_lower in s.description.lower():
                 local_matches.append(s)
-                seen.add(s.name)
+                seen.add(local_key)
         results = local_matches + results
 
         return results[:top_k]
@@ -435,7 +472,7 @@ class SkillRegistry:
                 raise RuntimeError(f"Download failed for all candidates of '{skill_name}'")
 
             # Extract into a temp location first, then move to canonical name
-            flat_name = skill_name.replace("/", "__")
+            flat_name = canonical_to_disk(skill_name)
             extract_dir = dest_dir / f".tmp_{flat_name}"
             extract_dir.mkdir(parents=True, exist_ok=True)
 
@@ -472,6 +509,7 @@ class SkillRegistry:
             content = final_md.read_text(encoding="utf-8")
             name, description, sandbox_type, agent = _extract_skill_attrs_from_content(content, skill_name)
             return SkillMeta(
+                skill_id=disk_to_canonical(flat_name),
                 name=name or skill_name,
                 dir_name=flat_name,
                 description=description,
@@ -491,24 +529,27 @@ class SkillRegistry:
         skill_name may contain '/' (e.g. 'agent_env/IT环境开通'); on disk
         we flatten it to 'agent_env__IT环境开通' to avoid nested dirs.
         """
-        flat_name = skill_name.replace("/", "__")
+        flat_name = canonical_to_disk(skill_name)
         dest_skill_dir = dest_dir / flat_name
-        # Check for cached SKILL.md or COMMAND.md
-        for md_name in ("SKILL.md", "COMMAND.md"):
-            dest_md = dest_skill_dir / md_name
-            if dest_md.exists():
-                content = dest_md.read_text(encoding="utf-8")
-                name, description, sandbox_type, agent = _extract_skill_attrs_from_content(content, skill_name)
-                return SkillMeta(
-                    name=name or skill_name,
-                    dir_name=flat_name,
-                    description=description,
-                    md_path=str(dest_md),
-                    sandbox_type=sandbox_type,
-                    agent=agent,
-                )
+        for candidate_dir_name in dict.fromkeys([flat_name, skill_name.replace("/", "__")]):
+            dest_skill_dir = dest_dir / candidate_dir_name
+            for md_name in ("SKILL.md", "COMMAND.md"):
+                dest_md = dest_skill_dir / md_name
+                if dest_md.exists():
+                    content = dest_md.read_text(encoding="utf-8")
+                    name, description, sandbox_type, agent = _extract_skill_attrs_from_content(content, skill_name)
+                    return SkillMeta(
+                        skill_id=disk_to_canonical(candidate_dir_name),
+                        name=name or skill_name,
+                        dir_name=candidate_dir_name,
+                        description=description,
+                        md_path=str(dest_md),
+                        sandbox_type=sandbox_type,
+                        agent=agent,
+                    )
 
-        # Local: copy entire skill directory
+        # Local: copy entire skill directory (always use canonical dest)
+        dest_skill_dir = dest_dir / flat_name
         if self.has(skill_name) and self._skills_path:
             meta = self.get(skill_name)
             src_dir = self._skills_path / meta.dir_name
@@ -518,6 +559,7 @@ class SkillRegistry:
                 shutil.copytree(src_dir, dest_skill_dir, dirs_exist_ok=True)
                 dest_md_path = dest_skill_dir / Path(meta.md_path).relative_to(src_dir)
                 return SkillMeta(
+                    skill_id=meta.skill_id or disk_to_canonical(flat_name),
                     name=meta.name,
                     dir_name=flat_name,
                     description=meta.description,

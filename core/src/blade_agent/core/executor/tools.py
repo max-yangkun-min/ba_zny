@@ -6,6 +6,8 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
+import re
 import shlex
 import uuid
 from pathlib import Path
@@ -15,7 +17,12 @@ import yaml
 
 from ..events import EventHandler, emit
 from ..sandbox import ReadResult, Sandbox
-from ..skill_registry import SkillRegistry
+from ..skill_registry import (
+    SkillRegistry,
+    _extract_skill_meta_from_content,
+    canonical_to_disk,
+    disk_to_canonical,
+)
 from ..tool_loader import ToolDef, ToolLoader
 from .background import BackgroundManager
 from .tasks import assign_step_ids, validate_plan_yaml
@@ -1124,7 +1131,7 @@ def make_planning_tools(
 
 def _find_skill_md_file(skill_dir: Path) -> Path | None:
     """Find skill.md or SKILL.md file in the skill directory."""
-    for name in ("skill.md", "SKILL.md"):
+    for name in ("skill.md", "SKILL.md", "COMMAND.md"):
         path = skill_dir / name
         if path.exists():
             return path
@@ -1160,80 +1167,214 @@ def _parse_skill_md_description(skill_md_path: Path) -> str:
     return ""
 
 
-def _get_local_develop_skills(sandbox_root: Path | None) -> list[dict[str, str]]:
-    """Scan .agent/skills/ for local_develop____ skills and extract metadata.
-
-    Returns a list of dicts with 'name' and 'description' keys.
-    local_develop____xxx directory is converted to local_develop/xxx.
-    Description is parsed from skill.md or SKILL.md.
-    """
-    skills = []
+def _get_all_session_skill_ids(sandbox_root: Path | None) -> list[str]:
+    """Scan .agent/skills/ and return canonical skill IDs."""
     if not sandbox_root:
-        return skills
+        return []
 
     skills_dir = sandbox_root / ".agent" / "skills"
     if not skills_dir.exists():
-        return skills
+        return []
+
+    skill_ids: list[str] = []
+    for dir_entry in skills_dir.iterdir():
+        if not dir_entry.is_dir():
+            continue
+        if _find_skill_md_file(dir_entry) is None:
+            continue
+        skill_ids.append(disk_to_canonical(dir_entry.name))
+    return skill_ids
+
+
+def _get_session_skill_meta(
+    skill_name: str, sandbox_root: Path | None
+) -> dict[str, str] | None:
+    """Read skill metadata/content from the current session skill directory."""
+    if not sandbox_root:
+        return None
+
+    skills_dir = sandbox_root / ".agent" / "skills"
+    if not skills_dir.exists():
+        return None
+
+    candidate_dirs = [canonical_to_disk(skill_name), skill_name.replace("/", "__"), skill_name]
+    for dir_name in dict.fromkeys(candidate_dirs):
+        skill_dir = skills_dir / dir_name
+        skill_md_path = _find_skill_md_file(skill_dir)
+        if not skill_md_path:
+            continue
+        try:
+            content = skill_md_path.read_text(encoding="utf-8")
+        except Exception as e:
+            logger.error("[GetSkillContent] Failed to read %s: %s", skill_md_path, e)
+            return None
+        description = _parse_skill_md_description(skill_md_path)
+        title = skill_name
+        try:
+            parsed_title, parsed_description = _extract_skill_meta_from_content(content, skill_name)
+            title = parsed_title or title
+            description = parsed_description or description
+        except Exception:
+            pass
+        return {
+            "skill_id": disk_to_canonical(skill_dir.name),
+            "title": title,
+            "description": description,
+            "content": content,
+        }
 
     for dir_entry in skills_dir.iterdir():
         if not dir_entry.is_dir():
             continue
-        if not dir_entry.name.startswith("local_develop____"):
-            continue
-
-        # Extract skill name by removing "local_develop____" prefix
-        skill_name_suffix = dir_entry.name[len("local_develop____") :]
-        display_name = f"local_develop/{skill_name_suffix}"
-
-        # Parse description from skill.md or SKILL.md
-        description = ""
         skill_md_path = _find_skill_md_file(dir_entry)
-        if skill_md_path:
-            description = _parse_skill_md_description(skill_md_path)
-
-        skills.append(
-            {
-                "name": display_name,
-                "description": description,
-            }
-        )
-
-    return skills
-
-
-def _get_local_develop_skill_content(
-    skill_name: str, sandbox_root: Path | None
-) -> dict[str, str] | None:
-    """Get content of a local_develop skill.
-
-    skill_name should be in format 'local_develop/xxx'.
-    Returns dict with 'name', 'description', 'content' keys, or None if not found.
-    """
-    if not skill_name.startswith("local_develop/") or not sandbox_root:
-        return None
-
-    skill_suffix = skill_name[len("local_develop/") :]
-    dir_name = f"local_develop____{skill_suffix}"
-    skill_dir = sandbox_root / ".agent" / "skills" / dir_name
-
-    if not skill_dir.exists():
-        return None
-
-    skill_md_path = _find_skill_md_file(skill_dir)
-    if not skill_md_path:
-        return None
-
-    try:
-        content = skill_md_path.read_text(encoding="utf-8")
+        if not skill_md_path:
+            continue
+        try:
+            content = skill_md_path.read_text(encoding="utf-8")
+        except Exception as e:
+            logger.error("[GetSkillContent] Failed to read %s: %s", skill_md_path, e)
+            continue
         description = _parse_skill_md_description(skill_md_path)
-        return {
-            "name": skill_name,
-            "description": description,
-            "content": content,
-        }
-    except Exception as e:
-        logger.error(f"[GetSkillContent] Failed to read {skill_md_path}: {e}")
+        title = disk_to_canonical(dir_entry.name)
+        try:
+            parsed_title, parsed_description = _extract_skill_meta_from_content(content, title)
+            title = parsed_title or title
+            description = parsed_description or description
+        except Exception:
+            pass
+        skill_id = disk_to_canonical(dir_entry.name)
+        if skill_name in {skill_id, title, dir_entry.name}:
+            return {
+                "skill_id": skill_id,
+                "title": title,
+                "description": description,
+                "content": content,
+            }
+    return None
+
+
+def _search_session_skills(query: str, sandbox_root: Path | None) -> list[dict[str, str]]:
+    """Search session-local skills by id/title/description."""
+    if not sandbox_root:
+        return []
+
+    skills_dir = sandbox_root / ".agent" / "skills"
+    if not skills_dir.exists():
+        return []
+
+    query_lower = query.lower()
+    results: list[dict[str, str]] = []
+    for dir_entry in skills_dir.iterdir():
+        if not dir_entry.is_dir():
+            continue
+        skill_md_path = _find_skill_md_file(dir_entry)
+        if not skill_md_path:
+            continue
+        try:
+            content = skill_md_path.read_text(encoding="utf-8")
+        except Exception:
+            continue
+        skill_id = disk_to_canonical(dir_entry.name)
+        title = skill_id
+        description = _parse_skill_md_description(skill_md_path)
+        try:
+            parsed_title, parsed_description = _extract_skill_meta_from_content(content, title)
+            title = parsed_title or title
+            description = parsed_description or description
+        except Exception:
+            pass
+        haystacks = (skill_id.lower(), title.lower(), description.lower())
+        if any(query_lower in haystack for haystack in haystacks):
+            results.append(
+                {
+                    "skill_id": skill_id,
+                    "title": title,
+                    "description": description[:100],
+                }
+            )
+    return results
+
+
+def _build_skill_tree(registry: SkillRegistry, skill_name: str) -> str | None:
+    """Build a numbered tree using canonical IDs, preferring sibling refs in the same org."""
+    try:
+        body = registry.get_body(skill_name)
+    except KeyError:
         return None
+
+    def extract_refs(md_body: str) -> list[str]:
+        seen: set[str] = set()
+        refs: list[str] = []
+        for match in re.finditer(r"\[\[([^\]]+)\]\]", md_body):
+            ref = match.group(1)
+            if ref not in seen:
+                seen.add(ref)
+                refs.append(ref)
+        return refs
+
+    def resolve_ref(current_skill_name: str, ref: str) -> str | None:
+        org_prefix = ""
+        if "/" in current_skill_name:
+            org_prefix = current_skill_name.split("/", 1)[0] + "/"
+        candidates: list[str] = []
+        if org_prefix and "/" not in ref:
+            candidates.append(f"{org_prefix}{ref}")
+        candidates.append(ref)
+        for candidate in candidates:
+            if registry.has(candidate):
+                meta = registry.get(candidate)
+                return meta.skill_id or disk_to_canonical(meta.dir_name)
+        return None
+
+    refs = extract_refs(body)
+    if not refs:
+        return None
+
+    lines: list[str] = []
+    expanded: set[str] = set()
+    max_depth = getattr(registry, "_MAX_TREE_DEPTH", 6)
+
+    def build_recursive(
+        current_skill_name: str,
+        current_refs: list[str],
+        prefix: str,
+        ancestors: set[str],
+        *,
+        depth: int,
+    ) -> None:
+        if depth > max_depth:
+            return
+        idx = 0
+        for ref in current_refs:
+            resolved = resolve_ref(current_skill_name, ref)
+            if resolved is None:
+                continue
+            idx += 1
+            num = f"{prefix}{idx}" if prefix else str(idx)
+            if resolved in ancestors:
+                lines.append(f"{num} {resolved} (循环引用)")
+                continue
+            if resolved in expanded:
+                lines.append(f"{num} {resolved} (已展开)")
+                continue
+            lines.append(f"{num} {resolved}")
+            expanded.add(resolved)
+            try:
+                child_body = registry.get_body(resolved)
+            except KeyError:
+                continue
+            child_refs = [child for child in extract_refs(child_body) if child != ref]
+            if child_refs:
+                build_recursive(
+                    resolved,
+                    child_refs,
+                    f"{num}.",
+                    ancestors | {resolved},
+                    depth=depth + 1,
+                )
+
+    build_recursive(skill_name, refs, "", set(), depth=1)
+    return "\n".join(lines) if lines else None
 
 
 def make_skill_search_tools(
@@ -1266,15 +1407,18 @@ def make_skill_search_tools(
             results = registry.search(query)
             results_list = [
                 {
-                    "name": s.name,
+                    "skill_id": s.skill_id or disk_to_canonical(s.dir_name),
+                    "title": s.name,
                     "description": s.description[:100],
                 }
                 for s in results
             ]
-
-            # Add local_develop skills from .agent/skills/
-            local_skills = _get_local_develop_skills(sandbox_root)
-            results_list.extend(local_skills)
+            seen_skill_ids = {item["skill_id"] for item in results_list}
+            for session_skill in _search_session_skills(query, sandbox_root):
+                if session_skill["skill_id"] in seen_skill_ids:
+                    continue
+                results_list.append(session_skill)
+                seen_skill_ids.add(session_skill["skill_id"])
 
             return json.dumps(results_list, ensure_ascii=False)
         except Exception as e:
@@ -1324,21 +1468,20 @@ def make_skill_search_tools(
         if not skill_name:
             return json.dumps({"error": "skill_name 参数必填"}, ensure_ascii=False)
         try:
-            # Check for local_develop skills first
-            local_skill = _get_local_develop_skill_content(skill_name, sandbox_root)
-            if local_skill:
-                return json.dumps(local_skill, ensure_ascii=False)
-
+            session_skill = _get_session_skill_meta(skill_name, sandbox_root)
+            if session_skill:
+                return json.dumps(session_skill, ensure_ascii=False)
             if registry.has(skill_name):
                 meta = registry.get(skill_name)
                 if meta.local:
                     content = registry.get_content(meta.name)
                     result = {
-                        "name": meta.name,
+                        "skill_id": meta.skill_id or disk_to_canonical(meta.dir_name),
+                        "title": meta.name,
                         "description": meta.description,
                         "content": content,
                     }
-                    skill_tree = registry.build_skill_tree(meta.name)
+                    skill_tree = _build_skill_tree(registry, meta.skill_id or meta.name)
                     if skill_tree:
                         result["skill_tree"] = skill_tree
                         result["skill_tree_note"] = _SKILL_TREE_NOTE
@@ -1355,12 +1498,20 @@ def make_skill_search_tools(
                     registry.get_body(skill_name, prefetched_content=content)
                     if downloaded.name != skill_name:
                         registry.get_body(downloaded.name, prefetched_content=content)
+                    if downloaded.skill_id and downloaded.skill_id not in {skill_name, downloaded.name}:
+                        registry.get_body(downloaded.skill_id, prefetched_content=content)
+                    local_path = str(dest_dir / downloaded.dir_name)
                     result = {
-                        "name": downloaded.name,
+                        "skill_id": downloaded.skill_id or disk_to_canonical(downloaded.dir_name),
+                        "title": downloaded.name,
                         "description": downloaded.description,
                         "content": content,
+                        "local_path": local_path,
+                        "message": f"技能已自动下载到本地: {local_path}",
                     }
-                    skill_tree = registry.build_skill_tree(skill_name)
+                    skill_tree = _build_skill_tree(
+                        registry, downloaded.skill_id or skill_name
+                    )
                     if skill_tree:
                         result["skill_tree"] = skill_tree
                         result["skill_tree_note"] = _SKILL_TREE_NOTE
@@ -1371,15 +1522,38 @@ def make_skill_search_tools(
             content = registry.fetch_remote_content(skill_name)
             if content:
                 registry.get_body(skill_name, prefetched_content=content)
-                result = {"name": skill_name, "content": content}
-                skill_tree = registry.build_skill_tree(skill_name)
+                result = {
+                    "skill_id": skill_name,
+                    "title": skill_name,
+                    "description": "",
+                    "content": content,
+                }
+                skill_tree = _build_skill_tree(registry, skill_name)
                 if skill_tree:
                     result["skill_tree"] = skill_tree
                     result["skill_tree_note"] = _SKILL_TREE_NOTE
                 _attach_skill_memories(result, skill_name)
                 return json.dumps(result, ensure_ascii=False)
+            all_local = sorted(
+                set(
+                    [s.skill_id or s.name for s in registry.all_unique()]
+                    + _get_all_session_skill_ids(sandbox_root)
+                )
+            )[:30]
+            if all_local:
+                return json.dumps(
+                    {
+                        "error": f"Skill '{skill_name}' not found",
+                        "available_skills": all_local,
+                    },
+                    ensure_ascii=False,
+                )
             return json.dumps(
-                {"error": f"Skill '{skill_name}' not found"}, ensure_ascii=False
+                {
+                    "error": f"Skill '{skill_name}' not found",
+                    "hint": "本地无可用技能，请使用 SearchSkills 搜索",
+                },
+                ensure_ascii=False,
             )
         except Exception as e:
             logger.error("[GetSkillContent] exception: %s", e)
@@ -1464,6 +1638,7 @@ def make_skill_tool_tools(
         """Resolve skill runtime info.
 
         查找顺序：session skills dir → skills_path（builtin）。
+        session 目录优先（支持用户覆盖 builtin skill 的场景）。
         只有两处都没有时才尝试从远程 registry 下载到 session。
         builtin skill 不会被复制到 session 目录，保留各自独立的 cache_key。
 
@@ -1471,7 +1646,7 @@ def make_skill_tool_tools(
         """
         dir_name = skill_id.replace("/", "__")
 
-        # 1. session skills dir（用户下载/修改的 skill）
+        # 1. session skills dir（用户下载/修改的 skill，覆盖 builtin）
         session_dir = session_skills_dir / dir_name
         if session_dir.exists() and (session_dir / "tools.py").exists():
             return _resolve_session_skill(skill_id, dir_name, session_dir)
@@ -1598,7 +1773,25 @@ def make_skill_tool_tools(
 
     def _resolve_and_load(skill_id: str) -> tuple[str, list[ToolDef]]:
         """Resolve skill to local dir and load its tools. Returns (dir_name, tool_defs)."""
-        dir_name, _skill_dir, _source_root, _cache_key, _sandbox_type = _resolve_skill_runtime(skill_id)
+        candidate_dirs = [canonical_to_disk(skill_id)]
+        legacy_dir = skill_id.replace("/", "__")
+        if legacy_dir not in candidate_dirs:
+            candidate_dirs.append(legacy_dir)
+        # Auto-resolve (copy local / download remote) if not already present
+        dir_name = next(
+            (candidate for candidate in candidate_dirs if (session_skills_dir / candidate).exists()),
+            candidate_dirs[0],
+        )
+        # 先查 session 和 builtin，都没有再 resolve（避免把 builtin 复制到 session）
+        has_session = any((session_skills_dir / c / "tools.py").exists() for c in candidate_dirs)
+        has_builtin = any((skills_path / c / "tools.py").exists() for c in candidate_dirs)
+        if not has_session and not has_builtin:
+            session_skills_dir.mkdir(parents=True, exist_ok=True)
+            registry.resolve_skill(skill_id, session_skills_dir)
+            dir_name = next(
+                (candidate for candidate in candidate_dirs if (session_skills_dir / candidate).exists()),
+                candidate_dirs[0],
+            )
         loader = _get_loader()
         return dir_name, loader.load_skill_tools(dir_name)
 

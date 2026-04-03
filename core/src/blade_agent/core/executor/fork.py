@@ -170,6 +170,7 @@ def make_fork_impl(
     mcp_registry: McpRegistry,
     skills_path: Path,
     sandbox: Sandbox,
+    local_skills_prompt: str = "",
     event_handler: EventHandler | None = None,
     session_id: str = "",
     session_path: str = "",
@@ -369,6 +370,8 @@ def make_fork_impl(
         t0 = time.monotonic()
         try:
             child_system = CHILD_SYSTEM_PROMPT
+            if local_skills_prompt:
+                child_system = f"{child_system}\n\n{local_skills_prompt}"
 
             # Inject memories for child agent:
             # - With skill_id: skill-scoped + general, trying both raw and canonical names

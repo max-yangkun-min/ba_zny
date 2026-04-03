@@ -51,6 +51,7 @@ from .session import ConversationLog, SessionIndex
 from .skill_registry import (
     SkillRegistry,
     _extract_skill_meta_from_content,
+    disk_to_canonical,
 )
 from .llm import chat_completion
 from .memory import (
@@ -109,7 +110,6 @@ _SESSION_TITLE_SYSTEM_PROMPT = (
     "只输出标题本身，不要解释，不要换行，不要引号，不要前缀。"
     "标题尽量控制在 25 个中文字符以内。"
 )
-_LOCAL_SKILLS_INJECTED_MARKER = "<!-- blade:local-skills-injected -->"
 _REMOTE_SKILLS_SEARCHED_MARKER = "<!-- blade:remote-skills-searched -->"
 
 
@@ -119,8 +119,8 @@ def _resolve_builtin_skills_dir() -> Path | None:
     return candidate if candidate.is_dir() else None
 
 
-def _copy_builtin_skills(session_dir: Path) -> None:
-    """Copy builtin skills into session's .agent/skills/ directory."""
+def _sync_builtin_skills(session_dir: Path) -> None:
+    """Sync builtin skills into session's .agent/skills/ directory."""
     import shutil
 
     builtin_dir = _resolve_builtin_skills_dir()
@@ -131,8 +131,9 @@ def _copy_builtin_skills(session_dir: Path) -> None:
     for entry in builtin_dir.iterdir():
         if entry.is_dir() and not entry.name.startswith("."):
             dest = target_dir / entry.name
-            if not dest.exists():
-                shutil.copytree(entry, dest)
+            if dest.exists():
+                shutil.rmtree(dest)
+            shutil.copytree(entry, dest)
 
 
 def _short_id() -> str:
@@ -268,12 +269,7 @@ def _append_message_reminder(message: object, reminder: str) -> object:
 
 
 def _has_marker_in_log(conversation_log: ConversationLog, marker: str) -> bool:
-    has_local_marker, has_remote_marker = _scan_markers_in_log(
-        conversation_log,
-        [_LOCAL_SKILLS_INJECTED_MARKER, _REMOTE_SKILLS_SEARCHED_MARKER],
-    )
-    if marker == _LOCAL_SKILLS_INJECTED_MARKER:
-        return has_local_marker
+    has_remote_marker = _scan_markers_in_log(conversation_log, [marker])
     if marker == _REMOTE_SKILLS_SEARCHED_MARKER:
         return has_remote_marker
     for entry in conversation_log.entries:
@@ -289,10 +285,8 @@ def _has_marker_in_log(conversation_log: ConversationLog, marker: str) -> bool:
 
 def _scan_markers_in_log(
     conversation_log: ConversationLog, markers: list[str]
-) -> tuple[bool, bool]:
-    scan_local = _LOCAL_SKILLS_INJECTED_MARKER in markers
+) -> bool:
     scan_remote = _REMOTE_SKILLS_SEARCHED_MARKER in markers
-    found_local = False
     found_remote = False
 
     for entry in conversation_log.entries:
@@ -302,37 +296,23 @@ def _scan_markers_in_log(
         resolved_message = conversation_log.resolve_message_content(message)
         content = _extract_message_text(resolved_message.get("content", ""))
 
-        if scan_local and not found_local and _LOCAL_SKILLS_INJECTED_MARKER in content:
-            found_local = True
         if scan_remote and not found_remote and _REMOTE_SKILLS_SEARCHED_MARKER in content:
             found_remote = True
 
-        if (not scan_local or found_local) and (not scan_remote or found_remote):
+        if not scan_remote or found_remote:
             break
 
-    return found_local, found_remote
+    return found_remote
 
 
-def _build_skills_reminder(
-    local_skills: list[dict],
-    remote_skills: list[dict],
-) -> str | None:
-    if not local_skills and not remote_skills:
+def _build_skills_reminder(remote_skills: list[dict]) -> str | None:
+    if not remote_skills:
         return None
 
     lines = [
         "<system-reminder>",
         "<skills>",
     ]
-
-    if local_skills:
-        lines.append(_LOCAL_SKILLS_INJECTED_MARKER)
-        for skill in local_skills:
-            name = escape(str(skill.get("name", "")).strip(), quote=True)
-            description = escape(str(skill.get("description", "")).strip(), quote=False)
-            lines.append(
-                f'  <skill name="{name}" source="local">{description}</skill>'
-            )
 
     if remote_skills:
         lines.append(_REMOTE_SKILLS_SEARCHED_MARKER)
@@ -351,8 +331,6 @@ def _build_skills_reminder(
                 "<instructions>",
             ]
         )
-        if local_skills:
-            lines.append("- local 技能已在本地，可直接使用")
         lines.extend(
             [
                 "- remote 技能需要先调用 GetSkillContent 下载到本地后再使用",
@@ -422,19 +400,84 @@ def _get_session_local_skills(session_dir: Path) -> list[dict[str, str]]:
         return []
 
     results: list[dict[str, str]] = []
-    seen_names: set[str] = set()
+    seen_skill_ids: set[str] = set()
     for child in sorted(skills_dir.iterdir(), key=lambda p: p.name):
         if not child.is_dir() or child.name.startswith("."):
             continue
         if not ((child / "SKILL.md").is_file() or (child / "COMMAND.md").is_file()):
             continue
 
-        name, description = _parse_session_skill_meta(child)
-        if name in seen_names:
+        title, description = _parse_session_skill_meta(child)
+        skill_id = disk_to_canonical(child.name)
+        if skill_id in seen_skill_ids:
             continue
-        seen_names.add(name)
-        results.append({"name": name, "description": description})
+        seen_skill_ids.add(skill_id)
+        results.append(
+            {
+                "skill_id": skill_id,
+                "title": title,
+                "description": description,
+                "path": f".agent/skills/{child.name}/",
+            }
+        )
     return results
+
+
+def _build_local_skills_prompt(session_dir: Path) -> str:
+    local_skills = _get_session_local_skills(session_dir)
+    if not local_skills:
+        return ""
+
+    lines = [
+        "<available_skills>",
+        "Use GetSkillContent(skill_id) to load a skill's full content when the task matches its description.",
+    ]
+    for skill in local_skills:
+        skill_id = escape(str(skill.get("skill_id", "")).strip(), quote=True)
+        path = escape(str(skill.get("path", "")).strip(), quote=True)
+        description = escape(str(skill.get("description", "")).strip(), quote=False)
+        lines.append(f'  <skill id="{skill_id}" path="{path}">{description}</skill>')
+    lines.append("</available_skills>")
+    return "\n".join(lines)
+
+
+_LEGACY_LOCAL_SKILLS_REMINDER_RE = re.compile(
+    r"\n*<system-reminder>\n(?:(?!</system-reminder>).)*?"
+    r"<!-- blade:local-skills-injected -->"
+    r"(?:(?!</system-reminder>).)*?</system-reminder>\n*",
+    re.DOTALL,
+)
+
+
+def _strip_legacy_local_skills_reminder(content: object) -> object:
+    if isinstance(content, str):
+        return _LEGACY_LOCAL_SKILLS_REMINDER_RE.sub("\n", content).strip()
+    if isinstance(content, list):
+        cleaned: list[dict] = []
+        for item in content:
+            if not isinstance(item, dict):
+                cleaned.append(item)
+                continue
+            if item.get("type") != "text":
+                cleaned.append(item)
+                continue
+            text = item.get("text")
+            if not isinstance(text, str):
+                cleaned.append(item)
+                continue
+            stripped = _LEGACY_LOCAL_SKILLS_REMINDER_RE.sub("\n", text).strip()
+            if stripped:
+                cleaned.append({**item, "text": stripped})
+        return cleaned
+    return content
+
+
+def _clean_legacy_local_skills_from_history(history: list[dict]) -> list[dict]:
+    for item in history:
+        if item.get("role") != "user":
+            continue
+        item["content"] = _strip_legacy_local_skills_reminder(item.get("content", ""))
+    return history
 
 
 def _session_skill_cache_key(skills_dir: Path) -> tuple[tuple[str, int, int], ...]:
@@ -814,7 +857,7 @@ class Engine:
         session_dir = self._workspace / session_id
         session_dir.mkdir(parents=True, exist_ok=True)
 
-        _copy_builtin_skills(session_dir)
+        _sync_builtin_skills(session_dir)
 
         self._index.create(session_id, intent, user_id=user_id)
 
@@ -851,19 +894,16 @@ class Engine:
         conv_log = ConversationLog(session_dir)
         conv_log.load()
 
+        _sync_builtin_skills(session_dir)
+
         # Rebuild history from log
-        history = conv_log.build_context()
+        history = _clean_legacy_local_skills_from_history(conv_log.build_context())
         message_preview = self._message_preview(message)
         should_generate_title = not history and not session_info.intent
 
         transformed_message = message
-        local_injected, remote_searched = _scan_markers_in_log(
-            conv_log, [_LOCAL_SKILLS_INJECTED_MARKER, _REMOTE_SKILLS_SEARCHED_MARKER]
-        )
-
-        local_skills: list[dict[str, str]] = []
-        if not local_injected:
-            local_skills = _get_session_local_skills(session_dir)
+        remote_searched = _scan_markers_in_log(conv_log, [_REMOTE_SKILLS_SEARCHED_MARKER])
+        local_skills_prompt = _build_local_skills_prompt(session_dir)
 
         remote_skills: list[dict[str, str]] = []
         if not remote_searched and _should_auto_search_skills(message):
@@ -883,7 +923,7 @@ class Engine:
                 if not skill.local
             ][:_AUTO_SKILL_SEARCH_RESULT_LIMIT]
 
-        reminder = _build_skills_reminder(local_skills, remote_skills)
+        reminder = _build_skills_reminder(remote_skills)
         if reminder:
             transformed_message = _append_message_reminder(message, reminder)
 
@@ -956,6 +996,8 @@ class Engine:
                         ] + content
                 # Use base system prompt (same as execution mode, without matched skills)
                 system_prompt = EXECUTOR_SYSTEM_PROMPT
+                if local_skills_prompt:
+                    system_prompt = f"{system_prompt}\n\n{local_skills_prompt}"
             else:
                 # Execution mode: full tool set
                 plan_file = sandbox.root / "PLAN.yaml"
@@ -979,6 +1021,7 @@ class Engine:
                     self._mcp_registry,
                     self._skills_path,
                     sandbox,
+                    local_skills_prompt=local_skills_prompt,
                     event_handler=self._event_handler,
                     session_id=session_id,
                     session_path=trace_prefix,
@@ -1036,6 +1079,8 @@ class Engine:
                 }
 
                 system_prompt = EXECUTOR_SYSTEM_PROMPT
+                if local_skills_prompt:
+                    system_prompt = f"{system_prompt}\n\n{local_skills_prompt}"
 
             # Inject general (non-skill) memories into system prompt
             if self._config.enable_memory:
@@ -1405,7 +1450,7 @@ class Engine:
 
             # Recreate skills directory and copy builtin skills
             skills_dir.mkdir(parents=True, exist_ok=True)
-            _copy_builtin_skills(session_dir)
+            _sync_builtin_skills(session_dir)
 
             # If source_session_id is provided, copy skills from source
             if source_session_id:
