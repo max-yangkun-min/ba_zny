@@ -84,6 +84,12 @@ class SkillAddResourceRequest(BaseModel):
     model_config = {"extra": "allow"}  # Allow additional fields like 'driver'
 
 
+class SkillDeleteResourceRequest(BaseModel):
+    type: str
+    subtype: str
+    id: str
+
+
 def _get_owned_session(engine, session_id: str, user_id: str):
     get_session_info = getattr(engine, "get_session_info", None)
     session = (
@@ -430,6 +436,46 @@ def skill_add_resource(
         raise HTTPException(400, str(e)) from e
     except Exception as e:
         raise HTTPException(500, f"Failed to add resource: {str(e)}") from e
+
+
+@router.post("/{session_id}/skill-delete-resource")
+def skill_delete_resource(
+    session_id: str,
+    body: SkillDeleteResourceRequest,
+    user_id: str = Depends(get_current_user_id),
+) -> dict:
+    """Delete a resource from a skill."""
+    from blade_agent.core.skill_info import delete_skill_resource
+
+    engine = get_engine()
+    sandbox = engine.get_session_sandbox(session_id).resolve()
+    skill_data_dir = sandbox / "skill_data"
+
+    session = engine.get_session(session_id)
+    if not session:
+        raise HTTPException(404, "Session not found")
+    if session.user_id != user_id:
+        raise HTTPException(403, "Access denied")
+
+    if not skill_data_dir.exists() or not skill_data_dir.is_dir():
+        raise HTTPException(400, "skill_data directory not found in session")
+
+    try:
+        result = delete_skill_resource(
+            skill_data_dir,
+            resource_type=body.type,
+            subtype=body.subtype,
+            resource_id=body.id,
+        )
+        if result["success"]:
+            return result
+        raise HTTPException(404 if result.get("not_found") else 400, result["message"])
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(500, f"Failed to delete resource: {str(e)}") from e
 
 
 @router.post("/{session_id}/create-skill-test-session")

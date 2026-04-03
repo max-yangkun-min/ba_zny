@@ -8,9 +8,10 @@ import {
   useUiStore,
 } from "@agent/core"
 import { extractLatestPlanMessages } from "@agent/core/plan"
-import { FileText, PanelRightOpen } from "lucide-react"
+import { FileText, GitBranch, PanelRightOpen, TestTube2 } from "lucide-react"
 import type { ComponentType } from "react"
 import { Suspense, lazy, useCallback, useMemo } from "react"
+import { SkillExistingResources } from "../skill-editor/SkillExistingResources"
 
 const EMPTY_MESSAGES: never[] = []
 
@@ -38,23 +39,39 @@ function TabBar(
     setTab: (tab: ActiveRightTab) => void
   },
 ) {
+  const tabIcons: Partial<Record<string, typeof FileText>> = {
+    situation: GitBranch,
+    "text-editor": FileText,
+    visualization: GitBranch,
+    "skill-test": TestTube2,
+  }
+
   return (
-    <div className="flex border-b border-[hsl(var(--border))] bg-black/40 px-3">
+    <div className="bg-black/30 px-4 py-3">
+      <div className="mx-auto flex w-fit items-center gap-1 rounded-xl border border-[hsl(var(--border))] bg-black/65 p-1 shadow-[0_12px_30px_-24px_rgba(0,0,0,0.8)]">
       {tabs.map(([id, label]) => (
-        <button
-          key={id}
-          type="button"
-          onClick={() => setTab(id as ActiveRightTab)}
-          className={`relative px-3 py-2.5 text-xs font-medium transition-colors ${
-            tab === id
-              ? "text-[hsl(var(--foreground))]"
-              : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
-          }`}
-        >
-          {label}
-          {tab === id && <span className="absolute inset-x-2 bottom-0 h-px bg-emerald-400" />}
-        </button>
+        (() => {
+          const Icon = tabIcons[id] ?? FileText
+          const isActive = tab === id
+
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTab(id as ActiveRightTab)}
+              className={`flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition-all ${
+                isActive
+                  ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-[0_8px_20px_-16px_rgba(255,255,255,0.45)]"
+                  : "text-[hsl(var(--muted-foreground))] hover:bg-white/5 hover:text-[hsl(var(--foreground))]"
+              }`}
+            >
+              <Icon size={14} className={isActive ? "text-[hsl(var(--foreground))]" : "text-[hsl(var(--muted-foreground))]"} />
+              <span>{label}</span>
+            </button>
+          )
+        })()
       ))}
+      </div>
     </div>
   )
 }
@@ -127,6 +144,7 @@ export function SkillCreatorPanel() {
           />
         )}
       </div>
+      {activeSessionId && effectiveTab !== "skill-test" ? <SkillExistingResources sessionId={activeSessionId} /> : null}
     </div>
   )
 }
