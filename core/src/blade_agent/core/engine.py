@@ -513,7 +513,7 @@ class Engine:
         sandbox_provider_factory: SandboxProviderFactory | None = None,
     ) -> None:
         self._skills_path = Path(skills_path)
-        self._workspace = Path(workspace_path)
+        self._workspace = Path(workspace_path).resolve()
         self._config = config
         self._event_handler = event_handler
         self._exclude_child_tools = exclude_child_tools
