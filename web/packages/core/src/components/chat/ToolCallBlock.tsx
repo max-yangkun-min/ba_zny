@@ -5,7 +5,11 @@ import { cn } from "../../lib/utils"
 import type { ToolCallInfo } from "../../schemas/message"
 import { useSessionStore } from "../../stores/session-store"
 import { useUiStore } from "../../stores/ui-store"
-import { AskUserQuestionBlock, parseAskUserQuestion } from "./AskUserQuestionBlock"
+import {
+  AskUserQuestionBlock,
+  type AskUserAnswerData,
+  parseAskUserQuestion,
+} from "./AskUserQuestionBlock"
 import {
   extractToolFilePath,
   getToolDisplayLabel,
@@ -68,9 +72,11 @@ function FilePathLink({ filePath, sessionId }: { filePath: string; sessionId?: s
 
 interface Props {
   toolCall: ToolCallInfo
-  onAnswer?: (answer: string) => void
+  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
   answered?: boolean
+  answerData?: AskUserAnswerData
   sessionId?: string
+  sessionStatus?: string
   level?: 1 | 2
 }
 
@@ -78,7 +84,9 @@ export function ToolCallBlock({
   toolCall,
   onAnswer,
   answered,
+  answerData,
   sessionId: providedSessionId,
+  sessionStatus,
   level = 1,
 }: Props) {
   const [expanded, setExpanded] = useState(toolCall.status === "error")
@@ -88,8 +96,17 @@ export function ToolCallBlock({
   // Special rendering for AskUserQuestion
   if (toolCall.name === "AskUserQuestion" && toolCall.result) {
     const askData = parseAskUserQuestion(toolCall.result)
-    if (askData && onAnswer) {
-      return <AskUserQuestionBlock data={askData} answered={!!answered} onAnswer={onAnswer} />
+    if (askData && onAnswer && sessionStatus) {
+      return (
+        <AskUserQuestionBlock
+          data={askData}
+          answered={!!answered || !!answerData}
+          toolCallId={toolCall.id}
+          sessionStatus={sessionStatus}
+          answerData={answerData}
+          onAnswer={onAnswer}
+        />
+      )
     }
   }
 

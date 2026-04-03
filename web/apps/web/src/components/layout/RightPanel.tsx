@@ -139,8 +139,8 @@ function PlanPanel({ sessionId }: { sessionId: string }) {
   const planMessages = useMemo(() => extractLatestPlanMessages(messages), [messages])
   const allSkillNames = useMemo(() => allSkills.map((skill) => skill.name), [allSkills])
   const onAnswer = useCallback(
-    (message: string) => {
-      getSocket().send(sessionId, message, mode)
+    (message: string, toolCallId: string, answerData: Record<string, unknown>) => {
+      getSocket().send(sessionId, message, mode, { tool_call_id: toolCallId, ...answerData })
     },
     [mode, sessionId],
   )

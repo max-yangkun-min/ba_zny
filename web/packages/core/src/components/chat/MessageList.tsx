@@ -6,6 +6,7 @@ import type { ChatMessage } from "../../schemas/message"
 import { useChatStore } from "../../stores/chat-store"
 import { PlanSummaryCard } from "../plan/PlanSummaryCard"
 import { extractLatestPlanMessages } from "../plan/extract-plan-messages"
+import type { AskUserAnswerData } from "./AskUserQuestionBlock"
 import { AssistantTurnBlock } from "./AssistantTurnBlock"
 import {
   ErrorMessageBlock,
@@ -26,7 +27,7 @@ interface Props {
   streamingReasoning?: string
   streamingLoopName?: string
   isStreaming: boolean
-  onAnswer?: (answer: string) => void
+  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
   sessionStatus?: string
   onConfirmPlan?: (action: "execute" | "revise", text?: string) => void
 }
@@ -43,6 +44,7 @@ export function MessageList({
   onConfirmPlan,
 }: Props) {
   const agentLoops = useChatStore((state) => state.agentLoops[sessionId])
+  const askAnswers = useChatStore((state) => state.askAnswers[sessionId])
   const agentLoopNameSet = useMemo(() => new Set(Object.keys(agentLoops ?? {})), [agentLoops])
 
   const renderBlocks = useMemo(() => {
@@ -160,6 +162,7 @@ export function MessageList({
                       sessionId={sessionId}
                       messages={block.messages}
                       isStreaming={block.isStreaming}
+                      askAnswers={askAnswers}
                       onAnswer={onAnswer}
                       sessionStatus={sessionStatus}
                     />
@@ -214,4 +217,3 @@ function PlanningDivider({ kind }: { kind: "planning_enter" | "planning_exit" })
     </div>
   )
 }
-

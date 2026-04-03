@@ -13,8 +13,8 @@ export function useChat(sessionId: string) {
   const streamingLoopName = useChatStore((s) => s.streamingLoopName[sessionId] ?? "root")
 
   const send = useCallback(
-    (msg: MessageContent, mode?: string) => {
-      getSocket().send(sessionId, msg, mode)
+    (msg: MessageContent, mode?: string, askuserAnswer?: Record<string, unknown>) => {
+      getSocket().send(sessionId, msg, mode, askuserAnswer)
     },
     [sessionId],
   )

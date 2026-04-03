@@ -8,6 +8,7 @@ import { Reasoning, ReasoningContent, ReasoningTrigger } from "../ai-elements/re
 import { CardContext, type CardContextValue } from "../card/CardContext"
 import { MarkdownContent } from "../markdown/MarkdownContent"
 import { AgentLoopBlock } from "./AgentLoopBlock"
+import type { AskUserAnswerData } from "./AskUserQuestionBlock"
 import { ToolCallBlock } from "./ToolCallBlock"
 import {
   type ToolSummaryTag,
@@ -22,7 +23,8 @@ interface Props {
   sessionId: string
   messages: ChatMessage[]
   isStreaming?: boolean
-  onAnswer?: (answer: string) => void
+  askAnswers?: Record<string, AskUserAnswerData>
+  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
   sessionStatus?: string
   level?: 1 | 2
   forceExpanded?: boolean
@@ -32,6 +34,7 @@ export function AssistantTurnBlock({
   sessionId,
   messages,
   isStreaming = false,
+  askAnswers,
   onAnswer,
   sessionStatus,
   level = 1,
@@ -100,9 +103,11 @@ export function AssistantTurnBlock({
                   <ToolCallBlock
                     key={toolCall.id}
                     toolCall={toolCall}
+                    answerData={askAnswers?.[toolCall.id]}
                     onAnswer={onAnswer}
                     answered={sessionStatus !== "waiting_for_input"}
                     sessionId={sessionId}
+                    sessionStatus={sessionStatus}
                     level={level}
                   />
                 ),

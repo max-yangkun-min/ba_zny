@@ -514,16 +514,36 @@ class AgentSocket {
     }
   }
 
-  send(sessionId: string, message: MessageContent, mode?: string) {
+  send(
+    sessionId: string,
+    message: MessageContent,
+    mode?: string,
+    askuserAnswer?: Record<string, unknown>,
+  ) {
     useChatStore.getState().addUserMessage(sessionId, message)
     useChatStore.getState().setStreaming(sessionId, true)
+    // Optimistically update askAnswers so live multi-turn AskUserQuestion
+    // sessions keep previously answered cards in answered state.
+    if (askuserAnswer && typeof askuserAnswer.tool_call_id === "string") {
+      const { tool_call_id, ...rest } = askuserAnswer
+      const current = useChatStore.getState().askAnswers[sessionId] ?? {}
+      useChatStore.getState().setAskAnswers(sessionId, {
+        ...current,
+        [tool_call_id]: rest as { selections: Record<number, number[]>; custom: Record<number, string> },
+      })
+    }
     useRuntimeStore.getState().addEvent(sessionId, {
       type: "chat:start",
       title: "User prompt sent",
       status: "running",
       detail: contentPreview(message),
     })
-    this.socket.emit("chat:send", { session_id: sessionId, message, mode })
+    this.socket.emit("chat:send", {
+      session_id: sessionId,
+      message,
+      mode,
+      askuser_answer: askuserAnswer,
+    })
   }
 
   stop(sessionId: string) {

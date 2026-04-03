@@ -19,6 +19,7 @@ class EntryKind(str, Enum):
     PLANNING_EXIT = "planning_exit"
     PLANNING_SUMMARY = "planning_summary"
     ARTIFACT = "artifact"
+    ASK_USER_ANSWER = "ask_user_answer"
     COMPACTION = "compaction"
     REWIND_MARKER = "rewind_marker"
     SESSION_HEADER = "session_header"
@@ -55,6 +56,11 @@ class ArtifactEntry(_EntryBase):
     data: dict[str, Any]  # {file_path, content_type, title, content}
 
 
+class AskUserAnswerEntry(_EntryBase):
+    kind: Literal[EntryKind.ASK_USER_ANSWER] = EntryKind.ASK_USER_ANSWER
+    data: dict[str, Any]
+
+
 class CompactionEntry(_EntryBase):
     kind: Literal[EntryKind.COMPACTION] = EntryKind.COMPACTION
     message: dict[str, Any]  # {role: "user", content: "<summary>..."}
@@ -89,6 +95,7 @@ Entry = Annotated[
         PlanningExitEntry,
         PlanningSummaryEntry,
         ArtifactEntry,
+        AskUserAnswerEntry,
         CompactionEntry,
         RewindMarkerEntry,
         SessionHeaderEntry,
@@ -109,6 +116,7 @@ UI_VISIBLE_KINDS = frozenset(
         EntryKind.PLANNING_EXIT,
         EntryKind.PLANNING_SUMMARY,
         EntryKind.ARTIFACT,
+        EntryKind.ASK_USER_ANSWER,
         EntryKind.COMPACTION,
     }
 )

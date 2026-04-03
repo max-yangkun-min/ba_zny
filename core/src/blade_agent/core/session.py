@@ -599,6 +599,7 @@ class ConversationLog:
                 EntryKind.PLANNING_ENTER,
                 EntryKind.PLANNING_EXIT,
                 EntryKind.ARTIFACT,
+                EntryKind.ASK_USER_ANSWER,
             ):
                 base["data"] = entry.get("data", {})
             entries_out.append(base)

@@ -7,6 +7,7 @@ import type { SessionInfo, SessionStatus } from "../schemas/session"
 import { type AgentLoopInfo, setChatStoreSessionAccessor, useChatStore } from "./chat-store"
 import { useTaskStore } from "./task-store"
 import { useUiStore } from "./ui-store"
+import type { AskUserAnswerData } from "../components/chat/AskUserQuestionBlock"
 
 export type SessionMode = "planning" | "executing"
 const DEFAULT_SESSION_MODE: SessionMode = "executing"
@@ -140,11 +141,41 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
     sessionsApi.getSessionMessages(id).then((rawMsgs) => {
       const PLANNING_KINDS = new Set(["planning_enter", "planning_exit"])
       const HIDDEN_KINDS = new Set(["planning_summary"])
+      const askAnswers = Object.fromEntries(
+        rawMsgs
+          .filter((m) => (m as Record<string, unknown>).kind === "ask_user_answer")
+          .flatMap((m) => {
+            const data = (m as Record<string, unknown>).data as Record<string, unknown> | undefined
+            if (!data) {
+              return []
+            }
+            const toolCallId = data?.tool_call_id
+            if (typeof toolCallId !== "string") {
+              return []
+            }
+            return [
+              [
+                toolCallId,
+                {
+                  selections:
+                    typeof data.selections === "object" && data.selections != null
+                      ? (data.selections as AskUserAnswerData["selections"])
+                      : {},
+                  custom:
+                    typeof data.custom === "object" && data.custom != null
+                      ? (data.custom as AskUserAnswerData["custom"])
+                      : {},
+                } satisfies AskUserAnswerData,
+              ],
+            ]
+          }),
+      )
       const messages = rawMsgs
         .filter((m) => {
           const kind = (m as Record<string, unknown>).kind as string | undefined
           // Hide internal entries like planning_summary
           if (HIDDEN_KINDS.has(kind ?? "")) return false
+          if (kind === "ask_user_answer") return false
           // Keep planning marker entries; filter out tool messages
           if (PLANNING_KINDS.has(kind ?? "")) return true
           if (
@@ -269,9 +300,11 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
         })
         // Only apply if history is non-empty (e.g. resumed session)
         if (messages.length > 0) {
+          useChatStore.getState().setAskAnswers(id, askAnswers)
           useChatStore.getState().setMessages(id, messages)
         }
       } else {
+        useChatStore.getState().setAskAnswers(id, askAnswers)
         useChatStore.getState().setMessages(id, messages)
       }
 

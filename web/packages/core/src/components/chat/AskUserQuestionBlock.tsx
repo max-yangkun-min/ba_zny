@@ -1,5 +1,5 @@
-import { Check, MessageSquareMore } from "lucide-react"
-import { useState } from "react"
+import { Check, Loader2, MessageSquareMore } from "lucide-react"
+import { useEffect, useMemo, useState } from "react"
 import { cn } from "../../lib/utils"
 
 interface OptionItem {
@@ -17,20 +17,76 @@ interface AskUserQuestionData {
   questions: QuestionItem[]
 }
 
+export type AskUserAnswerData = {
+  selections: Record<number, number[]>
+  custom: Record<number, string>
+}
+
 interface Props {
   data: AskUserQuestionData
   answered: boolean
-  onAnswer: (answer: string) => void
+  toolCallId: string
+  sessionStatus: string
+  answerData?: AskUserAnswerData | undefined
+  onAnswer: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
 }
 
-export function AskUserQuestionBlock({ data, answered, onAnswer }: Props) {
+export function AskUserQuestionBlock({
+  data,
+  answered,
+  toolCallId,
+  sessionStatus,
+  answerData,
+  onAnswer,
+}: Props) {
   // Per-question state: selected option indices or custom text
   const [selections, setSelections] = useState<Map<number, Set<number>>>(new Map())
   const [customTexts, setCustomTexts] = useState<Map<number, string>>(new Map())
   const [usingCustom, setUsingCustom] = useState<Set<number>>(new Set())
+  const [submitted, setSubmitted] = useState(false)
+
+  useEffect(() => {
+    if (sessionStatus === "failed" || sessionStatus === "interrupted") {
+      setSubmitted(false)
+    }
+  }, [sessionStatus])
+
+  const displayAnswerState = useMemo(() => {
+    if (!(answered && answerData)) {
+      return {
+        selections,
+        customTexts,
+        usingCustom,
+      }
+    }
+
+    const nextSelections = new Map<number, Set<number>>()
+    const nextCustomTexts = new Map<number, string>()
+    const nextUsingCustom = new Set<number>()
+
+    for (const [questionKey, optionIndexes] of Object.entries(answerData.selections)) {
+      nextSelections.set(Number(questionKey), new Set(optionIndexes))
+    }
+
+    for (const [questionKey, text] of Object.entries(answerData.custom)) {
+      const qIdx = Number(questionKey)
+      nextCustomTexts.set(qIdx, text)
+      nextUsingCustom.add(qIdx)
+    }
+
+    return {
+      selections: nextSelections,
+      customTexts: nextCustomTexts,
+      usingCustom: nextUsingCustom,
+    }
+  }, [answerData, answered, customTexts, selections, usingCustom])
+
+  const displaySelections = displayAnswerState.selections
+  const displayCustomTexts = displayAnswerState.customTexts
+  const displayUsingCustom = displayAnswerState.usingCustom
 
   const toggleOption = (qIdx: number, optIdx: number, multi: boolean) => {
-    if (answered) return
+    if (answered || submitted) return
     setSelections((prev) => {
       const next = new Map(prev)
       const current = new Set(next.get(qIdx) ?? [])
@@ -53,7 +109,7 @@ export function AskUserQuestionBlock({ data, answered, onAnswer }: Props) {
   }
 
   const handleCustomFocus = (qIdx: number) => {
-    if (answered) return
+    if (answered || submitted) return
     setSelections((prev) => {
       const next = new Map(prev)
       next.delete(qIdx)
@@ -63,6 +119,7 @@ export function AskUserQuestionBlock({ data, answered, onAnswer }: Props) {
   }
 
   const setCustomText = (qIdx: number, text: string) => {
+    if (answered || submitted) return
     setCustomTexts((prev) => new Map(prev).set(qIdx, text))
   }
 
@@ -83,10 +140,26 @@ export function AskUserQuestionBlock({ data, answered, onAnswer }: Props) {
   const allAnswered = data.questions.every((_, i) => getAnswer(i) !== null)
 
   const handleSubmit = () => {
-    if (answered || !allAnswered) return
+    if (answered || submitted || !allAnswered) return
+
+    const nextAnswerData: AskUserAnswerData = {
+      selections: Object.fromEntries(
+        Array.from(selections.entries()).map(([qIdx, optionIndexes]) => [
+          qIdx,
+          Array.from(optionIndexes).sort((a, b) => a - b),
+        ]),
+      ) as Record<number, number[]>,
+      custom: Object.fromEntries(
+        Array.from(usingCustom)
+          .map((qIdx) => [qIdx, (customTexts.get(qIdx) ?? "").trim()] as const)
+          .filter(([, text]) => text.length > 0),
+      ) as Record<number, string>,
+    }
+
     const parts = data.questions.map((q, i) => `- ${q.question} -> ${getAnswer(i)}`)
     const text = `关于需要确认的问题，用户的回答如下：\n${parts.join("\n")}`
-    onAnswer(text)
+    setSubmitted(true)
+    onAnswer(text, toolCallId, nextAnswerData)
   }
 
   return (
@@ -97,16 +170,16 @@ export function AskUserQuestionBlock({ data, answered, onAnswer }: Props) {
           question={q}
           qIdx={qIdx}
           answered={answered}
-          selected={selections.get(qIdx) ?? new Set()}
-          isCustom={usingCustom.has(qIdx)}
-          customText={customTexts.get(qIdx) ?? ""}
+          selected={displaySelections.get(qIdx) ?? new Set()}
+          isCustom={displayUsingCustom.has(qIdx)}
+          customText={displayCustomTexts.get(qIdx) ?? ""}
           onToggle={toggleOption}
           onCustomFocus={handleCustomFocus}
           onCustomChange={setCustomText}
         />
       ))}
 
-      {!answered && (
+      {!answered && !submitted && (
         <button
           type="button"
           onClick={handleSubmit}
@@ -114,6 +187,17 @@ export function AskUserQuestionBlock({ data, answered, onAnswer }: Props) {
           className="w-full rounded-lg bg-[hsl(var(--primary))] px-4 py-2 text-xs font-semibold text-[hsl(var(--primary-foreground))] transition-opacity disabled:opacity-25 hover:opacity-90"
         >
           确认
+        </button>
+      )}
+
+      {submitted && !answered && (
+        <button
+          type="button"
+          disabled
+          className="flex w-full items-center justify-center gap-2 rounded-lg bg-[hsl(var(--primary))] px-4 py-2 text-xs font-semibold text-[hsl(var(--primary-foreground))] opacity-80"
+        >
+          <Loader2 size={14} className="animate-spin" />
+          确认中
         </button>
       )}
     </div>

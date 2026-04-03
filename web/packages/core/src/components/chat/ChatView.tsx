@@ -43,7 +43,9 @@ export function ChatView({ sessionId }: { sessionId: string }) {
         streamingReasoning={streamingReasoning}
         streamingLoopName={streamingLoopName}
         isStreaming={isStreaming}
-        onAnswer={(msg) => send(msg, mode)}
+        onAnswer={(msg, toolCallId, answerData) =>
+          send(msg, mode, { tool_call_id: toolCallId, ...answerData })
+        }
         sessionStatus={sessionStatus}
         onConfirmPlan={onConfirmPlan}
       />

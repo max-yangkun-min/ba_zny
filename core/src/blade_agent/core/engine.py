@@ -27,6 +27,7 @@ from .executor.tasks import (
     validate_plan_yaml,
 )
 from .entries import (
+    AskUserAnswerEntry,
     PlanningEnterEntry,
     PlanningExitEntry,
     PlanningSummaryEntry,
@@ -849,7 +850,12 @@ class Engine:
             return " ".join(parts).strip()
         return str(message)
 
-    async def chat(self, session_id: str, message: object) -> str:
+    async def chat(
+        self,
+        session_id: str,
+        message: object,
+        askuser_answer: dict | None = None,
+    ) -> str:
         """Send a message to an existing session and get a response."""
         session_info = self._index.get(session_id)
         if not session_info:
@@ -893,6 +899,16 @@ class Engine:
             transformed_message = _append_message_reminder(message, reminder)
 
         interaction_start = len(conv_log.entries)
+
+        if askuser_answer is not None:
+            conv_log.append_entry(
+                AskUserAnswerEntry(
+                    id="",
+                    parent_id=None,
+                    timestamp=_now(),
+                    data=askuser_answer,
+                )
+            )
 
         # Append user message
         user_msg = {"role": "user", "content": transformed_message}

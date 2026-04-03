@@ -97,6 +97,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
     async def chat_send(sid: str, data: dict[str, Any]) -> None:
         session_id = data.get("session_id", "")
         message = data.get("message", "")
+        askuser_answer = data.get("askuser_answer")
         mode = data.get("mode")  # optional: "planning" | "executing"
         if not session_id or message in ("", None, []):
             await sio.emit(
@@ -146,7 +147,11 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 elif mode == "executing" and current_mode == "planning":
                     await engine.exit_planning_mode(session_id)
 
-                await engine.chat(session_id, message)
+                await engine.chat(
+                    session_id,
+                    message,
+                    askuser_answer=askuser_answer if isinstance(askuser_answer, dict) else None,
+                )
                 pending_title = engine.take_pending_session_title(session_id)
                 pending_memory = engine.take_pending_memory_extraction(session_id)
             except Exception as e:

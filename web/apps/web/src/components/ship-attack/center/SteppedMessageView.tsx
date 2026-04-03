@@ -22,7 +22,7 @@ interface Props {
   streamingReasoning?: string
   streamingLoopName?: string
   isStreaming: boolean
-  onAnswer?: (answer: string) => void
+  onAnswer?: (answer: string, toolCallId: string, answerData: Record<string, unknown>) => void
   sessionStatus?: string
 }
 
@@ -296,7 +296,7 @@ function LoopGroup({
   loopName: string
   messages: ChatMessage[]
   isStreaming?: boolean
-  onAnswer?: (answer: string) => void
+  onAnswer?: (answer: string, toolCallId: string, answerData: Record<string, unknown>) => void
   sessionStatus?: string
 }) {
   const [open, setOpen] = useState(

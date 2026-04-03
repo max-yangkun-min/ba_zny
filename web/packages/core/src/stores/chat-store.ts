@@ -1,4 +1,5 @@
 import { create } from "zustand"
+import type { AskUserAnswerData } from "../components/chat/AskUserQuestionBlock"
 import { normalizeMessageContent } from "../lib/chat"
 import { inferToolStatus } from "../schemas/message"
 import type { ChatMessage, MessageContent, ToolCallInfo } from "../schemas/message"
@@ -44,6 +45,7 @@ export interface AgentLoopInfo {
 
 interface ChatState {
   messages: Record<string, MsgInternal[]>
+  askAnswers: Record<string, Record<string, AskUserAnswerData>>
   isStreaming: Record<string, boolean>
   streamingText: Record<string, string>
   streamingReasoning: Record<string, string>
@@ -73,6 +75,7 @@ interface ChatState {
   markFailed: (sessionId: string) => void
   setStreaming: (sessionId: string, streaming: boolean) => void
   setMessages: (sessionId: string, msgs: ChatMessage[]) => void
+  setAskAnswers: (sessionId: string, answers: Record<string, AskUserAnswerData>) => void
   addPlanningMarker: (sessionId: string, kind: "planning_enter" | "planning_exit") => void
   clearMessages: (sessionId: string) => void
   registerAgentLoop: (sessionId: string, loopName: string, info: AgentLoopInfo) => void
@@ -94,6 +97,7 @@ function withMsgs(state: ChatState, sessionId: string, msgs: MsgInternal[]): Par
 
 export const useChatStore = create<ChatState>()((set) => ({
   messages: {},
+  askAnswers: {},
   isStreaming: {},
   streamingText: {},
   streamingReasoning: {},
@@ -378,6 +382,15 @@ export const useChatStore = create<ChatState>()((set) => ({
     )
   },
 
+  setAskAnswers: (sessionId, answers) => {
+    set((state) => ({
+      askAnswers: {
+        ...state.askAnswers,
+        [sessionId]: answers,
+      },
+    }))
+  },
+
   addPlanningMarker: (sessionId, kind) => {
     if (kind === "planning_enter" && _getActiveSessionId?.() === sessionId) {
       const ui = useUiStore.getState()
@@ -403,7 +416,8 @@ export const useChatStore = create<ChatState>()((set) => ({
   clearMessages: (sessionId) => {
     set((state) => {
       const { [sessionId]: _, ...rest } = state.messages
-      return { messages: rest }
+      const { [sessionId]: __, ...restAnswers } = state.askAnswers
+      return { messages: rest, askAnswers: restAnswers }
     })
   },
 

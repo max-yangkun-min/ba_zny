@@ -2,7 +2,7 @@ import { BookOpen, GitBranch, Search } from "lucide-react"
 import { useMemo, useRef, useState } from "react"
 import { cn } from "../../lib/utils"
 import type { ChatMessage } from "../../schemas/message"
-import { AskUserQuestionBlock } from "../chat/AskUserQuestionBlock"
+import { AskUserQuestionBlock, type AskUserAnswerData } from "../chat/AskUserQuestionBlock"
 import { parsePlanMessages } from "./parse-plan-messages"
 import { PlanTree } from "./phases/PlanTree"
 import { SkillAnalysis } from "./phases/SkillAnalysis"
@@ -13,7 +13,7 @@ interface Props {
   messages: ChatMessage[]
   /** All skill names from the registry, used as word cloud background in Phase 1 */
   allSkillNames?: string[]
-  onAnswer?: (answer: string) => void
+  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
   sessionStatus?: string
   isStreaming?: boolean
 }
@@ -193,11 +193,11 @@ export function PlanVisualization({
 
       {/* AskUserQuestion standalone card (when no phase data) */}
       {!hasPhaseData && showAskQuestion && (
-        <AskUserQuestionBlock data={latestAskQuestion.data} answered={false} onAnswer={onAnswer} />
+        <AskUserQuestionBlock data={latestAskQuestion.data} answered={false} toolCallId={latestAskQuestion.toolCallId} sessionStatus={sessionStatus ?? ""} onAnswer={onAnswer} />
       )}
 
       {hasPhaseData && showAskQuestion && (
-        <AskUserQuestionBlock data={latestAskQuestion.data} answered={false} onAnswer={onAnswer} />
+        <AskUserQuestionBlock data={latestAskQuestion.data} answered={false} toolCallId={latestAskQuestion.toolCallId} sessionStatus={sessionStatus ?? ""} onAnswer={onAnswer} />
       )}
 
     </div>
