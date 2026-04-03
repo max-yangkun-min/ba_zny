@@ -327,7 +327,7 @@ export function FlowView({ sessionId, onSelectResource }: FlowViewProps) {
         },
       ])
     },
-    [setEdges, setNodes],
+    [],
   )
 
   const handleNodeClick: NodeMouseHandler<FlowNode> = (_, node) => {

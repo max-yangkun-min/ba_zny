@@ -9,8 +9,8 @@ import {
   useToolProviders,
   useUiStore,
 } from "@agent/core"
-import { useQuery } from "@tanstack/react-query"
-import { ChevronDown, ChevronRight, Search, Database, BookOpen, Wrench, Bot, Settings } from "lucide-react"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { ChevronDown, ChevronRight, Search, Database, BookOpen, Wrench, Bot, Check, Plus, X } from "lucide-react"
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { useLocation } from "wouter"
 import { useSkillCreatorStore } from "@/stores/skill-creator-store"
@@ -25,19 +25,33 @@ import { CenterPanel } from "../components/layout/CenterPanel"
 
 type ResourceCategoryKey = "database" | "knowledge" | "tools" | "agent" | "env"
 
+type ResourceItem = {
+  id: string
+  name: string
+  description?: string
+  tags?: string[]
+  config?: Record<string, unknown>
+  [key: string]: unknown
+}
+
 type ResourceCategoryConfig = {
   key: ResourceCategoryKey
   icon: ReactNode
   label: string
   colorClass: string
-  items: string[]
+  items: ResourceItem[]
+  apiType: string // Type to send to API: 'datasource', 'knowledge', 'tools', 'agent'
 }
 
-type ResourceDragPayload = {
-  name: string
-  type: string
-  category: string
-  label?: string
+type SkillInfoResources = {
+  datasource: Array<{ id: string; name?: string; [key: string]: unknown }>
+  knowledge: Array<{ id: string; name?: string; [key: string]: unknown }>
+  tools: Array<{ id: string; name?: string; [key: string]: unknown }>
+  agent: Array<{ id: string; name?: string; [key: string]: unknown }>
+}
+
+function buildResourceAddedKey(resourceType: string, resourceId: string) {
+  return `${resourceType}::${resourceId}`
 }
 
 export function SkillCreatorPage() {
@@ -107,10 +121,6 @@ export function SkillCreatorPage() {
   if (embedMode) {
     return (
       <div className="flex h-screen flex-col bg-[hsl(var(--background))]">
-        <SkillCreatorHeader
-          sessionId={sessionId}
-          skillName={skillName}
-        />
         <div className="min-h-0 flex-1">
           <CenterPanel />
         </div>
@@ -120,14 +130,10 @@ export function SkillCreatorPage() {
 
   return (
     <div className="flex h-screen flex-col bg-[hsl(var(--background))]">
-      <SkillCreatorHeader
-        sessionId={sessionId}
-        skillName={skillName}
-      />
       <div className="min-h-0 flex-1">
         <PanelGroup direction="horizontal" className="h-full">
           <Panel defaultSize={18} minSize={16} collapsible>
-            <SkillCreatorLeftPanel sessionId={sessionId} />
+            <SkillCreatorLeftPanel sessionId={sessionId} skillName={skillName} />
           </Panel>
           <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
           {!rightPanelCollapsed && (
@@ -170,32 +176,58 @@ function SkillCreatorHeader({
 
 function SkillCreatorLeftPanel({
   sessionId,
+  skillName,
 }: {
   sessionId: string
+  skillName: string
 }) {
   const [query, setQuery] = useState("")
   const [expandedResources, setExpandedResources] = useState<Set<ResourceCategoryKey>>(
     new Set(["database", "knowledge", "tools", "agent", "env"]),
   )
+  const [selectedResource, setSelectedResource] = useState<{
+    item: ResourceItem
+    category: ResourceCategoryConfig
+  } | null>(null)
+  const [addingResource, setAddingResource] = useState(false)
+  const queryClient = useQueryClient()
+
+  // Fetch skill-info to check which resources are already added
+  const { data: skillInfo } = useQuery({
+    queryKey: ["sessions", sessionId, "skill-info"],
+    queryFn: async () => {
+      const response = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/skill-info`)
+      return response as { resources?: SkillInfoResources } | null
+    },
+  })
+
+  // Build a set of added resource IDs for quick lookup
+  const addedResourceIds = useMemo(() => {
+    const ids = new Set<string>()
+    if (skillInfo?.resources) {
+      for (const [resourceType, list] of Object.entries(skillInfo.resources)) {
+        for (const item of list) {
+          if (item.id) ids.add(buildResourceAddedKey(resourceType, String(item.id)))
+        }
+      }
+    }
+    return ids
+  }, [skillInfo])
 
   const {
     data: toolProviders = [],
-    loading: toolsLoading,
     error: toolsError,
   } = useToolProviders()
   const {
     data: dataSources = [],
-    loading: dataSourcesLoading,
     error: dataSourcesError,
   } = useDataSources()
   const {
     data: knowledgeBases = [],
-    loading: knowledgeLoading,
     error: knowledgeError,
   } = useKnowledgeBases()
   const {
     data: agents = [],
-    loading: agentsLoading,
     error: agentsError,
   } = useAgents()
 
@@ -211,94 +243,108 @@ function SkillCreatorLeftPanel({
     })
   }
 
-  const envVariables = useMemo(() => [
-    "API_KEY",
-    "DATABASE_URL",
-    "SECRET_KEY",
-  ], [])
-
   const resourceCategories = useMemo<ResourceCategoryConfig[]>(() => {
-    const filteredTools = toolProviders
-      .map((tool) => tool.name)
-      .sort((a, b) => a.localeCompare(b))
-    const filteredDataSources = dataSources
-      .map((source) => source.name)
-      .sort((a, b) => a.localeCompare(b))
-    const filteredKnowledge = knowledgeBases
-      .map((knowledge) => knowledge.name)
-      .sort((a, b) => a.localeCompare(b))
-    const filteredAgents = agents
-      .map((agent) => agent.name)
-      .sort((a, b) => a.localeCompare(b))
-    const filteredEnv = envVariables
+    const toResourceItem = <T extends { id: string; name: string; description?: string; tags?: string[] }>(
+      item: T,
+    ): ResourceItem => ({
+      ...item,
+      id: item.id,
+      name: item.name,
+      description: item.description,
+      tags: item.tags,
+    })
 
     const matchQuery = query.trim().toLowerCase()
-    const filterItems = (items: string[]) =>
-      matchQuery.length === 0 ? items : items.filter((item) => item.toLowerCase().includes(matchQuery))
+    const filterItems = (items: ResourceItem[]) =>
+      matchQuery.length === 0
+        ? items
+        : items.filter((item) => item.name.toLowerCase().includes(matchQuery))
+
+    const sortItems = (items: ResourceItem[]) =>
+      [...items].sort((a, b) => a.name.localeCompare(b.name))
 
     return [
       {
-        key: "tools",
+        key: "tools" as const,
         icon: <Wrench size={14} />,
         label: "工具",
         colorClass: "text-orange-500",
-        items: filterItems(filteredTools),
+        items: filterItems(sortItems(toolProviders.map(toResourceItem))),
+        apiType: "tools",
       },
       {
-        key: "database",
+        key: "database" as const,
         icon: <Database size={14} />,
-        label: "数据库",
+        label: "数据源",
         colorClass: "text-blue-500",
-        items: filterItems(filteredDataSources),
+        items: filterItems(sortItems(dataSources.map(toResourceItem))),
+        apiType: "datasource",
       },
       {
-        key: "knowledge",
+        key: "knowledge" as const,
         icon: <BookOpen size={14} />,
         label: "知识库",
         colorClass: "text-green-500",
-        items: filterItems(filteredKnowledge),
+        items: filterItems(sortItems(knowledgeBases.map(toResourceItem))),
+        apiType: "knowledge",
       },
       {
-        key: "agent",
+        key: "agent" as const,
         icon: <Bot size={14} />,
         label: "智能体",
         colorClass: "text-violet-500",
-        items: filterItems(filteredAgents),
-      },
-      {
-        key: "env",
-        icon: <Settings size={14} />,
-        label: "环境变量",
-        colorClass: "text-yellow-500",
-        items: filterItems(filteredEnv),
+        items: filterItems(sortItems(agents.map(toResourceItem))),
+        apiType: "agent",
       },
     ]
-  }, [toolProviders, dataSources, knowledgeBases, agents, query, envVariables])
+  }, [toolProviders, dataSources, knowledgeBases, agents, query])
 
-  const loading = toolsLoading || dataSourcesLoading || knowledgeLoading || agentsLoading
   const hasError = Boolean(toolsError || dataSourcesError || knowledgeError || agentsError)
+
+  const handleAddResource = async () => {
+    if (!selectedResource) return
+
+    setAddingResource(true)
+    try {
+      const { item, category } = selectedResource
+      const resourceData = {
+        id: item.id,
+        name: item.name,
+        description: item.description || "",
+        tags: item.tags || [],
+        type: category.apiType,
+        subtype: (item.subtype as string) || category.apiType,
+        config: item.config || {},
+      }
+
+      await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/skill-add-resource`, {
+        method: "POST",
+        body: JSON.stringify(resourceData),
+      })
+
+      // Refresh skill-info to update added status
+      queryClient.invalidateQueries({ queryKey: ["sessions", sessionId, "skill-info"] })
+      setSelectedResource(null)
+    } catch (error) {
+      console.error("Failed to add resource:", error)
+      alert(error instanceof Error ? error.message : "添加资源失败")
+    } finally {
+      setAddingResource(false)
+    }
+  }
 
   return (
     <div className="flex h-full flex-col bg-[hsl(var(--card))]">
+      <SkillCreatorHeader
+        sessionId={sessionId}
+        skillName={skillName}
+      />
       {/* 工作区 */}
       <div className="border-b px-3 py-3">
         <div className="text-[10px] font-medium tracking-[0.18em] text-[hsl(var(--muted-foreground))] uppercase">
           工作区
         </div>
-        <div className="mt-3">
-          <div className="relative">
-            <Search
-              className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[hsl(var(--muted-foreground))]"
-              size={14}
-            />
-            <input
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="搜索文件..."
-              className="h-9 w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] pl-9 pr-3 text-sm text-[hsl(var(--foreground))] placeholder:text-[hsl(var(--muted-foreground))] outline-none focus-visible:border-[hsl(var(--ring))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))]"
-            />
-          </div>
-        </div>
+        
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
@@ -307,85 +353,73 @@ function SkillCreatorLeftPanel({
         </div>
 
         {/* Resources Section */}
-        <div className="border-t border-[hsl(var(--border))]">
+        <div className="border-t  border-[hsl(var(--border))]">
           <div className="flex items-center justify-between px-3 py-2">
             <span className="text-[10px] font-medium tracking-[0.18em] text-[hsl(var(--muted-foreground))] uppercase">
               可用资源
             </span>
-            {loading ? (
-              <span className="text-[10px] text-[hsl(var(--muted-foreground))]">加载中...</span>
-            ) : null}
+            <div className="relative">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[hsl(var(--muted-foreground))]"
+                size={14}
+              />
+              <input
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="搜索资源..."
+                className="h-9 w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] pl-9 pr-3 text-sm text-[hsl(var(--foreground))] placeholder:text-[hsl(var(--muted-foreground))] outline-none focus-visible:border-[hsl(var(--ring))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))]"
+              />
+            </div>
           </div>
           {hasError ? (
             <div className="px-3 pb-2 text-xs text-amber-300">
               资源加载失败，请检查网络或后端代理配置
             </div>
           ) : null}
-        <div className="px-2 pb-4">
+          <div className="px-2 pb-4">
             {resourceCategories.map((category) => (
               <ResourceCategory
                 key={category.key}
-                icon={category.icon}
-                label={category.label}
-                count={category.items.length}
+                category={category}
                 expanded={expandedResources.has(category.key)}
                 onToggle={() => toggleResource(category.key)}
-                items={category.items}
-                dotClass={category.colorClass}
-                category={category.key}
-                onItemDragStart={(event, item, categoryKey, label) => {
-                  event.dataTransfer.setData(
-                    "application/json",
-                    JSON.stringify({
-                      name: item,
-                      type: categoryKey,
-                      category: categoryKey,
-                      label,
-                    } satisfies ResourceDragPayload),
-                  )
-                  event.dataTransfer.effectAllowed = "copy"
-                  event.currentTarget.style.opacity = "0.6"
-                }}
-                onItemDragEnd={(event) => {
-                  event.currentTarget.style.opacity = ""
-                }}
+                addedResourceIds={addedResourceIds}
+                onAddClick={(item) => setSelectedResource({ item, category })}
               />
             ))}
           </div>
         </div>
       </div>
+
+      {/* Add Resource Confirm Dialog */}
+      {selectedResource && (
+        <AddResourceConfirmDialog
+          item={selectedResource.item}
+          category={selectedResource.category}
+          onClose={() => setSelectedResource(null)}
+          onConfirm={handleAddResource}
+          adding={addingResource}
+        />
+      )}
     </div>
   )
 }
 
 function ResourceCategory({
-  icon,
-  label,
-  count,
+  category,
   expanded,
   onToggle,
-  items,
-  dotClass,
-  category,
-  onItemDragStart,
-  onItemDragEnd,
+  addedResourceIds,
+  onAddClick,
 }: {
-  icon: ReactNode
-  label: string
-  count: number
+  category: ResourceCategoryConfig
   expanded: boolean
   onToggle: () => void
-  items: string[]
-  dotClass: string
-  category: ResourceCategoryKey
-  onItemDragStart: (
-    event: React.DragEvent<HTMLDivElement>,
-    item: string,
-    category: ResourceCategoryKey,
-    label: string,
-  ) => void
-  onItemDragEnd: (event: React.DragEvent<HTMLDivElement>) => void
+  addedResourceIds: Set<string>
+  onAddClick: (item: ResourceItem) => void
 }) {
+  const { icon, label, colorClass, items } = category
+
   const resolveDotClass = (value: string) => {
     if (value.startsWith("text-")) {
       return `bg-${value.slice(5)}`
@@ -405,9 +439,9 @@ function ResourceCategory({
         ) : (
           <ChevronRight size={14} className="text-[hsl(var(--muted-foreground))]" />
         )}
-        <span className={dotClass}>{icon}</span>
+        <span className={colorClass}>{icon}</span>
         <span className="text-sm text-[hsl(var(--foreground))]">{label}</span>
-        <span className="ml-auto text-xs text-[hsl(var(--muted-foreground))]">{count}</span>
+        <span className="ml-auto text-xs text-[hsl(var(--muted-foreground))]">{items.length}</span>
       </button>
       {expanded && (
         <div className="ml-6 space-y-0.5">
@@ -416,21 +450,221 @@ function ResourceCategory({
               无匹配资源
             </div>
           ) : (
-            items.map((item) => (
-              <div
-                key={item}
-                draggable
-                onDragStart={(event) => onItemDragStart(event, item, category, label)}
-                onDragEnd={(event) => onItemDragEnd(event)}
-                className="cursor-grab flex items-center gap-2 px-2 py-1 text-sm text-[hsl(var(--muted-foreground))] transition-opacity"
-              >
-                <span className={`w-1.5 h-1.5 rounded-full ${resolveDotClass(dotClass)}`} />
-                {item}
-              </div>
-            ))
+            items.map((item) => {
+              const isAdded = addedResourceIds.has(buildResourceAddedKey(category.apiType, item.id))
+              return (
+                <div
+                  key={item.id}
+                  className={`group flex items-center gap-2 px-2 py-1 text-sm rounded transition-colors ${
+                    isAdded
+                      ? "text-emerald-400 bg-emerald-500/10"
+                      : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))]"
+                  }`}
+                >
+                  {isAdded ? (
+                    <Check size={12} className="text-emerald-400 shrink-0" />
+                  ) : (
+                    <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${resolveDotClass(colorClass)}`} />
+                  )}
+                  <span className="truncate flex-1">{item.name}</span>
+                  {!isAdded && (
+                    <button
+                      type="button"
+                      onClick={() => onAddClick(item)}
+                      className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-blue-500/20 transition-opacity"
+                      title="添加到 SKILL"
+                    >
+                      <Plus size={14} className="text-blue-400" />
+                    </button>
+                  )}
+                </div>
+              )
+            })
           )}
         </div>
       )}
     </div>
   )
+}
+
+const TYPE_LABELS: Record<string, string> = {
+  datasource: "数据源",
+  tools: "工具",
+  knowledge: "知识库",
+  agent: "智能体",
+}
+
+function AddResourceConfirmDialog({
+  item,
+  category,
+  onClose,
+  onConfirm,
+  adding,
+}: {
+  item: ResourceItem
+  category: ResourceCategoryConfig
+  onClose: () => void
+  onConfirm: () => void
+  adding: boolean
+}) {
+  const [configExpanded, setConfigExpanded] = useState(true)
+  const resolvedConfig = getResourceConfigPreview(item)
+  const hasConfig = Object.keys(resolvedConfig).length > 0
+  const typeLabel = TYPE_LABELS[category.apiType] || "资源"
+  const headerBadgeClass = resolveDialogBadgeClass(category.colorClass)
+  const tags = Array.isArray(item.tags) ? item.tags.filter(Boolean) : []
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+      onClick={onClose}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") onClose()
+      }}
+    >
+      <div
+        className="max-h-[80vh] w-full max-w-2xl overflow-hidden rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start justify-between gap-4 border-b border-[hsl(var(--border))] px-5 py-4">
+          <div className="flex min-w-0 items-start gap-3">
+            <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-white ${headerBadgeClass}`}>
+              {category.icon}
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h3 className="truncate text-base font-semibold text-[hsl(var(--foreground))]">
+                  {item.name}
+                </h3>
+                <span className="rounded-full bg-[hsl(var(--secondary))] px-2 py-0.5 text-[10px] text-[hsl(var(--secondary-foreground))]">
+                  {typeLabel}
+                </span>
+              </div>
+              <p className="mt-1 text-sm text-[hsl(var(--muted-foreground))]">
+                {item.description || "确认后会把该资源写入当前 SKILL 的 resource 配置中。"}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-md p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+          >
+            <X size={16} />
+          </button>
+        </div>
+
+        <div className="max-h-[calc(80vh-88px)] overflow-y-auto px-5 py-4">
+          <div className="grid gap-4">
+            <section className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-4">
+              <h4 className="mb-3 text-xs font-semibold uppercase tracking-[0.16em] text-[hsl(var(--muted-foreground))]">
+                基本信息
+              </h4>
+              <dl className="grid gap-2 text-sm">
+                <div className="grid grid-cols-[88px_1fr] gap-3">
+                  <dt className="text-[hsl(var(--muted-foreground))]">ID</dt>
+                  <dd className="break-all text-[hsl(var(--foreground))]">{item.id}</dd>
+                </div>
+                <div className="grid grid-cols-[88px_1fr] gap-3">
+                  <dt className="text-[hsl(var(--muted-foreground))]">类型</dt>
+                  <dd className="text-[hsl(var(--foreground))]">
+                    {typeof item.subtype === "string" ? item.subtype : typeLabel}
+                  </dd>
+                </div>
+              </dl>
+            </section>
+
+            <section className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-4">
+              <button
+                type="button"
+                onClick={() => setConfigExpanded(!configExpanded)}
+                className="flex items-center gap-1 text-xs font-semibold uppercase tracking-[0.16em] text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
+              >
+                {configExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                配置
+              </button>
+              {configExpanded ? (
+                <pre className="mt-3 overflow-x-auto whitespace-pre-wrap break-all rounded-lg bg-black/20 p-3 text-xs leading-5 text-[hsl(var(--foreground))]">
+                  {hasConfig ? JSON.stringify(resolvedConfig, null, 2) : "无配置"}
+                </pre>
+              ) : null}
+            </section>
+
+            {tags.length > 0 ? (
+              <section className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-4">
+                <h4 className="mb-3 text-xs font-semibold uppercase tracking-[0.16em] text-[hsl(var(--muted-foreground))]">
+                  标签
+                </h4>
+                <div className="flex flex-wrap gap-1.5">
+                  {tags.map((tag) => (
+                    <span
+                      key={tag}
+                      className="rounded-full bg-[hsl(var(--secondary))] px-2 py-0.5 text-[10px] text-[hsl(var(--secondary-foreground))]"
+                    >
+                      {tag}
+                    </span>
+                  ))}
+                </div>
+              </section>
+            ) : null}
+          </div>
+        </div>
+
+        <div className="flex justify-end gap-2 border-t border-[hsl(var(--border))] px-5 py-4">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={adding}
+            className="rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-sm text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:opacity-50"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            disabled={adding}
+            className="flex items-center gap-1.5 rounded-md bg-blue-500 px-3 py-1.5 text-sm text-white transition-colors hover:bg-blue-600 disabled:opacity-50"
+          >
+            <Plus size={14} />
+            {adding ? "添加中..." : "添加到 SKILL"}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function getResourceConfigPreview(item: ResourceItem): Record<string, unknown> {
+  if (item.config && typeof item.config === "object" && Object.keys(item.config).length > 0) {
+    return item.config
+  }
+
+  const excludedKeys = new Set([
+    "id",
+    "name",
+    "description",
+    "tags",
+    "config",
+    "type",
+    "subtype",
+  ])
+
+  const fallbackEntries = Object.entries(item).filter(([key, value]) => {
+    if (excludedKeys.has(key)) return false
+    if (value === undefined || value === null) return false
+    if (typeof value === "string" && value.trim().length === 0) return false
+    return true
+  })
+
+  return Object.fromEntries(fallbackEntries)
+}
+
+function resolveDialogBadgeClass(colorClass: string): string {
+  if (colorClass.includes("blue")) return "bg-blue-500"
+  if (colorClass.includes("green")) return "bg-green-500"
+  if (colorClass.includes("orange")) return "bg-orange-500"
+  if (colorClass.includes("violet")) return "bg-violet-500"
+  if (colorClass.includes("yellow")) return "bg-yellow-500"
+  return "bg-[hsl(var(--studio-primary))]"
 }
