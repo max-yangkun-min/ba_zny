@@ -1,16 +1,9 @@
 """Public sandbox interfaces."""
 
-# Importing DockerSandboxProvider itself is intentionally safe here.
-# The module must keep all docker package access delayed until provider instantiation
-# or method execution so non-sandbox mode remains import-safe on machines without
-# the docker package/daemon.
-from .docker_sandbox import (
-    DockerSandboxProvider,
-    SandboxCommError,
-    SandboxConfig,
-    SandboxCreateError,
-    SandboxError,
-)
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 from .local_sandbox import LocalSandboxProvider
 from .protocol import (
     DepsInstallProvider,
@@ -29,6 +22,15 @@ from .protocol import (
     WriteResult,
 )
 from .sandbox import Sandbox
+
+if TYPE_CHECKING:
+    from .docker_sandbox import (
+        DockerSandboxProvider,
+        SandboxCommError,
+        SandboxConfig,
+        SandboxCreateError,
+        SandboxError,
+    )
 
 __all__ = [
     "DepsInstallProvider",
@@ -53,3 +55,23 @@ __all__ = [
     "StreamingProvider",
     "WriteResult",
 ]
+
+
+def __getattr__(name: str):
+    """Lazily import DockerSandboxProvider and related exceptions."""
+    if name in ("DockerSandboxProvider", "SandboxCommError", "SandboxConfig", "SandboxCreateError", "SandboxError"):
+        from .docker_sandbox import (
+            DockerSandboxProvider,
+            SandboxCommError,
+            SandboxConfig,
+            SandboxCreateError,
+            SandboxError,
+        )
+        return {
+            "DockerSandboxProvider": DockerSandboxProvider,
+            "SandboxCommError": SandboxCommError,
+            "SandboxConfig": SandboxConfig,
+            "SandboxCreateError": SandboxCreateError,
+            "SandboxError": SandboxError,
+        }[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
