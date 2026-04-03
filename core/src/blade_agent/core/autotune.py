@@ -750,6 +750,14 @@ async def _run(args: argparse.Namespace) -> int:
 
     try:
         response = await engine.chat(session_id, prompt)
+        # Finalize deferred memory extraction
+        pending_memory = engine.take_pending_memory_extraction(session_id)
+        if pending_memory:
+            try:
+                await engine.finalize_pending_memory_extraction(session_id, pending_memory)
+            except Exception:
+                import logging
+                logging.getLogger(__name__).exception("Memory extraction failed")
         if response and not handler.logged_root_content:
             handler.log_root_result(response)
         if not handler.saw_chat_end:

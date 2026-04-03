@@ -686,6 +686,11 @@ class AgentApp(App):
                 loop.run_until_complete(
                     self.engine.chat(session_id, "用户已确认计划，请开始执行。")
                 )
+                _pm = self.engine.take_pending_memory_extraction(session_id)
+                if _pm:
+                    loop.run_until_complete(
+                        self.engine.finalize_pending_memory_extraction(session_id, _pm)
+                    )
         except Exception as e:
             self.call_from_thread(self._add_notice, f"退出规划模式出错: {e}", "error")
         finally:
