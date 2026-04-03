@@ -1068,13 +1068,18 @@ class Engine:
                 if should_extract(interaction_messages):
                     detected_skill = detect_skill_from_messages(interaction_messages)
                     if detected_skill is None:
+                        # Fall back to session history for skill context
                         all_session_messages = [
                             e["message"] for e in conv_log.entries
                             if isinstance(e, dict) and "message" in e
                         ]
                         detected_skill = detect_skill_from_messages(all_session_messages)
+                        # If history has multiple skills but current turn has none,
+                        # store as general memory rather than skipping
+                        if detected_skill == _MULTI_SKILL:
+                            detected_skill = None
                     if detected_skill == _MULTI_SKILL:
-                        logger.info("[Memory:提取] session=%s 检测到多技能交互，跳过提取", session_id)
+                        logger.info("[Memory:提取] session=%s 本轮多技能交互，跳过提取", session_id)
                     else:
                         logger.info("[Memory:提取] session=%s 排队提取，skill=%s，消息数=%d", session_id, detected_skill, len(interaction_messages))
                         self._pending_memory_extractions[session_id] = {
