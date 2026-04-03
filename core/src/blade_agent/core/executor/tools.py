@@ -7,18 +7,26 @@ import hashlib
 import json
 import logging
 import os
+import shlex
+import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
 import yaml
 
 from ..events import EventHandler, emit
+from ..sandbox import ReadResult, Sandbox
 from ..skill_registry import SkillRegistry
 from ..tool_loader import ToolDef, ToolLoader
 from .background import BackgroundManager
 from .tasks import assign_step_ids, validate_plan_yaml
 
 logger = logging.getLogger(__name__)
+
+
+def _checksum(content: str) -> str:
+    return hashlib.md5(content.encode("utf-8")).hexdigest()
 
 EXECUTOR_SYSTEM_PROMPT = """\
 你是一个智能助手，能够理解用户意图并使用工具完成任务。
@@ -133,37 +141,17 @@ CHILD_SYSTEM_PROMPT = """\
 - 用户交互：与用户的问答记录摘要（如有）
 - 工具调用：关键工具调用及其结果的摘要"""
 
-
-def _resolve_path(file_path: str, sandbox_root: Path) -> Path:
-    """Resolve a file path within the sandbox root."""
-    p = Path(os.path.normpath(file_path))
-    if p.is_absolute():
-        try:
-            p.relative_to(sandbox_root)
-            return p
-        except ValueError:
-            pass
-        if p.exists():
-            return p
-        # 移除路径的根部分（兼容 Unix "/" 和 Windows "C:\"）
-        relative = p.relative_to(p.anchor)
-        return sandbox_root / relative
-    return sandbox_root / p
-
-
-def _checksum(content: str) -> str:
-    """MD5 checksum of file content, used for edit_file optimistic locking."""
-    return hashlib.md5(content.encode("utf-8")).hexdigest()
-
-
 def make_bash_tools(
     bg_manager: BackgroundManager,
+    sandbox: Sandbox,
     event_handler: EventHandler | None = None,
     session_id: str = "",
     cwd: str = "",
     loop_name: str = "root",
 ) -> tuple[list[ToolDef], dict[str, Any]]:
     """Create Bash, BgTaskOutput, and BgTaskStop tool definitions and implementations."""
+    sandbox_impl = sandbox
+    effective_cwd = cwd or "."
 
     async def bash_impl(args: dict, _history: list) -> str:
         command = args.get("command", "")
@@ -178,7 +166,7 @@ def make_bash_tools(
 
         if run_in_background:
             tid = await bg_manager.run(
-                command, description=description, cwd=cwd or None
+                command, description=description, cwd=effective_cwd
             )
             emit(
                 event_handler,
@@ -200,27 +188,15 @@ def make_bash_tools(
         # Foreground: sync execution with timeout
         timeout_sec = timeout / 1000.0
         try:
-            proc = await asyncio.create_subprocess_shell(
+            result = await sandbox_impl.execute(
                 command,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.STDOUT,
-                cwd=cwd or None,
+                timeout=timeout_sec,
+                cwd=effective_cwd,
             )
-            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout_sec)
-            output = stdout.decode("utf-8", errors="replace") if stdout else ""
             return json.dumps(
                 {
-                    "exit_code": proc.returncode,
-                    "output": output,
-                },
-                ensure_ascii=False,
-            )
-        except asyncio.TimeoutError:
-            proc.kill()
-            return json.dumps(
-                {
-                    "exit_code": -1,
-                    "output": f"命令超时（{timeout_sec}s）",
+                    "exit_code": result.exit_code,
+                    "output": result.output,
                 },
                 ensure_ascii=False,
             )
@@ -522,7 +498,7 @@ def _read_pdf(file_path: Path, pages: str | None) -> str:
 
 def make_builtin_tools(
     skills_path: Path,
-    sandbox_root: Path,
+    sandbox: Sandbox,
     event_handler: EventHandler | None = None,
     session_id: str = "",
     exclude: set[str] | None = None,
@@ -531,10 +507,12 @@ def make_builtin_tools(
 
     Args:
         skills_path: Path to skills directory (for Read with skill paths)
-        sandbox_root: Root directory for Read/Write (typically workspace/{session_id}/)
+        sandbox: Session sandbox wrapper
         event_handler: Optional event handler for artifact events.
         session_id: Current session ID for events.
     """
+    sandbox_impl = sandbox
+    sandbox_root = sandbox.root
 
     async def read_impl(args: dict, _history: list) -> str:
         file_path = args.get("file_path", "")
@@ -548,7 +526,10 @@ def make_builtin_tools(
 
         if not file_path:
             return "错误: file_path 参数必填"
-        p = _resolve_path(file_path, sandbox_root)
+        try:
+            p = sandbox.resolve_path(file_path)
+        except ValueError as exc:
+            return f"错误: 无效路径: {exc}"
         # Also try resolving relative to skills_path
         if not p.exists() and not Path(file_path).is_absolute():
             alt = skills_path.parent / file_path
@@ -578,28 +559,39 @@ def make_builtin_tools(
             return f"'{file_path}' 是二进制文件（{size} 字节），无法作为文本读取。"
 
         # 文本文件
-        content = p.read_text(encoding="utf-8", errors="replace")
-        all_lines = content.splitlines()
-        total_lines = len(all_lines)
-
-        # 计算读取范围
         start = max(0, (offset or 1) - 1)  # offset is 1-based
         effective_limit = max(1, limit) if limit is not None else _READ_DEFAULT_LIMIT
-        end = min(total_lines, start + effective_limit)
-        selected_lines = all_lines[start:end]
+        try:
+            if p.is_relative_to(sandbox_root):
+                result = await sandbox_impl.read(str(p), offset=start, limit=effective_limit)
+            else:
+                content = p.read_text(encoding="utf-8", errors="replace")
+                lines = content.splitlines(keepends=True)
+                end = min(len(lines), start + effective_limit)
+                result = ReadResult(
+                    content="".join(lines[start:end]),
+                    checksum=_checksum(content),
+                    total_lines=len(lines),
+                )
+        except Exception as exc:
+            return f"错误: 读取文件失败: {exc}"
 
         # 格式化输出（带行号）
-        output = _format_lines_with_numbers(selected_lines, start_line=start + 1)
+        output = _format_lines_with_numbers(
+            result.content.splitlines(),
+            start_line=start + 1,
+        )
 
         # 添加截断提示
         truncation_note = ""
-        if end < total_lines:
+        end = min(result.total_lines, start + effective_limit)
+        if end < result.total_lines:
             truncation_note = (
-                f"\n\n（文件共 {total_lines} 行，已显示第 {start + 1}-{end} 行。"
+                f"\n\n（文件共 {result.total_lines} 行，已显示第 {start + 1}-{end} 行。"
                 f"使用 offset 和 limit 参数读取其余部分。）"
             )
 
-        return f"{output}{truncation_note}\n\n[checksum: {_checksum(content)}]"
+        return f"{output}{truncation_note}\n\n[checksum: {result.checksum}]"
 
     async def write_impl(args: dict, _history: list) -> str:
         file_path = args.get("file_path", "")
@@ -608,24 +600,32 @@ def make_builtin_tools(
             return f"错误: content 必须是字符串，实际类型为 {type(content).__name__}"
         if not file_path:
             return "错误: file_path 参数必填"
-        p = _resolve_path(file_path, sandbox_root)
+        try:
+            p = sandbox.resolve_path(file_path)
+        except ValueError as exc:
+            return f"错误: 无效路径: {exc}"
         if p == sandbox_root or p.is_dir():
             return f"错误: 不能写入目录: {p}"
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(content, encoding="utf-8")
-        content_type = _infer_content_type(p)
+        try:
+            result = await sandbox.write(file_path, content)
+        except IsADirectoryError:
+            return f"错误: 不能写入目录: {p}"
+        except Exception as exc:
+            return f"错误: 写入文件失败: {exc}"
+        actual_path = Path(result.path)
+        content_type = _infer_content_type(actual_path)
         # PLAN.yaml has a dedicated visualization — skip preview auto-open
-        if p.name != "PLAN.yaml":
+        if actual_path.name != "PLAN.yaml":
             emit(
                 event_handler,
                 "artifact:created",
                 session_id,
-                file_path=str(p),
+                file_path=str(actual_path),
                 content_type=content_type,
-                title=p.name,
+                title=actual_path.name,
                 content="" if _is_binary(content_type) else content,
             )
-        return f"已写入 {len(content)} 字符到 {p}"
+        return f"已写入 {result.chars_written} 字符到 {actual_path}"
 
     async def edit_impl(args: dict, _history: list) -> str:
         file_path = args.get("file_path", "")
@@ -638,42 +638,73 @@ def make_builtin_tools(
             return "错误: old_string 参数必填"
         if not expected_checksum:
             return "错误: expected_checksum 参数必填。请先调用 Read 获取 checksum。"
-        p = _resolve_path(file_path, sandbox_root)
-        if not p.exists():
+        try:
+            sandbox.resolve_path(file_path)
+        except ValueError as exc:
+            return f"错误: 无效路径: {exc}"
+        try:
+            current = await sandbox.read(file_path)
+        except FileNotFoundError:
             return f"错误: 文件未找到: {file_path}"
-        current = p.read_text(encoding="utf-8")
-        if _checksum(current) != expected_checksum:
+        except Exception as exc:
+            return f"错误: 编辑文件失败: {exc}"
+
+        if current.checksum != expected_checksum:
             return (
                 "错误: 文件自上次读取后已被修改。"
                 f"请重新调用 Read('{file_path}') 获取最新的 checksum。"
             )
-        normalized = current.replace("\r\n", "\n")
+
+        normalized_content = current.content.replace("\r\n", "\n")
         old_normalized = old_string.replace("\r\n", "\n")
-        count = normalized.count(old_normalized)
-        if count == 0:
-            first_line = old_normalized.split("\n")[0]
+        new_normalized = new_string.replace("\r\n", "\n")
+        matches = normalized_content.count(old_normalized)
+
+        if matches == 0:
             hint = ""
-            if first_line and first_line in normalized:
+            first_line = old_normalized.split("\n")[0]
+            if first_line and first_line in normalized_content:
                 hint = " 首行已匹配，请检查后续行的空格/缩进是否一致。"
             return f"错误: 在文件中未找到 old_string。{hint}"
-        if count > 1:
-            return f"错误: old_string 匹配了 {count} 处。请添加更多上下文使其唯一。"
-        new_normalized = new_string.replace("\r\n", "\n")
-        result = normalized.replace(old_normalized, new_normalized, 1)
-        p.write_text(result, encoding="utf-8")
-        content_type = _infer_content_type(p)
+        if matches > 1:
+            return f"错误: old_string 匹配了 {matches} 处。请添加更多上下文使其唯一。"
+
+        try:
+            result = await sandbox.edit(file_path, old_string, new_string)
+            updated = await sandbox.read(file_path)
+        except FileNotFoundError:
+            return f"错误: 文件未找到: {file_path}"
+        except ValueError as exc:
+            message = str(exc)
+            if message == "old_string must appear at least once, found 0":
+                hint = ""
+                first_line = old_normalized.split("\n")[0]
+                if first_line and first_line in normalized_content:
+                    hint = " 首行已匹配，请检查后续行的空格/缩进是否一致。"
+                return f"错误: 在文件中未找到 old_string。{hint}"
+            return f"错误: 编辑文件失败: {message}"
+        except Exception as exc:
+            return f"错误: 编辑文件失败: {exc}"
+        actual_path = Path(result.path)
+        content_type = _infer_content_type(actual_path)
+        updated_content = ""
+        if not _is_binary(content_type):
+            updated_content = updated.content
         emit(
             event_handler,
             "artifact:updated",
             session_id,
-            file_path=str(p),
+            file_path=str(actual_path),
             content_type=content_type,
-            title=p.name,
-            content="" if _is_binary(content_type) else result,
+            title=actual_path.name,
+            content=updated_content,
             old_string=old_normalized,
             new_string=new_normalized,
         )
-        return f"已替换 {len(old_normalized)} 字符为 {len(new_normalized)} 字符。[checksum: {_checksum(result)}]"
+        return (
+            f"已替换 {len(old_normalized)} 字符为 {len(new_normalized)} 字符。"
+            f"[checksum: {updated.checksum}]"
+        )
 
     async def ask_user_impl(args: dict, _history: list) -> str:
         """Return args as-is; agent_loop pauses by detecting tool name."""
@@ -887,7 +918,7 @@ def _format_plan_parse_feedback(content: str) -> str:
 def make_planning_tools(
     registry: SkillRegistry,
     skills_path: Path,
-    sandbox_root: Path,
+    sandbox: Sandbox,
     event_handler: EventHandler | None = None,
     session_id: str = "",
 ) -> tuple[list[ToolDef], dict[str, Any]]:
@@ -896,6 +927,7 @@ def make_planning_tools(
     Includes: SearchSkills, GetSkillContent, Read, restricted Write, AskUserQuestion.
     Excludes: Edit, Bash, Agent, task tools.
     """
+    sandbox_root = sandbox.root
     # Skill search tools
     # Planning mode: no sandbox_root so GetSkillContent stays read-only
     skill_defs, skill_impls = make_skill_search_tools(registry)
@@ -903,7 +935,7 @@ def make_planning_tools(
     # Builtin tools (Read + Write + AskUserQuestion, no Edit)
     builtin_defs, builtin_impls = make_builtin_tools(
         skills_path,
-        sandbox_root,
+        sandbox,
         event_handler=event_handler,
         session_id=session_id,
         exclude={"Edit"},
@@ -921,7 +953,10 @@ def make_planning_tools(
                 f"不允许写入: {file_path}"
             )
         # Ensure resolved path is exactly sandbox_root/PLAN.yaml (not in subdirectory)
-        resolved = _resolve_path(file_path, sandbox_root)
+        try:
+            resolved = sandbox.resolve_path(file_path)
+        except ValueError:
+            return f"错误: 规划模式下不允许写入沙箱外的文件: {file_path}"
         try:
             resolved.resolve().relative_to(sandbox_root.resolve())
         except ValueError:
@@ -963,13 +998,15 @@ def make_planning_tools(
 
     # ExitPlanMode tool: pauses agent loop like AskUserQuestion
     async def exit_plan_mode_impl(args: dict, _history: list) -> str:
-        plan_file = sandbox_root / "PLAN.yaml"
-        if plan_file.exists():
-            plan_content = plan_file.read_text(encoding="utf-8")
+        try:
+            result = await sandbox.read("PLAN.yaml")
+        except FileNotFoundError:
+            result = None
+        if result is not None:
             return json.dumps(
                 {
                     "status": "awaiting_confirmation",
-                    "plan": plan_content,
+                    "plan": result.content,
                 },
                 ensure_ascii=False,
             )
@@ -1268,7 +1305,7 @@ def make_skill_search_tools(
 def make_skill_tool_tools(
     registry: SkillRegistry,
     skills_path: Path,
-    sandbox_root: Path,
+    sandbox: Sandbox,
 ) -> tuple[list[ToolDef], dict[str, Any]]:
     """Create ListSkillTools and RunSkillTool tools.
 
@@ -1276,6 +1313,8 @@ def make_skill_tool_tools(
     bundled inside downloaded skills (tools.py).
     """
 
+    sandbox_impl = sandbox
+    sandbox_root = sandbox.root
     session_skills_dir = sandbox_root / ".agent" / "skills"
     _loader: ToolLoader | None = None
 
@@ -1378,12 +1417,68 @@ def make_skill_tool_tools(
             }
         progress = _skill_progress[skill_id]
 
-        loader = _get_loader()
-        result = await loader.execute_tool_with_injection(
-            tool_name, tool_args, session_dir=str(sandbox_root)
-        )
+        tools_py = session_skills_dir / dir_name / "tools.py"
+        runner_path = Path(__file__).parent.parent / "sandbox" / "langchain_runner.py"
+        request = {
+            "tool_path": str(tools_py),
+            "tool_name": tool_name,
+            "arguments": tool_args,
+            "injections": {"session_dir": str(sandbox_root)},
+        }
 
-        parsed_result = json.loads(result) if result.startswith(("{", "[")) else result
+        tmp_path: str | None = None
+        result_path: str | None = None
+        try:
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="w", suffix=".json", delete=False, encoding="utf-8"
+                ) as f:
+                    json.dump(request, f, ensure_ascii=False)
+                    tmp_path = f.name
+                result_path = f"{tmp_path}.result.json"
+
+                result = await sandbox_impl.execute(
+                    f"{shlex.quote(sys.executable)} {shlex.quote(str(runner_path))} "
+                    f"{shlex.quote(tmp_path)}",
+                    timeout=300,
+                )
+            finally:
+                if tmp_path is not None:
+                    try:
+                        os.unlink(tmp_path)
+                    except FileNotFoundError:
+                        pass
+
+            if result_path is None or not os.path.exists(result_path):
+                parsed_result = {
+                    "error": result.output or "技能工具执行失败，结果文件不存在"
+                }
+            else:
+                try:
+                    parsed_output = json.loads(
+                        Path(result_path).read_text(encoding="utf-8")
+                    )
+                except json.JSONDecodeError:
+                    parsed_result = {"error": "技能工具结果文件不是合法 JSON"}
+                else:
+                    if isinstance(parsed_output, dict) and parsed_output.get("status") == "ok":
+                        parsed_result = parsed_output.get("result")
+                    elif isinstance(parsed_output, dict) and parsed_output.get("status") == "error":
+                        parsed_result = {
+                            "error": parsed_output.get("error", "未知错误"),
+                            "traceback": parsed_output.get("traceback", ""),
+                        }
+                    else:
+                        parsed_result = parsed_output
+        except Exception as e:
+            parsed_result = {"error": str(e)}
+        finally:
+            if result_path is not None:
+                try:
+                    os.unlink(result_path)
+                except FileNotFoundError:
+                    pass
+
         is_error = isinstance(parsed_result, dict) and "error" in parsed_result
         if is_error and isinstance(parsed_result, dict):
             progress["failed"][tool_name] = parsed_result["error"]

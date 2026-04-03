@@ -10,6 +10,7 @@ from blade_agent.core.executor.agent_loop import agent_loop
 from blade_agent.core.executor.background import BackgroundManager
 from blade_agent.core.executor.compaction import CompactionSettings, compact
 from blade_agent.core.executor.tools import make_bash_tools
+from blade_agent.core.sandbox import LocalSandboxProvider, Sandbox
 
 
 class _EventRecorder:
@@ -24,8 +25,10 @@ class _EventRecorder:
 async def test_bg_started_event_includes_loop_name(tmp_path) -> None:
     recorder = _EventRecorder()
     bg_manager = BackgroundManager()
+    sandbox = Sandbox(LocalSandboxProvider(tmp_path))
     _, tool_impls = make_bash_tools(
         bg_manager,
+        sandbox=sandbox,
         event_handler=recorder,
         session_id="session-1",
         cwd=str(tmp_path),

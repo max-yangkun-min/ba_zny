@@ -42,6 +42,7 @@ from .executor.tools import (
 )
 from .mcp_registry import McpRegistry
 from .models import SessionInfo, SessionStatus
+from .sandbox import LocalSandboxProvider, Sandbox, SandboxProviderFactory
 from .session import ConversationLog, SessionIndex
 from .skill_registry import (
     SkillRegistry,
@@ -455,12 +456,18 @@ class Engine:
         config: EngineConfig,
         event_handler: EventHandler | None = None,
         exclude_child_tools: set[str] | None = None,
+        sandbox_provider_factory: SandboxProviderFactory | None = None,
     ) -> None:
         self._skills_path = Path(skills_path)
         self._workspace = Path(workspace_path)
         self._config = config
         self._event_handler = event_handler
         self._exclude_child_tools = exclude_child_tools
+        self._sandbox_provider_factory: SandboxProviderFactory = (
+            sandbox_provider_factory or (lambda root: LocalSandboxProvider(root=root))
+        )
+        self._sandboxes: dict[str, Sandbox] = {}
+        self._sandbox_creation_locks: dict[str, asyncio.Lock] = {}
 
         self._registry = SkillRegistry(self._skills_path)
         self._mcp_registry = McpRegistry(
@@ -504,6 +511,22 @@ class Engine:
         if session_id not in self._bg_managers:
             self._bg_managers[session_id] = BackgroundManager()
         return self._bg_managers[session_id]
+
+    async def _get_or_create_sandbox(self, session_id: str) -> Sandbox:
+        sandbox = self._sandboxes.get(session_id)
+        if sandbox is not None:
+            return sandbox
+
+        lock = self._sandbox_creation_locks.setdefault(session_id, asyncio.Lock())
+        async with lock:
+            sandbox = self._sandboxes.get(session_id)
+            if sandbox is None:
+                session_dir = self._workspace / session_id
+                provider = self._sandbox_provider_factory(session_dir)
+                sandbox = Sandbox(provider)
+                await sandbox.start()
+                self._sandboxes[session_id] = sandbox
+        return self._sandboxes[session_id]
 
     # ---- public accessors (used by server layer) ----
 
@@ -663,11 +686,13 @@ class Engine:
     async def exit_planning_mode(self, session_id: str) -> dict:
         """Exit planning mode: compress planning phase into summary."""
         session_dir = self._workspace / session_id
-        sandbox = session_dir
 
         # 1. Read PLAN.yaml
-        plan_file = sandbox / "PLAN.yaml"
-        plan_yaml = plan_file.read_text(encoding="utf-8") if plan_file.exists() else ""
+        sandbox = await self._get_or_create_sandbox(session_id)
+        try:
+            plan_yaml = (await sandbox.read("PLAN.yaml")).content
+        except FileNotFoundError:
+            plan_yaml = ""
 
         # 2. Build planning summary from PLAN.yaml
         summary = _build_plan_summary(plan_yaml)
@@ -849,7 +874,7 @@ class Engine:
         interrupted = False
         t0 = time.monotonic()
         try:
-            sandbox = session_dir
+            sandbox = await self._get_or_create_sandbox(session_id)
             mode = self.get_mode(session_id)
             plan_tracker: PlanProgressTracker | None = None
 
@@ -877,7 +902,7 @@ class Engine:
                 system_prompt = EXECUTOR_SYSTEM_PROMPT
             else:
                 # Execution mode: full tool set
-                plan_file = sandbox / "PLAN.yaml"
+                plan_file = sandbox.root / "PLAN.yaml"
                 if plan_file.exists() and self._event_handler is not None:
                     plan_tracker = PlanProgressTracker(
                         plan_yaml_path=plan_file,
@@ -913,13 +938,14 @@ class Engine:
                 )
                 bash_defs, bash_impls = make_bash_tools(
                     bg_manager,
+                    sandbox=sandbox,
                     event_handler=self._event_handler,
                     session_id=session_id,
                     cwd=str(session_dir),
                     loop_name="root",
                 )
                 skill_defs, skill_impls = make_skill_search_tools(
-                    self._registry, sandbox
+                    self._registry, sandbox.root
                 )
                 skill_tool_defs, skill_tool_impls = make_skill_tool_tools(
                     self._registry,
@@ -1160,6 +1186,9 @@ class Engine:
         self._pending_session_titles.pop(session_id, None)
         self._agent_ask_locks.pop(session_id, None)
         self._session_skill_name_cache.pop(session_id, None)
+        sandbox = self._sandboxes.pop(session_id, None)
+        if sandbox is not None:
+            await sandbox.stop()
 
         conv_log = ConversationLog(self._workspace / session_id)
         conv_log.delete_files()

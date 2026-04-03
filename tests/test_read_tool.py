@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from blade_agent.core.sandbox import LocalSandboxProvider, Sandbox
 from blade_agent.core.executor.tools import (
     _format_lines_with_numbers,
     _is_binary_file,
@@ -20,11 +21,16 @@ def sandbox(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def tools(sandbox: Path):
+def sandbox_obj(sandbox: Path) -> Sandbox:
+    return Sandbox(LocalSandboxProvider(sandbox))
+
+
+@pytest.fixture
+def tools(sandbox: Path, sandbox_obj: Sandbox):
     """Create builtin tools with a sandbox root."""
     skills_path = sandbox / "skills"
     skills_path.mkdir()
-    defs, impls = make_builtin_tools(skills_path, sandbox)
+    defs, impls = make_builtin_tools(skills_path, sandbox_obj)
     return impls
 
 

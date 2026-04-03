@@ -6,37 +6,33 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from blade_agent.core.executor.tools import _resolve_path
+from blade_agent.core.sandbox import LocalSandboxProvider, Sandbox
 from blade_agent.core.tool_loader import ToolLoader
 
 
 def test_resolve_path_unix_absolute(tmp_path: Path):
-    sandbox_root = tmp_path / "sandbox"
-    sandbox_root.mkdir()
-    resolved = _resolve_path("/etc/foo", sandbox_root)
-    assert resolved == sandbox_root / "etc" / "foo"
+    sandbox = Sandbox(LocalSandboxProvider(tmp_path / "sandbox"))
+    resolved = sandbox.resolve_path("/etc/foo")
+    assert resolved == sandbox.root / "etc" / "foo"
 
 
 def test_resolve_path_relative(tmp_path: Path):
-    sandbox_root = tmp_path / "sandbox"
-    sandbox_root.mkdir()
-    resolved = _resolve_path("folder/data.txt", sandbox_root)
-    assert resolved == sandbox_root / "folder" / "data.txt"
+    sandbox = Sandbox(LocalSandboxProvider(tmp_path / "sandbox"))
+    resolved = sandbox.resolve_path("folder/data.txt")
+    assert resolved == sandbox.root / "folder" / "data.txt"
 
 
 def test_resolve_path_inside_sandbox(tmp_path: Path):
-    sandbox_root = tmp_path / "sandbox"
-    sandbox_root.mkdir()
-    absolute_inside = sandbox_root / "subdir" / "inside.txt"
-    resolved = _resolve_path(str(absolute_inside), sandbox_root)
+    sandbox = Sandbox(LocalSandboxProvider(tmp_path / "sandbox"))
+    absolute_inside = sandbox.root / "subdir" / "inside.txt"
+    resolved = sandbox.resolve_path(str(absolute_inside))
     assert resolved == absolute_inside
 
 
 def test_resolve_path_normpath(tmp_path: Path):
-    sandbox_root = tmp_path / "sandbox"
-    sandbox_root.mkdir()
-    resolved = _resolve_path("dir/sub/../file.txt", sandbox_root)
-    assert resolved == sandbox_root / "dir" / "file.txt"
+    sandbox = Sandbox(LocalSandboxProvider(tmp_path / "sandbox"))
+    resolved = sandbox.resolve_path("dir/sub/../file.txt")
+    assert resolved == sandbox.root / "dir" / "file.txt"
 
 
 @pytest.mark.asyncio

@@ -14,6 +14,7 @@ from blade_agent.core.entries import (
     SessionHeaderEntry,
     _now,
 )
+from blade_agent.core.sandbox import LocalSandboxProvider, Sandbox
 from blade_agent.core.session import ConversationLog
 
 
@@ -289,8 +290,8 @@ class TestRestrictedWrite:
 
         skills_dir = tmp_path / "skills"
         skills_dir.mkdir()
-        sandbox = tmp_path / "sandbox"
-        sandbox.mkdir()
+        sandbox_root = tmp_path / "sandbox"
+        sandbox = Sandbox(LocalSandboxProvider(sandbox_root))
 
         registry = SkillRegistry(skills_dir)
         _, impls = make_planning_tools(registry, skills_dir, sandbox)
@@ -308,8 +309,8 @@ class TestRestrictedWrite:
 
         skills_dir = tmp_path / "skills"
         skills_dir.mkdir()
-        sandbox = tmp_path / "sandbox"
-        sandbox.mkdir()
+        sandbox_root = tmp_path / "sandbox"
+        sandbox = Sandbox(LocalSandboxProvider(sandbox_root))
 
         registry = SkillRegistry(skills_dir)
         _, impls = make_planning_tools(registry, skills_dir, sandbox)
@@ -328,7 +329,7 @@ steps:
         )
         assert "错误" not in result
         assert "共识别 1 个步骤" in result
-        assert "title: Valid plan" in (sandbox / "PLAN.yaml").read_text()
+        assert "title: Valid plan" in (sandbox_root / "PLAN.yaml").read_text()
 
     @pytest.mark.asyncio
     async def test_restricted_write_blocks_path_escape(self, tmp_path):
@@ -338,8 +339,8 @@ steps:
 
         skills_dir = tmp_path / "skills"
         skills_dir.mkdir()
-        sandbox = tmp_path / "sandbox"
-        sandbox.mkdir()
+        sandbox_root = tmp_path / "sandbox"
+        sandbox = Sandbox(LocalSandboxProvider(sandbox_root))
         # Create a PLAN.yaml outside sandbox
         outside = tmp_path / "other"
         outside.mkdir()
@@ -365,9 +366,9 @@ steps:
 
         skills_dir = tmp_path / "skills"
         skills_dir.mkdir()
-        sandbox = tmp_path / "sandbox"
-        sandbox.mkdir()
-        target = sandbox / "PLAN.yaml"
+        sandbox_root = tmp_path / "sandbox"
+        sandbox = Sandbox(LocalSandboxProvider(sandbox_root))
+        target = sandbox_root / "PLAN.yaml"
         target.write_text(
             """\
 title: Original
@@ -407,8 +408,8 @@ steps:
 
         skills_dir = tmp_path / "skills"
         skills_dir.mkdir()
-        sandbox = tmp_path / "sandbox"
-        sandbox.mkdir()
+        sandbox_root = tmp_path / "sandbox"
+        sandbox = Sandbox(LocalSandboxProvider(sandbox_root))
 
         registry = SkillRegistry(skills_dir)
         _, impls = make_planning_tools(registry, skills_dir, sandbox)
@@ -420,7 +421,7 @@ steps:
 
         assert "错误" in result
         assert "YAML 语法不合法" in result
-        assert not (sandbox / "PLAN.yaml").exists()
+        assert not (sandbox_root / "PLAN.yaml").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -478,8 +479,8 @@ class TestExitPlanMode:
 
         skills_dir = tmp_path / "skills"
         skills_dir.mkdir()
-        sandbox = tmp_path / "sandbox"
-        sandbox.mkdir()
+        sandbox_root = tmp_path / "sandbox"
+        sandbox = Sandbox(LocalSandboxProvider(sandbox_root))
 
         registry = SkillRegistry(skills_dir)
         defs, impls = make_planning_tools(registry, skills_dir, sandbox)
@@ -496,9 +497,9 @@ class TestExitPlanMode:
 
         skills_dir = tmp_path / "skills"
         skills_dir.mkdir()
-        sandbox = tmp_path / "sandbox"
-        sandbox.mkdir()
-        (sandbox / "PLAN.yaml").write_text(
+        sandbox_root = tmp_path / "sandbox"
+        sandbox = Sandbox(LocalSandboxProvider(sandbox_root))
+        (sandbox_root / "PLAN.yaml").write_text(
             """\
 title: Exit plan
 objective: Return plan content
@@ -525,8 +526,8 @@ steps:
 
         skills_dir = tmp_path / "skills"
         skills_dir.mkdir()
-        sandbox = tmp_path / "sandbox"
-        sandbox.mkdir()
+        sandbox_root = tmp_path / "sandbox"
+        sandbox = Sandbox(LocalSandboxProvider(sandbox_root))
 
         registry = SkillRegistry(skills_dir)
         _, impls = make_planning_tools(registry, skills_dir, sandbox)

@@ -13,6 +13,7 @@ from ..config import LLMProfile
 from ..events import EventHandler, emit
 from ..mcp_client import McpClient
 from ..mcp_registry import McpRegistry
+from ..sandbox import Sandbox
 from ..skill_registry import SkillRegistry
 from ..tool_loader import ToolDef
 from .agent_loop import agent_loop
@@ -164,7 +165,7 @@ def make_fork_impl(
     registry: SkillRegistry,
     mcp_registry: McpRegistry,
     skills_path: Path,
-    sandbox_root: Path,
+    sandbox: Sandbox,
     event_handler: EventHandler | None = None,
     session_id: str = "",
     session_path: str = "",
@@ -177,6 +178,7 @@ def make_fork_impl(
     exclude_tools: set[str] | None = None,
 ) -> tuple[ToolDef, Any]:
     """Create fork tool definition and implementation."""
+    sandbox_root = sandbox.root
 
     async def fork_impl(args: dict, parent_history: list[dict[str, Any]]) -> str:
         tool_call_id = args.pop("_tool_call_id", "")
@@ -229,7 +231,7 @@ def make_fork_impl(
         # Build child tool set: same as parent minus Agent, BgTask* + FinishTask
         builtin_defs, builtin_impls = make_builtin_tools(
             skills_path,
-            sandbox_root,
+            sandbox,
             event_handler=event_handler,
             session_id=session_id,
         )
@@ -239,7 +241,7 @@ def make_fork_impl(
         skill_tool_defs, skill_tool_impls = make_skill_tool_tools(
             registry,
             skills_path,
-            sandbox_root,
+            sandbox,
         )
 
         # Add FinishTask tool for sub-agents
@@ -266,6 +268,7 @@ def make_fork_impl(
         if bg_manager:
             bash_defs, bash_impls = make_bash_tools(
                 bg_manager,
+                sandbox=sandbox,
                 event_handler=event_handler,
                 session_id=session_id,
                 cwd=str(sandbox_root),
