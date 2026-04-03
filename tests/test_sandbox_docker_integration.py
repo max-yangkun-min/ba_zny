@@ -4,7 +4,6 @@ This file only covers scenarios that require a real Docker daemon and built
 images, especially the paths most likely to regress under real container
 lifecycle conditions:
 - multi ``sandbox_type`` container isolation
-- interactive roundtrip over Docker exec
 - installing deps from read-only mounted skills
 - deps cache isolation across cache keys
 - orphan reaping grace/expiry behavior
@@ -12,7 +11,6 @@ lifecycle conditions:
 
 from __future__ import annotations
 
-import asyncio
 import time
 import uuid
 from pathlib import Path
@@ -137,48 +135,6 @@ async def test_real_full_lifecycle_with_multiple_sandbox_types(tmp_path: Path) -
 
     assert _session_containers(client, session_id) == []
 
-
-@pytest.mark.asyncio
-async def test_real_interactive_session_roundtrip(tmp_path: Path) -> None:
-    client = _docker_client()
-    _require_images(client, "blade-sandbox:default")
-
-    session_id = f"risk-interact-{uuid.uuid4().hex[:8]}"
-    workspace = tmp_path / "workspace" / session_id
-    skills_root = tmp_path / "skills"
-    workspace.mkdir(parents=True)
-    skills_root.mkdir()
-    provider = DockerSandboxProvider(
-        root=workspace,
-        image_prefix="blade-sandbox",
-        session_id=session_id,
-        skills_root=skills_root,
-    )
-
-    async def _collect(session):
-        chunks = []
-        async for chunk in session:
-            chunks.append(chunk)
-        return chunks
-
-    try:
-        session = await provider.exec_interactive(
-            'read line; echo "got:$line"',
-            cwd=".",
-            timeout=15,
-        )
-        collect_task = asyncio.create_task(_collect(session))
-        await session.send_stdin("ping\n")
-        chunks = await asyncio.wait_for(collect_task, timeout=10)
-    finally:
-        await provider.stop()
-        _force_remove_session_containers(client, session_id)
-
-    stdout = "".join(chunk.data for chunk in chunks if chunk.kind == "stdout")
-    end_chunks = [chunk for chunk in chunks if chunk.kind == "end"]
-    assert "got:ping" in stdout
-    assert end_chunks
-    assert end_chunks[-1].exit_code == 0
 
 
 @pytest.mark.asyncio

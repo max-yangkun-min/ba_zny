@@ -202,21 +202,3 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             engine = get_engine()
             engine.stop()
 
-    @sio.on("interactive:stdin")  # type: ignore[misc]
-    async def interactive_stdin(sid: str, data: dict[str, Any]) -> None:
-        session_id = data.get("session_id", "")
-        text = data.get("data", "")
-        if not isinstance(session_id, str) or not isinstance(text, str):
-            await sio.emit("system:error", {"message": "Missing session_id or data"}, to=sid)
-            return
-        if not await _require_session_owner(sid, session_id):
-            await sio.emit("system:error", {"message": "Access denied for session"}, to=sid)
-            return
-        engine = get_engine()
-        ok = await engine.send_interactive_stdin(session_id, text)
-        if not ok:
-            await sio.emit(
-                "system:error",
-                {"message": "No active interactive session", "session_id": session_id},
-                to=sid,
-            )

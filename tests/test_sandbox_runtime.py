@@ -4,7 +4,7 @@ This file focuses on sandbox abstractions and mock-based runtime behavior:
 - protocol/runtime_checkable compatibility
 - Docker provider lifecycle and exec behavior with mocked Docker objects
 - heartbeat, deps cache, orphan-reap branch logic
-- interactive session bookkeeping and Engine integration
+- Engine sandbox integration
 
 It intentionally does not cover:
 - LocalSandboxProvider file/edit/grep behavior (see ``test_sandbox_local.py``)
@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import sys
-import threading
 import time
 from pathlib import Path
 from typing import Any, cast
@@ -28,7 +27,6 @@ import pytest
 
 from blade_agent.core.sandbox import (
     DockerSandboxProvider,
-    InteractiveSession,
     LocalSandboxProvider,
     Sandbox,
     SandboxCommError,
@@ -41,7 +39,6 @@ from blade_agent.core.sandbox.docker_sandbox import (
     LABEL_LAST_ACTIVE,
     LABEL_SESSION,
     LABEL_TYPE,
-    WORKSPACE_MOUNT_PATH,
     _read_last_active,
 )
 from blade_agent.core.sandbox.protocol import (
@@ -49,7 +46,6 @@ from blade_agent.core.sandbox.protocol import (
     EditResult,
     ExecuteResult,
     GrepMatch,
-    InteractiveProvider,
     LsEntry,
     ReadResult,
     SandboxProvider,
@@ -154,64 +150,6 @@ async def _sync_to_thread(fn, *args, **kwargs):
     return fn(*args, **kwargs)
 
 
-# ---------------------------------------------------------------------------
-# Helpers — Interactive session (FakeSocket)
-# ---------------------------------------------------------------------------
-
-
-class FakeSocket:
-    """模拟长驻命令的 tty socket。"""
-
-    def __init__(self) -> None:
-        self._data_queue: list[bytes] = []
-        self._notify = threading.Event()
-        self._closed = False
-
-    def push(self, data: bytes) -> None:
-        self._data_queue.append(data)
-        self._notify.set()
-
-    def close_remote(self) -> None:
-        self._closed = True
-        self._notify.set()
-
-    def recv(self, bufsize: int) -> bytes:
-        while not self._data_queue and not self._closed:
-            self._notify.wait(timeout=0.1)
-        if self._data_queue:
-            return self._data_queue.pop(0)
-        return b""
-
-    def sendall(self, data: bytes) -> None:
-        pass
-
-    def close(self) -> None:
-        self._closed = True
-        self._notify.set()
-
-
-def _setup_interactive(
-    provider: DockerSandboxProvider,
-    container: MagicMock,
-    fake_sock: FakeSocket,
-) -> None:
-    """给 provider 和 container 注入 mock，准备 exec_interactive 调用。"""
-    provider._ensure_container = AsyncMock(return_value=container)  # type: ignore[method-assign]
-    container.client.api.exec_create = MagicMock(return_value={"Id": "exec-abc"})
-    mock_wrapper = MagicMock()
-    mock_wrapper._sock = fake_sock
-    container.client.api.exec_start = MagicMock(return_value=mock_wrapper)
-    container.client.api.exec_inspect = MagicMock(return_value={"ExitCode": 0})
-
-
-async def _wait_for_reader(provider: DockerSandboxProvider, timeout: float = 5.0) -> None:
-    """等待所有后台 task 完成。"""
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if all(t.done() for t in provider._background_tasks):
-            return
-        await asyncio.sleep(0.05)
-
 
 # ---------------------------------------------------------------------------
 # Helpers — Engine fixture
@@ -310,25 +248,21 @@ class TestProtocolDefinitions:
         provider = _make_provider(tmp_path)
         assert isinstance(provider, SandboxProvider)
         assert isinstance(provider, StreamingProvider)
-        assert isinstance(provider, InteractiveProvider)
         assert isinstance(provider, DepsInstallProvider)
 
     def test_local_provider_does_not_satisfy_extended_protocols(self, tmp_path: Path) -> None:
         provider = LocalSandboxProvider(root=tmp_path)
         assert isinstance(provider, SandboxProvider)
         assert not isinstance(provider, StreamingProvider)
-        assert not isinstance(provider, InteractiveProvider)
         assert not isinstance(provider, DepsInstallProvider)
 
     def test_sandbox_capability_checks(self, tmp_path: Path) -> None:
         docker_sandbox = Sandbox(_make_provider(tmp_path))
         assert docker_sandbox.supports_streaming() is True
-        assert docker_sandbox.supports_interactive() is True
         assert docker_sandbox.supports_deps_install() is True
 
         local_sandbox = Sandbox(LocalSandboxProvider(root=tmp_path))
         assert local_sandbox.supports_streaming() is False
-        assert local_sandbox.supports_interactive() is False
         assert local_sandbox.supports_deps_install() is False
 
 
@@ -959,206 +893,11 @@ class TestLocalSandboxProvider:
         assert chunks[1].exit_code == 0
 
     @pytest.mark.asyncio
-    async def test_exec_interactive_raises(self, tmp_path: Path) -> None:
-        sandbox = Sandbox(LocalSandboxProvider(root=tmp_path))
-        with pytest.raises(NotImplementedError):
-            await sandbox.exec_interactive("cat")
-
-    @pytest.mark.asyncio
     async def test_install_requirements_raises(self, tmp_path: Path) -> None:
         sandbox = Sandbox(LocalSandboxProvider(root=tmp_path))
         with pytest.raises(NotImplementedError):
             await sandbox.install_requirements(cache_key="test", inline_packages=["x"])
 
-
-# ===================================================================
-# Interactive session (mock Docker)
-# ===================================================================
-
-
-class TestInteractiveSession:
-
-    @pytest.mark.asyncio
-    async def test_idle_heartbeat_called_while_command_alive(self, tmp_path: Path) -> None:
-        provider = _make_provider(tmp_path)
-        container = _mock_container("ctr-interactive")
-        fake_sock = FakeSocket()
-        _setup_interactive(provider, container, fake_sock)
-
-        persist_timestamps: list[float] = []
-
-        async def _tracking_persist(ctr: Any) -> None:
-            persist_timestamps.append(time.monotonic())
-
-        provider._persist_heartbeat = _tracking_persist  # type: ignore[method-assign]
-
-        await provider.exec_interactive("cat", timeout=30)
-        await asyncio.sleep(0.2)
-        assert len(persist_timestamps) >= 1
-        heartbeat_running = any(not t.done() for t in provider._background_tasks)
-        assert heartbeat_running
-
-        fake_sock.close_remote()
-        await _wait_for_reader(provider)
-
-    @pytest.mark.asyncio
-    async def test_heartbeat_stops_after_session_ends(self, tmp_path: Path) -> None:
-        provider = _make_provider(tmp_path)
-        container = _mock_container("ctr-interactive")
-        fake_sock = FakeSocket()
-        _setup_interactive(provider, container, fake_sock)
-
-        persist_calls: list[float] = []
-
-        async def _tracking_persist(ctr: Any) -> None:
-            persist_calls.append(time.monotonic())
-
-        provider._persist_heartbeat = _tracking_persist  # type: ignore[method-assign]
-
-        await provider.exec_interactive("cat", timeout=30)
-        await asyncio.sleep(0.2)
-        count_before_close = len(persist_calls)
-        assert count_before_close >= 1
-
-        fake_sock.close_remote()
-        await _wait_for_reader(provider)
-        await asyncio.sleep(0.3)
-
-        count_after_close = len(persist_calls)
-        assert count_after_close - count_before_close <= 1
-        assert all(t.done() for t in provider._background_tasks)
-
-    @pytest.mark.asyncio
-    async def test_heartbeat_multiple_rounds(self, tmp_path: Path) -> None:
-        provider = _make_provider(tmp_path)
-        container = _mock_container("ctr-interactive")
-        fake_sock = FakeSocket()
-        _setup_interactive(provider, container, fake_sock)
-
-        persist_calls: list[float] = []
-
-        async def _fast_persist(ctr: Any) -> None:
-            persist_calls.append(time.monotonic())
-
-        provider._persist_heartbeat = _fast_persist  # type: ignore[method-assign]
-
-        session = await provider.exec_interactive("cat", timeout=30)
-        heartbeat_tasks = [t for t in provider._background_tasks if t is not session._reader_task]
-        assert len(heartbeat_tasks) == 1
-        hb_task = heartbeat_tasks[0]
-
-        await asyncio.sleep(0.2)
-        assert not hb_task.done()
-        assert len(persist_calls) >= 1
-
-        fake_sock.close_remote()
-        await _wait_for_reader(provider)
-        await asyncio.sleep(0.3)
-        assert hb_task.done()
-
-    @pytest.mark.asyncio
-    async def test_cwd_maps_to_container_path(self, tmp_path: Path) -> None:
-        provider = _make_provider(tmp_path)
-        container = _mock_container("ctr-interactive")
-        fake_sock = FakeSocket()
-        _setup_interactive(provider, container, fake_sock)
-        provider._persist_heartbeat = AsyncMock()  # type: ignore[method-assign]
-
-        await provider.exec_interactive("bash", cwd="subdir")
-        _, kwargs = container.client.api.exec_create.call_args
-        assert kwargs["workdir"] == f"{WORKSPACE_MOUNT_PATH}/subdir"
-
-        fake_sock.close_remote()
-        await _wait_for_reader(provider)
-
-    @pytest.mark.asyncio
-    async def test_cwd_dot_maps_to_workspace(self, tmp_path: Path) -> None:
-        provider = _make_provider(tmp_path)
-        container = _mock_container("ctr-interactive")
-        fake_sock = FakeSocket()
-        _setup_interactive(provider, container, fake_sock)
-        provider._persist_heartbeat = AsyncMock()  # type: ignore[method-assign]
-
-        await provider.exec_interactive("bash", cwd=".")
-        _, kwargs = container.client.api.exec_create.call_args
-        assert kwargs["workdir"] == WORKSPACE_MOUNT_PATH
-
-        fake_sock.close_remote()
-        await _wait_for_reader(provider)
-
-    @pytest.mark.asyncio
-    async def test_cwd_none_maps_to_workspace(self, tmp_path: Path) -> None:
-        provider = _make_provider(tmp_path)
-        container = _mock_container("ctr-interactive")
-        fake_sock = FakeSocket()
-        _setup_interactive(provider, container, fake_sock)
-        provider._persist_heartbeat = AsyncMock()  # type: ignore[method-assign]
-
-        await provider.exec_interactive("bash")
-        _, kwargs = container.client.api.exec_create.call_args
-        assert kwargs["workdir"] == WORKSPACE_MOUNT_PATH
-
-        fake_sock.close_remote()
-        await _wait_for_reader(provider)
-
-    @pytest.mark.asyncio
-    async def test_send_stdin_and_receive(self, tmp_path: Path) -> None:
-        provider = _make_provider(tmp_path)
-        container = _mock_container("ctr-interactive")
-        fake_sock = FakeSocket()
-        _setup_interactive(provider, container, fake_sock)
-        provider._persist_heartbeat = AsyncMock()  # type: ignore[method-assign]
-
-        session = await provider.exec_interactive("cat", timeout=5)
-        fake_sock.push(b"hello world\n")
-
-        chunk = await asyncio.wait_for(session.__anext__(), timeout=2)
-        assert chunk.kind == "stdout"
-        assert "hello world" in chunk.data
-
-        fake_sock.close_remote()
-        end_seen = False
-        for _ in range(20):
-            try:
-                chunk = await asyncio.wait_for(session.__anext__(), timeout=1)
-                if chunk.kind == "end":
-                    end_seen = True
-                    break
-            except StopAsyncIteration:
-                break
-        assert end_seen
-        await _wait_for_reader(provider)
-
-    @pytest.mark.asyncio
-    async def test_uses_default_container(self, tmp_path: Path) -> None:
-        provider = _make_provider(tmp_path)
-        container = _mock_container("ctr-interactive")
-        fake_sock = FakeSocket()
-        _setup_interactive(provider, container, fake_sock)
-        provider._persist_heartbeat = AsyncMock()  # type: ignore[method-assign]
-
-        await provider.exec_interactive("cat")
-        provider._ensure_container.assert_called_once_with("default")
-
-        fake_sock.close_remote()
-        await _wait_for_reader(provider)
-
-    @pytest.mark.asyncio
-    async def test_background_tasks_tracked(self, tmp_path: Path) -> None:
-        provider = _make_provider(tmp_path)
-        container = _mock_container("ctr-interactive")
-        fake_sock = FakeSocket()
-        _setup_interactive(provider, container, fake_sock)
-        provider._persist_heartbeat = AsyncMock()  # type: ignore[method-assign]
-
-        await provider.exec_interactive("cat", timeout=5)
-        assert len(provider._background_tasks) >= 2
-
-        fake_sock.close_remote()
-        await _wait_for_reader(provider)
-        await asyncio.sleep(0.1)
-        active = [t for t in provider._background_tasks if not t.done()]
-        assert len(active) == 0
 
 
 # ===================================================================
@@ -1408,83 +1147,6 @@ class TestEngineIntegration:
         assert engine._event_handler is handler
 
     @pytest.mark.asyncio
-    async def test_send_interactive_stdin_returns_false_without_session(self, engine_env) -> None:
-        workspace, skills, Engine, EngineConfig = engine_env
-        engine = Engine(skills, workspace, EngineConfig(model="test", sandbox_enabled=False))
-        assert await engine.send_interactive_stdin("missing", "hi") is False
-
-    @pytest.mark.asyncio
-    async def test_send_interactive_stdin_delegates_to_registered_session(self, engine_env) -> None:
-        workspace, skills, Engine, EngineConfig = engine_env
-        engine = Engine(skills, workspace, EngineConfig(model="test", sandbox_enabled=False))
-
-        received: list[str] = []
-
-        class FakeInteractiveSession(InteractiveSession):
-            async def send_stdin(self, data: str) -> None:
-                received.append(data)
-
-        session = FakeInteractiveSession()
-        await engine._register_interactive_session("sid", session)
-
-        assert await engine.send_interactive_stdin("sid", "hello") is True
-        assert received == ["hello"]
-
-    @pytest.mark.asyncio
-    async def test_send_stdin_returns_false_for_closed_session(self, engine_env) -> None:
-        workspace, skills, Engine, EngineConfig = engine_env
-        engine = Engine(skills, workspace, EngineConfig(model="test"))
-
-        session = InteractiveSession()
-        session._closed = True
-        await engine._register_interactive_session("sid", session)
-
-        result = await engine.send_interactive_stdin("sid", "hello")
-        assert result is False
-        assert "sid" not in engine._interactive_sessions
-
-    @pytest.mark.asyncio
-    async def test_unregister_interactive_session_identity_check(self, engine_env) -> None:
-        """unregister 仅当传入的 session 与当前注册的相同时才移除。"""
-        workspace, skills, Engine, EngineConfig = engine_env
-        engine = Engine(skills, workspace, EngineConfig(model="test"))
-
-        old_session = InteractiveSession()
-        new_session = InteractiveSession()
-
-        await engine._register_interactive_session("sid", old_session)
-        # 新 session 替换旧 session
-        await engine._register_interactive_session("sid", new_session)
-        assert engine._interactive_sessions["sid"] is new_session
-
-        # 旧 session 的 unregister 不应影响新 session
-        await engine._unregister_interactive_session("sid", old_session)
-        assert "sid" in engine._interactive_sessions
-        assert engine._interactive_sessions["sid"] is new_session
-
-        # 新 session 自己 unregister 才能移除
-        await engine._unregister_interactive_session("sid", new_session)
-        assert "sid" not in engine._interactive_sessions
-
-    @pytest.mark.asyncio
-    async def test_delete_session_cancels_interactive_tasks(self, engine_env) -> None:
-        workspace, skills, Engine, EngineConfig = engine_env
-        engine = Engine(skills, workspace, EngineConfig(model="test"))
-        sid = engine.create_session()
-
-        session = InteractiveSession()
-        session._reader_task = asyncio.create_task(asyncio.sleep(60))
-        session._forward_task = asyncio.create_task(asyncio.sleep(60))
-        await engine._register_interactive_session(sid, session)
-
-        deleted = await engine.delete_session(sid)
-        assert deleted is True
-
-        await asyncio.sleep(0)
-        assert session._reader_task.cancelled()
-        assert session._forward_task.cancelled()
-
-    @pytest.mark.asyncio
     async def test_reap_sandbox_orphans_is_noop_when_disabled(self, engine_env) -> None:
         workspace, skills, Engine, EngineConfig = engine_env
         engine = Engine(skills, workspace, EngineConfig(model="test", sandbox_enabled=False))
@@ -1630,33 +1292,6 @@ class TestDockerIntegrationLifecycle:
             assert end_chunks[-1].exit_code == 0
             for i in range(1, 11):
                 assert str(i) in stdout_data
-        finally:
-            await provider.stop()
-
-    @pytest.mark.asyncio
-    async def test_interactive_session(self, tmp_path: Path) -> None:
-        provider = DockerSandboxProvider(
-            root=tmp_path, image_prefix="blade-sandbox", session_id="test-interactive",
-        )
-        await provider.start()
-        try:
-            session = await provider.exec_interactive("cat")
-            await session.send_stdin("ping\n")
-
-            collected: list[str] = []
-
-            async def _collect():
-                async for chunk in session:
-                    collected.append(chunk.data)
-                    if "ping" in chunk.data:
-                        break
-
-            try:
-                await asyncio.wait_for(_collect(), timeout=5)
-            except asyncio.TimeoutError:
-                pass
-
-            assert any("ping" in c for c in collected), f"Expected 'ping' in output, got: {collected}"
         finally:
             await provider.stop()
 

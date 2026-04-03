@@ -10,7 +10,6 @@ import sqlite3
 import time
 from html import escape
 from pathlib import Path
-from typing import Any
 
 import yaml
 
@@ -38,7 +37,6 @@ from .executor.tools import (
     PLANNING_MODE_CONSTRAINT,
     make_bash_tools,
     make_builtin_tools,
-    make_interactive_bash_tools,
     make_planning_tools,
     make_skill_search_tools,
     make_skill_tool_tools,
@@ -46,7 +44,6 @@ from .executor.tools import (
 from .mcp_registry import McpRegistry
 from .models import SessionInfo, SessionStatus
 from .sandbox import LocalSandboxProvider, Sandbox, SandboxProviderFactory
-from .sandbox import InteractiveSession
 from .session import ConversationLog, SessionIndex
 from .skill_registry import (
     SkillRegistry,
@@ -571,7 +568,6 @@ class Engine:
         self._turn_counters: dict[str, int] = {}  # session-wide agent loop turn counter
         self._session_modes: dict[str, str] = {}  # "planning" | "executing"
         self._pending_session_titles: dict[str, dict[str, str]] = {}
-        self._interactive_sessions: dict[str, InteractiveSession] = {}
 
         # Sub-agent question routing: agent_id -> (session_id, Future)
         self._pending_agent_questions: dict[str, tuple[str, asyncio.Future[str]]] = {}
@@ -1045,16 +1041,6 @@ class Engine:
                     cwd=".",
                     loop_name="root",
                 )
-                interactive_defs: list[Any] = []
-                interactive_impls: dict[str, Any] = {}
-                if sandbox.supports_interactive():
-                    interactive_defs, interactive_impls = make_interactive_bash_tools(
-                        sandbox,
-                        event_handler=self._event_handler,
-                        session_id=session_id,
-                        register_session=lambda sess, sid=session_id: self._register_interactive_session(sid, sess),
-                        unregister_session=lambda sess, sid=session_id: self._unregister_interactive_session(sid, sess),
-                    )
                 skill_defs, skill_impls = make_skill_search_tools(
                     self._registry, sandbox.root,
                     memory_store=self._memory_store if self._config.enable_memory else None,
@@ -1067,13 +1053,12 @@ class Engine:
                 )
 
                 all_tool_defs = (
-                    [fork_def] + bash_defs + interactive_defs + skill_defs + skill_tool_defs + builtin_defs
+                    [fork_def] + bash_defs + skill_defs + skill_tool_defs + builtin_defs
                 )
                 all_builtins = {
                     **builtin_impls,
                     "Agent": fork_impl,
                     **bash_impls,
-                    **interactive_impls,
                     **skill_impls,
                     **skill_tool_impls,
                 }
@@ -1314,32 +1299,6 @@ class Engine:
         """Return the sandbox directory for a session."""
         return self._workspace / session_id
 
-    async def _register_interactive_session(
-        self, session_id: str, session: InteractiveSession,
-    ) -> None:
-        old = self._interactive_sessions.get(session_id)
-        if old is not None and old is not session:
-            old._closed = True
-        self._interactive_sessions[session_id] = session
-
-    async def _unregister_interactive_session(
-        self, session_id: str, session: InteractiveSession,
-    ) -> None:
-        """注销交互式 session，仅当当前注册的 session 与传入的相同时才移除。"""
-        current = self._interactive_sessions.get(session_id)
-        if current is session:
-            del self._interactive_sessions[session_id]
-
-    async def send_interactive_stdin(self, session_id: str, data: str) -> bool:
-        session = self._interactive_sessions.get(session_id)
-        if session is None:
-            return False
-        if session.closed:
-            self._interactive_sessions.pop(session_id, None)
-            return False
-        await session.send_stdin(data)
-        return True
-
     def take_pending_session_title(self, session_id: str) -> dict[str, str] | None:
         return self._pending_session_titles.pop(session_id, None)
 
@@ -1408,11 +1367,6 @@ class Engine:
         self._pending_memory_extractions.pop(session_id, None)
         self._agent_ask_locks.pop(session_id, None)
         self._session_skill_name_cache.pop(session_id, None)
-        interactive = self._interactive_sessions.pop(session_id, None)
-        if interactive is not None:
-            for task in (interactive._forward_task, interactive._reader_task):
-                if task is not None and not task.done():
-                    task.cancel()
         sandbox = self._sandboxes.pop(session_id, None)
         if sandbox is not None:
             await sandbox.stop()

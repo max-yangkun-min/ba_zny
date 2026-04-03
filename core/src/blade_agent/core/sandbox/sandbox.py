@@ -15,7 +15,6 @@ from .protocol import (
     EditResult,
     ExecuteResult,
     GrepMatch,
-    InteractiveProvider,
     LsEntry,
     ReadResult,
     SandboxExecChunk,
@@ -26,7 +25,6 @@ from .protocol import (
 
 if TYPE_CHECKING:
     from ..events import EventHandler
-    from .protocol import InteractiveSession
 
 
 def _checksum(content: str) -> str:
@@ -109,10 +107,6 @@ class Sandbox:
     def supports_streaming(self) -> bool:
         """Provider 是否支持流式命令输出。"""
         return isinstance(self._provider, StreamingProvider)
-
-    def supports_interactive(self) -> bool:
-        """Provider 是否支持交互式 CLI 会话。"""
-        return isinstance(self._provider, InteractiveProvider)
 
     def supports_deps_install(self) -> bool:
         """Provider 是否支持容器内依赖安装。"""
@@ -396,19 +390,6 @@ class Sandbox:
                 exit_code=result.exit_code,
                 timed_out=result.timed_out,
             )
-
-    async def exec_interactive(
-        self,
-        command: str,
-        *,
-        cwd: str | None = None,
-        timeout: float = 300,
-    ) -> InteractiveSession:
-        """交互式执行。不支持时抛出 NotImplementedError。"""
-        if not isinstance(self._provider, InteractiveProvider):
-            raise NotImplementedError("Provider does not support interactive execution")
-        effective_cwd = self.normalize_path(cwd) if cwd else None
-        return await self._provider.exec_interactive(command, cwd=effective_cwd, timeout=timeout)
 
     async def install_requirements(
         self,

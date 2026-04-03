@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Literal, Mapping, Protocol, TypeAlias, runtime_checkable
+from typing import Callable, Literal, Mapping, Protocol, TypeAlias, runtime_checkable
 
 from collections.abc import AsyncIterator
 
@@ -129,48 +128,6 @@ class SandboxExecChunk:
     timed_out: bool = False
 
 
-@dataclass(slots=True)
-class SandboxInteractiveChunk:
-    """交互式 CLI 输出块。"""
-
-    kind: Literal["stdout", "stderr", "end"]
-    data: str = ""
-    exit_code: int | None = None
-
-
-class InteractiveSession:
-    """双向交互式会话，支持 async for 读取输出和 send_stdin 写入。"""
-
-    def __init__(self) -> None:
-        self._output_queue: asyncio.Queue[SandboxInteractiveChunk] = asyncio.Queue()
-        self._stdin_callback: Any = None
-        self._reader_task: Any = None
-        self._forward_task: Any = None
-        self._closed = False
-
-    @property
-    def closed(self) -> bool:
-        return self._closed
-
-    async def send_stdin(self, data: str) -> None:
-        if self._stdin_callback is None:
-            raise RuntimeError("InteractiveSession 未绑定 stdin 回调")
-        await self._stdin_callback(data)
-
-    def _push(self, chunk: SandboxInteractiveChunk) -> None:
-        self._output_queue.put_nowait(chunk)
-
-    def __aiter__(self) -> InteractiveSession:
-        return self
-
-    async def __anext__(self) -> SandboxInteractiveChunk:
-        if self._closed:
-            raise StopAsyncIteration
-        chunk = await self._output_queue.get()
-        if chunk.kind == "end":
-            self._closed = True
-        return chunk
-
 
 # ---------------------------------------------------------------------------
 # Capability 子协议
@@ -191,18 +148,6 @@ class StreamingProvider(Protocol):
         sandbox_type: str = "default",
     ) -> AsyncIterator[SandboxExecChunk]: ...
 
-
-@runtime_checkable
-class InteractiveProvider(Protocol):
-    """支持交互式 CLI 会话的 provider。"""
-
-    async def exec_interactive(
-        self,
-        command: str,
-        *,
-        cwd: str | None = None,
-        timeout: float = 300,
-    ) -> InteractiveSession: ...
 
 
 @runtime_checkable

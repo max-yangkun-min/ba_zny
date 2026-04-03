@@ -1,4 +1,4 @@
-"""Docker 容器沙盒，实现 SandboxProvider + StreamingProvider + InteractiveProvider + DepsInstallProvider。
+"""Docker 容器沙盒，实现 SandboxProvider + StreamingProvider + DepsInstallProvider。
 
 每个实例对应一个 session，内部按 sandbox_type 管理多个容器。
 """
@@ -20,10 +20,8 @@ from typing import TYPE_CHECKING, Any, Mapping
 from .local_sandbox import LocalSandboxProvider
 from .protocol import (
     ExecuteResult,
-    InteractiveSession,
     LsEntry,
     SandboxExecChunk,
-    SandboxInteractiveChunk,
 )
 
 if TYPE_CHECKING:
@@ -86,7 +84,7 @@ class SandboxCommError(SandboxError):
 class DockerSandboxProvider:
     """Docker 容器沙盒 provider。
 
-    实现 SandboxProvider / StreamingProvider / InteractiveProvider / DepsInstallProvider。
+    实现 SandboxProvider / StreamingProvider / DepsInstallProvider。
     文件 I/O 通过 bind mount 在宿主侧直接操作（委托 LocalSandboxProvider）。
     命令执行通过 docker exec 在容器内运行。
     """
@@ -565,7 +563,7 @@ class DockerSandboxProvider:
     ) -> None:
         """将当前 wall clock 写入容器内心跳文件。
 
-        使用 put_archive 直接写文件，不依赖 exec（避免与 interactive exec 竞争）。
+        使用 put_archive 直接写文件，不依赖 exec。
         注意：reap_orphans/_read_last_active 依赖同一路径和纯文本时间戳格式读取心跳，
         修改写入路径或格式时需要同步更新读取逻辑。
         """
@@ -589,141 +587,7 @@ class DockerSandboxProvider:
         except Exception:
             logger.debug("写入心跳文件失败: container=%s", container.short_id)
 
-    # ------------------------------------------------------------------
-    # InteractiveProvider
-    # ------------------------------------------------------------------
-
-    async def exec_interactive(
-        self,
-        command: str,
-        *,
-        cwd: str | None = None,
-        timeout: float = 300,
-    ) -> InteractiveSession:
-        """交互式执行命令，返回双向 InteractiveSession。
-
-        通过 Docker exec API 创建带 stdin+tty 的执行会话，
-        后台 task 持续读取 stdout 并推入 session 队列，
-        调用方通过 session.send_stdin() 发送输入。
-        默认在 "default" 容器上执行。
-        """
-        container = await self._ensure_container("default")
-        workdir = f"{WORKSPACE_MOUNT_PATH}/{cwd}" if cwd and cwd != "." else WORKSPACE_MOUNT_PATH
-        assert container.client is not None, "Container has no Docker client"
-        api = container.client.api
-
-        resp = await _to_thread(
-            api.exec_create,
-            container.id,
-            cmd=["bash", "-c", command],
-            workdir=workdir,
-            stdin=True,
-            tty=True,
-        )
-        exec_id = _unwrap_exec_id(resp)
-
-        sock = await _to_thread(
-            api.exec_start, exec_id, socket=True, tty=True,
-        )
-
-        session = InteractiveSession()
-        # docker exec_start(socket=True) 返回的对象可能是 SocketIO 包装器，
-        # 底层 socket 在 _sock 属性中。Pyright 不知道这些内部类型。
-        raw_sock: Any = getattr(sock, "_sock", sock)
-
-        async def _send_stdin(data: str) -> None:
-            try:
-                await _to_thread(raw_sock.sendall, data.encode("utf-8"))
-            except Exception as exc:
-                logger.warning("写入 stdin 失败: %s", exc)
-
-        session._stdin_callback = _send_stdin
-
-        # 周期性心跳 task：每 10 秒刷新一次，即使会话空闲也保持活跃
-        heartbeat_interval = 10.0
-        heartbeat_stop = asyncio.Event()
-
-        async def _heartbeat_loop() -> None:
-            while not heartbeat_stop.is_set():
-                await self._persist_heartbeat(container)
-                try:
-                    await asyncio.wait_for(heartbeat_stop.wait(), timeout=heartbeat_interval)
-                    return  # stop 被 set，退出
-                except asyncio.TimeoutError:
-                    pass  # 继续下一轮
-
-        heartbeat_task = asyncio.create_task(_heartbeat_loop())
-        self._background_tasks.add(heartbeat_task)
-        heartbeat_task.add_done_callback(self._background_tasks.discard)
-
-        async def _read_loop() -> None:
-            timed_out = False
-            try:
-                while True:
-                    try:
-                        data = await asyncio.wait_for(
-                            _to_thread(raw_sock.recv, 4096),
-                            timeout=timeout,
-                        )
-                    except asyncio.TimeoutError:
-                        timed_out = True
-                        break
-
-                    if not data:
-                        break
-
-                    text = data.decode("utf-8", errors="replace")
-                    session._push(SandboxInteractiveChunk(
-                        kind="stdout", data=text,
-                    ))
-            except Exception as exc:
-                logger.warning("读取交互输出失败: %s", exc)
-                session._push(SandboxInteractiveChunk(
-                    kind="stderr", data=f"读取失败: {exc}",
-                ))
-            finally:
-                # 停止周期性心跳
-                heartbeat_stop.set()
-
-                if timed_out:
-                    # P1: 终止容器侧 exec 进程，避免孤儿进程
-                    try:
-                        raw_sock.close()
-                    except Exception:
-                        pass
-                    try:
-                        inspect = await _to_thread(api.exec_inspect, exec_id)
-                        pid = inspect.get("Pid", 0)
-                        if pid:
-                            await _to_thread(
-                                container.exec_run,
-                                cmd=["kill", "-9", str(pid)],
-                            )
-                    except Exception as exc:
-                        logger.debug("终止超时 exec 进程失败: %s", exc)
-                    exit_code = -1
-                else:
-                    try:
-                        inspect = await _to_thread(api.exec_inspect, exec_id)
-                        exit_code = inspect.get("ExitCode", -1)
-                    except Exception:
-                        exit_code = -1
-                session._push(SandboxInteractiveChunk(
-                    kind="end", exit_code=exit_code,
-                ))
-                try:
-                    raw_sock.close()
-                except Exception:
-                    pass
-
-        reader_task = asyncio.create_task(_read_loop())
-        session._reader_task = reader_task
-        self._background_tasks.add(reader_task)
-        reader_task.add_done_callback(self._background_tasks.discard)
-
-        return session
-
-    # ------------------------------------------------------------------
+# ------------------------------------------------------------------
     # DepsInstallProvider
     # ------------------------------------------------------------------
 
