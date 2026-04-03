@@ -7,6 +7,7 @@ import asyncio
 import importlib.util
 import json
 import math
+import os
 import sys
 import traceback
 import types
@@ -188,7 +189,7 @@ async def _run(request: dict[str, Any]) -> dict[str, Any]:
     return {"status": "ok", "result": _serialize_result(result)}
 
 
-def main() -> int:
+def main() -> None:
     if len(sys.argv) != 2:
         error = {
             "status": "error",
@@ -196,22 +197,25 @@ def main() -> int:
             "traceback": "",
         }
         _write_result("runner-invalid-usage", error)
-        return 1
+        os._exit(1)
 
+    exit_code = 0
     try:
         request = _load_request(sys.argv[1])
         response = asyncio.run(_run(request))
         _write_result(sys.argv[1], response)
-        return 0
-    except Exception as exc:
+    except BaseException as exc:
+        exit_code = 1
         error = {
             "status": "error",
             "error": str(exc),
             "traceback": traceback.format_exc(),
         }
         _write_result(sys.argv[1], error)
-        return 1
+    finally:
+        # 强制终止进程，避免 skill 内部启动的后台线程（如 HTTP server）阻止退出
+        os._exit(exit_code)
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()
