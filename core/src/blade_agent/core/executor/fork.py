@@ -271,7 +271,7 @@ def make_fork_impl(
                 sandbox=sandbox,
                 event_handler=event_handler,
                 session_id=session_id,
-                cwd=str(sandbox_root),
+                cwd=".",
                 loop_name=fork_loop_name,
             )
             # Only include the Bash tool, with run_in_background removed

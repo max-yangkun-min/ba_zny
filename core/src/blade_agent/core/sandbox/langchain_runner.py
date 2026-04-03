@@ -161,6 +161,7 @@ async def _invoke_tool(tool: Any, arguments: dict[str, Any], injections: dict[st
 
 
 async def _run(request: dict[str, Any]) -> dict[str, Any]:
+    action = request.get("action", "invoke")
     tool_path_raw = request.get("tool_path")
     tool_name = request.get("tool_name")
     arguments = request.get("arguments", {})
@@ -168,13 +169,6 @@ async def _run(request: dict[str, Any]) -> dict[str, Any]:
 
     if not isinstance(tool_path_raw, str) or not tool_path_raw:
         raise ValueError("Request field 'tool_path' must be a non-empty string")
-    if not isinstance(tool_name, str) or not tool_name:
-        raise ValueError("Request field 'tool_name' must be a non-empty string")
-    if not isinstance(arguments, dict):
-        raise ValueError("Request field 'arguments' must be an object")
-    if not isinstance(injections, dict):
-        raise ValueError("Request field 'injections' must be an object")
-
     tool_path = Path(tool_path_raw).resolve()
     if not tool_path.exists():
         raise FileNotFoundError(f"Tool file not found: {tool_path}")
@@ -183,6 +177,39 @@ async def _run(request: dict[str, Any]) -> dict[str, Any]:
 
     skill_dir_name = tool_path.parent.name
     tools = _load_langchain_tools(tool_path, skill_dir_name)
+    if action == "describe":
+        tool_defs: list[dict[str, Any]] = []
+        for tool in tools:
+            metadata = getattr(tool, "metadata", None) or {}
+            display_name = metadata.get("display_name", "")
+            args_schema = getattr(tool, "tool_call_schema", None)
+            if args_schema is not None:
+                try:
+                    schema = args_schema.model_json_schema()
+                    schema.pop("title", None)
+                    schema.pop("description", None)
+                    schema.pop("$defs", None)
+                except Exception:
+                    schema = {"type": "object", "properties": getattr(tool, "args", {})}
+            else:
+                schema = {"type": "object", "properties": getattr(tool, "args", {})}
+            tool_defs.append(
+                {
+                    "name": getattr(tool, "name", ""),
+                    "description": getattr(tool, "description", ""),
+                    "args_schema": schema,
+                    "display_name": display_name,
+                }
+            )
+        return {"status": "ok", "tools": tool_defs}
+
+    if not isinstance(tool_name, str) or not tool_name:
+        raise ValueError("Request field 'tool_name' must be a non-empty string")
+    if not isinstance(arguments, dict):
+        raise ValueError("Request field 'arguments' must be an object")
+    if not isinstance(injections, dict):
+        raise ValueError("Request field 'injections' must be an object")
+
     tool = _find_tool(tools, tool_name)
     result = await _invoke_tool(tool, arguments, injections)
     return {"status": "ok", "result": _serialize_result(result)}

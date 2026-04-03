@@ -6,18 +6,27 @@ import asyncio
 import hashlib
 import os
 import re
+from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Mapping
+from typing import TYPE_CHECKING, Any, Mapping
 
 from .protocol import (
+    DepsInstallProvider,
     EditResult,
     ExecuteResult,
     GrepMatch,
+    InteractiveProvider,
     LsEntry,
     ReadResult,
+    SandboxExecChunk,
     SandboxProvider,
+    StreamingProvider,
     WriteResult,
 )
+
+if TYPE_CHECKING:
+    from ..events import EventHandler
+    from .protocol import InteractiveSession
 
 
 def _checksum(content: str) -> str:
@@ -30,9 +39,20 @@ class Sandbox:
     内部使用此类，不要直接使用 SandboxProvider。
     """
 
-    def __init__(self, provider: SandboxProvider, *, default_timeout: float = 120.0) -> None:
+    def __init__(
+        self,
+        provider: SandboxProvider,
+        *,
+        default_timeout: float = 120.0,
+        event_handler: EventHandler | None = None,
+        session_id: str = "",
+        max_output_bytes: int = 100 * 1024,
+    ) -> None:
         self._provider = provider
         self._default_timeout = default_timeout
+        self._event_handler = event_handler
+        self._session_id = session_id
+        self._max_output_bytes = max_output_bytes
 
     @property
     def id(self) -> str:
@@ -45,6 +65,11 @@ class Sandbox:
     @property
     def provider(self) -> SandboxProvider:
         return self._provider
+
+    def set_event_handler(self, handler: EventHandler | None) -> None:
+        self._event_handler = handler
+        if hasattr(self._provider, "event_handler"):
+            setattr(self._provider, "event_handler", handler)
 
     def resolve_path(self, path: str) -> Path:
         """将用户输入路径解析为 host 侧绝对路径，带越界校验。"""
@@ -77,11 +102,46 @@ class Sandbox:
         relative = resolved.relative_to(self.root)
         return "." if not relative.parts else str(relative)
 
+    # ------------------------------------------------------------------
+    # Capability 判断
+    # ------------------------------------------------------------------
+
+    def supports_streaming(self) -> bool:
+        """Provider 是否支持流式命令输出。"""
+        return isinstance(self._provider, StreamingProvider)
+
+    def supports_interactive(self) -> bool:
+        """Provider 是否支持交互式 CLI 会话。"""
+        return isinstance(self._provider, InteractiveProvider)
+
+    def supports_deps_install(self) -> bool:
+        """Provider 是否支持容器内依赖安装。"""
+        return isinstance(self._provider, DepsInstallProvider)
+
+    @property
+    def container_session_dir(self) -> str:
+        """返回容器内 session 工作目录路径，供 skill runner 注入使用。
+
+        Docker provider 挂载点是 /workspace，本地直接用 host 路径。
+        """
+        container_dir = getattr(self._provider, "CONTAINER_SESSION_DIR", None)
+        if container_dir is not None:
+            return str(container_dir)
+        return str(self.root)
+
+    # ------------------------------------------------------------------
+    # 生命周期
+    # ------------------------------------------------------------------
+
     async def start(self) -> None:
         await self._provider.start()
 
     async def stop(self) -> None:
         await self._provider.stop()
+
+    # ------------------------------------------------------------------
+    # 命令执行
+    # ------------------------------------------------------------------
 
     async def execute(
         self,
@@ -90,14 +150,100 @@ class Sandbox:
         timeout: float | None = None,
         cwd: str | None = None,
         env: Mapping[str, str] | None = None,
+        sandbox_type: str = "default",
+        event_metadata: Mapping[str, Any] | None = None,
     ) -> ExecuteResult:
+        """执行命令。
+
+        当 provider 支持流式输出且提供了 event_metadata 时，消费 execute_stream
+        并 emit sandbox:exec:delta 事件（带 loop_name/tool_call_id 路由键）。
+        否则直接走 execute_command。
+        """
         effective_timeout = timeout if timeout is not None else self._default_timeout
         effective_cwd = self.normalize_path(cwd) if cwd else "."
-        return await self._provider.execute_command(
+
+        if not self.supports_streaming() or not self._event_handler or not event_metadata:
+            return await self._provider.execute_command(
+                command,
+                cwd=effective_cwd,
+                timeout=effective_timeout,
+                env=env,
+                sandbox_type=sandbox_type,
+            )
+
+        # 流式路径：直接消费 execute_stream，emit delta 并合并结果
+        from ..events import emit
+
+        provider = self._provider
+        assert isinstance(provider, StreamingProvider)
+
+        return await self._consume_stream_with_delta(
+            provider,
             command,
             cwd=effective_cwd,
             timeout=effective_timeout,
             env=env,
+            sandbox_type=sandbox_type,
+            emit_fn=lambda data, kind: emit(
+                self._event_handler,
+                "sandbox:exec:delta",
+                self._session_id,
+                data=data,
+                kind=kind,
+                **dict(event_metadata),
+            ),
+        )
+
+    async def _consume_stream_with_delta(
+        self,
+        provider: StreamingProvider,
+        command: str,
+        *,
+        cwd: str,
+        timeout: float,
+        env: Mapping[str, str] | None,
+        sandbox_type: str,
+        emit_fn: Any,
+    ) -> ExecuteResult:
+        """消费 execute_stream，emit delta 事件，合并为 ExecuteResult（含截断）。"""
+        parts: list[str] = []
+        total_bytes = 0
+        truncated = False
+        exit_code: int | None = None
+        timed_out = False
+
+        async for chunk in provider.execute_stream(
+            command, cwd=cwd, timeout=timeout, env=env, sandbox_type=sandbox_type,
+        ):
+            if chunk.kind in ("stdout", "stderr"):
+                # delta 事件始终 emit 完整数据（前端需要实时展示）
+                emit_fn(chunk.data, chunk.kind)
+                # 结果截断逻辑
+                if not truncated:
+                    encoded = chunk.data.encode("utf-8", errors="replace")
+                    remaining = self._max_output_bytes - total_bytes
+                    if len(encoded) > remaining:
+                        data = encoded[:remaining].decode("utf-8", errors="replace")
+                        truncated = True
+                    else:
+                        data = chunk.data
+                    total_bytes += len(encoded)
+                    parts.append(data)
+            elif chunk.kind == "end":
+                exit_code = chunk.exit_code
+                timed_out = chunk.timed_out
+
+        output = "".join(parts)
+        if truncated:
+            output += "\n... (truncated)"
+        if timed_out and exit_code is None:
+            exit_code = -1
+
+        return ExecuteResult(
+            output=output,
+            exit_code=exit_code,
+            truncated=truncated,
+            timed_out=timed_out,
         )
 
     async def read(
@@ -214,3 +360,72 @@ class Sandbox:
             return sorted(self._display_path(match) for match in resolved.glob(pattern))
 
         return await asyncio.to_thread(_glob)
+
+    # ------------------------------------------------------------------
+    # Capability 委托方法
+    # ------------------------------------------------------------------
+
+    async def execute_stream(
+        self,
+        command: str,
+        *,
+        cwd: str | None = None,
+        timeout: float | None = None,
+        env: Mapping[str, str] | None = None,
+        sandbox_type: str = "default",
+    ) -> AsyncIterator[SandboxExecChunk]:
+        """流式执行命令。不支持时 fallback 到 execute() 包装为单 chunk。"""
+        effective_timeout = timeout if timeout is not None else self._default_timeout
+        effective_cwd = self.normalize_path(cwd) if cwd else "."
+        if isinstance(self._provider, StreamingProvider):
+            async for chunk in self._provider.execute_stream(
+                command,
+                cwd=effective_cwd,
+                timeout=effective_timeout,
+                env=env,
+                sandbox_type=sandbox_type,
+            ):
+                yield chunk
+        else:
+            result = await self.execute(
+                command, cwd=cwd, timeout=timeout, env=env, sandbox_type=sandbox_type,
+            )
+            yield SandboxExecChunk(kind="stdout", data=result.output)
+            yield SandboxExecChunk(
+                kind="end",
+                exit_code=result.exit_code,
+                timed_out=result.timed_out,
+            )
+
+    async def exec_interactive(
+        self,
+        command: str,
+        *,
+        cwd: str | None = None,
+        timeout: float = 300,
+    ) -> InteractiveSession:
+        """交互式执行。不支持时抛出 NotImplementedError。"""
+        if not isinstance(self._provider, InteractiveProvider):
+            raise NotImplementedError("Provider does not support interactive execution")
+        effective_cwd = self.normalize_path(cwd) if cwd else None
+        return await self._provider.exec_interactive(command, cwd=effective_cwd, timeout=timeout)
+
+    async def install_requirements(
+        self,
+        *,
+        cache_key: str,
+        sandbox_type: str = "default",
+        requirements_path: str | None = None,
+        pyproject_path: str | None = None,
+        inline_packages: list[str] | None = None,
+    ) -> None:
+        """依赖安装。不支持时抛出 NotImplementedError。"""
+        if not isinstance(self._provider, DepsInstallProvider):
+            raise NotImplementedError("Provider does not support dependency installation")
+        await self._provider.install_requirements(
+            cache_key=cache_key,
+            sandbox_type=sandbox_type,
+            requirements_path=requirements_path,
+            pyproject_path=pyproject_path,
+            inline_packages=inline_packages,
+        )

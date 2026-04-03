@@ -370,6 +370,8 @@ async def agent_loop(
                     fn_args = json.loads(fn_args_raw) if fn_args_raw.strip() else {}
                 except json.JSONDecodeError:
                     fn_args = {}
+                fn_args["_tool_call_id"] = tc_id
+                fn_args["_loop_name"] = loop_name
 
                 result = await _execute_tool(
                     fn_name,
@@ -399,6 +401,7 @@ async def agent_loop(
                     except json.JSONDecodeError:
                         fn_args = {}
                     fn_args["_tool_call_id"] = tc_id
+                    fn_args["_loop_name"] = loop_name
                     result = await _execute_tool(
                         "Agent",
                         fn_args,
