@@ -371,11 +371,22 @@ def make_fork_impl(
             child_system = CHILD_SYSTEM_PROMPT
 
             # Inject skill-scoped + general memories for child agent
+            # Try both raw skill_id and resolved skill_meta.name for alias compat
             if memory_store and skill_id:
                 skill_memories = memory_store.list_recent(
                     user_id=memory_user_id,
                     skill_name=skill_id,
                 )
+                canon_name = skill_meta.name if skill_meta else ""
+                if canon_name and canon_name != skill_id:
+                    canon_memories = memory_store.list_recent(
+                        user_id=memory_user_id,
+                        skill_name=canon_name,
+                    )
+                    seen = {m["id"] for m in skill_memories}
+                    for m in canon_memories:
+                        if m["id"] not in seen:
+                            skill_memories.append(m)
                 if skill_memories:
                     child_system += "\n\n" + format_for_injection(skill_memories)
                     memory_store.increment_hit_count(
