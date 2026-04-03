@@ -177,8 +177,10 @@ def make_bash_tools(
             return "错误: description 参数必填"
 
         if run_in_background:
+            # 后台任务直接在宿主机执行，需要绝对路径
+            bg_cwd = str(sandbox_impl.resolve_path(effective_cwd))
             tid = await bg_manager.run(
-                command, description=description, cwd=effective_cwd
+                command, description=description, cwd=bg_cwd
             )
             emit(
                 event_handler,
@@ -1687,15 +1689,21 @@ def make_skill_tool_tools(
     def _skill_tool_path(skill_dir: Path, source_root: str) -> str:
         if source_root == "session":
             return str(Path(".agent") / "skills" / skill_dir.name / "tools.py")
-        return str(Path("/opt/blade/skills") / skill_dir.name / "tools.py")
+        if sandbox_impl.supports_deps_install():
+            # Docker: skills 挂载在容器内 /opt/blade/skills
+            return str(Path("/opt/blade/skills") / skill_dir.name / "tools.py")
+        # 本地: 直接使用宿主路径
+        return str(skill_dir / "tools.py")
 
     def _skill_dep_paths(skill_dir: Path, source_root: str) -> tuple[str | None, str | None]:
         requirements_path = None
         pyproject_path = None
         if source_root == "session":
             base = Path(".agent") / "skills" / skill_dir.name
-        else:
+        elif sandbox_impl.supports_deps_install():
             base = Path("/opt/blade/skills") / skill_dir.name
+        else:
+            base = skill_dir
         if (skill_dir / "requirements.txt").exists():
             requirements_path = str(base / "requirements.txt")
         if (skill_dir / "pyproject.toml").exists():

@@ -117,12 +117,15 @@ async def _execute_tool(
             fn_args = pre.tool_input
 
     # 三路分发: builtin -> mcp -> executor -> not found
+    # 内部路由键仅 builtin tools 使用，外部工具需要剥离以避免 schema 校验失败
     if fn_name in builtin_tools:
         result = await builtin_tools[fn_name](fn_args, history)
     elif mcp_client and mcp_client.has_tool(fn_name):
-        result = await mcp_client.call_tool(fn_name, fn_args)
+        external_args = {k: v for k, v in fn_args.items() if not k.startswith("_")}
+        result = await mcp_client.call_tool(fn_name, external_args)
     elif tool_executor:
-        result = await tool_executor.execute_tool(fn_name, fn_args)
+        external_args = {k: v for k, v in fn_args.items() if not k.startswith("_")}
+        result = await tool_executor.execute_tool(fn_name, external_args)
     else:
         result = json.dumps({"error": f"Tool '{fn_name}' not found"})
 

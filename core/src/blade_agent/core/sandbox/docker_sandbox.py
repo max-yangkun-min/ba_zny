@@ -131,8 +131,14 @@ class DockerSandboxProvider:
 
     def _get_client(self) -> Any:
         if self._docker_client is None:
-            import docker
-            import docker.errors
+            try:
+                import docker
+                import docker.errors
+            except ImportError as exc:
+                raise SandboxCreateError(
+                    "SANDBOX_ENABLED=true 需要 docker 包。"
+                    "请安装: pip install blade-agent-core[sandbox]"
+                ) from exc
 
             try:
                 self._docker_client = docker.from_env()

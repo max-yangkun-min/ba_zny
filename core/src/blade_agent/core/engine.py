@@ -1317,6 +1317,9 @@ class Engine:
     async def _register_interactive_session(
         self, session_id: str, session: InteractiveSession,
     ) -> None:
+        old = self._interactive_sessions.get(session_id)
+        if old is not None and old is not session:
+            old._closed = True
         self._interactive_sessions[session_id] = session
 
     async def _unregister_interactive_session(
