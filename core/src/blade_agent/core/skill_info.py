@@ -311,6 +311,16 @@ def add_skill_resource(
     filename = f"{subtype}____{resource_id}.json"
     resource_file = resource_dir / filename
 
+    # Check if resource already exists
+    if resource_file.exists():
+        return {
+            "success": False,
+            "message": f"Resource already exists: {filename}",
+            "filename": filename,
+            "filepath": str(resource_file),
+            "already_exists": True,
+        }
+
     # Write resource data to JSON file
     try:
         resource_content = json.dumps(resource_data, ensure_ascii=False, indent=2)
@@ -329,4 +339,62 @@ def add_skill_resource(
             "success": False,
             "message": f"Failed to add resource: {str(e)}",
             "filename": None,
+        }
+
+
+def delete_skill_resource(
+    skill_data_path: str | Path,
+    resource_type: str,
+    subtype: str,
+    resource_id: str,
+) -> dict[str, Any]:
+    """Delete a resource JSON file from a skill's resource directory."""
+    skill_data_path = Path(skill_data_path)
+
+    type_mapping = {
+        "datasource": "datasource",
+        "knowledge": "knowledge",
+        "tools": "tool",
+        "agent": "agent",
+    }
+
+    if resource_type not in type_mapping:
+        raise ValueError(
+            f"Invalid resource type: {resource_type}. Must be one of {list(type_mapping.keys())}"
+        )
+    if not subtype:
+        raise ValueError("subtype is required")
+    if not resource_id:
+        raise ValueError("resource_id is required")
+
+    subdir_name = type_mapping[resource_type]
+    resource_file = (
+        skill_data_path / "resource" / subdir_name / f"{subtype}____{resource_id}.json"
+    )
+
+    if not resource_file.exists():
+        return {
+            "success": False,
+            "message": f"Resource not found: {resource_file.name}",
+            "filename": resource_file.name,
+            "filepath": str(resource_file),
+            "not_found": True,
+        }
+
+    try:
+        resource_file.unlink()
+        logger.info(f"Successfully deleted resource: {resource_file}")
+        return {
+            "success": True,
+            "message": "Resource deleted successfully",
+            "filename": resource_file.name,
+            "filepath": str(resource_file),
+        }
+    except Exception as e:
+        logger.error(f"Failed to delete resource: {e}")
+        return {
+            "success": False,
+            "message": f"Failed to delete resource: {str(e)}",
+            "filename": resource_file.name,
+            "filepath": str(resource_file),
         }
