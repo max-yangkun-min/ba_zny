@@ -1151,6 +1151,8 @@ def _get_local_develop_skill_content(
 def make_skill_search_tools(
     registry: SkillRegistry,
     sandbox_root: Path | None = None,
+    memory_store: Any | None = None,
+    memory_user_id: str | None = None,
 ) -> tuple[list[ToolDef], dict[str, Any]]:
     """Create SearchSkills and GetSkillContent tools.
 
@@ -1198,6 +1200,23 @@ def make_skill_search_tools(
                 ensure_ascii=False,
             )
 
+    def _attach_skill_memories(result: dict, skill_name: str) -> None:
+        """Attach skill-specific memories to GetSkillContent result."""
+        if not memory_store:
+            return
+        from ..memory import format_for_injection
+
+        memories = memory_store.list_recent(
+            user_id=memory_user_id, skill_name=skill_name,
+        )
+        if memories:
+            result["workspace_memory"] = format_for_injection(memories)
+            memory_store.increment_hit_count([m["id"] for m in memories])
+            logger.info(
+                "[Memory:召回] GetSkillContent skill=%s 附带 %d 条记忆",
+                skill_name, len(memories),
+            )
+
     async def GetSkillContent_impl(args: dict, _history: list) -> str:
         skill_name = args.get("skill_name", args.get("skill_id", ""))
         if not skill_name:
@@ -1221,6 +1240,7 @@ def make_skill_search_tools(
                     if skill_tree:
                         result["skill_tree"] = skill_tree
                         result["skill_tree_note"] = _SKILL_TREE_NOTE
+                    _attach_skill_memories(result, skill_name)
                     return json.dumps(result, ensure_ascii=False)
             # Remote skill: download to local session dir, then read
             if sandbox_root:
@@ -1242,6 +1262,7 @@ def make_skill_search_tools(
                     if skill_tree:
                         result["skill_tree"] = skill_tree
                         result["skill_tree_note"] = _SKILL_TREE_NOTE
+                    _attach_skill_memories(result, skill_name)
                     return json.dumps(result, ensure_ascii=False)
 
             # Fallback: fetch content without downloading
@@ -1253,6 +1274,7 @@ def make_skill_search_tools(
                 if skill_tree:
                     result["skill_tree"] = skill_tree
                     result["skill_tree_note"] = _SKILL_TREE_NOTE
+                _attach_skill_memories(result, skill_name)
                 return json.dumps(result, ensure_ascii=False)
             return json.dumps(
                 {"error": f"Skill '{skill_name}' not found"}, ensure_ascii=False

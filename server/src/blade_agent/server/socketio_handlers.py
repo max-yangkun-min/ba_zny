@@ -125,6 +125,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
         async def _run() -> None:
             pending_title: dict[str, str] | None = None
+            pending_memory: dict | None = None
             try:
                 # Validate session exists before mode transitions
                 session = engine.get_session(session_id)
@@ -147,6 +148,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
                 await engine.chat(session_id, message)
                 pending_title = engine.take_pending_session_title(session_id)
+                pending_memory = engine.take_pending_memory_extraction(session_id)
             except Exception as e:
                 log.exception("engine.chat failed for session %s", session_id)
                 await sio.emit("system:error", {"message": str(e)}, room=session_id)
@@ -159,6 +161,14 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 except Exception:
                     log.exception(
                         "session title generation failed for session %s", session_id
+                    )
+                try:
+                    await engine.finalize_pending_memory_extraction(
+                        session_id, pending_memory
+                    )
+                except Exception:
+                    log.exception(
+                        "memory extraction failed for session %s", session_id
                     )
                 # Notify session status + intent (may have been set from first message)
                 session = engine.get_session(session_id)

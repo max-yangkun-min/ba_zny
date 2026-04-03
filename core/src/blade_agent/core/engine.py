@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import re
 import sqlite3
@@ -49,6 +50,15 @@ from .skill_registry import (
     _extract_skill_meta_from_content,
 )
 from .llm import chat_completion
+from .memory import (
+    _MULTI_SKILL,
+    detect_skill_from_messages,
+    extract_memories,
+    format_for_injection,
+    should_extract,
+)
+
+logger = logging.getLogger(__name__)
 
 _AUTO_SKILL_SEARCH_RESULT_LIMIT = 5
 _AUTO_SKILL_SEARCH_MIN_LENGTH = 18
@@ -474,6 +484,9 @@ class Engine:
             [self._skills_path, self._skills_path.parent / "tools"]
         )
         self._index = SessionIndex(self._workspace)
+        from .memory import MemoryStore
+        self._memory_store = MemoryStore(self._index._conn, self._index._lock)
+        self._pending_memory_extractions: dict[str, dict] = {}
         self._profile = self._config.create_profile()
         check_llm_startup(self._profile)
         self._session_skill_name_cache: dict[
@@ -839,6 +852,8 @@ class Engine:
         if reminder:
             transformed_message = _append_message_reminder(message, reminder)
 
+        interaction_start = len(conv_log.entries)
+
         # Append user message
         user_msg = {"role": "user", "content": transformed_message}
         conv_log.append_message(user_msg)
@@ -877,6 +892,11 @@ class Engine:
             sandbox = await self._get_or_create_sandbox(session_id)
             mode = self.get_mode(session_id)
             plan_tracker: PlanProgressTracker | None = None
+
+            _memory_user_id: str | None = None
+            if self._config.enable_memory:
+                _si = self._index.get(session_id)
+                _memory_user_id = _si.user_id if _si else None
 
             if mode == "planning":
                 # Planning mode: restricted tool set + base system prompt
@@ -935,6 +955,8 @@ class Engine:
                         session_id, asyncio.Lock()
                     ),
                     exclude_tools=self._exclude_child_tools,
+                    memory_store=self._memory_store if self._config.enable_memory else None,
+                    memory_user_id=_memory_user_id,
                 )
                 bash_defs, bash_impls = make_bash_tools(
                     bg_manager,
@@ -945,7 +967,9 @@ class Engine:
                     loop_name="root",
                 )
                 skill_defs, skill_impls = make_skill_search_tools(
-                    self._registry, sandbox.root
+                    self._registry, sandbox.root,
+                    memory_store=self._memory_store if self._config.enable_memory else None,
+                    memory_user_id=_memory_user_id,
                 )
                 skill_tool_defs, skill_tool_impls = make_skill_tool_tools(
                     self._registry,
@@ -965,6 +989,18 @@ class Engine:
                 }
 
                 system_prompt = EXECUTOR_SYSTEM_PROMPT
+
+            # Inject general (non-skill) memories into system prompt
+            if self._config.enable_memory:
+                memories = self._memory_store.list_recent(user_id=_memory_user_id)
+                if memories:
+                    memory_block = format_for_injection(memories)
+                    if memory_block:
+                        system_prompt = system_prompt + "\n\n" + memory_block
+                        self._memory_store.increment_hit_count([m["id"] for m in memories])
+                        logger.info("[Memory:召回] session=%s 注入 %d 条通用记忆到 system prompt", session_id, len(memories))
+                else:
+                    logger.info("[Memory:召回] session=%s 无可用记忆", session_id)
 
             turn_offset = self._turn_counters.get(session_id, 0)
             self._running_task = asyncio.current_task()
@@ -1022,6 +1058,34 @@ class Engine:
                     "session_path": trace_prefix,
                     "session_name": trace_name,
                 }
+
+            # Trigger memory extraction (deferred, non-blocking)
+            if self._config.enable_memory:
+                interaction_messages = [
+                    e["message"] for e in conv_log.entries[interaction_start:]
+                    if isinstance(e, dict) and "message" in e
+                ]
+                if should_extract(interaction_messages):
+                    detected_skill = detect_skill_from_messages(interaction_messages)
+                    if detected_skill is None:
+                        all_session_messages = [
+                            e["message"] for e in conv_log.entries
+                            if isinstance(e, dict) and "message" in e
+                        ]
+                        detected_skill = detect_skill_from_messages(all_session_messages)
+                    if detected_skill == _MULTI_SKILL:
+                        logger.info("[Memory:提取] session=%s 检测到多技能交互，跳过提取", session_id)
+                    else:
+                        logger.info("[Memory:提取] session=%s 排队提取，skill=%s，消息数=%d", session_id, detected_skill, len(interaction_messages))
+                        self._pending_memory_extractions[session_id] = {
+                            "messages": interaction_messages,
+                            "user_id": _memory_user_id,
+                            "skill_name": detected_skill,
+                            "session_path": trace_prefix,
+                            "session_name": trace_name,
+                        }
+                else:
+                    logger.debug("[Memory:提取] session=%s 预筛未通过，跳过提取", session_id)
 
             return output
 
@@ -1083,6 +1147,7 @@ class Engine:
         self._interact_counters.pop(session_id, None)
         self._session_modes.pop(session_id, None)
         self._pending_session_titles.pop(session_id, None)
+        self._pending_memory_extractions.pop(session_id, None)
 
     async def _checkout_internal(
         self, session_id: str, checkpoint_id: str, position: str
@@ -1147,6 +1212,31 @@ class Engine:
     def take_pending_session_title(self, session_id: str) -> dict[str, str] | None:
         return self._pending_session_titles.pop(session_id, None)
 
+    def take_pending_memory_extraction(self, session_id: str) -> dict | None:
+        return self._pending_memory_extractions.pop(session_id, None)
+
+    async def finalize_pending_memory_extraction(self, session_id: str, pending: dict | None) -> None:
+        if not pending:
+            return
+        try:
+            logger.info("[Memory:提取] session=%s 开始 LLM 提取，skill=%s", session_id, pending.get("skill_name"))
+            memories = await extract_memories(
+                self._profile, pending["messages"],
+                session_id=session_id,
+                session_path=pending.get("session_path", ""),
+                session_name=pending.get("session_name", ""),
+            )
+            logger.info("[Memory:提取] session=%s LLM 返回 %d 条记忆", session_id, len(memories))
+            for mem in memories:
+                self._memory_store.add(
+                    type=mem["type"], content=mem["content"],
+                    source_session=session_id,
+                    user_id=pending.get("user_id"),
+                    skill_name=pending.get("skill_name"),
+                )
+        except Exception:
+            logger.exception("[Memory:提取] session=%s 提取失败", session_id)
+
     async def finalize_pending_session_title(
         self, session_id: str, pending: dict[str, str] | None
     ) -> None:
@@ -1184,6 +1274,7 @@ class Engine:
         self._interact_counters.pop(session_id, None)
         self._session_modes.pop(session_id, None)
         self._pending_session_titles.pop(session_id, None)
+        self._pending_memory_extractions.pop(session_id, None)
         self._agent_ask_locks.pop(session_id, None)
         self._session_skill_name_cache.pop(session_id, None)
         sandbox = self._sandboxes.pop(session_id, None)

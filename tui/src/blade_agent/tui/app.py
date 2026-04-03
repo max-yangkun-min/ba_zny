@@ -535,8 +535,10 @@ class AgentApp(App):
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         self._worker_loop = loop
+        pending_memory = None
         try:
             loop.run_until_complete(self.engine.chat(self._session_id, message))
+            pending_memory = self.engine.take_pending_memory_extraction(self._session_id)
         except asyncio.CancelledError:
             pass
         except Exception as e:
@@ -561,6 +563,19 @@ class AgentApp(App):
                     asyncio.gather(*pending, return_exceptions=True)
                 )
             loop.run_until_complete(loop.shutdown_asyncgens())
+            # Finalize memory extraction after UI is idle
+            if pending_memory:
+                _mem_loop = asyncio.new_event_loop()
+                try:
+                    _mem_loop.run_until_complete(
+                        self.engine.finalize_pending_memory_extraction(
+                            self._session_id, pending_memory
+                        )
+                    )
+                except Exception:
+                    logging.exception("Memory extraction failed")
+                finally:
+                    _mem_loop.close()
             loop.close()
             self._worker_loop = None
             # Ensure running state is reset even if chat:end event was not emitted
@@ -918,6 +933,13 @@ async def _run_once(
     print(f"> {message[:120]}{'...' if len(message) > 120 else ''}\n")
 
     response = await engine.chat(session_id, message)
+    # Finalize deferred memory extraction
+    pending_memory = engine.take_pending_memory_extraction(session_id)
+    if pending_memory:
+        try:
+            await engine.finalize_pending_memory_extraction(session_id, pending_memory)
+        except Exception:
+            logging.exception("Memory extraction failed")
     # Print fallback only when no text was streamed (e.g. hook-deny paths)
     if response and (display is None or not display.has_streamed_text):
         print(f"\n{response}")
