@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import socketio
@@ -12,8 +15,11 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from .deps import init_deps
+from .deps import get_engine
 from .routes import auth, frontend_config, licenses, registry, sessions, skills, swagger
 from .socketio_handlers import register_handlers
+
+logger = logging.getLogger(__name__)
 
 _SPA_EXCLUDED_PREFIXES = {"api", "frontend_config", "static"}
 
@@ -80,8 +86,16 @@ def create_app(
 
     static_dir = Path(__file__).resolve().parent / "static"
 
+    @asynccontextmanager
+    async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+        try:
+            await get_engine().reap_sandbox_orphans()
+        except Exception:
+            logger.debug("orphan reap at startup failed (non-fatal)", exc_info=True)
+        yield
+
     # FastAPI app — disable default /docs (CDN); use routes/swagger + local /static
-    app = FastAPI(title="Agent Server", docs_url=None, redoc_url=None)
+    app = FastAPI(title="Agent Server", docs_url=None, redoc_url=None, lifespan=_lifespan)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],

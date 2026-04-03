@@ -6,11 +6,10 @@ import asyncio
 import hashlib
 import json
 import logging
-import os
 import re
 import shlex
 import sys
-import tempfile
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -164,6 +163,14 @@ def make_bash_tools(
         description = args.get("description", "")
         run_in_background = args.get("run_in_background", False)
         timeout = args.get("timeout", 120_000)  # default 2 min
+        event_metadata = None
+        tool_call_id = args.get("_tool_call_id", "")
+        current_loop_name = args.get("_loop_name", loop_name)
+        if tool_call_id:
+            event_metadata = {
+                "tool_call_id": tool_call_id,
+                "loop_name": current_loop_name,
+            }
 
         if not command:
             return "错误: command 参数必填"
@@ -171,8 +178,10 @@ def make_bash_tools(
             return "错误: description 参数必填"
 
         if run_in_background:
+            # 后台任务直接在宿主机执行，需要绝对路径
+            bg_cwd = str(sandbox_impl.resolve_path(effective_cwd))
             tid = await bg_manager.run(
-                command, description=description, cwd=effective_cwd
+                command, description=description, cwd=bg_cwd
             )
             emit(
                 event_handler,
@@ -198,6 +207,7 @@ def make_bash_tools(
                 command,
                 timeout=timeout_sec,
                 cwd=effective_cwd,
+                event_metadata=event_metadata,
             )
             return json.dumps(
                 {
@@ -327,6 +337,7 @@ def make_bash_tools(
     }
 
     return tool_defs, tool_impls
+
 
 
 _IMAGE_EXTS = frozenset(
@@ -1526,6 +1537,7 @@ def make_skill_tool_tools(
     sandbox_root = sandbox.root
     session_skills_dir = sandbox_root / ".agent" / "skills"
     _loader: ToolLoader | None = None
+    runner_workspace_path = sandbox_root / ".agent" / "langchain_runner.py"
 
     def _get_loader() -> ToolLoader:
         nonlocal _loader
@@ -1536,6 +1548,196 @@ def make_skill_tool_tools(
             search_dirs.append(skills_path)
             _loader = ToolLoader(search_dirs)
         return _loader
+
+    def _structured_skill_error(
+        skill_id: str,
+        tool_name: str,
+        error: str,
+        *,
+        source_root: str | None = None,
+        sandbox_type: str | None = None,
+        cache_key: str | None = None,
+    ) -> str:
+        result_obj: dict[str, Any] = {
+            "skill_id": skill_id,
+            "tool_name": tool_name,
+            "result": {"error": error},
+        }
+        if source_root is not None:
+            result_obj["source_root"] = source_root
+        if sandbox_type is not None:
+            result_obj["sandbox_type"] = sandbox_type
+        if cache_key is not None:
+            result_obj["cache_key"] = cache_key
+        return json.dumps(result_obj, ensure_ascii=False)
+
+    def _ensure_runner_in_workspace() -> str:
+        if not runner_workspace_path.exists():
+            runner_workspace_path.parent.mkdir(parents=True, exist_ok=True)
+            source = Path(__file__).parent.parent / "sandbox" / "langchain_runner.py"
+            runner_workspace_path.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+        return str(runner_workspace_path.relative_to(sandbox_root))
+
+    def _resolve_skill_runtime(skill_id: str) -> tuple[str, Path, str, str, str]:
+        """Resolve skill runtime info.
+
+        查找顺序：session skills dir → skills_path（builtin）。
+        session 目录优先（支持用户覆盖 builtin skill 的场景）。
+        只有两处都没有时才尝试从远程 registry 下载到 session。
+        builtin skill 不会被复制到 session 目录，保留各自独立的 cache_key。
+
+        Returns (dir_name, skill_dir, source_root, cache_key, sandbox_type).
+        """
+        candidate_dirs = [canonical_to_disk(skill_id)]
+        legacy_dir = skill_id.replace("/", "__")
+        if legacy_dir not in candidate_dirs:
+            candidate_dirs.append(legacy_dir)
+
+        # 1. session skills dir（用户下载/修改的 skill，覆盖 builtin）
+        for dir_name in candidate_dirs:
+            session_dir = session_skills_dir / dir_name
+            if session_dir.exists() and (session_dir / "tools.py").exists():
+                return _resolve_session_skill(skill_id, dir_name, session_dir)
+
+        # 2. skills_path（builtin skill，通过 bind mount 在容器内 /opt/blade/skills）
+        for dir_name in candidate_dirs:
+            shared_dir = skills_path / dir_name
+            if shared_dir.exists() and (shared_dir / "tools.py").exists():
+                meta = registry.get(skill_id) if registry.has(skill_id) else None
+                sandbox_type = getattr(meta, "sandbox_type", "default") if meta else "default"
+                return dir_name, shared_dir, "builtin", f"builtin:{dir_name}", sandbox_type
+
+        # 3. 两处都没有 → 从远程 registry 下载到 session
+        session_skills_dir.mkdir(parents=True, exist_ok=True)
+        registry.resolve_skill(skill_id, session_skills_dir)
+        for dir_name in candidate_dirs:
+            session_dir = session_skills_dir / dir_name
+            if session_dir.exists():
+                return _resolve_session_skill(skill_id, dir_name, session_dir)
+
+        raise FileNotFoundError(f"技能 '{skill_id}' 不存在或缺少 tools.py")
+
+    def _resolve_session_skill(
+        skill_id: str, dir_name: str, session_dir: Path,
+    ) -> tuple[str, Path, str, str, str]:
+        """从 session skills dir 解析 skill 运行时信息。"""
+        cache_key = f"session:{dir_name}"
+        meta = registry.get(skill_id) if registry.has(skill_id) else None
+        sandbox_type = getattr(meta, "sandbox_type", "default") if meta else "default"
+        skill_md = session_dir / "SKILL.md"
+        if skill_md.exists():
+            from ..skill_registry import _extract_skill_attrs_from_content
+
+            _, _, session_sandbox_type, _ = _extract_skill_attrs_from_content(
+                skill_md.read_text(encoding="utf-8"),
+                fallback_name=skill_id,
+            )
+            sandbox_type = session_sandbox_type or sandbox_type
+        return dir_name, session_dir, "session", cache_key, sandbox_type or "default"
+
+    def _skill_tool_path(skill_dir: Path, source_root: str) -> str:
+        if source_root == "session":
+            return str(Path(".agent") / "skills" / skill_dir.name / "tools.py")
+        if sandbox_impl.supports_deps_install():
+            # Docker: skills 挂载在容器内 /opt/blade/skills
+            return str(Path("/opt/blade/skills") / skill_dir.name / "tools.py")
+        # 本地: 直接使用宿主路径
+        return str(skill_dir / "tools.py")
+
+    def _skill_dep_paths(skill_dir: Path, source_root: str) -> tuple[str | None, str | None]:
+        requirements_path = None
+        pyproject_path = None
+        if source_root == "session":
+            base = Path(".agent") / "skills" / skill_dir.name
+        elif sandbox_impl.supports_deps_install():
+            base = Path("/opt/blade/skills") / skill_dir.name
+        else:
+            base = skill_dir
+        if (skill_dir / "requirements.txt").exists():
+            requirements_path = str(base / "requirements.txt")
+        if (skill_dir / "pyproject.toml").exists():
+            pyproject_path = str(base / "pyproject.toml")
+        return requirements_path, pyproject_path
+
+    def _runner_python_cmd() -> str:
+        """返回执行 langchain runner 的解释器命令。
+
+        Docker 沙盒内使用容器镜像自带的 ``python3``；
+        本地模式使用当前进程解释器，避免依赖宿主机 PATH 中存在 ``python3``。
+        """
+        if sandbox_impl.container_session_dir == str(sandbox_root):
+            return shlex.quote(sys.executable)
+        return "python3"
+
+    async def _run_runner(
+        *,
+        skill_dir: Path,
+        source_root: str,
+        sandbox_type: str,
+        payload: dict[str, Any],
+        timeout: float = 300,
+    ) -> dict[str, Any]:
+        runner_rel = _ensure_runner_in_workspace()
+        tmp_dir = sandbox_root / ".agent" / "runner"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        request_path = tmp_dir / f"{skill_dir.name}-{uuid.uuid4().hex[:8]}.json"
+        result_path = Path(f"{request_path}.result.json")
+        payload = {**payload, "tool_path": _skill_tool_path(skill_dir, source_root)}
+        request_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        python_cmd = _runner_python_cmd()
+        try:
+            result = await sandbox_impl.execute(
+                f"{python_cmd} {shlex.quote(runner_rel)} "
+                f"{shlex.quote(str(request_path.relative_to(sandbox_root)))}",
+                timeout=timeout,
+                cwd=".",
+                sandbox_type=sandbox_type,
+            )
+            if not result_path.exists():
+                raise RuntimeError(result.output or "结果文件不存在")
+            return json.loads(result_path.read_text(encoding="utf-8"))
+        finally:
+            for p in (request_path, result_path):
+                try:
+                    p.unlink()
+                except FileNotFoundError:
+                    pass
+
+    async def _list_tools_via_runner(
+        skill_id: str,
+        *,
+        skill_dir: Path,
+        source_root: str,
+        cache_key: str,
+        sandbox_type: str,
+    ) -> list[ToolDef]:
+        if sandbox_impl.supports_deps_install():
+            requirements_path, pyproject_path = _skill_dep_paths(skill_dir, source_root)
+            await sandbox_impl.install_requirements(
+                cache_key=cache_key,
+                sandbox_type=sandbox_type,
+                requirements_path=requirements_path,
+                pyproject_path=pyproject_path,
+            )
+        payload = await _run_runner(
+            skill_dir=skill_dir,
+            source_root=source_root,
+            sandbox_type=sandbox_type,
+            payload={"action": "describe"},
+        )
+        if payload.get("status") != "ok":
+            raise ImportError(payload.get("error", f"技能 '{skill_id}' 工具加载失败"))
+        tools: list[ToolDef] = []
+        for item in payload.get("tools", []):
+            tools.append(
+                ToolDef(
+                    name=item["name"],
+                    description=item.get("description", ""),
+                    parameters=item.get("args_schema", {"type": "object", "properties": {}}),
+                    display_name=item.get("display_name", ""),
+                )
+            )
+        return tools
 
     def _resolve_and_load(skill_id: str) -> tuple[str, list[ToolDef]]:
         """Resolve skill to local dir and load its tools. Returns (dir_name, tool_defs)."""
@@ -1548,7 +1750,10 @@ def make_skill_tool_tools(
             (candidate for candidate in candidate_dirs if (session_skills_dir / candidate).exists()),
             candidate_dirs[0],
         )
-        if not any((session_skills_dir / candidate / "tools.py").exists() for candidate in candidate_dirs):
+        # 先查 session 和 builtin，都没有再 resolve（避免把 builtin 复制到 session）
+        has_session = any((session_skills_dir / c / "tools.py").exists() for c in candidate_dirs)
+        has_builtin = any((skills_path / c / "tools.py").exists() for c in candidate_dirs)
+        if not has_session and not has_builtin:
             session_skills_dir.mkdir(parents=True, exist_ok=True)
             registry.resolve_skill(skill_id, session_skills_dir)
             dir_name = next(
@@ -1564,12 +1769,26 @@ def make_skill_tool_tools(
             return json.dumps({"error": "skill_id 参数必填"}, ensure_ascii=False)
 
         try:
-            dir_name, tool_defs = _resolve_and_load(skill_id)
+            dir_name, skill_dir, source_root, cache_key, sandbox_type = _resolve_skill_runtime(skill_id)
+            if sandbox_impl.supports_deps_install():
+                tool_defs = await _list_tools_via_runner(
+                    skill_id,
+                    skill_dir=skill_dir,
+                    source_root=source_root,
+                    cache_key=cache_key,
+                    sandbox_type=sandbox_type,
+                )
+            else:
+                _, tool_defs = _resolve_and_load(skill_id)
         except ImportError as e:
             return json.dumps(
                 {"error": f"技能 '{skill_id}' 工具加载失败: {e}"},
                 ensure_ascii=False,
             )
+        except FileNotFoundError as e:
+            return json.dumps({"error": str(e)}, ensure_ascii=False)
+        except Exception as e:
+            return json.dumps({"error": str(e)}, ensure_ascii=False)
         if not tool_defs:
             return json.dumps(
                 {
@@ -1598,6 +1817,9 @@ def make_skill_tool_tools(
         result_obj: dict[str, Any] = {
             "skill_id": skill_id,
             "tools": tools_list,
+            "source_root": source_root,
+            "sandbox_type": sandbox_type,
+            "cache_key": cache_key,
         }
         if tool_count > 0:
             result_obj["instruction"] = (
@@ -1621,11 +1843,40 @@ def make_skill_tool_tools(
             return json.dumps({"error": "args 必须是 JSON object"}, ensure_ascii=False)
 
         try:
-            dir_name, tool_defs_for_progress = _resolve_and_load(skill_id)
+            dir_name, skill_dir, source_root, cache_key, sandbox_type = _resolve_skill_runtime(skill_id)
+            if sandbox_impl.supports_deps_install():
+                tool_defs_for_progress = await _list_tools_via_runner(
+                    skill_id,
+                    skill_dir=skill_dir,
+                    source_root=source_root,
+                    cache_key=cache_key,
+                    sandbox_type=sandbox_type,
+                )
+            else:
+                _, tool_defs_for_progress = _resolve_and_load(skill_id)
         except ImportError as e:
-            return json.dumps(
-                {"error": f"技能 '{skill_id}' 工具加载失败: {e}"},
-                ensure_ascii=False,
+            return _structured_skill_error(
+                skill_id,
+                tool_name,
+                f"技能 '{skill_id}' 工具加载失败: {e}",
+                source_root=locals().get("source_root"),
+                sandbox_type=locals().get("sandbox_type"),
+                cache_key=locals().get("cache_key"),
+            )
+        except FileNotFoundError as e:
+            return _structured_skill_error(
+                skill_id,
+                tool_name,
+                str(e),
+            )
+        except Exception as e:
+            return _structured_skill_error(
+                skill_id,
+                tool_name,
+                str(e),
+                source_root=locals().get("source_root"),
+                sandbox_type=locals().get("sandbox_type"),
+                cache_key=locals().get("cache_key"),
             )
 
         # Initialize progress tracking for this skill
@@ -1637,67 +1888,50 @@ def make_skill_tool_tools(
             }
         progress = _skill_progress[skill_id]
 
-        tools_py = session_skills_dir / dir_name / "tools.py"
-        runner_path = Path(__file__).parent.parent / "sandbox" / "langchain_runner.py"
+        requirements_path, pyproject_path = _skill_dep_paths(skill_dir, source_root)
+        if sandbox_impl.supports_deps_install():
+            try:
+                await sandbox_impl.install_requirements(
+                    cache_key=cache_key,
+                    sandbox_type=sandbox_type,
+                    requirements_path=requirements_path,
+                    pyproject_path=pyproject_path,
+                )
+            except Exception as e:
+                return _structured_skill_error(
+                    skill_id,
+                    tool_name,
+                    str(e),
+                    source_root=source_root,
+                    sandbox_type=sandbox_type,
+                    cache_key=cache_key,
+                )
+
         request = {
-            "tool_path": str(tools_py),
+            "action": "invoke",
             "tool_name": tool_name,
             "arguments": tool_args,
-            "injections": {"session_dir": str(sandbox_root)},
+            "injections": {"session_dir": sandbox_impl.container_session_dir},
         }
 
-        tmp_path: str | None = None
-        result_path: str | None = None
         try:
-            try:
-                with tempfile.NamedTemporaryFile(
-                    mode="w", suffix=".json", delete=False, encoding="utf-8"
-                ) as f:
-                    json.dump(request, f, ensure_ascii=False)
-                    tmp_path = f.name
-                result_path = f"{tmp_path}.result.json"
-
-                result = await sandbox_impl.execute(
-                    f"{shlex.quote(sys.executable)} {shlex.quote(str(runner_path))} "
-                    f"{shlex.quote(tmp_path)}",
-                    timeout=300,
-                )
-            finally:
-                if tmp_path is not None:
-                    try:
-                        os.unlink(tmp_path)
-                    except FileNotFoundError:
-                        pass
-
-            if result_path is None or not os.path.exists(result_path):
+            parsed_output = await _run_runner(
+                skill_dir=skill_dir,
+                source_root=source_root,
+                sandbox_type=sandbox_type,
+                payload=request,
+            )
+            if isinstance(parsed_output, dict) and parsed_output.get("status") == "ok":
+                parsed_result = parsed_output.get("result")
+            elif isinstance(parsed_output, dict) and parsed_output.get("status") == "error":
                 parsed_result = {
-                    "error": result.output or "技能工具执行失败，结果文件不存在"
+                    "error": parsed_output.get("error", "未知错误"),
+                    "traceback": parsed_output.get("traceback", ""),
                 }
             else:
-                try:
-                    parsed_output = json.loads(
-                        Path(result_path).read_text(encoding="utf-8")
-                    )
-                except json.JSONDecodeError:
-                    parsed_result = {"error": "技能工具结果文件不是合法 JSON"}
-                else:
-                    if isinstance(parsed_output, dict) and parsed_output.get("status") == "ok":
-                        parsed_result = parsed_output.get("result")
-                    elif isinstance(parsed_output, dict) and parsed_output.get("status") == "error":
-                        parsed_result = {
-                            "error": parsed_output.get("error", "未知错误"),
-                            "traceback": parsed_output.get("traceback", ""),
-                        }
-                    else:
-                        parsed_result = parsed_output
+                parsed_result = parsed_output
         except Exception as e:
             parsed_result = {"error": str(e)}
-        finally:
-            if result_path is not None:
-                try:
-                    os.unlink(result_path)
-                except FileNotFoundError:
-                    pass
 
         is_error = isinstance(parsed_result, dict) and "error" in parsed_result
         if is_error and isinstance(parsed_result, dict):
@@ -1711,6 +1945,9 @@ def make_skill_tool_tools(
             "skill_id": skill_id,
             "tool_name": tool_name,
             "result": parsed_result,
+            "source_root": source_root,
+            "sandbox_type": sandbox_type,
+            "cache_key": cache_key,
         }
 
         # Append progress info

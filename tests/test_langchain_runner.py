@@ -1,4 +1,11 @@
-"""Black-box tests for the sandbox tool runner."""
+"""Black-box tests for ``langchain_runner.py``.
+
+This file treats the runner as a standalone subprocess contract:
+- request file parsing
+- tool discovery/invocation
+- injected argument handling
+- structured error/traceback serialization
+"""
 
 from __future__ import annotations
 

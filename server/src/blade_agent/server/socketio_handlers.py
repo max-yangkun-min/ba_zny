@@ -206,3 +206,4 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         if task and not task.done():
             engine = get_engine()
             engine.stop()
+

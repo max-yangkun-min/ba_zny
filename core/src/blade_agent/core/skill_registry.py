@@ -10,6 +10,7 @@ from urllib.parse import quote
 
 import httpx
 from pydantic import BaseModel
+import yaml
 
 from .config import get_ssl_verify
 
@@ -40,16 +41,27 @@ class SkillMeta(BaseModel):
     description: str
     md_path: str = ""  # absolute path to SKILL.md on disk (empty for remote-only)
     local: bool = True  # True=local, False=remote registry
+    sandbox_type: str = "default"
+    agent: str = ""
+
+def _extract_skill_attrs_from_content(
+    content: str, fallback_name: str = "",
+) -> tuple[str, str, str, str]:
+    """Extract (name, description, sandbox_type, agent) from markdown frontmatter."""
+    fm_match = re.match(r"^---\n(.*?)\n---\n", content, re.DOTALL)
+    if not fm_match:
+        return fallback_name, "", "default", ""
+    fm = _parse_frontmatter(fm_match.group(1))
+    name = str(fm.get("name", fallback_name)).strip()
+    description = str(fm.get("description", "")).strip()
+    sandbox_type = str(fm.get("sandbox.type", fm.get("sandbox_type", "default"))).strip() or "default"
+    agent = str(fm.get("agent", "")).strip()
+    return name, description, sandbox_type, agent
 
 
 def _extract_skill_meta_from_content(content: str, fallback_name: str = "") -> tuple[str, str]:
     """Extract (name, description) from markdown content with YAML frontmatter."""
-    fm_match = re.match(r"^---\n(.*?)\n---\n", content, re.DOTALL)
-    if not fm_match:
-        return fallback_name, ""
-    fm = _parse_frontmatter(fm_match.group(1))
-    name = fm.get("name", fallback_name).strip()
-    description = fm.get("description", "").strip()
+    name, description, _, _ = _extract_skill_attrs_from_content(content, fallback_name)
     return name, description
 
 
@@ -97,7 +109,7 @@ class SkillRegistry:
             content = md_file.read_text(encoding="utf-8")
 
             if md_file.name == "SKILL.md" or md_file.name == "COMMAND.md":
-                name, description = _extract_skill_meta_from_content(content, dir_name)
+                name, description, sandbox_type, agent = _extract_skill_attrs_from_content(content, dir_name)
                 skill_id = disk_to_canonical(dir_name)
                 info = SkillMeta(
                     skill_id=skill_id,
@@ -105,12 +117,14 @@ class SkillRegistry:
                     dir_name=dir_name,
                     description=description,
                     md_path=str(md_file),
+                    sandbox_type=sandbox_type,
+                    agent=agent,
                 )
                 register(skill_id, info, conflict_label="Skill ID")
                 register(name, info, conflict_label="Skill name")
                 register(dir_name, info, conflict_label="Skill alias")
             else:
-                name, description = _extract_skill_meta_from_content(content)
+                name, description, sandbox_type, agent = _extract_skill_attrs_from_content(content)
                 if not name:
                     continue
                 skill_id = disk_to_canonical(dir_name)
@@ -120,6 +134,8 @@ class SkillRegistry:
                     dir_name=dir_name,
                     description=description,
                     md_path=str(md_file),
+                    sandbox_type=sandbox_type,
+                    agent=agent,
                 )
                 if self._resolve_name(name) is not None:
                     logger.warning(
@@ -491,7 +507,7 @@ class SkillRegistry:
 
             final_md = canonical_dir / md_path.name
             content = final_md.read_text(encoding="utf-8")
-            name, description = _extract_skill_meta_from_content(content, skill_name)
+            name, description, sandbox_type, agent = _extract_skill_attrs_from_content(content, skill_name)
             return SkillMeta(
                 skill_id=disk_to_canonical(flat_name),
                 name=name or skill_name,
@@ -499,6 +515,8 @@ class SkillRegistry:
                 description=description,
                 md_path=str(final_md),
                 local=False,
+                sandbox_type=sandbox_type,
+                agent=agent,
             )
         except Exception as e:
             logger.warning("Failed to download skill '%s': %s", skill_name, e)
@@ -519,13 +537,15 @@ class SkillRegistry:
                 dest_md = dest_skill_dir / md_name
                 if dest_md.exists():
                     content = dest_md.read_text(encoding="utf-8")
-                    name, description = _extract_skill_meta_from_content(content, skill_name)
+                    name, description, sandbox_type, agent = _extract_skill_attrs_from_content(content, skill_name)
                     return SkillMeta(
                         skill_id=disk_to_canonical(candidate_dir_name),
                         name=name or skill_name,
                         dir_name=candidate_dir_name,
                         description=description,
                         md_path=str(dest_md),
+                        sandbox_type=sandbox_type,
+                        agent=agent,
                     )
 
         # Local: copy entire skill directory (always use canonical dest)
@@ -544,6 +564,8 @@ class SkillRegistry:
                     dir_name=flat_name,
                     description=meta.description,
                     md_path=str(dest_md_path),
+                    sandbox_type=meta.sandbox_type,
+                    agent=meta.agent,
                 )
 
         # Remote: download from registry
@@ -551,26 +573,21 @@ class SkillRegistry:
 
 
 def _parse_frontmatter(text: str) -> dict[str, str]:
-    """Parse YAML frontmatter with support for multi-line folded scalars (> and |)."""
+    """Parse YAML frontmatter and flatten a small subset of nested fields."""
+    try:
+        data = yaml.safe_load(text) or {}
+    except Exception:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+
     result: dict[str, str] = {}
-    current_key: str | None = None
-    current_lines: list[str] = []
-
-    for line in text.splitlines():
-        key_match = re.match(r"^(\w[\w-]*)\s*:\s*(.*)", line)
-        if key_match:
-            if current_key is not None:
-                result[current_key] = " ".join(current_lines).strip()
-            current_key = key_match.group(1)
-            value = key_match.group(2).strip()
-            if value in (">", "|"):
-                current_lines = []
-            else:
-                current_lines = [value]
-        elif current_key is not None and line.strip():
-            current_lines.append(line.strip())
-
-    if current_key is not None:
-        result[current_key] = " ".join(current_lines).strip()
-
+    for key, value in data.items():
+        if key == "sandbox" and isinstance(value, dict):
+            sandbox_type = value.get("type")
+            if sandbox_type is not None:
+                result["sandbox.type"] = str(sandbox_type)
+            continue
+        if value is not None:
+            result[str(key)] = str(value)
     return result

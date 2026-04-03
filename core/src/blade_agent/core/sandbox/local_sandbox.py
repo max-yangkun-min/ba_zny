@@ -42,6 +42,7 @@ class LocalSandboxProvider:
         cwd: str,
         timeout: float,
         env: Mapping[str, str] | None = None,
+        sandbox_type: str = "default",  # 本地模式忽略
     ) -> ExecuteResult:
         actual_cwd = self._root / cwd
         proc = await asyncio.create_subprocess_shell(

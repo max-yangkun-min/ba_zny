@@ -1,4 +1,11 @@
-"""Tests for the local sandbox implementation."""
+"""Local sandbox behavior tests.
+
+This file verifies the non-Docker fallback implementation:
+- command execution and timeout behavior
+- file read/write/edit helpers
+- directory listing and grep/glob wrappers
+- path normalization and result shaping in ``Sandbox``
+"""
 
 from __future__ import annotations
 

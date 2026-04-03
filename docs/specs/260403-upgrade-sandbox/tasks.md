@@ -1,0 +1,237 @@
+# 实施计划
+
+## 前置条件
+
+基于 `main` 分支增量演进。从 `zt/sandbox` 分支的 `handle.py` 和 `manager.py` 中提取 Docker 逻辑，重组为 `DockerSandboxProvider`。
+
+---
+
+- [ ] 1. 升级 Protocol 层
+  - `protocol.py`：`execute_command` 签名添加 `sandbox_type: str = "default"` 可选参数
+  - `protocol.py`：新增 `StreamingProvider`、`InteractiveProvider`、`DepsInstallProvider` 三个 `@runtime_checkable` 子协议
+  - `protocol.py`：`DepsInstallProvider.install_requirements(...)` 添加显式 `cache_key: str` 参数
+  - `local_sandbox.py`：`execute_command` 签名添加 `sandbox_type` 参数（函数体忽略）
+  - `sandbox.py`：`execute()` 方法添加 `sandbox_type` 参数并透传给 provider
+  - `sandbox.py`：添加 `supports_streaming()`、`supports_interactive()`、`supports_deps_install()` 方法
+  - `sandbox.py`：添加 `execute_stream()` 方法（支持 StreamingProvider 时委托，否则 fallback 包装为单 chunk）
+  - `sandbox.py`：添加 `exec_interactive()` 方法（委托 InteractiveProvider，不支持时抛 NotImplementedError）
+  - `sandbox.py`：添加 `install_requirements(cache_key=..., ...)` 方法（委托 DepsInstallProvider，不支持时抛 NotImplementedError）
+  - `__init__.py`：导出新协议类型
+  - _验证（断言）：_
+  - `uv run pytest tests/test_sandbox_protocol.py tests/test_sandbox_local.py` 全部通过
+  - `LocalSandboxProvider(root=tmp).execute_command("echo 1", cwd=".", timeout=5, sandbox_type="gpu")` 正常返回（忽略 sandbox_type）
+  - `isinstance(LocalSandboxProvider(root=tmp), SandboxProvider)` → `True`
+  - `isinstance(LocalSandboxProvider(root=tmp), StreamingProvider)` → `False`
+  - `isinstance(LocalSandboxProvider(root=tmp), InteractiveProvider)` → `False`
+  - `Sandbox(local_provider).supports_streaming()` → `False`
+  - `Sandbox(local_provider).supports_interactive()` → `False`
+  - `Sandbox(local_provider).supports_deps_install()` → `False`
+  - `Sandbox(local_provider).execute_stream("echo 1", ...)` fallback 产出 2 个 chunk（stdout + end），不抛异常
+  - `Sandbox(local_provider).exec_interactive(...)` 抛 `NotImplementedError`
+  - `Sandbox(local_provider).install_requirements(...)` 抛 `NotImplementedError`
+  - `sandbox.execute("echo 1", sandbox_type="foo")` 签名合法，不报 TypeError
+  - `sandbox.install_requirements(cache_key="session:foo", sandbox_type="bar", ...)` 签名合法，不报 TypeError
+
+- [ ] 2. 创建 `DockerSandboxProvider` 基础骨架
+  - 新建 `core/src/blade_agent/core/sandbox/docker_sandbox.py`
+  - 实现 `__init__`：接收 `root`, `image_prefix`, `event_handler`, `session_id`, `skills_root`, `max_output_bytes`, `config`
+  - 内部持有 `LocalSandboxProvider` 实例和容器池 `_containers: dict[str, Container]`
+  - 实现 `id` 和 `root` 属性
+  - 实现 `read_file`、`write_file`、`list_directory`：委托给 `self._local`
+  - 此时 `execute_command`、`start`、`stop` 可先抛 `NotImplementedError`
+  - _验证（断言）：_
+  - `DockerSandboxProvider(root=tmp_dir)` 可实例化，不连接 Docker daemon
+  - `isinstance(provider, SandboxProvider)` → `True`
+  - `isinstance(provider, StreamingProvider)` → `True`
+  - `isinstance(provider, InteractiveProvider)` → `True`
+  - `isinstance(provider, DepsInstallProvider)` → `True`
+  - `await provider.read_file("a.txt")` 等价于 `await LocalSandboxProvider(root=tmp_dir).read_file("a.txt")`
+  - `await provider.write_file("b.txt", "x")` 后 `tmp_dir / "b.txt"` 内容为 `"x"`
+  - `await provider.list_directory(".")` 返回 `tmp_dir` 下条目
+  - `Sandbox(provider).supports_streaming()` → `True`
+  - `Sandbox(provider).supports_interactive()` → `True`
+
+- [ ] 3. 实现容器生命周期（`start` / `stop` / `_ensure_container` / `_create_container`）
+  - `_create_container(sandbox_type)`：使用 docker-py 创建并启动容器
+    - 镜像：`{image_prefix}:{sandbox_type}`
+    - bind mount：workspace → `/workspace`（读写），skills_root → `/opt/blade/skills`（只读）
+    - labels：`blade.session_id`, `blade.sandbox_type`, `blade.last_active`
+    - 环境变量：白名单前缀透传（复用 `SandboxConfig.env_passthrough_prefixes`）
+    - 用户：`blade`
+    - 路径安全：拒绝 symlink 挂载点
+  - `_ensure_container(sandbox_type)`：从 `_containers` 获取或创建，per-type asyncio.Lock 保护，不健康时重建并清除对应类型的依赖缓存
+  - `start()`：只完成 provider 级准备，不预创建默认容器；保持现有懒创建语义
+  - `stop()`：遍历 `_containers` 执行 `container.remove(force=True)`
+  - 迁移来源：`manager.py` 的 `_create_container`、`_safe_resolve`、`_collect_env`
+  - _验证（断言）：_
+  - `await provider.start()` 后 `provider._containers == {}`（无预创建容器）
+  - `await provider._ensure_container("default")` 后 `docker ps --filter label=blade.session_id=<sid>` 返回 1 个容器
+  - `await provider._ensure_container("python-data")` 后 `docker ps` 返回 2 个容器（default + python-data）
+  - `asyncio.gather(*[provider._ensure_container("default") for _ in range(5)])` 后 `len(provider._containers)` == 1
+  - `await provider.stop()` 后 `docker ps --filter label=blade.session_id=<sid>` 返回 0
+  - 外部 `docker kill <container_id>` 后 `await provider._ensure_container("default")` 返回新容器，`provider._containers["default"].id != old_id`
+  - 容器重建后 `provider._deps_installed` 中旧 container_id 条目被清除
+
+- [ ] 4. 实现 `execute_command` 和 `execute_stream`
+  - `_exec_stream_internal(container, command, ...)`：docker-py 低级 API
+    - `api.exec_create` + `api.exec_start(stream=True, demux=True)`
+    - 正确解包 `exec_create` 返回值（`resp["Id"]`）
+    - 后台线程消费同步生成器，通过 `loop.call_soon_threadsafe` 推入 `asyncio.Queue`
+    - 超时通过容器内 `timeout` 命令实现 + 宿主 5 秒兜底
+  - `execute_stream(command, *, sandbox_type, ...)`：实现 `StreamingProvider`
+    - 调用 `_ensure_container(sandbox_type)` 获取容器
+    - 直接 yield `_exec_stream_internal` 的 chunks
+  - `execute_command(command, *, sandbox_type, ...)`：实现 `SandboxProvider`
+    - 内部调用 `execute_stream` 消费所有 chunks
+    - 沿途 emit `sandbox:exec:delta` 事件
+    - 合并为 `ExecuteResult`（output, exit_code, truncated, timed_out）
+    - 输出截断逻辑（`max_output_bytes`，追加 `"... (truncated)"`）
+    - exec 完成且成功与容器通信后 fire-and-forget 写入心跳文件；不与 `exit_code == 0` 绑定
+  - 迁移来源：`handle.py` 的 `exec_shell_stream` 流式读取逻辑
+  - _验证（断言）：_
+  - `await provider.execute_command("echo hello", cwd=".", timeout=10)` → `result.output == "hello\n"` 且 `result.exit_code == 0`
+  - `await provider.execute_command("sleep 999", cwd=".", timeout=2)` → `result.timed_out == True` 且 `result.exit_code != 0`
+  - `await provider.execute_command("exit 42", cwd=".", timeout=10)` → `result.exit_code == 42`
+  - 输出超过 `max_output_bytes` 时 `result.truncated == True` 且 `result.output.endswith("... (truncated)")`
+  - `execute_stream("echo hello", ...)` 产出至少 2 个 chunk：一个 `kind="stdout"` 含 `"hello\n"`，最后一个 `kind="end"` 含 `exit_code=0`
+  - `execute_command` 执行过程中 `event_handler` 收到 `sandbox:exec:delta` 事件，`data` 字段非空，且包含稳定路由键 `loop_name`、`tool_call_id`
+  - 执行成功后容器内 `/tmp/.blade_last_active` 文件存在且内容为近 5 秒内的时间戳
+  - `await provider.execute_command("exit 42", ...)` 后仍会刷新 `/tmp/.blade_last_active`（heartbeat 不依赖业务成功）
+  - `execute_stream` 被调用方 `async for` 中途 break 后，后台线程在 5 秒内退出（无永久挂起）
+
+- [ ] 5. 实现 `exec_interactive`（InteractiveProvider）
+  - 创建带 stdin+tty 的 exec，返回 `InteractiveSession`
+  - 后台 task 读取 stdout 推入 session 队列
+  - Task 引用保存在 `_background_tasks` set 中避免 GC
+  - 默认在 "default" 容器上执行
+  - 迁移来源：`handle.py` 的 `exec_interactive`
+  - _验证（断言）：_
+  - `session = await provider.exec_interactive(“cat”, cwd=”/workspace”)` 返回 `InteractiveSession` 实例
+  - `await session.send_stdin(“hello\n”)` 后 `async for chunk in session` 收到含 `”hello”` 的输出
+  - 交互会话持续 30 秒后，容器内 `/tmp/.blade_last_active` 时间戳在最近 15 秒内（心跳持续更新）
+  - `Sandbox(provider).exec_interactive(...)` 正常返回（不抛 NotImplementedError）
+  - `Sandbox(local_provider).exec_interactive(...)` 抛 `NotImplementedError`
+
+- [ ] 6. 实现 `install_requirements`（DepsInstallProvider）
+  - 调用 `_ensure_container(sandbox_type)` 获取对应类型容器
+  - 检测容器内 `requirements.txt` 或 `pyproject.toml`
+  - 通过 `_exec_stream_internal` 执行 `pip install`
+  - pyproject.toml 场景：先复制到可写临时目录再安装
+  - 依赖安装记忆：`_deps_installed: set[tuple[str, str, str]]`（container_id, sandbox_type, cache_key）
+  - `cache_key` 由调用方显式提供，不由 provider 猜测 skill 身份
+  - 迁移来源：`handle.py` 的 `install_python_requirements`
+  - _验证（断言）：_
+  - `await provider.install_requirements(cache_key="builtin:my_skill", sandbox_type="default", inline_packages=["requests"])` 后容器内 `python -c "import requests"` exit_code == 0
+  - 再次调用 `install_requirements(cache_key="builtin:my_skill", sandbox_type="default", ...)` 跳过（不执行 pip）
+  - 使用不同 `cache_key`（如 `builtin:my_skill` vs `session:my_skill`）时不会共用缓存
+  - 外部 kill 容器 → `_ensure_container` 重建 → 再次调用 `install_requirements(cache_key="builtin:my_skill", ...)` 不跳过（旧 container_id 缓存已清除）
+  - `_deps_installed` 中的条目形如 `(container_id, "default", "builtin:my_skill")`，同时包含容器身份和 skill 身份
+  - pyproject.toml 场景：skill 目录为只读挂载时仍成功安装（复制到 `/tmp` 后执行）
+  - 安装时清除了 `HTTP_PROXY`/`HTTPS_PROXY` 环境变量（避免坏代理干扰 pip）
+
+- [ ] 7. 实现 `reap_orphans` 静态方法
+  - 按 `blade.session_id` label 扫描所有容器
+  - 分层判断最后活跃时间：
+    1. 容器内心跳文件 `/tmp/.blade_last_active`
+    2. label 时间戳
+    3. running 容器在保护窗口（`grace_period_sec`）内视为活跃
+    4. 超过 `timeout_sec` 的无主容器回收
+  - 迁移来源：`manager.py` 的 `reap_orphans` + `_read_last_active`
+  - _验证（断言）：_
+  - 创建容器 A（label `blade.last_active` = 2 小时前），`reap_orphans(timeout_sec=1800)` 后 A 不存在
+  - 创建容器 B（label `blade.last_active` = 5 分钟前），`reap_orphans(timeout_sec=1800)` 后 B 仍存在
+  - 创建 running 容器 C（无心跳文件，创建于 2 分钟前），`reap_orphans(grace_period_sec=300)` 后 C 仍存在（保护窗口内）
+  - 创建 running 容器 D（无心跳文件，创建于 10 分钟前），`reap_orphans(grace_period_sec=300, timeout_sec=1800)` 后 D 被回收（超保护窗口，无心跳证明活跃）
+  - mock `container.exec_run` 抛 `docker.errors.APIError` 时，该容器不被回收也不被标记为"刚活跃"（瞬态错误跳过）
+
+- [ ] 8. 接入 Engine
+  - `config.py`：添加 `sandbox_enabled: bool`（默认 `False`）和 `sandbox_image_prefix: str`（默认 `"blade-sandbox"`）
+  - `engine.py`：
+    - `__init__` 中根据 `sandbox_enabled` 构造工厂闭包（Docker 闭包 vs 默认 LocalSandboxProvider lambda）
+    - `set_event_handler`：遍历 `_sandboxes` 更新 Docker provider 的 `event_handler`
+    - 新增 `reap_sandbox_orphans()` 方法：调用 `DockerSandboxProvider.reap_orphans()`
+    - `delete_session()`：已有 `sandbox.stop()` 自然适用（会停止该 session 的所有容器）
+  - `server/app.py`：`_lifespan` 中调用 `engine.reap_sandbox_orphans()`
+  - _验证（断言）：_
+  - `Engine(EngineConfig(sandbox_enabled=False))` 实例化成功，`engine._sandbox_provider_factory` 产出 `LocalSandboxProvider`
+  - `Engine(EngineConfig(sandbox_enabled=True))` 实例化成功，`engine._sandbox_provider_factory` 产出 `DockerSandboxProvider`
+  - `sandbox_enabled=False` 时 `from blade_agent.core.engine import Engine` 不触发 `import docker`
+  - `engine.set_event_handler(new_handler)` 后 `engine._sandboxes["sid"].provider.event_handler is new_handler`（已创建的 provider 被更新）
+  - `await engine.delete_session("sid")` 后 `"sid" not in engine._sandboxes`
+  - `await engine.reap_sandbox_orphans()` 在 `sandbox_enabled=False` 时为 no-op（不报错）
+  - `server/app.py` 的 `_lifespan` 中调用 `reap_sandbox_orphans` 不阻塞启动
+
+- [ ] 9. InteractiveBash 工具条件注册
+  - `tools.py`：提取 `make_interactive_bash_tools(sandbox, event_handler, session_id)` 工厂函数
+  - `engine.py` 的 execution 模式中：`sandbox.supports_interactive()` 时注册 InteractiveBash
+  - Engine 新增 `send_interactive_stdin()` 方法（委托给 `sandbox.exec_interactive` 返回的 session）
+  - TUI 端 `sandbox:interactive:*` 事件处理保持不变
+  - Web 端"暂不支持"提示保持不变
+  - _验证（断言）：_
+  - `sandbox.supports_interactive() == True` 时 `make_interactive_bash_tools(sandbox, ...)` 返回非空 tool_defs
+  - `sandbox.supports_interactive() == False` 时 InteractiveBash 不出现在 `all_tool_defs` 中
+  - `grep -r "isinstance.*DockerSandboxProvider" core/src/blade_agent/core/executor/` 返回 0 匹配（工具层不引用具体类型）
+  - `grep -r "sandbox._provider" core/src/blade_agent/core/executor/` 返回 0 匹配（不访问私有属性）
+  - `grep -r "from.*docker_sandbox import" core/src/blade_agent/core/executor/` 返回 0 匹配（工具层不 import docker_sandbox）
+
+- [ ] 10. Skill tool 依赖安装与多 sandbox_type 集成
+  - `tools.py` 的 `RunSkillTool_impl` 中：
+    - 从 `SkillMeta.sandbox_type` 获取类型
+    - `sandbox.supports_deps_install()` 时调用 `sandbox.install_requirements(cache_key=..., sandbox_type=...)`
+    - builtin skill 和 session skill 生成不同的 `cache_key`
+  - `sandbox.execute(command, sandbox_type=skill_meta.sandbox_type)` 确保命令在正确容器中执行
+  - Session 内 skill 优先于内置 skill（lookup 顺序：session skills dir → skills_path）
+  - _验证（断言）：_
+  - skill A（`sandbox_type: "default"`）和 skill B（`sandbox_type: "python-data"`）各自在不同容器中执行：`execute_command` 收到的 `sandbox_type` 分别为 `"default"` 和 `"python-data"`
+  - `sandbox.execute("python tool.py", sandbox_type="python-data")` 在 `python-data` 容器执行，不影响 `default` 容器
+  - session_dir 下存在同名 skill 时，`RunSkillTool_impl` 使用 session 版本的 `source_root`（而非 `skills_path` 下的全局版本）
+  - `ListSkillTools_impl` 和 `RunSkillTool_impl` 对同一 skill 解析出相同的 `source_root` 和 `sandbox_type`
+  - `ListSkillTools_impl` 和 `RunSkillTool_impl` 对同一 skill 解析出相同的 `cache_key`
+  - `sandbox.install_requirements(sandbox_type="python-data", ...)` 不触发 `default` 容器创建
+  - 同名 builtin skill 与 session skill 走不同 `cache_key`，不会共享依赖安装记忆
+
+- [ ] 11. 清理 models.py
+  - 移除 `SandboxExecResult`（改用 Protocol 的 `ExecuteResult`）
+  - 移除 `SandboxPythonToolSpec`（迁移到 docker_sandbox.py 内部或删除）
+  - 保留 `SandboxExecChunk`、`InteractiveSession`、`SandboxConfig`、错误类型
+  - 将保留类型移入 `protocol.py` 或保持在 `models.py`（视实际引用关系决定）
+  - 更新 `__init__.py` 导出
+  - _验证（断言）：_
+  - `uv run ruff check core/src/blade_agent/core/sandbox/` 退出码 0
+  - `python -m py_compile core/src/blade_agent/core/sandbox/models.py` 退出码 0
+  - `from blade_agent.core.sandbox import SandboxExecChunk, InteractiveSession, SandboxConfig, SandboxError` 成功
+  - `from blade_agent.core.sandbox import SandboxExecResult` 抛 `ImportError`（已移除）
+  - `from blade_agent.core.sandbox import DockerSandboxProvider` 成功
+
+- [ ] 12. 测试
+  - 单元测试：`DockerSandboxProvider` 的文件 I/O（委托 LocalSandboxProvider）、`execute_command` mock、`start`/`stop` mock、`_ensure_container` 多类型
+  - 集成测试（需 Docker）：完整生命周期、多 sandbox_type 容器创建、命令执行、依赖安装、orphan 回收
+  - 回归测试：现有 `test_sandbox_protocol.py`、`test_sandbox_local.py`、`test_sandbox_runner.py` 全部通过
+  - 增加专门回归项：
+    - 容器被外部 kill 后 cached handle 与 provider 状态一致
+    - destroy_session 并发调用
+    - 非沙盒模式下 docker 包未安装时 import 行为
+    - 流式 delta 与最终 tool result 的前端合并正确性
+    - Docker 集成测试失败后残留容器自动清理
+    - 非 0 退出码命令也会刷新 heartbeat
+    - session skill / builtin skill 同名时依赖缓存不串
+  - _验证（断言）：_
+  - `uv run pytest` 退出码 0，无 skip/xfail 异常
+  - 单元测试（mock Docker）：
+    - `test_no_container_on_start`：`provider.start()` 后 `mock_docker.containers.create.call_count == 0`
+    - `test_lazy_create_on_execute`：首次 `execute_command` 后 `mock_docker.containers.create.call_count == 1`
+    - `test_multi_type_containers`：连续 `execute_command(sandbox_type="a")` 和 `execute_command(sandbox_type="b")` 后 `create.call_count == 2`
+    - `test_deps_reinstall_after_rebuild`：mock 容器返回 unhealthy → 重建 → `install_requirements` 不跳过
+    - `test_deps_cache_key_isolation`：相同 dir_name 但不同 `cache_key` 不共享缓存
+    - `test_reap_heartbeat_missing`：心跳文件 read 抛异常 + 保护窗口内 → 容器保留
+    - `test_reap_heartbeat_missing_expired`：心跳文件 read 抛异常 + 超保护窗口 → 容器回收
+    - `test_reap_transient_error`：`exec_run` 抛 APIError → 容器跳过（不回收也不标记活跃）
+    - `test_heartbeat_updates_on_nonzero_exit`：`execute_command("exit 42")` 后心跳仍更新
+  - 集成测试（需 Docker daemon）：
+    - `test_full_lifecycle`：start → execute → stop，容器实际创建和销毁
+    - `test_stream_output`：`execute_stream("seq 1 100")` 产出的 chunk 拼接后包含 `"1\n2\n...100\n"`
+    - `test_interactive_session`：`exec_interactive("cat")` → `send_stdin("ping\n")` → 收到 `"ping"`
+    - `test_delta_route_keys_present`：`sandbox:exec:delta` 事件包含 `loop_name`、`tool_call_id`
+  - 回归测试：
+    - `test_sandbox_protocol.py`、`test_sandbox_local.py`、`test_sandbox_runner.py` 全部通过
+    - `test_local_sandbox_type_ignored`：`LocalSandboxProvider.execute_command(sandbox_type="gpu")` 正常执行

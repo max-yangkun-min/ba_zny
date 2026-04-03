@@ -517,9 +517,23 @@ class Engine:
         self._config = config
         self._event_handler = event_handler
         self._exclude_child_tools = exclude_child_tools
-        self._sandbox_provider_factory: SandboxProviderFactory = (
-            sandbox_provider_factory or (lambda root: LocalSandboxProvider(root=root))
-        )
+        if sandbox_provider_factory is not None:
+            self._sandbox_provider_factory = sandbox_provider_factory
+        elif self._config.sandbox_enabled:
+            from .sandbox import DockerSandboxProvider
+
+            def _docker_factory(root: Path) -> DockerSandboxProvider:
+                return DockerSandboxProvider(
+                    root=root,
+                    image_prefix=self._config.sandbox_image_prefix,
+                    event_handler=self._event_handler,
+                    session_id=root.name,
+                    skills_root=self._skills_path,
+                )
+
+            self._sandbox_provider_factory = _docker_factory
+        else:
+            self._sandbox_provider_factory = lambda root: LocalSandboxProvider(root=root)
         self._sandboxes: dict[str, Sandbox] = {}
         self._sandbox_creation_locks: dict[str, asyncio.Lock] = {}
 
@@ -580,7 +594,11 @@ class Engine:
             if sandbox is None:
                 session_dir = self._workspace / session_id
                 provider = self._sandbox_provider_factory(session_dir)
-                sandbox = Sandbox(provider)
+                sandbox = Sandbox(
+                    provider,
+                    event_handler=self._event_handler,
+                    session_id=session_id,
+                )
                 await sandbox.start()
                 self._sandboxes[session_id] = sandbox
         return self._sandboxes[session_id]
@@ -593,8 +611,21 @@ class Engine:
         return self._index._conn
 
     def set_event_handler(self, handler: EventHandler | None) -> None:
-        """Set the event handler for streaming events."""
+        """Set the event handler for streaming events.
+
+        仅更新 engine 默认 handler。已创建的 sandbox 保持各自的 handler，
+        避免跨 session 事件串房。新 sandbox 在 _get_or_create_sandbox 中绑定
+        创建时的 event_handler。
+        """
         self._event_handler = handler
+
+    async def reap_sandbox_orphans(self) -> None:
+        """Reap orphaned Docker sandbox containers when sandbox mode is enabled."""
+        if not self._config.sandbox_enabled:
+            return
+        from .sandbox import DockerSandboxProvider
+
+        await DockerSandboxProvider.reap_orphans()
 
     def get_messages(self, session_id: str) -> list[dict]:
         """Get conversation history for a session (includes sub-loop messages for UI)."""
@@ -1023,7 +1054,7 @@ class Engine:
                     sandbox=sandbox,
                     event_handler=self._event_handler,
                     session_id=session_id,
-                    cwd=str(session_dir),
+                    cwd=".",
                     loop_name="root",
                 )
                 skill_defs, skill_impls = make_skill_search_tools(

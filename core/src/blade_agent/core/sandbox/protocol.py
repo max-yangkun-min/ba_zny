@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Mapping, Protocol, TypeAlias, runtime_checkable
+from typing import Callable, Literal, Mapping, Protocol, TypeAlias, runtime_checkable
+
+from collections.abc import AsyncIterator
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +86,7 @@ class SandboxProvider(Protocol):
         cwd: str,
         timeout: float,
         env: Mapping[str, str] | None = None,
+        sandbox_type: str = "default",
     ) -> ExecuteResult: ...
 
     async def read_file(self, path: str) -> str:
@@ -108,3 +111,55 @@ class SandboxProvider(Protocol):
 
 
 SandboxProviderFactory: TypeAlias = Callable[[Path], SandboxProvider]
+
+
+# ---------------------------------------------------------------------------
+# Capability 协议所需的数据类型
+# ---------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class SandboxExecChunk:
+    """流式命令输出块。"""
+
+    kind: Literal["stdout", "stderr", "end"]
+    data: str = ""
+    exit_code: int | None = None
+    timed_out: bool = False
+
+
+
+# ---------------------------------------------------------------------------
+# Capability 子协议
+# ---------------------------------------------------------------------------
+
+
+@runtime_checkable
+class StreamingProvider(Protocol):
+    """支持流式命令输出的 provider。"""
+
+    def execute_stream(
+        self,
+        command: str,
+        *,
+        cwd: str,
+        timeout: float,
+        env: Mapping[str, str] | None = None,
+        sandbox_type: str = "default",
+    ) -> AsyncIterator[SandboxExecChunk]: ...
+
+
+
+@runtime_checkable
+class DepsInstallProvider(Protocol):
+    """支持容器内依赖安装的 provider。"""
+
+    async def install_requirements(
+        self,
+        *,
+        cache_key: str,
+        sandbox_type: str = "default",
+        requirements_path: str | None = None,
+        pyproject_path: str | None = None,
+        inline_packages: list[str] | None = None,
+    ) -> None: ...

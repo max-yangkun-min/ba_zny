@@ -124,6 +124,14 @@ class EngineConfig(BaseSettings):
     fast_model: str = Field(default="", validation_alias=AliasChoices("FAST_MODEL", "fast_model"))
     fast_base_url: str = Field(default="", validation_alias=AliasChoices("FAST_BASE_URL", "fast_base_url"))
     fast_api_key: str = Field(default="", validation_alias=AliasChoices("FAST_API_KEY", "fast_api_key"))
+    sandbox_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("SANDBOX_ENABLED", "sandbox_enabled"),
+    )
+    sandbox_image_prefix: str = Field(
+        default="blade-sandbox",
+        validation_alias=AliasChoices("SANDBOX_IMAGE_PREFIX", "sandbox_image_prefix"),
+    )
     enable_memory: bool = Field(
         default=False,
         validation_alias=AliasChoices("ENABLE_MEMORY", "enable_memory"),

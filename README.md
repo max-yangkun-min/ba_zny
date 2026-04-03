@@ -82,6 +82,46 @@ docker run --rm \
 
 如需覆盖数据目录位置，可设置 `FRONTEND_CONFIG_DIR`；如需覆盖前端产物目录，可设置 `FRONTEND_DIST_DIR`。
 
+## 沙盒镜像
+
+当 `SANDBOX_ENABLED=true` 时，`DockerSandboxProvider` 会按
+`{SANDBOX_IMAGE_PREFIX}:{sandbox_type}` 查找镜像。默认前缀是 `blade-sandbox`，
+因此会使用这类镜像：
+
+- `blade-sandbox:default`
+- `blade-sandbox:python-data`
+
+仓库内置了对应的镜像目录：
+
+- `docker/sandbox-images/default`
+- `docker/sandbox-images/python-data`
+
+本地构建：
+
+```bash
+# 构建全部沙盒镜像
+./scripts/build_sandbox_images.sh
+
+# 只构建指定镜像
+./scripts/build_sandbox_images.sh default
+./scripts/build_sandbox_images.sh python-data
+
+# 覆盖镜像前缀
+IMAGE_PREFIX=my-sandbox ./scripts/build_sandbox_images.sh
+```
+
+快速验证：
+
+```bash
+docker run --rm blade-sandbox:default bash -lc 'echo ok'
+docker run --rm blade-sandbox:python-data python3 -c 'import numpy; print(numpy.__name__)'
+```
+
+说明：
+
+- `default`：基础 Bash / Python skill 执行环境
+- `python-data`：预装数据分析常用 Python 包
+
 ## 开发
 
 ### 测试
@@ -139,5 +179,7 @@ git config core.hooksPath .githooks
 | `BLADE_AGENT_PORT` | Server 监听端口 |
 | `WORKSPACE_PATH` | Session 工作区目录 |
 | `SKILLS_PATH` | 额外技能目录 |
+| `SANDBOX_ENABLED` | 是否启用 Docker 沙盒 |
+| `SANDBOX_IMAGE_PREFIX` | 沙盒镜像前缀，默认 `blade-sandbox` |
 | `FRONTEND_DIST_DIR` | 前端构建产物目录 |
 | `FRONTEND_CONFIG_DIR` | `/frontend_config` 持久化目录 |
