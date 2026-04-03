@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import shlex
+import sys
 import uuid
 from pathlib import Path
 from typing import Any
@@ -1565,26 +1566,32 @@ def make_skill_tool_tools(
 
         Returns (dir_name, skill_dir, source_root, cache_key, sandbox_type).
         """
-        dir_name = skill_id.replace("/", "__")
+        candidate_dirs = [canonical_to_disk(skill_id)]
+        legacy_dir = skill_id.replace("/", "__")
+        if legacy_dir not in candidate_dirs:
+            candidate_dirs.append(legacy_dir)
 
         # 1. session skills dir（用户下载/修改的 skill，覆盖 builtin）
-        session_dir = session_skills_dir / dir_name
-        if session_dir.exists() and (session_dir / "tools.py").exists():
-            return _resolve_session_skill(skill_id, dir_name, session_dir)
+        for dir_name in candidate_dirs:
+            session_dir = session_skills_dir / dir_name
+            if session_dir.exists() and (session_dir / "tools.py").exists():
+                return _resolve_session_skill(skill_id, dir_name, session_dir)
 
         # 2. skills_path（builtin skill，通过 bind mount 在容器内 /opt/blade/skills）
-        shared_dir = skills_path / dir_name
-        if shared_dir.exists() and (shared_dir / "tools.py").exists():
-            meta = registry.get(skill_id) if registry.has(skill_id) else None
-            sandbox_type = getattr(meta, "sandbox_type", "default") if meta else "default"
-            return dir_name, shared_dir, "builtin", f"builtin:{dir_name}", sandbox_type
+        for dir_name in candidate_dirs:
+            shared_dir = skills_path / dir_name
+            if shared_dir.exists() and (shared_dir / "tools.py").exists():
+                meta = registry.get(skill_id) if registry.has(skill_id) else None
+                sandbox_type = getattr(meta, "sandbox_type", "default") if meta else "default"
+                return dir_name, shared_dir, "builtin", f"builtin:{dir_name}", sandbox_type
 
         # 3. 两处都没有 → 从远程 registry 下载到 session
         session_skills_dir.mkdir(parents=True, exist_ok=True)
         registry.resolve_skill(skill_id, session_skills_dir)
-        session_dir = session_skills_dir / dir_name
-        if session_dir.exists():
-            return _resolve_session_skill(skill_id, dir_name, session_dir)
+        for dir_name in candidate_dirs:
+            session_dir = session_skills_dir / dir_name
+            if session_dir.exists():
+                return _resolve_session_skill(skill_id, dir_name, session_dir)
 
         raise FileNotFoundError(f"技能 '{skill_id}' 不存在或缺少 tools.py")
 
@@ -1630,6 +1637,16 @@ def make_skill_tool_tools(
             pyproject_path = str(base / "pyproject.toml")
         return requirements_path, pyproject_path
 
+    def _runner_python_cmd() -> str:
+        """返回执行 langchain runner 的解释器命令。
+
+        Docker 沙盒内使用容器镜像自带的 ``python3``；
+        本地模式使用当前进程解释器，避免依赖宿主机 PATH 中存在 ``python3``。
+        """
+        if sandbox_impl.container_session_dir == str(sandbox_root):
+            return shlex.quote(sys.executable)
+        return "python3"
+
     async def _run_runner(
         *,
         skill_dir: Path,
@@ -1645,9 +1662,11 @@ def make_skill_tool_tools(
         result_path = Path(f"{request_path}.result.json")
         payload = {**payload, "tool_path": _skill_tool_path(skill_dir, source_root)}
         request_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        python_cmd = _runner_python_cmd()
         try:
             result = await sandbox_impl.execute(
-                f"python3 {shlex.quote(runner_rel)} {shlex.quote(str(request_path.relative_to(sandbox_root)))}",
+                f"{python_cmd} {shlex.quote(runner_rel)} "
+                f"{shlex.quote(str(request_path.relative_to(sandbox_root)))}",
                 timeout=timeout,
                 cwd=".",
                 sandbox_type=sandbox_type,

@@ -11,6 +11,8 @@ contract between SkillRegistry and Sandbox:
 from __future__ import annotations
 
 import json
+import shlex
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -129,6 +131,33 @@ async def test_builtin_only_skill_returns_builtin_metadata(tmp_path: Path) -> No
     assert run_result["source_root"] == "builtin"
     assert run_result["cache_key"] == "builtin:analysis"
     assert run_result["sandbox_type"] == "python-data"
+
+
+@pytest.mark.asyncio
+async def test_builtin_skill_with_slash_id_uses_canonical_disk_mapping(tmp_path: Path) -> None:
+    """带 / 的 skill_id 应通过 canonical_to_disk() 解析 builtin 目录。"""
+    workspace = tmp_path / "workspace" / "session-1"
+    skills_root = tmp_path / "skills"
+    workspace.mkdir(parents=True)
+    skills_root.mkdir()
+
+    skill_id = "builtin/skill-registry"
+    _write_skill(
+        skills_root / "builtin____skill-registry",
+        sandbox_type="python-data",
+        return_value="builtin-slash",
+        name=skill_id,
+    )
+
+    registry = SkillRegistry(skills_root)
+    sandbox = Sandbox(LocalSandboxProvider(workspace))
+    _, impls = make_skill_tool_tools(registry, skills_root, sandbox)
+
+    listed = json.loads(await impls["ListSkillTools"]({"skill_id": skill_id}, []))
+    assert listed["source_root"] == "builtin"
+    assert listed["cache_key"] == "builtin:builtin____skill-registry"
+    assert listed["sandbox_type"] == "python-data"
+    assert listed["tools"][0]["name"] == "echo"
 
 
 # ---------------------------------------------------------------------------
@@ -257,6 +286,63 @@ async def test_install_requirements_receives_correct_sandbox_type(tmp_path: Path
     assert call["cache_key"] == "builtin:dataskill"
     assert call["requirements_path"] is not None
     assert "requirements.txt" in call["requirements_path"]
+
+
+@pytest.mark.asyncio
+async def test_local_runner_uses_current_python_interpreter(tmp_path: Path) -> None:
+    """本地模式下 runner 应使用当前解释器，而不是硬编码 python3。"""
+    workspace = tmp_path / "workspace" / "session-1"
+    skills_root = tmp_path / "skills"
+    workspace.mkdir(parents=True)
+    skills_root.mkdir()
+
+    _write_skill(skills_root / "localrun", sandbox_type="default", return_value="ok")
+
+    registry = SkillRegistry(skills_root)
+    provider = LocalSandboxProvider(workspace)
+    sandbox = Sandbox(provider)
+    sandbox.supports_deps_install = lambda: True  # type: ignore[method-assign]
+
+    captured_commands: list[str] = []
+
+    async def _fake_execute(command: str, **kwargs: Any) -> Any:
+        captured_commands.append(command)
+        request_arg = shlex.split(command)[-1]
+        request_path = workspace / request_arg
+        result_path = Path(f"{request_path}.result.json")
+        result_path.parent.mkdir(parents=True, exist_ok=True)
+        result_path.write_text(
+            json.dumps(
+                {
+                    "status": "ok",
+                    "tools": [
+                        {
+                            "name": "echo",
+                            "description": "Echo test value.",
+                            "args_schema": {"type": "object", "properties": {}},
+                        }
+                    ],
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        from blade_agent.core.sandbox.protocol import ExecuteResult
+
+        return ExecuteResult(output="", exit_code=0)
+
+    async def _mock_install(**kwargs: Any) -> None:
+        return None
+
+    sandbox.execute = _fake_execute  # type: ignore[method-assign]
+    sandbox.install_requirements = _mock_install  # type: ignore[method-assign]
+
+    _, impls = make_skill_tool_tools(registry, skills_root, sandbox)
+    listed = json.loads(await impls["ListSkillTools"]({"skill_id": "localrun"}, []))
+
+    assert listed["tools"][0]["name"] == "echo"
+    assert captured_commands
+    assert captured_commands[0].startswith(f"{shlex.quote(sys.executable)} ")
 
 
 # ---------------------------------------------------------------------------
