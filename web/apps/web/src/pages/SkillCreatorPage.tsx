@@ -1,5 +1,6 @@
 import {
   apiFetch,
+  apiFetchText,
   getSocket,
   useAgents,
   useChatStore,
@@ -14,6 +15,7 @@ import { ChevronDown, ChevronRight, Search, Database, BookOpen, Wrench, Bot, Che
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { useLocation } from "wouter"
 import { useSkillCreatorStore } from "@/stores/skill-creator-store"
+import { useEditorStore } from "@/stores/editor-store"
 import {
   Panel,
   PanelGroup,
@@ -54,6 +56,81 @@ function buildResourceAddedKey(resourceType: string, resourceId: string) {
   return `${resourceType}::${resourceId}`
 }
 
+function buildResourceConfigPayload(item: ResourceItem): Record<string, unknown> {
+  if (item.config && Object.keys(item.config).length > 0) {
+    return item.config
+  }
+
+  const excludedKeys = new Set([
+    "id",
+    "name",
+    "description",
+    "tags",
+    "config",
+    "type",
+    "subtype",
+  ])
+
+  return Object.fromEntries(
+    Object.entries(item).filter(([key, value]) => {
+      if (excludedKeys.has(key)) return false
+      if (value === undefined || value === null) return false
+      if (typeof value === "string" && value.trim().length === 0) return false
+      return true
+    }),
+  )
+}
+
+function buildSkillResourceRelativePath(resourceType: string, subtype: string, resourceId: string) {
+  const subdir = resourceType === "tools" ? "tool" : resourceType
+  return `resource/${subdir}/${subtype}____${resourceId}.json`
+}
+
+function formatSkillDependencyLine(
+  resourceName: string,
+  resourcePath: string,
+  resourceDescription: string,
+) {
+  return `- **${resourceName}** (\`${resourcePath}\`)：${resourceDescription || "用途说明"}`
+}
+
+function upsertSkillDependencySection(
+  skillMd: string,
+  resourceName: string,
+  resourcePath: string,
+  resourceDescription: string,
+) {
+  const sectionTitle = "## 依赖资源"
+  const nextSectionPattern = /^##\s+/m
+  const newLine = formatSkillDependencyLine(resourceName, resourcePath, resourceDescription)
+
+  if (skillMd.includes(`\`${resourcePath}\``)) {
+    return skillMd
+  }
+
+  const sectionIndex = skillMd.indexOf(sectionTitle)
+  if (sectionIndex === -1) {
+    const normalized = skillMd.trimEnd()
+    const prefix = normalized.length > 0 ? `${normalized}\n\n` : ""
+    return `${prefix}${sectionTitle}\n${newLine}\n`
+  }
+
+  const afterHeaderStart = skillMd.indexOf("\n", sectionIndex)
+  if (afterHeaderStart === -1) {
+    return `${skillMd}\n${newLine}\n`
+  }
+
+  const afterHeader = afterHeaderStart + 1
+  const remaining = skillMd.slice(afterHeader)
+  const nextSectionMatch = remaining.match(nextSectionPattern)
+  const sectionEnd = nextSectionMatch?.index !== undefined ? afterHeader + nextSectionMatch.index : skillMd.length
+  const sectionBody = skillMd.slice(afterHeader, sectionEnd).trimEnd()
+  const nextSection = skillMd.slice(sectionEnd)
+  const updatedBody = sectionBody ? `${sectionBody}\n${newLine}` : newLine
+
+  return `${skillMd.slice(0, afterHeader)}${updatedBody}\n${nextSection.replace(/^\n*/, "\n")}`
+}
+
 export function SkillCreatorPage() {
   const [, setLocation] = useLocation()
 
@@ -74,13 +151,13 @@ export function SkillCreatorPage() {
 
   const skillName = skillInfo?.name || "SKILL"
 
-  // Track initialization to prevent StrictMode double-execution
-  const initializedRef = useRef(false)
+  // Track initialization per session to prevent StrictMode double-execution
+  const initializedSessionRef = useRef<string | null>(null)
 
   // Initialize session and send seed message on mount
   useEffect(() => {
-    if (!sessionId || initializedRef.current) return
-    initializedRef.current = true
+    if (!sessionId || initializedSessionRef.current === sessionId) return
+    initializedSessionRef.current = sessionId
 
     const sessionStore = useSessionStore.getState()
     sessionStore.setMode(sessionId, "executing")
@@ -91,7 +168,7 @@ export function SkillCreatorPage() {
     if (skillInfo) {
       const messages = useChatStore.getState().messages[sessionId] ?? []
       if (messages.length === 0) {
-        const message = `用户想要创建 ${skillInfo.name} SKILL。当前已经初始化了目录skill_data。查看文件内容并引导用户继续编辑`
+        const message = `用户想要创建 ${skillInfo.name} SKILL。当前已经初始化了目录skill_data。请求学习编写SKILL技能。查看文件内容并等待用户的指令`
         getSocket().send(sessionId, message, "executing")
       }
       skillCreatorStore.clearSkillInfo(sessionId)
@@ -191,6 +268,7 @@ function SkillCreatorLeftPanel({
   } | null>(null)
   const [addingResource, setAddingResource] = useState(false)
   const queryClient = useQueryClient()
+  const syncFileContent = useEditorStore((state) => state.syncFileContent)
 
   // Fetch skill-info to check which resources are already added
   const { data: skillInfo } = useQuery({
@@ -314,13 +392,36 @@ function SkillCreatorLeftPanel({
         tags: item.tags || [],
         type: category.apiType,
         subtype: (item.subtype as string) || category.apiType,
-        config: item.config || {},
+        config: buildResourceConfigPayload(item),
       }
 
       await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/skill-add-resource`, {
         method: "POST",
         body: JSON.stringify(resourceData),
       })
+
+      const resourcePath = buildSkillResourceRelativePath(
+        category.apiType,
+        resourceData.subtype,
+        item.id,
+      )
+      const currentSkillMd = await apiFetchText(
+        `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent("skill_data/SKILL.md")}`,
+      )
+      const updatedSkillMd = upsertSkillDependencySection(
+        currentSkillMd,
+        item.name,
+        resourcePath,
+        item.description || "用途说明",
+      )
+
+      if (updatedSkillMd !== currentSkillMd) {
+        await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent("skill_data/SKILL.md")}`, {
+          method: "PUT",
+          body: JSON.stringify({ content: updatedSkillMd }),
+        })
+        syncFileContent(sessionId, "skill_data/SKILL.md", updatedSkillMd)
+      }
 
       // Refresh skill-info to update added status
       queryClient.invalidateQueries({ queryKey: ["sessions", sessionId, "skill-info"] })

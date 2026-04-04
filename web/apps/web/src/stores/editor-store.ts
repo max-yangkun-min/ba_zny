@@ -11,6 +11,7 @@ interface EditorState {
   openedFiles: Record<string, OpenedFile>
   activeFile: string | null
   openFile: (sessionId: string, filePath: string, content: string) => void
+  syncFileContent: (sessionId: string, filePath: string, content: string) => void
   closeFile: (sessionId: string, filePath: string) => void
   setActiveFile: (sessionId: string, filePath: string | null) => void
   updateContent: (sessionId: string, filePath: string, content: string) => void
@@ -37,6 +38,27 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       },
       activeFile: `${sessionId}:${filePath}`,
     }))
+  },
+
+  syncFileContent: (sessionId: string, filePath: string, content: string) => {
+    const key = `${sessionId}:${filePath}`
+    set((state) => {
+      const existingFile = state.openedFiles[key]
+      if (!existingFile) {
+        return state
+      }
+      return {
+        openedFiles: {
+          ...state.openedFiles,
+          [key]: {
+            ...existingFile,
+            content,
+            isDirty: false,
+            isLoading: false,
+          },
+        },
+      }
+    })
   },
 
   closeFile: (sessionId: string, filePath: string) => {

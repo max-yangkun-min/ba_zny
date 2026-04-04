@@ -1,7 +1,8 @@
-import { apiFetch } from "@agent/core"
+import { apiFetch, apiFetchText } from "@agent/core"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { BookOpen, ChevronDown, ChevronUp, Database, Send, Trash2, Wrench, X } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
+import { useEditorStore } from "@/stores/editor-store"
 
 type SkillInfoResourceItem = {
   id?: string | number
@@ -64,6 +65,40 @@ const resourceGroupStyles: Record<
   },
 }
 
+function buildSkillResourceRelativePath(resourceType: string, subtype: string, resourceId: string) {
+  const subdir = resourceType === "tools" ? "tool" : resourceType
+  return `resource/${subdir}/${subtype}____${resourceId}.json`
+}
+
+function removeSkillDependencySectionItem(skillMd: string, resourcePath: string) {
+  const sectionTitle = "## 依赖资源"
+  const sectionIndex = skillMd.indexOf(sectionTitle)
+  if (sectionIndex === -1) return skillMd
+
+  const sectionHeaderEnd = skillMd.indexOf("\n", sectionIndex)
+  if (sectionHeaderEnd === -1) return skillMd
+
+  const bodyStart = sectionHeaderEnd + 1
+  const remaining = skillMd.slice(bodyStart)
+  const nextSectionMatch = remaining.match(/^##\s+/m)
+  const sectionEnd = nextSectionMatch?.index !== undefined ? bodyStart + nextSectionMatch.index : skillMd.length
+
+  const sectionBody = skillMd.slice(bodyStart, sectionEnd)
+  const filteredLines = sectionBody
+    .split("\n")
+    .filter((line) => !line.includes(`\`${resourcePath}\``))
+    .filter((line, index, lines) => !(line.trim() === "" && index === lines.length - 1))
+
+  if (filteredLines.some((line) => line.trim().length > 0)) {
+    return `${skillMd.slice(0, bodyStart)}${filteredLines.join("\n")}${skillMd.slice(sectionEnd)}`
+  }
+
+  const sectionPrefix = skillMd.slice(0, sectionIndex).replace(/\n*$/, "\n")
+  const sectionSuffix = skillMd.slice(sectionEnd).replace(/^\n*/, "")
+  const combined = `${sectionPrefix}${sectionSuffix}`.replace(/\n{3,}/g, "\n\n")
+  return combined.trimEnd()
+}
+
 export function SkillExistingResources({ sessionId }: { sessionId: string }) {
   const [activeGroup, setActiveGroup] = useState<ResourceGroupKey>("datasource")
   const [expanded, setExpanded] = useState(false)
@@ -79,6 +114,7 @@ export function SkillExistingResources({ sessionId }: { sessionId: string }) {
   } | null>(null)
   const [deleting, setDeleting] = useState(false)
   const queryClient = useQueryClient()
+  const syncFileContent = useEditorStore((state) => state.syncFileContent)
   const { data: skillInfo, isLoading } = useQuery({
     queryKey: ["sessions", sessionId, "skill-info"],
     queryFn: async () => {
@@ -142,6 +178,12 @@ export function SkillExistingResources({ sessionId }: { sessionId: string }) {
 
     setDeleting(true)
     try {
+      const resourcePath = buildSkillResourceRelativePath(
+        resourceToDelete.groupKey,
+        String(resourceToDelete.resource.subtype || ""),
+        String(resourceToDelete.resource.id || ""),
+      )
+
       await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/skill-delete-resource`, {
         method: "POST",
         body: JSON.stringify({
@@ -150,6 +192,20 @@ export function SkillExistingResources({ sessionId }: { sessionId: string }) {
           id: String(resourceToDelete.resource.id || ""),
         }),
       })
+
+      const skillMdPath = "skill_data/SKILL.md"
+      const currentSkillMd = await apiFetchText(
+        `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(skillMdPath)}`,
+      )
+      const updatedSkillMd = removeSkillDependencySectionItem(currentSkillMd, resourcePath)
+      if (updatedSkillMd !== currentSkillMd) {
+        await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(skillMdPath)}`, {
+          method: "PUT",
+          body: JSON.stringify({ content: updatedSkillMd }),
+        })
+        syncFileContent(sessionId, skillMdPath, updatedSkillMd)
+      }
+
       await queryClient.invalidateQueries({ queryKey: ["sessions", sessionId, "skill-info"] })
       setResourceToDelete(null)
       setSelectedResource(null)
@@ -670,8 +726,9 @@ function getGroupIcon(groupKey: ResourceGroupKey) {
 }
 
 function getResourceConfig(resource: SkillInfoResourceItem): Record<string, unknown> {
-  if (resource.config && typeof resource.config === "object") {
-    return resource.config
+  console.log(resource.config)
+  if (!resource.config || typeof resource.config !== "object" || Array.isArray(resource.config)) {
+    return {}
   }
-  return {}
+  return resource.config
 }

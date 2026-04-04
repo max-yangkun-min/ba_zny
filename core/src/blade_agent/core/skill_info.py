@@ -6,6 +6,7 @@ import json
 import logging
 from pathlib import Path
 from typing import Any
+import hashlib
 
 import yaml
 
@@ -192,7 +193,9 @@ def _load_tools_by_skill(skill_data_path: Path) -> list[dict[str, Any]]:
     if not tools_py.exists():
         return []
 
-    skill_dir_name = skill_data_path.name
+    # Use a session-unique package suffix so tools.py relative imports do not
+    # reuse the same cached package across different session sandboxes.
+    skill_dir_name = f"{skill_data_path.name}_{hashlib.sha1(str(skill_data_path.resolve()).encode('utf-8')).hexdigest()[:12]}"
     try:
         lc_tools = load_langchain_tools(tools_py, skill_dir_name)
     except Exception as e:
