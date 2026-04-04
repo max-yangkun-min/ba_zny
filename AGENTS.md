@@ -89,6 +89,7 @@ core  ←── tui    (Terminal UI, Textual)
 - Web 端: Biome (line width 100, double quotes, no semicolons), Vite dev server 代理后端
 - `/plan-dev` 页面是 Plan UI 的独立开发调试页面，不要删除，方便未来迭代和 debug
 - **流式/历史一致性**: WebSocket 流式输出与 REST 历史加载必须产生相同的事件序列和渲染结果（唯一例外：流式时 LLM token 逐字到达，历史加载时合并为完整消息）。新增前端事件路径时，必须同时验证流式和历史两个通道
+- **单个 Python 文件不超过 1000 行**：Release 构建使用 PyArmor 试用版加密 core/host，试用版无法处理大文件。超过时需拆分到辅助模块
 - 禁止直接推送到 main 分支，必须通过 PR 来更新 main 分支的代码
 
 ### Git 操作与提交信息

@@ -4,12 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import re
 import shutil
-import string
-import uuid
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -25,9 +21,17 @@ from blade_agent.core.protocols.execution import (
 )
 from blade_agent.core.protocols.history import CheckpointGranularity
 from blade_agent.core.protocols.llm import LLMClient as LLMClientProtocol
-from blade_agent.core.runtime.loop import agent_loop
-from blade_agent.core.runtime.types import LLMRequestConfig, ToolCallContext, ToolResult
+from blade_agent.core.runtime.types import LLMRequestConfig, ToolResult
 from blade_agent.core.protocols.tool_host import ToolApproval
+
+from ._engine_helpers import (
+    extract_message_text,
+    maybe_generate_session_title,
+    resolve_builtin_skills_dir,
+    short_session_id,
+    spawn_fork_agent,
+    sync_builtin_skills,
+)
 
 from .execution import SandboxManager, SessionExecutionRuntime
 from .llm import EngineConfig, OpenAICompatLLMClient
@@ -46,7 +50,6 @@ from .orchestrator import (
     extract_plan_yaml_from_history_entries,
     load_tasks_from_plan_yaml,
 )
-from .orchestrator.prompt import DEFAULT_BASE_PROMPT
 from .projections import ProjectionBuilder
 from .sandbox import DockerSandboxProvider, SandboxConfig, SandboxProvider
 from .sessions import SessionInfo, SessionManager, SessionStatus
@@ -62,109 +65,6 @@ from .tool_host import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-def _resolve_builtin_skills_dir() -> Path | None:
-    """Locate the builtin_skills directory shipped with core."""
-    current = Path(__file__).resolve().parent
-    while current != current.parent:
-        if (current / ".git").exists():
-            candidate = current / "core" / "builtin_skills"
-            return candidate if candidate.is_dir() else None
-        current = current.parent
-    return None
-
-
-def _sync_builtin_skills(session_dir: Path) -> None:
-    """Sync builtin skills into session's .agent/skills/ directory."""
-    builtin_dir = _resolve_builtin_skills_dir()
-    if builtin_dir is None:
-        return
-
-    target_dir = session_dir / ".agent" / "skills"
-    target_dir.mkdir(parents=True, exist_ok=True)
-    for entry in builtin_dir.iterdir():
-        if entry.is_dir() and not entry.name.startswith("."):
-            dest = target_dir / entry.name
-            if dest.exists():
-                shutil.rmtree(dest)
-            shutil.copytree(entry, dest)
-
-
-_SESSION_TITLE_SYSTEM_PROMPT = (
-    "你是一个会话标题生成器。"
-    "请根据第一次用户输入和第一次助手输出，生成一个简短的中文标题。"
-    "标题的生成要更多地考虑用户输入的内容和意图，而不是助手输出的细节。"
-    "只输出标题本身，不要解释，不要换行，不要引号，不要前缀。"
-    "标题尽量控制在 25 个中文字符以内。"
-)
-
-
-def _short_session_id() -> str:
-    chars = string.ascii_lowercase + string.digits
-    now = datetime.now(timezone.utc)
-    rand = "".join(chars[b % len(chars)] for b in os.urandom(4))
-    return f"{now.strftime('%m%d-%H%M')}-{rand}"
-
-
-def _extract_message_text(message: Any) -> str:
-    if isinstance(message, str):
-        return message.strip()
-    if isinstance(message, list):
-        parts: list[str] = []
-        for item in message:
-            if not isinstance(item, dict):
-                continue
-            if item.get("type") != "text":
-                continue
-            text = item.get("text")
-            if isinstance(text, str) and text.strip():
-                parts.append(text.strip())
-        return "\n".join(parts).strip()
-    return str(message).strip()
-
-
-def _fallback_session_title(first_user_input: str) -> str | None:
-    title = re.sub(r"\s+", " ", first_user_input).strip()
-    title = title[:80].strip()
-    return title or None
-
-
-async def _maybe_generate_session_title(
-    llm: LLMClientProtocol,
-    profile: Any,
-    first_user_input: str,
-    first_assistant_output: str,
-) -> str | None:
-    fallback_title = _fallback_session_title(first_user_input)
-    prompt = (
-        "第一次用户输入：\n"
-        f"{first_user_input.strip() or '(空)'}\n\n"
-        "第一次助手输出：\n"
-        f"{first_assistant_output.strip() or '(空)'}\n\n"
-        "请生成标题。"
-    )
-
-    try:
-        response = await llm.complete(
-            [
-                {"role": "system", "content": _SESSION_TITLE_SYSTEM_PROMPT},
-                {"role": "user", "content": prompt},
-            ],
-            config=LLMRequestConfig(model=profile.model, enable_thinking=False),
-        )
-    except Exception:
-        return fallback_title
-
-    title = _extract_message_text(response.get("content", "")).strip()
-    if not title:
-        return fallback_title
-    title = title.splitlines()[0].strip()
-    title = re.sub(r"^\s*(?:标题|title)\s*[:：-]\s*", "", title, flags=re.IGNORECASE)
-    title = title.strip("\"'`“”‘’「」『』[]()（）【】<>《》")
-    title = re.sub(r"\s+", " ", title).strip().rstrip("。．.!！？?：:;,，；")
-    title = title[:16].strip()
-    return title or fallback_title
 
 
 class Engine:
@@ -291,14 +191,14 @@ class Engine:
         user_id: str | None = None,
         model: str | None = None,
     ) -> str:
-        session_id = _short_session_id()
+        session_id = short_session_id()
         self._session_manager.create_session(
             session_id,
             intent,
             user_id=user_id,
             model=model,
         )
-        _sync_builtin_skills(self._session_manager.session_dir(session_id))
+        sync_builtin_skills(self._session_manager.session_dir(session_id))
         return session_id
 
     def get_session(self, session_id: str) -> SessionInfo | None:
@@ -370,7 +270,7 @@ class Engine:
     ) -> ChatResult:
         self._remember_session_event_handler(session_id, event_handler)
         if self.get_session(session_id) is not None:
-            _sync_builtin_skills(self._session_manager.session_dir(session_id))
+            sync_builtin_skills(self._session_manager.session_dir(session_id))
         next_branch_tip = branch_tip
         if askuser_answer is not None:
             history = self._session_manager.history_store(session_id)
@@ -734,7 +634,7 @@ class Engine:
         if session is None or session.intent:
             return
 
-        generated_title = await _maybe_generate_session_title(
+        generated_title = await maybe_generate_session_title(
             self._llm,
             self._profile,
             pending.get("first_user_input", ""),
@@ -863,14 +763,14 @@ class Engine:
         if should_generate_title:
             first_assistant_output = next(
                 (
-                    _extract_message_text(entry.get("content", ""))
+                    extract_message_text(entry.get("content", ""))
                     for entry in interaction_messages_list
                     if entry.get("role") == "assistant"
                 ),
                 "",
             )
             self._pending_session_titles[session_id] = {
-                "first_user_input": _extract_message_text(message),
+                "first_user_input": extract_message_text(message),
                 "first_assistant_output": first_assistant_output,
             }
 
@@ -900,91 +800,14 @@ class Engine:
         }
 
     async def _spawn_fork_agent(self, request: ForkRequest) -> ToolResult:
-        if request.tool_registry is None:
-            return ToolResult(output="fork tool registry is not available", is_error=True)
-
-        session_id = request.context.session_id
-        session_info = self._session_manager.index.get(session_id)
-        if session_info is None:
-            return ToolResult(output="session not found", is_error=True)
-
-        loop_name = f"agent:{uuid.uuid4().hex[:8]}"
-        session_config = self._session_manager.get_session_config(session_id)
-        llm_history = self._session_manager.context_builder(session_id).build_llm_context()
-
-        skill_layer = None
-        if request.skill_id:
-            try:
-                skill_body = self._skill_registry.get_body(request.skill_id)
-            except Exception:
-                skill_body = ""
-            skill_layer = self._prompt_builder.layer(
-                "fork_skill_context",
-                f"<skill-context>\n{skill_body}\n</skill-context>" if skill_body else "",
-                priority=35,
-            )
-
-        prompt = self._prompt_builder.build(
-            base_prompt=DEFAULT_BASE_PROMPT,
-            tool_guidance=self._prompt_builder.build_tool_guidance(
-                request.tool_registry.list_tools()
-            ),
-            date_reminder=self._prompt_builder.build_date_reminder(),
-            extra_layers=[skill_layer],
+        return await spawn_fork_agent(
+            request=request,
+            session_manager=self._session_manager,
+            skill_registry=self._skill_registry,
+            prompt_builder=self._prompt_builder,
+            llm=self._llm,
+            event_handler=self._event_handler,
         )
-
-        handler = request.context.event_handler or self._event_handler
-        emit(
-            handler,
-            "agent:start",
-            session_id,
-            loop_name=loop_name,
-            skill_id=request.skill_id,
-            description=request.description,
-            prompt=request.prompt,
-        )
-
-        ok = True
-        error: str | None = None
-        try:
-            result = await agent_loop(
-                llm=self._llm,
-                llm_config=LLMRequestConfig(
-                    model=session_config.model,
-                    enable_thinking=session_config.enable_thinking,
-                ),
-                system_prompt=prompt.system_prompt,
-                history=[*llm_history, {"role": "user", "content": request.prompt}],
-                tool_specs=request.tool_registry.to_llm_schema(),
-                call_tool=request.tool_registry.call_tool,
-                resolve_tool_name=request.tool_registry.resolve_from_llm,
-                context=ToolCallContext(
-                    session_id=session_id,
-                    loop_name=loop_name,
-                    cwd=request.context.cwd,
-                    event_handler=handler,
-                    mode=request.context.mode,
-                    drain_background_tasks=request.context.drain_background_tasks,
-                    on_background_task_completed=request.context.on_background_task_completed,
-                ),
-                event_handler=handler,
-            )
-            return ToolResult(output=result.output)
-        except Exception as exc:
-            ok = False
-            error = str(exc)
-            return ToolResult(output=error, is_error=True)
-        finally:
-            emit(
-                handler,
-                "agent:end",
-                session_id,
-                loop_name=loop_name,
-                skill_id=request.skill_id,
-                description=request.description,
-                ok=ok,
-                error=error,
-            )
 
     @staticmethod
     def _build_plan_summary(plan_yaml: str) -> str:

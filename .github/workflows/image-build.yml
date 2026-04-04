@@ -9,14 +9,13 @@ on:
     paths:
       - ".github/workflows/image-build.yml"
       - ".dockerignore"
-      - "cicd/Dockerfile"
+      - "cicd/**"
       - "pyproject.toml"
       - "uv.lock"
       - "core/**"
+      - "host/**"
       - "server/**"
-      - "tui/**"
       - "web/**"
-      - "README.md"
   workflow_dispatch:
     inputs:
       reason:
@@ -102,15 +101,19 @@ jobs:
           ghcr_image="ghcr.io/${owner}/${IMAGE_NAME}"
           aliyun_image="${ALIYUN_REGISTRY}/${ALIYUN_NAMESPACE}/${IMAGE_NAME}"
 
-          # tag 触发：使用 git tag 名称，构建双架构
-          # branch 触发：使用 branch-runNumber，仅构建 amd64
+          # tag 触发：release 构建，双架构，推 GHCR + 阿里云
+          # branch 触发：开发构建，仅 amd64，仅推 GHCR
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             tag="${GITHUB_REF_NAME}"
             platforms="linux/amd64,linux/arm64"
+            is_release="true"
+            tags=$(printf '%s\n%s' "${ghcr_image}:${tag}" "${aliyun_image}:${tag}")
           else
             branch="$(echo "${GITHUB_REF_NAME}" | tr '[:upper:]' '[:lower:]' | sed 's#[^a-z0-9._/-]#-#g; s#/#-#g; s#--*#-#g; s#^-##; s#-$##')"
             tag="${branch}-${GITHUB_RUN_NUMBER}"
             platforms="linux/amd64"
+            is_release="false"
+            tags="${ghcr_image}:${tag}"
           fi
 
           {
@@ -118,6 +121,14 @@ jobs:
             echo "ghcr_image=${ghcr_image}"
             echo "aliyun_image=${aliyun_image}"
             echo "platforms=${platforms}"
+            echo "is_release=${is_release}"
+          } >> "${GITHUB_OUTPUT}"
+
+          # 多行 tags 用 EOF 分隔符
+          {
+            echo "tags<<TAGS_EOF"
+            echo "${tags}"
+            echo "TAGS_EOF"
           } >> "${GITHUB_OUTPUT}"
 
       - uses: docker/setup-qemu-action@v3
@@ -125,6 +136,7 @@ jobs:
       - uses: docker/setup-buildx-action@v3
 
       - name: Validate Aliyun ACR secrets
+        if: steps.prep.outputs.is_release == 'true'
         shell: bash
         env:
           ALIYUN_REGISTRY_USERNAME: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
@@ -143,6 +155,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Login to Aliyun ACR
+        if: steps.prep.outputs.is_release == 'true'
         uses: docker/login-action@v3
         with:
           registry: ${{ env.ALIYUN_REGISTRY }}
@@ -156,9 +169,9 @@ jobs:
           file: cicd/Dockerfile
           platforms: ${{ steps.prep.outputs.platforms }}
           push: true
-          tags: |
-            ${{ steps.prep.outputs.ghcr_image }}:${{ steps.prep.outputs.tag }}
-            ${{ steps.prep.outputs.aliyun_image }}:${{ steps.prep.outputs.tag }}
+          tags: ${{ steps.prep.outputs.tags }}
+          build-args: |
+            ENCRYPT=${{ steps.prep.outputs.is_release }}
           cache-from: |
             type=gha,scope=${{ env.CACHE_SCOPE }}-${{ github.ref_type == 'tag' && 'tag' || 'branch' }}
             type=gha,scope=${{ env.CACHE_SCOPE }}-branch
@@ -180,9 +193,11 @@ jobs:
 
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             tag="${GITHUB_REF_NAME}"
+            is_release=true
           else
             branch="$(echo "${GITHUB_REF_NAME}" | tr '[:upper:]' '[:lower:]' | sed 's#[^a-z0-9._/-]#-#g; s#/#-#g; s#--*#-#g; s#^-##; s#-$##')"
             tag="${branch}-${GITHUB_RUN_NUMBER}"
+            is_release=false
           fi
           run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           trigger_time="$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S')"
@@ -194,6 +209,17 @@ jobs:
           else
             status_text="❌ 构建失败"
             color="red"
+          fi
+
+          # 根据构建类型设置镜像信息和安全提示
+          if [ "$is_release" = true ]; then
+            image_info="**镜像：**${aliyun_image}:${tag}\n**备用 GHCR：**${ghcr_image}:${tag}"
+            run_image="${aliyun_image}:${tag}"
+            security_note="🔒 Release 构建，core/host 代码已加密。"
+          else
+            image_info="**镜像：**${ghcr_image}:${tag}"
+            run_image="${ghcr_image}:${tag}"
+            security_note="⚠️ 开发构建，镜像内部代码未加密，请注意保密，切勿用于外部交付。"
           fi
 
           curl -sfS -X POST "${FEISHU_WEBHOOK}" \
@@ -223,14 +249,14 @@ jobs:
                   "tag": "div",
                   "text": {
                     "tag": "lark_md",
-                    "content": "**镜像：**${aliyun_image}:${tag}\n**备用 GHCR：**${ghcr_image}:${tag}"
+                    "content": "${image_info}"
                   }
                 },
                 {
                   "tag": "div",
                   "text": {
                     "tag": "lark_md",
-                    "content": "**最简启动命令：**\n\`\`\`\ndocker run --rm --platform linux/amd64 -p 8927:8927 \\\\\n  -e API_KEY=sk-******* \\\\\n  -e BASE_URL=******** \\\\\n  -e MODEL_ID=minimax/minimax-m2.5 \\\\\n  -e SKILL_REGISTRY_URL=http://host.docker.internal:8765 \\\\\n  ${aliyun_image}:${tag}\n\`\`\`"
+                    "content": "**最简启动命令：**\n\`\`\`\ndocker run --rm --platform linux/amd64 -p 8927:8927 \\\\\n  -e API_KEY=sk-******* \\\\\n  -e BASE_URL=******** \\\\\n  -e MODEL_ID=minimax/minimax-m2.5 \\\\\n  -e SKILL_REGISTRY_URL=http://host.docker.internal:8765 \\\\\n  ${run_image}\n\`\`\`"
                   }
                 },
                 {
@@ -238,7 +264,7 @@ jobs:
                   "elements": [
                     {
                       "tag": "plain_text",
-                      "content": "⚠️ 以上为最简启动命令，未挂载持久化卷，重启后会话记录和工作区文件将丢失。"
+                      "content": "${security_note}"
                     }
                   ]
                 },

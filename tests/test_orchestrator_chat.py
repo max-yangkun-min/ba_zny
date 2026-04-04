@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 import blade_agent.host.engine as engine_module
+import blade_agent.host._engine_helpers as helpers_module
 from blade_agent.core.events import Event
 from blade_agent.core.protocols.execution import EditResult, GrepMatch, LsEntry, ReadResult, WriteResult
 from blade_agent.core.runtime.types import AgentLoopResult, LLMRequestConfig, ToolSpec
@@ -730,7 +731,7 @@ async def test_engine_queues_and_finalizes_title_and_memory(
     monkeypatch.setattr(engine_module, "detect_skill_from_messages", lambda messages: "skill/demo")
     monkeypatch.setattr(
         engine_module,
-        "_maybe_generate_session_title",
+        "maybe_generate_session_title",
         lambda llm, profile, first_user_input, first_assistant_output: asyncio.sleep(0, result="生成标题"),
     )
     monkeypatch.setattr(
@@ -1020,7 +1021,7 @@ def test_engine_create_session_syncs_builtin_skills(
     (builtin_dir / "README.md").write_text("ignored\n", encoding="utf-8")
 
     monkeypatch.setattr(
-        "blade_agent.host.engine._resolve_builtin_skills_dir",
+        "blade_agent.host._engine_helpers.resolve_builtin_skills_dir",
         lambda: builtin_dir,
     )
 
@@ -1059,7 +1060,7 @@ def test_engine_skill_stats_and_session_skills_use_skill_id(
     )
 
     monkeypatch.setattr(
-        "blade_agent.host.engine._resolve_builtin_skills_dir",
+        "blade_agent.host._engine_helpers.resolve_builtin_skills_dir",
         lambda: builtin_dir,
     )
 
@@ -1121,16 +1122,16 @@ def test_resolve_builtin_skills_dir_from_git_root(
     tmp_path: Path,
 ) -> None:
     repo_root = tmp_path / "repo"
-    engine_file = repo_root / "host" / "src" / "blade_agent" / "host" / "engine.py"
-    engine_file.parent.mkdir(parents=True)
-    engine_file.write_text("", encoding="utf-8")
+    helpers_file = repo_root / "host" / "src" / "blade_agent" / "host" / "_engine_helpers.py"
+    helpers_file.parent.mkdir(parents=True)
+    helpers_file.write_text("", encoding="utf-8")
     (repo_root / ".git").write_text("gitdir: /tmp/worktree\n", encoding="utf-8")
     builtin_dir = repo_root / "core" / "builtin_skills"
     builtin_dir.mkdir(parents=True)
 
-    monkeypatch.setattr(engine_module, "__file__", str(engine_file))
+    monkeypatch.setattr(helpers_module, "__file__", str(helpers_file))
 
-    assert engine_module._resolve_builtin_skills_dir() == builtin_dir
+    assert helpers_module.resolve_builtin_skills_dir() == builtin_dir
 
 
 @pytest.mark.asyncio
@@ -1148,7 +1149,7 @@ async def test_engine_chat_resyncs_builtin_skills_for_existing_session(
     )
 
     monkeypatch.setattr(
-        "blade_agent.host.engine._resolve_builtin_skills_dir",
+        "blade_agent.host._engine_helpers.resolve_builtin_skills_dir",
         lambda: builtin_dir,
     )
 

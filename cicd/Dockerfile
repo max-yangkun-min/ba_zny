@@ -57,6 +57,22 @@ RUN --mount=type=cache,id=blade-agent-uv-cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev
 
 
+# ── 可选加密阶段：PyArmor 混淆 core + host ──
+FROM python-build AS python-final
+
+ARG ENCRYPT=false
+
+RUN if [ "$ENCRYPT" = "true" ]; then \
+    pip install pyarmor-cli -q && \
+    SITE_PKG=$(.venv/bin/python -c "import site; print(site.getsitepackages()[0])") && \
+    pyarmor gen -r core/src/blade_agent/core host/src/blade_agent/host && \
+    cp -rf dist/core/* core/src/blade_agent/core/ && \
+    cp -rf dist/host/* host/src/blade_agent/host/ && \
+    cp -r dist/pyarmor_runtime_*/ "${SITE_PKG}/" && \
+    rm -rf dist && pip uninstall -y pyarmor-cli pyarmor.cli.core; \
+    fi
+
+
 FROM python:3.12-slim AS third-party-build
 
 ENV PYTHONUNBUFFERED=1 \
@@ -111,7 +127,7 @@ RUN apt-get update && \
         sshpass && \
     rm -rf /var/lib/apt/lists/*
 
-COPY --from=python-build /app /app
+COPY --from=python-final /app /app
 COPY --from=web-build /app/web/apps/web/dist /app/web/apps/web/dist
 COPY --from=third-party-build /third-party/.venv /app/third-party/.venv
 
