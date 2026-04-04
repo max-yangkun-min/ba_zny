@@ -4,28 +4,31 @@
 
 ## 架构
 
-UV workspace monorepo，4 个模块通过 namespace package `blade_agent` 共享命名空间：
+UV workspace monorepo，4 个 Python 包通过 namespace package `blade_agent` 共享命名空间，外加 1 个前端 pnpm monorepo：
 
 ```
-core  <── tui    (Terminal UI)
-  ^
-  └── server (FastAPI + Socket.IO)
-            | REST + WebSocket
-        web  (React 19 + Vite)
+core (协议 + agent loop 纯函数)
+  ↑
+host (所有具体实现 + 投影)  ←── tui    (Terminal UI, Textual)
+  ↑
+server (传输层)
+  ↕ REST + WebSocket
+web  (React 19 + Vite, pnpm monorepo)
 ```
 
 | 模块 | 包名 | 说明 |
 |------|------|------|
-| `core/` | `blade-agent-core` | 核心引擎，无上游依赖。Engine 协调器、agent loop、skill/MCP 注册、session 管理 |
-| `tui/` | `blade-agent-tui` | 终端交互界面，依赖 core。基于 prompt-toolkit + rich |
-| `server/` | `blade-agent-server` | HTTP/WebSocket 服务，依赖 core。FastAPI + Socket.IO + JWT 认证 |
-| `web/` | pnpm monorepo | React 前端。`packages/core` 共享库 + `apps/web` 主应用 |
+| `core/` | `blade-agent-core` | 协议定义 + `agent_loop` 纯函数，无上游依赖（~300 行） |
+| `host/` | `blade-agent-host` | 所有具体实现：Engine 协调器、execution、sessions、llm、skills、tool_host、orchestrator、projections |
+| `tui/` | `blade-agent-tui` | 终端交互界面，依赖 host。基于 Textual 框架 |
+| `server/` | `blade-agent-server` | HTTP/WebSocket 传输层，依赖 host。FastAPI + Socket.IO + JWT 认证 |
+| `web/` | pnpm monorepo | React 前端（独立于 Python workspace）。`packages/core` 共享库 + `apps/web` 主应用 |
 
 ## 环境要求
 
 - Python >= 3.12
 - [UV](https://docs.astral.sh/uv/) (Python 包管理)
-- Node.js >= 18 + pnpm (前端)
+- Node.js >= 20 + pnpm (前端)
 
 ## 快速开始
 
@@ -50,7 +53,7 @@ uv run python -m blade_agent.tui --prompt "your prompt here"
 
 ```bash
 # 后端 (port 8927)
-uv run uvicorn blade_agent.server.app:create_app --factory --reload --port 8927
+uv run uvicorn blade_agent.server.app:create_app --factory --port 8927
 
 # 前端 (port 5927，自动代理 /api 和 /socket.io 到后端)
 cd web && pnpm install && pnpm dev
@@ -124,6 +127,8 @@ docker run --rm blade-sandbox:python-data python3 -c 'import numpy; print(numpy.
 
 ## 开发
 
+详细的开发环境配置请参考 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。
+
 ### 测试
 
 ```bash
@@ -136,7 +141,7 @@ uv run pytest tests/test_tasks.py::test_name   # 单个用例
 
 ```bash
 # Python (ruff)
-uv run ruff check core/src/ tui/src/ server/src/ tests/
+uv run ruff check core/src/ host/src/ tui/src/ server/src/ tests/
 
 # TypeScript (biome + tsc)
 cd web && pnpm lint
@@ -171,15 +176,16 @@ git config core.hooksPath .githooks
 | `API_KEY` | LLM provider API key |
 | `BASE_URL` | LLM API 地址 (默认 OpenRouter) |
 | `MODEL_ID` | 模型 ID |
+| `SSL_VERIFY` | 是否校验 HTTPS 证书，默认 `false` |
 | `LANGFUSE_*` | Langfuse 可观测性配置 |
-| `SILICONFLOW_API_KEY` | 技能语义搜索 embedding 服务 |
-| `CLAWHUB_TOKEN` | ClawhHub 远程技能发现 |
+| `HELICONE_API_KEY` | Helicone 可观测性配置 |
+| `SKILL_REGISTRY_URL` | Skill Registry 地址，默认 `http://localhost:8000` |
 | `JWT_SECRET` | Server 模式 JWT 密钥 |
-| `BLADE_AGENT_HOST` | Server 监听地址 |
-| `BLADE_AGENT_PORT` | Server 监听端口 |
+| `BLADE_AGENT_HOST` | Server 监听地址（CLI 模式） |
+| `BLADE_AGENT_PORT` | Server 监听端口（CLI 模式） |
 | `WORKSPACE_PATH` | Session 工作区目录 |
 | `SKILLS_PATH` | 额外技能目录 |
 | `SANDBOX_ENABLED` | 是否启用 Docker 沙盒 |
 | `SANDBOX_IMAGE_PREFIX` | 沙盒镜像前缀，默认 `blade-sandbox` |
 | `FRONTEND_DIST_DIR` | 前端构建产物目录 |
-| `FRONTEND_CONFIG_DIR` | `/frontend_config` 持久化目录 |
+| `FRONTEND_CONFIG_DIR` | 前端配置持久化目录 |

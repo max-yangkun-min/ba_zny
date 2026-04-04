@@ -18,7 +18,7 @@ from .info import read_skill_id
 
 logger = logging.getLogger(__name__)
 
-SKILL_REGISTRY_URL = os.environ.get("SKILL_REGISTRY_URL", "http://localhost:8765")
+SKILL_REGISTRY_URL = os.environ.get("SKILL_REGISTRY_URL", "http://localhost:8000")
 _DISK_SEP = "____"
 _AUTO_SKILL_SEARCH_RESULT_LIMIT = 5
 _AUTO_SKILL_SEARCH_MIN_LENGTH = 18

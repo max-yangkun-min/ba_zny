@@ -46,7 +46,7 @@ export default defineConfig({
     proxy: {
       "/api": "http://localhost:8927",
       "/api-registry": {
-        target: process.env.VITE_REGISTRY_URL || "http://localhost:8765",
+        target: process.env.VITE_REGISTRY_URL || "http://localhost:8000",
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/api-registry/, ""),
       },
