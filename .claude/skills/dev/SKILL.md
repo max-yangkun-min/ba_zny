@@ -1,6 +1,6 @@
 ---
 name: dev
-description: "Claude + Codex 对抗性协作工作流。严格 5 阶段：需求访谈 → 需求文档(EARS) → 技术设计+Codex验证 → 任务拆分+Codex编码 → Codex硬审+Claude人性化Review。手动触发：/dev。"
+description: "Claude + Codex 对抗性协作工作流。需求访谈 → 需求文档 → 技术设计 → 编码 → 反思 → 文档对齐。手动触发：/dev。"
 user-invocable: true
 hooks:
   PreToolUse:
@@ -11,264 +11,156 @@ hooks:
   Stop:
     - hooks:
         - type: command
-          command: "echo '⚠️ 结束前检查：1) 你是否已经自己跑完所有能自动化的测试（lint/build/typecheck/单元测试）？如果没有，现在立即执行。2) 端到端页面测试：如果有 browser automation 工具（如 claude-in-chrome），用它自己完成页面级验证，不要留给用户手动测试。3) 过程中产生的 requirement、design 的md文档也需要加入到commit中，且与真实代码保证一致'"
+          command: "echo '⚠️ 结束前检查：1) 是否跑完所有自动化测试（lint/build/typecheck/单元测试）？2) 有 browser automation 工具时，是否完成了页面级验证？3) docs/specs/ 文档是否与代码一致并已加入 commit？'"
 ---
 
 # Dev — Claude + Codex 对抗性协作工作流
 
-通过角色分权实现对抗性协作：Claude 作为产品架构师理解需求、撰写文档、Review 代码；Codex 作为独立工程师实现代码、发现盲区。两个不同模型的视角交叉检查，比单一模型自己写自己审更可靠。
+Claude 作为产品架构师（需求、文档、Review），Codex 作为独立工程师（编码、硬审）。两个不同模型交叉检查，比单一模型自己写自己审更可靠。
 
-## 核心原则
+## 权限与工具规范
 
-- **⛔ 你没有直接修改源代码的权限。** 你的角色是产品架构师：理解需求、撰写文档、拆分任务、Review 代码。所有源代码的创建和修改必须通过 Codex MCP 工具执行。这不是分工建议，而是权限限制——PreToolUse hook 会拦截你对源代码文件的 Write/Edit 操作
-- **你可以写的文件**：仅限 `docs/specs/` 目录下的文档文件（requirements.md、design.md、tasks.md）
-- **对抗性协作的价值**：不是因为 Codex 代码写得更好，而是两个不同模型交叉检查能发现单一模型的盲区。Claude 出设计 → Codex 实现 → Codex 硬审 → Claude 产品 Review，每一步都有不同视角的检查
-- **Codex 通过 MCP 工具调用**：所有 Codex 调用使用 `mcp__codex__codex` MCP 工具执行，Codex 会同步返回结果。如需在同一会话中追加指令，使用 `mcp__codex__codex-reply` 传入 threadId 继续对话
-- **阶段不可跳步**：必须按顺序执行，每个阶段完成后输出分隔线
-- **文档语言**：所有 spec 文档（需求、设计、任务）必须用中文撰写
-- **工具强制**：阶段 0 的提问必须通过 `AskUserQuestion` 工具发出，禁止用普通文本对话提问。因为 `AskUserQuestion` 会阻塞等待用户回答，防止 Claude 跳过等待自行继续
-- **文件强制**：每个阶段产出的文档必须先用 Write 工具写入文件，再在对话中展示摘要。禁止只在对话中输出文档内容而不写文件——对话内容会随上下文压缩丢失，文件才是持久化的交付物
-- **自动打开文档**：每次写入 requirements.md 后，必须立即用编辑器打开，方便用户确认。design.md 和 tasks.md 仅在用户明确要求查看时才打开。优先使用 `zed`，fallback 到 `code`
-- **Codex 降级**：如果 Codex MCP 工具调用失败（额度不足、超时、服务不可用等），Claude 自行完成该步骤的所有工作，不中断流程。整个工作流的阶段和产出物不变，只是执行者从 Codex 切换为 Claude
-
-## 自动打开文档
-
-写入 requirements.md 后立即用编辑器打开（因为需要用户确认）。design.md 和 tasks.md 仅在用户明确要求查看时才打开。
-
-```bash
-if command -v zed &>/dev/null; then
-    zed "{文档绝对路径}"
-elif command -v code &>/dev/null; then
-    code "{文档绝对路径}"
-fi
-```
-
-## Codex MCP 调用规范
-
-所有 Codex 调用统一通过 MCP 工具执行：
-
-### 启动 Codex 任务
-
-使用 `mcp__codex__codex` 工具，参数说明：
-- `prompt`：任务描述，末尾始终追加：`只输出代码、diff 或测试结果。不要解释、不要总结、不要废话。`
-- `cwd`：当前项目的绝对路径
-- `sandbox`：`danger-full-access`（编码和审查任务均需要写文件）
-- `approval-policy`：`never`
-
-### 继续 Codex 对话
-
-如果需要在同一 Codex 会话中追加指令（如修正上一步的输出），使用 `mcp__codex__codex-reply` 工具，传入上次返回的 `threadId` 和新的 `prompt`。
-
-### 获取结果
-
-MCP 工具调用是同步的，Codex 完成后直接返回结果：
-- **编码任务**：Codex 直接修改文件，Claude 通过 `git diff` 检查产出
-- **Review 任务**：在 prompt 中要求 Codex 将审查结论写入指定文件（如 `docs/specs/YYMMDD-{feature-name}/review.md`），Claude 读取该文件获取结果
-
-## 文档路径约定
-
-所有文档统一存放在 `docs/specs/YYMMDD-{feature-name}/` 目录下：
-- `requirements.md` — 需求文档（EARS 方法论）
-- `design.md` — 技术设计文档
-- `tasks.md` — 实施计划
-
-其中 `YYMMDD` 为当天日期，`{feature-name}` 由 Claude 根据需求内容生成简短的英文 kebab-case 名称（如 `user-auth`、`billing-dashboard`）。后续阶段统一使用同一个目录路径。
+- **⛔ Claude 没有直接修改源代码的权限**（PreToolUse hook 强制），所有源代码修改通过 `mcp__codex__codex` 执行。Claude 只能写 `docs/specs/` 下的文件
+- **Codex MCP 调用**：`mcp__codex__codex`（新任务）/ `mcp__codex__codex-reply`（同会话追加）。prompt 末尾始终追加：`只输出代码、diff 或测试结果。不要解释、不要总结、不要废话。` sandbox 用 `danger-full-access`，approval-policy 用 `never`
+- **Codex 降级**：Codex 不可用时 Claude 自行完成，流程和产出物不变
+- **文件强制**：每阶段产出必须先 Write 写入文件再展示摘要。对话会被压缩，文件才持久
+- **自动打开**：写入 requirements.md 后用 `zed`（fallback `code`）打开。design.md / tasks.md 仅用户要求时打开
+- **文档路径**：`docs/specs/YYMMDD-{feature-name}/`（requirements.md、design.md、tasks.md）
+- **提问工具**：需求访谈阶段必须用 `AskUserQuestion`（阻塞等待），禁止普通文本提问
 
 ## 工作流
 
 ### 阶段 0：需求访谈
 
-用户输入 `/dev` + 一段需求描述后，不要急着动手。用户的描述往往不完整或有隐含假设，你需要先快速对齐。
+先并行启动 2-3 个 explorer agent 调查代码库（相似功能、相关架构、集成点），建立上下文后再提问。
 
-**做法：**
-1. 阅读用户的需求描述
-2. 使用 `AskUserQuestion` 工具提出 3-5 个精准问题（一次性提问，不要分多次），覆盖以下维度（按需选择，不必每个都问）：
-   - **场景**：这个功能在什么场景下被使用？谁是主要用户？
-   - **痛点**：现在没有这个功能，用户是怎么绕过的？最痛的点是什么？
-   - **使用方式**：用户会怎么触发/使用这个功能？期望的交互流程是什么？
-   - **边界**：这个需求的边界在哪？哪些是明确不做的？
-   - **依赖**：是否依赖其他系统、API 或数据？
-   - **验收**：你怎么判断这个做完了、做对了？
-3. 等待用户回答后再进入阶段 1
+采用苏格拉底式提问，多轮对话逐步深入，直到对需求的置信度达到 95%。每轮可以问多个相关问题，但要有深度递进而非平铺罗列。
 
-问题要具体，不要问泛泛的"还有什么要补充的吗"。根据需求的复杂度调整问题数量——简单的 bug fix 可能只需 1-2 个问题，复杂功能需要更多。使用 `AskUserQuestion` 而不是普通文本输出，这样用户可以在工具的交互界面中快速回答。
+用 `AskUserQuestion` 提问。
 
 ```
 --- 阶段 0 完成：需求已对齐 ---
 ```
 
-### 阶段 1：需求文档（EARS 方法论）
+### 阶段 1：需求文档
 
-根据访谈结果，使用 EARS（Easy Approach to Requirements Syntax）方法论生成需求文档。
+用 EARS 方法论生成需求文档（格式参考 CLAUDE.md）。
 
-**文档格式：**
+**关键决策必须编号（D-01, D-02...）**，写在需求文档的「关键决策」章节中。后续所有 Codex 调用都要引用此文档，防止决策在跨 agent 传递中丢失。
 
-```markdown
-# 需求文档
+写入 requirements.md → 自动打开 → 请用户确认，同时询问：
 
-## 简介
-
-需求的简要描述
-
-## 需求
-
-### 需求 1 - 需求名称
-
-**用户故事：** 作为 [用户类型]，我想要 [目标]，以便 [好处]
-
-#### 验收标准
-
-1. 当 <可选前提条件> 时，如果 <可选触发条件>，那么 <系统名称> 应该 <系统响应>
-2. ...
-```
-
-生成需求文档后，**必须**请用户确认，同时询问技术设计的确认偏好：
-
-> "请检查以上需求文档，确认无误后我将进入技术设计阶段。如有修改意见请直接告诉我。
->
-> 另外，等我写完技术设计后，你需要再确认一次，还是我直接开干？（如果你打算交给我然后去睡觉，选"直接开干"就行）"
-
-用户确认后，将最终定稿写入 `docs/specs/YYMMDD-{feature-name}/requirements.md`，然后**自动打开文档**（参见「自动打开文档」）。
+> "技术设计写完后你需要再确认一次，还是我直接开干？"
 
 ```
---- 阶段 1 完成：需求已确认，已写入 docs/specs/YYMMDD-{feature-name}/requirements.md ---
+--- 阶段 1 完成：需求已确认 ---
 ```
 
 ### 阶段 2：技术设计 + Codex 验证
 
-基于确认的需求文档，撰写技术设计文档，内容包括：
-- 架构概览
-- 技术栈与选型
-- 需要修改的文件清单
-- 数据库 / API 设计（如适用）
-- 测试策略
-- 安全考虑
-- 适当使用 Mermaid 图表
-
-根据用户在阶段 1 的选择：
-- **用户选了"需要确认"**：展示设计并等待确认，有修改就改完再确认，确认后进入 Codex 验证
-- **用户选了"直接开干"**：展示设计后直接进入 Codex 验证，不等待确认
-
-**⚠️ Codex 验证是写入 design.md 的前置条件，不可跳过。**
-
-**先调用 Codex 验证，再写入最终 design.md：**
-
-通过 Codex MCP 工具启动审查（参见「Codex MCP 调用规范」），prompt：
-```
-读取 docs/specs/YYMMDD-{feature-name}/design.md，审查该技术方案，找出：
-1. 遗漏的 edge cases
-2. 架构设计问题
-3. 潜在的兼容性风险
-
-将审查结论写入 docs/specs/YYMMDD-{feature-name}/review.md。只输出代码、diff 或测试结果。不要解释、不要总结、不要废话。
-```
-
-Codex 返回后，读取 `review.md`，将发现的问题整合进 design.md 并更新文件。
+1. Claude 撰写技术设计（架构、选型、文件清单、API/DB 设计、测试策略、安全考虑），写入 design.md
+2. 调用 Codex 审查设计，找出遗漏的 edge cases、架构问题、兼容性风险，结论写入 review.md。整合反馈后更新 design.md
+3. 根据用户在阶段 1 的选择决定是否等待用户确认
 
 ```
---- 阶段 2 完成：技术设计已验证，已写入 docs/specs/YYMMDD-{feature-name}/design.md ---
+--- 阶段 2 完成：技术设计已验证 ---
 ```
 
 ### 阶段 3：任务拆分 + Codex 编码
 
-用户已在阶段 1 确认过需求，此处**不需要再次确认**，直接开始。
+**任务拆分**：按**垂直切片**拆分（每个任务包含完整功能切面，而非水平分层），写入 tasks.md。
 
-**第一步：Claude 生成任务拆分**
+**粒度原则**：一个任务 = 一个用户可感知的功能切片。目标是 3-5 个任务，不超过 5 个。如果拆出超过 5 个，说明粒度太细，需要合并。常见的过度拆分：
+- 脚手架/空包初始化单独一个任务 → 合并到第一个使用它的功能任务中
+- 工具函数/store 单独一个任务 → 合并到消费它的功能任务中
+- 给现有组件加一个 props 单独一个任务 → 合并到需要这个 props 的功能任务中
+- 独立小组件单独一个任务 → 合并到集成它的页面任务中
 
-基于需求文档和技术设计，生成实施计划并写入 `docs/specs/YYMMDD-{feature-name}/tasks.md`：
+**格式**：
 
 ```markdown
-# 实施计划
+- [ ] 1. 实现用户登录 API
+  - **文件**: server/src/auth/login.py, server/src/auth/jwt.py
+  - **做什么**: 用 jose 实现 JWT（不用 jsonwebtoken，有 CommonJS 兼容问题）。校验凭据后返回 httpOnly cookie
+  - **完成标准**: `curl -X POST localhost:8927/api/auth/login -d '{"email":"test@test.com","password":"test"}' -i` 返回 200 + Set-Cookie；错误凭据返回 401
+  - **测试**: 写单元测试覆盖成功登录、错误密码、空参数三种情况
+  - **关联决策**: D-01, D-03
 
-- [ ] 1. 任务描述
-  - 具体子任务 1
-  - 具体子任务 2
-  - _需求：相关需求编号_
-
-- [ ] 2. 另一个任务
-  - 详细信息
-  - _需求：相关需求编号_
+- [ ] 2. 添加会话列表侧边栏
+  - **文件**: web/apps/web/src/components/session/SessionList.tsx, web/packages/core/src/stores/session.ts
+  - **做什么**: 从 Zustand store 读取会话列表，点击切换会话，空状态显示引导文案
+  - **完成标准**: 启动前端后，侧边栏显示会话列表；点击某会话后 URL 变为 /session/{id} 且聊天区切换内容；无会话时显示"开始新对话"
+  - **测试**: 不强求（UI 胶水代码，由端到端测试覆盖）
+  - **关联决策**: D-02
 ```
 
-**第二步：逐任务调用 Codex 编码（禁止自己写代码）**
+**逐任务调用 Codex 编码**（禁止一次性全扔）。每个任务的 Codex prompt 必须引用 requirements.md、design.md、tasks.md。
 
-**⚠️ 禁止一次性把所有任务扔给 Codex。** 必须按 tasks.md 中的任务清单，**逐个任务**通过 Codex MCP 工具调用（参见「Codex MCP 调用规范」）。每次调用只完成一个任务。
+每个任务完成后：
+1. `git diff` 检查产出，有问题则调 Codex 修正
+2. 调用 Codex 执行该任务的完成标准验证，不通过则修正
+3. 更新 tasks.md 标记完成
+4. **原子 commit**（一个任务一个 commit，含 tasks.md 状态更新，方便 git bisect）
+5. 简要报告进度
 
-对于 tasks.md 中的每个任务，依次执行以下循环：
-
-1. **调用 Codex MCP 工具** 完成当前任务，prompt：
-```
-读取以下文档：
-- docs/specs/YYMMDD-{feature-name}/requirements.md（需求）
-- docs/specs/YYMMDD-{feature-name}/design.md（技术设计）
-- docs/specs/YYMMDD-{feature-name}/tasks.md（实施计划）
-
-只完成任务 N：{任务描述}。直接修改文件。
-
-只输出代码、diff 或测试结果。不要解释、不要总结、不要废话。
-```
-
-2. **Codex 返回后，Claude 检查产出**：通过 `git diff` 审视修改是否合理，有无明显偏离设计。如果发现问题，调用新的 Codex MCP 任务修正后再继续
-4. **向用户报告进度**：简要输出"✅ 任务 N/M 完成：{任务描述}"
-5. **更新 tasks.md**：将已完成的任务标记为 `[x]`
-
-全部任务完成后，向用户报告修改了哪些文件。
+**编码阶段自主决策，不打断用户**：
+- 小问题（bug、缺失导入、类型错误）直接修
+- 大变更（架构调整、提示词修改）先按最保守方案继续，记录下来留给反思环节
+- 发现重要但不阻塞本功能的问题：`gh issue create` 提 issue，内容详细到无上下文也能理解
 
 ```
 --- 阶段 3 完成：编码已完成 ---
 ```
 
-### 阶段 4：Review + PR 描述
+### 阶段 4：Review + 自动化验证
 
-分两步完成：
+**Codex 硬审**：审查 git diff，检查 bug、安全漏洞、性能问题。发现问题先修复再写结论到 review.md。
 
-**第一步：Codex 硬审**
+**自动化验证**：读取 CLAUDE.md 获取命令，依次跑 lint / build / typecheck / 测试。失败则调 Codex 修复后重跑。凡是能在终端跑的，Claude 都自己跑完。
 
-通过 Codex MCP 工具对代码变更进行硬审（参见「Codex MCP 调用规范」），prompt：
-```
-审查当前 git diff 中的代码变更，检查：
-1. Bug（逻辑错误、空指针、边界条件）
-2. 安全漏洞（注入、XSS、敏感信息泄露）
-3. 性能问题（N+1 查询、内存泄漏、不必要的计算）
+**Claude Review**：代码可读性、项目风格、过度工程、需求覆盖完整性。
 
-将审查结论写入 docs/specs/YYMMDD-{feature-name}/review.md。如果发现问题，先修复代码再写结论。只输出代码、diff 或测试结果。不要解释、不要总结、不要废话。
-```
-
-Codex 返回后，读取 `review.md` 查看审查结论。如果仍有未修复的问题，调用新的 Codex MCP 任务修复，然后重新硬审，直到通过。
-
-**第二步：自动化验证**
-
-Claude 直接运行所有能自动化的验证，不要列成 TODO 让用户自己跑。读取 CLAUDE.md 获取项目的命令，依次执行：
-1. Lint 检查
-2. Build 构建
-3. 单元测试 / 集成测试
-4. TypeScript 类型检查（如项目有 typecheck 命令）
-5. 其他 CLAUDE.md 中列出的检查命令
-
-如果任何步骤失败，通过 Codex MCP 工具修复后重新验证，直到全部通过。原则：凡是能在终端跑的测试，Claude 都必须自己跑完，不留给用户。
-
-**第三步：Claude 人性化 Review**
-
-你（Claude）对最终代码做 review，关注：
-- 代码可读性和命名
-- 是否符合项目的既有风格和约定
-- 是否有过度工程或遗漏
-- 变更是否完整覆盖了需求文档中的所有验收标准
-
-然后读取项目的 CLAUDE.md，按照其中的 Git/PR 规范生成：
-
-1. **端到端产品测试**：如果有 browser automation 工具（如 claude-in-chrome 的 MCP 工具），自己启动浏览器完成页面级验证（导航、点击、表单填写、截图对比等），不要留给用户。只有当没有 browser automation 工具时，才列出需要用户手动验证的测试项
-2. **Commit message**：严格遵守项目 CLAUDE.md 中定义的提交信息格式（前缀、scope、语言等）
-3. **PR 描述**：严格遵守项目 CLAUDE.md 中定义的 PR 格式规范。使用 `--body-file` 或 heredoc 避免换行符问题。如果 PR 对应某个 issue，在描述开头加 `Closes #<issue号>`
-
-**第四步：自动提交 PR 并监控**
-
-开发和 Review 全部完成后，自动执行：
-
-1. **提交并推送**：按项目 CLAUDE.md 的 commit 规范提交所有变更（包括 docs/specs/ 下的文档），推送到远程
-2. **创建 PR**：使用 `gh pr create` 创建 PR，标题和描述按阶段 4 第三步生成的内容。从 `gh pr create` 的输出中提取 PR 编号
-3. **启动 babysit-pr**：PR 创建成功后，立即调用 `/babysit-pr {pr_number}` 自动监控 review 和 CI。如果 PR 创建失败则停止并告知用户
+**端到端测试**：有 browser automation 工具（如 claude-in-chrome）时自己完成页面级验证，没有时才列出手动测试项。
 
 ```
---- 阶段 4 完成：PR 已创建并进入自动监控 ---
+--- 阶段 4 完成：Review 通过 ---
+```
+
+### 阶段 5：反思（独立上下文）
+
+启动一个全新的 Codex agent（独立上下文，不携带编码阶段的惯性），执行反思：
+
+Codex prompt：
+```
+读取以下文件，对本次实现做全面反思：
+- docs/specs/YYMMDD-{feature-name}/requirements.md（需求和关键决策）
+- docs/specs/YYMMDD-{feature-name}/design.md（技术设计）
+- git diff main（所有代码变更，含未提交的工作区修改）
+
+检查以下维度：
+1. 代码质量：有没有更简洁的写法、重复代码、过度抽象
+2. 架构合理性：模块边界、扩展性、与既有代码的一致性
+3. Scope reduction 检查：逐条核对需求文档中的决策（D-01, D-02...），是否每条都被完整实现，有没有被悄悄简化
+
+对每个发现的问题：直接修复代码。不要只提建议。
+将反思总结写入 docs/specs/YYMMDD-{feature-name}/reflection.md。
+```
+
+Claude 读取 reflection.md 和 git diff，审视 Codex 的修改是否合理。不合理的回退。
+
+**如果阶段 5 产生了代码修改，必须重跑阶段 4 的自动化验证（lint / build / typecheck / 测试），防止反思引入回归。**
+
+```
+--- 阶段 5 完成：反思已完成 ---
+```
+
+### 阶段 6：文档对齐 + 经验沉淀 + 提交 PR
+
+1. **文档对齐**：更新 `docs/specs/` 下的需求和设计文档，使其反映最终实现的真实状态
+2. **经验沉淀**：通过 Codex 将本次开发中有复用价值的、非显而易见的经验教训写入 CLAUDE.md（Claude 受 hook 限制无法直接编辑 CLAUDE.md）
+3. **提交 PR**：按 CLAUDE.md 的 commit/PR 规范提交所有变更（含 docs/specs/），创建 PR。如果对应 issue，描述开头加 `Closes #<issue号>`。用 `--body-file` 或 heredoc 避免换行符问题
+4. **启动监控**：PR 创建成功后调用 `/babysit-pr {pr_number}`
+
+```
+--- 阶段 6 完成：PR 已创建并进入自动监控 ---
 ```
