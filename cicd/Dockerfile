@@ -41,6 +41,7 @@ COPY --from=ghcr.io/astral-sh/uv:0.9.18 /uv /uvx /usr/local/bin/
 
 COPY pyproject.toml uv.lock ./
 COPY core/pyproject.toml core/pyproject.toml
+COPY host/pyproject.toml host/pyproject.toml
 COPY server/pyproject.toml server/pyproject.toml
 COPY tui/pyproject.toml tui/pyproject.toml
 
@@ -48,6 +49,7 @@ RUN --mount=type=cache,id=blade-agent-uv-cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-install-workspace
 
 COPY core ./core
+COPY host ./host
 COPY server ./server
 COPY tui ./tui
 
