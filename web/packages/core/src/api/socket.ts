@@ -1,6 +1,7 @@
 import { type Socket, io } from "socket.io-client"
 import { contentPreview } from "../lib/chat"
 import type { MessageContent } from "../schemas/message"
+import type { PatchEnvelope, TurnProjection } from "../schemas/projection"
 import { useAuthStore } from "../stores/auth-store"
 import { useBackgroundStore } from "../stores/background-store"
 import { useCardStateStore } from "../stores/card-state-store"
@@ -8,18 +9,88 @@ import { useChatStore } from "../stores/chat-store"
 import { useRuntimeStore } from "../stores/runtime-store"
 import { setOnSessionChange, useSessionStore } from "../stores/session-store"
 import { useTaskStore } from "../stores/task-store"
-import type { PreviewTarget } from "../stores/ui-store"
-import { useUiStore } from "../stores/ui-store"
+import { type PreviewTarget, useUiStore } from "../stores/ui-store"
 import { getAuthedUrl } from "./client"
 
 type QueryClientLike = {
   invalidateQueries: (options: { queryKey: readonly unknown[] }) => Promise<unknown>
 }
 
+type WorkspaceFilesChangedEvent = {
+  sessionId: string
+  filePath?: string
+}
+
+type SystemNotification = {
+  notification_type?: string
+  title?: string
+  detail?: string | null
+  status?: "info" | "running" | "done" | "error" | string
+  metadata?: Record<string, unknown>
+}
+
+type ArtifactEvent = {
+  file_path: string
+  content_type: string
+  title: string
+  content: string
+  old_string?: string
+  new_string?: string
+  session_id?: string
+}
+
+type BackgroundTaskEvent = {
+  id?: string
+  task_id?: string
+  command?: string
+  description?: string
+  status?: string
+  exit_code?: number | null
+  elapsed_seconds?: number
+  output_lines_count?: number
+  output_preview?: string[]
+}
+
+type BackgroundCompletedEvent = {
+  task_ids?: string[]
+  count?: number
+  tasks?: BackgroundTaskEvent[]
+  session_id?: string
+}
+
 function invalidateSessionCheckpoints(sessionId: string) {
   const queryClient = (globalThis as { __agentQueryClient?: QueryClientLike }).__agentQueryClient
   if (!queryClient) return
   void queryClient.invalidateQueries({ queryKey: ["checkpoints", sessionId] })
+}
+
+function invalidateFileTree(sessionId: string) {
+  const queryClient = (globalThis as { __agentQueryClient?: QueryClientLike }).__agentQueryClient
+  if (!queryClient) return
+  void queryClient.invalidateQueries({ queryKey: ["file-tree", sessionId] })
+}
+
+function invalidateSkillStats(sessionId: string) {
+  const queryClient = (globalThis as { __agentQueryClient?: QueryClientLike }).__agentQueryClient
+  if (!queryClient) return
+  void queryClient.invalidateQueries({ queryKey: ["skill-stats", sessionId] })
+}
+
+let onWorkspaceFilesChanged: ((event: WorkspaceFilesChangedEvent) => void) | null = null
+
+export function setOnWorkspaceFilesChanged(
+  fn: ((event: WorkspaceFilesChangedEvent) => void) | null,
+) {
+  onWorkspaceFilesChanged = fn
+}
+
+function notifyWorkspaceFilesChanged(sessionId: string, filePath?: string) {
+  invalidateFileTree(sessionId)
+  onWorkspaceFilesChanged?.({ sessionId, filePath })
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null
 }
 
 function normalizeSocketUrl(backendUrl: string) {
@@ -36,10 +107,49 @@ function normalizeSocketUrl(backendUrl: string) {
   return ""
 }
 
+function resolveArtifactType(contentType: string): PreviewTarget["type"] {
+  const normalized = contentType.trim().toLowerCase()
+  if (
+    normalized === "markdown" ||
+    normalized === "md" ||
+    normalized === "text/markdown" ||
+    normalized === "text/x-markdown"
+  ) {
+    return "markdown"
+  }
+  if (normalized === "html" || normalized === "text/html") {
+    return "html"
+  }
+  if (normalized === "url" || normalized === "text/uri-list") {
+    return "url"
+  }
+  if (normalized === "pdf" || normalized === "application/pdf") {
+    return "pdf"
+  }
+  if (
+    normalized === "docx" ||
+    normalized === "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+  ) {
+    return "docx"
+  }
+  if (
+    normalized === "excel" ||
+    normalized === "xlsx" ||
+    normalized === "xls" ||
+    normalized === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" ||
+    normalized === "application/vnd.ms-excel"
+  ) {
+    return "excel"
+  }
+  if (normalized === "image" || normalized.startsWith("image/")) {
+    return "image"
+  }
+  return "file"
+}
+
 class AgentSocket {
   private socket: Socket
   private subscribedSession: string | null = null
-  private _pendingPlanYaml: Map<string, string> = new Map()
 
   constructor(backendUrl: string) {
     this.socket = io(normalizeSocketUrl(backendUrl), {
@@ -61,8 +171,9 @@ class AgentSocket {
     // Debug connection status; re-subscribe active session on reconnect
     this.socket.on("connect", () => {
       console.log("[agent-socket] connected, id:", this.socket.id)
-      if (this.subscribedSession) {
-        this.socket.emit("session:subscribe", { session_id: this.subscribedSession })
+      const sessionId = this.subscribedSession
+      if (sessionId) {
+        useSessionStore.getState().setActiveSession(sessionId)
       }
     })
     this.socket.on("connect_error", (err) =>
@@ -78,73 +189,66 @@ class AgentSocket {
   private _bindStoreHandlers() {
     const s = this.socket
 
-    s.on("llm:content:delta", (data: { content: string; loop_name?: string; session_id?: string }) => {
-      const sessionId = this._resolveSessionId(data)
-      if (sessionId) {
-        useChatStore.getState().appendDelta(sessionId, data.content, data.loop_name)
+    const applyTurn = (sessionId: string, turn: TurnProjection) => {
+      useChatStore.getState().upsertTurn(sessionId, turn)
+      if (turn.blocks.some((block) => block.type === "planning_enter")) {
+        useSessionStore.getState().setMode(sessionId, "planning")
+      } else if (turn.blocks.some((block) => block.type === "planning_exit")) {
+        useSessionStore.getState().setMode(sessionId, "executing")
       }
+      this._applyProjectionSideEffects(sessionId, turn)
+    }
+
+    s.on("turn:start", (data: TurnProjection & { session_id?: string }) => {
+      const sessionId = this._resolveSessionId(data)
+      if (!sessionId) return
+      applyTurn(sessionId, data)
     })
 
-    s.on("llm:thinking:delta", (data: { content: string; loop_name?: string; session_id?: string }) => {
+    s.on("turn:patch", (data: PatchEnvelope & { session_id?: string }) => {
       const sessionId = this._resolveSessionId(data)
-      if (sessionId) {
-        useChatStore.getState().appendReasoningDelta(sessionId, data.content, data.loop_name)
+      if (!sessionId) return
+      useChatStore.getState().applyTurnPatch(sessionId, data)
+      if (data.data.workspace_changed) {
+        notifyWorkspaceFilesChanged(sessionId)
       }
+      const turn = data.data.turn
+      if (!turn) return
+      if (turn.blocks.some((block) => block.type === "planning_enter")) {
+        useSessionStore.getState().setMode(sessionId, "planning")
+      } else if (turn.blocks.some((block) => block.type === "planning_exit")) {
+        useSessionStore.getState().setMode(sessionId, "executing")
+      }
+      this._applyProjectionSideEffects(sessionId, turn)
     })
 
-    s.on(
-      "llm:tool_call:created",
-      (data: {
-        id: string
-        index: number
-        loop_name?: string
-        session_id?: string
-        function: { name: string; arguments: string }
-      }) => {
-        const sessionId = this._resolveSessionId(data)
-        if (sessionId) {
-          useChatStore.getState().addPendingToolCall(sessionId, data)
-        }
-      },
-    )
+    s.on("turn:end", (data: TurnProjection & { session_id?: string }) => {
+      const sessionId = this._resolveSessionId(data)
+      if (!sessionId) return
+      applyTurn(sessionId, data)
+    })
 
-    s.on(
-      "tool:result:done",
-      (data: {
-        tool_call_id: string
-        loop_name?: string
-        session_id?: string
-        function: { name: string }
-        content: string
-      }) => {
-        const sessionId = this._resolveSessionId(data)
-        if (sessionId) {
-          useChatStore.getState().appendToolResult(sessionId, data)
-        }
-      },
-    )
-
-    s.on(
-      "llm:response:done",
-      (data: {
-        role: string
-        content?: string | null
-        reasoning?: string | null
-        loop_name?: string
-        session_id?: string
-        tool_calls?: { id: string; function: { name: string; arguments: string } }[]
-      }) => {
-        const sessionId = this._resolveSessionId(data)
-        if (sessionId) {
-          useChatStore.getState().finalizeAssistantMessage(sessionId, data)
-        }
-      },
-    )
+    s.on("chat:start", (data?: { session_id?: string }) => {
+      const sessionId = this._resolveSessionId(data)
+      if (!sessionId) return
+      useSessionStore.getState().updateSessionStatus(sessionId, "running")
+      useChatStore.getState().setStreaming(sessionId, true)
+    })
 
     s.on("chat:end", (data?: { status?: string; session_id?: string }) => {
       const sessionId = this._resolveSessionId(data)
       if (sessionId) {
         const status = data?.status ?? "completed"
+        useSessionStore.getState().updateSessionStatus(
+          sessionId,
+          status === "paused"
+            ? "waiting_for_input"
+            : status === "interrupted"
+              ? "interrupted"
+              : status === "failed"
+                ? "failed"
+                : "completed",
+        )
         if (status === "interrupted") {
           useChatStore.getState().markInterrupted(sessionId)
         } else if (status === "failed") {
@@ -154,15 +258,24 @@ class AgentSocket {
         useRuntimeStore.getState().addEvent(sessionId, {
           type: "chat:end",
           title:
-            status === "interrupted"
-              ? "Run interrupted"
+            status === "paused"
+              ? "Waiting for input"
+              : status === "interrupted"
+              ? "运行已中断"
               : status === "failed"
                 ? "Run failed"
                 : "Run completed",
-          status: status === "interrupted" || status === "failed" ? "error" : "done",
+          status:
+            status === "paused"
+              ? "info"
+              : status === "interrupted" || status === "failed"
+                ? "error"
+                : "done",
           detail:
-            status === "interrupted"
-              ? "Stopped by user"
+            status === "paused"
+              ? "Paused for user input"
+              : status === "interrupted"
+              ? "用户已中断"
               : status === "failed"
                 ? "Streaming failed"
                 : "Streaming finished",
@@ -177,16 +290,10 @@ class AgentSocket {
       }
     })
 
-    s.on("session:status", (data: { session_id: string; status: string; intent?: string }) => {
-      useSessionStore.getState().updateSessionStatus(data.session_id, data.status as never)
-      if (data.intent) {
-        useSessionStore.getState().updateSessionIntent(data.session_id, data.intent)
-      }
-    })
-
     s.on("system:error", (data: { message: string; session_id?: string }) => {
       const sessionId = this._resolveSessionId(data)
       if (sessionId) {
+        useSessionStore.getState().updateSessionStatus(sessionId, "failed")
         useChatStore.getState().markFailed(sessionId)
         useChatStore.getState().addErrorMessage(sessionId, data.message)
         useChatStore.getState().setStreaming(sessionId, false)
@@ -197,169 +304,6 @@ class AgentSocket {
           detail: data.message,
         })
       }
-    })
-
-    s.on(
-      "agent:start",
-      (data: {
-        skill_id?: string
-        prompt?: string
-        description?: string
-        tool_call_id?: string
-        loop_name?: string
-        session_id?: string
-      }) => {
-        const sessionId = this._resolveSessionId(data)
-        if (!sessionId) return
-        const label = data.description || data.skill_id || "agent"
-        useRuntimeStore.getState().addEvent(sessionId, {
-          type: "agent:start",
-          title: `Agent: ${label}`,
-          status: "running",
-          detail: data.prompt,
-          loopName: data.loop_name ?? label,
-        })
-        if (data.loop_name && data.tool_call_id) {
-          useChatStore.getState().registerAgentLoop(sessionId, data.loop_name, {
-            toolCallId: data.tool_call_id,
-            description: data.description ?? label,
-            status: "running",
-          })
-        }
-      },
-    )
-
-    s.on(
-      "agent:end",
-      (data: {
-        skill_id?: string
-        description?: string
-        ok: boolean
-        error?: string
-        loop_name?: string
-        session_id?: string
-      }) => {
-        const sessionId = this._resolveSessionId(data)
-        if (!sessionId) return
-        const label = data.description || data.skill_id || "agent"
-        useRuntimeStore.getState().addEvent(sessionId, {
-          type: "agent:end",
-          title: `Agent: ${label}`,
-          status: data.ok ? "done" : "error",
-          detail: data.error,
-          loopName: data.loop_name ?? label,
-        })
-        if (data.loop_name) {
-          useChatStore
-            .getState()
-            .updateAgentLoopStatus(sessionId, data.loop_name, data.ok ? "done" : "error")
-        }
-      },
-    )
-
-    s.on("loop:turn", (data: { loop_name?: string; turn: number; session_id?: string }) => {
-      const sessionId = this._resolveSessionId(data)
-      if (!sessionId) return
-      useRuntimeStore.getState().addEvent(sessionId, {
-        type: "loop:turn",
-        title: `Turn ${data.turn}`,
-        status: "info",
-        detail: data.loop_name ?? "root",
-        loopName: data.loop_name,
-      })
-    })
-
-    s.on("system:compaction:start", (data: { estimated_tokens: number; session_id?: string }) => {
-      const sessionId = this._resolveSessionId(data)
-      if (!sessionId) return
-      useRuntimeStore.getState().addEvent(sessionId, {
-        type: "system:compaction:start",
-        title: "Context compaction",
-        status: "running",
-        detail: `~${data.estimated_tokens} tokens`,
-      })
-    })
-
-    s.on(
-      "system:compaction:end",
-      (data: { before_tokens: number; after_tokens: number; session_id?: string }) => {
-        const sessionId = this._resolveSessionId(data)
-        if (!sessionId) return
-        useRuntimeStore.getState().addEvent(sessionId, {
-          type: "system:compaction:end",
-          title: "Context compacted",
-          status: "done",
-          detail: `${data.before_tokens} -> ${data.after_tokens}`,
-        })
-      },
-    )
-
-    s.on(
-      "bg:started",
-      (data: { task_id: string; command: string; description?: string; session_id?: string }) => {
-        const sessionId = this._resolveSessionId(data)
-        if (!sessionId) return
-        useBackgroundStore.getState().upsertTask(sessionId, {
-        id: data.task_id,
-        command: data.command,
-        description: data.description,
-        status: "running",
-        elapsed_seconds: 0,
-      })
-        useRuntimeStore.getState().addEvent(sessionId, {
-        type: "bg:started",
-        title: data.description || `Background: ${data.task_id}`,
-        status: "running",
-        detail: data.command,
-      })
-      },
-    )
-
-    s.on("bg:tasks_completed", (data: { task_ids: string[]; session_id?: string }) => {
-      const sessionId = this._resolveSessionId(data)
-      if (!sessionId) return
-      useRuntimeStore.getState().addEvent(sessionId, {
-        type: "bg:tasks_completed",
-        title: "Background tasks completed",
-        status: "done",
-        detail: data.task_ids.join(", "),
-      })
-    })
-
-    s.on("planning:enter", (data: { session_id: string }) => {
-      useSessionStore.getState().setMode(data.session_id, "planning")
-      useChatStore.getState().addPlanningMarker(data.session_id, "planning_enter")
-    })
-
-    s.on("planning:exit", (data: { session_id: string }) => {
-      useSessionStore.getState().setMode(data.session_id, "executing")
-      useChatStore.getState().addPlanningMarker(data.session_id, "planning_exit")
-    })
-
-    s.on(
-      "plan:status:update",
-      (data: {
-        _statuses: Record<string, string>
-        plan_yaml: string
-        session_id: string
-      }) => {
-        this._pendingPlanYaml.set(data.session_id, data.plan_yaml)
-
-        // Also apply immediately if messages already exist (runtime updates)
-        const messages = useChatStore.getState().messages[data.session_id]
-        if (!messages?.length) return
-
-        const nextMessages = this._patchPlanWriteArguments(messages, data.plan_yaml)
-        if (!nextMessages) return
-
-        useChatStore.getState().setMessages(data.session_id, nextMessages)
-      },
-    )
-    s.on("workspace:changed", () => {
-      if (!this.subscribedSession) return
-      const queryClient = (globalThis as { __agentQueryClient?: QueryClientLike }).__agentQueryClient
-      if (!queryClient) return
-      void queryClient.invalidateQueries({ queryKey: ["file-tree", this.subscribedSession] })
     })
 
     s.on("task:synced", (data: { tasks: unknown[]; session_id?: string }) => {
@@ -387,40 +331,77 @@ class AgentSocket {
       invalidateSessionCheckpoints(sessionId)
     })
 
-    const handleArtifact = (data: {
-      file_path: string
-      content_type: string
-      title: string
-      content: string
-      old_string?: string
-      new_string?: string
-    }) => {
-      if (!this.subscribedSession) return
-      const typeMap: Record<string, PreviewTarget["type"]> = {
-        file: "file",
-        markdown: "markdown",
-        html: "html",
-        image: "image",
-        pdf: "pdf",
-        docx: "docx",
+    const handleArtifact = (sessionId: string, data: ArtifactEvent) => {
+      const type = resolveArtifactType(data.content_type)
+      const content =
+        type === "image" || type === "pdf" || type === "docx" || type === "excel"
+          ? getAuthedUrl(`/api/sessions/${sessionId}/files/${encodeURIComponent(data.file_path)}`)
+          : data.content
+
+      if (data.session_id != null && data.session_id === this.subscribedSession) {
+        useUiStore.getState().setActiveRightTab("preview")
       }
-      const type = typeMap[data.content_type] ?? "file"
-      // For binary types (image/pdf/docx), construct authed API URL
-      let content = data.content
-      if (type === "image" || type === "pdf" || type === "docx") {
-        const sessionId = this.subscribedSession
-        const encodedPath = encodeURIComponent(data.file_path)
-        content = getAuthedUrl(`/api/sessions/${sessionId}/files/${encodedPath}`)
-      }
-      const target: PreviewTarget = { type, content, title: data.title, key: data.file_path }
-      useUiStore.getState().pushArtifact(target)
+      useUiStore.getState().pushArtifact({
+        type,
+        content,
+        title: data.title,
+        key: data.file_path,
+      })
     }
 
-    s.on("artifact:created", handleArtifact)
-    s.on("artifact:updated", (data) => {
-      if (!this.subscribedSession) return
+    s.on("artifact:created", (data: ArtifactEvent) => {
+      const sessionId = this._resolveSessionId(data)
+      if (!sessionId) return
+      notifyWorkspaceFilesChanged(sessionId, data.file_path)
+      handleArtifact(sessionId, data)
+    })
+    s.on("bg:started", (data: BackgroundTaskEvent & { session_id?: string }) => {
+      const sessionId = this._resolveSessionId(data)
+      if (!sessionId) return
+      const taskId = typeof data.task_id === "string" ? data.task_id : typeof data.id === "string" ? data.id : ""
+      if (!taskId) return
+      useBackgroundStore.getState().upsertTask(sessionId, {
+        id: taskId,
+        command: typeof data.command === "string" ? data.command : "",
+        description: typeof data.description === "string" ? data.description : undefined,
+        status: "running",
+        elapsed_seconds: typeof data.elapsed_seconds === "number" ? data.elapsed_seconds : 0,
+      })
+    })
+    s.on("bg:tasks_completed", (data: BackgroundCompletedEvent) => {
+      const sessionId = this._resolveSessionId(data)
+      if (!sessionId) return
+      for (const task of data.tasks ?? []) {
+        const taskId =
+          typeof task.id === "string" ? task.id : typeof task.task_id === "string" ? task.task_id : ""
+        if (!taskId) continue
+        useBackgroundStore.getState().upsertTask(sessionId, {
+          id: taskId,
+          command: typeof task.command === "string" ? task.command : "",
+          description: typeof task.description === "string" ? task.description : undefined,
+          status:
+            task.status === "running" || task.status === "failed" ? task.status : "done",
+          exit_code: typeof task.exit_code === "number" || task.exit_code === null ? task.exit_code : undefined,
+          elapsed_seconds: typeof task.elapsed_seconds === "number" ? task.elapsed_seconds : 0,
+          output_lines_count:
+            typeof task.output_lines_count === "number" ? task.output_lines_count : undefined,
+          output:
+            Array.isArray(task.output_preview) && task.output_preview.length > 0
+              ? task.output_preview.join("\n")
+              : undefined,
+        })
+      }
+    })
+    s.on("skills:changed", (data?: { session_id?: string }) => {
+      const sessionId = this._resolveSessionId(data)
+      if (!sessionId) return
+      invalidateSkillStats(sessionId)
+    })
+    s.on("artifact:updated", (data: ArtifactEvent) => {
+      const sessionId = this._resolveSessionId(data)
+      if (!sessionId) return
+      notifyWorkspaceFilesChanged(sessionId, data.file_path)
       if (data.old_string != null && data.new_string != null) {
-        // For edits, push a diff view
         useUiStore.getState().pushArtifact({
           type: "diff",
           content: data.new_string,
@@ -428,83 +409,83 @@ class AgentSocket {
           title: data.title,
           key: data.file_path,
         })
-      } else {
-        handleArtifact(data)
+        return
       }
+      handleArtifact(sessionId, data)
     })
   }
 
-  private _patchPlanWriteArguments(
-    messages: ReturnType<typeof useChatStore.getState>["messages"][string],
-    planYaml: string,
-  ): ReturnType<typeof useChatStore.getState>["messages"][string] | null {
-    for (let msgIndex = messages.length - 1; msgIndex >= 0; msgIndex -= 1) {
-      const message = messages[msgIndex]
-      if (message.role !== "assistant" || !message.tool_calls?.length) {
+  private _applyProjectionSideEffects(sessionId: string, turn: TurnProjection) {
+    for (const block of turn.blocks) {
+      if (block.type !== "system_notification" || !isRecord(block.content)) {
         continue
       }
-
-      const nextToolCalls = [...message.tool_calls]
-      for (let toolIdx = 0; toolIdx < nextToolCalls.length; toolIdx += 1) {
-        const tc = nextToolCalls[toolIdx]
-        if (tc.name !== "Write") {
-          continue
-        }
-        if (tc.status && tc.status !== "done") continue
-        if (typeof tc.result === "string" && tc.result.startsWith("错误")) continue
-
-        try {
-          const args = JSON.parse(tc.arguments)
-          if (
-            typeof args !== "object" ||
-            args == null ||
-            typeof args.file_path !== "string" ||
-            (args.file_path !== "PLAN.yaml" && !args.file_path.endsWith("/PLAN.yaml"))
-          ) {
-            continue
-          }
-
-          const patch = { ...args, content: planYaml }
-          if (patch.content === args.content) {
-            return null
-          }
-          nextToolCalls[toolIdx] = { ...tc, arguments: JSON.stringify(patch) }
-          const nextMessages = [...messages]
-          nextMessages[msgIndex] = { ...message, tool_calls: nextToolCalls }
-          return nextMessages
-        } catch {
-          /* JSON parse failed, skip this tool call */
-        }
-      }
+      this._applySystemNotification(sessionId, turn.loop_id, block.content as SystemNotification)
     }
-
-    return null
   }
 
-  subscribe(sessionId: string) {
-    this._pendingPlanYaml.delete(sessionId)
-    if (this.subscribedSession) {
-      this.socket.emit("session:unsubscribe", { session_id: this.subscribedSession })
-    }
-    this.subscribedSession = sessionId
-    // Clear artifacts and card states from previous session
-    useUiStore.getState().clearArtifacts()
-    useCardStateStore.getState().clearAllStates()
-    this.socket.emit("session:subscribe", { session_id: sessionId })
-  }
+  private _applySystemNotification(
+    sessionId: string,
+    loopId: string,
+    notification: SystemNotification,
+  ) {
+    const notificationType = notification.notification_type ?? "system_notification"
+    const title = notification.title ?? notificationType
+    const detail =
+      typeof notification.detail === "string"
+        ? notification.detail
+        : notification.detail == null
+          ? undefined
+          : JSON.stringify(notification.detail)
+    const status =
+      notification.status === "running" ||
+      notification.status === "done" ||
+      notification.status === "error"
+        ? notification.status
+        : "info"
 
-  applyPendingPlanYaml(sessionId: string) {
-    const planYaml = this._pendingPlanYaml.get(sessionId)
-    this._pendingPlanYaml.delete(sessionId)
-    if (!planYaml) return
+    useRuntimeStore.getState().addEvent(sessionId, {
+      type: notificationType,
+      title,
+      status,
+      detail,
+      loopName: loopId,
+    })
 
-    const messages = useChatStore.getState().messages[sessionId]
-    const nextMessages = messages ? this._patchPlanWriteArguments(messages, planYaml) : null
-    if (!nextMessages) {
+    if (notificationType !== "bg:started" || !isRecord(notification.metadata)) {
       return
     }
 
-    useChatStore.getState().setMessages(sessionId, nextMessages)
+    const taskId = typeof notification.metadata.task_id === "string" ? notification.metadata.task_id : ""
+    const command =
+      typeof notification.metadata.command === "string" ? notification.metadata.command : ""
+    const description =
+      typeof notification.metadata.description === "string"
+        ? notification.metadata.description
+        : undefined
+    if (!taskId) return
+
+    useBackgroundStore.getState().upsertTask(sessionId, {
+      id: taskId,
+      command,
+      description,
+      status: "running",
+      elapsed_seconds: 0,
+    })
+  }
+
+  subscribe(sessionId: string) {
+    const isSameSession = this.subscribedSession === sessionId
+    if (this.subscribedSession && !isSameSession) {
+      this.socket.emit("session:unsubscribe", { session_id: this.subscribedSession })
+    }
+    this.subscribedSession = sessionId
+    if (!isSameSession) {
+      // Clear artifacts and card states from previous session
+      useUiStore.getState().clearArtifacts()
+      useCardStateStore.getState().clearAllStates()
+    }
+    this.socket.emit("session:subscribe", { session_id: sessionId })
   }
 
   unsubscribe() {
@@ -567,7 +548,6 @@ class AgentSocket {
   getSubscribedSession() {
     return this.subscribedSession
   }
-
 }
 
 export let agentSocket: AgentSocket | null = null

@@ -34,7 +34,7 @@ type SkillInfoResourceItem = {
 }
 
 type SkillInfoResponse = {
-  name?: string | null
+  skill_id?: string | null
   description?: string | null
   skill_md?: string
   resources?: {
@@ -221,7 +221,7 @@ export function FlowView({ sessionId, onSelectResource }: FlowViewProps) {
       type: "skill",
       data: {
         kind: "skill",
-        title: skillInfo?.name?.trim() || "未命名技能",
+        title: skillInfo?.skill_id?.trim() || "未命名技能",
         sessionId,
       },
       position: { x: 0, y: 0 },
@@ -265,7 +265,7 @@ export function FlowView({ sessionId, onSelectResource }: FlowViewProps) {
         return resourceNode
       }),
     ]
-  }, [skillInfo?.name, resources, sessionId])
+  }, [skillInfo?.skill_id, resources, sessionId])
 
   const edgesFromResources: Edge[] = useMemo(
     () =>

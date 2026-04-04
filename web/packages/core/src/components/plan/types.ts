@@ -1,14 +1,14 @@
 export interface SkillInfo {
-  name: string
+  skillId: string
   description: string
   content?: string
-  references?: string[] // [[skill_name]] links found in content
+  references?: string[] // [[skill_id]] links found in content
 }
 
 export interface PlanNode {
   id: string
   label: string
-  skillRef: string | null // skill name or null for generic tasks
+  skillRef: string | null // skill_id or null for generic tasks
   children: PlanNode[]
   depth: number
   status: "pending" | "running" | "done" | "failed"
@@ -25,6 +25,8 @@ export interface PlanData {
   plan: { root: PlanNode; notes: string[] } | null
   /** Raw plan YAML content (non-empty even if parsePlanTree yields no plan) */
   hasPlanContent: boolean
+  /** PLAN.yaml exists but failed to parse/validate for UI rendering */
+  parseError: string | null
   /** AskUserQuestion tool calls found in planning messages */
   askQuestions: Array<{
     toolCallId: string

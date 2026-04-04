@@ -7,8 +7,7 @@ from pathlib import Path
 
 from fastapi import HTTPException, Request
 
-from blade_agent.core.config import EngineConfig
-from blade_agent.core.engine import Engine
+from blade_agent.host import Engine, EngineConfig
 
 from .auth import UserDB, verify_token
 
@@ -23,9 +22,9 @@ def init_deps(workspace: Path, skills_path: Path) -> None:
     """Initialize singletons. Called once by the app factory."""
     global _engine, _user_db
     config = EngineConfig()
-    _engine = Engine(skills_path, workspace, config)
+    _engine = Engine(skills_path=skills_path, workspace_path=workspace, config=config)
     # Share the same SQLite connection as SessionIndex to avoid lock contention
-    _user_db = UserDB(workspace / ".sessions.db", conn=_engine.db_connection)
+    _user_db = UserDB(workspace / ".sessions.db", conn=_engine.session_manager.index._conn)
 
 
 def get_engine() -> Engine:

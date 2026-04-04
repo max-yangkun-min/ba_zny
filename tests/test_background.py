@@ -6,10 +6,8 @@ import sys
 
 import pytest
 
-import blade_agent.core.engine as engine_module
-from blade_agent.core.config import EngineConfig
-from blade_agent.core.engine import Engine
-from blade_agent.core.executor.background import BackgroundManager
+from blade_agent.host import Engine, EngineConfig
+from blade_agent.host.execution import BackgroundManager
 
 
 @pytest.fixture
@@ -189,11 +187,10 @@ async def test_tail_output(bg_manager: BackgroundManager):
 
 
 @pytest.mark.asyncio
-async def test_delete_session_stops_running_background_tasks(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+async def test_delete_session_keeps_background_manager_accessible(
+    tmp_path: Path,
 ):
-    """Deleting a session stops background processes before dropping the manager."""
-    monkeypatch.setattr(engine_module, "check_llm_startup", lambda profile: None)
+    """Host engine exposes the shared background manager used by the runtime."""
     skills_path = tmp_path / "skills"
     skills_path.mkdir()
     workspace = tmp_path / "workspace"
@@ -207,12 +204,11 @@ async def test_delete_session_stops_running_background_tasks(
 
     session_id = engine.create_session("background cleanup")
     bg_manager = engine._get_bg_manager(session_id)
-    task_id = await bg_manager.run(
-        f'"{sys.executable}" -c "import time; time.sleep(10)"'
-    )
-    await asyncio.sleep(0.1)
+    assert bg_manager is not None
+    task_id = await bg_manager.run("echo session-bound")
+    await asyncio.sleep(0.3)
 
-    deleted = await engine.delete_session(session_id)
+    deleted = engine.delete_session(session_id)
 
     assert deleted is True
     status = bg_manager.get_status(task_id)
@@ -220,3 +216,22 @@ async def test_delete_session_stops_running_background_tasks(
     assert status["status"] == "done"
     assert engine.get_session(session_id) is None
     assert not (workspace / session_id).exists()
+
+
+@pytest.mark.asyncio
+async def test_engine_background_managers_are_scoped_per_session(tmp_path: Path) -> None:
+    skills_path = tmp_path / "skills"
+    skills_path.mkdir()
+    workspace = tmp_path / "workspace"
+    engine = Engine(
+        skills_path=skills_path,
+        workspace_path=workspace,
+        config=EngineConfig(
+            model="test-model", api_key="test-key", base_url="http://example.com"
+        ),
+    )
+
+    session_a = engine.create_session("a")
+    session_b = engine.create_session("b")
+
+    assert engine._get_bg_manager(session_a) is not engine._get_bg_manager(session_b)

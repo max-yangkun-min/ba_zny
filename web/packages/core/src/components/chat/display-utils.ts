@@ -2,11 +2,16 @@ import type { ChatMessage, ToolCallInfo } from "../../schemas/message"
 
 const TOOL_NAME_ALIASES: Record<string, string> = {
   Bash: "Bash",
+  BgBash: "BgBash",
   Read: "Read",
   Write: "Write",
   Edit: "Edit",
+  Ls: "Ls",
+  Grep: "Grep",
   Agent: "Agent",
+  Artifact: "Artifact",
   AskUserQuestion: "AskUserQuestion",
+  ExitPlanMode: "ExitPlanMode",
   search_skills: "SearchSkills",
   get_skill_content: "GetSkillContent",
   list_skill_tools: "ListSkillTools",
@@ -16,9 +21,15 @@ const TOOL_NAME_ALIASES: Record<string, string> = {
 /** System tool Chinese display labels */
 const TOOL_DISPLAY_LABELS: Record<string, string> = {
   Bash: "执行命令",
+  BgBash: "后台执行命令",
   Read: "读取文件",
   Write: "写入文件",
   Edit: "编辑文件",
+  Ls: "列出目录",
+  Grep: "搜索文本",
+  Agent: "派生子智能体",
+  Artifact: "创建产物",
+  AskUserQuestion: "向用户提问",
   SearchSkills: "搜索技能",
   GetSkillContent: "读取技能",
   ListSkillTools: "查看工具列表",
@@ -30,9 +41,12 @@ const TOOL_DISPLAY_LABELS: Record<string, string> = {
 /** Summary format: "动词 + N + 量词" style, e.g. "读取 4 个技能" */
 const TOOL_SUMMARY_TEMPLATES: Record<string, (n: number) => string> = {
   Bash: (n) => `执行 ${n} 条命令`,
+  BgBash: (n) => `启动 ${n} 个后台任务`,
   Read: (n) => `读取 ${n} 个文件`,
   Write: (n) => `写入 ${n} 个文件`,
   Edit: (n) => `编辑 ${n} 个文件`,
+  Ls: (n) => `查看 ${n} 个目录`,
+  Grep: (n) => `搜索 ${n} 次文本`,
   SearchSkills: (n) => `搜索 ${n} 次技能`,
   GetSkillContent: (n) => `读取 ${n} 个技能`,
   ListSkillTools: (n) => `查看 ${n} 个工具列表`,
@@ -118,40 +132,43 @@ export function formatToolName(name: string): string {
 export function getToolDisplayLabel(toolCall: ToolCallInfo): string {
   const normalized = formatToolName(toolCall.name)
   const args = safeParseJson(toolCall.arguments) as Record<string, unknown> | null
+  const displayName = toolCall.display_name?.trim() ?? ""
+  const baseLabel = displayName || TOOL_DISPLAY_LABELS[normalized] || normalized
 
   switch (normalized) {
     case "RunSkillTool": {
-      // Prefer display_name from LLM (sourced from langchain metadata)
-      const displayName =
-        args && typeof args.display_name === "string" ? args.display_name : ""
       if (displayName) return displayName
+      const argDisplayName =
+        args && typeof args.display_name === "string" ? args.display_name : ""
+      if (argDisplayName) return argDisplayName
       // Fall back to tool_name
       const toolName = args && typeof args.tool_name === "string" ? args.tool_name : ""
       if (toolName) return toolName
-      return TOOL_DISPLAY_LABELS.RunSkillTool ?? normalized
+      return baseLabel
     }
     case "GetSkillContent": {
-      const skillName = args && typeof args.skill_name === "string" ? args.skill_name : ""
-      const base = TOOL_DISPLAY_LABELS.GetSkillContent ?? normalized
-      return skillName ? `${base}「${skillName}」` : base
+      const skillName =
+        args && typeof args.skill_id === "string"
+          ? args.skill_id
+          : args && typeof args.skill_name === "string"
+            ? args.skill_name
+            : ""
+      return skillName ? `${baseLabel}「${skillName}」` : baseLabel
     }
     case "SearchSkills": {
       const query = args && typeof args.query === "string" ? args.query : ""
-      const base = TOOL_DISPLAY_LABELS.SearchSkills ?? normalized
-      return query ? `${base}「${query}」` : base
+      return query ? `${baseLabel}「${query}」` : baseLabel
     }
     case "ListSkillTools": {
       const skillId = args && typeof args.skill_id === "string" ? args.skill_id : ""
-      const base = TOOL_DISPLAY_LABELS.ListSkillTools ?? normalized
-      return skillId ? `${base}「${skillId}」` : base
+      return skillId ? `${baseLabel}「${skillId}」` : baseLabel
     }
     case "FinishTask": {
       const title = args && typeof args.title === "string" ? args.title : ""
-      const base = TOOL_DISPLAY_LABELS.FinishTask ?? normalized
-      return title ? `${base}：${title}` : base
+      return title ? `${baseLabel}：${title}` : baseLabel
     }
     default:
-      return TOOL_DISPLAY_LABELS[normalized] ?? normalized
+      return baseLabel
   }
 }
 
@@ -184,7 +201,10 @@ export function extractToolFilePath(toolCall: ToolCallInfo): string | null {
   const formattedName = formatToolName(toolCall.name)
   const argsValue = safeParseJson(toolCall.arguments)
 
-  if (formattedName === "Write" || formattedName === "Edit") {
+  if (
+    formattedName === "Write" ||
+    formattedName === "Edit"
+  ) {
     return findFileLikeValue(argsValue)
   }
   return null
@@ -239,7 +259,8 @@ export function summarizeToolCalls(toolCalls: ToolCallInfo[]): ToolSummaryTag[] 
         ...outputTag,
         key: fileLabel,
         label:
-          normalized === "Write" || existing?.label.startsWith("📝")
+          normalized === "Write" ||
+          existing?.label.startsWith("📝")
             ? `📄 ${fileLabel}`
             : outputTag.label,
       })

@@ -21,9 +21,6 @@ export function ChatDevPage() {
 
   const messages = useChatStore((s) => s.messages[MOCK_SESSION_ID] ?? EMPTY_MESSAGES)
   const isStreaming = useChatStore((s) => s.isStreaming[MOCK_SESSION_ID] ?? false)
-  const streamingText = useChatStore((s) => s.streamingText[MOCK_SESSION_ID] ?? "")
-  const streamingReasoning = useChatStore((s) => s.streamingReasoning[MOCK_SESSION_ID] ?? "")
-  const streamingLoopName = useChatStore((s) => s.streamingLoopName[MOCK_SESSION_ID] ?? "root")
   const activeScenarioDef = activeScenario ? mockScenarios[activeScenario] : null
   // After planning scenarios complete playback, simulate "waiting_for_input" if ExitPlanMode was called
   const isPlanningScenarioDone =
@@ -43,7 +40,6 @@ export function ChatDevPage() {
     // Reset store for this session
     useChatStore.getState().clearMessages(MOCK_SESSION_ID)
     useChatStore.getState().setStreaming(MOCK_SESSION_ID, false)
-    useChatStore.getState().setAgentLoops(MOCK_SESSION_ID, {})
 
     setActiveScenario(scenarioKey)
     setPlaying(true)
@@ -60,7 +56,6 @@ export function ChatDevPage() {
     abortRef.current?.abort()
     useChatStore.getState().clearMessages(MOCK_SESSION_ID)
     useChatStore.getState().setStreaming(MOCK_SESSION_ID, false)
-    useChatStore.getState().setAgentLoops(MOCK_SESSION_ID, {})
     setActiveScenario(null)
     setPlaying(false)
   }, [])
@@ -135,10 +130,6 @@ export function ChatDevPage() {
         <MessageList
           sessionId={MOCK_SESSION_ID}
           messages={messages}
-          streamingText={streamingText}
-          streamingReasoning={streamingReasoning}
-          streamingLoopName={streamingLoopName}
-          isStreaming={isStreaming}
           sessionStatus={sessionStatus}
           onConfirmPlan={handleConfirmPlan}
         />

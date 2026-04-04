@@ -70,8 +70,8 @@ function serializeEditorContent(node: EditorJSON | null | undefined): string {
   }
 
   if (node.type === "skillMention") {
-    const name = typeof node.attrs?.name === "string" ? node.attrs.name : ""
-    return name ? `<skill>${name}</skill>` : ""
+    const skillId = typeof node.attrs?.skillId === "string" ? node.attrs.skillId : ""
+    return skillId ? `<skill>${skillId}</skill>` : ""
   }
 
   const children = (node.content ?? []).map((child: EditorJSON) => serializeEditorContent(child))
@@ -85,28 +85,29 @@ function serializeEditorContent(node: EditorJSON | null | undefined): string {
 
 function findLeadingSkillMention(node: EditorJSON | null | undefined): string | null {
   const result = scanLeadingSkillMention(node, false)
-  return result.name
+  return result.skillId
 }
 
 function scanLeadingSkillMention(
   node: EditorJSON | null | undefined,
   seenContent: boolean,
-): { name: string | null; seenContent: boolean } {
+): { skillId: string | null; seenContent: boolean } {
   if (!node) {
-    return { name: null, seenContent }
+    return { skillId: null, seenContent }
   }
 
   if (node.type === "text") {
-    return { name: null, seenContent: seenContent || /\S/.test(node.text ?? "") }
+    return { skillId: null, seenContent: seenContent || /\S/.test(node.text ?? "") }
   }
 
   if (node.type === "hardBreak" || node.type === "fileMention") {
-    return { name: null, seenContent: true }
+    return { skillId: null, seenContent: true }
   }
 
   if (node.type === "skillMention") {
     return {
-      name: seenContent ? null : (typeof node.attrs?.name === "string" ? node.attrs.name : null),
+      skillId:
+        seenContent ? null : (typeof node.attrs?.skillId === "string" ? node.attrs.skillId : null),
       seenContent: true,
     }
   }
@@ -114,13 +115,13 @@ function scanLeadingSkillMention(
   let nextSeenContent = seenContent
   for (const child of node.content ?? []) {
     const result = scanLeadingSkillMention(child, nextSeenContent)
-    if (result.name) {
+    if (result.skillId) {
       return result
     }
     nextSeenContent = result.seenContent
   }
 
-  return { name: null, seenContent: nextSeenContent }
+  return { skillId: null, seenContent: nextSeenContent }
 }
 
 async function getSkillSuggestionItems(
@@ -141,7 +142,7 @@ async function getSkillSuggestionItems(
   if (!query) {
     const source = await loadSessionSkills()
     return source.map((s) => ({
-      name: s.name,
+      skillId: s.skill_id,
       description: s.description,
       local: s.local,
     }))
@@ -150,20 +151,24 @@ async function getSkillSuggestionItems(
   const q = query.toLowerCase()
   const sessionSkills = await loadSessionSkills()
   const localMatches = sessionSkills
-    .filter((s) => s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q))
+    .filter(
+      (s) =>
+        s.skill_id.toLowerCase().includes(q) ||
+        s.description.toLowerCase().includes(q),
+    )
     .map((s) => ({
-      name: s.name,
+      skillId: s.skill_id,
       description: s.description,
       local: s.local,
     }))
 
   try {
     const remoteResults = await searchSkills(query, 10)
-    const seen = new Set(localMatches.map((s) => s.name))
+    const seen = new Set(localMatches.map((s) => s.skillId))
     const dedupedRemote = remoteResults
-      .filter((r) => !seen.has(r.name))
+      .filter((r) => !seen.has(r.skill_id))
       .map((r) => ({
-        name: r.name,
+        skillId: r.skill_id,
         description: r.description,
         local: r.local,
       }))
@@ -365,7 +370,7 @@ export function ChatInput({
                 {
                   type: "skillMention",
                   attrs: {
-                    name: item.name,
+                    skillId: item.skillId,
                     description: item.description,
                   },
                 },

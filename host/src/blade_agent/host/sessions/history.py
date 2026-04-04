@@ -1,0 +1,418 @@
+"""Branch-aware JSONL history store."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from blade_agent.core.protocols.history import CheckpointGranularity, HistoryStore
+from blade_agent.core.runtime.types import Entry
+
+TOOL_RESULT_THRESHOLD = 10 * 1024
+FILE_REF_PREFIX = "__FILE__:"
+MESSAGE_BEARING_KINDS = frozenset({"message", "planning_summary", "compaction"})
+_SYSTEM_REMINDER_RE = re.compile(
+    r"^\s*<system-reminder>\s*[\s\S]*?\s*</system-reminder>\s*$",
+    re.IGNORECASE,
+)
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _generate_id(existing: set[str]) -> str:
+    while True:
+        eid = os.urandom(4).hex()
+        if eid not in existing:
+            return eid
+
+
+def _extract_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            str(part.get("text", ""))
+            for part in content
+            if isinstance(part, dict) and part.get("type") == "text"
+        )
+    return str(content)
+
+
+def _is_system_reminder(content: Any) -> bool:
+    return bool(_SYSTEM_REMINDER_RE.match(_extract_text(content)))
+
+
+class JsonlHistoryStore(HistoryStore):
+    """Append-only history store with explicit branch tips."""
+
+    def __init__(self, session_dir: Path) -> None:
+        self._session_dir = Path(session_dir).resolve()
+        self._agent_dir = self._session_dir / ".agent"
+        self._subagents_dir = self._agent_dir / "subagents"
+        self._tool_results_dir = self._agent_dir / "tool-results"
+        self._session_file = self._agent_dir / "session.jsonl"
+        self._raw_entries: list[dict[str, Any]] = []
+        self._by_id: dict[str, dict[str, Any]] = {}
+        self._ordered_ids: list[str] = []
+        self._active_branch: str | None = None
+        self._dir_ensured = False
+        self.load()
+
+    @property
+    def session_dir(self) -> Path:
+        return self._session_dir
+
+    @property
+    def agent_dir(self) -> Path:
+        return self._agent_dir
+
+    @property
+    def branches(self) -> list[str]:
+        children: set[str] = set()
+        for entry in self._by_id.values():
+            parent_id = entry.get("parent_id")
+            if isinstance(parent_id, str) and parent_id:
+                children.add(parent_id)
+        tips = [entry_id for entry_id in self._ordered_ids if entry_id not in children]
+        if self._active_branch and self._active_branch not in tips:
+            tips.append(self._active_branch)
+        return tips
+
+    @property
+    def active_branch(self) -> str | None:
+        return self._active_branch
+
+    def session_header(self) -> dict[str, Any] | None:
+        for raw in self._raw_entries:
+            if raw.get("kind") == "session_header":
+                return dict(raw)
+        return None
+
+    def create_header(
+        self,
+        *,
+        session_id: str,
+        model: str | None = None,
+        intent: str | None = None,
+        extra: dict[str, Any] | None = None,
+    ) -> None:
+        payload = {
+            "kind": "session_header",
+            "id": session_id,
+            "timestamp": _now_iso(),
+            "model": model,
+            "intent": intent,
+        }
+        if extra:
+            payload.update(extra)
+        self.append(payload)
+
+    def load(self) -> bool:
+        if not self._session_file.exists():
+            return False
+        self._raw_entries = []
+        self._by_id = {}
+        self._ordered_ids = []
+        self._active_branch = None
+        for line in self._session_file.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            raw = json.loads(line)
+            self._raw_entries.append(raw)
+            self._apply_loaded_entry(raw)
+        self._dir_ensured = True
+        return True
+
+    def append(self, entry: Entry, *, branch_tip: str | None = None) -> str:
+        raw = self._normalize_entry(dict(entry), branch_tip=branch_tip)
+        self._persist_raw(raw)
+        self._apply_loaded_entry(raw)
+        return str(raw.get("id", ""))
+
+    def entries(self, *, branch_tip: str | None = None) -> list[Entry]:
+        chain: list[dict[str, Any]] = []
+        visited: set[str] = set()
+        current = branch_tip if branch_tip is not None else self._active_branch
+        while current and current not in visited:
+            visited.add(current)
+            entry = self._by_id.get(current)
+            if entry is None:
+                break
+            chain.append(self._materialize_entry(entry))
+            parent_id = entry.get("parent_id")
+            current = parent_id if isinstance(parent_id, str) else None
+        chain.reverse()
+        return chain
+
+    def list_checkpoints(
+        self,
+        *,
+        granularity: CheckpointGranularity = CheckpointGranularity.USER_MESSAGE,
+        branch_tip: str | None = None,
+    ) -> list[dict[str, Any]]:
+        if branch_tip is None:
+            entries = [
+                self._materialize_entry(self._by_id[entry_id])
+                for entry_id in self._ordered_ids
+            ]
+        else:
+            entries = self.entries(branch_tip=branch_tip)
+        checkpoint_entries = [
+            entry for entry in entries if self._is_checkpoint(entry, granularity)
+        ]
+        checkpoint_ids = {
+            str(entry["id"])
+            for entry in checkpoint_entries
+            if isinstance(entry.get("id"), str)
+        }
+        result: list[dict[str, Any]] = []
+        for entry in checkpoint_entries:
+            message = entry.get("message", {})
+            result.append(
+                {
+                    "id": entry.get("id"),
+                    "parent_id": self._nearest_checkpoint_ancestor(
+                        entry.get("parent_id"),
+                        checkpoint_ids,
+                    ),
+                    "timestamp": entry.get("timestamp"),
+                    "kind": entry.get("kind"),
+                    "role": message.get("role"),
+                    "preview": self._checkpoint_preview(entry),
+                    "content": _extract_text(message.get("content", "")),
+                }
+            )
+        return result
+
+    def checkout(self, checkpoint_id: str, position: str) -> dict[str, Any]:
+        entry = self._by_id.get(checkpoint_id)
+        if entry is None:
+            raise ValueError(f"Entry '{checkpoint_id}' not found")
+        materialized_entry = self._materialize_entry(entry)
+
+        if position == "before":
+            target = entry.get("parent_id")
+        elif position == "turn_end":
+            target = self._deepest_descendant(checkpoint_id)
+        else:
+            raise ValueError(f"Invalid position: {position}")
+
+        if target is not None and not isinstance(target, str):
+            raise ValueError(f"Invalid target_id for checkpoint '{checkpoint_id}'")
+        self._active_branch = target
+        marker = {
+            "kind": "rewind_marker",
+            "timestamp": _now_iso(),
+            "target_id": target,
+        }
+        self._persist_raw(marker)
+        self._raw_entries.append(marker)
+        return {
+            "id": checkpoint_id,
+            "content": _extract_text(materialized_entry.get("message", {}).get("content", ""))
+            if position == "before"
+            else "",
+            "position": position,
+            "branch_tip": target,
+        }
+
+    def checkpoint_branch_tip(
+        self,
+        *,
+        granularity: CheckpointGranularity = CheckpointGranularity.USER_MESSAGE,
+        branch_tip: str | None = None,
+    ) -> str | None:
+        checkpoint_ids = {
+            str(entry["id"])
+            for entry in self.entries(branch_tip=branch_tip)
+            if self._is_checkpoint(entry, granularity) and isinstance(entry.get("id"), str)
+        }
+        target = branch_tip if branch_tip is not None else self._active_branch
+        return self._nearest_checkpoint_ancestor(target, checkpoint_ids)
+
+    def get_pending_tool_calls(
+        self,
+        *,
+        branch_tip: str | None = None,
+    ) -> list[tuple[str, dict[str, Any]]]:
+        chain = self.entries(branch_tip=branch_tip)
+        last_assistant: dict[str, Any] | None = None
+        for entry in reversed(chain):
+            if entry.get("kind") != "message":
+                continue
+            message = entry.get("message", {})
+            if message.get("role") == "assistant" and message.get("tool_calls"):
+                last_assistant = message
+                break
+        if last_assistant is None:
+            return []
+
+        answered: set[str] = set()
+        for entry in chain:
+            if entry.get("kind") != "message":
+                continue
+            message = entry.get("message", {})
+            if message.get("role") == "tool" and message.get("tool_call_id"):
+                answered.add(str(message["tool_call_id"]))
+
+        return [
+            (str(tool_call["id"]), tool_call)
+            for tool_call in last_assistant.get("tool_calls", [])
+            if tool_call.get("id") not in answered
+        ]
+
+    def delete_files(self) -> None:
+        if self._session_dir.exists():
+            shutil.rmtree(self._session_dir)
+
+    def resolve_message_content(self, message: dict[str, Any]) -> dict[str, Any]:
+        return self._maybe_internalize_message(message)
+
+    def _normalize_entry(
+        self,
+        raw: dict[str, Any],
+        *,
+        branch_tip: str | None = None,
+    ) -> dict[str, Any]:
+        kind = str(raw.get("kind", "message"))
+        if kind in {"session_header", "rewind_marker"}:
+            raw.setdefault("timestamp", _now_iso())
+            if kind == "session_header" and raw.get("id") is None:
+                raw["id"] = _generate_id(set(self._by_id))
+            return raw
+
+        entry_id = raw.get("id")
+        if not isinstance(entry_id, str) or not entry_id:
+            entry_id = _generate_id(set(self._by_id))
+            raw["id"] = entry_id
+        raw.setdefault(
+            "parent_id",
+            branch_tip if branch_tip is not None else self._active_branch,
+        )
+        raw.setdefault("timestamp", _now_iso())
+        raw.setdefault("loop_name", "root")
+        if kind in MESSAGE_BEARING_KINDS:
+            message = raw.get("message")
+            if isinstance(message, dict):
+                raw["message"] = self._maybe_externalize_message(entry_id, message)
+        return raw
+
+    def _persist_raw(self, raw: dict[str, Any]) -> None:
+        if not self._dir_ensured:
+            self._session_file.parent.mkdir(parents=True, exist_ok=True)
+            self._dir_ensured = True
+        with self._session_file.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(raw, ensure_ascii=False) + "\n")
+
+    def _apply_loaded_entry(self, raw: dict[str, Any]) -> None:
+        kind = raw.get("kind")
+        if kind == "rewind_marker":
+            target = raw.get("target_id")
+            self._active_branch = target if isinstance(target, str) else None
+            return
+        if kind == "session_header":
+            return
+        entry_id = raw.get("id")
+        if not isinstance(entry_id, str):
+            return
+        self._by_id[entry_id] = raw
+        self._ordered_ids.append(entry_id)
+        self._active_branch = entry_id
+
+    def _materialize_entry(self, raw: dict[str, Any]) -> dict[str, Any]:
+        entry = dict(raw)
+        if raw.get("kind") in MESSAGE_BEARING_KINDS and isinstance(raw.get("message"), dict):
+            entry["message"] = self._maybe_internalize_message(raw["message"])
+        return entry
+
+    def _maybe_externalize_message(
+        self,
+        entry_id: str,
+        message: dict[str, Any],
+    ) -> dict[str, Any]:
+        content = message.get("content", "")
+        if not isinstance(content, str) or len(content.encode("utf-8")) <= TOOL_RESULT_THRESHOLD:
+            return message
+        self._tool_results_dir.mkdir(parents=True, exist_ok=True)
+        path = self._tool_results_dir / f"{entry_id}.txt"
+        path.write_text(content, encoding="utf-8")
+        result = dict(message)
+        result["content"] = f"{FILE_REF_PREFIX}{entry_id}.txt"
+        return result
+
+    def _maybe_internalize_message(self, message: dict[str, Any]) -> dict[str, Any]:
+        content = message.get("content", "")
+        if not isinstance(content, str) or not content.startswith(FILE_REF_PREFIX):
+            return message
+        filename = content[len(FILE_REF_PREFIX) :]
+        path = self._tool_results_dir / filename
+        if not path.exists():
+            return message
+        result = dict(message)
+        result["content"] = path.read_text(encoding="utf-8")
+        return result
+
+    def _is_checkpoint(
+        self,
+        entry: dict[str, Any],
+        granularity: CheckpointGranularity,
+    ) -> bool:
+        if granularity is CheckpointGranularity.ANY:
+            return True
+        if entry.get("kind") != "message":
+            return False
+        message = entry.get("message", {})
+        role = message.get("role")
+        if granularity is CheckpointGranularity.USER_MESSAGE:
+            return role == "user" and not _is_system_reminder(message.get("content", ""))
+        if granularity is CheckpointGranularity.TOOL_CALL:
+            return role == "assistant" and bool(message.get("tool_calls"))
+        return False
+
+    def _checkpoint_preview(self, entry: dict[str, Any]) -> str:
+        if entry.get("kind") != "message":
+            return str(entry.get("kind", ""))
+        message = entry.get("message", {})
+        if message.get("role") == "assistant" and message.get("tool_calls"):
+            names = [
+                str(tool_call.get("function", {}).get("name", ""))
+                for tool_call in message["tool_calls"]
+            ]
+            return ", ".join(name for name in names if name)
+        return _extract_text(message.get("content", ""))[:80]
+
+    def _nearest_checkpoint_ancestor(
+        self,
+        entry_id: Any,
+        checkpoint_ids: set[str],
+    ) -> str | None:
+        current = entry_id if isinstance(entry_id, str) else None
+        visited: set[str] = set()
+        while current and current not in visited:
+            if current in checkpoint_ids:
+                return current
+            visited.add(current)
+            parent_id = self._by_id.get(current, {}).get("parent_id")
+            current = parent_id if isinstance(parent_id, str) else None
+        return None
+
+    def _deepest_descendant(self, checkpoint_id: str) -> str:
+        children_map: dict[str, list[str]] = {}
+        for entry in self._by_id.values():
+            parent_id = entry.get("parent_id")
+            entry_id = entry.get("id")
+            if isinstance(parent_id, str) and isinstance(entry_id, str):
+                children_map.setdefault(parent_id, []).append(entry_id)
+
+        current = checkpoint_id
+        while current in children_map:
+            current = children_map[current][-1]
+        return current

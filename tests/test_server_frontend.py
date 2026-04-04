@@ -4,9 +4,8 @@ import json
 from pathlib import Path
 
 from fastapi.testclient import TestClient
-import pytest
 
-import blade_agent.core.engine as engine_module
+import blade_agent.server.app as app_module
 from blade_agent.server.app import create_app
 from blade_agent.server.routes import frontend_config
 
@@ -16,7 +15,6 @@ def _make_app(tmp_path: Path, monkeypatch) -> TestClient:
     skills = tmp_path / "skills"
     workspace.mkdir(exist_ok=True)
     skills.mkdir(exist_ok=True)
-    monkeypatch.setattr(engine_module, "check_llm_startup", lambda profile: None)
     app = create_app(workspace=workspace, skills_path=skills)
     return TestClient(app)
 
@@ -160,17 +158,34 @@ def test_frontend_dist_serves_assets_and_spa_fallback(
     missing_api = client.get("/api/not-found")
     assert missing_api.status_code == 404
 
-
-def test_create_app_fails_when_llm_check_fails(tmp_path: Path, monkeypatch) -> None:
+def test_create_app_initializes_host_engine(tmp_path: Path, monkeypatch) -> None:
     workspace = tmp_path / "workspace"
     skills = tmp_path / "skills"
     workspace.mkdir(exist_ok=True)
     skills.mkdir(exist_ok=True)
 
-    def _raise(profile) -> None:
-        raise RuntimeError("LLM自检失败")
+    app = create_app(workspace=workspace, skills_path=skills)
 
-    monkeypatch.setattr(engine_module, "check_llm_startup", _raise)
+    assert app is not None
 
-    with pytest.raises(RuntimeError, match="LLM自检失败"):
-        create_app(workspace=workspace, skills_path=skills)
+
+def test_create_app_resolves_default_paths_from_repo_root(monkeypatch) -> None:
+    captured: dict[str, Path] = {}
+    repo_root = Path(__file__).resolve().parents[1]
+
+    monkeypatch.chdir(repo_root / "web")
+    monkeypatch.delenv("WORKSPACE_PATH", raising=False)
+    monkeypatch.delenv("SKILLS_PATH", raising=False)
+    monkeypatch.setattr(
+        app_module,
+        "init_deps",
+        lambda workspace, skills_path: captured.update(
+            {"workspace": workspace, "skills_path": skills_path}
+        ),
+    )
+
+    app = create_app()
+
+    assert app is not None
+    assert captured["workspace"] == repo_root / "workspace"
+    assert captured["skills_path"] == repo_root / "agent_env" / "skills"

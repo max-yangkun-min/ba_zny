@@ -1,0 +1,53 @@
+export interface ContentBlock {
+  type:
+    | "text"
+    | "thinking"
+    | "tool_use"
+    | "tool_result"
+    | "system_notification"
+    | "planning_enter"
+    | "planning_exit"
+    | "plan_status"
+    | "ask_user_answer"
+  content: unknown
+  tool_call_id?: string | null
+  tool_name?: string | null
+  display_name?: string | null
+}
+
+export interface ToolCallProjection {
+  id: string
+  tool_name: string
+  display_name: string
+  arguments: string
+  status: "pending" | "done" | "error" | "cancelled" | string
+  result?: string | null
+}
+
+export interface TurnProjection {
+  id: string
+  sequence: number
+  turn_id: string
+  loop_id: string
+  role: "user" | "assistant" | "system"
+  status: "streaming" | "completed" | "paused" | "failed" | "interrupted"
+  blocks: ContentBlock[]
+  tool_calls: ToolCallProjection[]
+  model?: string | null
+  usage?: Record<string, unknown> | null
+  duration_ms?: number
+}
+
+export interface PatchEnvelope {
+  sequence: number
+  turn_id: string
+  loop_id: string
+  patch_type: string
+  data: {
+    turn?: TurnProjection
+    workspace_changed?: {
+      tool_call_id?: string
+      tool_name?: string
+    }
+  }
+}

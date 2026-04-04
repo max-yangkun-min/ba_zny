@@ -9,6 +9,12 @@ export type {
   ImageUrlContentPart,
 } from "../schemas/message"
 export type {
+  ContentBlock,
+  PatchEnvelope,
+  ToolCallProjection,
+  TurnProjection,
+} from "../schemas/projection"
+export type {
   ContentDelta,
   ToolCallCreated,
   ToolResultDone,

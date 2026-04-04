@@ -56,7 +56,6 @@ export function PlanVisualization({
   const showAskQuestion =
     latestAskQuestion &&
     isWaitingForInput &&
-    !isStreaming &&
     data.lastPauseTool === "AskUserQuestion" &&
     onAnswer
 
@@ -182,6 +181,10 @@ export function PlanVisualization({
             {viewIdx === 2 &&
               (data.plan != null ? (
                 <PlanTree root={data.plan.root} notes={data.plan.notes} active />
+              ) : data.parseError ? (
+                <div className="flex min-h-[240px] items-center justify-center rounded-xl border border-[hsl(var(--destructive)/0.35)] bg-[hsl(var(--destructive)/0.08)] px-6 text-sm text-[hsl(var(--destructive))]">
+                  {data.parseError}
+                </div>
               ) : data.hasPlanContent ? (
                 <div className="flex min-h-[240px] items-center justify-center rounded-xl border border-dashed border-[hsl(var(--border))] bg-[hsl(var(--card)/0.3)] px-6 text-sm text-[hsl(var(--muted-foreground))]">
                   计划解析中...

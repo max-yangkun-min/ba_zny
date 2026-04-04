@@ -1,5 +1,12 @@
 import { useConfigStore } from "@/stores/config-store"
-import { initSocket, setBaseUrl, setSocketBaseUrl, useAuthStore } from "@agent/core"
+import { useEditorStore } from "@/stores/editor-store"
+import {
+  initSocket,
+  setBaseUrl,
+  setOnWorkspaceFilesChanged,
+  setSocketBaseUrl,
+  useAuthStore,
+} from "@agent/core"
 import "@agent/core/cards/register"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { StrictMode } from "react"
@@ -26,6 +33,9 @@ function resolveBackendUrl(configBackendUrl: string) {
 
 let currentBackendUrl = resolveBackendUrl(useConfigStore.getState().backendUrl)
 setBaseUrl(currentBackendUrl)
+setOnWorkspaceFilesChanged(({ filePath, sessionId }) => {
+  void useEditorStore.getState().refreshFiles(sessionId, filePath ? [filePath] : undefined)
+})
 
 // Wait for WebDAV config to resolve before checking auth,
 // so checkAuth hits the correct backend URL.

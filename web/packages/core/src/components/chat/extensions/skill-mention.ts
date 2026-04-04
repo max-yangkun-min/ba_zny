@@ -2,12 +2,12 @@ import Mention from "@tiptap/extension-mention"
 import { PluginKey } from "@tiptap/pm/state"
 
 export interface SkillMentionAttrs {
-  name: string
+  skillId: string
   description: string
 }
 
 export interface SkillSuggestionItem {
-  name: string
+  skillId: string
   description: string
   local?: boolean
 }
@@ -15,7 +15,7 @@ export interface SkillSuggestionItem {
 export const skillMentionSuggestionKey = new PluginKey("skillMentionSuggestion")
 
 function getSkillMentionName(attrs: Partial<SkillMentionAttrs>) {
-  return attrs.name || ""
+  return attrs.skillId || ""
 }
 
 export const SkillMention = Mention.extend({
@@ -43,7 +43,7 @@ export const SkillMention = Mention.extend({
         {
           ...(options.HTMLAttributes ?? {}),
           class: "skill-mention-pill",
-          "data-name": node.attrs.name,
+          "data-skill-id": node.attrs.skillId,
           "data-description": node.attrs.description,
         },
         getSkillMentionName(node.attrs),
@@ -53,10 +53,12 @@ export const SkillMention = Mention.extend({
 
   addAttributes() {
     return {
-      name: {
+      skillId: {
         default: "",
-        parseHTML: (element: HTMLElement) => element.getAttribute("data-name") || "",
-        renderHTML: (attributes: SkillMentionAttrs) => ({ "data-name": attributes.name }),
+        parseHTML: (element: HTMLElement) => element.getAttribute("data-skill-id") || "",
+        renderHTML: (attributes: SkillMentionAttrs) => ({
+          "data-skill-id": attributes.skillId,
+        }),
       },
       description: {
         default: "",

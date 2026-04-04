@@ -5,6 +5,7 @@ description = "Blade Agent - A modular AI agent framework"
 requires-python = ">=3.12"
 dependencies = [
     "blade-agent-core[pdf]",
+    "blade-agent-host",
     "blade-agent-tui",
     "blade-agent-server",
     "ecdsa>=0.19.1",
@@ -12,11 +13,12 @@ dependencies = [
 
 [tool.uv.sources]
 blade-agent-core = { workspace = true }
+blade-agent-host = { workspace = true }
 blade-agent-tui = { workspace = true }
 blade-agent-server = { workspace = true }
 
 [tool.uv.workspace]
-members = ["core", "tui", "server"]
+members = ["core", "host", "tui", "server"]
 
 [dependency-groups]
 dev = [
@@ -28,7 +30,7 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
-pythonpath = ["core/src", "tui/src", "server/src"]
+pythonpath = ["core/src", "host/src", "tui/src", "server/src"]
 markers = [
     "asyncio: async tests",
     "docker: tests requiring a local Docker daemon and sandbox images",
@@ -36,4 +38,4 @@ markers = [
 ]
 
 [tool.ruff]
-src = ["core/src", "tui/src", "server/src"]
+src = ["core/src", "host/src", "tui/src", "server/src"]

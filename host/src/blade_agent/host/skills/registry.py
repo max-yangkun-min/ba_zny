@@ -1,0 +1,755 @@
+"""Skill registry with local/remote/session discovery."""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import quote
+
+import httpx
+import yaml
+
+from ..llm.config import get_ssl_verify
+from .info import read_skill_id
+
+logger = logging.getLogger(__name__)
+
+SKILL_REGISTRY_URL = os.environ.get("SKILL_REGISTRY_URL", "http://localhost:8765")
+_DISK_SEP = "____"
+_AUTO_SKILL_SEARCH_RESULT_LIMIT = 5
+_AUTO_SKILL_SEARCH_MIN_LENGTH = 18
+_AUTO_SKILL_SEARCH_SKIP_SHORT_LENGTH = 8
+_AUTO_SKILL_SEARCH_KEYWORDS = (
+    "如何",
+    "怎么",
+    "为什么",
+    "帮我",
+    "请帮",
+    "修复",
+    "排查",
+    "实现",
+    "设计",
+    "分析",
+    "搜索",
+    "查找",
+    "技能",
+    "skill",
+    "报错",
+    "错误",
+    "问题",
+    "安装",
+    "配置",
+    "代码",
+    "review",
+    "评审",
+    "重构",
+    "优化",
+)
+_AUTO_SKILL_SEARCH_SKIP_RE = re.compile(
+    r"^\s*(?:"
+    r"你好|您好|嗨|哈喽|在吗|"
+    r"hi|hello|hey|"
+    r"好的|好|ok|okay|收到|明白|嗯|哦|行|可以|"
+    r"继续|继续吧|接着|继续一下|"
+    r"谢谢|多谢|thanks?|thx"
+    r")[\s!！?？~。,.，、]*$",
+    re.IGNORECASE,
+)
+
+
+def canonical_to_disk(canonical_id: str) -> str:
+    return canonical_id.replace("/", _DISK_SEP, 1)
+
+
+def disk_to_canonical(dir_name: str) -> str:
+    if _DISK_SEP in dir_name:
+        return dir_name.replace(_DISK_SEP, "/", 1)
+    return dir_name
+
+
+@dataclass(slots=True)
+class SkillMeta:
+    skill_id: str = ""
+    display_name: str = ""
+    dir_name: str = ""
+    description: str = ""
+    md_path: str = ""
+    local: bool = True
+    sandbox_type: str = "default"
+    agent: str = ""
+    _parsed_name: str = ""
+
+    def aliases(self) -> tuple[str, ...]:
+        seen: set[str] = set()
+        ordered: list[str] = []
+        for value in (self.skill_id, self.dir_name, self.display_name, self._parsed_name):
+            if not value or value in seen:
+                continue
+            seen.add(value)
+            ordered.append(value)
+        return tuple(ordered)
+
+
+def _parse_frontmatter(text: str) -> dict[str, str]:
+    try:
+        data = yaml.safe_load(text) or {}
+    except Exception:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+
+    result: dict[str, str] = {}
+    for key, value in data.items():
+        if key == "sandbox" and isinstance(value, dict):
+            sandbox_type = value.get("type")
+            if sandbox_type is not None:
+                result["sandbox.type"] = str(sandbox_type)
+            continue
+        if value is not None:
+            result[str(key)] = str(value)
+    return result
+
+
+def _extract_skill_attrs_from_content(
+    content: str,
+    fallback_name: str = "",
+) -> tuple[str, str, str, str]:
+    fm_match = re.match(r"^---\n(.*?)\n---\n", content, re.DOTALL)
+    if not fm_match:
+        return fallback_name, "", "default", ""
+    frontmatter = _parse_frontmatter(fm_match.group(1))
+    name = str(frontmatter.get("name", fallback_name)).strip()
+    description = str(frontmatter.get("description", "")).strip()
+    sandbox_type = (
+        str(frontmatter.get("sandbox.type", frontmatter.get("sandbox_type", "default"))).strip()
+        or "default"
+    )
+    agent = str(frontmatter.get("agent", "")).strip()
+    return name, description, sandbox_type, agent
+
+
+def _extract_skill_meta_from_content(content: str, fallback_name: str = "") -> tuple[str, str]:
+    name, description, _, _ = _extract_skill_attrs_from_content(content, fallback_name)
+    return name, description
+
+
+def _extract_message_text(message: object) -> str:
+    if isinstance(message, str):
+        return message.strip()
+    if isinstance(message, list):
+        parts: list[str] = []
+        for item in message:
+            if not isinstance(item, dict) or item.get("type") != "text":
+                continue
+            text = item.get("text")
+            if isinstance(text, str) and text.strip():
+                parts.append(text.strip())
+        return "\n".join(parts).strip()
+    return str(message).strip()
+
+
+def _query_fragments(query: str) -> set[str]:
+    normalized = re.sub(r"\s+", "", query.lower())
+    fragments: set[str] = {
+        token
+        for token in re.findall(r"[a-z0-9]+", normalized)
+        if len(token) >= 2
+    }
+    for chunk in re.findall(r"[\u4e00-\u9fff]+", normalized):
+        if len(chunk) >= 2:
+            fragments.add(chunk)
+        max_size = min(4, len(chunk))
+        for size in range(2, max_size + 1):
+            for index in range(len(chunk) - size + 1):
+                fragments.add(chunk[index : index + size])
+    return fragments
+
+
+def _matches_query(query: str, *texts: str) -> bool:
+    lowered_texts = [text.lower() for text in texts if text]
+    query_lower = query.lower()
+    if any(query_lower in text or text in query_lower for text in lowered_texts):
+        return True
+    fragments = _query_fragments(query)
+    return any(fragment in text for fragment in fragments for text in lowered_texts)
+
+
+def should_auto_search(message: object) -> bool:
+    text = _extract_message_text(message)
+    if not text:
+        return False
+
+    normalized = re.sub(r"\s+", " ", text).strip()
+    if not normalized or normalized.startswith("/"):
+        return False
+    if _AUTO_SKILL_SEARCH_SKIP_RE.fullmatch(normalized):
+        return False
+    if len(normalized) < _AUTO_SKILL_SEARCH_SKIP_SHORT_LENGTH:
+        return False
+
+    lowered = normalized.lower()
+    if any(keyword in lowered for keyword in _AUTO_SKILL_SEARCH_KEYWORDS):
+        return True
+    if ("?" in normalized or "？" in normalized) and len(normalized) >= 6:
+        return True
+    return len(normalized) >= _AUTO_SKILL_SEARCH_MIN_LENGTH
+
+
+class SkillRegistry:
+    """Discover local skills and bridge remote registry lookup."""
+
+    _DEFAULT_ORG = "default"
+    _MAX_TREE_DEPTH = 6
+
+    def __init__(
+        self,
+        skills_path: Path | None = None,
+        *,
+        registry_url: str | None = None,
+    ) -> None:
+        self._skills_path = skills_path
+        self._registry_url = registry_url if registry_url is not None else SKILL_REGISTRY_URL
+        self._skills: dict[str, SkillMeta] = {}
+        self._body_cache: dict[str, str] = {}
+        if skills_path:
+            self._scan(skills_path)
+
+    def _scan(self, root: Path) -> None:
+        def register(alias: str, meta: SkillMeta, *, conflict_label: str) -> None:
+            if not alias:
+                return
+            existing = self._skills.get(alias)
+            if existing is not None and id(existing) != id(meta):
+                logger.warning(
+                    "%s conflict: '%s' from %s overwrites %s",
+                    conflict_label,
+                    alias,
+                    md_file,
+                    existing.md_path,
+                )
+            self._skills[alias] = meta
+
+        for md_file in sorted(root.rglob("*.md")):
+            rel = md_file.relative_to(root)
+            parts = rel.parts
+            if "versions" in parts:
+                idx = parts.index("versions")
+                dir_name = str(Path(*parts[:idx])) if idx > 0 else md_file.parent.name
+            elif "commands" in parts:
+                idx = parts.index("commands")
+                dir_name = str(Path(*parts[idx : len(parts) - 1]))
+            else:
+                dir_name = md_file.parent.name
+            content = md_file.read_text(encoding="utf-8")
+            if md_file.name not in {"SKILL.md", "COMMAND.md"}:
+                parsed_name, description, sandbox_type, agent = _extract_skill_attrs_from_content(content)
+                if not parsed_name:
+                    continue
+            else:
+                parsed_name, description, sandbox_type, agent = _extract_skill_attrs_from_content(
+                    content,
+                    dir_name,
+                )
+            skill_id = disk_to_canonical(dir_name)
+            meta = SkillMeta(
+                skill_id=skill_id,
+                display_name=parsed_name if parsed_name and parsed_name != skill_id else "",
+                dir_name=dir_name,
+                description=description,
+                md_path=str(md_file),
+                sandbox_type=sandbox_type,
+                agent=agent,
+                _parsed_name=parsed_name or "",
+            )
+            for alias, label in (
+                (skill_id, "Skill ID"),
+                (dir_name, "Skill alias"),
+                (meta.display_name, "Skill display name"),
+                (meta._parsed_name, "Skill parsed name"),
+            ):
+                register(alias, meta, conflict_label=label)
+
+    @property
+    def count(self) -> int:
+        return len({id(meta) for meta in self._skills.values()})
+
+    def _id_candidates(self, skill_name: str) -> list[str]:
+        candidates = [skill_name]
+        if "/" not in skill_name:
+            candidates.append(f"{self._DEFAULT_ORG}/{skill_name}")
+        return candidates
+
+    def _resolve_name(self, name: str) -> str | None:
+        if name in self._skills:
+            return name
+        canonical = disk_to_canonical(name)
+        if canonical != name and canonical in self._skills:
+            return canonical
+        disk_name = canonical_to_disk(name)
+        if disk_name != name and disk_name in self._skills:
+            return disk_name
+        for candidate in self._id_candidates(name):
+            if candidate in self._skills:
+                return candidate
+        return None
+
+    def has(self, name: str) -> bool:
+        return self._resolve_name(name) is not None
+
+    def get(self, name: str) -> SkillMeta:
+        resolved = self._resolve_name(name)
+        if resolved is None:
+            raise KeyError(f"Skill '{name}' not found. Available: {self.names()}")
+        return self._skills[resolved]
+
+    def all_unique(self) -> list[SkillMeta]:
+        seen: set[int] = set()
+        result: list[SkillMeta] = []
+        for meta in self._skills.values():
+            if id(meta) in seen:
+                continue
+            seen.add(id(meta))
+            result.append(meta)
+        return result
+
+    def names(self) -> list[str]:
+        return [meta.skill_id for meta in self.all_unique()]
+
+    def get_content(self, name: str) -> str:
+        meta = self.get(name)
+        return Path(meta.md_path).read_text(encoding="utf-8")
+
+    def get_body(self, name: str, *, prefetched_content: str | None = None) -> str:
+        if name in self._body_cache:
+            return self._body_cache[name]
+
+        content = prefetched_content
+        if content is None:
+            if self.has(name):
+                content = self.get_content(name)
+            else:
+                content = self.fetch_remote_content(name)
+        if content is None:
+            raise KeyError(f"Skill '{name}' not found locally or remotely")
+        fm_match = re.match(r"^---\n.*?\n---\n?(.*)", content, re.DOTALL)
+        body = fm_match.group(1).strip() if fm_match else content
+        self._body_cache[name] = body
+        return body
+
+    def referenced_skills(self, skill_name: str) -> list[str]:
+        try:
+            body = self.get_body(skill_name)
+        except KeyError:
+            return []
+        seen: set[str] = set()
+        referenced: list[str] = []
+        for meta in self.all_unique():
+            if meta.skill_id == skill_name:
+                continue
+            if not any(f"[[{alias}]]" in body for alias in meta.aliases()):
+                continue
+            if meta.skill_id in seen:
+                continue
+            seen.add(meta.skill_id)
+            referenced.append(meta.skill_id)
+        return referenced
+
+    def _extract_refs(self, body: str) -> list[str]:
+        seen: set[str] = set()
+        result: list[str] = []
+        for match in re.finditer(r"\[\[([^\]]+)\]\]", body):
+            name = match.group(1)
+            if name not in seen:
+                seen.add(name)
+                result.append(name)
+        return result
+
+    def _extract_namespace(self, skill_name: str) -> str:
+        idx = skill_name.rfind("/")
+        return skill_name[: idx + 1] if idx >= 0 else ""
+
+    def _resolve_body(self, name: str, *, namespace: str) -> str | None:
+        candidates = [f"{namespace}{name}"] if namespace else []
+        candidates.append(name)
+        for candidate in candidates:
+            if candidate in self._body_cache:
+                return self._body_cache[candidate]
+            try:
+                return self.get_body(candidate)
+            except KeyError:
+                continue
+        return None
+
+    def _resolve_ref_skill_id(self, name: str, *, namespace: str) -> str:
+        candidates = [f"{namespace}{name}"] if namespace else []
+        candidates.append(name)
+        for candidate in candidates:
+            resolved = self._resolve_name(candidate)
+            if resolved is None:
+                continue
+            return self._skills[resolved].skill_id
+        return name
+
+    def _build_tree_recursive(
+        self,
+        refs: list[str],
+        prefix: str,
+        ancestors: set[str],
+        expanded: set[str],
+        lines: list[str],
+        *,
+        depth: int,
+        namespace: str,
+    ) -> None:
+        if depth > self._MAX_TREE_DEPTH:
+            return
+        index = 0
+        for name in refs:
+            resolved_skill_id = self._resolve_ref_skill_id(name, namespace=namespace)
+            if resolved_skill_id in ancestors:
+                index += 1
+                num = f"{prefix}{index}" if prefix else str(index)
+                lines.append(f"{num} {resolved_skill_id} (循环引用)")
+                continue
+            if resolved_skill_id in expanded:
+                index += 1
+                num = f"{prefix}{index}" if prefix else str(index)
+                lines.append(f"{num} {resolved_skill_id} (已展开)")
+                continue
+            child_body = self._resolve_body(name, namespace=namespace)
+            if child_body is None:
+                continue
+            index += 1
+            num = f"{prefix}{index}" if prefix else str(index)
+            lines.append(f"{num} {resolved_skill_id}")
+            expanded.add(resolved_skill_id)
+            child_refs = [
+                ref
+                for ref in self._extract_refs(child_body)
+                if self._resolve_ref_skill_id(ref, namespace=namespace) != resolved_skill_id
+            ]
+            if child_refs:
+                self._build_tree_recursive(
+                    child_refs,
+                    f"{num}.",
+                    ancestors | {resolved_skill_id},
+                    expanded,
+                    lines,
+                    depth=depth + 1,
+                    namespace=namespace,
+                )
+
+    def build_skill_tree(self, skill_name: str) -> str | None:
+        try:
+            body = self.get_body(skill_name)
+        except KeyError:
+            return None
+        refs = self._extract_refs(body)
+        if not refs:
+            return None
+        lines: list[str] = []
+        self._build_tree_recursive(
+            refs,
+            "",
+            set(),
+            set(),
+            lines,
+            depth=1,
+            namespace=self._extract_namespace(skill_name),
+        )
+        return "\n".join(lines) if lines else None
+
+    def metadata_xml(self, only: list[str] | None = None) -> str:
+        lines = ["<available_skills>"]
+        for info in self.all_unique():
+            skill_id = info.skill_id
+            if only and skill_id not in only:
+                continue
+            lines.append("  <skill>")
+            lines.append(f"    <name>{skill_id}</name>")
+            lines.append(f"    <description>{info.description}</description>")
+            lines.append("  </skill>")
+        lines.append("</available_skills>")
+        return "\n".join(lines)
+
+    def check_remote(self) -> tuple[bool, int]:
+        if not self._registry_url:
+            return False, 0
+        try:
+            response = httpx.get(
+                f"{self._registry_url}/health",
+                timeout=3,
+                verify=get_ssl_verify(),
+            )
+            response.raise_for_status()
+            data = response.json()
+            return True, int(data.get("skill_count", 0))
+        except Exception:
+            return False, 0
+
+    def get_session_skills(self, session_dir: Path | None) -> list[SkillMeta]:
+        if session_dir is None:
+            return []
+        skills_dir = session_dir / ".agent" / "skills"
+        if not skills_dir.exists():
+            return []
+
+        skills: list[SkillMeta] = []
+        for dir_path in sorted(entry for entry in skills_dir.iterdir() if entry.is_dir()):
+            md_path = None
+            for candidate_name in ("SKILL.md", "COMMAND.md"):
+                candidate = dir_path / candidate_name
+                if candidate.exists():
+                    md_path = candidate
+                    break
+            if md_path is None:
+                continue
+            content = md_path.read_text(encoding="utf-8")
+            name, description, sandbox_type, agent = _extract_skill_attrs_from_content(
+                content,
+                fallback_name=disk_to_canonical(dir_path.name),
+            )
+            skill_id = read_skill_id(dir_path) or disk_to_canonical(dir_path.name)
+            skills.append(
+                SkillMeta(
+                    skill_id=skill_id,
+                    display_name=name if name and name != skill_id else "",
+                    dir_name=dir_path.name,
+                    description=description,
+                    md_path=str(md_path),
+                    sandbox_type=sandbox_type,
+                    agent=agent,
+                    _parsed_name=name or "",
+                )
+            )
+        return skills
+
+    def search(
+        self,
+        query: str,
+        top_k: int = 10,
+        *,
+        session_dir: Path | None = None,
+    ) -> list[SkillMeta]:
+        seen: set[str] = set()
+        results: list[SkillMeta] = []
+        for session_skill in self.get_session_skills(session_dir):
+            key = session_skill.skill_id
+            if key in seen:
+                continue
+            if _matches_query(
+                query,
+                session_skill.skill_id,
+                session_skill.display_name,
+                session_skill._parsed_name,
+                session_skill.description,
+            ):
+                seen.add(key)
+                results.append(session_skill)
+
+        for local_skill in self.all_unique():
+            key = local_skill.skill_id
+            if key in seen:
+                continue
+            if _matches_query(
+                query,
+                local_skill.skill_id,
+                local_skill.display_name,
+                local_skill._parsed_name,
+                local_skill.description,
+            ):
+                seen.add(key)
+                results.append(local_skill)
+
+        if self._registry_url:
+            try:
+                response = httpx.get(
+                    f"{self._registry_url}/skills/search",
+                    params={"q": query, "limit": top_k + 10},
+                    timeout=20,
+                    verify=get_ssl_verify(),
+                )
+                response.raise_for_status()
+                for item in response.json().get("results", []):
+                    skill_id = item.get("id", item.get("name", ""))
+                    if not skill_id or skill_id in seen:
+                        continue
+                    seen.add(skill_id)
+                    results.append(
+                        SkillMeta(
+                            skill_id=skill_id,
+                            display_name=str(
+                                item.get("display_name") or item.get("title") or ""
+                            ).strip(),
+                            dir_name=skill_id,
+                            description=item.get("description", ""),
+                            md_path="",
+                            local=False,
+                            _parsed_name=str(item.get("name", "")).strip(),
+                        )
+                    )
+            except Exception as exc:
+                logger.warning("Registry search failed: %s", exc)
+        return results[:top_k]
+
+    def auto_search(
+        self,
+        message: object,
+        *,
+        session_dir: Path | None = None,
+        top_k: int = _AUTO_SKILL_SEARCH_RESULT_LIMIT,
+    ) -> list[SkillMeta]:
+        if not should_auto_search(message):
+            return []
+        return self.search(
+            _extract_message_text(message),
+            top_k=top_k,
+            session_dir=session_dir,
+        )
+
+    def fetch_remote_content(self, remote_id: str) -> str | None:
+        if not self._registry_url:
+            return None
+        for candidate in self._id_candidates(remote_id):
+            try:
+                encoded_path = quote(candidate, safe="/")
+                response = httpx.get(
+                    f"{self._registry_url}/skills/{encoded_path}",
+                    timeout=10,
+                    verify=get_ssl_verify(),
+                )
+                response.raise_for_status()
+                return response.json().get("content")
+            except Exception as exc:
+                logger.debug("fetch_remote_content '%s': %s", candidate, exc)
+        logger.warning("Failed to fetch skill '%s'", remote_id)
+        return None
+
+    def download_skill(self, skill_name: str, dest_dir: Path) -> SkillMeta | None:
+        if not self._registry_url:
+            return None
+        try:
+            import io
+            import zipfile
+
+            response = None
+            for candidate in self._id_candidates(skill_name):
+                try:
+                    encoded_path = quote(candidate, safe="/")
+                    response = httpx.get(
+                        f"{self._registry_url}/skills/{encoded_path}/download",
+                        timeout=30,
+                        verify=get_ssl_verify(),
+                    )
+                    response.raise_for_status()
+                    break
+                except Exception:
+                    response = None
+            if response is None:
+                raise RuntimeError(f"Download failed for all candidates of '{skill_name}'")
+
+            flat_name = canonical_to_disk(skill_name)
+            extract_dir = dest_dir / f".tmp_{flat_name}"
+            extract_dir.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(io.BytesIO(response.content)) as zf:
+                for member in zf.namelist():
+                    target = (extract_dir / member).resolve()
+                    if not target.is_relative_to(extract_dir.resolve()):
+                        raise ValueError(f"Zip path traversal: {member}")
+                zf.extractall(extract_dir)
+
+            md_path: Path | None = None
+            for md_name in ("SKILL.md", "COMMAND.md"):
+                for candidate in extract_dir.rglob(md_name):
+                    md_path = candidate
+                    break
+                if md_path:
+                    break
+            if md_path is None:
+                logger.warning("Downloaded skill '%s' has no SKILL.md/COMMAND.md", skill_name)
+                return None
+
+            canonical_dir = dest_dir / flat_name
+            if canonical_dir.exists():
+                shutil.rmtree(canonical_dir)
+            shutil.move(str(md_path.parent), str(canonical_dir))
+            shutil.rmtree(extract_dir, ignore_errors=True)
+
+            final_md = canonical_dir / md_path.name
+            content = final_md.read_text(encoding="utf-8")
+            parsed_name, description, sandbox_type, agent = _extract_skill_attrs_from_content(
+                content,
+                skill_name,
+            )
+            return SkillMeta(
+                skill_id=disk_to_canonical(flat_name),
+                display_name=(
+                    parsed_name
+                    if parsed_name and parsed_name != disk_to_canonical(flat_name)
+                    else ""
+                ),
+                dir_name=flat_name,
+                description=description,
+                md_path=str(final_md),
+                local=False,
+                sandbox_type=sandbox_type,
+                agent=agent,
+                _parsed_name=parsed_name or "",
+            )
+        except Exception as exc:
+            logger.warning("Failed to download skill '%s': %s", skill_name, exc)
+            return None
+
+    def resolve_skill(self, skill_name: str, dest_dir: Path) -> SkillMeta | None:
+        flat_name = canonical_to_disk(skill_name)
+        for candidate_dir_name in dict.fromkeys([flat_name, skill_name.replace("/", "__")]):
+            dest_skill_dir = dest_dir / candidate_dir_name
+            for md_name in ("SKILL.md", "COMMAND.md"):
+                dest_md = dest_skill_dir / md_name
+                if dest_md.exists():
+                    content = dest_md.read_text(encoding="utf-8")
+                    parsed_name, description, sandbox_type, agent = _extract_skill_attrs_from_content(
+                        content,
+                        skill_name,
+                    )
+                    resolved_skill_id = read_skill_id(dest_skill_dir) or disk_to_canonical(
+                        candidate_dir_name
+                    )
+                    return SkillMeta(
+                        skill_id=resolved_skill_id,
+                        display_name=(
+                            parsed_name
+                            if parsed_name and parsed_name != resolved_skill_id
+                            else ""
+                        ),
+                        dir_name=candidate_dir_name,
+                        description=description,
+                        md_path=str(dest_md),
+                        sandbox_type=sandbox_type,
+                        agent=agent,
+                        _parsed_name=parsed_name or "",
+                    )
+
+        if self.has(skill_name) and self._skills_path:
+            meta = self.get(skill_name)
+            src_dir = self._skills_path / meta.dir_name
+            if src_dir.is_dir():
+                dest_skill_dir = dest_dir / flat_name
+                shutil.copytree(src_dir, dest_skill_dir, dirs_exist_ok=True)
+                dest_md_path = dest_skill_dir / Path(meta.md_path).relative_to(src_dir)
+                return SkillMeta(
+                    skill_id=meta.skill_id or disk_to_canonical(flat_name),
+                    display_name=meta.display_name,
+                    dir_name=flat_name,
+                    description=meta.description,
+                    md_path=str(dest_md_path),
+                    sandbox_type=meta.sandbox_type,
+                    agent=meta.agent,
+                    _parsed_name=meta._parsed_name,
+                )
+
+        return self.download_skill(skill_name, dest_dir)

@@ -1,0 +1,127 @@
+from __future__ import annotations
+
+import io
+import zipfile
+from pathlib import Path
+from typing import Any
+
+from blade_agent.host.skills import SkillRegistry, canonical_to_disk, get_skill_metadata_with_resources
+
+
+def _write_skill_doc(skills_dir: Path, dir_name: str, title: str, description: str) -> None:
+    skill_dir = skills_dir / dir_name
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    (skill_dir / "SKILL.md").write_text(
+        f"---\nname: {title}\ndescription: {description}\n---\nbody\n",
+        encoding="utf-8",
+    )
+
+
+def test_skill_registry_search_prefers_session_then_builtin(tmp_path: Path) -> None:
+    builtin_dir = tmp_path / "builtin"
+    session_dir = tmp_path / "session"
+    _write_skill_doc(builtin_dir, "builtin____ops", "builtin/ops", "内置运维技能")
+    _write_skill_doc(session_dir / ".agent" / "skills", "session____ops", "session/ops", "会话运维技能")
+    registry = SkillRegistry(builtin_dir, registry_url="")
+
+    results = registry.search("运维", session_dir=session_dir)
+
+    assert [item.skill_id for item in results[:2]] == ["session/ops", "builtin/ops"]
+
+
+def test_skill_registry_resolve_skill_checks_session_then_builtin_then_remote(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    builtin_dir = tmp_path / "builtin"
+    dest_dir = tmp_path / "session" / ".agent" / "skills"
+    _write_skill_doc(builtin_dir, "builtin____ops", "builtin/ops", "内置技能")
+    registry = SkillRegistry(builtin_dir, registry_url="https://skills.example")
+
+    existing_dir = dest_dir / canonical_to_disk("custom/ops")
+    _write_skill_doc(dest_dir, existing_dir.name, "custom/ops", "会话技能")
+    resolved_existing = registry.resolve_skill("custom/ops", dest_dir)
+    assert resolved_existing is not None
+    assert resolved_existing.skill_id == "custom/ops"
+
+    resolved_builtin = registry.resolve_skill("builtin/ops", dest_dir)
+    assert resolved_builtin is not None
+    assert (dest_dir / canonical_to_disk("builtin/ops") / "SKILL.md").exists()
+
+    class FakeResponse:
+        def __init__(self, *, content: bytes) -> None:
+            self.content = content
+
+        def raise_for_status(self) -> None:
+            return None
+
+    def fake_httpx_get(url: str, *args: Any, **kwargs: Any) -> FakeResponse:
+        assert url.endswith("/skills/remote/ops/download")
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as zf:
+            zf.writestr(
+                "remote____ops/SKILL.md",
+                "---\nname: remote/ops\ndescription: 远程技能\n---\nbody\n",
+            )
+        return FakeResponse(content=buffer.getvalue())
+
+    monkeypatch.setattr("blade_agent.host.skills.registry.httpx.get", fake_httpx_get)
+    resolved_remote = registry.resolve_skill("remote/ops", dest_dir)
+
+    assert resolved_remote is not None
+    assert resolved_remote.skill_id == "remote/ops"
+    assert (dest_dir / canonical_to_disk("remote/ops") / "SKILL.md").exists()
+
+
+def test_skill_registry_auto_search_and_session_skill_listing(tmp_path: Path) -> None:
+    builtin_dir = tmp_path / "builtin"
+    session_dir = tmp_path / "session"
+    _write_skill_doc(builtin_dir, "builtin____skill-a", "builtin/skill-a", "用于修复代码问题")
+    _write_skill_doc(session_dir / ".agent" / "skills", "session____skill-b", "session/skill-b", "用于会话调试")
+    registry = SkillRegistry(builtin_dir, registry_url="")
+
+    session_skills = registry.get_session_skills(session_dir)
+    auto_results = registry.auto_search("请帮我修复代码里的问题", session_dir=session_dir)
+    skipped = registry.auto_search("你好", session_dir=session_dir)
+
+    assert [item.skill_id for item in session_skills] == ["session/skill-b"]
+    assert [item.skill_id for item in auto_results] == ["builtin/skill-a"]
+    assert skipped == []
+
+
+def test_get_skill_metadata_with_resources_prefers_skill_id_file(tmp_path: Path) -> None:
+    skill_dir = tmp_path / "skill_data"
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: 航母编队多轴反舰饱和打击\ndescription: 说明\n---\nbody\n",
+        encoding="utf-8",
+    )
+    (skill_dir / ".skill_id").write_text(
+        "ships/航母编队多轴反舰饱和打击",
+        encoding="utf-8",
+    )
+
+    metadata = get_skill_metadata_with_resources(skill_dir)
+
+    assert metadata["skill_id"] == "ships/航母编队多轴反舰饱和打击"
+    assert metadata["description"] == "说明"
+    assert metadata["tools_by_skill"] == []
+
+
+def test_get_session_skills_prefers_skill_id_file(tmp_path: Path) -> None:
+    builtin_dir = tmp_path / "builtin"
+    builtin_dir.mkdir(parents=True, exist_ok=True)
+    session_dir = tmp_path / "session"
+    skill_dir = session_dir / ".agent" / "skills" / "legacy-demo"
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: 友好展示名\ndescription: 会话技能\n---\nbody\n",
+        encoding="utf-8",
+    )
+    (skill_dir / ".skill_id").write_text("custom/demo", encoding="utf-8")
+
+    registry = SkillRegistry(builtin_dir, registry_url="")
+    session_skills = registry.get_session_skills(session_dir)
+
+    assert [item.skill_id for item in session_skills] == ["custom/demo"]
+    assert session_skills[0].display_name == "友好展示名"

@@ -19,6 +19,10 @@ interface SkillsLeftPanelProps {
   onCreateSkill: () => void
 }
 
+function skillLabel(skill: SkillSearchResult) {
+  return skill.skill_id
+}
+
 export function SkillsLeftPanel({ selectedSkill, onSelectSkill, onCreateSkill }: SkillsLeftPanelProps) {
   const [, setLocation] = useLocation()
   const setSkillInfo = useSkillCreatorStore((state) => state.setSkillInfo)
@@ -42,12 +46,12 @@ export function SkillsLeftPanel({ selectedSkill, onSelectSkill, onCreateSkill }:
   // Use search results if searching, otherwise use all skills
   const skills = searchQuery.trim() ? searchResults : allSkills
 
-  // Group skills by org (extract from name like "daily/skill_name" -> "daily")
+  // Group skills by org (extract from skill_id like "daily/skill_name" -> "daily")
   const groupedSkills = useMemo(() => {
     if (!skills) return []
     const groups: Record<string, SkillSearchResult[]> = {}
     for (const skill of skills) {
-      const parts = skill.name.split("/")
+      const parts = skillLabel(skill).split("/")
       const org = parts.length > 1 ? parts[0] : "default"
       if (!groups[org]) groups[org] = []
       groups[org].push(skill)
@@ -78,21 +82,22 @@ export function SkillsLeftPanel({ selectedSkill, onSelectSkill, onCreateSkill }:
     e.stopPropagation()
     if (creatingSkill) return
 
-    setCreatingSkill(skill.name)
+    const skillId = skillLabel(skill)
+    setCreatingSkill(skillId)
     try {
       // Create a new session
-      const response = await sessionsApi.createSession(`SKILL Dev: ${skill.name}`)
+      const response = await sessionsApi.createSession(`SKILL Dev: ${skillId}`)
       const sessionId = response.session_id
 
       // Initialize skill_data with the skill content
       await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/init-skill-from-registry`, {
         method: "POST",
-        body: JSON.stringify({ skill_name: skill.name }),
+        body: JSON.stringify({ skill_id: skillId }),
       })
 
       // Store skill info for initial message
       setSkillInfo(sessionId, {
-        name: skill.name,
+        skillId,
         description: skill.description,
       })
 
@@ -175,14 +180,12 @@ export function SkillsLeftPanel({ selectedSkill, onSelectSkill, onCreateSkill }:
               {expandedGroups.has(group.org) && (
                 <div className="ml-4 space-y-0.5">
                   {group.skills.map((skill) => {
-                    const displayName = skill.name.includes("/")
-                      ? skill.name.split("/").slice(1).join("/")
-                      : skill.name
-                    const isSelected = selectedSkill === skill.name
-                    const isCreating = creatingSkill === skill.name
+                    const displayName = skillLabel(skill)
+                    const isSelected = selectedSkill === displayName
+                    const isCreating = creatingSkill === displayName
                     return (
                       <div
-                        key={skill.name}
+                        key={displayName}
                         className={`group flex w-full items-center gap-2 px-2 py-1.5 rounded text-left transition-colors ${
                           isSelected
                             ? "bg-[hsl(var(--studio-primary))] text-[hsl(var(--studio-primary-fg))]"
@@ -191,7 +194,7 @@ export function SkillsLeftPanel({ selectedSkill, onSelectSkill, onCreateSkill }:
                       >
                         <button
                           type="button"
-                          onClick={() => onSelectSkill(skill.name)}
+                          onClick={() => onSelectSkill(displayName)}
                           className="flex flex-1 items-center gap-2 min-w-0"
                         >
                           <FileText size={14} className={isSelected ? "" : "text-[hsl(var(--muted-foreground))]"} />

@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 import mimetypes
+from pathlib import Path
+from typing import Any
 from typing import Literal
 
-from typing import Any
-
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse, PlainTextResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
+from blade_agent.host.sessions import SessionInfo
 from blade_agent.server.deps import (
     get_current_user_id,
     get_current_user_id_with_query_token,
@@ -29,6 +29,18 @@ EXCEL_MIME_TYPES = {
     "application/vnd.ms-excel.sheet.macroEnabled.12",
     "application/vnd.ms-excel.sheet.binary.macroEnabled.12",
 }
+
+
+def _session_to_dict(session: SessionInfo) -> dict[str, Any]:
+    return {
+        "id": session.id,
+        "intent": session.intent,
+        "status": session.status.value,
+        "created_at": session.created_at,
+        "updated_at": session.updated_at,
+        "plan_summary": session.plan_summary,
+        "user_id": session.user_id,
+    }
 
 
 def _safe_unlink_file(path: Path) -> None:
@@ -91,12 +103,7 @@ class SkillDeleteResourceRequest(BaseModel):
 
 
 def _get_owned_session(engine, session_id: str, user_id: str):
-    get_session_info = getattr(engine, "get_session_info", None)
-    session = (
-        get_session_info(session_id)
-        if callable(get_session_info)
-        else engine._index.get(session_id)
-    )
+    session = engine.get_session(session_id)
     if not session:
         raise HTTPException(404, "Session not found")
     session_user_id = getattr(session, "user_id", None)
@@ -109,13 +116,13 @@ def _get_owned_session(engine, session_id: str, user_id: str):
 def list_sessions(user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
     sessions = engine.list_sessions(user_id=user_id)
-    return [s.model_dump(mode="json") for s in sessions]
+    return [_session_to_dict(session) for session in sessions]
 
 
 @router.get("/with-skill-data")
 def list_sessions_with_skill_data(user_id: str = Depends(get_current_user_id)):
     """List sessions that have skill_data directory (skills being developed)."""
-    from blade_agent.core.skill_registry import _extract_skill_meta_from_content
+    from blade_agent.host.skills import _extract_skill_meta_from_content, resolve_skill_id
 
     engine = get_engine()
     sessions = engine.list_sessions(user_id=user_id)
@@ -127,7 +134,7 @@ def list_sessions_with_skill_data(user_id: str = Depends(get_current_user_id)):
         skill_md = skill_data_dir / "SKILL.md"
 
         if skill_data_dir.exists() and skill_data_dir.is_dir():
-            skill_info: dict[str, Any] = {"session": session.model_dump(mode="json")}
+            skill_info: dict[str, Any] = {"session": _session_to_dict(session)}
 
             # Try to extract skill name and description from SKILL.md
             if skill_md.exists() and skill_md.is_file():
@@ -136,13 +143,14 @@ def list_sessions_with_skill_data(user_id: str = Depends(get_current_user_id)):
                     name, description = _extract_skill_meta_from_content(
                         content, fallback_name=""
                     )
-                    skill_info["skill_name"] = name
+                    skill_id = resolve_skill_id(skill_data_dir, name or "")
+                    skill_info["skill_id"] = skill_id or ""
                     skill_info["skill_description"] = description
                 except Exception:
-                    skill_info["skill_name"] = ""
+                    skill_info["skill_id"] = ""
                     skill_info["skill_description"] = ""
             else:
-                skill_info["skill_name"] = ""
+                skill_info["skill_id"] = ""
                 skill_info["skill_description"] = ""
 
             result.append(skill_info)
@@ -168,10 +176,8 @@ def create_session(
 @router.get("/{session_id}")
 def get_session(session_id: str, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
-    session = engine.get_session(session_id)
-    if not session:
-        raise HTTPException(404, "Session not found")
-    return session.model_dump(mode="json")
+    session = _get_owned_session(engine, session_id, user_id)
+    return _session_to_dict(session)
 
 
 @router.delete("/{session_id}")
@@ -182,12 +188,13 @@ async def delete_session(session_id: str, user_id: str = Depends(get_current_use
         raise HTTPException(404, "Session not found")
     if session.user_id != user_id:
         raise HTTPException(403, "Access denied")
-    return {"deleted": await engine.delete_session(session_id)}
+    return {"deleted": engine.delete_session(session_id)}
 
 
 @router.get("/{session_id}/messages")
 def get_session_messages(session_id: str, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
+    _get_owned_session(engine, session_id, user_id)
     return engine.get_messages(session_id)
 
 
@@ -233,8 +240,9 @@ async def switch_branch(
 
 @router.get("/{session_id}/tasks")
 def get_tasks(session_id: str, user_id: str = Depends(get_current_user_id)):
-    """Compatibility stub — TaskManager was removed, always returns []."""
-    return []
+    engine = get_engine()
+    _get_owned_session(engine, session_id, user_id)
+    return engine.get_tasks(session_id)
 
 
 @router.get("/{session_id}/background-tasks")
@@ -341,9 +349,13 @@ def list_dir(
 
 
 @router.get("/{session_id}/check-skill-file")
-def check_skill_file(session_id: str) -> dict[str, bool]:
+def check_skill_file(
+    session_id: str,
+    user_id: str = Depends(get_current_user_id),
+) -> dict[str, bool]:
     """Check if skill_data/SKILL.md exists in the session sandbox."""
     engine = get_engine()
+    _get_owned_session(engine, session_id, user_id)
     sandbox = engine.get_session_sandbox(session_id).resolve()
     skill_file = sandbox / "skill_data" / "SKILL.md"
     exists = skill_file.exists() and skill_file.is_file()
@@ -351,15 +363,19 @@ def check_skill_file(session_id: str) -> dict[str, bool]:
 
 
 @router.get("/{session_id}/skill-info")
-def get_skill_info(session_id: str) -> dict:
+def get_skill_info(
+    session_id: str,
+    user_id: str = Depends(get_current_user_id),
+) -> dict:
     """
     获取session目录里创建的skill信息 用于调试
     位置skill_data/SKILL.md和skill_data/resource/
     同时返回关联的skill_test_session_id（如果存在）
     """
-    from blade_agent.core.skill_info import get_skill_metadata_with_resources
+    from blade_agent.host.skills import get_skill_metadata_with_resources
 
     engine = get_engine()
+    _get_owned_session(engine, session_id, user_id)
     sandbox = engine.get_session_sandbox(session_id).resolve()
     skill_data_dir = sandbox / "skill_data"
 
@@ -418,7 +434,7 @@ def skill_add_resource(
         "filepath": str (if successful)
     }
     """
-    from blade_agent.core.skill_info import add_skill_resource
+    from blade_agent.host.skills import add_skill_resource
 
     engine = get_engine()
     sandbox = engine.get_session_sandbox(session_id).resolve()
@@ -456,7 +472,7 @@ def skill_delete_resource(
     user_id: str = Depends(get_current_user_id),
 ) -> dict:
     """Delete a resource from a skill."""
-    from blade_agent.core.skill_info import delete_skill_resource
+    from blade_agent.host.skills import delete_skill_resource
 
     engine = get_engine()
     sandbox = engine.get_session_sandbox(session_id).resolve()
@@ -504,6 +520,7 @@ def create_skill_test_session(
 
     source_session_id = session_id
     engine = get_engine()
+    _get_owned_session(engine, source_session_id, user_id)
 
     try:
         # Create a new test session
@@ -516,7 +533,11 @@ def create_skill_test_session(
         source_skill = source_sandbox / "skill_data"
 
         if source_skill.exists() and source_skill.is_dir():
-            from blade_agent.core.skill_registry import _extract_skill_meta_from_content
+            from blade_agent.host.skills import (
+                _extract_skill_meta_from_content,
+                canonical_to_disk,
+                resolve_skill_id,
+            )
 
             try:
                 # Read SKILL.md from source_skill directory
@@ -526,6 +547,7 @@ def create_skill_test_session(
                     skill_name, _ = _extract_skill_meta_from_content(
                         content, fallback_name="skill_data"
                     )
+                    skill_id = resolve_skill_id(source_skill, skill_name) or skill_name
 
                     # Determine destination directory with skill name
                     test_sandbox = engine.get_session_sandbox(test_session_id).resolve()
@@ -533,7 +555,7 @@ def create_skill_test_session(
                         test_sandbox
                         / ".agent"
                         / "skills"
-                        / f"local_develop____{skill_name}"
+                        / canonical_to_disk(skill_id)
                     )
 
                     # Copy skill_data
@@ -558,7 +580,11 @@ def create_skill_test_session(
 
 
 @router.post("/{session_id}/reset-skill-test")
-def reset_skill_test(session_id: str, body: dict) -> dict[str, bool]:
+def reset_skill_test(
+    session_id: str,
+    body: dict,
+    user_id: str = Depends(get_current_user_id),
+) -> dict[str, bool]:
     """Reset a skill test session by clearing history and regenerating skills.
 
     Keeps the session_id unchanged, deletes the conversation history (session.jsonl),
@@ -567,14 +593,21 @@ def reset_skill_test(session_id: str, body: dict) -> dict[str, bool]:
     Body: { "source_session_id": "xxx" } (optional - for reinitializing skills)
     """
     engine = get_engine()
+    _get_owned_session(engine, session_id, user_id)
     source_session_id = body.get("source_session_id")
+    if source_session_id:
+        _get_owned_session(engine, source_session_id, user_id)
 
     success = engine.reset_skill_test(session_id, source_session_id)
     return {"success": success}
 
 
 @router.post("/{session_id}/init-skill-test")
-def init_skill_test(session_id: str, body: dict) -> dict[str, bool]:
+def init_skill_test(
+    session_id: str,
+    body: dict,
+    user_id: str = Depends(get_current_user_id),
+) -> dict[str, bool]:
     """Initialize a skill test session by copying skill_data from source session.
 
     Reads the source_skill's SKILL.md, extracts the skill name, and copies to
@@ -587,13 +620,19 @@ def init_skill_test(session_id: str, body: dict) -> dict[str, bool]:
         raise HTTPException(400, "source_session_id required")
 
     engine = get_engine()
+    _get_owned_session(engine, session_id, user_id)
+    _get_owned_session(engine, source_session_id, user_id)
     source_sandbox = engine.get_session_sandbox(source_session_id).resolve()
     source_skill = source_sandbox / "skill_data"
 
     if not source_skill.exists() or not source_skill.is_dir():
         return {"success": False}
 
-    from blade_agent.core.skill_registry import _extract_skill_meta_from_content
+    from blade_agent.host.skills import (
+        _extract_skill_meta_from_content,
+        canonical_to_disk,
+        resolve_skill_id,
+    )
 
     try:
         # Read SKILL.md from source_skill directory
@@ -605,11 +644,12 @@ def init_skill_test(session_id: str, body: dict) -> dict[str, bool]:
         skill_name, _ = _extract_skill_meta_from_content(
             content, fallback_name="skill_data"
         )
+        skill_id = resolve_skill_id(source_skill, skill_name) or skill_name
 
         # Determine destination directory with skill name
         test_sandbox = engine.get_session_sandbox(session_id).resolve()
         test_skill_dest = (
-            test_sandbox / ".agent" / "skills" / f"local_develop____{skill_name}"
+            test_sandbox / ".agent" / "skills" / canonical_to_disk(skill_id)
         )
 
         # Copy skill_data
@@ -625,7 +665,11 @@ def init_skill_test(session_id: str, body: dict) -> dict[str, bool]:
 
 
 @router.post("/{session_id}/init-skill-creator")
-def init_skill_creator(session_id: str, body: dict) -> dict[str, bool]:
+def init_skill_creator(
+    session_id: str,
+    body: dict,
+    user_id: str = Depends(get_current_user_id),
+) -> dict[str, bool]:
     """Initialize a skill creator session with empty skill_data directory structure.
 
     Creates the following directory structure:
@@ -642,6 +686,7 @@ def init_skill_creator(session_id: str, body: dict) -> dict[str, bool]:
     Body: { "name": "skill_name", "description": "skill_description" }
     """
     engine = get_engine()
+    _get_owned_session(engine, session_id, user_id)
     sandbox = engine.get_session_sandbox(session_id).resolve()
     skill_data = sandbox / "skill_data"
 
@@ -649,6 +694,8 @@ def init_skill_creator(session_id: str, body: dict) -> dict[str, bool]:
     skill_description = body.get("description", "")
 
     try:
+        from blade_agent.host.skills import SKILL_ID_FILENAME
+
         # Create skill_data directory
         skill_data.mkdir(parents=True, exist_ok=True)
 
@@ -668,6 +715,7 @@ description: "{skill_description}"
 # {skill_name}
 """
         (skill_data / "SKILL.md").write_text(skill_md_content, encoding="utf-8")
+        (skill_data / SKILL_ID_FILENAME).write_text(skill_name, encoding="utf-8")
 
         # Create tools.py
         tools_py_content = "__all__ = []\n"
@@ -690,13 +738,13 @@ def init_skill_from_registry(
     This resolves the skill (local copy or remote download) and places it
     in the session's skill_data directory for development.
 
-    Body: { "skill_name": "org/skill_name" }
+    Body: { "skill_id": "org/skill_name" }
     """
     import shutil
 
-    skill_name = body.get("skill_name")
-    if not skill_name:
-        raise HTTPException(400, "skill_name required")
+    skill_id = body.get("skill_id") or body.get("skill_name")
+    if not skill_id:
+        raise HTTPException(400, "skill_id required")
 
     engine = get_engine()
     session = engine.get_session(session_id)
@@ -709,17 +757,21 @@ def init_skill_from_registry(
     skill_data = sandbox / "skill_data"
 
     try:
+        from blade_agent.host.skills import SKILL_ID_FILENAME
+
         # Use engine's registry to resolve the skill
-        resolved = engine._registry.resolve_skill(skill_name, sandbox / ".tmp_skills")
+        resolved = engine.skill_registry.resolve_skill(skill_id, sandbox / ".tmp_skills")
 
         if not resolved:
-            raise HTTPException(404, f"Skill '{skill_name}' not found")
+            raise HTTPException(404, f"Skill '{skill_id}' not found")
 
         # Move the resolved skill directory to skill_data
         resolved_dir = (sandbox / ".tmp_skills" / resolved.dir_name).resolve()
         if skill_data.exists():
             shutil.rmtree(skill_data)
         shutil.move(str(resolved_dir), str(skill_data))
+        resolved_skill_id = resolved.skill_id or skill_id
+        (skill_data / SKILL_ID_FILENAME).write_text(resolved_skill_id, encoding="utf-8")
 
         # Clean up temp directory
         tmp_dir = sandbox / ".tmp_skills"
@@ -728,7 +780,7 @@ def init_skill_from_registry(
 
         return {
             "success": True,
-            "skill_name": resolved.name,
+            "skill_id": resolved_skill_id,
             "description": resolved.description,
         }
     except HTTPException:

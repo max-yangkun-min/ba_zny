@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import json
+
 from textual.app import ComposeResult
 from textual.widgets import Collapsible, Markdown, Static
+
+from blade_agent.host.projections import TurnProjection
 
 
 class UserMessage(Static):
@@ -189,3 +193,92 @@ class SystemNotice(Static):
                 self.add_class("error")
             elif severity == "success":
                 self.add_class("success")
+
+
+class ProjectionTurnWidget(Markdown):
+    """Single markdown block rendered from a TurnProjection."""
+
+    DEFAULT_CSS = """
+    ProjectionTurnWidget {
+        margin: 0 0 1 0;
+        padding: 0 1;
+    }
+    """
+
+    def __init__(self, projection: TurnProjection, color: str | None = None) -> None:
+        super().__init__("")
+        self._projection = projection
+        self._color = color
+        self.update_projection(projection)
+
+    def on_mount(self) -> None:
+        if self._color:
+            self.styles.color = self._color
+
+    def update_projection(self, projection: TurnProjection) -> None:
+        self._projection = projection
+        self.update(self._render_projection())
+
+    def _render_projection(self) -> str:
+        projection = self._projection
+        if projection.role == "user":
+            text = "\n\n".join(_content_to_text(block.content) for block in projection.blocks)
+            return f"> {text}".strip()
+
+        if projection.blocks and projection.blocks[0].type == "planning_enter":
+            return "--- 进入规划模式 ---"
+        if projection.blocks and projection.blocks[0].type == "planning_exit":
+            return "--- 规划完成 ---"
+        if projection.blocks and projection.blocks[0].type == "plan_status":
+            return _content_to_text(projection.blocks[0].content)
+        if projection.blocks and projection.blocks[0].type == "system_notification":
+            return _content_to_text(projection.blocks[0].content)
+
+        sections: list[str] = []
+        for block in projection.blocks:
+            if block.type == "thinking":
+                sections.append(f"[thinking]\n{_content_to_text(block.content)}")
+            elif block.type == "text":
+                sections.append(_content_to_text(block.content))
+            elif block.type == "tool_use":
+                sections.append(
+                    "\n".join(
+                        [
+                            f"[tool] {block.display_name or block.tool_name or 'tool'}",
+                            "```json",
+                            _content_to_text(block.content) or "{}",
+                            "```",
+                        ]
+                    )
+                )
+            elif block.type == "tool_result":
+                sections.append(
+                    "\n".join(
+                        [
+                            f"[result] {block.display_name or block.tool_name or 'tool'}",
+                            "```",
+                            _content_to_text(block.content),
+                            "```",
+                        ]
+                    )
+                )
+            elif block.type == "system_notification":
+                sections.append(_content_to_text(block.content))
+        rendered = "\n\n".join(section for section in sections if section).strip()
+        if projection.status == "streaming":
+            return f"{rendered}\n\n▌".strip()
+        return rendered
+
+
+def _content_to_text(content: object) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            str(item.get("text", ""))
+            for item in content
+            if isinstance(item, dict) and item.get("type") == "text"
+        )
+    if isinstance(content, dict):
+        return json.dumps(content, ensure_ascii=False, indent=2)
+    return str(content)

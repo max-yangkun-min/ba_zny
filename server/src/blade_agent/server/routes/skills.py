@@ -27,10 +27,10 @@ def search_skills(
     return {"results": results}
 
 
-@router.get("/{skill_name:path}")
-def get_skill(skill_name: str, user_id: str = Depends(get_current_user_id)):
+@router.get("/{skill_id:path}")
+def get_skill(skill_id: str, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
-    skill = engine.get_skill(skill_name)
+    skill = engine.get_skill(skill_id)
     if not skill:
         raise HTTPException(404, "Skill not found")
     return skill

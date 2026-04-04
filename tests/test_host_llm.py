@@ -1,0 +1,227 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from blade_agent.core.runtime.types import LLMRequestConfig
+from blade_agent.host.llm import LLMProfile, OpenAICompatLLMClient
+from blade_agent.host.llm.client import _build_request_kwargs, _prepare_messages_for_request
+from blade_agent.host.llm.compat import OpenAICompat, resolve_compat
+
+
+class FakeDump:
+    def __init__(self, **kwargs: Any) -> None:
+        for key, value in kwargs.items():
+            setattr(self, key, value)
+
+    def model_dump(self, exclude_none: bool = False) -> dict[str, Any]:
+        data = dict(self.__dict__)
+        if exclude_none:
+            data = {key: value for key, value in data.items() if value is not None}
+        return data
+
+
+class FakeToolCallDelta(FakeDump):
+    pass
+
+
+class FakeDelta(FakeDump):
+    def __init__(
+        self,
+        *,
+        content: str | None = None,
+        tool_calls: list[FakeToolCallDelta] | None = None,
+        model_extra: dict[str, Any] | None = None,
+        reasoning_content: str | None = None,
+    ) -> None:
+        super().__init__(
+            content=content,
+            tool_calls=tool_calls,
+            model_extra=model_extra or {},
+            reasoning_content=reasoning_content,
+        )
+
+
+class FakeChoice(FakeDump):
+    pass
+
+
+class FakeUsage(FakeDump):
+    pass
+
+
+class FakeStream:
+    def __init__(self, chunks: list[Any]) -> None:
+        self._chunks = chunks
+
+    def __aiter__(self):
+        self._iter = iter(self._chunks)
+        return self
+
+    async def __anext__(self):
+        try:
+            return next(self._iter)
+        except StopIteration as exc:
+            raise StopAsyncIteration from exc
+
+
+def _fake_chunk(
+    *,
+    content: str | None = None,
+    reasoning: str | None = None,
+    reasoning_details: list[dict[str, Any]] | None = None,
+    finish_reason: str | None = None,
+    usage: FakeUsage | None = None,
+) -> Any:
+    delta = FakeDelta(
+        content=content,
+        model_extra={
+            **({"reasoning": reasoning} if reasoning is not None else {}),
+            **({"reasoning_details": reasoning_details} if reasoning_details else {}),
+        },
+    )
+    return SimpleNamespace(
+        choices=[FakeChoice(delta=delta, finish_reason=finish_reason)],
+        usage=usage,
+    )
+
+
+def _install_fake_openai(
+    monkeypatch: pytest.MonkeyPatch,
+    chunks: list[Any],
+    create_calls: list[dict[str, Any]],
+    client_headers: list[dict[str, Any]],
+) -> None:
+    class FakeCompletions:
+        async def create(self, **kwargs: Any) -> FakeStream:
+            create_calls.append(kwargs)
+            return FakeStream(chunks)
+
+    class FakeChat:
+        def __init__(self) -> None:
+            self.completions = FakeCompletions()
+
+    class FakeAsyncOpenAI:
+        def __init__(self, **kwargs: Any) -> None:
+            client_headers.append(kwargs)
+            self.chat = FakeChat()
+
+    monkeypatch.setattr("blade_agent.host.llm.client.AsyncOpenAI", FakeAsyncOpenAI)
+
+
+def _install_fake_async_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeAsyncClient:
+        def __init__(self, **kwargs: Any) -> None:
+            self.kwargs = kwargs
+
+        async def __aenter__(self) -> FakeAsyncClient:
+            return self
+
+        async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+            return None
+
+    monkeypatch.setattr("blade_agent.host.llm.client.httpx.AsyncClient", FakeAsyncClient)
+
+
+def test_prepare_history_replays_reasoning_for_provider_override() -> None:
+    client = OpenAICompatLLMClient(
+        LLMProfile(model="openai/gpt-5", api_base="https://api.example.com")
+    )
+    messages = [
+        {
+            "role": "assistant",
+            "content": "final answer",
+            "_reasoning": "hidden thought",
+            "_reasoning_details": [{"type": "reasoning.text", "text": "hidden thought"}],
+            "_usage": {"total_tokens": 1},
+        }
+    ]
+
+    prepared = client.prepare_history(
+        messages,
+        config=LLMRequestConfig(model="z-ai/glm-4.6", enable_thinking=True),
+    )
+
+    assert prepared[0]["reasoning"] == "hidden thought"
+    assert prepared[0]["reasoning_details"] == [{"type": "reasoning.text", "text": "hidden thought"}]
+    assert "_reasoning" not in prepared[0]
+
+
+def test_build_request_kwargs_maps_provider_specific_thinking() -> None:
+    profile = LLMProfile(
+        model="minimax/minimax-m2.5",
+        api_base="https://openrouter.ai/api/v1",
+        enable_thinking=True,
+    )
+    kwargs, request_options = _build_request_kwargs(
+        profile,
+        [{"role": "user", "content": "hi"}],
+        None,
+        resolve_compat(profile.model, profile.api_base, profile.backend),
+    )
+
+    assert kwargs["stream_options"] == {"include_usage": True}
+    assert request_options["extra_body"] == {"reasoning": {"enabled": True}}
+
+
+def test_prepare_messages_strips_images_for_non_vision_models() -> None:
+    compat = OpenAICompat(supports_image_input=False)
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "describe"},
+                {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}},
+            ],
+        }
+    ]
+
+    prepared = _prepare_messages_for_request(messages, compat)
+
+    assert prepared[0]["content"] == [{"type": "text", "text": "describe"}]
+
+
+@pytest.mark.asyncio
+async def test_complete_uses_per_request_config_without_cross_session_leak(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    create_calls: list[dict[str, Any]] = []
+    client_headers: list[dict[str, Any]] = []
+    _install_fake_openai(
+        monkeypatch,
+        [
+            _fake_chunk(content="hello", finish_reason="stop", usage=FakeUsage(total_tokens=3)),
+        ],
+        create_calls,
+        client_headers,
+    )
+    _install_fake_async_client(monkeypatch)
+
+    client = OpenAICompatLLMClient(
+        LLMProfile(
+            model="openai/gpt-5",
+            api_base="https://api.example.com/v1",
+            api_key="base-key",
+            extra_headers={"X-Base": "1"},
+            enable_thinking=True,
+        )
+    )
+
+    await client.complete(
+        [{"role": "user", "content": "first"}],
+        config=LLMRequestConfig(
+            model="qwen/qwen3-vl-8b-thinking",
+            enable_thinking=False,
+            extra_headers={"X-Trace": "a"},
+        ),
+    )
+    await client.complete([{"role": "user", "content": "second"}])
+
+    assert create_calls[0]["model"] == "qwen/qwen3-vl-8b-thinking"
+    assert create_calls[0]["extra_body"] == {"enable_thinking": False}
+    assert client_headers[0]["default_headers"] == {"X-Base": "1", "X-Trace": "a"}
+
+    assert create_calls[1]["model"] == "openai/gpt-5"
+    assert client_headers[1]["default_headers"] == {"X-Base": "1"}

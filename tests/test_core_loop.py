@@ -1,0 +1,570 @@
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+
+from blade_agent.core.events import Event
+from blade_agent.core.protocols.tool_host import ApprovalDecision, ApprovalResult
+from blade_agent.core.runtime.loop import agent_loop
+from blade_agent.core.runtime.types import LLMRequestConfig, ToolCallContext, ToolResult
+
+
+class _EventRecorder:
+    def __init__(self) -> None:
+        self.events: list[Event] = []
+
+    def on_event(self, event: Event) -> None:
+        self.events.append(event)
+
+
+class _FakeLLM:
+    def __init__(self, responses: list[Any]) -> None:
+        self._responses = list(responses)
+        self.complete_calls: list[list[dict[str, Any]]] = []
+        self.prepare_calls: list[list[dict[str, Any]]] = []
+
+    async def complete(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        config: LLMRequestConfig | None = None,
+        on_delta: Callable[[Any], None] | None = None,
+        on_reasoning_delta: Callable[[str], None] | None = None,
+        on_tool_call_created: Callable[[Any], None] | None = None,
+    ) -> dict[str, Any]:
+        self.complete_calls.append([dict(item) for item in messages])
+        response = self._responses.pop(0)
+        if isinstance(response, BaseException):
+            raise response
+        if callable(response):
+            response = response(messages)
+        if on_tool_call_created and response.get("tool_calls"):
+            for tool_call in response["tool_calls"]:
+                on_tool_call_created(tool_call)
+        return response
+
+    def prepare_history(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        config: LLMRequestConfig | None = None,
+    ) -> list[dict[str, Any]]:
+        self.prepare_calls.append([dict(item) for item in messages])
+        return [dict(item) for item in messages]
+
+    @property
+    def default_model(self) -> str:
+        return "fake-model"
+
+
+class _ToolCaller:
+    def __init__(self, result_factory: Callable[[str, dict[str, Any]], ToolResult]) -> None:
+        self.calls: list[tuple[str, dict[str, Any], ToolCallContext]] = []
+        self._result_factory = result_factory
+
+    async def __call__(
+        self,
+        tool_name: str,
+        arguments: dict[str, Any],
+        *,
+        context: ToolCallContext,
+    ) -> ToolResult:
+        self.calls.append((tool_name, dict(arguments), context))
+        return self._result_factory(tool_name, arguments)
+
+
+class _StaticApproval:
+    def __init__(self, result: ApprovalResult) -> None:
+        self.calls: list[tuple[str, dict[str, Any], ToolCallContext]] = []
+        self._result = result
+
+    async def check(
+        self,
+        tool_name: str,
+        arguments: dict[str, Any],
+        context: ToolCallContext,
+    ) -> ApprovalResult:
+        self.calls.append((tool_name, dict(arguments), context))
+        return self._result
+
+
+class _PlanTracker:
+    def __init__(self) -> None:
+        self.should_trigger_calls: list[str] = []
+        self.scheduled: list[tuple[str, dict[str, Any], Any]] = []
+        self.finalized = False
+
+    def should_trigger(self, tool_name: str) -> bool:
+        self.should_trigger_calls.append(tool_name)
+        return True
+
+    def schedule_update(self, tool_name: str, tool_input: dict[str, Any], tool_result: Any) -> None:
+        self.scheduled.append((tool_name, dict(tool_input), tool_result))
+
+    async def finalize(self) -> None:
+        self.finalized = True
+
+
+def _tool_call(name: str, arguments: dict[str, Any], tool_call_id: str = "tool-1") -> dict[str, Any]:
+    return {
+        "id": tool_call_id,
+        "type": "function",
+        "function": {"name": name, "arguments": json.dumps(arguments, ensure_ascii=False)},
+    }
+
+
+def _context(event_handler: _EventRecorder | None = None) -> ToolCallContext:
+    return ToolCallContext(
+        session_id="session-1",
+        loop_name="root",
+        cwd="/tmp/workspace",
+        event_handler=event_handler,
+    )
+
+
+class _BackgroundFollowUpManager:
+    def __init__(self, completed_tasks: list[dict[str, Any]]) -> None:
+        self._completed_tasks = list(completed_tasks)
+        self._pending: list[dict[str, Any]] = []
+        self._running = True
+        self.wait_calls = 0
+
+    def drain_completed(self) -> list[dict[str, Any]]:
+        completed = list(self._pending)
+        self._pending.clear()
+        return completed
+
+    def has_running(self) -> bool:
+        return self._running
+
+    async def wait_for_completion(self, *, timeout: float | None = None) -> bool:
+        del timeout
+        self.wait_calls += 1
+        self._running = False
+        self._pending = list(self._completed_tasks)
+        return True
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_completes_after_tool_result() -> None:
+    recorder = _EventRecorder()
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_tool_call("Echo", {"text": "hello"})],
+            },
+            {"role": "assistant", "content": "已完成"},
+        ]
+    )
+    caller = _ToolCaller(lambda tool_name, arguments: ToolResult(output=f"{tool_name}:{arguments['text']}"))
+    entries: list[dict[str, Any]] = []
+
+    result = await agent_loop(
+        llm=llm,
+        llm_config=LLMRequestConfig(model="test-model"),
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "执行任务"}],
+        tool_specs=[{"type": "function", "function": {"name": "Echo"}}],
+        call_tool=caller,
+        resolve_tool_name=lambda name: name,
+        context=_context(recorder),
+        on_entry=entries.append,
+        event_handler=recorder,
+    )
+
+    assert result.output == "已完成"
+    assert result.turns_used == 2
+    assert result.pause_tool is None
+    assert result.finish_reason == "completed"
+    assert caller.calls[0][0] == "Echo"
+    assert caller.calls[0][1] == {"text": "hello"}
+    assert [entry["role"] for entry in entries] == ["assistant", "tool", "assistant"]
+    assert "tool:result:done" in [event.type for event in recorder.events]
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_waits_for_background_follow_up_before_returning() -> None:
+    recorder = _EventRecorder()
+    llm = _FakeLLM(
+        [
+            {"role": "assistant", "content": "等待后台任务"},
+            {"role": "assistant", "content": "后台任务已处理"},
+        ]
+    )
+    bg_manager = _BackgroundFollowUpManager(
+        [
+            {
+                "task_id": "bg-1",
+                "description": "生成报告",
+                "status": "done",
+            }
+        ]
+    )
+    entries: list[dict[str, Any]] = []
+
+    result = await agent_loop(
+        llm=llm,
+        llm_config=LLMRequestConfig(model="test-model"),
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "执行任务"}],
+        tool_specs=[],
+        call_tool=_ToolCaller(lambda *_args: ToolResult(output="unused")),
+        resolve_tool_name=lambda name: name,
+        context=ToolCallContext(
+            session_id="session-1",
+            loop_name="root",
+            cwd="/tmp/workspace",
+            event_handler=recorder,
+            drain_background_tasks=bg_manager.drain_completed,
+        ),
+        on_entry=entries.append,
+        event_handler=recorder,
+    )
+
+    assert result.output == "后台任务已处理"
+    assert result.turns_used == 2
+    assert bg_manager.wait_calls == 1
+    assert [entry["role"] for entry in entries] == ["assistant", "user", "assistant"]
+    assert "以下后台任务已完成" in entries[1]["content"]
+    assert len(llm.complete_calls) == 2
+    assert "以下后台任务已完成" in llm.complete_calls[1][-1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_emits_workspace_changed_when_tool_result_metadata_requests_it() -> None:
+    recorder = _EventRecorder()
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_tool_call("Write", {"path": "notes.txt"})],
+            },
+            {"role": "assistant", "content": "已完成"},
+        ]
+    )
+    caller = _ToolCaller(
+        lambda _tool_name, _arguments: ToolResult(
+            output="ok",
+            metadata={"workspace_changed": True},
+        )
+    )
+
+    await agent_loop(
+        llm=llm,
+        llm_config=LLMRequestConfig(model="test-model"),
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "写入文件"}],
+        tool_specs=[{"type": "function", "function": {"name": "Write"}}],
+        call_tool=caller,
+        resolve_tool_name=lambda name: name,
+        context=_context(recorder),
+        event_handler=recorder,
+    )
+
+    event_types = [event.type for event in recorder.events]
+    tool_done_index = event_types.index("tool:result:done")
+    workspace_changed_index = event_types.index("workspace:changed")
+
+    assert workspace_changed_index == tool_done_index + 1
+    assert recorder.events[workspace_changed_index].payload["function"] == {"name": "Write"}
+    assert recorder.events[workspace_changed_index].payload["tool_call_id"] == "tool-1"
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_updates_and_finalizes_plan_progress_tracker() -> None:
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_tool_call("Write", {"path": "notes.txt"})],
+            },
+            {"role": "assistant", "content": "done"},
+        ]
+    )
+    caller = _ToolCaller(lambda _tool_name, _arguments: ToolResult(output="ok"))
+    tracker = _PlanTracker()
+
+    result = await agent_loop(
+        llm=llm,
+        llm_config=None,
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "更新计划"}],
+        tool_specs=[{"type": "function", "function": {"name": "Write"}}],
+        call_tool=caller,
+        resolve_tool_name=lambda name: f"file_ops:{name}",
+        context=_context(),
+        plan_progress_tracker=tracker,
+    )
+
+    assert result.output == "done"
+    assert tracker.should_trigger_calls == ["Write"]
+    assert tracker.scheduled == [("Write", {"path": "notes.txt"}, "ok")]
+    assert tracker.finalized is True
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_injects_background_completion_reminder_before_next_turn() -> None:
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_tool_call("BgBash", {"command": "sleep 1"})],
+            },
+            {"role": "assistant", "content": "已收到后台完成通知"},
+        ]
+    )
+    caller = _ToolCaller(lambda _tool_name, _arguments: ToolResult(output='{"task_id":"bg-1"}'))
+    recorder = _EventRecorder()
+
+    completed = [
+        {
+            "task_id": "bg-1",
+            "description": "run task",
+            "status": "done",
+        }
+    ]
+
+    def _drain_background_tasks() -> list[dict[str, Any]]:
+        nonlocal completed
+        drained = completed
+        completed = []
+        return drained
+
+    await agent_loop(
+        llm=llm,
+        llm_config=None,
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "后台执行"}],
+        tool_specs=[{"type": "function", "function": {"name": "BgBash"}}],
+        call_tool=caller,
+        resolve_tool_name=lambda name: name,
+        context=ToolCallContext(
+            session_id="session-1",
+            loop_name="root",
+            cwd="/tmp/workspace",
+            event_handler=recorder,
+            drain_background_tasks=_drain_background_tasks,
+        ),
+    )
+
+    assert any(
+        message["role"] == "user" and "后台任务已完成" in str(message["content"])
+        for message in llm.complete_calls[1]
+    )
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_stops_on_max_turns() -> None:
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_tool_call("Echo", {"text": "loop"})],
+            }
+        ]
+    )
+    caller = _ToolCaller(lambda _tool_name, _arguments: ToolResult(output="ok"))
+
+    result = await agent_loop(
+        llm=llm,
+        llm_config=None,
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "继续"}],
+        tool_specs=[{"type": "function", "function": {"name": "Echo"}}],
+        call_tool=caller,
+        resolve_tool_name=lambda name: name,
+        context=_context(),
+        max_turns=1,
+    )
+
+    assert result.output == ""
+    assert result.turns_used == 1
+    assert result.pause_tool is None
+    assert result.finish_reason == "max_turns"
+    assert len(caller.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_pauses_on_configured_tool() -> None:
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_tool_call("AskUserQuestion", {"question": "确认?"})],
+            }
+        ]
+    )
+    caller = _ToolCaller(lambda _tool_name, _arguments: ToolResult(output="已提问"))
+
+    result = await agent_loop(
+        llm=llm,
+        llm_config=None,
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "需要确认"}],
+        tool_specs=[{"type": "function", "function": {"name": "AskUserQuestion"}}],
+        call_tool=caller,
+        resolve_tool_name=lambda name: name,
+        context=_context(),
+        pause_on_tools={"AskUserQuestion"},
+    )
+
+    assert result.output == ""
+    assert result.turns_used == 1
+    assert result.finish_reason == "paused"
+    assert result.pause_tool is not None
+    assert result.pause_tool["name"] == "AskUserQuestion"
+    assert result.pause_tool["arguments"] == {"question": "确认?"}
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_propagates_cancelled_error() -> None:
+    llm = _FakeLLM([asyncio.CancelledError()])
+    caller = _ToolCaller(lambda _tool_name, _arguments: ToolResult(output="unused"))
+
+    with pytest.raises(asyncio.CancelledError):
+        await agent_loop(
+            llm=llm,
+            llm_config=None,
+            system_prompt="system prompt",
+            history=[{"role": "user", "content": "取消"}],
+            tool_specs=[],
+            call_tool=caller,
+            resolve_tool_name=lambda name: name,
+            context=_context(),
+        )
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_turns_tool_approval_deny_into_tool_error() -> None:
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_tool_call("Write", {"path": "a.txt"})],
+            },
+            lambda messages: {
+                "role": "assistant",
+                "content": messages[-1]["content"],
+            },
+        ]
+    )
+    caller = _ToolCaller(lambda _tool_name, _arguments: ToolResult(output="should-not-run"))
+    approval = _StaticApproval(
+        ApprovalResult(
+            decision=ApprovalDecision.DENY,
+            reason="write denied",
+        )
+    )
+
+    result = await agent_loop(
+        llm=llm,
+        llm_config=None,
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "写文件"}],
+        tool_specs=[{"type": "function", "function": {"name": "Write"}}],
+        call_tool=caller,
+        resolve_tool_name=lambda name: name,
+        context=_context(),
+        tool_approval=approval,
+        max_turns=2,
+    )
+
+    assert result.finish_reason == "completed"
+    assert "write denied" in result.output
+    assert not caller.calls
+    assert len(approval.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_pauses_when_tool_approval_requires_user() -> None:
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_tool_call("Write", {"path": "a.txt"})],
+            }
+        ]
+    )
+    caller = _ToolCaller(lambda _tool_name, _arguments: ToolResult(output="should-not-run"))
+    approval = _StaticApproval(
+        ApprovalResult(
+            decision=ApprovalDecision.ASK_USER,
+            reason="需要用户确认",
+            modified_arguments={"path": "confirmed.txt"},
+        )
+    )
+
+    result = await agent_loop(
+        llm=llm,
+        llm_config=None,
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "写文件"}],
+        tool_specs=[{"type": "function", "function": {"name": "Write"}}],
+        call_tool=caller,
+        resolve_tool_name=lambda name: name,
+        context=_context(),
+        tool_approval=approval,
+    )
+
+    assert result.output == ""
+    assert result.turns_used == 1
+    assert result.finish_reason == "approval_required"
+    assert result.pause_tool is not None
+    assert result.pause_tool["name"] == "Write"
+    assert result.pause_tool["arguments"] == {"path": "confirmed.txt"}
+    assert result.pause_tool["reason"] == "需要用户确认"
+    assert not caller.calls
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_turns_argument_parse_failure_into_tool_error() -> None:
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "tool-1",
+                        "type": "function",
+                        "function": {"name": "Write", "arguments": "{invalid json"},
+                    }
+                ],
+            },
+            lambda messages: {
+                "role": "assistant",
+                "content": messages[-1]["content"],
+            },
+        ]
+    )
+    caller = _ToolCaller(lambda _tool_name, _arguments: ToolResult(output="should-not-run"))
+
+    result = await agent_loop(
+        llm=llm,
+        llm_config=None,
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "写文件"}],
+        tool_specs=[{"type": "function", "function": {"name": "Write"}}],
+        call_tool=caller,
+        resolve_tool_name=lambda name: name,
+        context=_context(),
+        max_turns=2,
+    )
+
+    assert result.finish_reason == "completed"
+    assert "Invalid arguments for tool 'Write'" in result.output
+    assert not caller.calls

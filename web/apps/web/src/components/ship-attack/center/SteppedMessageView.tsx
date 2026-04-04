@@ -18,9 +18,6 @@ interface Props {
   messages: ChatMessage[]
   stepRanges: StepMessageRange[]
   steps: StepInfo[]
-  streamingText: string
-  streamingReasoning?: string
-  streamingLoopName?: string
   isStreaming: boolean
   onAnswer?: (answer: string, toolCallId: string, answerData: Record<string, unknown>) => void
   sessionStatus?: string
@@ -37,10 +34,6 @@ export function SteppedMessageView({
   messages,
   stepRanges,
   steps,
-  streamingText,
-  streamingReasoning,
-  streamingLoopName = "root",
-  isStreaming,
   onAnswer,
   sessionStatus,
 }: Props) {
@@ -180,7 +173,7 @@ export function SteppedMessageView({
                         <AssistantTurnBlock
                           sessionId={sessionId ?? "ship-attack"}
                           messages={[group.root]}
-                          isStreaming={false}
+                          isStreaming={group.root.status === "streaming"}
                           onAnswer={onAnswer}
                           sessionStatus={sessionStatus}
                         />
@@ -204,41 +197,6 @@ export function SteppedMessageView({
               </div>
             </SectionBlock>
           ))}
-
-          {isStreaming &&
-            (streamingLoopName === "root" ? (
-              <AssistantTurnBlock
-                sessionId={sessionId ?? "ship-attack"}
-                messages={[
-                  {
-                    role: "assistant",
-                    content: streamingText,
-                    ...(streamingReasoning ? { reasoning: streamingReasoning } : {}),
-                    loop_name: "root",
-                  },
-                ]}
-                isStreaming={true}
-                onAnswer={onAnswer}
-                sessionStatus={sessionStatus}
-                forceExpanded
-              />
-            ) : (
-              <LoopGroup
-                sessionId={sessionId}
-                loopName={streamingLoopName}
-                messages={[
-                  {
-                    role: "assistant",
-                    content: streamingText,
-                    ...(streamingReasoning ? { reasoning: streamingReasoning } : {}),
-                    loop_name: streamingLoopName,
-                  },
-                ]}
-                isStreaming={true}
-                onAnswer={onAnswer}
-                sessionStatus={sessionStatus}
-              />
-            ))}
         </div>
       </StickToBottom.Content>
       <SteppedScrollButton />

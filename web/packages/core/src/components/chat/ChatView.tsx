@@ -9,9 +9,6 @@ export function ChatView({ sessionId }: { sessionId: string }) {
   const {
     messages,
     isStreaming,
-    streamingText,
-    streamingReasoning,
-    streamingLoopName,
     send,
     stop,
   } = useChat(sessionId)
@@ -39,10 +36,6 @@ export function ChatView({ sessionId }: { sessionId: string }) {
         key={sessionId}
         sessionId={sessionId}
         messages={messages}
-        streamingText={streamingText}
-        streamingReasoning={streamingReasoning}
-        streamingLoopName={streamingLoopName}
-        isStreaming={isStreaming}
         onAnswer={(msg, toolCallId, answerData) =>
           send(msg, mode, { tool_call_id: toolCallId, ...answerData })
         }

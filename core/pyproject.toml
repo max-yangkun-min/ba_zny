@@ -19,7 +19,6 @@ dependencies = [
 
 [project.optional-dependencies]
 pdf = ["pymupdf>=1.25.0"]
-sandbox = ["docker>=7.0.0"]
 
 [build-system]
 requires = ["hatchling"]
@@ -27,3 +26,4 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/blade_agent"]
+include = ["src/blade_agent/core/py.typed"]

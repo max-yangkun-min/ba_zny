@@ -1,9 +1,20 @@
 """Tests for plan progress helper functions and trigger logic."""
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
-from blade_agent.core.executor.plan_progress import PlanProgressTracker
-from blade_agent.core.executor.tasks import assign_step_ids, validate_plan_yaml
+import pytest
+
+from blade_agent.core.events import Event
+from blade_agent.host.orchestrator.plan_progress import PlanProgressTracker
+from blade_agent.host.orchestrator.tasks import (
+    assign_step_ids,
+    extract_plan_yaml_from_history_entries,
+    load_tasks_from_plan_yaml,
+    validate_plan_yaml,
+)
 
 
 class TestAssignStepIds:
@@ -139,3 +150,146 @@ class TestPlanProgressTrackerShouldTrigger:
         assert tracker.should_trigger("Read") is False
         assert tracker.should_trigger("Read") is False
         assert tracker.should_trigger("Read") is True
+
+
+def test_plan_progress_module_imports_from_host_package() -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join(
+        [
+            str(repo_root / "core" / "src"),
+            str(repo_root / "host" / "src"),
+        ]
+    )
+
+    result = subprocess.run(
+        [sys.executable, "-c", "import blade_agent.host.orchestrator.plan_progress"],
+        cwd=repo_root,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_load_tasks_from_plan_yaml_maps_running_to_in_progress() -> None:
+    tasks = load_tasks_from_plan_yaml(
+        "title: demo\nobjective: ship it\nsteps:\n  - label: first step\n    status: running\n"
+    )
+
+    assert tasks == [
+        {
+            "id": "1",
+            "goal": "first step",
+            "skills": [],
+            "depends_on": [],
+            "status": "in_progress",
+            "result_summary": "",
+            "number": "1",
+        }
+    ]
+
+
+def test_extract_plan_yaml_from_history_entries_prefers_plan_status_snapshot() -> None:
+    plan_yaml = extract_plan_yaml_from_history_entries(
+        [
+            {
+                "kind": "message",
+                "message": {
+                    "role": "assistant",
+                    "tool_calls": [
+                        {
+                            "id": "call-1",
+                            "function": {
+                                "name": "Write",
+                                "arguments": '{"file_path":"PLAN.yaml","content":"title: old"}',
+                            },
+                        }
+                    ],
+                },
+            },
+            {
+                "kind": "message",
+                "message": {"role": "tool", "tool_call_id": "call-1", "content": "ok"},
+            },
+            {
+                "kind": "plan_status",
+                "data": {"plan_yaml": "title: new", "statuses": {"1": "done"}},
+            },
+        ]
+    )
+
+    assert plan_yaml == "title: new"
+
+
+class _CollectingHandler:
+    def __init__(self) -> None:
+        self.events: list[Event] = []
+
+    def on_event(self, event: Event) -> None:
+        self.events.append(event)
+
+
+class _RecordingHistoryStore:
+    def __init__(self) -> None:
+        self.entries: list[dict] = []
+
+    def append(self, entry: dict, *, branch_tip: str | None = None) -> str:
+        del branch_tip
+        self.entries.append(entry)
+        return str(len(self.entries))
+
+
+@pytest.mark.asyncio
+async def test_plan_progress_tracker_persists_plan_status_and_emits_task_updates(
+    tmp_path: Path,
+) -> None:
+    plan_path = tmp_path / "PLAN.yaml"
+    plan_path.write_text(
+        "title: demo\nobjective: ship it\nsteps:\n  - id: '1'\n    label: first step\n",
+        encoding="utf-8",
+    )
+    handler = _CollectingHandler()
+    history = _RecordingHistoryStore()
+    tracker = PlanProgressTracker(
+        plan_yaml_path=plan_path,
+        profile=None,
+        event_handler=handler,  # type: ignore[arg-type]
+        session_id="session-1",
+        history_store=history,
+    )
+
+    async def _fake_call_llm(user_content: str) -> dict[str, object]:
+        del user_content
+        return {"updates": [{"id": "1", "status": "running"}]}
+
+    tracker._call_llm = _fake_call_llm  # type: ignore[method-assign]
+
+    await tracker.update_status("Write", {"file_path": "PLAN.yaml"}, "ok")
+
+    assert len(history.entries) == 1
+    assert history.entries[0]["kind"] == "plan_status"
+    assert history.entries[0]["loop_name"] == "root"
+    assert history.entries[0]["data"]["statuses"] == {"1": "running"}
+    assert history.entries[0]["data"]["plan_yaml"] == (
+        "title: demo\n"
+        "objective: ship it\n"
+        "steps:\n"
+        "- id: '1'\n"
+        "  label: first step\n"
+        "  status: running\n"
+    )
+    assert [event.type for event in handler.events] == ["plan:status:update", "task:updated"]
+    assert handler.events[1].payload["tasks"] == [
+        {
+            "id": "1",
+            "goal": "first step",
+            "skills": [],
+            "depends_on": [],
+            "status": "in_progress",
+            "result_summary": "",
+            "number": "1",
+        }
+    ]

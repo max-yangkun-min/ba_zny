@@ -1,40 +1,14 @@
 import { create } from "zustand"
 import type { AskUserAnswerData } from "../components/chat/AskUserQuestionBlock"
 import { normalizeMessageContent } from "../lib/chat"
-import { inferToolStatus } from "../schemas/message"
 import type { ChatMessage, MessageContent, ToolCallInfo } from "../schemas/message"
+import type { PatchEnvelope, TurnProjection } from "../schemas/projection"
 import { useUiStore } from "./ui-store"
 
-// Lazy accessor to avoid circular dependency with session-store
 let _getActiveSessionId: (() => string | null) | null = null
+
 export function setChatStoreSessionAccessor(fn: () => string | null) {
   _getActiveSessionId = fn
-}
-
-type MsgInternal = ChatMessage & { _pending?: boolean; _turnIdx?: number }
-
-/** Normalize tool call from OpenAI format { function: { name, arguments } } to flat { name, arguments }. */
-function normalizeToolCall(
-  tc: ToolCallInfo & { function?: { name: string; arguments: string } },
-): ToolCallInfo {
-  if (tc.function) {
-    return {
-      id: tc.id,
-      name: tc.function.name,
-      arguments: tc.function.arguments,
-      result: tc.result,
-      status: tc.status,
-    }
-  }
-  return tc
-}
-
-interface LlmResponseData {
-  role: string
-  content?: MessageContent | null
-  reasoning?: string | null
-  loop_name?: string
-  tool_calls?: { id: string; function: { name: string; arguments: string } }[]
 }
 
 export interface AgentLoopInfo {
@@ -44,342 +18,319 @@ export interface AgentLoopInfo {
 }
 
 interface ChatState {
-  messages: Record<string, MsgInternal[]>
+  turns: Record<string, TurnProjection[]>
+  messages: Record<string, ChatMessage[]>
   askAnswers: Record<string, Record<string, AskUserAnswerData>>
   isStreaming: Record<string, boolean>
-  streamingText: Record<string, string>
-  streamingReasoning: Record<string, string>
-  streamingLoopName: Record<string, string>
-  turnIdx: Record<string, number>
   agentLoops: Record<string, Record<string, AgentLoopInfo>>
 
   addUserMessage: (sessionId: string, content: MessageContent) => void
-  appendDelta: (sessionId: string, content: string, loopName?: string) => void
-  appendReasoningDelta: (sessionId: string, content: string, loopName?: string) => void
-  addPendingToolCall: (
-    sessionId: string,
-    data: {
-      id: string
-      index: number
-      loop_name?: string
-      function: { name: string; arguments: string }
-    },
-  ) => void
-  appendToolResult: (
-    sessionId: string,
-    data: { tool_call_id: string; loop_name?: string; function: { name: string }; content: string },
-  ) => void
-  finalizeAssistantMessage: (sessionId: string, data: LlmResponseData) => void
+  setTurns: (sessionId: string, turns: TurnProjection[]) => void
+  upsertTurn: (sessionId: string, turn: TurnProjection) => void
+  applyTurnPatch: (sessionId: string, patch: PatchEnvelope) => void
   addErrorMessage: (sessionId: string, content: string) => void
   markInterrupted: (sessionId: string) => void
   markFailed: (sessionId: string) => void
   setStreaming: (sessionId: string, streaming: boolean) => void
-  setMessages: (sessionId: string, msgs: ChatMessage[]) => void
   setAskAnswers: (sessionId: string, answers: Record<string, AskUserAnswerData>) => void
-  addPlanningMarker: (sessionId: string, kind: "planning_enter" | "planning_exit") => void
   clearMessages: (sessionId: string) => void
-  registerAgentLoop: (sessionId: string, loopName: string, info: AgentLoopInfo) => void
-  updateAgentLoopStatus: (
-    sessionId: string,
-    loopName: string,
-    status: AgentLoopInfo["status"],
-  ) => void
-  setAgentLoops: (sessionId: string, loops: Record<string, AgentLoopInfo>) => void
 }
 
-function getMsgs(state: ChatState, sessionId: string): MsgInternal[] {
-  return state.messages[sessionId] ?? []
+function inferAgentLoopStatus(toolCallStatus?: string): AgentLoopInfo["status"] {
+  if (toolCallStatus === "pending") return "running"
+  if (toolCallStatus === "cancelled") return "cancelled"
+  if (toolCallStatus === "error") return "error"
+  return "done"
 }
 
-function withMsgs(state: ChatState, sessionId: string, msgs: MsgInternal[]): Partial<ChatState> {
-  return { messages: { ...state.messages, [sessionId]: msgs } }
+function parseAgentDescription(argumentsJson: string): string {
+  try {
+    return JSON.parse(argumentsJson)?.description ?? "子智能体"
+  } catch {
+    return "子智能体"
+  }
+}
+
+function buildMessageContent(turn: TurnProjection): MessageContent {
+  const textBlocks = turn.blocks.filter((block) => block.type === "text")
+  if (textBlocks.length === 0) return ""
+  if (textBlocks.length === 1) return normalizeMessageContent(textBlocks[0].content)
+  return textBlocks
+    .map((block) => {
+      if (typeof block.content === "string") return block.content
+      return JSON.stringify(block.content)
+    })
+    .join("")
+}
+
+function buildReasoning(turn: TurnProjection): string | undefined {
+  const thinking = turn.blocks
+    .filter((block) => block.type === "thinking")
+    .map((block) => (typeof block.content === "string" ? block.content : JSON.stringify(block.content)))
+    .filter(Boolean)
+  if (thinking.length === 0) return undefined
+  return thinking.join("\n\n")
+}
+
+function projectionToMessage(turn: TurnProjection): ChatMessage | null {
+  const planningBlock = turn.blocks.find(
+    (block) =>
+      block.type === "planning_enter" ||
+      block.type === "planning_exit" ||
+      block.type === "plan_status",
+  )
+  if (planningBlock) {
+    if (planningBlock.type === "plan_status") {
+      return {
+        role: "tool",
+        content:
+          typeof planningBlock.content === "string"
+            ? planningBlock.content
+            : JSON.stringify(planningBlock.content ?? {}, null, 2),
+        kind: "plan_status",
+        loop_name: turn.loop_id,
+        entry_id: turn.turn_id,
+        status: turn.status,
+      }
+    }
+    return {
+      role: "assistant",
+      content: "",
+      kind: planningBlock.type,
+      loop_name: turn.loop_id,
+      entry_id: turn.turn_id,
+      status: turn.status,
+    }
+  }
+
+  if (turn.blocks.some((block) => block.type === "ask_user_answer")) {
+    return null
+  }
+
+  const content = buildMessageContent(turn)
+  const reasoning = buildReasoning(turn)
+  const toolCalls: ToolCallInfo[] | undefined =
+    turn.tool_calls.length > 0
+      ? turn.tool_calls.map((toolCall) => ({
+          id: toolCall.id,
+          name: toolCall.tool_name,
+          display_name: toolCall.display_name,
+          arguments: toolCall.arguments,
+          result: toolCall.result ?? undefined,
+          status:
+            toolCall.status === "pending" ||
+            toolCall.status === "done" ||
+            toolCall.status === "error" ||
+            toolCall.status === "cancelled"
+              ? toolCall.status
+              : "pending",
+        }))
+      : undefined
+
+  if (turn.role === "system" && !content && !toolCalls?.length) {
+    return null
+  }
+
+  return {
+    role: turn.role === "system" ? "assistant" : turn.role,
+    content,
+    ...(reasoning ? { reasoning } : {}),
+    ...(toolCalls ? { tool_calls: toolCalls } : {}),
+    loop_name: turn.loop_id,
+    entry_id: turn.turn_id,
+    status: turn.status,
+  }
+}
+
+function rebuildAgentLoops(turns: TurnProjection[]): Record<string, AgentLoopInfo> {
+  const messages = turns.map(projectionToMessage).filter(Boolean) as ChatMessage[]
+  const childLoopNames = [...new Set(messages.map((msg) => msg.loop_name ?? "root").filter((name) => name !== "root"))]
+  if (childLoopNames.length === 0) return {}
+
+  const agentToolCalls = messages
+    .filter((message) => message.role === "assistant" && (message.loop_name ?? "root") === "root")
+    .flatMap((message) => message.tool_calls ?? [])
+    .filter((toolCall) => toolCall.name === "Agent")
+
+  const loops: Record<string, AgentLoopInfo> = {}
+  for (let index = 0; index < childLoopNames.length && index < agentToolCalls.length; index += 1) {
+    const toolCall = agentToolCalls[index]
+    loops[childLoopNames[index]] = {
+      toolCallId: toolCall.id,
+      description: parseAgentDescription(toolCall.arguments),
+      status: inferAgentLoopStatus(toolCall.status),
+    }
+  }
+  return loops
+}
+
+function applyPlanningSideEffects(sessionId: string, turns: TurnProjection[]) {
+  const latestPlanningMarker = [...turns]
+    .reverse()
+    .flatMap((turn) =>
+      turn.blocks
+        .filter((block) => block.type === "planning_enter" || block.type === "planning_exit")
+        .map((block) => block.type),
+    )[0]
+  if (latestPlanningMarker !== "planning_enter") return
+  if (_getActiveSessionId?.() !== sessionId) return
+  const ui = useUiStore.getState()
+  ui.setActiveRightTab("situation")
+  if (ui.rightPanelCollapsed) {
+    ui.toggleRightPanel()
+  }
+}
+
+function materialize(turns: TurnProjection[]) {
+  const messages = turns
+    .map(projectionToMessage)
+    .filter((message): message is ChatMessage => message !== null)
+  return {
+    messages,
+    agentLoops: rebuildAgentLoops(turns),
+  }
+}
+
+function updateSessionState(state: ChatState, sessionId: string, turns: TurnProjection[]) {
+  const { messages, agentLoops } = materialize(turns)
+  applyPlanningSideEffects(sessionId, turns)
+  return {
+    turns: { ...state.turns, [sessionId]: turns },
+    messages: { ...state.messages, [sessionId]: messages },
+    agentLoops: { ...state.agentLoops, [sessionId]: agentLoops },
+  }
 }
 
 export const useChatStore = create<ChatState>()((set) => ({
+  turns: {},
   messages: {},
   askAnswers: {},
   isStreaming: {},
-  streamingText: {},
-  streamingReasoning: {},
-  streamingLoopName: {},
-  turnIdx: {},
   agentLoops: {},
 
   addUserMessage: (sessionId, content) => {
     set((state) => {
-      const msgs = [...getMsgs(state, sessionId)]
-      msgs.push({
+      const existing = state.turns[sessionId] ?? []
+      const turnId = `local-user-${Date.now()}`
+      const optimisticTurn: TurnProjection = {
+        id: turnId,
+        sequence: existing.length + 1,
+        turn_id: turnId,
+        loop_id: "root",
         role: "user",
-        content: normalizeMessageContent(content),
-        timestamp: new Date().toISOString(),
-        loop_name: "root",
-      })
-      return withMsgs(state, sessionId, msgs)
+        status: "completed",
+        blocks: [{ type: "text", content }],
+        tool_calls: [],
+        model: null,
+        usage: null,
+        duration_ms: 0,
+      }
+      return {
+        ...updateSessionState(state, sessionId, [...existing, optimisticTurn]),
+      }
     })
   },
 
-  appendDelta: (sessionId, content, loopName = "root") => {
+  setTurns: (sessionId, turns) => {
     set((state) => ({
-      streamingText: {
-        ...state.streamingText,
-        [sessionId]: `${state.streamingLoopName[sessionId] === loopName ? (state.streamingText[sessionId] ?? "") : ""}${content}`,
-      },
-      streamingLoopName: { ...state.streamingLoopName, [sessionId]: loopName },
+      ...updateSessionState(state, sessionId, [...turns]),
     }))
   },
 
-  appendReasoningDelta: (sessionId, content, loopName = "root") => {
-    set((state) => ({
-      streamingReasoning: {
-        ...state.streamingReasoning,
-        [sessionId]: `${state.streamingLoopName[sessionId] === loopName ? (state.streamingReasoning[sessionId] ?? "") : ""}${content}`,
-      },
-      streamingLoopName: { ...state.streamingLoopName, [sessionId]: loopName },
-    }))
-  },
-
-  addPendingToolCall: (sessionId, data) => {
+  upsertTurn: (sessionId, turn) => {
     set((state) => {
-      const msgs = [...getMsgs(state, sessionId)]
-      const currentTurnIdx = state.turnIdx[sessionId] ?? 0
-      const loopName = data.loop_name ?? state.streamingLoopName[sessionId] ?? "root"
-      const last = msgs[msgs.length - 1]
-      const toolCall: ToolCallInfo = {
-        id: data.id,
-        name: data.function.name,
-        arguments: data.function.arguments,
-        status: "pending",
-      }
-
-      if (
-        last?.role === "assistant" &&
-        last._pending &&
-        last._turnIdx === currentTurnIdx &&
-        (last.loop_name ?? "root") === loopName
-      ) {
-        msgs[msgs.length - 1] = { ...last, tool_calls: [...(last.tool_calls ?? []), toolCall] }
+      const existing = [...(state.turns[sessionId] ?? [])]
+      const index = existing.findIndex((item) => item.turn_id === turn.turn_id)
+      if (index >= 0) {
+        existing[index] = turn
       } else {
-        msgs.push({
-          role: "assistant",
-          content:
-            state.streamingLoopName[sessionId] === loopName
-              ? (state.streamingText[sessionId] ?? "")
-              : "",
-          tool_calls: [toolCall],
-          timestamp: new Date().toISOString(),
-          _pending: true,
-          _turnIdx: currentTurnIdx,
-          loop_name: loopName,
-        })
+        existing.push(turn)
       }
-
       return {
-        ...withMsgs(state, sessionId, msgs),
-        streamingText: { ...state.streamingText, [sessionId]: "" },
-        streamingReasoning: { ...state.streamingReasoning, [sessionId]: "" },
+        ...updateSessionState(state, sessionId, existing),
       }
     })
   },
 
-  appendToolResult: (sessionId, data) => {
+  applyTurnPatch: (sessionId, patch) => {
     set((state) => {
-      const msgs = [...getMsgs(state, sessionId)]
-      for (let i = msgs.length - 1; i >= 0; i--) {
-        const msg = msgs[i]
-        if (
-          msg.role === "assistant" &&
-          msg.tool_calls &&
-          (data.loop_name == null || (msg.loop_name ?? "root") === data.loop_name)
-        ) {
-          const tcIdx = msg.tool_calls.findIndex((tc) => tc.id === data.tool_call_id)
-          if (tcIdx >= 0) {
-            const updatedCalls = [...msg.tool_calls]
-            updatedCalls[tcIdx] = {
-              ...updatedCalls[tcIdx],
-              result: data.content,
-              status: inferToolStatus(data.content),
-            }
-            msgs[i] = { ...msg, tool_calls: updatedCalls }
-            break
-          }
-        }
-      }
-      return withMsgs(state, sessionId, msgs)
-    })
-  },
+      const turn = patch.data.turn
+      if (!turn) return state
 
-  finalizeAssistantMessage: (sessionId, data) => {
-    set((state) => {
-      const msgs = [...getMsgs(state, sessionId)]
-      const currentTurnIdx = state.turnIdx[sessionId] ?? 0
-      const loopName = data.loop_name ?? state.streamingLoopName[sessionId] ?? "root"
-      const reasoning = data.reasoning ?? state.streamingReasoning[sessionId] ?? ""
-
-      const existingTcInfo: Record<string, Pick<ToolCallInfo, "result" | "status">> = {}
-      for (const msg of msgs) {
-        if (msg.role !== "assistant" || !msg.tool_calls) {
-          continue
-        }
-        for (const tc of msg.tool_calls) {
-          existingTcInfo[tc.id] = { result: tc.result, status: tc.status }
-        }
+      const existing = [...(state.turns[sessionId] ?? [])]
+      const index = existing.findIndex((item) => item.turn_id === turn.turn_id)
+      const lastSequence = index >= 0 ? existing[index].sequence : null
+      if (lastSequence !== null && patch.sequence <= lastSequence) {
+        return state
       }
 
-      const finalMsg: MsgInternal = {
-        role: "assistant",
-        content: normalizeMessageContent(data.content ?? state.streamingText[sessionId] ?? ""),
-        ...(reasoning ? { reasoning } : {}),
-        timestamp: new Date().toISOString(),
-        _turnIdx: currentTurnIdx,
-        loop_name: loopName,
+      const nextTurn = {
+        ...turn,
+        sequence: patch.sequence,
       }
-      if (data.tool_calls?.length) {
-        finalMsg.tool_calls = data.tool_calls.map((tc) => {
-          const existing = existingTcInfo[tc.id]
-          return {
-            id: tc.id,
-            name: tc.function.name,
-            arguments: tc.function.arguments,
-            status: existing?.status ?? "pending",
-            result: existing?.result,
-          }
-        })
+      if (index >= 0) {
+        existing[index] = nextTurn
+      } else {
+        existing.push(nextTurn)
       }
-
-      let pendingIdx = -1
-      for (let i = msgs.length - 1; i >= 0; i--) {
-        if (
-          msgs[i].role === "assistant" &&
-          msgs[i]._pending &&
-          (msgs[i].loop_name ?? "root") === loopName
-        ) {
-          pendingIdx = i
-          break
-        }
-      }
-
-      let finalMsgs = msgs
-      if (pendingIdx >= 0) {
-        finalMsgs = [...msgs.slice(0, pendingIdx), finalMsg, ...msgs.slice(pendingIdx + 1)]
-      } else if (finalMsg.content || finalMsg.tool_calls?.length) {
-        finalMsgs = [...msgs, finalMsg]
-      }
-
       return {
-        ...withMsgs(state, sessionId, finalMsgs),
-        streamingText: { ...state.streamingText, [sessionId]: "" },
-        streamingReasoning: { ...state.streamingReasoning, [sessionId]: "" },
+        ...updateSessionState(state, sessionId, existing),
       }
     })
   },
 
   addErrorMessage: (sessionId, content) => {
-    set((state) => {
-      const msgs = [...getMsgs(state, sessionId)]
-      msgs.push({ role: "error", content, timestamp: new Date().toISOString(), loop_name: "root" })
-      return withMsgs(state, sessionId, msgs)
-    })
+    set((state) => ({
+      messages: {
+        ...state.messages,
+        [sessionId]: [
+          ...(state.messages[sessionId] ?? []),
+          { role: "error", content, loop_name: "root" },
+        ],
+      },
+    }))
   },
 
   markInterrupted: (sessionId) => {
     set((state) => {
-      const msgs = getMsgs(state, sessionId).map((msg) => {
-        if (msg.role !== "assistant" || !msg.tool_calls) {
-          return msg
-        }
-        if (!msg.tool_calls.some((tc) => tc.status === "pending")) {
-          return msg
-        }
+      const turns = (state.turns[sessionId] ?? []).map((turn) => {
+        if (turn.status !== "streaming") return turn
         return {
-          ...msg,
-          tool_calls: msg.tool_calls.map((tc) =>
-            tc.status === "pending" ? { ...tc, status: "cancelled" as const } : tc,
+          ...turn,
+          status: "interrupted" as const,
+          tool_calls: turn.tool_calls.map((toolCall) =>
+            toolCall.status === "pending" ? { ...toolCall, status: "cancelled" as const } : toolCall,
           ),
         }
       })
-
-      // Also cancel any running agent loops
-      const loops = state.agentLoops[sessionId]
-      let updatedLoops = loops
-      if (loops) {
-        updatedLoops = { ...loops }
-        for (const [name, info] of Object.entries(updatedLoops)) {
-          if (info.status === "running") {
-            updatedLoops[name] = { ...info, status: "cancelled" }
-          }
-        }
-      }
-
       return {
-        ...withMsgs(state, sessionId, msgs),
-        agentLoops: { ...state.agentLoops, [sessionId]: updatedLoops },
+        ...updateSessionState(state, sessionId, turns),
       }
     })
   },
 
   markFailed: (sessionId) => {
     set((state) => {
-      const msgs = getMsgs(state, sessionId).map((msg) => {
-        if (msg.role !== "assistant" || !msg.tool_calls) {
-          return msg
-        }
-        if (!msg.tool_calls.some((tc) => tc.status === "pending")) {
-          return msg
-        }
+      const turns = (state.turns[sessionId] ?? []).map((turn) => {
+        if (turn.status !== "streaming") return turn
         return {
-          ...msg,
-          tool_calls: msg.tool_calls.map((tc) =>
-            tc.status === "pending" ? { ...tc, status: "error" as const } : tc,
+          ...turn,
+          status: "failed" as const,
+          tool_calls: turn.tool_calls.map((toolCall) =>
+            toolCall.status === "pending" ? { ...toolCall, status: "error" as const } : toolCall,
           ),
         }
       })
-
-      const loops = state.agentLoops[sessionId]
-      let updatedLoops = loops
-      if (loops) {
-        updatedLoops = { ...loops }
-        for (const [name, info] of Object.entries(updatedLoops)) {
-          if (info.status === "running") {
-            updatedLoops[name] = { ...info, status: "error" }
-          }
-        }
-      }
-
       return {
-        ...withMsgs(state, sessionId, msgs),
-        agentLoops: { ...state.agentLoops, [sessionId]: updatedLoops },
+        ...updateSessionState(state, sessionId, turns),
       }
     })
   },
 
   setStreaming: (sessionId, streaming) => {
-    set((state) => {
-      const result: Partial<ChatState> = {
-        isStreaming: { ...state.isStreaming, [sessionId]: streaming },
-      }
-      if (streaming) {
-        result.turnIdx = { ...state.turnIdx, [sessionId]: (state.turnIdx[sessionId] ?? 0) + 1 }
-      } else {
-        result.streamingText = { ...state.streamingText, [sessionId]: "" }
-        result.streamingReasoning = { ...state.streamingReasoning, [sessionId]: "" }
-        result.streamingLoopName = { ...state.streamingLoopName, [sessionId]: "root" }
-      }
-      return result
-    })
-  },
-
-  setMessages: (sessionId, msgs) => {
-    set((state) =>
-      withMsgs(
-        state,
-        sessionId,
-        msgs.map((msg) => ({
-          ...msg,
-          content: normalizeMessageContent(msg.content),
-          tool_calls: msg.tool_calls?.map((tc) => normalizeToolCall(tc)),
-        })),
-      ),
-    )
+    set((state) => ({
+      isStreaming: { ...state.isStreaming, [sessionId]: streaming },
+    }))
   },
 
   setAskAnswers: (sessionId, answers) => {
@@ -391,61 +342,18 @@ export const useChatStore = create<ChatState>()((set) => ({
     }))
   },
 
-  addPlanningMarker: (sessionId, kind) => {
-    if (kind === "planning_enter" && _getActiveSessionId?.() === sessionId) {
-      const ui = useUiStore.getState()
-      ui.setActiveRightTab("situation")
-      if (ui.rightPanelCollapsed) {
-        ui.toggleRightPanel()
-      }
-    }
-
-    set((state) => {
-      const msgs = [...getMsgs(state, sessionId)]
-      msgs.push({
-        role: "assistant",
-        content: "",
-        kind,
-        loop_name: "root",
-        timestamp: new Date().toISOString(),
-      })
-      return withMsgs(state, sessionId, msgs)
-    })
-  },
-
   clearMessages: (sessionId) => {
     set((state) => {
-      const { [sessionId]: _, ...rest } = state.messages
-      const { [sessionId]: __, ...restAnswers } = state.askAnswers
-      return { messages: rest, askAnswers: restAnswers }
-    })
-  },
-
-  registerAgentLoop: (sessionId, loopName, info) => {
-    set((state) => ({
-      agentLoops: {
-        ...state.agentLoops,
-        [sessionId]: { ...state.agentLoops[sessionId], [loopName]: info },
-      },
-    }))
-  },
-
-  updateAgentLoopStatus: (sessionId, loopName, status) => {
-    set((state) => {
-      const sessionLoops = state.agentLoops[sessionId]
-      if (!sessionLoops?.[loopName]) return {}
+      const { [sessionId]: _turns, ...restTurns } = state.turns
+      const { [sessionId]: _messages, ...restMessages } = state.messages
+      const { [sessionId]: _answers, ...restAnswers } = state.askAnswers
+      const { [sessionId]: _loops, ...restLoops } = state.agentLoops
       return {
-        agentLoops: {
-          ...state.agentLoops,
-          [sessionId]: { ...sessionLoops, [loopName]: { ...sessionLoops[loopName], status } },
-        },
+        turns: restTurns,
+        messages: restMessages,
+        askAnswers: restAnswers,
+        agentLoops: restLoops,
       }
     })
-  },
-
-  setAgentLoops: (sessionId, loops) => {
-    set((state) => ({
-      agentLoops: { ...state.agentLoops, [sessionId]: loops },
-    }))
   },
 }))

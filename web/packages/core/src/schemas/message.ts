@@ -16,6 +16,7 @@ export type MessageContent = string | MessageContentPart[]
 export interface ToolCallInfo {
   id: string
   name: string
+  display_name?: string | null
   arguments: string
   result?: string | null
   status?: "pending" | "done" | "error" | "cancelled"
@@ -48,6 +49,7 @@ export interface ChatMessage {
   content: MessageContent
   reasoning?: string
   tool_calls?: ToolCallInfo[]
+  status?: "streaming" | "completed" | "paused" | "failed" | "interrupted"
   timestamp?: string
   entry_id?: string
   parent_id?: string | null

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from blade_agent.core import Engine
+from blade_agent.host import Engine
 
 
 # All slash commands with descriptions (used for help + autocomplete)
@@ -65,12 +65,12 @@ def cmd_status(engine: Engine, args: str) -> str:
 
 def cmd_skills(engine: Engine, _args: str) -> str:
     """List available skills."""
-    skills = engine._registry.all_unique()
+    skills = engine.skill_registry.all_unique()
     lines = [f"{len(skills)} skills available:", ""]
     for s in skills:
         desc = s.description[:60] if s.description else "(no description)"
         path_info = f" ({s.md_path})" if s.md_path else ""
-        lines.append(f"  {s.name:<30} {desc}{path_info}")
+        lines.append(f"  {s.skill_id:<30} {desc}{path_info}")
     return "\n".join(lines)
 
 
@@ -78,17 +78,17 @@ def cmd_skill(engine: Engine, args: str) -> str:
     """Show skill details."""
     name = args.strip()
     if not name:
-        return "Usage: /skill <name>"
+        return "Usage: /skill <skill_id>"
 
     try:
-        meta = engine._registry.get(name)
-        body = engine._registry.get_body(name)
-        refs = engine._registry.referenced_skills(name)
+        meta = engine.skill_registry.get(name)
+        body = engine.skill_registry.get_body(name)
+        refs = engine.skill_registry.referenced_skills(name)
     except KeyError:
         return f"Skill not found: {name}"
 
     lines = [
-        f"Skill: {meta.name}",
+        f"Skill: {meta.skill_id}",
         f"Dir:   {meta.dir_name}",
         f"Desc:  {meta.description}",
     ]

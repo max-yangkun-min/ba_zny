@@ -16,13 +16,14 @@ from textual import on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 
-from blade_agent.core import Engine
-from blade_agent.core.config import EngineConfig
+from blade_agent.host import Engine, EngineConfig
+from blade_agent.host.projections import PatchEnvelope, ProjectionBuilder, TurnProjection
 
 from .commands import COMMANDS
 from .event_bridge import (
-    AgentEvent,
+    ControlEvent,
     LoopColorMap,
+    ProjectionEvent,
     TextualEventBridge,
     display_tool_name,
 )
@@ -31,6 +32,7 @@ from .widgets.chat_view import ChatView
 from .widgets.ask_user import AskUserQuestionWidget
 from .widgets.messages import (
     AssistantMessage,
+    ProjectionTurnWidget,
     SystemNotice,
     ThinkingBlock,
     ToolCallBlock,
@@ -98,8 +100,10 @@ class AgentApp(App):
         self._turn_starts: dict[str, float] = {}
         self._worker_loop: asyncio.AbstractEventLoop | None = None
         self._pending_ask_questions: list[dict] | None = None  # AskUserQuestion data
+        self._pending_pause_context: str = ""
         self._ask_widget: AskUserQuestionWidget | None = None
         self._ask_context: str = ""  # "ask_user" or "plan_exit"
+        self._projection_widgets: dict[str, ProjectionTurnWidget] = {}
 
     def compose(self) -> ComposeResult:
         self._chat_view = ChatView()
@@ -114,14 +118,7 @@ class AgentApp(App):
         if self._status_bar:
             self._status_bar.model_name = self.engine.model
         self._sync_session_status()
-        connected, remote_count = self.engine._registry.check_remote()
-        local_count = self.engine._registry.count
-        if connected:
-            registry_status = f"registry: ✓ ({remote_count} skills)"
-        elif local_count:
-            registry_status = f"registry: ✗ offline  |  local skills: {local_count}"
-        else:
-            registry_status = "registry: ✗ offline"
+        registry_status = f"skills: {self.engine.skill_registry.count}"
         self._add_notice(
             f"Agent CLI  |  model: {self.engine.model}  |  {registry_status}"
         )
@@ -129,10 +126,25 @@ class AgentApp(App):
         if self._prompt_input:
             self._prompt_input.focus_input()
 
+    @on(ProjectionEvent)
+    def _on_projection_event(self, message: ProjectionEvent) -> None:
+        payload = message.payload
+        if isinstance(payload, PatchEnvelope):
+            turn_payload = payload.data.get("turn")
+            if not isinstance(turn_payload, dict):
+                return
+            turn = TurnProjection.model_validate(turn_payload)
+        else:
+            turn = payload
+        self._collect_pause_state(turn)
+        if self._emit_projection_notifications(turn):
+            return
+        self._upsert_projection_turn(turn)
+
     # ---- Event handling ----
 
-    @on(AgentEvent)
-    def _on_agent_event(self, message: AgentEvent) -> None:
+    @on(ControlEvent)
+    def _on_control_event(self, message: ControlEvent) -> None:
         ev = message.event
         p = ev.payload
         ev_type = ev.type
@@ -141,15 +153,12 @@ class AgentApp(App):
             self._set_running(True)
 
         elif ev_type == "chat:end":
-            dur = _fmt_ms(p.get("duration_ms", 0))
             status = p.get("status", "completed")
-            pause_tool = p.get("pause_tool")
-            self._add_notice(f"Done ({status}, {dur})", "success")
-            self._finalize_all_loop_states()
-            # Prepare interactive widget data before _set_running clears focus
+            severity = "error" if status in {"failed", "interrupted"} else "success"
+            self._add_notice(f"Done ({status})", severity)
             ask_questions = None
             ask_context = ""
-            if pause_tool == "ExitPlanMode":
+            if status == "paused" and self._pending_pause_context == "plan_exit":
                 ask_questions = [
                     {
                         "question": "计划已提交，是否确认退出规划模式并开始执行？",
@@ -167,206 +176,66 @@ class AgentApp(App):
                     }
                 ]
                 ask_context = "plan_exit"
-            elif pause_tool == "AskUserQuestion" and self._pending_ask_questions:
+            elif status == "paused" and self._pending_pause_context == "ask_user" and self._pending_ask_questions:
                 ask_questions = self._pending_ask_questions
-                self._pending_ask_questions = None
                 ask_context = "ask_user"
-            else:
-                self._pending_ask_questions = None
+            self._pending_ask_questions = None
+            self._pending_pause_context = ""
             self._set_running(False)
 
-            # Mount interactive widget after _set_running so we can override focus
             if ask_questions:
                 extras = ask_context != "plan_exit"
                 self._mount_ask_widget(
                     ask_questions, context=ask_context, show_extras=extras
                 )
 
-        elif ev_type == "loop:turn":
-            # Finalize this loop's own previous turn state so that the next
-            # turn's text creates a new widget *after* the previous tool call
-            # blocks.  Do NOT finalize a different loop — it may still be
-            # streaming concurrently.
-            loop_name = p.get("loop_name", self._active_loop) or "root"
-            color = self._loop_colors.get(loop_name)
-            self._finalize_loop_state(loop_name)
-            self._active_loop = loop_name
-            self._get_loop_state(loop_name)
-            turn = p.get("turn", 0)
-            if self.verbose:
-                self._turn_starts[loop_name] = time.monotonic()
-            self._add_notice(f"--- {loop_name}:{turn} ---", color=color)
-
-        elif ev_type == "agent:start":
-            loop_name = p.get("loop_name", self._active_loop) or "root"
-            color = self._loop_colors.get(loop_name)
-            self._get_loop_state(loop_name)
-            desc = p.get("description") or p.get("skill_id") or ""
-            self._add_notice(f"[agent] Starting: {desc}", color=color)
-        elif ev_type == "agent:end":
-            loop_name = p.get("loop_name", self._active_loop) or "root"
-            color = self._loop_colors.get(loop_name)
-            dur = _fmt_ms(p.get("duration_ms", 0))
-            has_error = p.get("error")
-            severity = "error" if has_error else "success"
-            self._finalize_loop_state(loop_name)
-            self._add_notice(
-                f"--- {loop_name} {'失败' if has_error else '完成'} ({dur}) ---",
-                severity,
-                color=color,
-            )
-            self._loop_states.pop(loop_name, None)
-            if self._active_loop == loop_name:
-                self._active_loop = "root"
-
-        elif ev_type == "system:compaction:start":
-            loop_name = p.get("loop_name", self._active_loop) or "root"
-            self._get_loop_state(loop_name)
-            color = self._loop_colors.get(loop_name)
-            tokens = p.get("estimated_tokens", 0)
-            self._add_notice(
-                f"[compaction] Triggered at ~{tokens:,} tokens", color=color
-            )
-        elif ev_type == "system:compaction:end":
-            loop_name = p.get("loop_name", self._active_loop) or "root"
-            self._get_loop_state(loop_name)
-            color = self._loop_colors.get(loop_name)
-            before = p.get("before_tokens", 0)
-            after = p.get("after_tokens", 0)
-            self._add_notice(
-                f"[compaction] {before:,} -> ~{after:,} tokens", color=color
-            )
-
-        elif ev_type == "llm:tool_call:created":
-            loop_name = p.get("loop_name", self._active_loop) or "root"
-            state = self._get_loop_state(loop_name)
-            color = self._loop_colors.get(loop_name)
-            self._flush_stream_buffer(loop_name)
-            fn = p.get("function", {})
-            tool_name = fn.get("name", "")
-            display_name = display_tool_name(tool_name)
-            index = p.get("index", 0)
-            block = ToolCallBlock(display_name, color=color)
-            # Store by index so llm:response:done can update with full args
-            state.tool_call_index[index] = block
-            state.tool_blocks[f"_idx_{index}"] = block
-            if self._chat_view:
-                self._chat_view.mount(block)
-                self._chat_view.auto_scroll_to_bottom()
-
-        elif ev_type == "llm:response:done":
-            loop_name = p.get("loop_name", self._active_loop) or "root"
-            state = self._get_loop_state(loop_name)
-            color = self._loop_colors.get(loop_name)
-            tool_calls = p.get("tool_calls", [])
-            # Track AskUserQuestion args for display at chat:end
-            for tc in tool_calls:
-                if tc.get("function", {}).get("name") == "AskUserQuestion":
-                    try:
-                        questions = json.loads(
-                            tc["function"].get("arguments", "{}")
-                        ).get("questions", [])
-                        if isinstance(questions, list) and questions:
-                            self._pending_ask_questions = questions
-                    except (ValueError, KeyError):
-                        pass
-            # Update existing blocks with full arguments and remap by tool_call_id
-            for i, tc in enumerate(tool_calls):
-                fn = tc.get("function", {})
-                name = fn.get("name", "")
-                display_name = display_tool_name(name)
-                tc_id = tc.get("id", "")
-                args = fn.get("arguments", "")
-                block = state.tool_call_index.get(i)
-                if not block:
-                    # Fallback: create block if llm:tool_call:created was missed
-                    self._flush_stream_buffer(loop_name)
-                    block = ToolCallBlock(display_name, color=color)
-                    if self._chat_view:
-                        self._chat_view.mount(block)
-                        self._chat_view.auto_scroll_to_bottom()
-                block.set_args(args)
-                # Remap: remove index key, add by tool_call_id
-                state.tool_blocks.pop(f"_idx_{i}", None)
-                state.tool_blocks[tc_id] = block
-
-            if self.verbose:
-                usage = p.get("usage", {})
-                if usage:
-                    prompt_t = usage.get("prompt_tokens", 0)
-                    comp_t = usage.get("completion_tokens", 0)
-                    total_t = usage.get("total_tokens", 0)
-                    turn_start = self._turn_starts.pop(loop_name, 0)
-                    elapsed = time.monotonic() - turn_start if turn_start else 0
-                    parts = [f"in={prompt_t}", f"out={comp_t}", f"total={total_t}"]
-                    if elapsed > 0:
-                        parts.append(f"time={_fmt_ms(int(elapsed * 1000))}")
-                    self._add_notice(f"[tokens] {' | '.join(parts)}", color=color)
-            state.tool_call_index.clear()
-
-        elif ev_type == "tool:result:done":
-            loop_name = p.get("loop_name", self._active_loop) or "root"
-            state = self._get_loop_state(loop_name)
-            tc_id = p.get("tool_call_id", "")
-            content = p.get("content", "")
-            result = (
-                content
-                if self.verbose
-                else (content[:500] + "..." if len(content) > 500 else content)
-            )
-            block = state.tool_blocks.get(tc_id)
-            if block:
-                block.set_result(result)
-
-        elif ev_type == "llm:thinking:delta":
-            loop_name = p.get("loop_name", self._active_loop) or "root"
-            text = p.get("content", "")
-            if text:
-                self._handle_reasoning_chunk(loop_name, text)
-
-        elif ev_type == "llm:content:delta":
-            loop_name = p.get("loop_name", self._active_loop) or "root"
-            text = p.get("content", "")
-            if text:
-                self._flush_reasoning_buffer(loop_name)
-                self._handle_stream_chunk(loop_name, text)
-
-        elif ev_type == "llm:content:done":
-            loop_name = p.get("loop_name", self._active_loop) or "root"
-            self._flush_reasoning_buffer(loop_name)
-            self._flush_stream_buffer(loop_name)
-
-        elif ev_type == "bg:started":
-            loop_name = p.get("loop_name", self._active_loop) or "root"
-            self._get_loop_state(loop_name)
-            color = self._loop_colors.get(loop_name)
-            tid = p.get("task_id", "")
-            command = p.get("command", "")
-            self._add_notice(f"[bg] Started: {tid} ({command})", color=color)
-            if self._status_bar:
-                self._status_bar.bg_count += 1
-
-        elif ev_type == "bg:tasks_completed":
-            loop_name = p.get("loop_name", self._active_loop) or "root"
-            self._get_loop_state(loop_name)
-            color = self._loop_colors.get(loop_name)
-            task_ids = p.get("task_ids", [])
-            count = p.get("count", 0)
-            self._add_notice(
-                f"[bg] {count} task(s) completed: {', '.join(task_ids)}",
-                "success",
-                color=color,
-            )
-            if self._status_bar:
-                self._status_bar.bg_count = max(0, self._status_bar.bg_count - count)
-
         elif ev_type == "system:error":
-            loop_name = p.get("loop_name", self._active_loop) or "root"
-            self._get_loop_state(loop_name)
-            color = self._loop_colors.get(loop_name)
-            self._add_notice(f"[ERROR] {p.get('message', '')}", "error", color=color)
+            self._add_notice(f"[ERROR] {p.get('message', '')}", "error")
+        elif ev_type == "session:rewind":
+            checkpoint_id = p.get("checkpoint_id", "")
+            self._add_notice(f"Conversation rewound ({checkpoint_id})")
+            self._rebuild_session_view()
 
     # ---- Streaming text ----
+
+    def _collect_pause_state(self, projection: TurnProjection) -> None:
+        for tool_call in projection.tool_calls:
+            if tool_call.status in {"error", "cancelled"}:
+                continue
+            if tool_call.tool_name == "ExitPlanMode":
+                self._pending_pause_context = "plan_exit"
+                continue
+            if tool_call.tool_name != "AskUserQuestion":
+                continue
+            try:
+                questions = json.loads(tool_call.arguments or "{}").get("questions", [])
+            except ValueError:
+                continue
+            if isinstance(questions, list) and questions:
+                self._pending_ask_questions = questions
+                self._pending_pause_context = "ask_user"
+
+    def _emit_projection_notifications(self, projection: TurnProjection) -> bool:
+        notifications = []
+        for block in projection.blocks:
+            if block.type != "system_notification" or not isinstance(block.content, dict):
+                continue
+            notifications.append(block.content)
+            self._show_system_notification(projection.loop_id, block.content)
+
+        return bool(notifications) and projection.role == "system"
+
+    def _show_system_notification(self, loop_id: str, content: dict[str, Any]) -> None:
+        color = self._loop_colors.get(loop_id)
+        status = str(content.get("status") or "info")
+        title = str(content.get("title") or content.get("notification_type") or "system")
+        detail = content.get("detail")
+        detail_text = ""
+        if detail not in (None, ""):
+            detail_text = str(detail)
+        severity = "error" if status == "error" else ("success" if status == "done" else "info")
+        text = title if not detail_text else f"{title}: {detail_text}"
+        self._add_notice(text, severity, color=color)
 
     def _get_loop_state(self, loop_name: str) -> _LoopRenderState:
         if loop_name not in self._loop_states:
@@ -535,9 +404,11 @@ class AgentApp(App):
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         self._worker_loop = loop
+        pending_title = None
         pending_memory = None
         try:
             loop.run_until_complete(self.engine.chat(self._session_id, message))
+            pending_title = self.engine.take_pending_session_title(self._session_id)
             pending_memory = self.engine.take_pending_memory_extraction(self._session_id)
         except asyncio.CancelledError:
             pass
@@ -563,13 +434,26 @@ class AgentApp(App):
                     asyncio.gather(*pending, return_exceptions=True)
                 )
             loop.run_until_complete(loop.shutdown_asyncgens())
-            # Finalize memory extraction after UI is idle
+            if pending_title:
+                _title_loop = asyncio.new_event_loop()
+                try:
+                    _title_loop.run_until_complete(
+                        self.engine.finalize_pending_session_title(
+                            self._session_id,
+                            pending_title,
+                        )
+                    )
+                except Exception:
+                    logging.exception("Session title generation failed")
+                finally:
+                    _title_loop.close()
             if pending_memory:
                 _mem_loop = asyncio.new_event_loop()
                 try:
                     _mem_loop.run_until_complete(
                         self.engine.finalize_pending_memory_extraction(
-                            self._session_id, pending_memory
+                            self._session_id,
+                            pending_memory,
                         )
                     )
                 except Exception:
@@ -595,6 +479,7 @@ class AgentApp(App):
 
         if cmd == "/new":
             self._session_id = self.engine.create_session(intent=cmd_args)
+            self._rebuild_session_view()
             self._sync_session_status()
             self._add_notice(f"New session: {self._session_id}")
             return
@@ -613,6 +498,7 @@ class AgentApp(App):
                 self._add_notice(f"Session not found: {sid}", "error")
                 return
             self._session_id = sid
+            self._rebuild_session_view()
             self._sync_session_status()
             self._add_notice(f"Switched to session: {sid}")
             return
@@ -686,10 +572,15 @@ class AgentApp(App):
                 loop.run_until_complete(
                     self.engine.chat(session_id, "用户已确认计划，请开始执行。")
                 )
-                _pm = self.engine.take_pending_memory_extraction(session_id)
-                if _pm:
+                pending_title = self.engine.take_pending_session_title(session_id)
+                pending_memory = self.engine.take_pending_memory_extraction(session_id)
+                if pending_title:
                     loop.run_until_complete(
-                        self.engine.finalize_pending_memory_extraction(session_id, _pm)
+                        self.engine.finalize_pending_session_title(session_id, pending_title)
+                    )
+                if pending_memory:
+                    loop.run_until_complete(
+                        self.engine.finalize_pending_memory_extraction(session_id, pending_memory)
                     )
         except Exception as e:
             self.call_from_thread(self._add_notice, f"退出规划模式出错: {e}", "error")
@@ -750,6 +641,7 @@ class AgentApp(App):
             return
 
         self._session_id = sessions[idx - 1].id
+        self._rebuild_session_view()
         self._sync_session_status()
         self._add_notice(f"Resumed session: {self._session_id}")
 
@@ -793,9 +685,9 @@ class AgentApp(App):
             return
         loop = self._worker_loop
         if loop is not None and loop.is_running():
-            loop.call_soon_threadsafe(self.engine.stop)
+            loop.call_soon_threadsafe(self.engine.stop, self._session_id)
         else:
-            self.engine.stop()
+            self.engine.stop(self._session_id)
         self._pending_ask_questions = None
         self._dismiss_ask_widget()
         # Force scroll: user actively interrupted, notice must be visible
@@ -822,7 +714,13 @@ class AgentApp(App):
 
         loop = asyncio.new_event_loop()
         try:
-            loop.run_until_complete(self.engine.rewind(session_id, checkpoint_id))
+            result = loop.run_until_complete(self.engine.rewind(session_id, checkpoint_id))
+            branch_tip = (
+                result.get("branch_tip")
+                if isinstance(result, dict) and "branch_tip" in result
+                else None
+            )
+            self.call_from_thread(self._rebuild_session_view, branch_tip=branch_tip)
             self.call_from_thread(self._sync_session_status)
             self.call_from_thread(
                 self._add_notice,
@@ -866,6 +764,26 @@ class AgentApp(App):
             mode = self.engine.get_mode(self._session_id)
             self._status_bar.mode = "plan" if mode == "planning" else "exec"
 
+    def _clear_projection_view(self) -> None:
+        self._projection_widgets.clear()
+        self._loop_states.clear()
+        self._turn_starts.clear()
+        self._pending_ask_questions = None
+        self._pending_pause_context = ""
+        self._active_loop = "root"
+        self._dismiss_ask_widget()
+        if self._chat_view:
+            for child in list(self._chat_view.children):
+                child.remove()
+            self._chat_view.force_scroll_to_bottom()
+
+    def _rebuild_session_view(self, branch_tip: str | None = None) -> None:
+        self._clear_projection_view()
+        for payload in self.engine.get_messages(self._session_id, branch_tip=branch_tip):
+            self._upsert_projection_turn(TurnProjection.model_validate(payload))
+        if self._chat_view:
+            self._chat_view.force_scroll_to_bottom()
+
     def _add_notice(
         self,
         text: str,
@@ -874,6 +792,20 @@ class AgentApp(App):
     ) -> None:
         if self._chat_view:
             self._chat_view.mount(SystemNotice(text, severity, color=color))
+            self._chat_view.auto_scroll_to_bottom()
+
+    def _upsert_projection_turn(self, projection: TurnProjection) -> None:
+        color = self._loop_colors.get(projection.loop_id)
+        widget = self._projection_widgets.get(projection.turn_id)
+        if widget is None:
+            widget = ProjectionTurnWidget(projection, color=color)
+            self._projection_widgets[projection.turn_id] = widget
+            if self._chat_view:
+                self._chat_view.mount(widget)
+                self._chat_view.auto_scroll_to_bottom()
+            return
+        widget.update_projection(projection)
+        if self._chat_view:
             self._chat_view.auto_scroll_to_bottom()
 
 
@@ -886,41 +818,75 @@ class _StdoutDisplay:
     def __init__(self, verbose: bool = False) -> None:
         self.verbose = verbose
         self._has_streamed = False
+        self._projection_builder = ProjectionBuilder(display_tool_name)
+        self._thinking_by_turn: dict[str, str] = {}
+        self._text_by_turn: dict[str, str] = {}
+        self._seen_tool_calls: set[str] = set()
+        self._seen_tool_results: set[str] = set()
 
     def on_event(self, event: Any) -> None:
         import sys
+        if event.type == "system:error":
+            print(f"  [ERROR] {event.payload.get('message', '')}")
+            return
 
-        from .event_bridge import display_tool_name
+        projection = self._projection_builder.on_event(event)
+        if projection is None:
+            return
 
-        p = event.payload
-        ev = event.type
+        if isinstance(projection, PatchEnvelope):
+            turn_payload = projection.data.get("turn")
+            if not isinstance(turn_payload, dict):
+                return
+            turn = TurnProjection.model_validate(turn_payload)
+        else:
+            turn = projection
 
-        if ev == "llm:thinking:delta":
-            if self.verbose:
-                text = p.get("content", "")
-                if text:
-                    sys.stdout.write(f"\033[2m{text}\033[0m")
-                    sys.stdout.flush()
-        elif ev == "llm:content:delta":
-            text = p.get("content", "")
-            if text:
-                sys.stdout.write(text)
+        if turn.role == "system":
+            for block in turn.blocks:
+                if block.type != "system_notification" or not isinstance(block.content, dict):
+                    continue
+                title = str(block.content.get("title") or block.content.get("notification_type") or "system")
+                detail = block.content.get("detail")
+                print(title if detail in (None, "") else f"{title}: {detail}")
+            return
+
+        thinking = "".join(
+            str(block.content) for block in turn.blocks if block.type == "thinking"
+        )
+        text = "".join(str(block.content) for block in turn.blocks if block.type == "text")
+
+        previous_thinking = self._thinking_by_turn.get(turn.turn_id, "")
+        if self.verbose and thinking.startswith(previous_thinking):
+            delta_thinking = thinking[len(previous_thinking) :]
+            if delta_thinking:
+                sys.stdout.write(f"\033[2m{delta_thinking}\033[0m")
                 sys.stdout.flush()
-                self._has_streamed = True
-        elif ev == "llm:content:done":
+
+        previous_text = self._text_by_turn.get(turn.turn_id, "")
+        delta_text = text[len(previous_text) :] if text.startswith(previous_text) else text
+        if delta_text:
+            sys.stdout.write(delta_text)
+            sys.stdout.flush()
+            self._has_streamed = True
+
+        for tool_call in turn.tool_calls:
+            if tool_call.id not in self._seen_tool_calls:
+                self._seen_tool_calls.add(tool_call.id)
+                print(f"\n  [tool] {tool_call.display_name or tool_call.tool_name}...")
+            if tool_call.result and tool_call.id not in self._seen_tool_results:
+                self._seen_tool_results.add(tool_call.id)
+                result = tool_call.result if self.verbose else tool_call.result[:80]
+                print(f"  [tool] -> {result}")
+
+        self._thinking_by_turn[turn.turn_id] = thinking
+        self._text_by_turn[turn.turn_id] = text
+        if turn.status != "streaming":
             if self._has_streamed:
                 sys.stdout.write("\n")
                 sys.stdout.flush()
-        elif ev == "llm:tool_call:created":
-            fn = p.get("function", {})
-            name = display_tool_name(fn.get("name", ""))
-            print(f"  [tool] {name}...")
-        elif ev == "tool:result:done":
-            content = p.get("content", "")
-            result = content if self.verbose else content[:80]
-            print(f"  [tool] -> {result}")
-        elif ev == "system:error":
-            print(f"  [ERROR] {p.get('message', '')}")
+            self._thinking_by_turn.pop(turn.turn_id, None)
+            self._text_by_turn.pop(turn.turn_id, None)
 
     @property
     def has_streamed_text(self) -> bool:
@@ -938,14 +904,19 @@ async def _run_once(
     print(f"> {message[:120]}{'...' if len(message) > 120 else ''}\n")
 
     response = await engine.chat(session_id, message)
-    # Finalize deferred memory extraction
+    pending_title = engine.take_pending_session_title(session_id)
+    # Print fallback only when no text was streamed (e.g. hook-deny paths)
+    if pending_title:
+        try:
+            await engine.finalize_pending_session_title(session_id, pending_title)
+        except Exception:
+            logging.exception("Session title generation failed")
     pending_memory = engine.take_pending_memory_extraction(session_id)
     if pending_memory:
         try:
             await engine.finalize_pending_memory_extraction(session_id, pending_memory)
         except Exception:
             logging.exception("Memory extraction failed")
-    # Print fallback only when no text was streamed (e.g. hook-deny paths)
     if response and (display is None or not display.has_streamed_text):
         print(f"\n{response}")
 

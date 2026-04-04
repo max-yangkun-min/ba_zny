@@ -1,0 +1,525 @@
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from blade_agent.core.events import Event
+from blade_agent.core.protocols.execution import (
+    EditResult,
+    ExecuteResult,
+    GrepMatch,
+    LsEntry,
+    ReadResult,
+    WriteResult,
+)
+from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
+from blade_agent.host.skills import SkillRegistry
+from blade_agent.host.tool_host import (
+    BashToolProvider,
+    BuiltinToolProvider,
+    FileToolProvider,
+    ForkRequest,
+    ForkToolProvider,
+    SkillToolProvider,
+    ToolRegistry,
+)
+
+
+class FakeCommandRunner:
+    def __init__(self) -> None:
+        self.run_calls: list[tuple[str, str, float, dict[str, str] | None]] = []
+        self.bg_calls: list[tuple[str, str, str | None, str]] = []
+
+    async def run_command(
+        self,
+        command: str,
+        *,
+        cwd: str = ".",
+        timeout: float = 120,
+        env: dict[str, str] | None = None,
+    ) -> ExecuteResult:
+        self.run_calls.append((command, cwd, timeout, env))
+        return ExecuteResult(output="hello", exit_code=0)
+
+    def run_command_stream(self, *args: Any, **kwargs: Any):  # pragma: no cover
+        raise NotImplementedError
+
+    async def run_background(
+        self,
+        command: str,
+        *,
+        cwd: str = ".",
+        task_id: str | None = None,
+        description: str = "",
+        on_complete=None,
+    ) -> str:
+        self.bg_calls.append((command, cwd, task_id, description))
+        if on_complete is not None:
+            asyncio.get_running_loop().call_soon(
+                on_complete,
+                {
+                    "id": task_id or "bg-1",
+                    "task_id": task_id or "bg-1",
+                    "command": command,
+                    "description": description,
+                    "status": "done",
+                    "exit_code": 0,
+                    "elapsed_seconds": 0.1,
+                    "output_preview": ["done"],
+                },
+            )
+        return task_id or "bg-1"
+
+    async def get_background_status(self, task_id: str) -> dict[str, Any] | None:  # pragma: no cover
+        return None
+
+    async def stop_background(self, task_id: str) -> str:  # pragma: no cover
+        return task_id
+
+    @property
+    def workspace_root(self) -> Path:
+        return Path.cwd()
+
+
+class FakeFileSystem:
+    def __init__(self) -> None:
+        self.read_calls: list[tuple[str, int, int | None]] = []
+        self.write_calls: list[tuple[str, str]] = []
+        self.edit_calls: list[tuple[str, str, str]] = []
+        self._edited = False
+        self._reads = {
+            "notes.txt": ReadResult("alpha\nbeta\n", "sum-1", 2),
+            "edited.txt": ReadResult("one\ntwo\n", "sum-2", 2),
+        }
+
+    async def read_file(
+        self,
+        path: str,
+        *,
+        offset: int = 0,
+        limit: int | None = None,
+    ) -> ReadResult:
+        self.read_calls.append((path, offset, limit))
+        name = Path(path).name
+        if name == "edited.txt" and self._edited:
+            return ReadResult("one\nthree\n", "sum-3", 2)
+        return self._reads[name]
+
+    async def write_file(self, path: str, content: str) -> WriteResult:
+        self.write_calls.append((path, content))
+        return WriteResult(chars_written=len(content), path=f"/tmp/{Path(path).name}")
+
+    async def edit_file(self, path: str, old: str, new: str) -> EditResult:
+        self.edit_calls.append((path, old, new))
+        self._edited = True
+        return EditResult(path=f"/tmp/{Path(path).name}")
+
+    async def list_directory(self, path: str = ".") -> list[LsEntry]:
+        return [LsEntry(name="src", is_dir=True, size=0), LsEntry(name="app.py", is_dir=False, size=12)]
+
+    async def grep(
+        self,
+        pattern: str,
+        *,
+        path: str = ".",
+        include: str | None = None,
+    ) -> list[GrepMatch]:
+        del pattern, path, include
+        return [GrepMatch(path="app.py", line_number=3, line="print('x')")]
+
+
+class LocalPathFileSystem(FakeFileSystem):
+    async def write_file(self, path: str, content: str) -> WriteResult:
+        self.write_calls.append((path, content))
+        return WriteResult(chars_written=len(content), path=path)
+
+
+class FakeSkillRunner:
+    def __init__(self) -> None:
+        self.calls: list[tuple[Path, str, dict[str, Any], dict[str, Any] | None]] = []
+
+    async def run_skill_tool(
+        self,
+        skill_dir: Path,
+        tool_name: str,
+        arguments: dict[str, Any],
+        *,
+        injections: dict[str, Any] | None = None,
+    ) -> ToolResult:
+        self.calls.append((skill_dir, tool_name, arguments, injections))
+        return ToolResult(output=json.dumps({"value": 3}, ensure_ascii=False))
+
+
+class CollectingHandler:
+    def __init__(self) -> None:
+        self.events: list[Event] = []
+
+    def on_event(self, event: Event) -> None:
+        self.events.append(event)
+
+
+def _context(
+    tmp_path: Path,
+    handler: CollectingHandler | None = None,
+    *,
+    mode: str = "executing",
+) -> ToolCallContext:
+    return ToolCallContext(
+        session_id="s1",
+        loop_name="root",
+        cwd=str(tmp_path),
+        event_handler=handler,
+        mode=mode,
+    )
+
+
+def _write_skill(skills_dir: Path, dir_name: str, skill_name: str) -> None:
+    skill_dir = skills_dir / dir_name
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    (skill_dir / "SKILL.md").write_text(
+        f"---\nname: {skill_name}\ndescription: 演示技能\n---\nbody\n",
+        encoding="utf-8",
+    )
+    (skill_dir / "tools.py").write_text(
+        """
+from langchain_core.tools import tool
+
+
+@tool("demo_tool")
+def demo_tool(city: str) -> dict:
+    \"\"\"Return a city payload.\"\"\"
+    return {"city": city}
+
+
+demo_tool.metadata = {"display_name": "演示工具"}
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.asyncio
+async def test_bash_tool_provider_runs_foreground_and_background(tmp_path: Path) -> None:
+    handler = CollectingHandler()
+    runner = FakeCommandRunner()
+    provider = BashToolProvider(runner)
+
+    result = await provider.call_tool(
+        "Bash",
+        {"command": "printf hello", "timeout": 5000, "env": {"A": 1}},
+        context=_context(tmp_path, handler),
+    )
+    bg_result = await provider.call_tool(
+        "BgBash",
+        {"command": "sleep 1", "task_id": "task-1", "description": "run task"},
+        context=_context(tmp_path, handler),
+    )
+
+    assert json.loads(result.output)["output"] == "hello"
+    assert json.loads(bg_result.output)["task_id"] == "task-1"
+    assert runner.bg_calls == [
+        ("sleep 1", str(tmp_path), "task-1", "run task")
+    ]
+    await asyncio.sleep(0)
+    assert [event.type for event in handler.events] == ["bg:started", "bg:tasks_completed"]
+    assert handler.events[-1].payload["description"] == "run task"
+
+
+@pytest.mark.asyncio
+async def test_bash_tool_provider_notifies_background_completion_callback(tmp_path: Path) -> None:
+    runner = FakeCommandRunner()
+    completed: list[tuple[str, dict[str, Any]]] = []
+    provider = BashToolProvider(runner)
+
+    await provider.call_tool(
+        "BgBash",
+        {"command": "sleep 1", "task_id": "task-1", "description": "run task"},
+        context=ToolCallContext(
+            session_id="s1",
+            loop_name="root",
+            cwd=str(tmp_path),
+            on_background_task_completed=lambda session_id, status: completed.append(
+                (session_id, status)
+            ),
+        ),
+    )
+
+    await asyncio.sleep(0)
+
+    assert completed == [
+        (
+            "s1",
+            {
+                "id": "task-1",
+                "task_id": "task-1",
+                "command": "sleep 1",
+                "description": "run task",
+                "status": "done",
+                "exit_code": 0,
+                "elapsed_seconds": 0.1,
+                "output_preview": ["done"],
+            },
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_file_tool_provider_formats_read_and_edits_with_checksum(tmp_path: Path) -> None:
+    provider = FileToolProvider(FakeFileSystem())
+
+    read_result = await provider.call_tool("Read", {"file_path": "notes.txt"}, context=_context(tmp_path))
+    write_result = await provider.call_tool(
+        "Write",
+        {"file_path": "written.txt", "content": "hello"},
+        context=_context(tmp_path),
+    )
+    edit_result = await provider.call_tool(
+        "Edit",
+        {
+            "file_path": "edited.txt",
+            "old_string": "two",
+            "new_string": "three",
+            "expected_checksum": "sum-2",
+        },
+        context=_context(tmp_path),
+    )
+    ls_result = await provider.call_tool("Ls", {"path": "."}, context=_context(tmp_path))
+    grep_result = await provider.call_tool("Grep", {"pattern": "print"}, context=_context(tmp_path))
+
+    assert "1\talpha" in read_result.output
+    assert "[checksum: sum-1]" in read_result.output
+    assert write_result.metadata == {
+        "path": "/tmp/written.txt",
+        "chars_written": 5,
+        "workspace_changed": True,
+    }
+    assert "[checksum: sum-3]" in edit_result.output
+    assert edit_result.metadata == {
+        "path": "/tmp/edited.txt",
+        "checksum": "sum-3",
+        "workspace_changed": True,
+    }
+    assert json.loads(ls_result.output)[0]["name"] == "src"
+    assert json.loads(grep_result.output)[0]["path"] == "app.py"
+
+
+@pytest.mark.asyncio
+async def test_file_tool_provider_write_emits_artifact_created_except_plan_yaml(tmp_path: Path) -> None:
+    handler = CollectingHandler()
+    provider = FileToolProvider(LocalPathFileSystem())
+
+    result = await provider.call_tool(
+        "Write",
+        {"file_path": "written.txt", "content": "hello"},
+        context=_context(tmp_path, handler),
+    )
+    plan_result = await provider.call_tool(
+        "Write",
+        {
+            "file_path": "PLAN.yaml",
+            "content": (
+                "title: demo\n"
+                "objective: ship it\n"
+                "steps:\n"
+                "  - label: first step\n"
+            ),
+        },
+        context=_context(tmp_path, handler, mode="planning"),
+    )
+
+    assert result.metadata == {
+        "path": str(tmp_path / "written.txt"),
+        "chars_written": 5,
+        "workspace_changed": True,
+    }
+    assert [event.type for event in handler.events] == ["artifact:created"]
+    assert handler.events[0].payload == {
+        "file_path": "written.txt",
+        "content_type": "text/plain",
+        "title": "written.txt",
+        "content": "hello",
+    }
+    assert "解析结果: 共识别 1 个步骤" in plan_result.output
+
+
+def test_file_tool_provider_list_tools_locks_read_write_edit_names() -> None:
+    provider = FileToolProvider(FakeFileSystem())
+
+    names = [tool.name for tool in provider.list_tools()]
+
+    assert names[:3] == ["Read", "Write", "Edit"]
+    assert "ReadFile" not in names
+    assert "WriteFile" not in names
+    assert "EditFile" not in names
+
+
+@pytest.mark.asyncio
+async def test_file_tool_provider_restricts_planning_writes_to_root_plan_yaml(tmp_path: Path) -> None:
+    file_system = FakeFileSystem()
+    provider = FileToolProvider(file_system)
+
+    invalid_file = await provider.call_tool(
+        "Write",
+        {"file_path": "notes.txt", "content": "hello"},
+        context=_context(tmp_path, mode="planning"),
+    )
+    invalid_path = await provider.call_tool(
+        "Write",
+        {"file_path": "plans/PLAN.yaml", "content": "hello"},
+        context=_context(tmp_path, mode="planning"),
+    )
+    valid = await provider.call_tool(
+        "Write",
+        {
+            "file_path": "PLAN.yaml",
+            "content": (
+                "title: demo\n"
+                "objective: ship it\n"
+                "steps:\n"
+                "  - label: first step\n"
+            ),
+        },
+        context=_context(tmp_path, mode="planning"),
+    )
+
+    assert json.loads(invalid_file.output)["error"].startswith("规划模式下只能写入")
+    assert json.loads(invalid_path.output)["error"].startswith("PLAN.yaml 必须位于工作区根目录")
+    assert file_system.write_calls == [
+        (
+            str((tmp_path / "PLAN.yaml").resolve()),
+            "title: demo\nobjective: ship it\nsteps:\n- label: first step\n  id: '1'\n",
+        )
+    ]
+    assert "解析结果: 共识别 1 个步骤" in valid.output
+    assert "1. first step" in valid.output
+    normalized_content = file_system.write_calls[0][1]
+    assert valid.metadata == {
+        "path": "/tmp/PLAN.yaml",
+        "chars_written": len(normalized_content),
+        "workspace_changed": True,
+    }
+
+
+@pytest.mark.asyncio
+async def test_file_tool_provider_rejects_invalid_plan_yaml_in_planning_mode(tmp_path: Path) -> None:
+    file_system = FakeFileSystem()
+    provider = FileToolProvider(file_system)
+
+    result = await provider.call_tool(
+        "Write",
+        {"file_path": "PLAN.yaml", "content": "title: demo\nobjective: \nsteps: []\n"},
+        context=_context(tmp_path, mode="planning"),
+    )
+
+    assert result.is_error is True
+    assert "PLAN.yaml 校验失败" in json.loads(result.output)["error"]
+    assert file_system.write_calls == []
+
+
+@pytest.mark.asyncio
+async def test_skill_tool_provider_lists_and_runs_skill_tools(tmp_path: Path) -> None:
+    builtin_dir = tmp_path / "skills"
+    _write_skill(builtin_dir, "demo", "demo")
+    registry = SkillRegistry(builtin_dir, registry_url="")
+    runner = FakeSkillRunner()
+    provider = SkillToolProvider(registry, runner)
+
+    search_result = await provider.call_tool(
+        "SearchSkills",
+        {"query": "演示"},
+        context=_context(tmp_path),
+    )
+    content_result = await provider.call_tool(
+        "GetSkillContent",
+        {"skill_id": "demo"},
+        context=_context(tmp_path),
+    )
+    list_result = await provider.call_tool(
+        "ListSkillTools",
+        {"skill_id": "demo"},
+        context=_context(tmp_path),
+    )
+    run_result = await provider.call_tool(
+        "RunSkillTool",
+        {"skill_id": "demo", "tool_name": "demo_tool", "args": {"city": "shanghai"}},
+        context=_context(tmp_path),
+    )
+
+    assert json.loads(search_result.output)[0] == {
+        "skill_id": "demo",
+        "description": "演示技能",
+    }
+    assert json.loads(content_result.output)["skill_id"] == "demo"
+    assert json.loads(list_result.output)["tools"][0]["display_name"] == "演示工具"
+    assert json.loads(run_result.output)["result"] == {"value": 3}
+    assert run_result.metadata == {"workspace_changed": True}
+    assert runner.calls[0][1] == "demo_tool"
+    assert runner.calls[0][3] == {"session_dir": str(tmp_path)}
+
+
+@pytest.mark.asyncio
+async def test_builtin_tool_provider_emits_artifact_and_reads_plan(tmp_path: Path) -> None:
+    handler = CollectingHandler()
+    provider = BuiltinToolProvider()
+    (tmp_path / "PLAN.yaml").write_text("title: demo\n", encoding="utf-8")
+
+    ask_result = await provider.call_tool(
+        "AskUserQuestion",
+        {
+            "questions": [
+                {
+                    "question": "继续吗？",
+                    "options": [
+                        {"label": "继续", "description": "继续执行"},
+                        {"label": "停止", "description": "停止执行"},
+                    ],
+                }
+            ]
+        },
+        context=_context(tmp_path, handler),
+    )
+    artifact_result = await provider.call_tool(
+        "Artifact",
+        {"file_path": "notes.md", "content": "# demo", "content_type": "text/markdown"},
+        context=_context(tmp_path, handler),
+    )
+    exit_result = await provider.call_tool("ExitPlanMode", {}, context=_context(tmp_path, handler))
+
+    assert json.loads(ask_result.output)["questions"][0]["question"] == "继续吗？"
+    assert json.loads(artifact_result.output)["title"] == "notes.md"
+    assert handler.events[0].type == "artifact:created"
+    assert handler.events[0].payload["file_path"] == "notes.md"
+    assert json.loads(exit_result.output)["plan"] == "title: demo\n"
+
+
+@pytest.mark.asyncio
+async def test_fork_tool_provider_passes_subset_registry() -> None:
+    captured: list[ForkRequest] = []
+
+    async def spawn(request: ForkRequest) -> ToolResult:
+        captured.append(request)
+        assert request.tool_registry is not None
+        assert request.tool_registry.list_runtime_names() == ["bash:Bash"]
+        return ToolResult(output="child done")
+
+    registry = ToolRegistry()
+    registry.register(type("BashProvider", (), {
+        "name": "bash",
+        "list_tools": lambda self: [ToolSpec(name="Bash", display_name="执行命令", description="", parameters={})],
+        "call_tool": lambda self, tool_name, arguments, *, context: ToolResult(output="ok"),
+    })())
+    fork_provider = ForkToolProvider(spawn, tool_registry=registry)
+    registry.register(fork_provider)
+
+    result = await fork_provider.call_tool(
+        "Agent",
+        {"description": "执行子任务", "prompt": "分析日志"},
+        context=_context(Path.cwd()),
+    )
+
+    assert result.output == "child done"
+    assert captured[0].description == "执行子任务"

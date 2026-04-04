@@ -5,6 +5,7 @@ description = "FastAPI server for Blade Agent"
 requires-python = ">=3.12"
 dependencies = [
     "blade-agent-core",
+    "blade-agent-host",
     "fastapi>=0.115.0",
     "uvicorn>=0.34.0",
     "python-multipart>=0.0.22",
@@ -25,3 +26,4 @@ blade-agent = "blade_agent.server.cli:main"
 
 [tool.uv.sources]
 blade-agent-core = { workspace = true }
+blade-agent-host = { workspace = true }

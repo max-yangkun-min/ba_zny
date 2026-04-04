@@ -7,6 +7,7 @@ const EMPTY_TASKS: BackgroundTask[] = []
 
 export function useBackgroundTasks(sessionId: string | null | undefined) {
   const setTasks = useBackgroundStore((state) => state.setTasks)
+  const tasks = useBackgroundStore((state) => (sessionId ? state.tasks[sessionId] : undefined))
 
   const query = useQuery({
     queryKey: ["background-tasks", sessionId],
@@ -19,7 +20,7 @@ export function useBackgroundTasks(sessionId: string | null | undefined) {
   })
 
   return {
-    data: query.data ?? EMPTY_TASKS,
+    data: tasks ?? query.data ?? EMPTY_TASKS,
     loading: query.isLoading,
     error: query.error,
     refetch: query.refetch,

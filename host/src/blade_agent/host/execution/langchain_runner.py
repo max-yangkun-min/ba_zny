@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""Standalone LangChain tool runner for host subprocess execution."""
+
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import json
+import math
+import os
+import sys
+import traceback
+import types
+from pathlib import Path
+from typing import Any
+
+
+def _clear_conflicting_modules(pkg_dir: Path) -> None:
+    """Remove cached sub-packages that may conflict across skills."""
+    conflict_names: set[str] = set()
+    for init_py in pkg_dir.rglob("__init__.py"):
+        pkg_name = init_py.parent.name
+        if pkg_name and init_py.parent != pkg_dir:
+            conflict_names.add(pkg_name)
+
+    for name in conflict_names:
+        to_remove = [key for key in sys.modules if key == name or key.startswith(f"{name}.")]
+        for key in to_remove:
+            del sys.modules[key]
+
+
+def _ensure_dirs_on_path(dirs: list[Path]) -> None:
+    for directory in dirs:
+        directory_str = str(directory)
+        if directory_str not in sys.path:
+            sys.path.insert(0, directory_str)
+
+
+def _load_langchain_tools(
+    tools_py: Path,
+    skill_dir_name: str,
+    pkg_prefix: str = "_skill_pkg_",
+) -> list[Any]:
+    """Import tools.py and return LangChain tool objects."""
+    pkg_dir = tools_py.parent
+    pkg_name = f"{pkg_prefix}{skill_dir_name.replace('-', '_')}"
+
+    _clear_conflicting_modules(pkg_dir)
+
+    if pkg_name not in sys.modules:
+        pkg_mod = types.ModuleType(pkg_name)
+        pkg_mod.__path__ = [str(pkg_dir)]
+        pkg_mod.__package__ = pkg_name
+        sys.modules[pkg_name] = pkg_mod
+
+    path_dirs = [pkg_dir]
+    scripts_dir = pkg_dir / "scripts"
+    if scripts_dir.exists() and scripts_dir.is_dir():
+        path_dirs.append(scripts_dir)
+    _ensure_dirs_on_path(path_dirs)
+
+    module_name = f"{pkg_name}.tools"
+    spec = importlib.util.spec_from_file_location(module_name, tools_py)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Failed to create import spec for {tools_py}")
+
+    mod = importlib.util.module_from_spec(spec)
+    mod.__package__ = pkg_name
+    sys.modules[module_name] = mod
+
+    try:
+        spec.loader.exec_module(mod)
+    except Exception as exc:
+        raise ImportError(f"Failed to load {tools_py}: {exc}") from exc
+
+    return [
+        getattr(mod, name)
+        for name in dir(mod)
+        if all(hasattr(getattr(mod, name), attr) for attr in ("name", "invoke", "description"))
+    ]
+
+
+def _injected_field_names(lc_tool: Any) -> set[str]:
+    """Find InjectedToolArg fields in a LangChain tool's args_schema."""
+    args_schema = getattr(lc_tool, "args_schema", None)
+    model_fields = getattr(args_schema, "model_fields", None)
+    if not isinstance(model_fields, dict):
+        return set()
+
+    try:
+        from langchain_core.tools import InjectedToolArg
+    except ImportError:
+        return set()
+
+    injected: set[str] = set()
+    for field_name, field in model_fields.items():
+        for item in getattr(field, "metadata", ()):
+            if (
+                item is InjectedToolArg
+                or isinstance(item, InjectedToolArg)
+                or (isinstance(item, type) and issubclass(item, InjectedToolArg))
+            ):
+                injected.add(field_name)
+                break
+    return injected
+
+
+def _sanitize(obj: Any) -> Any:
+    """Replace inf/nan with null-compatible values for JSON serialization."""
+    if isinstance(obj, float) and (math.isinf(obj) or math.isnan(obj)):
+        return None
+    if isinstance(obj, dict):
+        return {key: _sanitize(value) for key, value in obj.items()}
+    if isinstance(obj, list):
+        return [_sanitize(value) for value in obj]
+    return obj
+
+
+def _serialize_result(result: Any) -> Any:
+    if isinstance(result, (dict, list, float)):
+        return _sanitize(result)
+    return str(result)
+
+
+def _load_request(path_arg: str) -> dict[str, Any]:
+    request_path = Path(path_arg).resolve()
+    raw = request_path.read_text(encoding="utf-8")
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError("Request JSON must be an object")
+    return data
+
+
+def _result_path(path_arg: str) -> Path:
+    return Path(f"{Path(path_arg).resolve()}.result.json")
+
+
+def _write_result(path_arg: str, payload: dict[str, Any]) -> None:
+    _result_path(path_arg).write_text(
+        json.dumps(payload, ensure_ascii=False, default=str),
+        encoding="utf-8",
+    )
+
+
+def _find_tool(tools: list[Any], tool_name: str) -> Any:
+    for tool in tools:
+        if getattr(tool, "name", None) == tool_name:
+            return tool
+    raise ValueError(f"Tool '{tool_name}' not found")
+
+
+async def _invoke_tool(tool: Any, arguments: dict[str, Any], injections: dict[str, Any]) -> Any:
+    injected = _injected_field_names(tool)
+    final_args = {key: value for key, value in arguments.items() if key not in injected}
+    for field_name in injected:
+        if field_name in injections:
+            final_args[field_name] = injections[field_name]
+
+    if hasattr(tool, "ainvoke"):
+        return await tool.ainvoke(final_args)
+    return tool.invoke(final_args)
+
+
+async def _run(request: dict[str, Any]) -> dict[str, Any]:
+    action = request.get("action", "invoke")
+    tool_path_raw = request.get("tool_path")
+    tool_name = request.get("tool_name")
+    arguments = request.get("arguments", {})
+    injections = request.get("injections", {})
+
+    if not isinstance(tool_path_raw, str) or not tool_path_raw:
+        raise ValueError("Request field 'tool_path' must be a non-empty string")
+    tool_path = Path(tool_path_raw).resolve()
+    if not tool_path.exists():
+        raise FileNotFoundError(f"Tool file not found: {tool_path}")
+    if tool_path.name != "tools.py":
+        raise ValueError(f"Tool path must point to tools.py: {tool_path}")
+
+    skill_dir_name = tool_path.parent.name
+    tools = _load_langchain_tools(tool_path, skill_dir_name)
+    if action == "describe":
+        tool_defs: list[dict[str, Any]] = []
+        for tool in tools:
+            metadata = getattr(tool, "metadata", None) or {}
+            display_name = metadata.get("display_name", "")
+            args_schema = getattr(tool, "tool_call_schema", None)
+            if args_schema is not None:
+                try:
+                    schema = args_schema.model_json_schema()
+                    schema.pop("title", None)
+                    schema.pop("description", None)
+                    schema.pop("$defs", None)
+                except Exception:
+                    schema = {"type": "object", "properties": getattr(tool, "args", {})}
+            else:
+                schema = {"type": "object", "properties": getattr(tool, "args", {})}
+            tool_defs.append(
+                {
+                    "name": getattr(tool, "name", ""),
+                    "description": getattr(tool, "description", ""),
+                    "args_schema": schema,
+                    "display_name": display_name,
+                }
+            )
+        return {"status": "ok", "tools": tool_defs}
+
+    if not isinstance(tool_name, str) or not tool_name:
+        raise ValueError("Request field 'tool_name' must be a non-empty string")
+    if not isinstance(arguments, dict):
+        raise ValueError("Request field 'arguments' must be an object")
+    if not isinstance(injections, dict):
+        raise ValueError("Request field 'injections' must be an object")
+
+    tool = _find_tool(tools, tool_name)
+    result = await _invoke_tool(tool, arguments, injections)
+    return {"status": "ok", "result": _serialize_result(result)}
+
+
+def main() -> None:
+    if len(sys.argv) != 2:
+        error = {
+            "status": "error",
+            "error": "Usage: langchain_runner.py <request.json>",
+            "traceback": "",
+        }
+        _write_result("runner-invalid-usage", error)
+        os._exit(1)
+
+    exit_code = 0
+    try:
+        request = _load_request(sys.argv[1])
+        response = asyncio.run(_run(request))
+        _write_result(sys.argv[1], response)
+    except BaseException as exc:
+        exit_code = 1
+        error = {
+            "status": "error",
+            "error": str(exc),
+            "traceback": traceback.format_exc(),
+        }
+        _write_result(sys.argv[1], error)
+    finally:
+        # 强制终止进程，避免 skill 内部启动的后台线程（如 HTTP server）阻止退出
+        os._exit(exit_code)
+
+
+if __name__ == "__main__":
+    main()

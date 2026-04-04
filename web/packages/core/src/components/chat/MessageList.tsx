@@ -23,10 +23,6 @@ type RenderBlock =
 interface Props {
   sessionId: string
   messages: ChatMessage[]
-  streamingText: string
-  streamingReasoning?: string
-  streamingLoopName?: string
-  isStreaming: boolean
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
   sessionStatus?: string
   onConfirmPlan?: (action: "execute" | "revise", text?: string) => void
@@ -35,10 +31,6 @@ interface Props {
 export function MessageList({
   sessionId,
   messages,
-  streamingText,
-  streamingReasoning,
-  streamingLoopName = "root",
-  isStreaming,
   onAnswer,
   sessionStatus,
   onConfirmPlan,
@@ -60,26 +52,17 @@ export function MessageList({
       )
     })
 
-    if (isStreaming && streamingLoopName === "root") {
-      visible.push({
-        role: "assistant",
-        content: streamingText,
-        ...(streamingReasoning ? { reasoning: streamingReasoning } : {}),
-        loop_name: "root",
-      })
-    }
-
     const blocks: RenderBlock[] = []
     let assistantBuffer: ChatMessage[] = []
 
-    const flushAssistant = (streaming = false) => {
+    const flushAssistant = () => {
       if (assistantBuffer.length === 0) return
       const last = assistantBuffer[assistantBuffer.length - 1]
       blocks.push({
         type: "assistant_turn",
         messages: assistantBuffer,
         key: last.entry_id ?? `assistant-${blocks.length}`,
-        isStreaming: streaming,
+        isStreaming: assistantBuffer.some((message) => message.status === "streaming"),
       })
       assistantBuffer = []
     }
@@ -87,7 +70,7 @@ export function MessageList({
     for (const message of visible) {
       // Planning dividers: keep the visual separator lines, but let messages flow normally
       if (message.kind === "planning_enter" || message.kind === "planning_exit") {
-        flushAssistant(false)
+        flushAssistant()
         blocks.push({
           type: "planning_divider",
           kind: message.kind,
@@ -101,7 +84,7 @@ export function MessageList({
         continue
       }
 
-      flushAssistant(false)
+      flushAssistant()
       blocks.push({
         type: "message",
         message,
@@ -109,17 +92,20 @@ export function MessageList({
       })
     }
 
-    flushAssistant(isStreaming && streamingLoopName === "root")
+    flushAssistant()
 
     return blocks
-  }, [
-    agentLoopNameSet,
-    isStreaming,
-    messages,
-    streamingLoopName,
-    streamingReasoning,
-    streamingText,
-  ])
+  }, [agentLoopNameSet, messages])
+
+  const hasInterruptedTurn = useMemo(
+    () =>
+      renderBlocks.some(
+        (block) =>
+          block.type === "assistant_turn" &&
+          block.messages.some((message) => message.status === "interrupted"),
+      ),
+    [renderBlocks],
+  )
 
   return (
     <StickToBottom className="relative min-h-0 flex-1 overflow-y-hidden" resize="smooth">
@@ -154,8 +140,7 @@ export function MessageList({
                 const showPlanCard =
                   hasExitPlan &&
                   onConfirmPlan &&
-                  sessionStatus === "waiting_for_input" &&
-                  !isStreaming
+                  sessionStatus === "waiting_for_input"
                 return (
                   <div key={block.key} className="msg-animate flex flex-col gap-4">
                     <AssistantTurnBlock
@@ -170,7 +155,6 @@ export function MessageList({
                       <PlanSummaryCard
                         messages={extractLatestPlanMessages(messages)}
                         sessionStatus={sessionStatus}
-                        isStreaming={isStreaming}
                         onConfirmPlan={onConfirmPlan}
                       />
                     )}
@@ -181,6 +165,13 @@ export function MessageList({
               // block.type === "planning_divider"
               return <PlanningDivider key={block.key} kind={block.kind} />
             })
+          )}
+          {sessionStatus === "interrupted" && !hasInterruptedTurn && (
+            <div className="flex">
+              <div className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[10px] font-medium uppercase tracking-[0.12em] text-amber-300">
+                已中断
+              </div>
+            </div>
           )}
         </div>
       </StickToBottom.Content>

@@ -42,10 +42,6 @@ export function AgentLoopBlock({ toolCall, sessionId }: Props) {
 
   const agentLoops = useChatStore((state) => state.agentLoops[sessionId] ?? EMPTY_AGENT_LOOPS)
   const messages = useChatStore((state) => state.messages[sessionId] ?? EMPTY_MESSAGES)
-  const isStreaming = useChatStore((state) => state.isStreaming[sessionId] ?? false)
-  const streamingText = useChatStore((state) => state.streamingText[sessionId] ?? "")
-  const streamingReasoning = useChatStore((state) => state.streamingReasoning[sessionId] ?? "")
-  const streamingLoopName = useChatStore((state) => state.streamingLoopName[sessionId] ?? "root")
 
   const loopEntry = useMemo(() => {
     for (const [loopName, info] of Object.entries(agentLoops)) {
@@ -58,17 +54,8 @@ export function AgentLoopBlock({ toolCall, sessionId }: Props) {
 
   const childMessages = useMemo(() => {
     if (!loopEntry) return []
-    const next = messages.filter((message) => (message.loop_name ?? "root") === loopEntry.loopName)
-    if (isStreaming && streamingLoopName === loopEntry.loopName) {
-      next.push({
-        role: "assistant",
-        content: streamingText,
-        ...(streamingReasoning ? { reasoning: streamingReasoning } : {}),
-        loop_name: loopEntry.loopName,
-      })
-    }
-    return next
-  }, [isStreaming, loopEntry, messages, streamingLoopName, streamingReasoning, streamingText])
+    return messages.filter((message) => (message.loop_name ?? "root") === loopEntry.loopName)
+  }, [loopEntry, messages])
 
   const loopToolCalls = useMemo(
     () => childMessages.flatMap((message) => message.tool_calls ?? []),
@@ -175,7 +162,7 @@ export function AgentLoopBlock({ toolCall, sessionId }: Props) {
                     key={message.entry_id ?? `${message.timestamp ?? "child"}-${index}`}
                     message={message}
                     sessionId={sessionId}
-                    isStreaming={isStreaming && index === childMessages.length - 1}
+                    isStreaming={message.status === "streaming"}
                   />
                 ) : message.role === "user" ? (
                   <ExpandedChildUserMessage

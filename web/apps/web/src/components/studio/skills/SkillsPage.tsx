@@ -53,7 +53,7 @@ export function SkillsPage() {
 
       // Store skill info for initial message
       setSkillInfo(sessionId, {
-        name: skillName,
+        skillId: skillName,
         description: skillDescription,
       })
 
@@ -159,7 +159,7 @@ export function SkillsPage() {
                         </div>
                         <div className="min-w-0 flex-1">
                           <h3 className="text-sm font-semibold text-white truncate">
-                            {item.skill_name || "未命名技能"}
+                            {item.skill_id || "未命名技能"}
                           </h3>
                           <p className="text-xs text-white/50 truncate">
                             {item.session.intent || item.session.id}

@@ -1,0 +1,64 @@
+"""Shared runtime types for the provisional core runtime."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, TypeAlias
+
+from ..events import EventHandler
+
+Entry: TypeAlias = dict[str, Any]
+
+BUILTIN_PROVIDERS = frozenset({"bash", "file_ops", "skill", "builtin", "fork"})
+
+
+@dataclass(frozen=True, slots=True)
+class ToolSpec:
+    """Tool definition using a globally unique runtime name."""
+
+    name: str
+    display_name: str
+    description: str
+    parameters: dict[str, Any]
+
+
+@dataclass(slots=True)
+class ToolResult:
+    """Normalized tool execution result."""
+
+    output: str
+    is_error: bool = False
+    metadata: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCallContext:
+    """Context passed to tool providers from the runtime loop."""
+
+    session_id: str
+    loop_name: str
+    cwd: str
+    event_handler: EventHandler | None = None
+    mode: str = "executing"
+    drain_background_tasks: Callable[[], list[dict[str, Any]]] | None = None
+    on_background_task_completed: Callable[[str, dict[str, Any]], None] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class LLMRequestConfig:
+    """Per-request LLM configuration."""
+
+    model: str | None = None
+    enable_thinking: bool | None = None
+    extra_headers: dict[str, str] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AgentLoopResult:
+    """Result returned by the pure runtime loop."""
+
+    output: str
+    turns_used: int
+    pause_tool: dict[str, Any] | None = None
+    finish_reason: str = "completed"

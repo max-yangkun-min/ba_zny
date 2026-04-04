@@ -14,8 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from blade_agent.core.sandbox import LocalSandboxProvider, Sandbox
-from blade_agent.core.sandbox.protocol import GrepMatch, LsEntry
+from blade_agent.core.protocols.execution import GrepMatch, LsEntry
+from blade_agent.host.sandbox import LocalSandboxProvider, Sandbox
 
 
 def _md5(content: str) -> str:

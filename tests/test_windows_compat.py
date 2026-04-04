@@ -6,8 +6,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from blade_agent.core.sandbox import LocalSandboxProvider, Sandbox
-from blade_agent.core.tool_loader import ToolLoader
+from blade_agent.host.sandbox import LocalSandboxProvider, Sandbox
+from blade_agent.host.skills import ToolLoader
 
 
 def test_resolve_path_unix_absolute(tmp_path: Path):

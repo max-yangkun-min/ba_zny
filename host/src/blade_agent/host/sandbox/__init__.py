@@ -1,0 +1,58 @@
+"""Public sandbox interfaces."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from .local import LocalSandboxProvider
+from .protocol import DepsInstallProvider, SandboxExecChunk, SandboxProvider, StreamingProvider
+from .sandbox import Sandbox
+
+if TYPE_CHECKING:
+    from .docker import (
+        DockerSandboxProvider,
+        SandboxCommError,
+        SandboxConfig,
+        SandboxCreateError,
+        SandboxError,
+    )
+
+__all__ = [
+    "DepsInstallProvider",
+    "DockerSandboxProvider",
+    "LocalSandboxProvider",
+    "Sandbox",
+    "SandboxCommError",
+    "SandboxConfig",
+    "SandboxCreateError",
+    "SandboxError",
+    "SandboxExecChunk",
+    "SandboxProvider",
+    "StreamingProvider",
+]
+
+
+def __getattr__(name: str):
+    if name in {
+        "DockerSandboxProvider",
+        "SandboxCommError",
+        "SandboxConfig",
+        "SandboxCreateError",
+        "SandboxError",
+    }:
+        from .docker import (
+            DockerSandboxProvider,
+            SandboxCommError,
+            SandboxConfig,
+            SandboxCreateError,
+            SandboxError,
+        )
+
+        return {
+            "DockerSandboxProvider": DockerSandboxProvider,
+            "SandboxCommError": SandboxCommError,
+            "SandboxConfig": SandboxConfig,
+            "SandboxCreateError": SandboxCreateError,
+            "SandboxError": SandboxError,
+        }[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

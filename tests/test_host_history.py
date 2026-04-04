@@ -1,0 +1,178 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from blade_agent.core.protocols.history import CheckpointGranularity
+from blade_agent.host.sessions import ContextBuilder, JsonlHistoryStore
+
+
+def _append_message(
+    store: JsonlHistoryStore,
+    role: str,
+    content: object,
+    *,
+    tool_calls: list[dict] | None = None,
+    tool_call_id: str | None = None,
+) -> str:
+    payload: dict[str, object] = {
+        "kind": "message",
+        "message": {"role": role, "content": content},
+    }
+    if tool_calls:
+        payload["message"]["tool_calls"] = tool_calls  # type: ignore[index]
+    if tool_call_id:
+        payload["message"]["tool_call_id"] = tool_call_id  # type: ignore[index]
+    return store.append(payload)
+
+
+def test_jsonl_history_store_branch_checkout_and_pending_tool_calls(tmp_path: Path) -> None:
+    store = JsonlHistoryStore(tmp_path / "session")
+    store.create_header(session_id="session-1", model="demo", intent="intent")
+    user1 = _append_message(store, "user", "first")
+    assistant1 = _append_message(store, "assistant", "ack")
+    assistant_tool = _append_message(
+        store,
+        "assistant",
+        "",
+        tool_calls=[
+            {
+                "id": "call-1",
+                "type": "function",
+                "function": {"name": "Read", "arguments": "{}"},
+            }
+        ],
+    )
+    tool_result = _append_message(store, "tool", "done", tool_call_id="call-1")
+
+    assert [entry["id"] for entry in store.entries(branch_tip=tool_result)] == [
+        user1,
+        assistant1,
+        assistant_tool,
+        tool_result,
+    ]
+    assert store.get_pending_tool_calls(branch_tip=tool_result) == []
+
+    checkout = store.checkout(user1, "before")
+    assert checkout == {
+        "id": user1,
+        "content": "first",
+        "position": "before",
+        "branch_tip": None,
+    }
+    branch_user = _append_message(store, "user", "alternate")
+
+    assert set(store.branches) == {tool_result, branch_user}
+    assert [entry["id"] for entry in store.entries(branch_tip=tool_result)] == [
+        user1,
+        assistant1,
+        assistant_tool,
+        tool_result,
+    ]
+    assert [entry["id"] for entry in store.entries(branch_tip=branch_user)] == [branch_user]
+
+
+def test_jsonl_history_store_list_checkpoints_with_granularity(tmp_path: Path) -> None:
+    store = JsonlHistoryStore(tmp_path / "session")
+    user = _append_message(store, "user", "question")
+    _append_message(store, "assistant", "thinking")
+    follow_up = _append_message(store, "user", "follow-up")
+    assistant_tool = _append_message(
+        store,
+        "assistant",
+        "",
+        tool_calls=[
+            {
+                "id": "call-1",
+                "type": "function",
+                "function": {"name": "SearchSkills", "arguments": "{}"},
+            }
+        ],
+    )
+    _append_message(store, "tool", "result", tool_call_id="call-1")
+
+    user_checkpoints = store.list_checkpoints(
+        granularity=CheckpointGranularity.USER_MESSAGE,
+        branch_tip=assistant_tool,
+    )
+    tool_checkpoints = store.list_checkpoints(
+        granularity=CheckpointGranularity.TOOL_CALL,
+        branch_tip=assistant_tool,
+    )
+    any_checkpoints = store.list_checkpoints(
+        granularity=CheckpointGranularity.ANY,
+        branch_tip=assistant_tool,
+    )
+
+    assert [item["id"] for item in user_checkpoints] == [user, follow_up]
+    assert user_checkpoints[0]["content"] == "question"
+    assert user_checkpoints[1]["parent_id"] == user
+    assert [item["id"] for item in tool_checkpoints] == [assistant_tool]
+    assert len(any_checkpoints) == 4
+    assert store.checkpoint_branch_tip(
+        granularity=CheckpointGranularity.USER_MESSAGE,
+        branch_tip=assistant_tool,
+    ) == follow_up
+
+
+def test_jsonl_history_store_append_uses_explicit_branch_tip(tmp_path: Path) -> None:
+    store = JsonlHistoryStore(tmp_path / "session")
+    base = _append_message(store, "user", "base")
+    sibling_a = _append_message(store, "assistant", "a")
+    sibling_b = store.append(
+        {
+            "kind": "message",
+            "message": {"role": "assistant", "content": "b"},
+        },
+        branch_tip=base,
+    )
+
+    assert [entry["id"] for entry in store.entries(branch_tip=sibling_a)] == [base, sibling_a]
+    assert [entry["id"] for entry in store.entries(branch_tip=sibling_b)] == [base, sibling_b]
+
+
+def test_jsonl_history_store_list_checkpoints_includes_sibling_branches(tmp_path: Path) -> None:
+    store = JsonlHistoryStore(tmp_path / "session")
+    root = _append_message(store, "user", "root")
+    branch_a = _append_message(store, "assistant", "a")
+    store.checkout(root, "before")
+    branch_b = _append_message(store, "assistant", "b")
+
+    checkpoints = store.list_checkpoints(granularity=CheckpointGranularity.ANY)
+
+    assert [item["id"] for item in checkpoints] == [root, branch_a, branch_b]
+
+
+def test_context_builder_filters_compressed_planning_messages(tmp_path: Path) -> None:
+    store = JsonlHistoryStore(tmp_path / "session")
+    store.append({"kind": "planning_enter"})
+    _append_message(store, "user", "plan this")
+    _append_message(store, "assistant", "draft plan")
+    store.append({"kind": "planning_exit", "data": {"reason": "done"}})
+    store.append(
+        {
+            "kind": "planning_summary",
+            "message": {"role": "user", "content": "<planning-summary>summary</planning-summary>"},
+        }
+    )
+    _append_message(store, "assistant", "after planning")
+
+    context = ContextBuilder(store).build_llm_context(branch_tip=store.active_branch)
+
+    assert [message["content"] for message in context] == [
+        "<planning-summary>summary</planning-summary>",
+        "after planning",
+    ]
+
+
+def test_context_builder_scan_markers_reads_externalized_messages(tmp_path: Path) -> None:
+    store = JsonlHistoryStore(tmp_path / "session")
+    long_text = "x" * (11 * 1024) + "<remote-skills-searched>"
+    _append_message(store, "assistant", long_text)
+
+    builder = ContextBuilder(store)
+
+    assert builder.has_marker("<remote-skills-searched>", branch_tip=store.active_branch)
+    assert builder.scan_markers(["missing", "<remote-skills-searched>"], branch_tip=store.active_branch) == {
+        "missing": False,
+        "<remote-skills-searched>": True,
+    }

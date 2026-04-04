@@ -1,0 +1,155 @@
+"""Provisional capability protocols for runtime execution."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Callable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal, Protocol, runtime_checkable
+
+from ..runtime.types import ToolResult
+
+
+@dataclass(frozen=True, slots=True)
+class ExecuteResult:
+    output: str
+    exit_code: int | None = None
+    truncated: bool = False
+    timed_out: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ExecChunk:
+    kind: Literal["stdout", "stderr", "end"]
+    data: str = ""
+    exit_code: int | None = None
+    timed_out: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ReadResult:
+    content: str
+    checksum: str
+    total_lines: int
+
+
+@dataclass(frozen=True, slots=True)
+class WriteResult:
+    chars_written: int
+    path: str
+
+
+@dataclass(frozen=True, slots=True)
+class EditResult:
+    path: str
+
+
+@dataclass(frozen=True, slots=True)
+class LsEntry:
+    name: str
+    is_dir: bool
+    size: int
+
+
+@dataclass(frozen=True, slots=True)
+class GrepMatch:
+    path: str
+    line_number: int
+    line: str
+
+
+@runtime_checkable
+class CommandRunner(Protocol):
+    async def run_command(
+        self,
+        command: str,
+        *,
+        cwd: str = ".",
+        timeout: float = 120,
+        env: Mapping[str, str] | None = None,
+    ) -> ExecuteResult: ...
+
+    def run_command_stream(
+        self,
+        command: str,
+        *,
+        cwd: str = ".",
+        timeout: float = 120,
+        env: Mapping[str, str] | None = None,
+    ) -> AsyncIterator[ExecChunk]: ...
+
+    async def run_background(
+        self,
+        command: str,
+        *,
+        cwd: str = ".",
+        task_id: str | None = None,
+        description: str = "",
+        on_complete: Callable[[dict[str, object]], None] | None = None,
+    ) -> str: ...
+
+    async def get_background_status(self, task_id: str) -> dict[str, Any] | None: ...
+
+    async def stop_background(self, task_id: str) -> str: ...
+
+    @property
+    def workspace_root(self) -> Path: ...
+
+
+@runtime_checkable
+class FileSystem(Protocol):
+    async def read_file(
+        self,
+        path: str,
+        *,
+        offset: int = 0,
+        limit: int | None = None,
+    ) -> ReadResult: ...
+
+    async def write_file(self, path: str, content: str) -> WriteResult: ...
+
+    async def edit_file(self, path: str, old: str, new: str) -> EditResult: ...
+
+    async def list_directory(self, path: str = ".") -> list[LsEntry]: ...
+
+    async def grep(
+        self,
+        pattern: str,
+        *,
+        path: str = ".",
+        include: str | None = None,
+    ) -> list[GrepMatch]: ...
+
+
+@runtime_checkable
+class SkillRunner(Protocol):
+    async def run_skill_tool(
+        self,
+        skill_dir: Path,
+        tool_name: str,
+        arguments: dict[str, Any],
+        *,
+        injections: dict[str, Any] | None = None,
+    ) -> ToolResult: ...
+
+
+@runtime_checkable
+class BackgroundTaskManager(Protocol):
+    def drain_completed(self) -> list[dict[str, object]]: ...
+
+    def get_status(self, task_id: str) -> dict[str, object] | None: ...
+
+    def get_output(self, task_id: str, *, tail: int | None = None) -> str | None: ...
+
+    def list_tasks(self) -> list[dict[str, object]]: ...
+
+    async def stop(self, task_id: str) -> str: ...
+
+
+@runtime_checkable
+class ExecutionRuntime(CommandRunner, FileSystem, SkillRunner, Protocol):
+    def drop_session(self, session_id: str) -> None: ...
+
+    def background_manager_for_session(
+        self, session_id: str
+    ) -> BackgroundTaskManager | None: ...

@@ -20,8 +20,16 @@ export function extractLatestPlanMessages(messages: ChatMessage[]): ChatMessage[
     return []
   }
 
-  const sliceEnd = exitIndex > enterIndex ? exitIndex : messages.length
-  return messages.slice(enterIndex + 1, sliceEnd).filter((message) => {
-    return message.kind !== "planning_enter" && message.kind !== "planning_exit"
-  })
+  return messages
+    .slice(enterIndex + 1)
+    .filter((message, offset) => {
+      const absoluteIndex = enterIndex + 1 + offset
+      if (message.kind === "planning_enter" || message.kind === "planning_exit") {
+        return false
+      }
+      if (exitIndex !== -1 && absoluteIndex > exitIndex) {
+        return message.kind === "plan_status"
+      }
+      return true
+    })
 }

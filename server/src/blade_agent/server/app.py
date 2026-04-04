@@ -24,12 +24,26 @@ logger = logging.getLogger(__name__)
 _SPA_EXCLUDED_PREFIXES = {"api", "frontend_config", "static"}
 
 
+def _resolve_repo_root() -> Path:
+    return Path(__file__).resolve().parents[4]
+
+
+def _resolve_repo_relative_path(configured: str | None, *, default_relative: str) -> Path:
+    repo_root = _resolve_repo_root()
+    if configured:
+        path = Path(configured).expanduser()
+        if path.is_absolute():
+            return path.resolve()
+        return (repo_root / path).resolve()
+    return (repo_root / default_relative).resolve()
+
+
 def _resolve_frontend_dist_dir() -> Path:
     configured = os.environ.get("FRONTEND_DIST_DIR")
     if configured:
         return Path(configured).expanduser().resolve()
 
-    repo_root = Path(__file__).resolve().parents[4]
+    repo_root = _resolve_repo_root()
     return repo_root / "web" / "apps" / "web" / "dist"
 
 
@@ -70,9 +84,15 @@ def create_app(
 ) -> FastAPI:
     """Create and configure the FastAPI + Socket.IO application."""
     if workspace is None:
-        workspace = Path(os.environ.get("WORKSPACE_PATH", "workspace"))
+        workspace = _resolve_repo_relative_path(
+            os.environ.get("WORKSPACE_PATH"),
+            default_relative="workspace",
+        )
     if skills_path is None:
-        skills_path = Path(os.environ.get("SKILLS_PATH", "agent_env/skills"))
+        skills_path = _resolve_repo_relative_path(
+            os.environ.get("SKILLS_PATH"),
+            default_relative="agent_env/skills",
+        )
 
     # Initialize shared deps
     init_deps(workspace, skills_path)

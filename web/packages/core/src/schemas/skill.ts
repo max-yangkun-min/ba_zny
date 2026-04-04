@@ -1,5 +1,5 @@
 export interface SkillSummary {
-  name: string
+  skill_id: string
   dir_name: string
   description: string
   path: string
@@ -8,7 +8,7 @@ export interface SkillSummary {
 }
 
 export interface SkillSearchResult {
-  name: string
+  skill_id: string
   dir_name: string
   description: string
   local: boolean

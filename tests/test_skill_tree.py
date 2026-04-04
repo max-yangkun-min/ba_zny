@@ -3,7 +3,7 @@
 import tempfile
 from pathlib import Path
 
-from blade_agent.core.skill_registry import SkillRegistry
+from blade_agent.host.skills import SkillRegistry
 
 
 def _make_skill(skills_dir: Path, name: str, body: str) -> None:

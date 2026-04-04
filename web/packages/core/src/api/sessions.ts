@@ -1,5 +1,5 @@
 import type { BackgroundTask } from "../schemas/background"
-import type { MessageContent } from "../schemas/message"
+import type { TurnProjection } from "../schemas/projection"
 import type { SessionInfo } from "../schemas/session"
 import type { Task } from "../schemas/task"
 import { apiFetch, getBaseUrl } from "./client"
@@ -19,7 +19,7 @@ export async function listSessions(): Promise<SessionInfo[]> {
 
 export interface SkillDevSession {
   session: SessionInfo
-  skill_name: string
+  skill_id: string
   skill_description: string
 }
 
@@ -42,18 +42,7 @@ export async function getSessionTasks(sessionId: string): Promise<Task[]> {
   return apiFetch(`/api/sessions/${sessionId}/tasks`)
 }
 
-export async function getSessionMessages(sessionId: string): Promise<
-  {
-    role: string
-    content: MessageContent
-    reasoning?: string
-    tool_calls?: unknown[]
-    entry_id?: string
-    parent_id?: string | null
-    loop_name?: string
-    timestamp?: string
-  }[]
-> {
+export async function getSessionTurns(sessionId: string): Promise<TurnProjection[]> {
   return apiFetch(`/api/sessions/${sessionId}/messages`)
 }
 

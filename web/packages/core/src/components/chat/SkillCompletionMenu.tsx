@@ -70,7 +70,7 @@ export const SkillCompletionMenu = forwardRef<SkillCompletionMenuRef, SkillCompl
         ) : (
           items.map((item, index) => (
             <button
-              key={item.name}
+              key={item.skillId}
               ref={(element) => {
                 if (element && index === selectedIndex) {
                   element.scrollIntoView({ block: "nearest" })
@@ -87,7 +87,7 @@ export const SkillCompletionMenu = forwardRef<SkillCompletionMenuRef, SkillCompl
                   : "text-[hsl(var(--popover-foreground))] hover:bg-[hsl(var(--accent))]"
               }`}
             >
-              <span className="text-sm font-medium">{item.name}</span>
+              <span className="text-sm font-medium">{item.skillId}</span>
               <span className="text-xs text-[hsl(var(--muted-foreground))]">
                 {item.description}
               </span>

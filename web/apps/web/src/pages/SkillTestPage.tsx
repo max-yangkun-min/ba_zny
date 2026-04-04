@@ -52,11 +52,11 @@ export function SkillTestPage() {
     queryKey: ["sessions", sourceSessionId, "skill-info"],
     queryFn: async () => {
       const response = await apiFetch(`/api/sessions/${encodeURIComponent(sourceSessionId)}/skill-info`)
-      return response as { name?: string; description?: string } | null
+      return response as { skill_id?: string; description?: string } | null
     },
   })
 
-  const skillName = skillInfo?.name || "SKILL"
+  const skillName = skillInfo?.skill_id || "SKILL"
 
   // Auto-create session if not already created
   useEffect(() => {
@@ -267,4 +267,3 @@ function SkillTestLeftPanel({
     </div>
   )
 }
-

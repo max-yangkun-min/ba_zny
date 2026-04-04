@@ -2,6 +2,18 @@
 
 本文档说明如何在本地启动 Blade Agent 全套服务进行开发。
 
+## 包结构
+
+UV workspace monorepo，5 个 Python 包通过 namespace package `blade_agent` 共享命名空间：
+
+| 包目录 | 包名 | 职责 |
+|--------|------|------|
+| `core/` | `blade-agent-core` | 协议定义 + `agent_loop` 纯函数（无上游依赖） |
+| `host/` | `blade-agent-host` | 所有具体实现（execution、sessions、llm、skills、tool_host、orchestrator、projections） |
+| `tui/` | `blade-agent-tui` | Terminal UI（Textual），依赖 host |
+| `server/` | `blade-agent-server` | 传输层 + 投影层（FastAPI + Socket.IO），依赖 host |
+| `web/` | — | React 19 前端（pnpm monorepo） |
+
 ## 前置条件
 
 - Python >= 3.12 + [UV](https://docs.astral.sh/uv/)

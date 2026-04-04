@@ -8,7 +8,6 @@ import { parsePlanMessages } from "./parse-plan-messages"
 interface Props {
   messages: ChatMessage[]
   sessionStatus?: string
-  isStreaming?: boolean
   onConfirmPlan?: (action: "execute" | "revise", text?: string) => void
 }
 
@@ -21,7 +20,6 @@ type SummaryState =
 export function PlanSummaryCard({
   messages,
   sessionStatus,
-  isStreaming = false,
   onConfirmPlan,
 }: Props) {
   const data = useMemo(() => parsePlanMessages(messages), [messages])
@@ -34,7 +32,6 @@ export function PlanSummaryCard({
   const canConfirm =
     Boolean(onConfirmPlan) &&
     isWaitingForInput &&
-    !isStreaming &&
     data.lastPauseTool === "ExitPlanMode"
 
   const openPlanPanel = () => {
@@ -184,6 +181,9 @@ function getSummaryState(
   }
   if (sessionStatus === "interrupted") {
     return { kind: "interrupted", label: "已中断" }
+  }
+  if (data.parseError) {
+    return { kind: "failed", label: "解析失败" }
   }
   if (data.hasPlanContent || data.plan != null) {
     return { kind: "complete", label: "已生成" }

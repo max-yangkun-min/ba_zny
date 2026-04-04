@@ -38,7 +38,7 @@ interface ToolBySkill {
 }
 
 interface SkillInfo {
-  name: string | null
+  skill_id: string | null
   description: string | null
   resources: {
     datasource: ResourceItem[]
@@ -554,7 +554,7 @@ export function SkillVisualization({ sessionId, hideResources = false }: SkillVi
           </div>
           <div>
             <h1 className="text-lg font-semibold text-white">
-              {parsed.name || skillInfo?.name || "未命名技能"}
+              {skillInfo?.skill_id || parsed.name || "未命名技能"}
             </h1>
             {parsed.description && (
               <p className="text-xs text-white/60">{parsed.description}</p>

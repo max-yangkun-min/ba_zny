@@ -57,9 +57,15 @@ export function AssistantTurnBlock({
   const hasSummaryRow = summaryToolCalls.length > 0
   const hiddenByAnchor = anchorIndex > 0
   const messagesToRender = expanded ? messages : visibleMessages
+  const hasInterruptedState = messages.some((message) => message.status === "interrupted")
 
   return (
     <div className={cn("flex flex-col gap-3", level === 2 && "gap-2.5")}>
+      {hasInterruptedState && (
+        <div className="ml-4 w-fit rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[10px] font-medium uppercase tracking-[0.12em] text-amber-300">
+          已中断
+        </div>
+      )}
       {!expanded && hasSummaryRow && (
         <ToolSummaryRow
           count={countSuccessfulToolCalls(summaryToolCalls)}

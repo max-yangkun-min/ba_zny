@@ -1,0 +1,598 @@
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import socket
+from collections import defaultdict
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+import socketio
+import uvicorn
+
+from blade_agent.server.app import create_app
+from blade_agent.server import auth as server_auth
+from blade_agent.server.deps import get_background_sessions, get_engine
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _latest_user_text(messages: list[dict[str, Any]]) -> str:
+    for message in reversed(messages):
+        if message.get("role") != "user":
+            continue
+        content = message.get("content", "")
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            return "".join(
+                str(item.get("text", ""))
+                for item in content
+                if isinstance(item, dict) and item.get("type") == "text"
+            )
+    return ""
+
+
+def _last_user_index(messages: list[dict[str, Any]]) -> int:
+    for index in range(len(messages) - 1, -1, -1):
+        if messages[index].get("role") == "user":
+            return index
+    return -1
+
+
+class _FakeLLM:
+    default_model = "fake-model"
+
+    def prepare_history(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        config: Any = None,
+    ) -> list[dict[str, Any]]:
+        del config
+        return messages
+
+    async def complete(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        config: Any = None,
+        on_delta: Any = None,
+        on_reasoning_delta: Any = None,
+        on_tool_call_created: Any = None,
+    ) -> dict[str, Any]:
+        del tools, config, on_reasoning_delta
+        user_text = _latest_user_text(messages)
+        user_index = _last_user_index(messages)
+        tool_messages = [
+            message
+            for message in messages[user_index + 1 :]
+            if message.get("role") == "tool"
+        ]
+
+        if tool_messages:
+            if "run bash please" in user_text:
+                content = "bash 执行完成"
+            elif "read the note" in user_text:
+                content = "read 执行完成"
+            else:
+                content = f"完成: {user_text}"
+            if on_delta is not None:
+                on_delta({"content": content})
+            return {"role": "assistant", "content": content}
+
+        if "run bash please" in user_text:
+            arguments = json.dumps({"command": "printf bash-e2e", "cwd": "."}, ensure_ascii=False)
+            tool_call = {
+                "id": "tc-bash",
+                "type": "function",
+                "function": {"name": "Bash", "arguments": arguments},
+            }
+            if on_tool_call_created is not None:
+                on_tool_call_created(tool_call)
+            return {"role": "assistant", "content": "", "tool_calls": [tool_call]}
+
+        if "ask me for confirmation" in user_text:
+            arguments = json.dumps(
+                {
+                    "questions": [
+                        {
+                            "question": "继续执行吗？",
+                            "options": [
+                                {"label": "继续", "description": "继续执行后续步骤"},
+                                {"label": "停止", "description": "停止当前流程"},
+                            ],
+                        }
+                    ]
+                },
+                ensure_ascii=False,
+            )
+            tool_call = {
+                "id": "tc-ask",
+                "type": "function",
+                "function": {"name": "AskUserQuestion", "arguments": arguments},
+            }
+            if on_tool_call_created is not None:
+                on_tool_call_created(tool_call)
+            return {"role": "assistant", "content": "", "tool_calls": [tool_call]}
+
+        if "read the note" in user_text:
+            arguments = json.dumps(
+                {"file_path": "note.txt", "offset": 1, "limit": 20},
+                ensure_ascii=False,
+            )
+            tool_call = {
+                "id": "tc-read",
+                "type": "function",
+                "function": {"name": "Read", "arguments": arguments},
+            }
+            if on_tool_call_created is not None:
+                on_tool_call_created(tool_call)
+            return {"role": "assistant", "content": "", "tool_calls": [tool_call]}
+
+        if "please stop" in user_text:
+            await asyncio.sleep(5)
+            return {"role": "assistant", "content": "不应该到达"}
+
+        if "关于需要确认的问题，用户的回答如下：" in user_text:
+            content = "已根据你的回答继续执行"
+            if on_delta is not None:
+                on_delta({"content": content})
+            return {"role": "assistant", "content": content}
+
+        if "say hello" in user_text:
+            content = "你好，世界"
+        elif "draft a plan" in user_text:
+            content = "这是规划阶段输出"
+        elif "back to execute" in user_text:
+            content = "已恢复执行模式"
+        else:
+            content = f"回声: {user_text}"
+        if on_delta is not None:
+            on_delta({"content": content})
+        return {"role": "assistant", "content": content}
+
+
+@contextlib.asynccontextmanager
+async def _run_server(tmp_path: Path) -> AsyncIterator[str]:
+    workspace = tmp_path / "workspace"
+    skills = tmp_path / "skills"
+    workspace.mkdir()
+    skills.mkdir()
+    server_auth.JWT_SECRET = "e2e-secret-key-with-safe-length-1234"
+    app = create_app(workspace=workspace, skills_path=skills)
+    engine = get_engine()
+    fake_llm = _FakeLLM()
+    engine._llm = fake_llm
+    engine.chat_orchestrator._llm = fake_llm
+    get_background_sessions().clear()
+
+    port = _free_port()
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
+    server = uvicorn.Server(config)
+    task = asyncio.create_task(server.serve())
+    try:
+        while not server.started:
+            await asyncio.sleep(0.05)
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        server.should_exit = True
+        await task
+        get_background_sessions().clear()
+
+
+async def _register_user(base_url: str, *, username: str = "e2e-user") -> str:
+    async with httpx.AsyncClient(base_url=base_url, timeout=10) as client:
+        response = await client.post(
+            "/api/auth/register",
+            json={"username": username, "password": "secret-123"},
+        )
+        response.raise_for_status()
+        return str(response.json()["token"])
+
+
+async def _create_session(base_url: str, token: str, intent: str = "") -> str:
+    async with httpx.AsyncClient(
+        base_url=base_url,
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=10,
+    ) as client:
+        response = await client.post("/api/sessions", json={"intent": intent})
+        response.raise_for_status()
+        return str(response.json()["session_id"])
+
+
+class _SocketCollector:
+    def __init__(self) -> None:
+        self.events: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        self.queues: dict[str, asyncio.Queue[dict[str, Any]]] = defaultdict(asyncio.Queue)
+        self.stream: list[dict[str, Any]] = []
+
+    def bind(self, client: socketio.AsyncClient) -> None:
+        for event_name in ("turn:start", "turn:patch", "turn:end", "system:error", "chat:end"):
+            client.on(event_name, self._handler(event_name))
+
+    def _handler(self, event_name: str):
+        async def _inner(payload: dict[str, Any]) -> None:
+            self.events[event_name].append(payload)
+            if "sequence" in payload:
+                self.stream.append(payload)
+            await self.queues[event_name].put(payload)
+
+        return _inner
+
+    async def wait_for(
+        self,
+        event_name: str,
+        *,
+        predicate: Any = None,
+        timeout: float = 5,
+    ) -> dict[str, Any]:
+        while True:
+            payload = await asyncio.wait_for(self.queues[event_name].get(), timeout=timeout)
+            if predicate is None or predicate(payload):
+                return payload
+
+
+def _assert_monotonic_sequences(payloads: list[dict[str, Any]]) -> None:
+    last_sequence = 0
+    for payload in payloads:
+        sequence = int(payload["sequence"])
+        if sequence == 1:
+            last_sequence = 0
+        assert sequence > last_sequence
+        assert payload.get("turn_id")
+        last_sequence = sequence
+
+
+def _assistant_turn_by_text(turns: list[dict[str, Any]], text: str) -> dict[str, Any]:
+    for turn in turns:
+        if turn.get("role") != "assistant":
+            continue
+        blocks = turn.get("blocks", [])
+        if any(block.get("type") == "text" and block.get("content") == text for block in blocks):
+            return turn
+    raise AssertionError(f"assistant turn with text '{text}' not found")
+
+
+def _assistant_turn_by_tool_call(turns: list[dict[str, Any]], tool_call_id: str) -> dict[str, Any]:
+    for turn in turns:
+        if turn.get("role") != "assistant":
+            continue
+        if any(tool_call.get("id") == tool_call_id for tool_call in turn.get("tool_calls", [])):
+            return turn
+    raise AssertionError(f"assistant turn with tool_call '{tool_call_id}' not found")
+
+
+@pytest.mark.asyncio
+async def test_server_rest_socket_projection_e2e(tmp_path: Path) -> None:
+    async with _run_server(tmp_path) as base_url:
+        token = await _register_user(base_url)
+        session_id = await _create_session(base_url, token, intent="projection-e2e")
+
+        collector = _SocketCollector()
+        sio = socketio.AsyncClient()
+        collector.bind(sio)
+        await sio.connect(base_url, auth={"token": token}, socketio_path="/socket.io")
+        try:
+            await sio.emit("session:subscribe", {"session_id": session_id})
+
+            await sio.emit("chat:send", {"session_id": session_id, "message": "say hello"})
+            hello_end = await collector.wait_for(
+                "turn:end",
+                predicate=lambda payload: any(
+                    block.get("type") == "text" and block.get("content") == "你好，世界"
+                    for block in payload.get("blocks", [])
+                ),
+            )
+            assert hello_end["status"] == "completed"
+            hello_chat_end = await collector.wait_for(
+                "chat:end",
+                predicate=lambda payload: payload.get("session_id") == session_id,
+            )
+            assert hello_chat_end["status"] == "completed"
+
+            await sio.emit("chat:send", {"session_id": session_id, "message": "run bash please"})
+            bash_end = await collector.wait_for(
+                "turn:end",
+                predicate=lambda payload: any(
+                    tool_call.get("id") == "tc-bash" for tool_call in payload.get("tool_calls", [])
+                ),
+            )
+            bash_tool = next(
+                tool_call for tool_call in bash_end["tool_calls"] if tool_call["id"] == "tc-bash"
+            )
+            assert bash_tool["tool_name"] == "Bash"
+            assert bash_tool["status"] == "done"
+
+            async with httpx.AsyncClient(
+                base_url=base_url,
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=10,
+            ) as client:
+                write_response = await client.put(
+                    f"/api/sessions/{session_id}/files/note.txt",
+                    json={"content": "hello from file"},
+                )
+                write_response.raise_for_status()
+
+            await sio.emit("chat:send", {"session_id": session_id, "message": "read the note"})
+            read_end = await collector.wait_for(
+                "turn:end",
+                predicate=lambda payload: any(
+                    tool_call.get("id") == "tc-read" for tool_call in payload.get("tool_calls", [])
+                ),
+            )
+            read_tool = next(
+                tool_call for tool_call in read_end["tool_calls"] if tool_call["id"] == "tc-read"
+            )
+            assert read_tool["tool_name"] == "Read"
+            assert read_tool["status"] == "done"
+
+            await sio.emit(
+                "chat:send",
+                {"session_id": session_id, "message": "draft a plan", "mode": "planning"},
+            )
+            planning_enter = await collector.wait_for(
+                "turn:end",
+                predicate=lambda payload: any(
+                    block.get("type") == "planning_enter" for block in payload.get("blocks", [])
+                ),
+            )
+            assert planning_enter["status"] == "completed"
+
+            await sio.emit(
+                "chat:send",
+                {"session_id": session_id, "message": "back to execute", "mode": "executing"},
+            )
+            planning_exit = await collector.wait_for(
+                "turn:end",
+                predicate=lambda payload: any(
+                    block.get("type") == "planning_exit" for block in payload.get("blocks", [])
+                ),
+            )
+            assert planning_exit["status"] == "completed"
+            resume_end = await collector.wait_for(
+                "turn:end",
+                predicate=lambda payload: any(
+                    block.get("type") == "text" and block.get("content") == "已恢复执行模式"
+                    for block in payload.get("blocks", [])
+                ),
+            )
+            assert resume_end["status"] == "completed"
+            resume_chat_end = await collector.wait_for(
+                "chat:end",
+                predicate=lambda payload: payload.get("session_id") == session_id,
+            )
+            assert resume_chat_end["status"] == "completed"
+
+            _assert_monotonic_sequences(collector.stream)
+
+            async with httpx.AsyncClient(
+                base_url=base_url,
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=10,
+            ) as client:
+                history_response = await client.get(f"/api/sessions/{session_id}/messages")
+                history_response.raise_for_status()
+                turns = history_response.json()
+
+            hello_history = _assistant_turn_by_text(turns, "你好，世界")
+            assert hello_history["blocks"] == hello_end["blocks"]
+            assert hello_history["tool_calls"] == hello_end["tool_calls"]
+
+            bash_history = _assistant_turn_by_tool_call(turns, "tc-bash")
+            assert bash_history["blocks"] == bash_end["blocks"]
+            assert bash_history["tool_calls"] == bash_end["tool_calls"]
+            _assistant_turn_by_text(turns, "bash 执行完成")
+
+            read_history = _assistant_turn_by_tool_call(turns, "tc-read")
+            assert read_history["blocks"] == read_end["blocks"]
+            assert read_history["tool_calls"] == read_end["tool_calls"]
+            _assistant_turn_by_text(turns, "read 执行完成")
+
+            assert any(
+                any(block.get("type") == "planning_enter" for block in turn.get("blocks", []))
+                for turn in turns
+            )
+            assert any(
+                any(block.get("type") == "planning_exit" for block in turn.get("blocks", []))
+                for turn in turns
+            )
+        finally:
+            await sio.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_server_session_routes_require_owner(tmp_path: Path) -> None:
+    async with _run_server(tmp_path) as base_url:
+        owner_token = await _register_user(base_url, username="owner-user")
+        intruder_token = await _register_user(base_url, username="intruder-user")
+        session_id = await _create_session(base_url, owner_token, intent="private-session")
+
+        async with httpx.AsyncClient(
+            base_url=base_url,
+            headers={"Authorization": f"Bearer {intruder_token}"},
+            timeout=10,
+        ) as client:
+            session_response = await client.get(f"/api/sessions/{session_id}")
+            messages_response = await client.get(f"/api/sessions/{session_id}/messages")
+            tasks_response = await client.get(f"/api/sessions/{session_id}/tasks")
+            check_skill_file_response = await client.get(
+                f"/api/sessions/{session_id}/check-skill-file"
+            )
+            skill_info_response = await client.get(f"/api/sessions/{session_id}/skill-info")
+            init_creator_response = await client.post(
+                f"/api/sessions/{session_id}/init-skill-creator",
+                json={},
+            )
+            create_test_session_response = await client.post(
+                f"/api/sessions/{session_id}/create-skill-test-session",
+                json={},
+            )
+            reset_test_response = await client.post(
+                f"/api/sessions/{session_id}/reset-skill-test",
+                json={},
+            )
+            init_test_response = await client.post(
+                f"/api/sessions/{session_id}/init-skill-test",
+                json={"source_session_id": session_id},
+            )
+
+        assert session_response.status_code == 403
+        assert messages_response.status_code == 403
+        assert tasks_response.status_code == 403
+        assert check_skill_file_response.status_code == 403
+        assert skill_info_response.status_code == 403
+        assert init_creator_response.status_code == 403
+        assert create_test_session_response.status_code == 403
+        assert reset_test_response.status_code == 403
+        assert init_test_response.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_server_socket_askuser_resume_e2e(tmp_path: Path) -> None:
+    async with _run_server(tmp_path) as base_url:
+        token = await _register_user(base_url, username="askuser-e2e")
+        session_id = await _create_session(base_url, token, intent="askuser-e2e")
+
+        collector = _SocketCollector()
+        sio = socketio.AsyncClient()
+        collector.bind(sio)
+        await sio.connect(base_url, auth={"token": token}, socketio_path="/socket.io")
+        try:
+            await sio.emit("session:subscribe", {"session_id": session_id})
+
+            await sio.emit("chat:send", {"session_id": session_id, "message": "ask me for confirmation"})
+            first_start = await collector.wait_for(
+                "turn:start",
+                predicate=lambda payload: payload.get("session_id") == session_id,
+            )
+            paused_turn = await collector.wait_for(
+                "turn:end",
+                predicate=lambda payload: any(
+                    tool_call.get("id") == "tc-ask" for tool_call in payload.get("tool_calls", [])
+                ),
+            )
+            paused_chat_end = await collector.wait_for(
+                "chat:end",
+                predicate=lambda payload: payload.get("session_id") == session_id
+                and payload.get("status") == "paused",
+            )
+
+            assert first_start["turn_id"] == paused_turn["turn_id"]
+            assert paused_turn["status"] == "paused"
+            assert paused_chat_end["status"] == "paused"
+
+            answer_message = "关于需要确认的问题，用户的回答如下：\n- 继续执行吗？ -> 继续"
+            await sio.emit(
+                "chat:send",
+                {
+                    "session_id": session_id,
+                    "message": answer_message,
+                    "askuser_answer": {
+                        "tool_call_id": "tc-ask",
+                        "selections": {"0": [0]},
+                        "custom": {},
+                    },
+                },
+            )
+            resumed_start = await collector.wait_for(
+                "turn:start",
+                predicate=lambda payload: payload.get("session_id") == session_id
+                and payload.get("turn_id") != first_start["turn_id"],
+            )
+            resumed_turn = await collector.wait_for(
+                "turn:end",
+                predicate=lambda payload: any(
+                    block.get("type") == "text" and block.get("content") == "已根据你的回答继续执行"
+                    for block in payload.get("blocks", [])
+                ),
+            )
+            resumed_chat_end = await collector.wait_for(
+                "chat:end",
+                predicate=lambda payload: payload.get("session_id") == session_id
+                and payload.get("status") == "completed",
+            )
+
+            assert resumed_start["turn_id"] != first_start["turn_id"]
+            assert resumed_turn["turn_id"] == resumed_start["turn_id"]
+            assert resumed_chat_end["status"] == "completed"
+
+            async with httpx.AsyncClient(
+                base_url=base_url,
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=10,
+            ) as client:
+                history_response = await client.get(f"/api/sessions/{session_id}/messages")
+                history_response.raise_for_status()
+                turns = history_response.json()
+
+            user_turns = [turn for turn in turns if turn.get("role") == "user"]
+            assert any(
+                any(
+                    block.get("type") == "text" and block.get("content") == answer_message
+                    for block in turn.get("blocks", [])
+                )
+                for turn in user_turns
+            )
+            _assistant_turn_by_text(turns, "已根据你的回答继续执行")
+        finally:
+            await sio.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_server_socket_stop_emits_interrupted_turn(tmp_path: Path) -> None:
+    async with _run_server(tmp_path) as base_url:
+        token = await _register_user(base_url)
+        session_id = await _create_session(base_url, token, intent="stop-e2e")
+
+        collector = _SocketCollector()
+        sio = socketio.AsyncClient()
+        collector.bind(sio)
+        await sio.connect(base_url, auth={"token": token}, socketio_path="/socket.io")
+        try:
+            await sio.emit("session:subscribe", {"session_id": session_id})
+            await sio.emit("chat:send", {"session_id": session_id, "message": "please stop"})
+            await collector.wait_for("turn:start")
+            await sio.emit("chat:stop", {"session_id": session_id})
+            interrupted = await collector.wait_for(
+                "turn:end",
+                predicate=lambda payload: payload.get("status") == "interrupted",
+                timeout=10,
+            )
+            assert interrupted["status"] == "interrupted"
+            assert interrupted["turn_id"]
+        finally:
+            await sio.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_server_socket_stop_requires_owner(tmp_path: Path) -> None:
+    async with _run_server(tmp_path) as base_url:
+        owner_token = await _register_user(base_url, username="owner-stop")
+        intruder_token = await _register_user(base_url, username="intruder-stop")
+        session_id = await _create_session(base_url, owner_token, intent="private-stop")
+
+        collector = _SocketCollector()
+        sio = socketio.AsyncClient()
+        collector.bind(sio)
+        await sio.connect(base_url, auth={"token": intruder_token}, socketio_path="/socket.io")
+        try:
+            await sio.emit("chat:stop", {"session_id": session_id})
+            error = await collector.wait_for(
+                "system:error",
+                predicate=lambda payload: payload.get("message") == "Access denied for session",
+            )
+            assert error["message"] == "Access denied for session"
+        finally:
+            await sio.disconnect()

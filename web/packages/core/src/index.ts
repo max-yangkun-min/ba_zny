@@ -16,7 +16,13 @@ export * as sessionsApi from "./api/sessions"
 export { uploadFiles } from "./api/sessions"
 export * as skillsApi from "./api/skills"
 export * from "./api/registry"
-export { agentSocket, getSocket, initSocket, setSocketBaseUrl } from "./api/socket"
+export {
+  agentSocket,
+  getSocket,
+  initSocket,
+  setOnWorkspaceFilesChanged,
+  setSocketBaseUrl,
+} from "./api/socket"
 // Hooks
 export { useChat } from "./hooks/use-chat"
 export { useBackgroundTasks } from "./hooks/use-background-tasks"

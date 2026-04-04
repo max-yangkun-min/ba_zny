@@ -1,3 +1,4 @@
+import { apiFetchText } from "@agent/core"
 import { create } from "zustand"
 
 export interface OpenedFile {
@@ -12,6 +13,7 @@ interface EditorState {
   activeFile: string | null
   openFile: (sessionId: string, filePath: string, content: string) => void
   syncFileContent: (sessionId: string, filePath: string, content: string) => void
+  refreshFiles: (sessionId: string, filePaths?: string[]) => Promise<void>
   closeFile: (sessionId: string, filePath: string) => void
   setActiveFile: (sessionId: string, filePath: string | null) => void
   updateContent: (sessionId: string, filePath: string, content: string) => void
@@ -59,6 +61,54 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         },
       }
     })
+  },
+
+  refreshFiles: async (sessionId: string, filePaths?: string[]) => {
+    const prefix = `${sessionId}:`
+    const currentState = get()
+    const targetPaths = (
+      filePaths?.length
+        ? Array.from(new Set(filePaths))
+        : Object.entries(currentState.openedFiles)
+            .filter(([key]) => key.startsWith(prefix))
+            .map(([, file]) => file.path)
+    ).filter((filePath) => {
+      const file = get().openedFiles[`${sessionId}:${filePath}`]
+      return Boolean(file) && !file.isDirty
+    })
+
+    if (targetPaths.length === 0) {
+      return
+    }
+
+    await Promise.allSettled(
+      targetPaths.map(async (filePath) => {
+        const key = `${sessionId}:${filePath}`
+        const existingFile = get().openedFiles[key]
+        if (!existingFile || existingFile.isDirty) {
+          return
+        }
+
+        get().setFileLoading(sessionId, filePath, true)
+        try {
+          const content = await apiFetchText(
+            `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(filePath)}`,
+          )
+          const latestFile = get().openedFiles[key]
+          if (!latestFile || latestFile.isDirty) {
+            return
+          }
+          get().syncFileContent(sessionId, filePath, content)
+        } catch (error) {
+          console.error(`Failed to refresh file: ${filePath}`, error)
+        } finally {
+          const latestFile = get().openedFiles[key]
+          if (latestFile) {
+            get().setFileLoading(sessionId, filePath, false)
+          }
+        }
+      }),
+    )
   },
 
   closeFile: (sessionId: string, filePath: string) => {

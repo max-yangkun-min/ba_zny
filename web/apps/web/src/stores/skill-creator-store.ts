@@ -2,7 +2,7 @@ import { create } from "zustand"
 import type { ResourceBase } from "@agent/core"
 
 interface SkillCreatorInfo {
-  name: string
+  skillId: string
   description: string
 }
 

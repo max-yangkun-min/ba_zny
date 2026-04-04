@@ -6,14 +6,14 @@ import threading
 
 import pytest
 
-from blade_agent.core.memory import (
+from blade_agent.host.memory import (
     _MULTI_SKILL,
     MemoryStore,
-    _parse_extraction_response,
     detect_skill_from_messages,
     format_for_injection,
     should_extract,
 )
+from blade_agent.host.memory.store import _parse_extraction_response
 
 
 # ---------------------------------------------------------------------------

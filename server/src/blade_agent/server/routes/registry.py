@@ -8,7 +8,7 @@ from urllib.parse import quote
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
 
-from blade_agent.core.skill_registry import SKILL_REGISTRY_URL
+from blade_agent.host.skills import SKILL_REGISTRY_URL
 from blade_agent.server.deps import get_current_user_id
 
 router = APIRouter(tags=["registry"])

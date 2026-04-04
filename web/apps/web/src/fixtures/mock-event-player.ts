@@ -1,9 +1,56 @@
 /**
  * Plays a sequence of MockEvents into the Zustand stores,
- * simulating the Socket.IO event stream for UI development.
+ * simulating the turn projection stream for UI development.
  */
+import type { TurnProjection } from "@agent/core"
 import { useChatStore, useSessionStore } from "@agent/core"
 import type { MockEvent } from "./chat-mock"
+
+const pendingTurns = new Map<string, TurnProjection>()
+const turnCounters = new Map<string, number>()
+
+function nextTurnId(sessionId: string, loopId: string) {
+  const current = turnCounters.get(sessionId) ?? 0
+  const next = current + 1
+  turnCounters.set(sessionId, next)
+  return `${loopId}:${next}`
+}
+
+function getOrCreatePendingTurn(sessionId: string, loopId = "root") {
+  const key = `${sessionId}:${loopId}`
+  const existing = pendingTurns.get(key)
+  if (existing) return existing
+  const turnId = nextTurnId(sessionId, loopId)
+  const turn: TurnProjection = {
+    id: turnId,
+    turn_id: turnId,
+    sequence: (useChatStore.getState().turns[sessionId] ?? []).length + 1,
+    loop_id: loopId,
+    role: "assistant",
+    status: "streaming",
+    blocks: [],
+    tool_calls: [],
+    model: null,
+    usage: null,
+    duration_ms: 0,
+  }
+  pendingTurns.set(key, turn)
+  return turn
+}
+
+function persistPendingTurn(sessionId: string, loopId = "root") {
+  const turn = getOrCreatePendingTurn(sessionId, loopId)
+  useChatStore.getState().upsertTurn(sessionId, { ...turn })
+}
+
+function completePendingTurn(sessionId: string, loopId = "root") {
+  const key = `${sessionId}:${loopId}`
+  const turn = pendingTurns.get(key)
+  if (!turn) return
+  turn.status = "completed"
+  useChatStore.getState().upsertTurn(sessionId, { ...turn })
+  pendingTurns.delete(key)
+}
 
 /**
  * @param speed - 播放速度倍率，默认 3（即所有间隔放大 3 倍）。值越大越慢。
@@ -14,8 +61,6 @@ export function playEvents(
   signal?: AbortSignal,
   speed = 3,
 ): Promise<void> {
-  const store = useChatStore.getState
-
   return new Promise<void>((resolve) => {
     let idx = 0
 
@@ -34,7 +79,7 @@ export function playEvents(
             resolve()
             return
           }
-          dispatch(sessionId, event, store)
+          dispatch(sessionId, event)
           next()
         },
         gap * speed,
@@ -45,86 +90,167 @@ export function playEvents(
   })
 }
 
-function dispatch(sessionId: string, event: MockEvent, store: typeof useChatStore.getState) {
-  const s = store()
+function dispatch(sessionId: string, event: MockEvent) {
+  const store = useChatStore.getState()
 
   switch (event.type) {
     case "streaming:start":
-      s.setStreaming(sessionId, true)
+      store.setStreaming(sessionId, true)
       break
 
     case "streaming:stop":
-      s.setStreaming(sessionId, false)
+      store.setStreaming(sessionId, false)
+      completePendingTurn(sessionId)
       break
 
     case "user_message":
-      s.addUserMessage(sessionId, event.content)
+      store.addUserMessage(sessionId, event.content)
       break
 
-    case "delta":
-      s.appendDelta(sessionId, event.content, event.loopName)
+    case "delta": {
+      const loopId = event.loopName ?? "root"
+      const turn = getOrCreatePendingTurn(sessionId, loopId)
+      const existing = turn.blocks.find((block) => block.type === "text")
+      if (existing && typeof existing.content === "string") {
+        existing.content += event.content
+      } else {
+        turn.blocks.push({ type: "text", content: event.content })
+      }
+      persistPendingTurn(sessionId, loopId)
       break
+    }
 
-    case "reasoning_delta":
-      s.appendReasoningDelta(sessionId, event.content, event.loopName)
+    case "reasoning_delta": {
+      const loopId = event.loopName ?? "root"
+      const turn = getOrCreatePendingTurn(sessionId, loopId)
+      const existing = turn.blocks.find((block) => block.type === "thinking")
+      if (existing && typeof existing.content === "string") {
+        existing.content += event.content
+      } else {
+        turn.blocks.push({ type: "thinking", content: event.content })
+      }
+      persistPendingTurn(sessionId, loopId)
       break
+    }
 
-    case "tool_call_created":
-      s.addPendingToolCall(sessionId, {
+    case "tool_call_created": {
+      const loopId = event.loopName ?? "root"
+      const turn = getOrCreatePendingTurn(sessionId, loopId)
+      turn.tool_calls.push({
         id: event.id,
-        index: event.index,
-        loop_name: event.loopName,
-        function: { name: event.name, arguments: event.arguments },
+        tool_name: event.name,
+        display_name: event.name,
+        arguments: event.arguments,
+        status: "pending",
+        result: null,
       })
+      turn.blocks.push({
+        type: "tool_use",
+        content: event.arguments,
+        tool_call_id: event.id,
+        tool_name: event.name,
+        display_name: event.name,
+      })
+      persistPendingTurn(sessionId, loopId)
       break
+    }
 
-    case "tool_result":
-      s.appendToolResult(sessionId, {
-        tool_call_id: event.toolCallId,
-        loop_name: event.loopName,
-        function: { name: event.name },
+    case "tool_result": {
+      const loopId = event.loopName ?? "root"
+      const turn = getOrCreatePendingTurn(sessionId, loopId)
+      const toolCall = turn.tool_calls.find((item) => item.id === event.toolCallId)
+      if (toolCall) {
+        toolCall.status = "done"
+        toolCall.result = event.content
+      }
+      turn.blocks.push({
+        type: "tool_result",
         content: event.content,
+        tool_call_id: event.toolCallId,
+        tool_name: event.name,
+        display_name: event.name,
       })
+      persistPendingTurn(sessionId, loopId)
       break
+    }
 
-    case "response_done":
-      s.finalizeAssistantMessage(sessionId, {
-        role: "assistant",
-        content: event.content ?? null,
-        reasoning: event.reasoning ?? null,
-        loop_name: event.loopName,
-        tool_calls: event.toolCalls,
-      })
+    case "response_done": {
+      const loopId = event.loopName ?? "root"
+      const turn = getOrCreatePendingTurn(sessionId, loopId)
+      if (event.content && !turn.blocks.some((block) => block.type === "text")) {
+        turn.blocks.push({ type: "text", content: event.content })
+      }
+      if (event.reasoning && !turn.blocks.some((block) => block.type === "thinking")) {
+        turn.blocks.push({ type: "thinking", content: event.reasoning })
+      }
+      if (event.toolCalls?.length) {
+        turn.tool_calls = event.toolCalls.map((toolCall) => ({
+          id: toolCall.id,
+          tool_name: toolCall.function.name,
+          display_name: toolCall.function.name,
+          arguments: toolCall.function.arguments,
+          status: "pending",
+          result: null,
+        }))
+      }
+      persistPendingTurn(sessionId, loopId)
       break
+    }
 
     case "agent_start":
-      s.registerAgentLoop(sessionId, event.loopName, {
-        toolCallId: event.toolCallId,
-        description: event.description,
-        status: "running",
-      })
+      getOrCreatePendingTurn(sessionId, event.loopName)
       break
 
     case "agent_end":
-      s.updateAgentLoopStatus(sessionId, event.loopName, event.ok ? "done" : "error")
+      completePendingTurn(sessionId, event.loopName)
       break
 
     case "error":
-      s.addErrorMessage(sessionId, event.message)
+      store.addErrorMessage(sessionId, event.message)
       break
 
     case "mark_interrupted":
-      s.markInterrupted(sessionId)
+      store.markInterrupted(sessionId)
       break
 
     case "planning_enter":
       useSessionStore.getState().setMode(sessionId, "planning")
-      s.addPlanningMarker(sessionId, "planning_enter")
+      {
+        const turnId = nextTurnId(sessionId, "root")
+      store.upsertTurn(sessionId, {
+        id: turnId,
+        turn_id: turnId,
+        sequence: (store.turns[sessionId] ?? []).length + 1,
+        loop_id: "root",
+        role: "assistant",
+        status: "completed",
+        blocks: [{ type: "planning_enter", content: "" }],
+        tool_calls: [],
+        model: null,
+        usage: null,
+        duration_ms: 0,
+      })
+      }
       break
 
     case "planning_exit":
       useSessionStore.getState().setMode(sessionId, "executing")
-      s.addPlanningMarker(sessionId, "planning_exit")
+      {
+        const turnId = nextTurnId(sessionId, "root")
+      store.upsertTurn(sessionId, {
+        id: turnId,
+        turn_id: turnId,
+        sequence: (store.turns[sessionId] ?? []).length + 1,
+        loop_id: "root",
+        role: "assistant",
+        status: "completed",
+        blocks: [{ type: "planning_exit", content: "" }],
+        tool_calls: [],
+        model: null,
+        usage: null,
+        duration_ms: 0,
+      })
+      }
       break
   }
 }

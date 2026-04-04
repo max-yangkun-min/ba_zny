@@ -12,6 +12,7 @@ import socketio
 from blade_agent.server.auth import verify_token
 from blade_agent.server.bridge import SocketBridge
 from blade_agent.server.deps import get_background_sessions, get_engine
+from blade_agent.host import ProjectionBuilder
 
 log = logging.getLogger(__name__)
 
@@ -69,23 +70,6 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             return
 
         await sio.enter_room(sid, session_id)
-        try:
-            engine = get_engine()
-            plan_file = engine.get_session_sandbox(session_id) / "PLAN.yaml"
-            if plan_file.exists():
-                plan_yaml = await asyncio.to_thread(plan_file.read_text, encoding="utf-8")
-                if plan_yaml.strip():
-                    await sio.emit(
-                        "plan:status:update",
-                        {
-                            "plan_yaml": plan_yaml,
-                            "session_id": session_id,
-                            "_statuses": {},
-                        },
-                        to=sid,
-                    )
-        except Exception:
-            log.exception("Failed to read PLAN.yaml for session %s", session_id)
 
     @sio.on("session:unsubscribe")  # type: ignore[misc]
     async def unsubscribe(sid: str, data: dict[str, Any]) -> None:
@@ -120,37 +104,36 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             )
             return
 
+        session = engine.get_session(session_id)
+        if not session:
+            await sio.emit("system:error", {"message": "Session not found"}, to=sid)
+            return
+
+        current_mode = engine.get_mode(session_id)
+        has_resume_payload = isinstance(askuser_answer, dict) and bool(askuser_answer)
+
         # Set up event bridge for this session
-        bridge = SocketBridge(sio, session_id)
-        engine.set_event_handler(bridge)
+        bridge = SocketBridge(
+            sio,
+            session_id,
+            projection_builder=ProjectionBuilder(engine.display_name_for_tool),
+        )
 
         async def _run() -> None:
-            pending_title: dict[str, str] | None = None
-            pending_memory: dict | None = None
+            pending_title: dict[str, Any] | None = None
+            pending_memory: dict[str, Any] | None = None
             try:
-                # Validate session exists before mode transitions
-                session = engine.get_session(session_id)
-                if not session:
-                    await sio.emit(
-                        "system:error",
-                        {"message": "Session not found"},
-                        to=sid,
-                    )
-                    await sio.emit("chat:end", {"session_id": session_id}, to=sid)
-                    return
-
-                current_mode = engine.get_mode(session_id)
                 # Auto-enter planning mode if client requests it
                 if mode == "planning" and current_mode != "planning":
-                    engine.enter_planning_mode(session_id)
-                # Auto-exit planning mode if client switched back to executing
+                    engine.enter_planning_mode(session_id, event_handler=bridge)
                 elif mode == "executing" and current_mode == "planning":
-                    await engine.exit_planning_mode(session_id)
+                    await engine.exit_planning_mode(session_id, event_handler=bridge)
 
                 await engine.chat(
                     session_id,
                     message,
-                    askuser_answer=askuser_answer if isinstance(askuser_answer, dict) else None,
+                    askuser_answer=askuser_answer if has_resume_payload else None,
+                    event_handler=bridge,
                 )
                 pending_title = engine.take_pending_session_title(session_id)
                 pending_memory = engine.take_pending_memory_extraction(session_id)
@@ -172,28 +155,13 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                     await engine.finalize_pending_session_title(session_id, pending_title)
                 except Exception:
                     log.exception(
-                        "session title generation failed for session %s", session_id
+                        "session title generation failed for session %s",
+                        session_id,
                     )
                 try:
-                    await engine.finalize_pending_memory_extraction(
-                        session_id, pending_memory
-                    )
+                    await engine.finalize_pending_memory_extraction(session_id, pending_memory)
                 except Exception:
-                    log.exception(
-                        "memory extraction failed for session %s", session_id
-                    )
-                # Notify session status + intent (may have been set from first message)
-                session = engine.get_session(session_id)
-                if session:
-                    await sio.emit(
-                        "session:status",
-                        {
-                            "session_id": session_id,
-                            "status": session.status.value,
-                            "intent": session.intent,
-                        },
-                        room=session_id,
-                    )
+                    log.exception("memory extraction failed for session %s", session_id)
 
         task = asyncio.create_task(_run())
         bg[session_id] = task
@@ -201,9 +169,11 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
     @sio.on("chat:stop")  # type: ignore[misc]
     async def chat_stop(sid: str, data: dict) -> None:
         session_id = data.get("session_id", "")
+        if not isinstance(session_id, str) or not await _require_session_owner(sid, session_id):
+            await sio.emit("system:error", {"message": "Access denied for session"}, to=sid)
+            return
         bg = get_background_sessions()
         task = bg.get(session_id)
         if task and not task.done():
             engine = get_engine()
-            engine.stop()
-
+            engine.stop(session_id)

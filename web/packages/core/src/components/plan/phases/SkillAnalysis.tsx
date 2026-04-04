@@ -16,11 +16,6 @@ function extractSteps(content: string): string[] {
     .slice(0, 5)
 }
 
-function shortName(name: string): string {
-  const idx = name.lastIndexOf("/")
-  return idx >= 0 ? name.slice(idx + 1) : name
-}
-
 export function SkillAnalysis({ skills, active }: Props) {
   return (
     <div
@@ -34,13 +29,13 @@ export function SkillAnalysis({ skills, active }: Props) {
           const steps = skill.content ? extractSteps(skill.content) : []
           return (
             <div
-              key={skill.name}
+              key={skill.skillId}
               className="mb-4 break-inside-avoid overflow-hidden rounded-xl border border-[hsl(var(--primary)/0.4)] bg-[hsl(var(--card))] shadow-lg shadow-[hsl(var(--primary)/0.05)] transition-all duration-500"
             >
               <div className="flex items-center gap-2 px-4 py-3">
                 <BookOpen size={15} className="shrink-0 text-[hsl(var(--primary))]" />
                 <span className="min-w-0 truncate text-[15px] font-semibold text-[hsl(var(--foreground))]">
-                  {shortName(skill.name)}
+                  {skill.skillId}
                 </span>
               </div>
 

@@ -21,9 +21,9 @@ import {
   PanelGroup,
   PanelResizeHandle,
 } from "react-resizable-panels"
-import { FileTree } from "../components/workspace/FileTree"
 import { SkillCreatorPanel } from "../components/layout/SkillCreatorPanel"
 import { CenterPanel } from "../components/layout/CenterPanel"
+import { WorkspaceFilesPanel } from "../components/workspace/WorkspaceFilesPanel"
 
 type ResourceCategoryKey = "database" | "knowledge" | "tools" | "agent" | "env"
 
@@ -144,12 +144,12 @@ export function SkillCreatorPage() {
     queryKey: ["sessions", sessionId, "skill-info"],
     queryFn: async () => {
       const response = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId!)}/skill-info`)
-      return response as { name?: string; description?: string } | null
+      return response as { skill_id?: string; description?: string } | null
     },
     enabled: !!sessionId,
   })
 
-  const skillName = skillInfo?.name || "SKILL"
+  const skillName = skillInfo?.skill_id || "SKILL"
 
   // Track initialization per session to prevent StrictMode double-execution
   const initializedSessionRef = useRef<string | null>(null)
@@ -168,7 +168,7 @@ export function SkillCreatorPage() {
     if (skillInfo) {
       const messages = useChatStore.getState().messages[sessionId] ?? []
       if (messages.length === 0) {
-        const message = `用户想要创建 ${skillInfo.name} SKILL。当前已经初始化了目录skill_data。请求学习编写SKILL技能。查看文件内容并等待用户的指令`
+        const message = `用户想要创建 ${skillInfo.skillId} SKILL。当前已经初始化了目录skill_data。请求学习编写SKILL技能。查看文件内容并等待用户的指令`
         getSocket().send(sessionId, message, "executing")
       }
       skillCreatorStore.clearSkillInfo(sessionId)
@@ -440,21 +440,16 @@ function SkillCreatorLeftPanel({
         sessionId={sessionId}
         skillName={skillName}
       />
-      {/* 工作区 */}
-      <div className="border-b px-3 py-3">
-        <div className="text-[10px] font-medium tracking-[0.18em] text-[hsl(var(--muted-foreground))] uppercase">
-          工作区
-        </div>
-        
-      </div>
-
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="px-3 py-3">
-          <FileTree sessionId={sessionId} enableEditor />
-        </div>
+        <WorkspaceFilesPanel
+          key={sessionId}
+          sessionId={sessionId}
+          enableEditor
+          className="border-b px-3 py-3"
+        />
 
         {/* Resources Section */}
-        <div className="border-t  border-[hsl(var(--border))]">
+        <div>
           <div className="flex items-center justify-between px-3 py-2">
             <span className="text-[10px] font-medium tracking-[0.18em] text-[hsl(var(--muted-foreground))] uppercase">
               可用资源

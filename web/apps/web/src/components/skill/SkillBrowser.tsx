@@ -5,19 +5,19 @@ import { useMemo, useState } from "react"
 
 export function SkillBrowser() {
   const { data: skills, loading: skillsLoading, error: skillsError } = useSkills()
-  const [selectedSkillName, setSelectedSkillName] = useState<string | null>(null)
-  const activeSkillName = useMemo(() => {
-    if (selectedSkillName && skills.some((skill) => skill.name === selectedSkillName)) {
-      return selectedSkillName
+  const [selectedSkillId, setSelectedSkillId] = useState<string | null>(null)
+  const activeSkillId = useMemo(() => {
+    if (selectedSkillId && skills.some((skill) => skill.skill_id === selectedSkillId)) {
+      return selectedSkillId
     }
-    return skills[0]?.name ?? null
-  }, [selectedSkillName, skills])
+    return skills[0]?.skill_id ?? null
+  }, [selectedSkillId, skills])
   const { data: activeSkill, isLoading: activeSkillLoading } = useQuery({
-    queryKey: ["skill-detail", activeSkillName],
-    queryFn: ({ signal }) => skillsApi.getSkill(activeSkillName!, { signal }),
-    enabled: activeSkillName != null,
+    queryKey: ["skill-detail", activeSkillId],
+    queryFn: ({ signal }) => skillsApi.getSkill(activeSkillId!, { signal }),
+    enabled: activeSkillId != null,
   })
-  const loading = skillsLoading || (activeSkillName != null && activeSkillLoading && !activeSkill)
+  const loading = skillsLoading || (activeSkillId != null && activeSkillLoading && !activeSkill)
 
   if (loading && skills.length === 0) {
     return (
@@ -41,16 +41,18 @@ export function SkillBrowser() {
         <div className="flex flex-col gap-1">
           {skills.map((skill) => (
             <button
-              key={skill.name}
+              key={skill.skill_id}
               type="button"
-              onClick={() => setSelectedSkillName(skill.name)}
+              onClick={() => setSelectedSkillId(skill.skill_id)}
               className={`rounded-lg border px-2 py-2 text-left transition-colors ${
-                activeSkill?.name === skill.name
+                activeSkill?.skill_id === skill.skill_id
                   ? "border-[hsl(var(--ring))] bg-[hsl(var(--accent))]"
                   : "border-transparent hover:border-[hsl(var(--border))] hover:bg-[hsl(var(--accent))]"
               }`}
             >
-              <div className="text-xs font-medium text-[hsl(var(--foreground))]">{skill.name}</div>
+              <div className="text-xs font-medium text-[hsl(var(--foreground))]">
+                {skill.skill_id}
+              </div>
               <div className="mt-1 line-clamp-2 text-[10px] text-[hsl(var(--muted-foreground))]">
                 {skill.description || "暂无描述"}
               </div>
@@ -63,7 +65,7 @@ export function SkillBrowser() {
           <div className="space-y-3">
             <div>
               <h3 className="text-sm font-semibold text-[hsl(var(--foreground))]">
-                {activeSkill.name}
+                {activeSkill.skill_id}
               </h3>
               <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
                 {activeSkill.description || "暂无描述"}

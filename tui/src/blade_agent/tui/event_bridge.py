@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from textual.message import Message
 
 from blade_agent.core.events import Event
+from blade_agent.host.projections import PatchEnvelope, ProjectionBuilder, TurnProjection
 
 if TYPE_CHECKING:
     from textual.app import App
@@ -37,6 +38,14 @@ AGENT_COLORS = [
 ]
 
 ROOT_LOOP_NAMES = frozenset({"root", "agent", ""})
+FORWARDED_CONTROL_EVENTS = frozenset(
+    {
+        "chat:start",
+        "chat:end",
+        "system:error",
+        "session:rewind",
+    }
+)
 
 
 def display_tool_name(name: str) -> str:
@@ -59,12 +68,21 @@ class LoopColorMap:
         return self._map[loop_name]
 
 
-class AgentEvent(Message):
-    """Wraps an Engine Event as a Textual Message."""
+class ControlEvent(Message):
+    """Wraps a non-projection control event for the Textual app."""
 
     def __init__(self, event: Event) -> None:
         super().__init__()
         self.event = event
+
+
+class ProjectionEvent(Message):
+    """Wraps a projection event for the Textual app."""
+
+    def __init__(self, kind: str, payload: TurnProjection | PatchEnvelope) -> None:
+        super().__init__()
+        self.kind = kind
+        self.payload = payload
 
 
 class TextualEventBridge:
@@ -72,9 +90,22 @@ class TextualEventBridge:
 
     def __init__(self, app: App) -> None:
         self._app = app
+        self._projection_builder = ProjectionBuilder(display_tool_name)
 
     def on_event(self, event: Event) -> None:
         try:
-            self._app.call_from_thread(self._app.post_message, AgentEvent(event))
+            projection = self._projection_builder.on_event(event)
+            if projection is not None:
+                kind = (
+                    "turn:patch"
+                    if isinstance(projection, PatchEnvelope)
+                    else ("turn:start" if projection.status == "streaming" else "turn:end")
+                )
+                self._app.call_from_thread(
+                    self._app.post_message,
+                    ProjectionEvent(kind, projection),
+                )
+            if event.type in FORWARDED_CONTROL_EVENTS:
+                self._app.call_from_thread(self._app.post_message, ControlEvent(event))
         except Exception:
             pass

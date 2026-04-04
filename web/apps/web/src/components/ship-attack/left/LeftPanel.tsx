@@ -41,15 +41,7 @@ export function LeftPanel() {
   const [creating, setCreating] = useState(false)
 
   const effectiveSessionId = sessionId ?? ""
-  const {
-    messages,
-    isStreaming,
-    streamingText,
-    streamingReasoning,
-    streamingLoopName,
-    send,
-    stop,
-  } = useChat(effectiveSessionId)
+  const { messages, isStreaming, send, stop } = useChat(effectiveSessionId)
 
   const steps = useShipAttackStore((s) => s.steps)
   const stepRanges = useMessageStepMap(messages, steps)
@@ -140,9 +132,6 @@ export function LeftPanel() {
             messages={messages}
             stepRanges={stepRanges}
             steps={steps}
-            streamingText={streamingText}
-            streamingReasoning={streamingReasoning}
-            streamingLoopName={streamingLoopName}
             isStreaming={isStreaming}
             onAnswer={(msg, toolCallId, answerData) => send(msg, mode, { tool_call_id: toolCallId, ...answerData })}
             sessionStatus={session?.status}

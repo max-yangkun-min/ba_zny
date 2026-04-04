@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from blade_agent.core.sandbox import DockerSandboxProvider
+from blade_agent.host.sandbox import DockerSandboxProvider
 
 pytestmark = pytest.mark.docker
 

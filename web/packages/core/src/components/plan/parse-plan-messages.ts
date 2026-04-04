@@ -1,9 +1,25 @@
 import type { ChatMessage } from "../../schemas/message"
 import { parseAskUserQuestion } from "../chat/AskUserQuestionBlock"
-import { parsePlanTree } from "./parse-plan-tree"
+import { applyPlanStatusesById, parsePlanTreeResult, type PlanStatusMap } from "./parse-plan-tree"
 import type { PlanData, SkillInfo } from "./types"
 
 const PAUSE_TOOLS = new Set(["AskUserQuestion", "ExitPlanMode"])
+const READ_FILE_TOOLS = new Set(["Read"])
+const PLAN_WRITE_TOOLS = new Set(["Write"])
+const PLAN_EDIT_TOOLS = new Set(["Edit"])
+
+function getSkillId(payload: { skill_id?: string; name?: string } | null | undefined): string {
+  if (!payload) {
+    return ""
+  }
+  if (typeof payload.skill_id === "string" && payload.skill_id) {
+    return payload.skill_id
+  }
+  if (typeof payload.name === "string" && payload.name) {
+    return payload.name
+  }
+  return ""
+}
 
 /**
  * Extract structured plan data from planning phase messages.
@@ -39,19 +55,60 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
   const askQuestions: PlanData["askQuestions"] = []
   const readFiles: PlanData["readFiles"] = []
   let lastPauseTool: PlanData["lastPauseTool"] = null
+  let planContent = ""
+  let planContentPriority = 0
+  let latestStatuses: PlanStatusMap = {}
+
+  const setPlanContent = (nextContent: unknown, priority: number) => {
+    if (typeof nextContent !== "string" || !nextContent.trim()) {
+      return
+    }
+    if (priority < planContentPriority) {
+      return
+    }
+    planContent = nextContent
+    planContentPriority = priority
+  }
+
+  const applyPlanEdit = (args: Record<string, unknown>) => {
+    const oldString = typeof args.old_string === "string" ? args.old_string : ""
+    const newString = typeof args.new_string === "string" ? args.new_string : ""
+    if (!planContent || !oldString || !planContent.includes(oldString)) {
+      return
+    }
+    planContent = planContent.replace(oldString, newString)
+  }
+
+  const maybeParsePlanStatus = (msg: ChatMessage) => {
+    if (msg.kind !== "plan_status") return
+    if (typeof msg.content !== "string" || !msg.content.trim()) return
+    try {
+      const data = JSON.parse(msg.content) as { plan_yaml?: unknown; statuses?: unknown }
+      setPlanContent(data.plan_yaml, 3)
+      if (data.statuses && typeof data.statuses === "object" && !Array.isArray(data.statuses)) {
+        latestStatuses = Object.fromEntries(
+          Object.entries(data.statuses)
+            .filter((entry): entry is [string, string] => typeof entry[0] === "string" && typeof entry[1] === "string")
+            .map(([stepId, status]) => [stepId, normalizePlanStatus(status)]),
+        )
+      }
+    } catch {}
+  }
 
   for (const msg of plannerMsgs) {
+    maybeParsePlanStatus(msg)
     if (!msg.tool_calls) continue
     for (const tc of msg.tool_calls) {
       if ((tc.name === "search_skills" || tc.name === "SearchSkills") && tc.result) {
         try {
-          const results: { name: string; description: string }[] = JSON.parse(tc.result)
+          const results: Array<{ skill_id?: string; name?: string; description?: string }> =
+            JSON.parse(tc.result)
           for (const r of results) {
-            if (!searchMap.has(r.name)) {
-              const skill: SkillInfo = { name: r.name, description: r.description }
-              searchMap.set(r.name, skill)
-              searchResults.push(skill)
-            }
+            const skillId = getSkillId(r)
+            if (!skillId || searchMap.has(skillId)) continue
+            const skill: SkillInfo = { skillId, description: r.description ?? "" }
+            searchMap.set(skillId, skill)
+            searchResults.push(skill)
           }
         } catch {}
       }
@@ -60,20 +117,25 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
         tc.result
       ) {
         try {
-          const data = JSON.parse(tc.result)
-          if (!selectedSet.has(data.name)) {
-            let existing = searchMap.get(data.name)
-            if (!existing) {
-              // Skill fetched directly without prior search — auto-add to searchResults
-              existing = { name: data.name, description: data.description ?? "" }
-              searchMap.set(data.name, existing)
-              searchResults.push(existing)
-            }
-            existing.content = data.content
-            existing.references = extractRefs(data.content)
-            selectedSkills.push(existing)
-            selectedSet.add(data.name)
+          const data = JSON.parse(tc.result) as {
+            skill_id?: string
+            name?: string
+            description?: string
+            content?: string
           }
+          const skillId = getSkillId(data)
+          if (!skillId || selectedSet.has(skillId)) continue
+          let existing = searchMap.get(skillId)
+          if (!existing) {
+            // Skill fetched directly without prior search — auto-add to searchResults
+            existing = { skillId, description: data.description ?? "" }
+            searchMap.set(skillId, existing)
+            searchResults.push(existing)
+          }
+          existing.content = data.content
+          existing.references = extractRefs(data.content ?? "")
+          selectedSkills.push(existing)
+          selectedSet.add(skillId)
         } catch {}
       }
       if (tc.name === "AskUserQuestion" && tc.result) {
@@ -82,11 +144,51 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
           askQuestions.push({ toolCallId: tc.id, data })
         }
       }
-      if (tc.name === "Read" && tc.arguments) {
+      if (READ_FILE_TOOLS.has(tc.name) && tc.arguments) {
         try {
           const args = JSON.parse(tc.arguments)
           if (typeof args.file_path === "string" && args.file_path) {
             readFiles.push({ path: args.file_path, status: tc.status ?? "done" })
+          }
+        } catch {}
+      }
+      if (
+        PLAN_WRITE_TOOLS.has(tc.name) &&
+        tc.arguments &&
+        tc.status === "done" &&
+        !(typeof tc.result === "string" && tc.result.startsWith("错误"))
+      ) {
+        try {
+          const args = JSON.parse(tc.arguments) as {
+            file_path?: unknown
+            content?: unknown
+          }
+          if (
+            typeof args.file_path === "string" &&
+            (args.file_path === "PLAN.yaml" || args.file_path.endsWith("/PLAN.yaml")) &&
+            typeof args.content === "string"
+          ) {
+            setPlanContent(args.content, 1)
+          }
+        } catch {}
+      }
+      if (
+        PLAN_EDIT_TOOLS.has(tc.name) &&
+        tc.arguments &&
+        tc.status === "done" &&
+        !(typeof tc.result === "string" && tc.result.startsWith("错误"))
+      ) {
+        try {
+          const args = JSON.parse(tc.arguments) as {
+            file_path?: unknown
+            old_string?: unknown
+            new_string?: unknown
+          }
+          if (
+            typeof args.file_path === "string" &&
+            (args.file_path === "PLAN.yaml" || args.file_path.endsWith("/PLAN.yaml"))
+          ) {
+            applyPlanEdit(args as Record<string, unknown>)
           }
         } catch {}
       }
@@ -96,66 +198,23 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
       if (PAUSE_TOOLS.has(tc.name) && tc.status === "done") {
         lastPauseTool = tc.name as PlanData["lastPauseTool"]
       }
-    }
-  }
-
-  // Find plan content from the last *successful* Write tool call targeting PLAN.yaml
-  let planContent = ""
-  for (const msg of [...plannerMsgs].reverse()) {
-    if (msg.role !== "assistant" || !msg.tool_calls) continue
-    for (const tc of msg.tool_calls) {
-      if (tc.name === "Write" && tc.arguments && tc.status === "done") {
-        // Skip failed writes (result starts with "错误")
-        if (typeof tc.result === "string" && tc.result.startsWith("错误")) continue
+      if (tc.name === "ExitPlanMode" && tc.result) {
         try {
-          const args = JSON.parse(tc.arguments)
-          if (
-            typeof args.file_path === "string" &&
-            (args.file_path === "PLAN.yaml" || args.file_path.endsWith("/PLAN.yaml")) &&
-            args.content
-          ) {
-            planContent = args.content
-            break
-          }
+          const data = JSON.parse(tc.result) as { plan?: unknown }
+          setPlanContent(data.plan, 2)
         } catch {}
       }
     }
-    if (planContent) break
   }
 
-  // Fallback: extract plan content from ExitPlanMode result
-  if (!planContent) {
-    for (const msg of [...plannerMsgs].reverse()) {
-      if (msg.role !== "assistant" || !msg.tool_calls) continue
-      for (const tc of msg.tool_calls) {
-        if (tc.name === "ExitPlanMode" && tc.result) {
-          try {
-            const data = JSON.parse(tc.result)
-            if (typeof data.plan === "string" && data.plan) {
-              planContent = data.plan
-              break
-            }
-          } catch {}
+  const { plan: parsedPlan, error: parseError } = parsePlanTreeResult(planContent)
+  const plan =
+    parsedPlan == null
+      ? null
+      : {
+          ...parsedPlan,
+          root: applyPlanStatusesById(parsedPlan.root, latestStatuses),
         }
-      }
-      if (planContent) break
-    }
-  }
-
-  const plan = parsePlanTree(planContent)
-
-  console.log(
-    "[DEBUG:parsePlanMsgs] planContent length:",
-    planContent.length,
-    "plan:",
-    plan != null,
-    "searchResults:",
-    searchResults.length,
-    "selectedSkills:",
-    selectedSkills.length,
-    "lastPauseTool:",
-    lastPauseTool,
-  )
 
   return {
     intent,
@@ -163,10 +222,18 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
     selectedSkills,
     plan,
     hasPlanContent: planContent.trim().length > 0,
+    parseError,
     askQuestions,
     readFiles,
     lastPauseTool,
   }
+}
+
+function normalizePlanStatus(value: string): "pending" | "running" | "done" | "failed" {
+  const normalized = value.trim().toLowerCase()
+  return normalized === "running" || normalized === "done" || normalized === "failed"
+    ? normalized
+    : "pending"
 }
 
 function extractRefs(content: string): string[] {

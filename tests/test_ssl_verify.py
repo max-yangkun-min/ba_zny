@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from blade_agent.core.config import get_ssl_verify
+from blade_agent.host.llm.config import get_ssl_verify
 
 
 def test_get_ssl_verify_defaults_to_false(monkeypatch: pytest.MonkeyPatch) -> None:

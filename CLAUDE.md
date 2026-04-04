@@ -46,29 +46,37 @@ cd web && pnpm typecheck                        # TypeScript
 
 ## 架构
 
-UV workspace monorepo，4 个顶层模块通过 namespace package `blade_agent` 共享命名空间：
+UV workspace monorepo，5 个顶层模块通过 namespace package `blade_agent` 共享命名空间：
 
 ```
-core  ←── tui    (Terminal UI, Textual)
+core (协议+agent loop)
   ↑
-  └── server (FastAPI + Socket.IO)
-            ↕ REST + WebSocket
-        web  (React 19 + Vite, pnpm monorepo)
+host (所有实现)  ←── tui    (Terminal UI, Textual)
+  ↑
+server (传输+投影)
+  ↕ REST + WebSocket
+web  (React 19 + Vite, pnpm monorepo)
 ```
 
-**core** (`blade-agent-core`) -- 无上游依赖
-- `Engine`: 顶层协调器，管理 session、skill、MCP、hooks，支持 planning/executing 双模式切换
-- `agent_loop()`: 核心 LLM/tool 循环 -- 调用 LLM → 解析 tool calls → 执行 → 累积历史 → 重复
-- `executor/`: fork (并行子 agent)、background (后台任务)、tasks (任务追踪)、compaction (上下文压缩)、tools (工厂函数按模式提供不同工具集)
-- `events.py`: 事件系统 (`Event`, `EventHandler`, `emit()`)，驱动 Server 端 Socket.IO 实时流
+**core** (`blade-agent-core`) -- 无上游依赖，约 300 行，只含协议与纯逻辑
+- `runtime/loop.py`: `agent_loop()` 纯函数 -- 调用 LLM → 解析 tool calls → 执行 → 累积历史 → 重复，所有依赖通过参数注入
+- `runtime/types.py`: 核心数据类型 (`ToolSpec`, `ToolResult`, `ToolCallContext`, `LLMRequestConfig`, `AgentLoopResult`)
+- `runtime/events.py`: 事件系统 (`Event`, `EventHandler`, `emit()`)
 - `hooks.py`: 生命周期钩子 (PreToolUse, PostToolUse, Stop, ChatStart)，支持 allow/deny 语义
-- `entries.py`: 两层对话历史 -- Layer 1 EventLog (JSONL 持久化全量 Entry)，Layer 2 LLM 上下文 (过滤子集)
-- `SkillRegistry`: 技能语义搜索 (SiliconFlow embedding + ClawhHub)
-- `McpRegistry` + `McpClient`: MCP server 生命周期管理与客户端连接
-- `SessionIndex` + `ConversationLog`: SQLite session 元数据、对话日志，支持 checkpoint/rewind
-- `openai_compat.py`: 多 LLM 提供商兼容层 (OpenRouter, MiniMax, Qwen, Kimi 等)
+- `protocols/`: 执行能力协议 (`CommandRunner`, `FileSystem`, `SkillRunner`)、工具协议 (`ToolProvider`, `ToolApproval`)、存储协议 (`HistoryStore`)、LLM 协议 (`LLMClient`)
 
-**tui** (`blade-agent-tui`) -- 依赖 core，基于 Textual 框架
+**host** (`blade-agent-host`) -- 依赖 core，所有具体实现
+- `engine.py`: 顶层装配入口，组装所有 services（ToolRegistry + ToolProviders + SessionManager + ExecutionRuntime + LLMClient + SkillRegistry + MemoryStore + ChatOrchestrator）
+- `execution/`: `LocalExecutionRuntime` 实现 CommandRunner + FileSystem + SkillRunner，含 SandboxProvider、BackgroundManager
+- `sessions/`: `JsonlHistoryStore`（实现 HistoryStore 协议）、`SessionIndex`（SQLite）、`ContextBuilder`（build_llm_context）、`ModeManager`（mode 推断与策略）
+- `llm/`: 无状态 `LLMClient` 实现，OpenAI 兼容层 (OpenRouter, MiniMax, Qwen, Kimi 等)
+- `skills/`: `SkillRegistry`（语义搜索，SiliconFlow embedding + ClawHub）、`McpRegistry` + `McpClient`（MCP server 生命周期）
+- `tool_host/`: `ToolRegistry`（注册/命名空间/分发）、各 `ToolProvider`（Bash/File/Skill/Fork/Builtin/LangChain）
+- `orchestrator/`: `ChatOrchestrator`（完整编排流程）、`PromptBuilder`（7 层优先级提示词构建）
+- `projections/`: `ProjectionBuilder`（事件 → TurnProjection）、`TurnProjection` + `PatchEnvelope` 数据结构
+- `memory/`: `MemoryStore`
+
+**tui** (`blade-agent-tui`) -- 依赖 host，基于 Textual 框架
 - `python -m blade_agent.tui` 入口
 - 会话管理: `/new`, `/switch`, `/resume`, `/list`, `/status`, `/rewind`
 - 规划模式: `/plan` (进入)、`/endplan` (退出并同步 PLAN.yaml)、`/mode` (查看当前模式)
@@ -76,10 +84,11 @@ core  ←── tui    (Terminal UI, Textual)
 - 其他: `/help`, `/quit`
 - ESC 中断运行中的 agent loop
 
-**server** (`blade-agent-server`) -- 依赖 core
+**server** (`blade-agent-server`) -- 依赖 host，传输层 + 投影层
 - `create_app()` 工厂函数，REST routes + Socket.IO 实时流
 - JWT 认证 (`auth.py`)，路由: `/api/auth/*`, `/api/sessions/*`, `/api/tasks/*`, `/api/skills/*`
-- `SocketBridge`: 实现 `EventHandler` 协议，将 Engine 事件转换为 Socket.IO room 广播
+- `SocketBridge`: 将 Engine 事件转换为 turn:start / turn:patch / turn:end 投影事件并广播
+- REST 历史 API 返回 TurnProjection 列表，与流式通道结构一致
 - Socket.IO 事件: `session:subscribe/unsubscribe`, `chat:send` (支持 planning mode), `chat:stop`
 
 **web** (pnpm monorepo)
@@ -89,7 +98,7 @@ core  ←── tui    (Terminal UI, Textual)
 
 ## 关键约定
 
-- Python namespace packages: `core/src/blade_agent/core/`, `tui/src/blade_agent/tui/`, `server/src/blade_agent/server/` -- `blade_agent/` 下无 `__init__.py`
+- Python namespace packages: `core/src/blade_agent/core/`, `host/src/blade_agent/host/`, `tui/src/blade_agent/tui/`, `server/src/blade_agent/server/` -- `blade_agent/` 下无 `__init__.py`
 - `.env` 从项目根目录加载 (config.py 向上遍历至 `.git` 所在目录)
 - Hatchling 作为 Python build backend
 - Web 端: Biome (line width 100, double quotes, no semicolons), Vite dev server 代理后端
