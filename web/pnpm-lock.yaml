@@ -178,9 +178,6 @@ importers:
       unidiff:
         specifier: ^1.0.4
         version: 1.0.4
-      zustand:
-        specifier: ^5.0.0
-        version: 5.0.11(@types/react@19.2.14)(react@19.2.4)(use-sync-external-store@1.6.0(react@19.2.4))
     devDependencies:
       '@types/react':
         specifier: ^19.0.0
@@ -191,6 +188,9 @@ importers:
       typescript:
         specifier: ^5.7.0
         version: 5.9.3
+      zustand:
+        specifier: ^5.0.0
+        version: 5.0.11(@types/react@19.2.14)(react@19.2.4)(use-sync-external-store@1.6.0(react@19.2.4))
 
   packages/core:
     dependencies:
