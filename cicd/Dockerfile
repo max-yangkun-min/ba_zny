@@ -12,6 +12,7 @@ RUN corepack enable
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
 COPY web/apps/web/package.json apps/web/package.json
 COPY web/packages/core/package.json packages/core/package.json
+COPY web/packages/collab-editor/package.json packages/collab-editor/package.json
 COPY web/scripts/install-git-hooks.cjs scripts/install-git-hooks.cjs
 
 RUN --mount=type=cache,id=blade-agent-pnpm-store,target=/pnpm/store \
