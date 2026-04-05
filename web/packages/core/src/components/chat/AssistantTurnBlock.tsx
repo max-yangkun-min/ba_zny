@@ -1,7 +1,7 @@
 import { ChevronRight } from "lucide-react"
 import { useCallback, useMemo, useState } from "react"
 import { getSocket } from "../../api/socket"
-import { getImageParts } from "../../lib/chat"
+import { getFileParts, getImageParts } from "../../lib/chat"
 import { cn } from "../../lib/utils"
 import type { ChatMessage } from "../../schemas/message"
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "../ai-elements/reasoning"
@@ -9,6 +9,7 @@ import { CardContext, type CardContextValue } from "../card/CardContext"
 import { MarkdownContent } from "../markdown/MarkdownContent"
 import { AgentLoopBlock } from "./AgentLoopBlock"
 import type { AskUserAnswerData } from "./AskUserQuestionBlock"
+import { MessageFileAttachmentList } from "./MessageFileAttachmentList"
 import { ToolCallBlock } from "./ToolCallBlock"
 import {
   type ToolSummaryTag,
@@ -135,6 +136,7 @@ function AssistantMessageContent({
   isStreaming: boolean
   sessionId: string
 }) {
+  const fileParts = getFileParts(message.content)
   const imageParts = getImageParts(message.content)
   const text =
     typeof message.content === "string"
@@ -145,7 +147,7 @@ function AssistantMessageContent({
           .join("")
           .trim()
 
-  if (!text && imageParts.length === 0 && !isStreaming) {
+  if (!text && imageParts.length === 0 && fileParts.length === 0 && !isStreaming) {
     return null
   }
 
@@ -163,6 +165,7 @@ function AssistantMessageContent({
           ))}
         </div>
       )}
+      <MessageFileAttachmentList files={fileParts} />
       {text ? (
         <AssistantText
           text={text}

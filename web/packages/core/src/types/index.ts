@@ -2,6 +2,7 @@ export type { SessionInfo, SessionStatus } from "../schemas/session"
 export type { Task, TaskStatus } from "../schemas/task"
 export type {
   ChatMessage,
+  FileContentPart,
   ToolCallInfo,
   MessageContent,
   MessageContentPart,

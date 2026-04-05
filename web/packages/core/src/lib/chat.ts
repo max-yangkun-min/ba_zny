@@ -1,5 +1,6 @@
 import type {
   ChatMessage,
+  FileContentPart,
   ImageUrlContentPart,
   MessageContent,
   MessageContentPart,
@@ -41,15 +42,53 @@ export function isHiddenInternalMessage(message: Pick<ChatMessage, "role" | "con
   return isSystemReminderText(text) || isLegacyForkContextText(text)
 }
 
-export function buildMessageContent(text: string, imageUrls: string[]): MessageContent {
-  if (imageUrls.length === 0) return text
-  const parts: MessageContentPart[] = imageUrls.map((url) => ({
-    type: "image_url" as const,
-    image_url: { url },
-  }))
+export function buildMessageContent(
+  text: string,
+  attachments: Array<
+    | { kind: "image"; data: string; name: string }
+    | { kind: "file"; name: string; textContent: string | null }
+  >,
+): MessageContent {
+  if (attachments.length === 0) return text
+  const parts: MessageContentPart[] = []
+  const fileTextParts: MessageContentPart[] = []
+
+  for (const attachment of attachments) {
+    if (attachment.kind === "image") {
+      parts.push({
+        type: "image_url" as const,
+        image_url: { url: attachment.data },
+      })
+      continue
+    }
+
+    const MAX_TEXT_ATTACHMENT_CHARS = 100_000
+    let textContent = attachment.textContent
+    let truncatedNotice = ""
+    if (textContent !== null && textContent.length > MAX_TEXT_ATTACHMENT_CHARS) {
+      textContent = textContent.slice(0, MAX_TEXT_ATTACHMENT_CHARS)
+      truncatedNotice = `\n\n[内容已截断，原始文件共 ${attachment.textContent!.length} 字符，仅展示前 ${MAX_TEXT_ATTACHMENT_CHARS} 字符]`
+    }
+
+    fileTextParts.push({
+      type: "text" as const,
+      text:
+        textContent !== null
+          ? `[附件: ${attachment.name}]\n${textContent}${truncatedNotice}`
+          : `[附件: ${attachment.name}]`,
+    })
+  }
+
   if (text.trim()) {
     parts.push({ type: "text" as const, text })
   }
+
+  parts.push(...fileTextParts)
+
+  if (parts.length === 1 && parts[0]?.type === "text") {
+    return parts[0].text
+  }
+
   return parts
 }
 
@@ -72,6 +111,11 @@ export function transformSlashCommand(skillName: string, rawInput: string): stri
 export function getImageParts(content: MessageContent): ImageUrlContentPart[] {
   if (typeof content === "string") return []
   return content.filter((part): part is ImageUrlContentPart => part.type === "image_url")
+}
+
+export function getFileParts(content: MessageContent): FileContentPart[] {
+  if (typeof content === "string") return []
+  return content.filter((part): part is FileContentPart => part.type === "file")
 }
 
 interface MessageGroup {

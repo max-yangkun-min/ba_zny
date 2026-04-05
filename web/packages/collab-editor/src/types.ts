@@ -1,0 +1,67 @@
+import type { Editor } from "@tiptap/react"
+import type { RefObject } from "react"
+
+export type CollabEditorMode = "preview" | "source" | "wysiwyg"
+export type CoEditDiffStatus = "idle" | "sending"
+
+export interface QuotePayload {
+  text: string
+  filePath: string
+}
+
+export interface FileDiff {
+  filePath: string
+  summary: string
+  diff: string
+}
+
+export interface CollabEditorProps {
+  content: string
+  onChange: (text: string) => void
+  filePath: string
+  readOnly?: boolean
+  isLoading?: boolean
+  placeholder?: string
+  onQuote?: (payload: QuotePayload) => void
+  /** WYSIWYG 初始化完成后回调，传出 TipTap 序列化后的内容，用于更新 baseline */
+  onBaselineNormalized?: (normalizedContent: string) => void
+}
+
+export interface EditorToolbarProps {
+  editor: Editor | null
+}
+
+export interface DiffAttachmentProps {
+  diffs: FileDiff[]
+  onRemove: (filePath: string) => void
+  isSending?: boolean
+}
+
+export interface QuoteAttachmentProps {
+  quotes: QuotePayload[]
+  onRemove: (index: number) => void
+}
+
+export interface SelectionQuoteButtonProps {
+  containerRef: RefObject<HTMLElement | null>
+  filePath: string
+  onQuote: (payload: QuotePayload) => void
+}
+
+export interface CoEditStoreState {
+  pendingDiffs: Record<string, FileDiff>
+  diffStatus: CoEditDiffStatus
+  sendingDiffs: Record<string, FileDiff>
+  pendingQuotes: QuotePayload[]
+  upsertDiff: (diff: FileDiff) => void
+  removeDiff: (filePath: string) => void
+  clearDiffs: () => void
+  markSending: () => void
+  finalizeSentDiffs: () => void
+  resetDiffStatus: () => void
+  addQuote: (quote: QuotePayload) => void
+  removeQuote: (index: number) => void
+  clearQuotes: () => void
+  serializeDiffsForAgent: () => string
+  serializeQuotesForAgent: () => string
+}

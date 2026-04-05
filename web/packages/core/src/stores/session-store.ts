@@ -15,6 +15,7 @@ interface SessionState {
   loading: boolean
   modes: Record<string, SessionMode>
   rewindDrafts: Record<string, string>
+  draftAppends: Record<string, string>
   /** Session IDs that were just created and haven't had their first history load yet */
   _freshSessions: Set<string>
 
@@ -25,6 +26,8 @@ interface SessionState {
   updateSessionStatus: (sessionId: string, status: SessionStatus) => void
   updateSessionIntent: (sessionId: string, intent: string) => void
   setRewindDraft: (sessionId: string, text: string | null) => void
+  appendDraftText: (sessionId: string, text: string) => void
+  clearDraftAppend: (sessionId: string) => void
   setMode: (sessionId: string, mode: SessionMode) => void
   togglePlanningMode: (sessionId: string) => void
   reset: () => void
@@ -84,6 +87,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   loading: false,
   modes: {},
   rewindDrafts: {},
+  draftAppends: {},
   _freshSessions: new Set(),
 
   fetchSessions: async () => {
@@ -211,6 +215,28 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
     })
   },
 
+  appendDraftText: (sessionId, text) => {
+    if (!text) {
+      return
+    }
+
+    set((state) => ({
+      draftAppends: {
+        ...state.draftAppends,
+        [sessionId]: `${state.draftAppends[sessionId] ?? ""}${text}`,
+      },
+    }))
+  },
+
+  clearDraftAppend: (sessionId) => {
+    set((state) => {
+      const { [sessionId]: _, ...rest } = state.draftAppends
+      return {
+        draftAppends: rest,
+      }
+    })
+  },
+
   setMode: (sessionId, mode) => {
     set((state) => ({ modes: { ...state.modes, [sessionId]: mode } }))
   },
@@ -228,6 +254,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       loading: false,
       modes: {},
       rewindDrafts: {},
+      draftAppends: {},
       _freshSessions: new Set(),
     })
   },

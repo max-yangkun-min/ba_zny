@@ -49,6 +49,7 @@ export type {
 } from "./schemas/event"
 export type {
   ChatMessage,
+  FileContentPart,
   ImageUrlContentPart,
   MessageContent,
   MessageContentPart,

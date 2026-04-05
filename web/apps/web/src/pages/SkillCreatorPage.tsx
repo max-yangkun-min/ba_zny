@@ -2,6 +2,8 @@ import {
   apiFetch,
   apiFetchText,
   getSocket,
+  type MessageContent,
+  type MessageContentPart,
   useAgents,
   useChatStore,
   useDataSources,
@@ -10,9 +12,21 @@ import {
   useToolProviders,
   useUiStore,
 } from "@agent/core"
+import {
+  DiffAttachment,
+  QuoteAttachment,
+  useCoEditStore,
+} from "@agent/collab-editor"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { ChevronDown, ChevronRight, Search, Database, BookOpen, Wrench, Bot, Check, Plus, X } from "lucide-react"
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react"
 import { useLocation } from "wouter"
 import { useSkillCreatorStore } from "@/stores/skill-creator-store"
 import { useEditorStore } from "@/stores/editor-store"
@@ -131,6 +145,43 @@ function upsertSkillDependencySection(
   return `${skillMd.slice(0, afterHeader)}${updatedBody}\n${nextSection.replace(/^\n*/, "\n")}`
 }
 
+function appendDiffText(content: MessageContent, diffText: string): MessageContent {
+  if (!diffText) {
+    return content
+  }
+
+  if (typeof content === "string") {
+    return content ? `${content}\n\n${diffText}` : diffText
+  }
+
+  const parts: MessageContentPart[] = [...content]
+  let lastTextIndex = -1
+
+  for (let index = parts.length - 1; index >= 0; index -= 1) {
+    if (parts[index]?.type === "text") {
+      lastTextIndex = index
+      break
+    }
+  }
+
+  if (lastTextIndex >= 0) {
+    const lastTextPart = parts[lastTextIndex]
+    if (lastTextPart?.type === "text") {
+      parts[lastTextIndex] = {
+        ...lastTextPart,
+        text: `${lastTextPart.text}\n\n${diffText}`,
+      }
+    }
+    return parts
+  }
+
+  parts.push({
+    type: "text",
+    text: diffText,
+  })
+  return parts
+}
+
 export function SkillCreatorPage() {
   const [, setLocation] = useLocation()
 
@@ -150,9 +201,20 @@ export function SkillCreatorPage() {
   })
 
   const skillName = skillInfo?.skill_id || "SKILL"
+  const pendingDiffMap = useCoEditStore((state) => state.pendingDiffs)
+  const diffStatus = useCoEditStore((state) => state.diffStatus)
+  const pendingQuotes = useCoEditStore((state) => state.pendingQuotes)
+  const removeDiff = useCoEditStore((state) => state.removeDiff)
+  const removeQuote = useCoEditStore((state) => state.removeQuote)
+  const clearDiffs = useCoEditStore((state) => state.clearDiffs)
+  const clearQuotes = useCoEditStore((state) => state.clearQuotes)
+  const finalizeSentDiffs = useCoEditStore((state) => state.finalizeSentDiffs)
+  const resetDiffStatus = useCoEditStore((state) => state.resetDiffStatus)
+  const pendingDiffs = useMemo(() => Object.values(pendingDiffMap), [pendingDiffMap])
 
   // Track initialization per session to prevent StrictMode double-execution
   const initializedSessionRef = useRef<string | null>(null)
+  const coEditSessionRef = useRef<string | null>(null)
 
   // Initialize session and send seed message on mount
   useEffect(() => {
@@ -174,6 +236,83 @@ export function SkillCreatorPage() {
       skillCreatorStore.clearSkillInfo(sessionId)
     }
   }, [sessionId])
+
+  useEffect(() => {
+    const previousSessionId = coEditSessionRef.current
+    if (previousSessionId === null || previousSessionId !== sessionId) {
+      clearDiffs()
+      clearQuotes()
+    }
+    coEditSessionRef.current = sessionId
+  }, [clearDiffs, clearQuotes, sessionId])
+
+  useEffect(() => {
+    if (!sessionId) {
+      return
+    }
+
+    const socket = getSocket()
+    const handleChatEnd = (data?: { session_id?: string; status?: string }) => {
+      if (!data?.session_id || data.session_id === sessionId) {
+        const succeeded = (data?.status ?? "completed") === "completed"
+        if (succeeded) {
+          finalizeSentDiffs()
+          clearQuotes()
+        } else {
+          resetDiffStatus()
+        }
+      }
+    }
+    const handleSystemError = (data?: { session_id?: string }) => {
+      if (!data?.session_id || data.session_id === sessionId) {
+        resetDiffStatus()
+      }
+    }
+
+    socket.on("chat:end", handleChatEnd)
+    socket.on("system:error", handleSystemError)
+    return () => {
+      socket.off("chat:end", handleChatEnd)
+      socket.off("system:error", handleSystemError)
+    }
+  }, [clearQuotes, finalizeSentDiffs, resetDiffStatus, sessionId])
+
+  const renderAttachments = useCallback(() => {
+    if (pendingDiffs.length === 0 && pendingQuotes.length === 0) {
+      return null
+    }
+
+    return (
+      <div className="flex flex-col gap-3">
+        {pendingDiffs.length > 0 && (
+          <DiffAttachment
+            diffs={pendingDiffs}
+            onRemove={removeDiff}
+            isSending={diffStatus === "sending"}
+          />
+        )}
+        {pendingQuotes.length > 0 && (
+          <QuoteAttachment quotes={pendingQuotes} onRemove={removeQuote} />
+        )}
+      </div>
+    )
+  }, [diffStatus, pendingDiffs, pendingQuotes, removeDiff, removeQuote])
+
+  const onBeforeSend = useCallback((content: MessageContent): MessageContent => {
+    const coEditStore = useCoEditStore.getState()
+    const diffText = coEditStore.serializeDiffsForAgent()
+    const quotesText = coEditStore.serializeQuotesForAgent()
+
+    if (!diffText && !quotesText) {
+      return content
+    }
+
+    if (diffText) {
+      coEditStore.markSending()
+    }
+
+    return appendDiffText(appendDiffText(content, quotesText), diffText)
+  }, [])
 
   const rightPanelCollapsed = useUiStore((s) => s.rightPanelCollapsed)
 
@@ -199,7 +338,10 @@ export function SkillCreatorPage() {
     return (
       <div className="flex h-screen flex-col bg-[hsl(var(--background))]">
         <div className="min-h-0 flex-1">
-          <CenterPanel />
+          <CenterPanel
+            renderAttachments={renderAttachments}
+            onBeforeSend={onBeforeSend}
+          />
         </div>
       </div>
     )
@@ -222,7 +364,10 @@ export function SkillCreatorPage() {
             </>
           )}
           <Panel defaultSize={24} minSize={28}>
-            <CenterPanel />
+            <CenterPanel
+              renderAttachments={renderAttachments}
+              onBeforeSend={onBeforeSend}
+            />
           </Panel>
         </PanelGroup>
       </div>

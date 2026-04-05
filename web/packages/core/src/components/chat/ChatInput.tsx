@@ -5,8 +5,20 @@ import {
   type SuggestionProps,
   exitSuggestion,
 } from "@tiptap/suggestion"
-import { ImagePlus, Lightbulb, Send, Square, X } from "lucide-react"
-import { useEffect, useEffectEvent, useRef, useState } from "react"
+import {
+  Archive,
+  File,
+  FileCode2,
+  FileText,
+  Film,
+  Lightbulb,
+  Music,
+  Paperclip,
+  Send,
+  Square,
+  X,
+} from "lucide-react"
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react"
 import { createRoot } from "react-dom/client"
 import { listSessionSkills, searchSkills } from "../../api/skills"
 import { buildMessageContent, transformSlashCommand } from "../../lib/chat"
@@ -40,6 +52,8 @@ interface Props {
   isStreaming: boolean
   mode?: SessionMode
   onToggleMode?: () => void
+  renderAttachments?: () => ReactNode
+  onBeforeSend?: (content: MessageContent) => MessageContent
 }
 
 interface EditorJSON {
@@ -49,8 +63,222 @@ interface EditorJSON {
   content?: EditorJSON[]
 }
 
+type ImageComposerAttachment = {
+  id: string
+  kind: "image"
+  name: string
+  data: string
+  size: number
+  mimeType: string
+}
+
+type FileComposerAttachment = {
+  id: string
+  kind: "file"
+  name: string
+  size: number
+  mimeType: string
+  textContent: string | null
+}
+
+type ComposerAttachment = ImageComposerAttachment | FileComposerAttachment
+
+const FILE_SIZE_LIMIT_BYTES = 20 * 1024 * 1024
+const TEXT_FILE_EXTENSIONS = new Set([
+  "c",
+  "cc",
+  "conf",
+  "cpp",
+  "css",
+  "csv",
+  "env",
+  "go",
+  "h",
+  "hpp",
+  "html",
+  "htm",
+  "ini",
+  "java",
+  "js",
+  "json",
+  "jsx",
+  "kt",
+  "less",
+  "log",
+  "lua",
+  "map",
+  "markdown",
+  "md",
+  "mdx",
+  "mjs",
+  "py",
+  "rb",
+  "rs",
+  "sass",
+  "scss",
+  "sh",
+  "sql",
+  "svg",
+  "toml",
+  "ts",
+  "tsx",
+  "txt",
+  "xml",
+  "yaml",
+  "yml",
+  "zsh",
+])
+const TEXT_FILE_NAMES = new Set([
+  ".env",
+  ".env.example",
+  ".env.local",
+  ".gitignore",
+  ".npmrc",
+  "dockerfile",
+  "makefile",
+  "readme",
+  "readme.md",
+])
+
 function getEditorText(editor: TiptapEditor | null) {
   return editor?.getText({ blockSeparator: "\n" }) ?? ""
+}
+
+function formatFileSize(size: number) {
+  if (size < 1024) {
+    return `${size} B`
+  }
+  if (size < 1024 * 1024) {
+    return `${(size / 1024).toFixed(size >= 100 * 1024 ? 0 : 1)} KB`
+  }
+  return `${(size / (1024 * 1024)).toFixed(size >= 10 * 1024 * 1024 ? 0 : 1)} MB`
+}
+
+function getAttachmentExtension(fileName: string) {
+  const extension = fileName.split(".").pop()
+  return extension && extension !== fileName ? extension.toUpperCase() : "FILE"
+}
+
+function getFileCardIcon(attachment: ComposerAttachment) {
+  const lowerName = attachment.name.toLowerCase()
+
+  if (attachment.mimeType.startsWith("audio/")) {
+    return Music
+  }
+  if (attachment.mimeType.startsWith("video/")) {
+    return Film
+  }
+  if (/\.(zip|rar|7z|tar|gz|bz2|xz)$/.test(lowerName)) {
+    return Archive
+  }
+  if (/\.(ts|tsx|js|jsx|py|rb|go|rs|java|kt|swift|c|cc|cpp|h|hpp|css|scss|html|json|yaml|yml|toml|md)$/.test(lowerName)) {
+    return FileCode2
+  }
+  if (attachment.mimeType.startsWith("text/") || /\.(txt|pdf|doc|docx|rtf|odt)$/.test(lowerName)) {
+    return FileText
+  }
+  return File
+}
+
+function readFileAsDataUrl(file: File) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result ?? ""))
+    reader.onerror = () => reject(reader.error)
+    reader.readAsDataURL(file)
+  })
+}
+
+function isTextAttachmentFile(file: File) {
+  const mimeType = file.type.toLowerCase()
+  if (
+    mimeType.startsWith("text/") ||
+    mimeType === "application/json" ||
+    mimeType === "application/xml" ||
+    mimeType.endsWith("+json") ||
+    mimeType.endsWith("+xml") ||
+    mimeType === "image/svg+xml"
+  ) {
+    return true
+  }
+
+  const lowerName = file.name.trim().toLowerCase()
+  if (TEXT_FILE_NAMES.has(lowerName)) {
+    return true
+  }
+
+  const extension = lowerName.split(".").pop()
+  return Boolean(extension && TEXT_FILE_EXTENSIONS.has(extension))
+}
+
+async function readTextAttachmentContent(file: File) {
+  if (!isTextAttachmentFile(file)) {
+    return null
+  }
+
+  try {
+    return await file.text()
+  } catch {
+    return null
+  }
+}
+
+function isMessageContentEmpty(content: MessageContent) {
+  if (typeof content === "string") {
+    return !content.trim()
+  }
+
+  return content.length === 0 || content.every((part) => part.type === "text" && !part.text.trim())
+}
+
+function isImageAttachment(
+  attachment: ComposerAttachment,
+): attachment is ImageComposerAttachment {
+  return attachment.kind === "image"
+}
+
+function buildSubmitPayload(
+  text: string,
+  attachments: ComposerAttachment[],
+  onBeforeSend?: (content: MessageContent) => MessageContent,
+) {
+  const payload = buildMessageContent(text, attachments)
+  return onBeforeSend ? onBeforeSend(payload) : payload
+}
+
+function ComposerFileCard({
+  attachment,
+  onRemove,
+}: {
+  attachment: ComposerAttachment
+  onRemove: (id: string) => void
+}) {
+  const Icon = getFileCardIcon(attachment)
+
+  return (
+    <div className="flex items-center gap-3 rounded-xl border border-[hsl(var(--border))] bg-black/10 px-3 py-2.5">
+      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/5 text-[hsl(var(--muted-foreground))]">
+        <Icon size={16} />
+      </div>
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-sm font-medium text-[hsl(var(--foreground))]">
+          {attachment.name}
+        </div>
+        <div className="flex items-center gap-2 text-[11px] uppercase tracking-[0.12em] text-[hsl(var(--muted-foreground))]">
+          <span>{getAttachmentExtension(attachment.name)}</span>
+          <span>{formatFileSize(attachment.size)}</span>
+        </div>
+      </div>
+      <button
+        type="button"
+        onClick={() => onRemove(attachment.id)}
+        aria-label={`移除 ${attachment.name}`}
+        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[hsl(var(--border))] bg-white/5 text-[hsl(var(--muted-foreground))] transition hover:border-rose-400/40 hover:bg-rose-500/10 hover:text-rose-200"
+      >
+        <X size={12} />
+      </button>
+    </div>
+  )
 }
 
 function serializeEditorContent(node: EditorJSON | null | undefined): string {
@@ -209,9 +437,11 @@ export function ChatInput({
   isStreaming,
   mode = "executing",
   onToggleMode,
+  renderAttachments,
+  onBeforeSend,
 }: Props) {
   const [input, setInput] = useState("")
-  const [imageUrls, setImageUrls] = useState<string[]>([])
+  const [composerAttachments, setComposerAttachments] = useState<ComposerAttachment[]>([])
   const [dragging, setDragging] = useState(false)
   const [isEditorFocused, setIsEditorFocused] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -220,25 +450,48 @@ export function ChatInput({
   const rewindDraft = useSessionStore((state) =>
     activeSessionId ? state.rewindDrafts[activeSessionId] : undefined,
   )
+  const draftAppend = useSessionStore((state) =>
+    activeSessionId ? state.draftAppends[activeSessionId] : undefined,
+  )
   const setRewindDraft = useSessionStore((state) => state.setRewindDraft)
+  const clearDraftAppend = useSessionStore((state) => state.clearDraftAppend)
   const getSessionId = useEffectEvent(() => activeSessionId)
 
   const appendFiles = async (files: FileList | File[]) => {
-    const nextUrls: string[] = []
-    for (const file of Array.from(files)) {
-      if (!file.type.startsWith("image/")) continue
-      if (file.size > 5 * 1024 * 1024) continue
-      nextUrls.push(
-        await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader()
-          reader.onload = () => resolve(String(reader.result ?? ""))
-          reader.onerror = () => reject(reader.error)
-          reader.readAsDataURL(file)
-        }),
-      )
+    const nextFiles = Array.from(files).filter((file) => file.size <= FILE_SIZE_LIMIT_BYTES)
+    if (nextFiles.length === 0) {
+      return
     }
-    if (nextUrls.length > 0) {
-      setImageUrls((prev) => [...prev, ...nextUrls])
+
+    const nextAttachments = await Promise.all(
+      nextFiles.map(async (file): Promise<ComposerAttachment> => {
+        const id = `${file.name}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2)}`
+        const name = file.name || "未命名文件"
+
+        if (file.type.startsWith("image/")) {
+          return {
+            id,
+            kind: "image",
+            name,
+            data: await readFileAsDataUrl(file),
+            size: file.size,
+            mimeType: file.type,
+          }
+        }
+
+        return {
+          id,
+          kind: "file",
+          name,
+          size: file.size,
+          mimeType: file.type,
+          textContent: await readTextAttachmentContent(file),
+        }
+      }),
+    )
+
+    if (nextAttachments.length > 0) {
+      setComposerAttachments((prev) => [...prev, ...nextAttachments])
     }
   }
 
@@ -246,8 +499,9 @@ export function ChatInput({
 
   const getEditorState = useEffectEvent(() => ({
     isStreaming,
-    imageUrls,
+    composerAttachments,
     onSend,
+    onBeforeSend,
   }))
 
   const syncEditorState = (editorInstance: TiptapEditor) => {
@@ -258,7 +512,7 @@ export function ChatInput({
   const resetComposer = () => {
     editorRef.current?.commands.clearContent()
     setInput("")
-    setImageUrls([])
+    setComposerAttachments([])
   }
 
   const editor = useEditor({
@@ -485,14 +739,15 @@ export function ChatInput({
             const rawText = serializeEditorContent(json)
             const skillName = findLeadingSkillMention(json)
             const text = skillName ? transformSlashCommand(skillName, rawText) : rawText
-            const payload = buildMessageContent(text, state.imageUrls)
-            if (
-              (typeof payload === "string" ? !payload.trim() : payload.length === 0) ||
-              state.isStreaming
-            ) {
+            const nextPayload = buildSubmitPayload(
+              text,
+              state.composerAttachments,
+              state.onBeforeSend,
+            )
+            if (isMessageContentEmpty(nextPayload)) {
               return true
             }
-            state.onSend(payload)
+            state.onSend(nextPayload)
             resetComposer()
             return true
           }
@@ -524,25 +779,45 @@ export function ChatInput({
     setRewindDraft(activeSessionId, null)
   }, [activeSessionId, editor, rewindDraft, setRewindDraft])
 
+  useEffect(() => {
+    if (!editor || !activeSessionId || !draftAppend) {
+      return
+    }
+
+    editor.commands.focus("end")
+    editor.commands.insertContent({ type: "text", text: draftAppend })
+    clearDraftAppend(activeSessionId)
+  }, [activeSessionId, clearDraftAppend, draftAppend, editor])
+
   const handleSubmit = () => {
+    if (isStreaming) {
+      return
+    }
+
     const json = editor?.getJSON()
     const rawText = serializeEditorContent(json)
     const skillName = findLeadingSkillMention(json)
     const text = skillName ? transformSlashCommand(skillName, rawText) : rawText
-    const payload = buildMessageContent(text, imageUrls)
-    if ((typeof payload === "string" ? !payload.trim() : payload.length === 0) || isStreaming) {
+    const nextPayload = buildSubmitPayload(text, composerAttachments, onBeforeSend)
+    if (isMessageContentEmpty(nextPayload)) {
       return
     }
-    onSend(payload)
+    onSend(nextPayload)
     resetComposer()
   }
 
-  const removeImage = (url: string) => {
-    setImageUrls((prev) => prev.filter((item) => item !== url))
+  const removeAttachment = (id: string) => {
+    setComposerAttachments((prev) => prev.filter((attachment) => attachment.id !== id))
   }
 
   const isPlanning = mode === "planning"
   const placeholder = isPlanning ? "规划进行中... 可输入补充需求或等待完成" : "输入消息..."
+  const attachments = renderAttachments?.() ?? null
+  const hasRenderedAttachments = attachments !== null
+  const imageAttachments = composerAttachments.filter(isImageAttachment)
+  const fileAttachments = composerAttachments.filter(
+    (attachment): attachment is FileComposerAttachment => attachment.kind === "file",
+  )
 
   return (
     <div className="bg-[hsl(var(--background))] px-5 py-3">
@@ -557,7 +832,7 @@ export function ChatInput({
           onDrop={(event) => {
             event.preventDefault()
             setDragging(false)
-            void appendFiles(event.dataTransfer.files)
+            void stableAppendFiles(event.dataTransfer.files)
           }}
         >
           <div
@@ -575,26 +850,50 @@ export function ChatInput({
                     : "border-[hsl(var(--border))]"
             }`}
           >
-            {imageUrls.length > 0 && (
-              <div className="grid grid-cols-3 gap-2 border-b border-[hsl(var(--border))] px-3 py-3">
-                {imageUrls.map((url) => (
-                  <div
-                    key={url}
-                    className="relative overflow-hidden rounded-xl border border-[hsl(var(--border))]"
-                  >
-                    <img src={url} alt="图片预览" className="h-24 w-full object-cover" />
-                    <button
-                      type="button"
-                      onClick={() => removeImage(url)}
-                      aria-label="移除图片"
-                      className="absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-black/70 text-white"
-                    >
-                      <X size={12} />
-                    </button>
+            {composerAttachments.length > 0 && (
+              <div className="flex flex-col gap-3 border-b border-[hsl(var(--border))] px-3 py-3">
+                {imageAttachments.length > 0 && (
+                  <div className="grid grid-cols-3 gap-2">
+                    {imageAttachments.map((attachment) => (
+                      <div
+                        key={attachment.id}
+                        className="relative overflow-hidden rounded-xl border border-[hsl(var(--border))]"
+                      >
+                        <img
+                          src={attachment.data}
+                          alt={attachment.name || "图片预览"}
+                          className="h-24 w-full object-cover"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => removeAttachment(attachment.id)}
+                          aria-label={`移除 ${attachment.name || "图片"}`}
+                          className="absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-black/70 text-white"
+                        >
+                          <X size={12} />
+                        </button>
+                      </div>
+                    ))}
                   </div>
-                ))}
+                )}
+                {fileAttachments.length > 0 && (
+                  <div className="flex flex-col gap-2">
+                    {fileAttachments.map((attachment) => (
+                      <ComposerFileCard
+                        key={attachment.id}
+                        attachment={attachment}
+                        onRemove={removeAttachment}
+                      />
+                    ))}
+                  </div>
+                )}
               </div>
             )}
+            {attachments ? (
+              <div className="border-b border-[hsl(var(--border))] px-3 py-3">
+                {attachments}
+              </div>
+            ) : null}
             <div className="relative">
               {input.length === 0 && (
                 <div className="pointer-events-none absolute left-4 top-3 text-sm leading-relaxed text-[hsl(var(--muted-foreground))]">
@@ -608,7 +907,7 @@ export function ChatInput({
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept="image/*"
+                  accept="*/*"
                   multiple
                   onChange={(event) => {
                     if (event.target.files) {
@@ -621,10 +920,11 @@ export function ChatInput({
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
+                  title="添加文件"
                   className="flex h-7 items-center gap-1 rounded-lg border border-[hsl(var(--border))] px-2 text-[10px] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))]"
                 >
-                  <ImagePlus size={12} />
-                  <span>图片</span>
+                  <Paperclip size={12} />
+                  <span>文件</span>
                 </button>
                 <button
                   type="button"
@@ -656,7 +956,11 @@ export function ChatInput({
                 <button
                   type="button"
                   onClick={handleSubmit}
-                  disabled={!input.trim() && imageUrls.length === 0}
+                  disabled={
+                    !input.trim() &&
+                    composerAttachments.length === 0 &&
+                    !hasRenderedAttachments
+                  }
                   aria-label="发送消息"
                   className={`flex h-7 w-7 items-center justify-center rounded-lg text-black transition-opacity hover:opacity-80 disabled:opacity-25 ${
                     isPlanning ? "bg-amber-400" : "bg-emerald-400"

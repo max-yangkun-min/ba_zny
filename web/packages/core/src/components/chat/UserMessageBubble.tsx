@@ -1,6 +1,7 @@
-import { getImageParts, getTextContent } from "../../lib/chat"
+import { getFileParts, getImageParts, getTextContent } from "../../lib/chat"
 import type { ChatMessage } from "../../schemas/message"
 import { MarkdownContent } from "../markdown/MarkdownContent"
+import { MessageFileAttachmentList } from "./MessageFileAttachmentList"
 import { MessageActions } from "./MessageActions"
 
 export type UserChatMessage = ChatMessage & { role: "user" }
@@ -20,6 +21,7 @@ interface UserMessageProps {
 
 export function UserMessageBubble({ message }: UserMessageProps) {
   const textContent = getTextContent(message.content)
+  const fileParts = getFileParts(message.content)
   const imageParts = getImageParts(message.content)
   const trimmedContent = textContent.trim()
 
@@ -38,6 +40,7 @@ export function UserMessageBubble({ message }: UserMessageProps) {
             ))}
           </div>
         )}
+        <MessageFileAttachmentList files={fileParts} />
         {trimmedContent && (
           <div className="rounded-2xl border border-emerald-500/18 bg-emerald-950/55 px-4 py-2.5 text-sm leading-relaxed text-emerald-50/95 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
             <MarkdownContent

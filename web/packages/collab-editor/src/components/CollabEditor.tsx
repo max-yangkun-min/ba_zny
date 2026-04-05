@@ -1,0 +1,364 @@
+import Placeholder from "@tiptap/extension-placeholder"
+import { EditorContent, type Editor, useEditor } from "@tiptap/react"
+import StarterKit from "@tiptap/starter-kit"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { Streamdown } from "streamdown"
+import { Markdown } from "tiptap-markdown"
+import { EditorToolbar } from "./EditorToolbar"
+import type { CollabEditorMode, CollabEditorProps } from "../types"
+import { mergeFrontmatter, splitFrontmatter } from "../utils/markdown"
+
+const MAX_RICH_TEXT_BYTES = 200 * 1024
+
+const VIEWER_CONTENT_CLASS_NAME =
+  "min-h-[320px] w-full px-4 py-4 text-sm leading-7 text-[hsl(var(--foreground))] [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_p]:my-3 [&_h1]:mt-6 [&_h1]:text-3xl [&_h1]:font-semibold [&_h2]:mt-6 [&_h2]:text-2xl [&_h2]:font-semibold [&_h3]:mt-5 [&_h3]:text-xl [&_h3]:font-semibold [&_ul]:my-3 [&_ul]:list-disc [&_ul]:pl-6 [&_ol]:my-3 [&_ol]:list-decimal [&_ol]:pl-6 [&_blockquote]:my-4 [&_blockquote]:border-l-2 [&_blockquote]:border-[hsl(var(--border))] [&_blockquote]:pl-4 [&_blockquote]:text-[hsl(var(--muted-foreground))] [&_hr]:my-5 [&_hr]:border-[hsl(var(--border))] [&_pre]:my-4 [&_pre]:overflow-x-auto [&_pre]:rounded-xl [&_pre]:border [&_pre]:border-[hsl(var(--border))] [&_pre]:bg-black/30 [&_pre]:p-4 [&_pre]:font-mono [&_pre]:text-xs [&_code]:rounded [&_code]:bg-black/25 [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-[0.9em] [&_pre_code]:bg-transparent [&_pre_code]:p-0"
+
+const EDITOR_CONTENT_CLASS_NAME = `${VIEWER_CONTENT_CLASS_NAME} outline-none [&_.is-editor-empty:first-child::before]:pointer-events-none [&_.is-editor-empty:first-child::before]:float-left [&_.is-editor-empty:first-child::before]:h-0 [&_.is-editor-empty:first-child::before]:text-[hsl(var(--muted-foreground))] [&_.is-editor-empty:first-child::before]:content-[attr(data-placeholder)]`
+
+function isMarkdownFile(filePath: string) {
+  return /\.(md|markdown)$/i.test(filePath)
+}
+
+function getContentSize(content: string) {
+  return new TextEncoder().encode(content).length
+}
+
+function getMarkdown(editor: { storage: unknown } | null) {
+  const storage = editor?.storage as
+    | {
+        markdown?: {
+          getMarkdown?: () => string
+        }
+      }
+    | undefined
+
+  return storage?.markdown?.getMarkdown?.() ?? ""
+}
+
+function syncMarkdownEditorContent(editor: Editor, content: string) {
+  if (content.length === 0) {
+    editor.commands.clearContent(false)
+    return
+  }
+
+  editor.commands.setContent(content, { emitUpdate: false })
+}
+
+function getModeLabel(mode: CollabEditorMode) {
+  switch (mode) {
+    case "preview":
+      return "预览"
+    case "source":
+      return "源码"
+    case "wysiwyg":
+      return "编辑"
+  }
+}
+
+function FrontmatterBlock({ frontmatter }: { frontmatter: string }) {
+  return (
+    <div className="border-b border-[hsl(var(--border))] px-4 py-4">
+      <pre className="overflow-x-auto rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--muted))/0.45] p-4 font-mono text-xs leading-6 text-[hsl(var(--muted-foreground))]">
+        <code>{frontmatter}</code>
+      </pre>
+    </div>
+  )
+}
+
+interface PreviewPaneProps {
+  content: string
+  isMarkdown: boolean
+  placeholder: string
+}
+
+function PreviewPane({ content, isMarkdown, placeholder }: PreviewPaneProps) {
+  const hasContent = content.length > 0
+  const { frontmatter, body } = useMemo(() => splitFrontmatter(content), [content])
+
+  return (
+    <div className="min-h-0 flex-1 overflow-auto bg-[hsl(var(--background))]">
+      {hasContent ? (
+        isMarkdown ? (
+          <>
+            {frontmatter ? <FrontmatterBlock frontmatter={frontmatter} /> : null}
+            {body.length > 0 ? (
+              <div className={VIEWER_CONTENT_CLASS_NAME}>
+                <Streamdown>{body}</Streamdown>
+              </div>
+            ) : null}
+          </>
+        ) : (
+          <pre className={`${VIEWER_CONTENT_CLASS_NAME} whitespace-pre-wrap break-words font-mono text-[13px] leading-6`}>
+            {content}
+          </pre>
+        )
+      ) : (
+        <div className="flex min-h-full items-start p-4 text-sm text-[hsl(var(--muted-foreground))]">
+          {placeholder}
+        </div>
+      )}
+    </div>
+  )
+}
+
+interface SourceEditorPaneProps {
+  content: string
+  onChange: (text: string) => void
+  placeholder: string
+  readOnly: boolean
+  isLoading: boolean
+}
+
+function SourceEditorPane({
+  content,
+  onChange,
+  placeholder,
+  readOnly,
+  isLoading,
+}: SourceEditorPaneProps) {
+  return (
+    <div className="min-h-0 flex-1 bg-[hsl(var(--background))]">
+      <textarea
+        value={content}
+        onChange={(event) => onChange(event.target.value)}
+        disabled={readOnly || isLoading}
+        placeholder={placeholder}
+        className="h-full w-full resize-none border-0 bg-[hsl(var(--background))] p-4 font-mono text-sm leading-6 text-[hsl(var(--foreground))] outline-none placeholder:text-[hsl(var(--muted-foreground))] focus-visible:ring-2 focus-visible:ring-[hsl(var(--studio-primary))] disabled:opacity-50"
+      />
+    </div>
+  )
+}
+
+interface RichTextEditorPaneProps {
+  content: string
+  frontmatter: string | null
+  onChange: (text: string) => void
+  placeholder: string
+  readOnly: boolean
+  isLoading: boolean
+  onBaselineNormalized?: (normalizedContent: string) => void
+}
+
+function RichTextEditorPane({
+  content,
+  frontmatter,
+  onChange,
+  placeholder,
+  readOnly,
+  isLoading,
+  onBaselineNormalized,
+}: RichTextEditorPaneProps) {
+  const latestContentRef = useRef(content)
+  const initializedRef = useRef(false)
+  const isSyncingContentRef = useRef(false)
+
+  useEffect(() => {
+    latestContentRef.current = content
+  }, [content])
+
+  const finalizeInitialization = useCallback(() => {
+    queueMicrotask(() => {
+      isSyncingContentRef.current = false
+      initializedRef.current = true
+    })
+  }, [])
+
+  const editor = useEditor({
+    immediatelyRender: false,
+    extensions: [
+      StarterKit,
+      Markdown.configure({
+        html: false,
+        transformPastedText: true,
+        transformCopiedText: true,
+      }),
+      Placeholder.configure({
+        placeholder,
+      }),
+    ],
+    content: "",
+    editable: !(readOnly || isLoading),
+    onCreate: ({ editor }) => {
+      latestContentRef.current = content
+      isSyncingContentRef.current = true
+      syncMarkdownEditorContent(editor, content)
+      // TipTap 序列化后的 markdown 可能与原始格式不同，通知外部更新 baseline
+      const normalized = getMarkdown(editor)
+      if (normalized !== content && onBaselineNormalized) {
+        onBaselineNormalized(mergeFrontmatter(frontmatter, normalized))
+      }
+      finalizeInitialization()
+    },
+    onUpdate: ({ editor }) => {
+      if (isSyncingContentRef.current || !initializedRef.current) {
+        return
+      }
+
+      const nextMarkdown = getMarkdown(editor)
+
+      if (nextMarkdown === latestContentRef.current) {
+        return
+      }
+
+      latestContentRef.current = nextMarkdown
+      onChange(mergeFrontmatter(frontmatter, nextMarkdown))
+    },
+    editorProps: {
+      attributes: {
+        class: EDITOR_CONTENT_CLASS_NAME,
+      },
+    },
+  })
+
+  useEffect(() => {
+    if (!editor) {
+      return
+    }
+
+    editor.setEditable(!(readOnly || isLoading))
+  }, [editor, isLoading, readOnly])
+
+  useEffect(() => {
+    if (!editor) {
+      return
+    }
+
+    const currentMarkdown = getMarkdown(editor)
+
+    if (currentMarkdown === content) {
+      return
+    }
+
+    isSyncingContentRef.current = true
+    syncMarkdownEditorContent(editor, content)
+    finalizeInitialization()
+  }, [content, editor, finalizeInitialization])
+
+  return (
+    <>
+      <EditorToolbar editor={editor} />
+      <div className="min-h-0 flex-1 overflow-auto bg-[hsl(var(--background))]">
+        {frontmatter ? <FrontmatterBlock frontmatter={frontmatter} /> : null}
+        {editor ? (
+          <EditorContent editor={editor} />
+        ) : (
+          <div className="flex min-h-full items-start p-4 text-sm text-[hsl(var(--muted-foreground))]">
+            正在初始化编辑器...
+          </div>
+        )}
+      </div>
+    </>
+  )
+}
+
+export function CollabEditor({
+  content,
+  onChange,
+  filePath,
+  readOnly = false,
+  isLoading = false,
+  placeholder = "开始编写...",
+  onBaselineNormalized,
+}: CollabEditorProps) {
+  const markdownFile = useMemo(() => isMarkdownFile(filePath), [filePath])
+  const contentSize = useMemo(() => getContentSize(content), [content])
+  const shouldDisableWysiwyg = contentSize > MAX_RICH_TEXT_BYTES
+  const wysiwygAvailable = markdownFile && !shouldDisableWysiwyg
+  const availableModes = useMemo<CollabEditorMode[]>(
+    () => (wysiwygAvailable ? ["preview", "source", "wysiwyg"] : ["preview", "source"]),
+    [wysiwygAvailable],
+  )
+  const [mode, setMode] = useState<CollabEditorMode>("preview")
+  const { frontmatter, body } = useMemo(() => splitFrontmatter(content), [content])
+  const handleChange = useCallback(
+    (nextContent: string) => {
+      if (nextContent === content) {
+        return
+      }
+
+      onChange(nextContent)
+    },
+    [content, onChange],
+  )
+
+  useEffect(() => {
+    setMode("preview")
+  }, [filePath])
+
+  useEffect(() => {
+    if (!availableModes.includes(mode)) {
+      setMode("preview")
+    }
+  }, [availableModes, mode])
+
+  const effectiveMode = availableModes.includes(mode) ? mode : "preview"
+  const richTextEditorReady = body.length > 0 || !isLoading
+  const richTextEditorKey = `${filePath}:${richTextEditorReady ? "loaded" : "loading"}`
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
+      <div className="flex items-center justify-between gap-3 border-b border-[hsl(var(--border))] bg-black/20 px-4 py-2">
+        <div className="min-w-0 flex items-center gap-2 text-xs text-[hsl(var(--muted-foreground))]">
+          <span className="truncate">{filePath}</span>
+          {isLoading && <span className="text-[hsl(var(--foreground))]">加载中...</span>}
+          {shouldDisableWysiwyg && markdownFile && (
+            <span className="rounded-full border border-[hsl(var(--border))] px-2 py-0.5">
+              大文件已禁用 WYSIWYG
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-1 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))/0.7] p-1">
+          {availableModes.map((nextMode) => {
+            const active = effectiveMode === nextMode
+
+            return (
+              <button
+                key={nextMode}
+                type="button"
+                onClick={() => setMode(nextMode)}
+                className={[
+                  "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors",
+                  active
+                    ? "bg-[hsl(var(--foreground))/0.1] text-[hsl(var(--foreground))]"
+                    : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]",
+                ].join(" ")}
+              >
+                {getModeLabel(nextMode)}
+              </button>
+            )
+          })}
+        </div>
+      </div>
+
+      {effectiveMode === "preview" ? (
+        <PreviewPane content={content} isMarkdown={markdownFile} placeholder={placeholder} />
+      ) : effectiveMode === "source" ? (
+        <SourceEditorPane
+          content={content}
+          onChange={handleChange}
+          placeholder={placeholder}
+          readOnly={readOnly}
+          isLoading={isLoading}
+        />
+      ) : richTextEditorReady ? (
+        <RichTextEditorPane
+          key={richTextEditorKey}
+          content={body}
+          frontmatter={frontmatter}
+          onChange={handleChange}
+          placeholder={placeholder}
+          readOnly={readOnly}
+          isLoading={isLoading}
+          onBaselineNormalized={onBaselineNormalized}
+        />
+      ) : (
+        <div className="min-h-0 flex-1 overflow-auto bg-[hsl(var(--background))]">
+          {frontmatter ? <FrontmatterBlock frontmatter={frontmatter} /> : null}
+          <div className="flex min-h-full items-start p-4 text-sm text-[hsl(var(--muted-foreground))]">
+            加载中...
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

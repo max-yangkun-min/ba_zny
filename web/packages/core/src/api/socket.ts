@@ -545,6 +545,18 @@ class AgentSocket {
     this.socket.disconnect()
   }
 
+  // biome-ignore lint/suspicious/noExplicitAny: socket.io listeners are event-specific and forwarded transparently.
+  on(event: string, listener: (...args: any[]) => void) {
+    this.socket.on(event, listener)
+    return this
+  }
+
+  // biome-ignore lint/suspicious/noExplicitAny: socket.io listeners are event-specific and forwarded transparently.
+  off(event: string, listener: (...args: any[]) => void) {
+    this.socket.off(event, listener)
+    return this
+  }
+
   getSubscribedSession() {
     return this.subscribedSession
   }

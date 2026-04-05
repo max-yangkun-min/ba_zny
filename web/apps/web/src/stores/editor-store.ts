@@ -6,12 +6,19 @@ export interface OpenedFile {
   content: string
   isDirty: boolean
   isLoading: boolean
+  baseline: string | null
+  conflictBaseline: string | null
 }
 
 interface EditorState {
   openedFiles: Record<string, OpenedFile>
   activeFile: string | null
-  openFile: (sessionId: string, filePath: string, content: string) => void
+  openFile: (
+    sessionId: string,
+    filePath: string,
+    content: string,
+    isLoading?: boolean,
+  ) => void
   syncFileContent: (sessionId: string, filePath: string, content: string) => void
   refreshFiles: (sessionId: string, filePaths?: string[]) => Promise<void>
   closeFile: (sessionId: string, filePath: string) => void
@@ -19,6 +26,8 @@ interface EditorState {
   updateContent: (sessionId: string, filePath: string, content: string) => void
   setFileLoading: (sessionId: string, filePath: string, isLoading: boolean) => void
   clearDirty: (sessionId: string, filePath: string) => void
+  setBaseline: (sessionId: string, filePath: string, baseline: string) => void
+  completeSave: (sessionId: string, filePath: string, savedContent: string) => void
   getFile: (sessionId: string, filePath: string) => OpenedFile | null
   getActiveFile: (sessionId: string) => OpenedFile | null
 }
@@ -27,7 +36,12 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   openedFiles: {},
   activeFile: null,
 
-  openFile: (sessionId: string, filePath: string, content: string) => {
+  openFile: (
+    sessionId: string,
+    filePath: string,
+    content: string,
+    isLoading = false,
+  ) => {
     set((state) => ({
       openedFiles: {
         ...state.openedFiles,
@@ -35,7 +49,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           path: filePath,
           content,
           isDirty: false,
-          isLoading: false,
+          isLoading,
+          baseline: null,
+          conflictBaseline: null,
         },
       },
       activeFile: `${sessionId}:${filePath}`,
@@ -57,6 +73,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
             content,
             isDirty: false,
             isLoading: false,
+            baseline: content,
+            conflictBaseline: null,
           },
         },
       }
@@ -72,10 +90,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         : Object.entries(currentState.openedFiles)
             .filter(([key]) => key.startsWith(prefix))
             .map(([, file]) => file.path)
-    ).filter((filePath) => {
-      const file = get().openedFiles[`${sessionId}:${filePath}`]
-      return Boolean(file) && !file.isDirty
-    })
+    ).filter((filePath) => Boolean(get().openedFiles[`${sessionId}:${filePath}`]))
 
     if (targetPaths.length === 0) {
       return
@@ -85,7 +100,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       targetPaths.map(async (filePath) => {
         const key = `${sessionId}:${filePath}`
         const existingFile = get().openedFiles[key]
-        if (!existingFile || existingFile.isDirty) {
+        if (!existingFile) {
           return
         }
 
@@ -95,7 +110,25 @@ export const useEditorStore = create<EditorState>((set, get) => ({
             `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(filePath)}`,
           )
           const latestFile = get().openedFiles[key]
-          if (!latestFile || latestFile.isDirty) {
+          if (!latestFile) {
+            return
+          }
+          if (latestFile.isDirty) {
+            set((state) => {
+              const dirtyFile = state.openedFiles[key]
+              if (!dirtyFile) {
+                return state
+              }
+              return {
+                openedFiles: {
+                  ...state.openedFiles,
+                  [key]: {
+                    ...dirtyFile,
+                    conflictBaseline: content,
+                  },
+                },
+              }
+            })
             return
           }
           get().syncFileContent(sessionId, filePath, content)
@@ -144,16 +177,26 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   updateContent: (sessionId: string, filePath: string, content: string) => {
     const key = `${sessionId}:${filePath}`
-    set((state) => ({
-      openedFiles: {
-        ...state.openedFiles,
-        [key]: {
-          ...state.openedFiles[key],
-          content,
-          isDirty: true,
+    set((state) => {
+      const existingFile = state.openedFiles[key]
+
+      if (!existingFile || existingFile.content === content) {
+        return state
+      }
+
+      const baseline = existingFile.conflictBaseline ?? existingFile.baseline
+
+      return {
+        openedFiles: {
+          ...state.openedFiles,
+          [key]: {
+            ...existingFile,
+            content,
+            isDirty: content !== (baseline ?? ""),
+          },
         },
-      },
-    }))
+      }
+    })
   },
 
   setFileLoading: (sessionId: string, filePath: string, isLoading: boolean) => {
@@ -188,6 +231,49 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           [key]: {
             ...existingFile,
             isDirty: false,
+            baseline: existingFile.content,
+            conflictBaseline: null,
+          },
+        },
+      }
+    })
+  },
+
+  setBaseline: (sessionId: string, filePath: string, baseline: string) => {
+    const key = `${sessionId}:${filePath}`
+    set((state) => {
+      const existingFile = state.openedFiles[key]
+      if (!existingFile) {
+        return state
+      }
+      return {
+        openedFiles: {
+          ...state.openedFiles,
+          [key]: {
+            ...existingFile,
+            baseline,
+          },
+        },
+      }
+    })
+  },
+
+  completeSave: (sessionId: string, filePath: string, savedContent: string) => {
+    const key = `${sessionId}:${filePath}`
+    set((state) => {
+      const existingFile = state.openedFiles[key]
+      if (!existingFile) {
+        return state
+      }
+
+      return {
+        openedFiles: {
+          ...state.openedFiles,
+          [key]: {
+            ...existingFile,
+            isDirty: existingFile.content !== savedContent,
+            baseline: savedContent,
+            conflictBaseline: null,
           },
         },
       }

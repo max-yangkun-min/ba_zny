@@ -1,11 +1,22 @@
-import { useCallback } from "react"
+import { useCallback, type ReactNode } from "react"
 import { useChat } from "../../hooks/use-chat"
+import type { MessageContent } from "../../schemas/message"
 import { useSessionStore } from "../../stores/session-store"
 import { ChatInput } from "./ChatInput"
 import { MessageList } from "./MessageList"
 import { SkillStatusBar } from "./SkillStatusBar"
 
-export function ChatView({ sessionId }: { sessionId: string }) {
+interface ChatViewProps {
+  sessionId: string
+  renderAttachments?: () => ReactNode
+  onBeforeSend?: (content: MessageContent) => MessageContent
+}
+
+export function ChatView({
+  sessionId,
+  renderAttachments,
+  onBeforeSend,
+}: ChatViewProps) {
   const {
     messages,
     isStreaming,
@@ -49,6 +60,8 @@ export function ChatView({ sessionId }: { sessionId: string }) {
         isStreaming={isStreaming}
         mode={mode}
         onToggleMode={toggleMode}
+        renderAttachments={renderAttachments}
+        onBeforeSend={onBeforeSend}
       />
     </div>
   )

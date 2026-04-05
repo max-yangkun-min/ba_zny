@@ -1,6 +1,12 @@
+import {
+  CollabEditor,
+  SelectionQuoteButton,
+  computeFileDiff,
+  useCoEditStore,
+} from "@agent/collab-editor"
 import { apiFetch } from "@agent/core"
 import { Save, X } from "lucide-react"
-import { useEffect, useEffectEvent, useState } from "react"
+import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { useEditorStore } from "@/stores/editor-store"
 
 interface TextEditorProps {
@@ -13,8 +19,13 @@ export function TextEditor({ sessionId }: TextEditorProps) {
   const updateContent = useEditorStore((state) => state.updateContent)
   const closeFile = useEditorStore((state) => state.closeFile)
   const setActiveFile = useEditorStore((state) => state.setActiveFile)
-  const clearDirty = useEditorStore((state) => state.clearDirty)
+  const completeSave = useEditorStore((state) => state.completeSave)
+  const setBaseline = useEditorStore((state) => state.setBaseline)
+  const upsertDiff = useCoEditStore((state) => state.upsertDiff)
+  const removeDiff = useCoEditStore((state) => state.removeDiff)
+  const addQuote = useCoEditStore((state) => state.addQuote)
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved">("idle")
+  const editorContainerRef = useRef<HTMLDivElement>(null)
 
   // Get files for current session
   const sessionFiles = Object.entries(openedFiles)
@@ -30,16 +41,29 @@ export function TextEditor({ sessionId }: TextEditorProps) {
     setSaveStatus("saving")
     try {
       const filePath = currentFile.path
+      const savedContent = currentFile.content
       await apiFetch(
         `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(filePath)}`,
         {
           method: "PUT",
-          body: JSON.stringify({ content: currentFile.content }),
+          body: JSON.stringify({ content: savedContent }),
         },
       )
-      clearDirty(sessionId, filePath)
-      setSaveStatus("saved")
-      setTimeout(() => setSaveStatus("idle"), 2000)
+      const baseline = currentFile.conflictBaseline ?? currentFile.baseline ?? ""
+      const nextDiff = computeFileDiff(baseline, savedContent, filePath)
+      if (nextDiff) {
+        upsertDiff(nextDiff)
+      } else {
+        removeDiff(filePath)
+      }
+      completeSave(sessionId, filePath, savedContent)
+      const latestFile = useEditorStore.getState().getFile(sessionId, filePath)
+      if (latestFile && !latestFile.isDirty) {
+        setSaveStatus("saved")
+        setTimeout(() => setSaveStatus("idle"), 2000)
+      } else {
+        setSaveStatus("idle")
+      }
     } catch (error) {
       console.error("Failed to save file:", error)
       alert("保存失败")
@@ -135,13 +159,22 @@ export function TextEditor({ sessionId }: TextEditorProps) {
       </div>
 
       {/* Editor content */}
-      <textarea
-        value={currentFile.content}
-        onChange={(e) => updateContent(sessionId, currentFile.path, e.target.value)}
-        disabled={currentFile.isLoading}
-        className="min-h-0 flex-1 resize-none border-0 bg-[hsl(var(--background))] p-4 font-mono text-sm text-[hsl(var(--foreground))] placeholder-[hsl(var(--muted-foreground))] focus:outline-none focus:ring-2 focus:ring-[hsl(var(--studio-primary))] disabled:opacity-50"
-        placeholder="等待内容加载..."
-      />
+      <div ref={editorContainerRef} className="relative min-h-0 flex-1">
+        <CollabEditor
+          content={currentFile.content}
+          onChange={(content) => updateContent(sessionId, currentFile.path, content)}
+          filePath={currentFile.path}
+          isLoading={currentFile.isLoading}
+          placeholder="等待内容加载..."
+          onQuote={addQuote}
+          onBaselineNormalized={(normalized) => setBaseline(sessionId, currentFile.path, normalized)}
+        />
+        <SelectionQuoteButton
+          containerRef={editorContainerRef}
+          filePath={currentFile.path}
+          onQuote={addQuote}
+        />
+      </div>
     </div>
   )
 }

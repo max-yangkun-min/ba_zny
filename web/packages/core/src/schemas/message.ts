@@ -10,7 +10,13 @@ export interface ImageUrlContentPart {
   }
 }
 
-export type MessageContentPart = TextContentPart | ImageUrlContentPart
+export interface FileContentPart {
+  type: "file"
+  name: string
+  data: string
+}
+
+export type MessageContentPart = TextContentPart | ImageUrlContentPart | FileContentPart
 export type MessageContent = string | MessageContentPart[]
 
 export interface ToolCallInfo {

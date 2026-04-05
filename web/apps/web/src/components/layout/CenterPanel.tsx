@@ -1,8 +1,17 @@
-import { useSessionStore } from "@agent/core"
+import { useSessionStore, type MessageContent } from "@agent/core"
 import { ChatView } from "@agent/core/chat"
 import { MessageSquare } from "lucide-react"
+import type { ReactNode } from "react"
 
-export function CenterPanel() {
+interface CenterPanelProps {
+  renderAttachments?: () => ReactNode
+  onBeforeSend?: (content: MessageContent) => MessageContent
+}
+
+export function CenterPanel({
+  renderAttachments,
+  onBeforeSend,
+}: CenterPanelProps = {}) {
   const activeSessionId = useSessionStore((s) => s.activeSessionId)
 
   if (!activeSessionId) {
@@ -23,7 +32,11 @@ export function CenterPanel() {
 
   return (
     <div className="flex h-full flex-col">
-      <ChatView sessionId={activeSessionId} />
+      <ChatView
+        sessionId={activeSessionId}
+        renderAttachments={renderAttachments}
+        onBeforeSend={onBeforeSend}
+      />
     </div>
   )
 }

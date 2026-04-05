@@ -31,7 +31,7 @@ export function SkillStatusBar({ sessionId }: { sessionId: string }) {
   ]
 
   return (
-    <div className="relative z-40 bg-[hsl(var(--background))] px-5 pt-2">
+    <div className="bg-[hsl(var(--background))] px-5 pt-2">
       <div className="mx-auto max-w-3xl">
         <div className="flex flex-wrap items-center gap-2 text-[10px] text-[#4B5563]">
           {items.map((item, index) => (
@@ -42,7 +42,7 @@ export function SkillStatusBar({ sessionId }: { sessionId: string }) {
                 <div className="group relative">
                   <span className="cursor-help font-mono">{item.text}</span>
                   {runningTaskItems.length > 0 ? (
-                    <div className="pointer-events-none absolute bottom-full left-1/2 z-[80] mb-2 hidden w-64 max-w-[min(20rem,calc(100vw-2rem))] -translate-x-1/2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-[11px] text-slate-100 shadow-xl group-hover:block">
+                    <div className="pointer-events-none absolute bottom-full left-1/2 z-20 mb-2 hidden w-64 max-w-[min(20rem,calc(100vw-2rem))] -translate-x-1/2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-[11px] text-slate-100 shadow-xl group-hover:block">
                       <div className="mb-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-slate-400">
                         运行中任务
                       </div>
@@ -66,7 +66,7 @@ export function SkillStatusBar({ sessionId }: { sessionId: string }) {
                 <div className="group relative">
                   <span className="cursor-help font-mono">{item.text}</span>
                   {statsReady && loadedSkillNames.length > 0 ? (
-                    <div className="pointer-events-none absolute bottom-full left-1/2 z-[80] mb-2 hidden w-64 max-w-[min(20rem,calc(100vw-2rem))] -translate-x-1/2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-[11px] text-slate-100 shadow-xl group-hover:block">
+                    <div className="pointer-events-none absolute bottom-full left-1/2 z-20 mb-2 hidden w-64 max-w-[min(20rem,calc(100vw-2rem))] -translate-x-1/2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-[11px] text-slate-100 shadow-xl group-hover:block">
                       <div className="mb-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-slate-400">
                         已加载技能
                       </div>

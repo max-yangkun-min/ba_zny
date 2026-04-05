@@ -99,15 +99,14 @@ export function FileTree({
     try {
       if (enableEditor) {
         // Open in editor
-        const { openFile, setFileLoading } = useEditorStore.getState()
+        const { openFile, setFileLoading, syncFileContent } = useEditorStore.getState()
         // Create file entry with loading state
-        openFile(sessionId, path, "")
-        setFileLoading(sessionId, path, true)
+        openFile(sessionId, path, "", true)
         try {
           const content = await apiFetchText(
             `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(path)}`,
           )
-          openFile(sessionId, path, content)
+          syncFileContent(sessionId, path, content)
         } catch (error) {
           console.error("Failed to open file:", error)
           alert("打开文件失败")
