@@ -57,10 +57,14 @@ async def test_tool_registry_namespaces_and_dispatch() -> None:
     assert registry.resolve_from_llm("mcp:github:search_issues") == "mcp:github:search_issues"
 
     context = ToolCallContext(session_id="s1", loop_name="root", cwd=".")
-    result = await registry.call_tool("bash:Bash", {"command": "pwd"}, context=context)
+    result = await registry.call_tool(
+        "bash:Bash",
+        {"command": "pwd", "description": "print working directory"},
+        context=context,
+    )
 
     assert result.output == "bash:Bash"
-    assert builtin.calls == [("Bash", {"command": "pwd"})]
+    assert builtin.calls == [("Bash", {"command": "pwd", "description": "print working directory"})]
 
 
 def test_tool_registry_detects_runtime_and_llm_conflicts() -> None:

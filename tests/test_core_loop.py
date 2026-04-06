@@ -318,7 +318,7 @@ async def test_agent_loop_injects_background_completion_reminder_before_next_tur
             {
                 "role": "assistant",
                 "content": "",
-                "tool_calls": [_tool_call("BgBash", {"command": "sleep 1"})],
+                "tool_calls": [_tool_call("BgBash", {"command": "sleep 1", "description": "run task"})],
             },
             {"role": "assistant", "content": "已收到后台完成通知"},
         ]

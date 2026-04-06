@@ -1,20 +1,13 @@
 import { Bot, Check, ChevronRight, Loader2, X } from "lucide-react"
 import { useMemo, useState } from "react"
 import { cn } from "../../lib/utils"
-import type { ChatMessage, ToolCallInfo } from "../../schemas/message"
+import { inferToolStatus, type ChatMessage, type ToolCallInfo } from "../../schemas/message"
 import { useChatStore } from "../../stores/chat-store"
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "../ai-elements/reasoning"
 import { MarkdownContent } from "../markdown/MarkdownContent"
 import { ToolCallBlock } from "./ToolCallBlock"
 import { type UserChatMessage, UserMessageBubble } from "./UserMessageBubble"
-import {
-  countPendingToolCalls,
-  countSuccessfulToolCalls,
-  formatToolCallCount,
-  getFinishTaskTitle,
-  getLatestPendingToolName,
-  summarizeToolCalls,
-} from "./display-utils"
+import { getToolDisplayLabel } from "./display-utils"
 
 interface Props {
   toolCall: ToolCallInfo
@@ -61,6 +54,17 @@ export function AgentLoopBlock({ toolCall, sessionId }: Props) {
     () => childMessages.flatMap((message) => message.tool_calls ?? []),
     [childMessages],
   )
+  const visibleLoopToolCalls = useMemo(
+    () => loopToolCalls.filter((childToolCall) => childToolCall.name !== "Agent"),
+    [loopToolCalls],
+  )
+  const completedToolLabels = useMemo(
+    () =>
+      visibleLoopToolCalls
+        .filter((childToolCall) => childToolCall.status === "done" || (childToolCall.status !== "pending" && childToolCall.status !== "error" && childToolCall.status !== "cancelled"))
+        .map((childToolCall) => getToolDisplayLabel(childToolCall)),
+    [visibleLoopToolCalls],
+  )
 
   const description = safeParseDescription(toolCall.arguments)
   const status =
@@ -74,86 +78,131 @@ export function AgentLoopBlock({ toolCall, sessionId }: Props) {
             : toolCall.status === "error"
               ? "error"
               : "done"))
-  const tone = getLoopTone(status)
-  const toneClass =
-    tone === "red"
-      ? "border-l-red-500"
-      : tone === "blue"
-        ? "border-l-blue-500"
-        : "border-l-emerald-500"
-  const badgeClass =
-    tone === "red" ? "text-red-300" : tone === "blue" ? "text-blue-300" : "text-emerald-300"
-  const statusLabel =
-    status === "running"
-      ? "运行中"
-      : status === "error"
-        ? "错误"
-        : status === "cancelled"
-          ? "已中断"
-          : "完成"
-  const completedCount = countSuccessfulToolCalls(loopToolCalls)
-  const pendingCount = status === "running" ? countPendingToolCalls(loopToolCalls) : 0
-  const totalCount = completedCount + pendingCount
-  const summaryTags = summarizeToolCalls(loopToolCalls)
-  const finishTitle = getFinishTaskTitle(loopToolCalls)
-  const pendingToolName = status === "running" ? getLatestPendingToolName(loopToolCalls) : null
+  const cardStyles = getLoopCardStyles(status)
+  const summaryText = completedToolLabels.join(" · ") || "暂无工具调用"
 
   return (
-    <div className="ml-4">
+    <div
+      className={cn(
+        "ml-4 overflow-hidden rounded-xl border border-[hsl(var(--border))] border-l-[3px] bg-[hsl(var(--card))]/50",
+        cardStyles.borderClass,
+      )}
+    >
       <button
         type="button"
         onClick={() => setExpanded((value) => !value)}
-        className={cn(
-          "flex w-full flex-wrap items-center gap-2 border-l-[4px] px-3 py-2.5 text-left transition-colors hover:bg-white/3",
-          toneClass,
-          expanded && "bg-[#0D0D12]/70",
-        )}
+        aria-expanded={expanded}
+        className="w-full text-left"
       >
-        <ChevronRight size={12} className={cn("transition-transform", expanded && "rotate-90")} />
-        <Bot size={13} className="text-[hsl(var(--foreground))]" />
-        <span className={cn("flex items-center gap-1 font-mono text-[10px]", badgeClass)}>
-          {status === "running" ? (
-            <Loader2 size={10} className="animate-spin" />
-          ) : status === "error" || status === "cancelled" ? (
-            <X size={10} />
-          ) : (
-            <Check size={10} />
-          )}
-          <span>{statusLabel}</span>
-        </span>
-        <span className="truncate font-mono text-[12px] text-[hsl(var(--foreground))]">
-          {description}
-        </span>
-        {finishTitle && status !== "running" && (
-          <span className="font-mono text-[10px] text-[hsl(var(--muted-foreground))]">
-            "{finishTitle}"
-          </span>
-        )}
-        {totalCount > 0 && (
-          <span className="font-mono text-[10px] text-[hsl(var(--muted-foreground))]">
-            {formatToolCallCount(totalCount)}
-          </span>
-        )}
-        {summaryTags.map((tag) => (
-          <span
-            key={tag.key}
-            className={cn(
-              "inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-[10px]",
-              tag.tone === "blue"
-                ? "border-blue-500/30 bg-blue-500/10 text-blue-200"
-                : "border-emerald-500/25 bg-emerald-500/10 text-emerald-200",
-            )}
-          >
-            {tag.label}
-          </span>
-        ))}
-        {pendingToolName && (
-          <span className="font-mono text-[10px] text-blue-300">{pendingToolName}(执行中)</span>
+        {status === "running" ? (
+          <>
+            <div
+              className={cn(
+                "flex items-center justify-between gap-3 px-4 py-3 transition-colors",
+                cardStyles.headerClass,
+              )}
+            >
+              <div className="min-w-0 flex items-center gap-2">
+                <Bot size={14} className="shrink-0 text-blue-500" />
+                <span className="truncate text-sm font-medium text-[hsl(var(--foreground))]">
+                  {description}
+                </span>
+              </div>
+              <ChevronRight
+                size={14}
+                className={cn(
+                  "shrink-0 text-[hsl(var(--muted-foreground))] transition-transform",
+                  expanded && "rotate-90",
+                )}
+              />
+            </div>
+            <div className="py-2">
+              {visibleLoopToolCalls.length > 0 ? (
+                visibleLoopToolCalls.map((childToolCall, tcIndex) => {
+                  const childStatus = getChildToolCallStatus(childToolCall)
+
+                  return (
+                    <div
+                      key={`${tcIndex}-${childToolCall.id}`}
+                      className="flex items-center gap-2 px-4 py-1 text-xs text-[hsl(var(--foreground))]"
+                    >
+                      {childStatus === "pending" ? (
+                        <Loader2 size={12} className="shrink-0 animate-spin text-blue-500" />
+                      ) : childStatus === "error" ? (
+                        <X size={12} className="shrink-0 text-red-500" />
+                      ) : childStatus === "cancelled" ? (
+                        <X size={12} className="shrink-0 text-amber-500" />
+                      ) : (
+                        <Check size={12} className="shrink-0 text-emerald-500" />
+                      )}
+                      <span className="min-w-0 truncate">
+                        {getToolDisplayLabel(childToolCall)}
+                        {childStatus === "pending"
+                          ? "..."
+                          : childStatus === "error"
+                            ? " (失败)"
+                            : childStatus === "cancelled"
+                              ? " (已中断)"
+                              : ""}
+                      </span>
+                    </div>
+                  )
+                })
+              ) : (
+                <div className="flex items-center gap-2 px-4 py-1 text-xs text-[hsl(var(--muted-foreground))]">
+                  <Loader2 size={12} className="shrink-0 animate-spin text-blue-500" />
+                  <span>正在启动...</span>
+                </div>
+              )}
+            </div>
+          </>
+        ) : (
+          <>
+            <div
+              className={cn(
+                "flex items-center justify-between gap-3 px-4 py-3 transition-colors",
+                cardStyles.headerClass,
+              )}
+            >
+              <div className="min-w-0 flex items-center gap-2">
+                {status === "done" ? (
+                  <Check size={14} className="shrink-0 text-emerald-500" />
+                ) : (
+                  <X size={14} className={cn("shrink-0", cardStyles.iconClass)} />
+                )}
+                <span className="truncate text-sm font-medium text-[hsl(var(--foreground))]">
+                  {description}
+                  {status === "cancelled" ? " — 已中断" : status === "error" ? " — 出错" : ""}
+                </span>
+              </div>
+              <ChevronRight
+                size={14}
+                className={cn(
+                  "shrink-0 text-[hsl(var(--muted-foreground))] transition-transform",
+                  expanded && "rotate-90",
+                )}
+              />
+            </div>
+            <div className="flex flex-wrap gap-1.5 px-4 py-2">
+              {completedToolLabels.length > 0 ? (
+                completedToolLabels.map((label, i) => (
+                  <span
+                    key={`${i}-${label}`}
+                    className="inline-flex items-center rounded-md border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-[10px] text-emerald-200"
+                  >
+                    {label}
+                  </span>
+                ))
+              ) : (
+                <span className="text-xs text-[hsl(var(--muted-foreground))]">暂无工具调用</span>
+              )}
+            </div>
+          </>
         )}
       </button>
 
       {expanded && (
-        <div className="ml-4 bg-[#0D0D12] py-2">
+        <div className="border-t border-[hsl(var(--border))] py-2">
           {childMessages.length > 0 ? (
             <div className="flex flex-col gap-3 px-3">
               {childMessages.map((message, index) =>
@@ -269,9 +318,40 @@ function ChildText({ text, isStreaming }: { text: string; isStreaming: boolean }
   )
 }
 
-function getLoopTone(status: LoopStatus) {
-  if (status === "running") return "blue"
-  if (status === "cancelled") return "red"
-  if (status === "error") return "red"
-  return "emerald"
+function getLoopCardStyles(status: LoopStatus) {
+  if (status === "running") {
+    return {
+      borderClass: "border-l-blue-500",
+      headerClass: "bg-blue-500/5",
+      iconClass: "text-blue-500",
+    }
+  }
+
+  if (status === "cancelled") {
+    return {
+      borderClass: "border-l-amber-500",
+      headerClass: "bg-amber-500/5",
+      iconClass: "text-amber-500",
+    }
+  }
+
+  if (status === "error") {
+    return {
+      borderClass: "border-l-red-500",
+      headerClass: "bg-red-500/5",
+      iconClass: "text-red-500",
+    }
+  }
+
+  return {
+    borderClass: "border-l-emerald-500",
+    headerClass: "bg-emerald-500/5",
+    iconClass: "text-emerald-500",
+  }
+}
+
+function getChildToolCallStatus(toolCall: ToolCallInfo): NonNullable<ToolCallInfo["status"]> {
+  if (toolCall.status) return toolCall.status
+  if (toolCall.result != null) return inferToolStatus(toolCall.result)
+  return "done"
 }

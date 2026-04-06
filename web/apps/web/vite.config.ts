@@ -44,7 +44,12 @@ export default defineConfig({
     port: 5927,
     strictPort: true,
     proxy: {
-      "/api": "http://localhost:8927",
+      "/api": {
+        target: "http://localhost:8927",
+        configure: (proxy) => {
+          proxy.on("error", () => {})
+        },
+      },
       "/api-registry": {
         target: process.env.VITE_REGISTRY_URL || "http://localhost:8000",
         changeOrigin: true,
@@ -53,6 +58,9 @@ export default defineConfig({
       "/socket.io": {
         target: "http://localhost:8927",
         ws: true,
+        configure: (proxy) => {
+          proxy.on("error", () => {})
+        },
       },
     },
   },

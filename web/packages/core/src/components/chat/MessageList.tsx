@@ -107,6 +107,15 @@ export function MessageList({
     [renderBlocks],
   )
 
+  const lastTurnKey = useMemo(() => {
+    for (let i = renderBlocks.length - 1; i >= 0; i--) {
+      const block = renderBlocks[i]
+      if (block.type === "assistant_turn") return block.key
+      if (block.type === "message" && isUserMessage(block.message)) return null
+    }
+    return null
+  }, [renderBlocks])
+
   return (
     <StickToBottom className="relative min-h-0 flex-1 overflow-y-hidden" resize="smooth">
       <StickToBottom.Content className="px-5 py-6">
@@ -147,6 +156,7 @@ export function MessageList({
                       sessionId={sessionId}
                       messages={block.messages}
                       isStreaming={block.isStreaming}
+                      isLastTurn={block.key === lastTurnKey}
                       askAnswers={askAnswers}
                       onAnswer={onAnswer}
                       sessionStatus={sessionStatus}

@@ -98,7 +98,10 @@ def test_projection_builder_on_event_accumulates_blocks_and_sequences() -> None:
                 payload={
                     "loop_name": "root",
                     "id": "call_1",
-                    "function": {"name": "Bash", "arguments": ""},
+                    "function": {
+                        "name": "Bash",
+                        "arguments": '{"command":"ls","description":"列出目录"}',
+                    },
                 },
             )
         ),
@@ -113,7 +116,10 @@ def test_projection_builder_on_event_accumulates_blocks_and_sequences() -> None:
                     "tool_calls": [
                         {
                             "id": "call_1",
-                            "function": {"name": "Bash", "arguments": '{"command":"ls"}'},
+                            "function": {
+                                "name": "Bash",
+                                "arguments": '{"command":"ls","description":"列出目录"}',
+                            },
                         }
                     ],
                 },
@@ -148,10 +154,10 @@ def test_projection_builder_on_event_accumulates_blocks_and_sequences() -> None:
     assert [block.type for block in end.blocks] == ["thinking", "text", "tool_use", "tool_result"]
     assert end.blocks[0].content == "先分析"
     assert end.blocks[1].content == "读取文件"
-    assert end.blocks[2].content == '{"command":"ls"}'
+    assert end.blocks[2].content == '{"command":"ls","description":"列出目录"}'
     assert end.blocks[3].content == "ok"
     assert end.tool_calls[0].display_name == "执行命令"
-    assert end.tool_calls[0].arguments == '{"command":"ls"}'
+    assert end.tool_calls[0].arguments == '{"command":"ls","description":"列出目录"}'
     assert end.tool_calls[0].status == "done"
     assert end.tool_calls[0].result == "ok"
 
@@ -387,12 +393,20 @@ def test_projection_builder_from_history_reconstructs_final_turns() -> None:
                     "_blocks": [
                         {"type": "thinking", "thinking": "先检查"},
                         {"type": "text", "text": "已完成"},
-                        {"type": "tool_call", "id": "call_1", "name": "Bash", "arguments": '{"command":"ls"}'},
+                        {
+                            "type": "tool_call",
+                            "id": "call_1",
+                            "name": "Bash",
+                            "arguments": '{"command":"ls","description":"列出目录"}',
+                        },
                     ],
                     "tool_calls": [
                         {
                             "id": "call_1",
-                            "function": {"name": "Bash", "arguments": '{"command":"ls"}'},
+                            "function": {
+                                "name": "Bash",
+                                "arguments": '{"command":"ls","description":"列出目录"}',
+                            },
                         }
                     ],
                 },
@@ -491,7 +505,10 @@ def test_projection_builder_streaming_and_history_final_state_match() -> None:
                     "tool_calls": [
                         {
                             "id": "call_1",
-                            "function": {"name": "Bash", "arguments": '{"command":"pwd"}'},
+                            "function": {
+                                "name": "Bash",
+                                "arguments": '{"command":"pwd","description":"输出当前目录"}',
+                            },
                         }
                     ],
                 },
@@ -520,12 +537,20 @@ def test_projection_builder_streaming_and_history_final_state_match() -> None:
                     "_blocks": [
                         {"type": "thinking", "thinking": "思考"},
                         {"type": "text", "text": "结果"},
-                        {"type": "tool_call", "id": "call_1", "name": "Bash", "arguments": '{"command":"pwd"}'},
+                        {
+                            "type": "tool_call",
+                            "id": "call_1",
+                            "name": "Bash",
+                            "arguments": '{"command":"pwd","description":"输出当前目录"}',
+                        },
                     ],
                     "tool_calls": [
                         {
                             "id": "call_1",
-                            "function": {"name": "Bash", "arguments": '{"command":"pwd"}'},
+                            "function": {
+                                "name": "Bash",
+                                "arguments": '{"command":"pwd","description":"输出当前目录"}',
+                            },
                         }
                     ],
                 },

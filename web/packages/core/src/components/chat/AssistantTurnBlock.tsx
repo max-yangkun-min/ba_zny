@@ -14,6 +14,7 @@ import { ToolCallBlock } from "./ToolCallBlock"
 import {
   type ToolSummaryTag,
   countSuccessfulToolCalls,
+  formatToolName,
   formatToolCallCount,
   getCollapsedTurnSegments,
   isSuccessfulToolCall,
@@ -24,6 +25,7 @@ interface Props {
   sessionId: string
   messages: ChatMessage[]
   isStreaming?: boolean
+  isLastTurn?: boolean
   askAnswers?: Record<string, AskUserAnswerData>
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
   sessionStatus?: string
@@ -35,6 +37,7 @@ export function AssistantTurnBlock({
   sessionId,
   messages,
   isStreaming = false,
+  isLastTurn = false,
   askAnswers,
   onAnswer,
   sessionStatus,
@@ -47,15 +50,34 @@ export function AssistantTurnBlock({
   )
   const hasQuestionTool = allToolCalls.some((toolCall) => toolCall.name === "AskUserQuestion")
   const autoExpanded =
-    forceExpanded || hasErrorTool || hasQuestionTool || sessionStatus === "waiting_for_input"
+    forceExpanded ||
+    hasErrorTool ||
+    hasQuestionTool ||
+    (isLastTurn && sessionStatus === "waiting_for_input") ||
+    isLastTurn
   const [manualExpanded, setManualExpanded] = useState<boolean | null>(null)
   const expanded = manualExpanded ?? autoExpanded
   const { anchorIndex, summaryMessages, visibleMessages } = getCollapsedTurnSegments(messages)
   const summaryToolCalls = summaryMessages
     .flatMap((message) => message.tool_calls ?? [])
     .filter(isSuccessfulToolCall)
-  const summaryTags = summarizeToolCalls(summaryToolCalls)
-  const hasSummaryRow = summaryToolCalls.length > 0
+  const summaryDisplayToolCalls = useMemo(
+    () =>
+      summaryToolCalls.filter((toolCall) => {
+        const name = formatToolName(toolCall.name)
+        return name !== "Agent" && name !== "FinishTask"
+      }),
+    [summaryToolCalls],
+  )
+  const summaryAgentToolCalls = useMemo(() => {
+    if (expanded) return []
+
+    return summaryMessages
+      .flatMap((message) => message.tool_calls ?? [])
+      .filter((toolCall) => toolCall.name === "Agent")
+  }, [expanded, summaryMessages])
+  const summaryTags = summarizeToolCalls(summaryDisplayToolCalls)
+  const hasSummaryRow = summaryDisplayToolCalls.length > 0
   const hiddenByAnchor = anchorIndex > 0
   const messagesToRender = expanded ? messages : visibleMessages
   const hasInterruptedState = messages.some((message) => message.status === "interrupted")
@@ -69,12 +91,17 @@ export function AssistantTurnBlock({
       )}
       {!expanded && hasSummaryRow && (
         <ToolSummaryRow
-          count={countSuccessfulToolCalls(summaryToolCalls)}
+          count={countSuccessfulToolCalls(summaryDisplayToolCalls)}
           tags={summaryTags}
           level={level}
           onToggle={() => setManualExpanded(true)}
         />
       )}
+
+      {!expanded &&
+        summaryAgentToolCalls.map((toolCall, i) => (
+          <AgentLoopBlock key={`${i}-${toolCall.id}`} toolCall={toolCall} sessionId={sessionId} />
+        ))}
 
       {hiddenByAnchor && (!hasSummaryRow || expanded) && (
         <DetailToggleButton
@@ -214,9 +241,6 @@ function AssistantText({
           {text}
         </MarkdownContent>
       </CardContext.Provider>
-      {isStreaming && (
-        <span className="ml-0.5 inline-block h-[1em] w-[3px] animate-pulse rounded-sm bg-current opacity-60" />
-      )}
     </div>
   )
 }

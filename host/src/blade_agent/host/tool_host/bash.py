@@ -44,6 +44,13 @@ def _resolve_cwd(value: Any, context: ToolCallContext) -> str:
     return str((Path(context.cwd) / candidate).resolve())
 
 
+def _coerce_description(value: Any) -> str:
+    description = str(value or "").strip()
+    if not description:
+        raise ValueError("description 参数必填")
+    return description
+
+
 class BashToolProvider:
     name = "bash"
 
@@ -85,7 +92,7 @@ class BashToolProvider:
                             "description": "命令用途的简短说明",
                         },
                     },
-                    "required": ["command"],
+                    "required": ["command", "description"],
                 },
             ),
             ToolSpec(
@@ -109,7 +116,7 @@ class BashToolProvider:
                             "description": "命令用途的简短说明",
                         },
                     },
-                    "required": ["command"],
+                    "required": ["command", "description"],
                 },
             ),
         ]
@@ -125,6 +132,12 @@ class BashToolProvider:
         command = str(arguments.get("command", "")).strip()
         if not command:
             return _json_error("command 参数必填")
+        description = ""
+        if local_name in {"Bash", "BgBash"}:
+            try:
+                description = _coerce_description(arguments.get("description"))
+            except ValueError as exc:
+                return _json_error(str(exc))
 
         cwd = _resolve_cwd(arguments.get("cwd"), context)
         try:
@@ -160,7 +173,6 @@ class BashToolProvider:
             )
 
         if local_name == "BgBash":
-            description = str(arguments.get("description") or "").strip()
             try:
                 task_id_value = (
                     None

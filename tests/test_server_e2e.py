@@ -91,7 +91,14 @@ class _FakeLLM:
             return {"role": "assistant", "content": content}
 
         if "run bash please" in user_text:
-            arguments = json.dumps({"command": "printf bash-e2e", "cwd": "."}, ensure_ascii=False)
+            arguments = json.dumps(
+                {
+                    "command": "printf bash-e2e",
+                    "cwd": ".",
+                    "description": "打印 e2e 测试输出",
+                },
+                ensure_ascii=False,
+            )
             tool_call = {
                 "id": "tc-bash",
                 "type": "function",

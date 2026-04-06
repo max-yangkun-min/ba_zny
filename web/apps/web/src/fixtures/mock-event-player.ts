@@ -139,7 +139,7 @@ function dispatch(sessionId: string, event: MockEvent) {
       turn.tool_calls.push({
         id: event.id,
         tool_name: event.name,
-        display_name: event.name,
+        display_name: "",
         arguments: event.arguments,
         status: "pending",
         result: null,
@@ -149,7 +149,6 @@ function dispatch(sessionId: string, event: MockEvent) {
         content: event.arguments,
         tool_call_id: event.id,
         tool_name: event.name,
-        display_name: event.name,
       })
       persistPendingTurn(sessionId, loopId)
       break
@@ -168,9 +167,19 @@ function dispatch(sessionId: string, event: MockEvent) {
         content: event.content,
         tool_call_id: event.toolCallId,
         tool_name: event.name,
-        display_name: event.name,
       })
-      persistPendingTurn(sessionId, loopId)
+      // Complete this turn only when all tool calls have results,
+      // so multi-tool responses don't lose later tool_result events.
+      // Keep turns with pause tools (ExitPlanMode, AskUserQuestion) open
+      // to match production projection behavior.
+      const PAUSE_TOOLS = new Set(["ExitPlanMode", "AskUserQuestion"])
+      const allDone = turn.tool_calls.every((tc) => tc.status !== "pending")
+      const hasPauseTool = turn.tool_calls.some((tc) => PAUSE_TOOLS.has(tc.tool_name))
+      if (allDone && !hasPauseTool) {
+        completePendingTurn(sessionId, loopId)
+      } else {
+        persistPendingTurn(sessionId, loopId)
+      }
       break
     }
 
@@ -183,15 +192,25 @@ function dispatch(sessionId: string, event: MockEvent) {
       if (event.reasoning && !turn.blocks.some((block) => block.type === "thinking")) {
         turn.blocks.push({ type: "thinking", content: event.reasoning })
       }
+      // Upsert tool_calls: merge response_done data while preserving status/result
+      // from earlier tool_call_created + tool_result events.
       if (event.toolCalls?.length) {
-        turn.tool_calls = event.toolCalls.map((toolCall) => ({
-          id: toolCall.id,
-          tool_name: toolCall.function.name,
-          display_name: toolCall.function.name,
-          arguments: toolCall.function.arguments,
-          status: "pending",
-          result: null,
-        }))
+        for (const tc of event.toolCalls) {
+          const existing = turn.tool_calls.find((t) => t.id === tc.id)
+          if (existing) {
+            // Backfill arguments but keep status/result from tool_result
+            existing.arguments = tc.function.arguments
+          } else {
+            turn.tool_calls.push({
+              id: tc.id,
+              tool_name: tc.function.name,
+              display_name: "",
+              arguments: tc.function.arguments,
+              status: "pending",
+              result: null,
+            })
+          }
+        }
       }
       persistPendingTurn(sessionId, loopId)
       break

@@ -78,6 +78,8 @@ export interface ToolSummaryTag {
   tone: "emerald" | "blue"
 }
 
+const INDIVIDUAL_SUMMARY_TOOL_NAMES = new Set(["RunSkillTool", "Bash", "BgBash"])
+
 function safeParseJson(value: string | null | undefined): unknown {
   if (!value) return null
   try {
@@ -89,6 +91,36 @@ function safeParseJson(value: string | null | undefined): unknown {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value)
+}
+
+function getStringArgValue(args: Record<string, unknown> | null, key: string): string {
+  const value = args?.[key]
+  return typeof value === "string" ? value.trim() : ""
+}
+
+/** Generic spec labels that should NOT be treated as per-call display names. */
+const GENERIC_DISPLAY_NAMES = new Set(Object.values(TOOL_DISPLAY_LABELS))
+
+function getRunSkillDisplayName(
+  toolCall: ToolCallInfo,
+  args: Record<string, unknown> | null,
+): string {
+  // Prefer per-call display_name from arguments over the spec-level generic label
+  const argDisplayName = getStringArgValue(args, "display_name")
+  if (argDisplayName) return argDisplayName
+
+  const argToolName = getStringArgValue(args, "tool_name")
+  if (argToolName) return argToolName
+
+  // Only use toolCall.display_name if it's not a generic spec label
+  const displayName = toolCall.display_name?.trim() ?? ""
+  if (displayName && !GENERIC_DISPLAY_NAMES.has(displayName)) return displayName
+
+  return ""
+}
+
+function getCommandDescription(args: Record<string, unknown> | null): string {
+  return getStringArgValue(args, "description")
 }
 
 function findFileLikeValue(value: unknown, depth = 0): string | null {
@@ -137,14 +169,16 @@ export function getToolDisplayLabel(toolCall: ToolCallInfo): string {
 
   switch (normalized) {
     case "RunSkillTool": {
-      if (displayName) return displayName
-      const argDisplayName =
-        args && typeof args.display_name === "string" ? args.display_name : ""
-      if (argDisplayName) return argDisplayName
-      // Fall back to tool_name
-      const toolName = args && typeof args.tool_name === "string" ? args.tool_name : ""
-      if (toolName) return toolName
-      return baseLabel
+      const runSkillDisplayName = getRunSkillDisplayName(toolCall, args)
+      return runSkillDisplayName ? `调用技能：${runSkillDisplayName}` : "调用技能工具"
+    }
+    case "Bash": {
+      const description = getCommandDescription(args)
+      return description ? `执行命令行操作：${description}` : "执行命令行操作"
+    }
+    case "BgBash": {
+      const description = getCommandDescription(args)
+      return description ? `后台执行：${description}` : "后台执行命令"
     }
     case "GetSkillContent": {
       const skillName =
@@ -201,10 +235,7 @@ export function extractToolFilePath(toolCall: ToolCallInfo): string | null {
   const formattedName = formatToolName(toolCall.name)
   const argsValue = safeParseJson(toolCall.arguments)
 
-  if (
-    formattedName === "Write" ||
-    formattedName === "Edit"
-  ) {
+  if (formattedName === "Write" || formattedName === "Edit") {
     return findFileLikeValue(argsValue)
   }
   return null
@@ -245,11 +276,45 @@ export function formatToolCallCount(count: number): string {
 export function summarizeToolCalls(toolCalls: ToolCallInfo[]): ToolSummaryTag[] {
   const outputTagMap = new Map<string, ToolSummaryTag>()
   const counts = new Map<string, number>()
+  const individualTags: ToolSummaryTag[] = []
 
   for (const toolCall of toolCalls.filter(isSuccessfulToolCall)) {
     const normalized = formatToolName(toolCall.name)
+    const args = safeParseJson(toolCall.arguments) as Record<string, unknown> | null
+
+    if (normalized === "Agent" || normalized === "FinishTask") continue
+
+    if (INDIVIDUAL_SUMMARY_TOOL_NAMES.has(normalized)) {
+      if (normalized === "RunSkillTool") {
+        individualTags.push({
+          key: `${individualTags.length}-${toolCall.id}`,
+          label: getRunSkillDisplayName(toolCall, args) || "调用技能工具",
+          tone: "emerald",
+        })
+        continue
+      }
+
+      if (normalized === "Bash") {
+        individualTags.push({
+          key: `${individualTags.length}-${toolCall.id}`,
+          label: getCommandDescription(args) || "执行命令行操作",
+          tone: "emerald",
+        })
+        continue
+      }
+
+      if (normalized === "BgBash") {
+        individualTags.push({
+          key: `${individualTags.length}-${toolCall.id}`,
+          label: getCommandDescription(args) || "后台执行命令",
+          tone: "emerald",
+        })
+        continue
+      }
+    }
+
     const outputTag = getToolOutputTag(toolCall)
-    if (outputTag && normalized !== "FinishTask") {
+    if (outputTag) {
       const fileLabel = outputTag.label.replace(/^[^\s]+\s+/, "")
       const existing = outputTagMap.get(fileLabel)
       if (existing?.label.startsWith("📄")) {
@@ -267,7 +332,6 @@ export function summarizeToolCalls(toolCalls: ToolCallInfo[]): ToolSummaryTag[] 
       continue
     }
 
-    if (normalized === "FinishTask") continue
     counts.set(normalized, (counts.get(normalized) ?? 0) + 1)
   }
 
@@ -288,7 +352,7 @@ export function summarizeToolCalls(toolCalls: ToolCallInfo[]): ToolSummaryTag[] 
   const sortedCountTags = aggregatedCountTags.sort((left, right) =>
     left.label.localeCompare(right.label),
   )
-  const merged = [...outputTags, ...sortedCountTags]
+  const merged = [...individualTags, ...outputTags, ...sortedCountTags]
 
   if (merged.length <= 5) return merged
 

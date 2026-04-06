@@ -105,7 +105,18 @@ class TestShouldExtract:
     def test_tool_error_triggers(self):
         messages = [
             {"role": "user", "content": "run the build"},
-            {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "Bash"}}]},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "function": {
+                            "name": "Bash",
+                            "arguments": '{"command":"build","description":"运行构建"}',
+                        }
+                    }
+                ],
+            },
             {"role": "tool", "content": '{"error": "command not found"}'},
             {"role": "assistant", "content": "let me try another way"},
             {"role": "tool", "content": '{"result": "success"}'},

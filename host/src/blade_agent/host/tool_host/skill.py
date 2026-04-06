@@ -90,7 +90,7 @@ class SkillToolProvider:
                             "additionalProperties": True,
                         },
                     },
-                    "required": ["skill_id", "tool_name"],
+                    "required": ["skill_id", "tool_name", "display_name"],
                 },
             ),
         ]

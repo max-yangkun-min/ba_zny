@@ -210,7 +210,12 @@ async def test_bash_tool_provider_runs_foreground_and_background(tmp_path: Path)
 
     result = await provider.call_tool(
         "Bash",
-        {"command": "printf hello", "timeout": 5000, "env": {"A": 1}},
+        {
+            "command": "printf hello",
+            "timeout": 5000,
+            "env": {"A": 1},
+            "description": "print hello",
+        },
         context=_context(tmp_path, handler),
     )
     bg_result = await provider.call_tool(
@@ -227,6 +232,24 @@ async def test_bash_tool_provider_runs_foreground_and_background(tmp_path: Path)
     await asyncio.sleep(0)
     assert [event.type for event in handler.events] == ["bg:started", "bg:tasks_completed"]
     assert handler.events[-1].payload["description"] == "run task"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool_name", ["Bash", "BgBash"])
+async def test_bash_tool_provider_requires_description(
+    tmp_path: Path,
+    tool_name: str,
+) -> None:
+    provider = BashToolProvider(FakeCommandRunner())
+
+    result = await provider.call_tool(
+        tool_name,
+        {"command": "printf hello"},
+        context=_context(tmp_path),
+    )
+
+    assert result.is_error is True
+    assert json.loads(result.output) == {"error": "description 参数必填"}
 
 
 @pytest.mark.asyncio
