@@ -19,7 +19,13 @@ from blade_agent.core.protocols.execution import EditResult, GrepMatch, LsEntry,
 from blade_agent.core.runtime.types import AgentLoopResult, LLMRequestConfig, ToolSpec
 from blade_agent.host.engine import Engine
 from blade_agent.host.llm import EngineConfig
-from blade_agent.host.orchestrator import ChatOrchestrator, ChatRequest, ChatResult, PromptBuildResult
+from blade_agent.host.orchestrator import (
+    ChatOrchestrator,
+    ChatRequest,
+    ChatResult,
+    PromptBuildResult,
+    PromptLayer,
+)
 from blade_agent.host.sessions import ModePolicy, SessionConfig, SessionStatus
 from blade_agent.host.skills import SkillRegistry
 
@@ -33,6 +39,7 @@ class _SessionInfo:
     updated_at: datetime = datetime.now(timezone.utc)
     plan_summary: str | None = None
     user_id: str | None = "user-1"
+    entry_type: str | None = None
 
 
 class _RecordingEventHandler:
@@ -193,6 +200,7 @@ class _RecordingToolRegistry:
 class _RecordingPromptBuilder:
     def __init__(self) -> None:
         self.build_calls: list[dict[str, Any]] = []
+        self.skill_editor_entry_types: list[str] = []
 
     def build_tool_guidance(self, tools: list[Any]) -> str:
         assert len(tools) == 1
@@ -213,6 +221,30 @@ class _RecordingPromptBuilder:
         assert len(skills) == 1
         assert getattr(skills[0], "skill_id", "") == "remote-skill"
         return "auto-search"
+
+    def build_skill_editor_guidance(self, entry_type: str) -> str:
+        self.skill_editor_entry_types.append(entry_type)
+        return f"guidance:{entry_type}"
+
+    def layer(
+        self,
+        name: str,
+        content: str | None,
+        *,
+        priority: int | None = None,
+        cacheable: bool | None = None,
+        transient: bool | None = None,
+    ) -> PromptLayer | None:
+        text = "" if content is None else str(content).strip()
+        if not text:
+            return None
+        return PromptLayer(
+            name=name,
+            priority=45 if priority is None else priority,
+            content=text,
+            cacheable=False if cacheable is None else cacheable,
+            transient=False if transient is None else transient,
+        )
 
     def build(self, **kwargs: Any) -> PromptBuildResult:
         self.build_calls.append(kwargs)
@@ -319,7 +351,12 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
     assert result.status == "completed"
     assert result.model == "override-model"
     assert result.stable_prefix_length == 23
-    assert tool_registry.subset_calls == [({"builtin"}, None)]
+    assert tool_registry.subset_calls == [
+        (
+            {"builtin"},
+            {"builtin:ListSessions", "builtin:GetSessionHistory"},
+        )
+    ]
     assert session_manager.index.status_updates == [
         ("session-1", SessionStatus.RUNNING),
         ("session-1", SessionStatus.COMPLETED),
@@ -368,6 +405,45 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
     ]
     assert prompt_builder.build_calls[0]["base_prompt"]
     assert memory_store.increment_calls == [[9]]
+
+
+@pytest.mark.asyncio
+async def test_chat_orchestrator_injects_skill_editor_guidance_layer(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
+        return AgentLoopResult(output="ok", turns_used=1)
+
+    monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
+
+    session_manager = _RecordingSessionManager(tmp_path)
+    session_manager.index._session_info.entry_type = "skill_editor:extract_from_history"
+    prompt_builder = _RecordingPromptBuilder()
+    orchestrator = ChatOrchestrator(
+        llm=_StubLLM(),
+        session_manager=session_manager,
+        tool_registry=_RecordingToolRegistry(),
+        prompt_builder=prompt_builder,
+        skill_registry=_RecordingSkillRegistry(),
+        memory_store=_RecordingMemoryStore(),
+    )
+
+    await orchestrator.chat(ChatRequest(session_id="session-1", message="hello"))
+
+    assert prompt_builder.skill_editor_entry_types == [
+        "skill_editor:extract_from_history"
+    ]
+    assert orchestrator._tool_registry.subset_calls == [({"builtin"}, None)]
+    assert prompt_builder.build_calls[0]["extra_layers"] == [
+        PromptLayer(
+            name="skill_editor_guidance",
+            priority=45,
+            content="guidance:skill_editor:extract_from_history",
+            cacheable=False,
+            transient=False,
+        )
+    ]
 
 
 @pytest.mark.asyncio

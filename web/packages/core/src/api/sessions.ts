@@ -13,8 +13,13 @@ export interface CheckpointNode {
   timestamp: string
 }
 
-export async function listSessions(): Promise<SessionInfo[]> {
-  return apiFetch("/api/sessions")
+export async function listSessions(entry_type_prefix?: string): Promise<SessionInfo[]> {
+  const searchParams = new URLSearchParams()
+  if (entry_type_prefix) {
+    searchParams.set("entry_type_prefix", entry_type_prefix)
+  }
+  const query = searchParams.toString()
+  return apiFetch(query ? `/api/sessions?${query}` : "/api/sessions")
 }
 
 export interface SkillDevSession {
@@ -27,10 +32,13 @@ export async function listSessionsWithSkillData(): Promise<SkillDevSession[]> {
   return apiFetch("/api/sessions/with-skill-data")
 }
 
-export async function createSession(intent?: string): Promise<{ session_id: string }> {
+export async function createSession(
+  intent?: string,
+  entry_type?: string,
+): Promise<{ session_id: string }> {
   return apiFetch("/api/sessions", {
     method: "POST",
-    body: JSON.stringify({ intent: intent ?? "" }),
+    body: JSON.stringify({ intent: intent ?? "", entry_type }),
   })
 }
 

@@ -33,6 +33,7 @@ export function App() {
         <Route path="/plan-dev" component={PlanDevPage} />
         <Route path="/chat-dev" component={ChatDevPage} />
         <Route path="/studio" component={StudioPage} />
+        <Route path="/studio/skill-editor/:id" component={SkillCreatorPage} />
         <Route path="/studio/:rest*" component={StudioPage} />
         <Route>{() => <MainApp />}</Route>
       </Switch>
@@ -54,7 +55,6 @@ function MainApp() {
   return (
     <Switch>
       <Route path="/ship-attack" component={ShipAttackPage} />
-      <Route path="/skill_creator" component={SkillCreatorPage} />
       <Route path="/skill_test" component={SkillTestPage} />
       <Route path="/license" component={LicenseView} />
       <Route component={AppShell} />

@@ -71,3 +71,12 @@ def test_planning_mode_constraint_references_read_file() -> None:
     constraint = PromptBuilder.build_mode_constraint("planning")
 
     assert "使用 Read " in constraint
+
+
+def test_skill_editor_guidance_extract_from_history_mentions_session_tools() -> None:
+    guidance = PromptBuilder().build_skill_editor_guidance(
+        "skill_editor:extract_from_history"
+    )
+
+    assert "ListSessions" in guidance
+    assert "GetSessionHistory" in guidance

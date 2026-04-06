@@ -36,6 +36,8 @@ const TOOL_DISPLAY_LABELS: Record<string, string> = {
   RunSkillTool: "执行技能工具",
   FinishTask: "任务完成",
   ExitPlanMode: "提交计划",
+  ListSessions: "列出历史会话",
+  GetSessionHistory: "读取会话历史",
 }
 
 /** Summary format: "动词 + N + 量词" style, e.g. "读取 4 个技能" */

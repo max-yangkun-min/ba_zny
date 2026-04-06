@@ -21,13 +21,12 @@ from blade_agent.core.protocols.execution import (
 )
 from blade_agent.core.protocols.history import CheckpointGranularity
 from blade_agent.core.protocols.llm import LLMClient as LLMClientProtocol
-from blade_agent.core.runtime.types import LLMRequestConfig, ToolResult
+from blade_agent.core.runtime.types import ToolResult
 from blade_agent.core.protocols.tool_host import ToolApproval
 
 from ._engine_helpers import (
     extract_message_text,
     maybe_generate_session_title,
-    resolve_builtin_skills_dir,
     short_session_id,
     spawn_fork_agent,
     sync_builtin_skills,
@@ -52,7 +51,12 @@ from .orchestrator import (
 )
 from .projections import ProjectionBuilder
 from .sandbox import DockerSandboxProvider, SandboxConfig, SandboxProvider
-from .sessions import SessionInfo, SessionManager, SessionStatus
+from .sessions import (
+    SessionInfo,
+    SessionManager,
+    SessionStatus,
+    is_skill_editor_entry_type,
+)
 from .skills import SkillMeta, SkillRegistry, canonical_to_disk, resolve_skill_id
 from .tool_host import (
     BashToolProvider,
@@ -190,6 +194,7 @@ class Engine:
         *,
         user_id: str | None = None,
         model: str | None = None,
+        entry_type: str | None = None,
     ) -> str:
         session_id = short_session_id()
         self._session_manager.create_session(
@@ -197,15 +202,55 @@ class Engine:
             intent,
             user_id=user_id,
             model=model,
+            entry_type=entry_type,
         )
-        sync_builtin_skills(self._session_manager.session_dir(session_id))
+        try:
+            sync_builtin_skills(self._session_manager.session_dir(session_id))
+            if is_skill_editor_entry_type(entry_type):
+                self._initialize_skill_editor_session(session_id)
+        except Exception:
+            self.delete_session(session_id)
+            raise
         return session_id
+
+    def _initialize_skill_editor_session(self, session_id: str) -> None:
+        from .skills import SKILL_ID_FILENAME
+
+        skill_data = self.get_session_sandbox(session_id).resolve() / "skill_data"
+        skill_name = "skill_data"
+        skill_description = ""
+
+        skill_data.mkdir(parents=True, exist_ok=True)
+        (skill_data / "resource" / "agent").mkdir(parents=True, exist_ok=True)
+        (skill_data / "resource" / "datasource").mkdir(parents=True, exist_ok=True)
+        (skill_data / "resource" / "knowledge").mkdir(parents=True, exist_ok=True)
+        (skill_data / "resource" / "tool").mkdir(parents=True, exist_ok=True)
+        (skill_data / "scripts").mkdir(parents=True, exist_ok=True)
+
+        skill_md_content = f"""---
+name: {skill_name}
+description: "{skill_description}"
+---
+
+# {skill_name}
+"""
+        (skill_data / "SKILL.md").write_text(skill_md_content, encoding="utf-8")
+        (skill_data / SKILL_ID_FILENAME).write_text(skill_name, encoding="utf-8")
+        (skill_data / "tools.py").write_text("__all__ = []\n", encoding="utf-8")
 
     def get_session(self, session_id: str) -> SessionInfo | None:
         return self._session_manager.index.get(session_id)
 
-    def list_sessions(self, *, user_id: str | None = None) -> list[SessionInfo]:
-        return self._session_manager.index.list_all(user_id=user_id)
+    def list_sessions(
+        self,
+        *,
+        user_id: str | None = None,
+        entry_type_prefix: str | None = None,
+    ) -> list[SessionInfo]:
+        return self._session_manager.index.list(
+            user_id=user_id,
+            entry_type_prefix=entry_type_prefix,
+        )
 
     def delete_session(self, session_id: str) -> bool:
         self._chat_orchestrator.stop(session_id)
@@ -672,7 +717,7 @@ class Engine:
             )
 
     def _register_builtin_providers(self, runtime: Any) -> None:
-        self._tool_registry.register(BuiltinToolProvider())
+        self._tool_registry.register(BuiltinToolProvider(self._session_manager))
         if isinstance(runtime, CommandRunner):
             self._tool_registry.register(
                 BashToolProvider(runtime, on_bg_complete=self._on_background_task_completed)

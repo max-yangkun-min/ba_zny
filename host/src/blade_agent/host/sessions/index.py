@@ -32,10 +32,15 @@ class SessionInfo:
     updated_at: datetime
     plan_summary: str | None = None
     user_id: str | None = None
+    entry_type: str | None = None
 
 
 class SessionIndex:
     """SQLite session index stored at ``workspace/.sessions.db``."""
+
+    _SELECT_COLUMNS = (
+        "id, intent, status, created_at, updated_at, plan_summary, user_id, entry_type"
+    )
 
     def __init__(self, workspace: Path) -> None:
         self._workspace = workspace
@@ -49,6 +54,9 @@ class SessionIndex:
         )
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA busy_timeout=5000")
+        self._ensure_table()
+
+    def _ensure_table(self) -> None:
         self._conn.execute(
             """
             CREATE TABLE IF NOT EXISTS sessions (
@@ -57,30 +65,38 @@ class SessionIndex:
                 status TEXT NOT NULL DEFAULT 'created',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
-                plan_summary TEXT
+                plan_summary TEXT,
+                user_id TEXT,
+                entry_type TEXT
             )
             """
         )
+        self._ensure_column("user_id", "TEXT")
+        self._ensure_column("entry_type", "TEXT")
+        self._conn.commit()
+
+    def _ensure_column(self, name: str, definition: str) -> None:
         cols = {
             row[1]
             for row in self._conn.execute("PRAGMA table_info(sessions)").fetchall()
         }
-        if "user_id" not in cols:
-            self._conn.execute("ALTER TABLE sessions ADD COLUMN user_id TEXT")
-        self._conn.commit()
+        if name not in cols:
+            self._conn.execute(f"ALTER TABLE sessions ADD COLUMN {name} {definition}")
 
     def create(
         self,
         session_id: str,
         intent: str,
         user_id: str | None = None,
+        entry_type: str | None = None,
     ) -> SessionInfo:
         now = _now()
         now_str = now.isoformat()
         with self._lock:
             self._conn.execute(
-                "INSERT INTO sessions (id, intent, status, created_at, updated_at, user_id)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO sessions "
+                "(id, intent, status, created_at, updated_at, user_id, entry_type) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (
                     session_id,
                     intent,
@@ -88,6 +104,7 @@ class SessionIndex:
                     now_str,
                     now_str,
                     user_id,
+                    entry_type,
                 ),
             )
             self._conn.commit()
@@ -98,6 +115,7 @@ class SessionIndex:
             created_at=now,
             updated_at=now,
             user_id=user_id,
+            entry_type=entry_type,
         )
 
     def update_status(
@@ -132,28 +150,47 @@ class SessionIndex:
     def get(self, session_id: str) -> SessionInfo | None:
         with self._lock:
             row = self._conn.execute(
-                "SELECT * FROM sessions WHERE id=?",
+                f"SELECT {self._SELECT_COLUMNS} FROM sessions WHERE id=?",
                 (session_id,),
             ).fetchone()
         return None if row is None else self._row_to_info(row)
 
-    def list_all(self, user_id: str | None = None) -> list[SessionInfo]:
+    def list(
+        self,
+        user_id: str | None = None,
+        entry_type_prefix: str | None = None,
+    ) -> list[SessionInfo]:
+        query = f"SELECT {self._SELECT_COLUMNS} FROM sessions"
+        params: list[str] = []
+        conditions: list[str] = []
+        if user_id is not None:
+            conditions.append("user_id=?")
+            params.append(user_id)
+        if entry_type_prefix is not None:
+            conditions.append("entry_type LIKE ?")
+            params.append(f"{entry_type_prefix}%")
+        if conditions:
+            query += " WHERE " + " AND ".join(conditions)
+        query += " ORDER BY created_at DESC"
         with self._lock:
-            if user_id is not None:
-                rows = self._conn.execute(
-                    "SELECT * FROM sessions WHERE user_id=? ORDER BY created_at DESC",
-                    (user_id,),
-                ).fetchall()
-            else:
-                rows = self._conn.execute(
-                    "SELECT * FROM sessions ORDER BY created_at DESC"
-                ).fetchall()
+            rows = self._conn.execute(query, params).fetchall()
         return [self._row_to_info(row) for row in rows]
+
+    def list_all(
+        self,
+        user_id: str | None = None,
+        entry_type_prefix: str | None = None,
+    ) -> list[SessionInfo]:
+        return self.list(
+            user_id=user_id,
+            entry_type_prefix=entry_type_prefix,
+        )
 
     def list_resumable(self) -> list[SessionInfo]:
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM sessions WHERE status IN (?, ?) ORDER BY updated_at DESC",
+                f"SELECT {self._SELECT_COLUMNS} FROM sessions "
+                "WHERE status IN (?, ?) ORDER BY updated_at DESC",
                 (SessionStatus.INTERRUPTED.value, SessionStatus.RUNNING.value),
             ).fetchall()
         return [self._row_to_info(row) for row in rows]
@@ -169,8 +206,7 @@ class SessionIndex:
 
     @staticmethod
     def _row_to_info(row: tuple[object, ...]) -> SessionInfo:
-        sid, intent, status, created, updated, summary = row[:6]
-        uid = row[6] if len(row) > 6 else None
+        sid, intent, status, created, updated, summary, uid, entry_type = row
         return SessionInfo(
             id=str(sid),
             intent=str(intent),
@@ -179,4 +215,5 @@ class SessionIndex:
             updated_at=datetime.fromisoformat(str(updated).replace("Z", "+00:00")),
             plan_summary=None if summary is None else str(summary),
             user_id=None if uid is None else str(uid),
+            entry_type=None if entry_type is None else str(entry_type),
         )

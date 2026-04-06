@@ -1,4 +1,4 @@
-import { apiFetch, sessionsApi, skillsApi, type SkillSearchResult } from "@agent/core"
+import { apiFetch, sessionsApi, skillsApi, type SkillSearchResult, useSessionStore } from "@agent/core"
 import { useQuery } from "@tanstack/react-query"
 import {
   ChevronDown,
@@ -11,7 +11,6 @@ import {
 } from "lucide-react"
 import { useState, useMemo } from "react"
 import { useLocation } from "wouter"
-import { useSkillCreatorStore } from "@/stores/skill-creator-store"
 
 interface SkillsLeftPanelProps {
   selectedSkill: string | null
@@ -25,7 +24,6 @@ function skillLabel(skill: SkillSearchResult) {
 
 export function SkillsLeftPanel({ selectedSkill, onSelectSkill, onCreateSkill }: SkillsLeftPanelProps) {
   const [, setLocation] = useLocation()
-  const setSkillInfo = useSkillCreatorStore((state) => state.setSkillInfo)
   const [searchQuery, setSearchQuery] = useState("")
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set())
   const [creatingSkill, setCreatingSkill] = useState<string | null>(null)
@@ -88,6 +86,14 @@ export function SkillsLeftPanel({ selectedSkill, onSelectSkill, onCreateSkill }:
       // Create a new session
       const response = await sessionsApi.createSession(`SKILL Dev: ${skillId}`)
       const sessionId = response.session_id
+      const now = new Date().toISOString()
+      useSessionStore.getState().registerCreatedSession({
+        id: sessionId,
+        intent: `SKILL Dev: ${skillId}`,
+        status: "created",
+        created_at: now,
+        updated_at: now,
+      })
 
       // Initialize skill_data with the skill content
       await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/init-skill-from-registry`, {
@@ -95,14 +101,8 @@ export function SkillsLeftPanel({ selectedSkill, onSelectSkill, onCreateSkill }:
         body: JSON.stringify({ skill_id: skillId }),
       })
 
-      // Store skill info for initial message
-      setSkillInfo(sessionId, {
-        skillId,
-        description: skill.description,
-      })
-
       // Navigate to SkillCreatorPage
-      setLocation(`/skill_creator?session_id=${encodeURIComponent(sessionId)}`)
+      setLocation(`/studio/skill-editor/${encodeURIComponent(sessionId)}`)
     } catch (error) {
       console.error("Failed to create skill development session:", error)
       alert("创建开发会话失败")

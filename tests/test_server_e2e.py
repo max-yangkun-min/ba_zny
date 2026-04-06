@@ -218,6 +218,23 @@ async def _create_session(base_url: str, token: str, intent: str = "") -> str:
         return str(response.json()["session_id"])
 
 
+@pytest.mark.asyncio
+async def test_create_session_rejects_unknown_entry_type(tmp_path: Path) -> None:
+    async with _run_server(tmp_path) as base_url:
+        token = await _register_user(base_url, username="entry-type-user")
+        async with httpx.AsyncClient(
+            base_url=base_url,
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=10,
+        ) as client:
+            response = await client.post(
+                "/api/sessions",
+                json={"intent": "invalid-entry-type", "entry_type": "skill_editor:unknown"},
+            )
+
+        assert response.status_code == 422
+
+
 class _SocketCollector:
     def __init__(self) -> None:
         self.events: dict[str, list[dict[str, Any]]] = defaultdict(list)

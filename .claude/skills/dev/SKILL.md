@@ -22,6 +22,7 @@ Claude 作为产品架构师（需求、文档、Review），Codex 作为独立�
 
 - **⛔ Claude 没有直接修改源代码的权限**（PreToolUse hook 强制），所有源代码修改通过 `mcp__codex__codex` 执行。Claude 只能写 `docs/specs/` 下的文件
 - **Codex MCP 调用**：`mcp__codex__codex`（新任务）/ `mcp__codex__codex-reply`（同会话追加）。prompt 末尾始终追加：`只输出代码、diff 或测试结果。不要解释、不要总结、不要废话。` sandbox 用 `danger-full-access`，approval-policy 用 `never`
+- **Codex 有 Pencil MCP 工具**：涉及 UI 实现时，在 Codex prompt 中指定 `.pen` 文件路径和相关节点 ID，让它自行使用 Pencil 工具（截图、读取节点、导出图片等）对照原型图实现，避免丢失视觉设计细节
 - **Codex 降级**：Codex 不可用时 Claude 自行完成，流程和产出物不变
 - **文件强制**：每阶段产出必须先 Write 写入文件再展示摘要。对话会被压缩，文件才持久
 - **自动打开**：写入 requirements.md 后用 `zed`（fallback `code`）打开。design.md / tasks.md 仅用户要求时打开

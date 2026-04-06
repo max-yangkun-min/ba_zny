@@ -152,6 +152,9 @@ class JsonlHistoryStore(HistoryStore):
         chain.reverse()
         return chain
 
+    def all_entries(self) -> list[Entry]:
+        return [self._materialize_entry(self._by_id[entry_id]) for entry_id in self._ordered_ids]
+
     def list_checkpoints(
         self,
         *,

@@ -21,6 +21,8 @@ interface SessionState {
 
   fetchSessions: () => Promise<void>
   createSession: (intent?: string) => Promise<string>
+  registerCreatedSession: (session: SessionInfo, mode?: SessionMode) => void
+  isFreshSession: (sessionId: string) => boolean
   setActiveSession: (id: string) => void
   deleteSession: (id: string) => Promise<void>
   updateSessionStatus: (sessionId: string, status: SessionStatus) => void
@@ -81,6 +83,24 @@ function extractAskAnswers(turns: TurnProjection[]): Record<string, AskUserAnswe
   return answers
 }
 
+function registerCreatedSessionState(
+  set: (
+    partial:
+      | Partial<SessionState>
+      | ((state: SessionState) => Partial<SessionState> | SessionState),
+  ) => void,
+  session: SessionInfo,
+  mode: SessionMode = DEFAULT_SESSION_MODE,
+) {
+  useChatStore.getState().setTurns(session.id, [])
+  useTaskStore.getState().setTasks(session.id, [])
+  set((state) => ({
+    sessions: [session, ...state.sessions.filter((item) => item.id !== session.id)],
+    modes: { ...state.modes, [session.id]: state.modes[session.id] ?? mode },
+    _freshSessions: new Set(state._freshSessions).add(session.id),
+  }))
+}
+
 export const useSessionStore = create<SessionState>()((set, get) => ({
   sessions: [],
   activeSessionId: null,
@@ -98,29 +118,26 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
 
   createSession: async (intent) => {
     const { session_id } = await sessionsApi.createSession(intent)
-    useChatStore.getState().setTurns(session_id, [])
-    useTaskStore.getState().setTasks(session_id, [])
     const now = new Date().toISOString()
-    set((state) => ({
-      sessions: [
-        {
-          id: session_id,
-          intent: intent ?? "",
-          status: "created" as const,
-          created_at: now,
-          updated_at: now,
-        },
-        ...state.sessions,
-      ],
-      modes: { ...state.modes, [session_id]: state.modes[session_id] ?? DEFAULT_SESSION_MODE },
-      _freshSessions: new Set(state._freshSessions).add(session_id),
-    }))
+    get().registerCreatedSession({
+      id: session_id,
+      intent: intent ?? "",
+      status: "created" as const,
+      created_at: now,
+      updated_at: now,
+    })
     get().setActiveSession(session_id)
     get()
       .fetchSessions()
       .catch(() => {})
     return session_id
   },
+
+  registerCreatedSession: (session, mode = DEFAULT_SESSION_MODE) => {
+    registerCreatedSessionState(set, session, mode)
+  },
+
+  isFreshSession: (sessionId) => get()._freshSessions.has(sessionId),
 
   setActiveSession: (id) => {
     set({ activeSessionId: id })

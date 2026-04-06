@@ -27,8 +27,7 @@ import {
   useState,
   type ReactNode,
 } from "react"
-import { useLocation } from "wouter"
-import { useSkillCreatorStore } from "@/stores/skill-creator-store"
+import { useLocation, useParams } from "wouter"
 import { useEditorStore } from "@/stores/editor-store"
 import {
   Panel,
@@ -184,11 +183,9 @@ function appendDiffText(content: MessageContent, diffText: string): MessageConte
 
 export function SkillCreatorPage() {
   const [, setLocation] = useLocation()
+  const { id: sessionId } = useParams()
 
-  // Get parameters from URL query params
-  const params = new URLSearchParams(window.location.search)
-  const sessionId = params.get("session_id")
-  const embedMode = params.get("embed") === "1"
+  const embedMode = new URLSearchParams(window.location.search).get("embed") === "1"
 
   // Get skill info from session
   const { data: skillInfo } = useQuery({
@@ -216,24 +213,18 @@ export function SkillCreatorPage() {
   const initializedSessionRef = useRef<string | null>(null)
   const coEditSessionRef = useRef<string | null>(null)
 
-  // Initialize session and send seed message on mount
+  // Initialize session and trigger the first assistant reply on mount
   useEffect(() => {
     if (!sessionId || initializedSessionRef.current === sessionId) return
     initializedSessionRef.current = sessionId
 
     const sessionStore = useSessionStore.getState()
+    const shouldAutoStart = sessionStore.isFreshSession(sessionId)
     sessionStore.setMode(sessionId, "executing")
     sessionStore.setActiveSession(sessionId)
 
-    const skillCreatorStore = useSkillCreatorStore.getState()
-    const skillInfo = skillCreatorStore.getSkillInfo(sessionId)
-    if (skillInfo) {
-      const messages = useChatStore.getState().messages[sessionId] ?? []
-      if (messages.length === 0) {
-        const message = `用户想要创建 ${skillInfo.skillId} SKILL。当前已经初始化了目录skill_data。请求学习编写SKILL技能。查看文件内容并等待用户的指令`
-        getSocket().send(sessionId, message, "executing")
-      }
-      skillCreatorStore.clearSkillInfo(sessionId)
+    if (shouldAutoStart) {
+      getSocket().send(sessionId, "开始", "executing")
     }
   }, [sessionId])
 
@@ -243,7 +234,7 @@ export function SkillCreatorPage() {
       clearDiffs()
       clearQuotes()
     }
-    coEditSessionRef.current = sessionId
+    coEditSessionRef.current = sessionId ?? null
   }, [clearDiffs, clearQuotes, sessionId])
 
   useEffect(() => {

@@ -63,8 +63,14 @@ class SessionManager:
         *,
         user_id: str | None = None,
         model: str | None = None,
+        entry_type: str | None = None,
     ) -> tuple[SessionInfo, JsonlHistoryStore]:
-        info = self._index.create(session_id, intent, user_id=user_id)
+        info = self._index.create(
+            session_id,
+            intent,
+            user_id=user_id,
+            entry_type=entry_type,
+        )
         history = self.history_store(session_id)
         history.create_header(
             session_id=session_id,

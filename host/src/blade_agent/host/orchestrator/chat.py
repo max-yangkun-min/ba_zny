@@ -15,7 +15,7 @@ from blade_agent.core.runtime.loop import agent_loop
 from blade_agent.core.runtime.types import LLMRequestConfig, ToolCallContext
 
 from ..memory.store import MemoryStore, format_for_injection
-from ..sessions import SessionManager, SessionStatus
+from ..sessions import SessionManager, SessionStatus, is_skill_editor_entry_type
 from ..skills import SkillRegistry
 from ..tool_host import ToolRegistry
 from .plan_progress import PlanProgressTracker
@@ -154,6 +154,10 @@ class ChatOrchestrator:
         policy = self._session_manager.mode_manager.get_policy(mode)
 
         exclude_tools = set(policy.disallowed_tools or set())
+        if not is_skill_editor_entry_type(session_info.entry_type):
+            exclude_tools.update(
+                {"builtin:ListSessions", "builtin:GetSessionHistory"}
+            )
         if policy.allowed_tools is not None:
             allowed_runtime_tools = set(policy.allowed_tools)
             available_runtime_tools = set(
@@ -335,7 +339,17 @@ class ChatOrchestrator:
         session_dir: Any,
         tools: list[Any],
     ) -> PromptBuildResult:
-        del session_id
+        session_info = self._session_manager.index.get(session_id)
+        skill_editor_guidance_layer = None
+        if session_info is not None and is_skill_editor_entry_type(session_info.entry_type):
+            skill_editor_guidance = self._prompt_builder.build_skill_editor_guidance(
+                session_info.entry_type
+            )
+            skill_editor_guidance_layer = self._prompt_builder.layer(
+                "skill_editor_guidance",
+                skill_editor_guidance,
+            )
+
         memories_text = ""
         if self._memory_store is not None:
             memories = self._memory_store.list_recent(user_id=session_user_id)
@@ -363,6 +377,7 @@ class ChatOrchestrator:
             mode_constraint=self._prompt_builder.build_mode_constraint(mode),
             date_reminder=self._prompt_builder.build_date_reminder(),
             auto_search=self._prompt_builder.build_auto_search_prompt(remote_auto_search),
+            extra_layers=[skill_editor_guidance_layer],
         )
 
     def _build_llm_config(self, request: ChatRequest) -> LLMRequestConfig:

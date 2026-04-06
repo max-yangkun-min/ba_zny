@@ -11,6 +11,7 @@ export const SessionInfo = type({
   status: SessionStatus,
   created_at: "string",
   updated_at: "string",
+  "entry_type?": "string | null",
   "plan_summary?": "string | null",
 })
 export type SessionInfo = typeof SessionInfo.infer

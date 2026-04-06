@@ -1,7 +1,8 @@
 import { useConfigStore } from "@/stores/config-store"
 import { useAuthStore, useSessionStore } from "@agent/core"
-import { Lightbulb, Settings, X, Zap } from "lucide-react"
+import { Lightbulb, PenTool, Settings, X, Zap } from "lucide-react"
 import { useEffect, useState } from "react"
+import { Link } from "wouter"
 
 export function GlobalHeader() {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
@@ -63,6 +64,13 @@ export function GlobalHeader() {
           <span className="font-mono text-[11px] text-[hsl(var(--foreground))]">
             {user?.username || "未登录"}
           </span>
+          <Link
+            href="/studio/skills"
+            className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+          >
+            <PenTool size={12} />
+            编辑技能
+          </Link>
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}

@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
-from blade_agent.host.sessions import SessionInfo
+from blade_agent.host.sessions import SessionInfo, SkillEditorEntryType
 from blade_agent.server.deps import (
     get_current_user_id,
     get_current_user_id_with_query_token,
@@ -40,6 +40,7 @@ def _session_to_dict(session: SessionInfo) -> dict[str, Any]:
         "updated_at": session.updated_at,
         "plan_summary": session.plan_summary,
         "user_id": session.user_id,
+        "entry_type": session.entry_type,
     }
 
 
@@ -54,6 +55,7 @@ def _safe_unlink_file(path: Path) -> None:
 
 class CreateSessionRequest(BaseModel):
     intent: str = ""
+    entry_type: SkillEditorEntryType | None = None
 
 
 class RewindRequest(BaseModel):
@@ -113,9 +115,15 @@ def _get_owned_session(engine, session_id: str, user_id: str):
 
 
 @router.get("")
-def list_sessions(user_id: str = Depends(get_current_user_id)):
+def list_sessions(
+    entry_type_prefix: str | None = None,
+    user_id: str = Depends(get_current_user_id),
+):
     engine = get_engine()
-    sessions = engine.list_sessions(user_id=user_id)
+    sessions = engine.list_sessions(
+        user_id=user_id,
+        entry_type_prefix=entry_type_prefix or None,
+    )
     return [_session_to_dict(session) for session in sessions]
 
 
@@ -169,7 +177,11 @@ def create_session(
             raise HTTPException(500, "License无效  " + result.get("message", ""))
 
     engine = get_engine()
-    session_id = engine.create_session(body.intent, user_id=user_id)
+    session_id = engine.create_session(
+        body.intent,
+        user_id=user_id,
+        entry_type=body.entry_type or None,
+    )
     return {"session_id": session_id}
 
 
