@@ -162,7 +162,13 @@ class AgentSocket {
     })
     this._bindStoreHandlers()
     // Wire session changes to socket subscriptions
-    setOnSessionChange((sessionId) => this.subscribe(sessionId))
+    setOnSessionChange((sessionId) => {
+      if (sessionId) {
+        this.subscribe(sessionId)
+        return
+      }
+      this.unsubscribe()
+    })
     // Only connect if token is available
     if (useAuthStore.getState().token) {
       this.socket.connect()

@@ -1,12 +1,12 @@
 import { cn } from "@/lib/utils"
-import { useChatStore, useSession } from "@agent/core"
+import { useChatStore, useSession, useSessionStore } from "@agent/core"
 import { ChevronDown, ChevronRight, Loader2, Plus, Trash2 } from "lucide-react"
 import { useCallback, useEffect, useRef, useState } from "react"
+import { useLocation } from "wouter"
 import { StatusBadge } from "../common/StatusBadge"
 
 export function SessionDropdown() {
-  const { sessions, activeSessionId, loading, createSession, setActiveSession, deleteSession } =
-    useSession()
+  const { sessions, activeSessionId, loading, createSession, deleteSession } = useSession()
   const activeMessages = useChatStore((state) =>
     activeSessionId ? state.messages[activeSessionId] : undefined,
   )
@@ -18,6 +18,7 @@ export function SessionDropdown() {
   const [menuStyle, setMenuStyle] = useState<React.CSSProperties>({})
   const isCurrentSessionEmpty =
     activeSessionId != null && activeMessages !== undefined && activeMessages.length === 0
+  const [, navigate] = useLocation()
 
   const close = useCallback(() => setOpen(false), [])
 
@@ -53,22 +54,38 @@ export function SessionDropdown() {
     setCreating(true)
     close()
     try {
-      await createSession()
+      const sessionId = await createSession()
+      navigate(`/chat/${sessionId}`)
     } finally {
       setCreating(false)
     }
   }
 
   const handleSelectSession = (sessionId: string) => {
-    setActiveSession(sessionId)
     close()
+    if (sessionId === activeSessionId) {
+      return
+    }
+    navigate(`/chat/${sessionId}`)
   }
 
   const handleDeleteSession = async (event: React.MouseEvent, sessionId: string) => {
     event.stopPropagation()
     setDeletingId(sessionId)
+    const wasActive = sessionId === activeSessionId
     try {
       await deleteSession(sessionId)
+      if (!wasActive) {
+        return
+      }
+
+      const nextSessionId = useSessionStore.getState().activeSessionId
+      if (nextSessionId) {
+        navigate(`/chat/${nextSessionId}`, { replace: true })
+        return
+      }
+
+      navigate("/chat", { replace: true })
     } finally {
       setDeletingId(null)
     }

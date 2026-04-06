@@ -314,7 +314,7 @@ export function SkillCreatorPage() {
           <p className="text-lg font-medium mb-4">Missing session parameter</p>
           <button
             type="button"
-            onClick={() => setLocation("/")}
+            onClick={() => setLocation("/chat")}
             className="px-4 py-2 rounded bg-blue-500 text-white hover:bg-blue-600"
           >
             Back to home

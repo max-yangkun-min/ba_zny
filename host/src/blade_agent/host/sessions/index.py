@@ -155,26 +155,50 @@ class SessionIndex:
             ).fetchone()
         return None if row is None else self._row_to_info(row)
 
-    def list(
-        self,
+    @staticmethod
+    def _build_filters(
         user_id: str | None = None,
         entry_type_prefix: str | None = None,
-    ) -> list[SessionInfo]:
-        query = f"SELECT {self._SELECT_COLUMNS} FROM sessions"
-        params: list[str] = []
+    ) -> tuple[str, list[str]]:
         conditions: list[str] = []
+        params: list[str] = []
         if user_id is not None:
             conditions.append("user_id=?")
             params.append(user_id)
         if entry_type_prefix is not None:
             conditions.append("entry_type LIKE ?")
             params.append(f"{entry_type_prefix}%")
-        if conditions:
-            query += " WHERE " + " AND ".join(conditions)
+        where_clause = f" WHERE {' AND '.join(conditions)}" if conditions else ""
+        return where_clause, params
+
+    def list(
+        self,
+        user_id: str | None = None,
+        entry_type_prefix: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[SessionInfo]:
+        where_clause, filter_params = self._build_filters(user_id, entry_type_prefix)
+        query = f"SELECT {self._SELECT_COLUMNS} FROM sessions{where_clause}"
+        params: list[str | int] = list(filter_params)
         query += " ORDER BY created_at DESC"
+        if limit is not None:
+            query += " LIMIT ? OFFSET ?"
+            params.extend((limit, offset))
         with self._lock:
             rows = self._conn.execute(query, params).fetchall()
         return [self._row_to_info(row) for row in rows]
+
+    def count(
+        self,
+        user_id: str | None = None,
+        entry_type_prefix: str | None = None,
+    ) -> int:
+        where_clause, params = self._build_filters(user_id, entry_type_prefix)
+        query = f"SELECT COUNT(*) FROM sessions{where_clause}"
+        with self._lock:
+            row = self._conn.execute(query, params).fetchone()
+        return int(row[0]) if row is not None else 0
 
     def list_all(
         self,

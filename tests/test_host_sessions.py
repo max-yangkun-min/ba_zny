@@ -122,6 +122,22 @@ def test_session_index_list_filters_by_user_and_entry_type_prefix(tmp_path: Path
     assert [session.id for session in sessions] == ["skill-2", "skill-1"]
 
 
+def test_session_index_list_supports_pagination_and_count(tmp_path: Path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    index = SessionIndex(workspace)
+
+    index.create("session-1", "intent 1", user_id="user-1", entry_type="chat:default")
+    index.create("session-2", "intent 2", user_id="user-1", entry_type="chat:default")
+    index.create("session-3", "intent 3", user_id="user-1", entry_type="chat:default")
+    index.create("session-4", "intent 4", user_id="user-2", entry_type="chat:default")
+
+    sessions = index.list(user_id="user-1", limit=2, offset=1)
+
+    assert index.count(user_id="user-1") == 3
+    assert [session.id for session in sessions] == ["session-2", "session-1"]
+
+
 def test_engine_create_session_initializes_skill_data_for_skill_editor_entry_type(
     tmp_path: Path,
 ):

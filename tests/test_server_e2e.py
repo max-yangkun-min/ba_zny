@@ -235,6 +235,39 @@ async def test_create_session_rejects_unknown_entry_type(tmp_path: Path) -> None
         assert response.status_code == 422
 
 
+@pytest.mark.asyncio
+async def test_list_sessions_returns_paginated_payload(tmp_path: Path) -> None:
+    async with _run_server(tmp_path) as base_url:
+        token = await _register_user(base_url, username="list-sessions-user")
+        await _create_session(base_url, token, intent="会话 1")
+        await _create_session(base_url, token, intent="会话 2")
+        await _create_session(base_url, token, intent="会话 3")
+
+        async with httpx.AsyncClient(
+            base_url=base_url,
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=10,
+        ) as client:
+            response = await client.get("/api/sessions", params={"limit": 2, "offset": 1})
+
+        assert response.status_code == 200
+        payload = response.json()
+
+        assert payload["total"] == 3
+        assert payload["limit"] == 2
+        assert payload["offset"] == 1
+        assert [item["intent"] for item in payload["items"]] == ["会话 2", "会话 1"]
+
+        for item in payload["items"]:
+            assert isinstance(item["id"], str)
+            assert item["status"] == "created"
+            assert isinstance(item["created_at"], str)
+            assert isinstance(item["updated_at"], str)
+            assert item["plan_summary"] is None
+            assert isinstance(item["user_id"], str)
+            assert item["entry_type"] is None
+
+
 class _SocketCollector:
     def __init__(self) -> None:
         self.events: dict[str, list[dict[str, Any]]] = defaultdict(list)

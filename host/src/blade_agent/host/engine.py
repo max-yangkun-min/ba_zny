@@ -257,8 +257,23 @@ description: "{skill_description}"
         *,
         user_id: str | None = None,
         entry_type_prefix: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> list[SessionInfo]:
         return self._session_manager.index.list(
+            user_id=user_id,
+            entry_type_prefix=entry_type_prefix,
+            limit=limit,
+            offset=offset,
+        )
+
+    def count_sessions(
+        self,
+        *,
+        user_id: str | None = None,
+        entry_type_prefix: str | None = None,
+    ) -> int:
+        return self._session_manager.index.count(
             user_id=user_id,
             entry_type_prefix=entry_type_prefix,
         )

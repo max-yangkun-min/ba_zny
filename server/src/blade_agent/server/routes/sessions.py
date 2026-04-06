@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 from typing import Literal
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
@@ -117,14 +117,27 @@ def _get_owned_session(engine, session_id: str, user_id: str):
 @router.get("")
 def list_sessions(
     entry_type_prefix: str | None = None,
+    limit: int = Query(20, ge=1),
+    offset: int = Query(0, ge=0),
     user_id: str = Depends(get_current_user_id),
 ):
     engine = get_engine()
-    sessions = engine.list_sessions(
+    total = engine.count_sessions(
         user_id=user_id,
         entry_type_prefix=entry_type_prefix or None,
     )
-    return [_session_to_dict(session) for session in sessions]
+    sessions = engine.list_sessions(
+        user_id=user_id,
+        entry_type_prefix=entry_type_prefix or None,
+        limit=limit,
+        offset=offset,
+    )
+    return {
+        "items": [_session_to_dict(session) for session in sessions],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
 
 
 @router.get("/with-skill-data")

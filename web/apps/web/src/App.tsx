@@ -1,7 +1,7 @@
 import { useAuthStore } from "@agent/core"
 import type { ComponentType } from "react"
 import { Suspense, lazy } from "react"
-import { Route, Switch } from "wouter"
+import { Redirect, Route, Switch, useRoute } from "wouter"
 
 const params = new URLSearchParams(location.search)
 const isEmbed = params.get("mode") === "embed"
@@ -15,12 +15,19 @@ function lazyNamed<TModule extends Record<string, ComponentType<any>>, TName ext
   return lazy(async () => ({ default: (await loader())[name] }))
 }
 
-const AppShell = lazyNamed(() => import("./components/layout/AppShell"), "AppShell")
+const ChatRouteBridge = lazyNamed(
+  () => import("./components/layout/ChatRouteBridge"),
+  "ChatRouteBridge",
+)
 const ChatDevPage = lazyNamed(() => import("./pages/ChatDevPage"), "ChatDevPage")
 const EmbedView = lazyNamed(() => import("./pages/EmbedView"), "EmbedView")
+const HomePage = lazyNamed(() => import("./pages/HomePage"), "HomePage")
 const LicenseView = lazyNamed(() => import("./pages/LicenseView"), "LicenseView")
 const LoginPage = lazyNamed(() => import("./pages/LoginPage"), "LoginPage")
-const StudioPage = lazyNamed(() => import("./pages/StudioPage"), "StudioPage")
+const SkillsPage = lazyNamed(
+  () => import("./components/studio/skills/SkillsPage"),
+  "SkillsPage",
+)
 const PlanDevPage = lazyNamed(() => import("./pages/PlanDevPage"), "PlanDevPage")
 const ShipAttackPage = lazyNamed(() => import("./pages/ShipAttackPage"), "ShipAttackPage")
 const SkillCreatorPage = lazyNamed(() => import("./pages/SkillCreatorPage"), "SkillCreatorPage")
@@ -32,9 +39,8 @@ export function App() {
       <Switch>
         <Route path="/plan-dev" component={PlanDevPage} />
         <Route path="/chat-dev" component={ChatDevPage} />
-        <Route path="/studio" component={StudioPage} />
         <Route path="/studio/skill-editor/:id" component={SkillCreatorPage} />
-        <Route path="/studio/:rest*" component={StudioPage} />
+        <Route path="/studio/skill-editor" component={SkillsPage} />
         <Route>{() => <MainApp />}</Route>
       </Switch>
     </Suspense>
@@ -57,9 +63,24 @@ function MainApp() {
       <Route path="/ship-attack" component={ShipAttackPage} />
       <Route path="/skill_test" component={SkillTestPage} />
       <Route path="/license" component={LicenseView} />
-      <Route component={AppShell} />
+      <Route path="/chat/:sessionId" component={ChatSessionRoute} />
+      <Route path="/chat" component={HomePage} />
+      <Route>
+        <Redirect to="/chat" />
+      </Route>
     </Switch>
   )
+}
+
+function ChatSessionRoute() {
+  const [matched, params] = useRoute("/chat/:sessionId")
+  const sessionId = matched ? params?.sessionId : null
+
+  if (!sessionId) {
+    return <Redirect to="/chat" />
+  }
+
+  return <ChatRouteBridge sessionId={sessionId} />
 }
 
 function AppLoading() {

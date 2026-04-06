@@ -32,7 +32,7 @@ export { useSkills } from "./hooks/use-skills"
 export { useAgents, useDataSources, useKnowledgeBases, useToolProviders } from "./hooks/use-registry"
 // Utilities
 export { cn } from "./lib/utils"
-export { groupMessagesByLoop, getTextContent } from "./lib/chat"
+export { buildMessageContent, groupMessagesByLoop, getTextContent } from "./lib/chat"
 export { normalizeCodeLanguage, useHighlightedCodeHtml } from "./lib/code-highlight"
 export { MarkdownContent } from "./components/markdown/MarkdownContent"
 export { CardCodeBlock } from "./components/card/CardCodeBlock"

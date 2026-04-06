@@ -5,6 +5,7 @@ This file provides guidance to AI coding agents when working with code in this r
 ## 项目状态
 
 本项目尚未发布，开发时不需要考虑任何向后兼容，始终选择最优雅的方案。
+本产品的目标用户是财务、法务、市场、产品经理等非技术人员。UI 设计、功能命名、提示文案等一律使用业务语言，避免技术术语和开发者视角的表述。
 
 ### 当前优先级（2026-03-12 周）
 

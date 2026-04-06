@@ -9,6 +9,10 @@ import { useTaskStore } from "./task-store"
 export type SessionMode = "planning" | "executing"
 const DEFAULT_SESSION_MODE: SessionMode = "executing"
 
+type QueryClientLike = {
+  invalidateQueries: (options: { queryKey: readonly unknown[] }) => Promise<unknown>
+}
+
 interface SessionState {
   sessions: SessionInfo[]
   activeSessionId: string | null
@@ -24,6 +28,7 @@ interface SessionState {
   registerCreatedSession: (session: SessionInfo, mode?: SessionMode) => void
   isFreshSession: (sessionId: string) => boolean
   setActiveSession: (id: string) => void
+  clearActiveSession: () => void
   deleteSession: (id: string) => Promise<void>
   updateSessionStatus: (sessionId: string, status: SessionStatus) => void
   updateSessionIntent: (sessionId: string, intent: string) => void
@@ -36,9 +41,15 @@ interface SessionState {
 }
 
 // agentSocket will be set after socket init -- see socket.ts
-let onSessionChange: ((sessionId: string) => void) | null = null
-export function setOnSessionChange(fn: (sessionId: string) => void) {
+let onSessionChange: ((sessionId: string | null) => void) | null = null
+export function setOnSessionChange(fn: (sessionId: string | null) => void) {
   onSessionChange = fn
+}
+
+function invalidateHomeSidebarSessions() {
+  const queryClient = (globalThis as { __agentQueryClient?: QueryClientLike }).__agentQueryClient
+  if (!queryClient) return
+  void queryClient.invalidateQueries({ queryKey: ["sessions", "home-sidebar"] })
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -114,6 +125,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
     set({ loading: true })
     const sessions = await sessionsApi.listSessions()
     set({ sessions, loading: false })
+    invalidateHomeSidebarSessions()
   },
 
   createSession: async (intent) => {
@@ -127,6 +139,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       updated_at: now,
     })
     get().setActiveSession(session_id)
+    invalidateHomeSidebarSessions()
     get()
       .fetchSessions()
       .catch(() => {})
@@ -179,17 +192,27 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
     })
   },
 
+  clearActiveSession: () => {
+    set({ activeSessionId: null })
+    onSessionChange?.(null)
+  },
+
   deleteSession: async (id) => {
     await sessionsApi.deleteSession(id)
+    invalidateHomeSidebarSessions()
     const wasActive = get().activeSessionId === id
     await get().fetchSessions()
-    if (wasActive) {
-      const nextId = get().sessions[0]?.id ?? null
-      set({ activeSessionId: nextId })
-      if (nextId) {
-        get().setActiveSession(nextId)
-      }
+    if (!wasActive) {
+      return
     }
+
+    const nextId = get().sessions[0]?.id ?? null
+    if (nextId) {
+      get().setActiveSession(nextId)
+      return
+    }
+
+    get().clearActiveSession()
   },
 
   updateSessionStatus: (sessionId, status) => {
@@ -274,6 +297,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       draftAppends: {},
       _freshSessions: new Set(),
     })
+    invalidateHomeSidebarSessions()
   },
 }))
 

@@ -2,16 +2,19 @@ import type { SessionInfo } from "@agent/core"
 import { useSession } from "@agent/core"
 import { Plus } from "lucide-react"
 import { useState } from "react"
+import { useLocation } from "wouter"
 import { SessionListItem } from "./SessionListItem"
 
 export function SessionList({ sessions }: { sessions: SessionInfo[] }) {
-  const { createSession, activeSessionId, setActiveSession } = useSession()
+  const { createSession, activeSessionId } = useSession()
   const [error, setError] = useState<string | null>(null)
+  const [, navigate] = useLocation()
 
   const handleCreateSession = async () => {
     setError(null)
     try {
-      await createSession()
+      const sessionId = await createSession()
+      navigate(`/chat/${sessionId}`)
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       setError(`创建对话失败: ${message}`)
@@ -41,7 +44,7 @@ export function SessionList({ sessions }: { sessions: SessionInfo[] }) {
             key={session.id}
             session={session}
             active={session.id === activeSessionId}
-            onClick={() => setActiveSession(session.id)}
+            onClick={() => navigate(`/chat/${session.id}`)}
           />
         ))}
       </div>

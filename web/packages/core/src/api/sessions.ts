@@ -13,13 +13,55 @@ export interface CheckpointNode {
   timestamp: string
 }
 
-export async function listSessions(entry_type_prefix?: string): Promise<SessionInfo[]> {
+export interface PaginatedSessionsResult {
+  items: SessionInfo[]
+  total: number
+  limit: number
+  offset: number
+}
+
+interface ListSessionsPageParams {
+  limit: number
+  offset: number
+  entry_type_prefix?: string
+}
+
+async function fetchSessionsPage({
+  limit,
+  offset,
+  entry_type_prefix,
+}: ListSessionsPageParams): Promise<PaginatedSessionsResult> {
   const searchParams = new URLSearchParams()
+  searchParams.set("limit", String(limit))
+  searchParams.set("offset", String(offset))
   if (entry_type_prefix) {
     searchParams.set("entry_type_prefix", entry_type_prefix)
   }
-  const query = searchParams.toString()
-  return apiFetch(query ? `/api/sessions?${query}` : "/api/sessions")
+  return apiFetch(`/api/sessions?${searchParams.toString()}`)
+}
+
+export async function listSessions(entry_type_prefix?: string): Promise<SessionInfo[]> {
+  const pageSize = 100
+  const sessions: SessionInfo[] = []
+  let offset = 0
+
+  while (true) {
+    const page = await fetchSessionsPage({ limit: pageSize, offset, entry_type_prefix })
+    sessions.push(...page.items)
+
+    if (sessions.length >= page.total || page.items.length === 0) {
+      return sessions
+    }
+
+    offset += page.items.length
+  }
+}
+
+export async function listSessionsPaginated(params: {
+  limit: number
+  offset: number
+}): Promise<PaginatedSessionsResult> {
+  return fetchSessionsPage(params)
 }
 
 export interface SkillDevSession {
