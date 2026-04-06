@@ -83,6 +83,7 @@ class ChatOrchestrator:
         plan_progress_profile: Any | None = None,
         background_task_drainer: Callable[[str], Callable[[], list[dict[str, Any]]] | None] | None = None,
         on_bg_complete: Callable[[str, dict[str, Any]], None] | None = None,
+        set_plan_tracker: Callable[[str, Any | None], None] | None = None,
     ) -> None:
         self._llm = llm
         self._session_manager = session_manager
@@ -96,6 +97,7 @@ class ChatOrchestrator:
         self._plan_progress_profile = plan_progress_profile
         self._background_task_drainer = background_task_drainer
         self._on_bg_complete = on_bg_complete
+        self._set_plan_tracker = set_plan_tracker
         self._running_tasks: dict[str, asyncio.Task[ChatResult]] = {}
 
     @property
@@ -231,11 +233,16 @@ class ChatOrchestrator:
                 current_branch_tip_ref=current_branch_tip_ref,
             )
 
-        self._session_manager.index.update_status(request.session_id, SessionStatus.RUNNING)
-        emit(handler, "chat:start", request.session_id, message=self._message_preview(request.message))
-
         started = time.monotonic()
+        tracker_registered = False
         try:
+            if self._set_plan_tracker is not None:
+                self._set_plan_tracker(request.session_id, plan_progress_tracker)
+                tracker_registered = True
+
+            self._session_manager.index.update_status(request.session_id, SessionStatus.RUNNING)
+            emit(handler, "chat:start", request.session_id, message=self._message_preview(request.message))
+
             loop_result = await agent_loop(
                 llm=self._llm,
                 llm_config=llm_config,
@@ -291,6 +298,9 @@ class ChatOrchestrator:
                 duration_ms=duration_ms,
             )
             raise
+        finally:
+            if tracker_registered and self._set_plan_tracker is not None:
+                self._set_plan_tracker(request.session_id, None)
 
         duration_ms = int((time.monotonic() - started) * 1000)
         paused = loop_result.pause_tool is not None

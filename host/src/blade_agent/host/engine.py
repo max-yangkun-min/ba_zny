@@ -21,8 +21,8 @@ from blade_agent.core.protocols.execution import (
 )
 from blade_agent.core.protocols.history import CheckpointGranularity
 from blade_agent.core.protocols.llm import LLMClient as LLMClientProtocol
-from blade_agent.core.runtime.types import ToolResult
 from blade_agent.core.protocols.tool_host import ToolApproval
+from blade_agent.core.runtime.types import ToolResult
 
 from ._engine_helpers import (
     extract_message_text,
@@ -121,6 +121,7 @@ class Engine:
                 session_id=session_id,
             ),
         )
+        self._plan_trackers: dict[str, Any] = {}
         self._tool_registry = tool_registry or ToolRegistry()
         if tool_registry is None:
             self._register_builtin_providers(self._execution_runtime)
@@ -150,6 +151,7 @@ class Engine:
             plan_progress_profile=config.fast_profile(),
             background_task_drainer=self._build_background_task_drainer(),
             on_bg_complete=self._on_background_task_completed,
+            set_plan_tracker=self.set_plan_tracker,
         )
         self._projection_builder_factory = lambda: ProjectionBuilder(self.display_name_for_tool)
 
@@ -187,6 +189,15 @@ class Engine:
     def set_event_handler(self, event_handler: EventHandler | None) -> None:
         self._event_handler = event_handler
         self._chat_orchestrator.set_event_handler(event_handler)
+
+    def _get_plan_tracker(self, session_id: str) -> Any | None:
+        return self._plan_trackers.get(session_id)
+
+    def set_plan_tracker(self, session_id: str, tracker: Any | None) -> None:
+        if tracker is None:
+            self._plan_trackers.pop(session_id, None)
+            return
+        self._plan_trackers[session_id] = tracker
 
     def create_session(
         self,
@@ -254,6 +265,7 @@ description: "{skill_description}"
 
     def delete_session(self, session_id: str) -> bool:
         self._chat_orchestrator.stop(session_id)
+        self._plan_trackers.pop(session_id, None)
         self._pending_session_titles.pop(session_id, None)
         self._pending_memory_extractions.pop(session_id, None)
         wakeup_task = self._background_wakeup_tasks.pop(session_id, None)
@@ -730,6 +742,7 @@ description: "{skill_description}"
             ForkToolProvider(
                 self._spawn_fork_agent,
                 tool_registry=self._tool_registry,
+                get_plan_tracker=self._get_plan_tracker,
             )
         )
 

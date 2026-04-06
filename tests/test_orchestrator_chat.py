@@ -564,6 +564,63 @@ async def test_chat_orchestrator_passes_plan_progress_tracker_in_executing_mode(
 
 
 @pytest.mark.asyncio
+async def test_chat_orchestrator_clears_plan_tracker_on_pre_loop_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    callbacks: list[tuple[str, Any | None]] = []
+
+    class _FakeTracker:
+        def __init__(
+            self,
+            plan_yaml_path: Path,
+            profile: Any,
+            event_handler: Any,
+            session_id: str,
+            history_store: Any | None = None,
+        ) -> None:
+            del plan_yaml_path, profile, event_handler, history_store
+            self.session_id = session_id
+
+    class _FailingIndex(_RecordingIndex):
+        def update_status(
+            self,
+            session_id: str,
+            status: SessionStatus,
+            *,
+            plan_summary: str | None = None,
+        ) -> None:
+            del session_id, status, plan_summary
+            raise RuntimeError("status failed")
+
+    monkeypatch.setattr("blade_agent.host.orchestrator.chat.PlanProgressTracker", _FakeTracker)
+
+    session_manager = _RecordingSessionManager(tmp_path)
+    session_manager.index = _FailingIndex(_SessionInfo(id="session-1"))
+    (session_manager.session_dir("session-1") / "PLAN.yaml").write_text(
+        "title: x\nobjective: y\nsteps: []\n",
+        encoding="utf-8",
+    )
+    orchestrator = ChatOrchestrator(
+        llm=_StubLLM(),
+        session_manager=session_manager,
+        tool_registry=_RecordingToolRegistry(),
+        prompt_builder=_RecordingPromptBuilder(),
+        skill_registry=_RecordingSkillRegistry(),
+        memory_store=_RecordingMemoryStore(),
+        plan_progress_profile=SimpleNamespace(model="fast-model"),
+        set_plan_tracker=lambda session_id, tracker: callbacks.append((session_id, tracker)),
+    )
+
+    with pytest.raises(RuntimeError, match="status failed"):
+        await orchestrator.chat(ChatRequest(session_id="session-1", message="hello"))
+
+    assert callbacks[0][0] == "session-1"
+    assert isinstance(callbacks[0][1], _FakeTracker)
+    assert callbacks[1] == ("session-1", None)
+
+
+@pytest.mark.asyncio
 async def test_chat_orchestrator_passes_planning_mode_into_tool_context(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -757,6 +814,30 @@ async def test_engine_assembles_services_and_delegates_chat(
         "fork",
         "skill",
     }
+
+
+def test_engine_plan_trackers_are_scoped_per_session(tmp_path: Path) -> None:
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_StubLLM(),
+    )
+    session_id_1 = engine.create_session("intent-1")
+    session_id_2 = engine.create_session("intent-2")
+    tracker_1 = object()
+    tracker_2 = object()
+
+    engine.set_plan_tracker(session_id_1, tracker_1)
+    engine.set_plan_tracker(session_id_2, tracker_2)
+
+    assert engine._get_plan_tracker(session_id_1) is tracker_1
+    assert engine._get_plan_tracker(session_id_2) is tracker_2
+
+    engine.set_plan_tracker(session_id_1, None)
+
+    assert engine._get_plan_tracker(session_id_1) is None
+    assert engine._get_plan_tracker(session_id_2) is tracker_2
 
 
 @pytest.mark.asyncio

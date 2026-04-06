@@ -19,6 +19,7 @@ class ForkRequest:
     skill_id: str | None
     context: ToolCallContext
     tool_registry: ToolRegistry | None
+    plan_progress_tracker: Any | None = None
 
 
 SpawnAgentFn = Callable[[ForkRequest], Awaitable[ToolResult] | ToolResult | str]
@@ -32,11 +33,13 @@ class ForkToolProvider:
         spawn_agent: SpawnAgentFn,
         *,
         tool_registry: ToolRegistry | None = None,
+        get_plan_tracker: Callable[[str], Any | None] | None = None,
         include_providers: set[str] | None = None,
         exclude_tools: set[str] | None = None,
     ) -> None:
         self._spawn_agent = spawn_agent
         self._tool_registry = tool_registry
+        self._get_plan_tracker = get_plan_tracker
         self._include_providers = set(include_providers) if include_providers else None
         self._exclude_tools = set(exclude_tools or set())
 
@@ -95,6 +98,11 @@ class ForkToolProvider:
             skill_id=None if skill_id in (None, "") else str(skill_id),
             context=context,
             tool_registry=self._child_registry(),
+            plan_progress_tracker=(
+                self._get_plan_tracker(context.session_id)
+                if self._get_plan_tracker is not None
+                else None
+            ),
         )
         result = self._spawn_agent(request)
         if inspect.isawaitable(result):

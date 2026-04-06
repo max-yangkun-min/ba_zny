@@ -368,10 +368,10 @@ class FileToolProvider:
                 return _json_error("old_string 参数必填")
             if not expected_checksum:
                 return _json_error("expected_checksum 参数必填")
-            resolved_path = _resolve_path(file_path, context.cwd)
+            resolved_path = Path(_resolve_path(file_path, context.cwd))
 
             try:
-                current = await self._file_system.read_file(resolved_path)
+                current = await self._file_system.read_file(str(resolved_path))
             except Exception as exc:
                 return _json_error(str(exc))
             if current.checksum != expected_checksum:
@@ -388,10 +388,43 @@ class FileToolProvider:
                 return _json_error(f"old_string 匹配了 {matches} 处，请补充更多上下文")
 
             try:
-                result = await self._file_system.edit_file(resolved_path, old_string, new_string)
-                updated = await self._file_system.read_file(resolved_path)
+                result = await self._file_system.edit_file(str(resolved_path), old_string, new_string)
+                updated = await self._file_system.read_file(str(resolved_path))
             except Exception as exc:
                 return _json_error(str(exc))
+
+            if context.mode == "planning" and resolved_path.name == "PLAN.yaml":
+                from blade_agent.host.orchestrator.tasks import (
+                    _check_no_circular_refs,
+                    validate_plan_yaml,
+                )
+
+                async def _rollback_plan_edit(message: str) -> ToolResult:
+                    try:
+                        await self._file_system.write_file(str(resolved_path), current.content)
+                    except Exception as rollback_exc:
+                        return _json_error(f"{message}\n回滚失败: {rollback_exc}")
+                    return _json_error(f"{message}\n已回滚本次编辑。")
+
+                try:
+                    data = yaml.safe_load(updated.content)
+                except yaml.YAMLError as exc:
+                    return await _rollback_plan_edit(
+                        f"PLAN.yaml YAML 语法不合法: {exc}"
+                    )
+
+                try:
+                    _check_no_circular_refs(data)
+                except ValueError as exc:
+                    return await _rollback_plan_edit(str(exc))
+
+                errors = validate_plan_yaml(data)
+                if errors:
+                    return await _rollback_plan_edit(
+                        "PLAN.yaml 校验失败:\n- "
+                        + "\n- ".join(errors)
+                    )
+
             return ToolResult(
                 output=(
                     f"已更新 {Path(result.path).name}。"

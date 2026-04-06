@@ -1,5 +1,6 @@
-"""Tests for plan progress helper functions and trigger logic."""
+"""Tests for plan progress helper functions and tracker behavior."""
 
+import asyncio
 import os
 import subprocess
 import sys
@@ -113,45 +114,6 @@ class TestValidatePlanYamlStatus:
         assert validate_plan_yaml(data) == []
 
 
-class TestPlanProgressTrackerShouldTrigger:
-    def _make_tracker(self, plan_path: Path) -> PlanProgressTracker:
-        return PlanProgressTracker(plan_yaml_path=plan_path, profile=None, event_handler=None, session_id="session-1")  # type: ignore[arg-type]
-
-    def test_should_trigger_priority_tools(self, tmp_path: Path):
-        plan_path = tmp_path / "PLAN.yaml"
-        plan_path.write_text("title: x\nobjective: y\nsteps: []", encoding="utf-8")
-        tracker = self._make_tracker(plan_path)
-
-        assert tracker.should_trigger("RunSkillTool") is True
-        assert tracker.should_trigger("Agent") is True
-        assert tracker.should_trigger("Write") is True
-
-    def test_should_trigger_read_tool_every_three(self, tmp_path: Path):
-        plan_path = tmp_path / "PLAN.yaml"
-        plan_path.write_text("title: x\nobjective: y\nsteps: []", encoding="utf-8")
-        tracker = self._make_tracker(plan_path)
-
-        assert tracker.should_trigger("Read") is False
-        assert tracker.should_trigger("Read") is False
-        assert tracker.should_trigger("Read") is True
-
-    def test_should_trigger_returns_false_when_plan_file_missing(self, tmp_path: Path):
-        tracker = self._make_tracker(tmp_path / "PLAN.yaml")
-        assert tracker.should_trigger("RunSkillTool") is False
-
-    def test_should_trigger_resets_counter_after_trigger(self, tmp_path: Path):
-        plan_path = tmp_path / "PLAN.yaml"
-        plan_path.write_text("title: x\nobjective: y\nsteps: []", encoding="utf-8")
-        tracker = self._make_tracker(plan_path)
-
-        assert tracker.should_trigger("Read") is False
-        assert tracker.should_trigger("Read") is False
-        assert tracker.should_trigger("Read") is True
-        assert tracker.should_trigger("Read") is False
-        assert tracker.should_trigger("Read") is False
-        assert tracker.should_trigger("Read") is True
-
-
 def test_plan_progress_module_imports_from_host_package() -> None:
     repo_root = Path(__file__).resolve().parents[1]
     env = os.environ.copy()
@@ -242,13 +204,30 @@ class _RecordingHistoryStore:
         return str(len(self.entries))
 
 
-@pytest.mark.asyncio
-async def test_plan_progress_tracker_persists_plan_status_and_emits_task_updates(
+def _tracker_conversation(*messages: str) -> list[dict[str, str]]:
+    conversation = [{"role": "system", "content": "system prompt"}]
+    conversation.extend({"role": "assistant", "content": message} for message in messages)
+    return conversation
+
+
+async def _wait_until(predicate, *, timeout: float = 1.0) -> None:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while not predicate():
+        if loop.time() >= deadline:
+            raise AssertionError("timed out waiting for condition")
+        await asyncio.sleep(0.01)
+
+
+async def _make_started_tracker(
     tmp_path: Path,
-) -> None:
+    *,
+    plan_text: str | None = None,
+) -> tuple[PlanProgressTracker, Path, _CollectingHandler, _RecordingHistoryStore]:
     plan_path = tmp_path / "PLAN.yaml"
     plan_path.write_text(
-        "title: demo\nobjective: ship it\nsteps:\n  - id: '1'\n    label: first step\n",
+        plan_text
+        or "title: demo\nobjective: ship it\nsteps:\n  - id: '1'\n    label: first step\n",
         encoding="utf-8",
     )
     handler = _CollectingHandler()
@@ -260,36 +239,358 @@ async def test_plan_progress_tracker_persists_plan_status_and_emits_task_updates
         session_id="session-1",
         history_store=history,
     )
+    tracker.start()
+    await asyncio.sleep(0)
+    return tracker, plan_path, handler, history
 
-    async def _fake_call_llm(user_content: str) -> dict[str, object]:
-        del user_content
+
+@pytest.mark.asyncio
+async def test_plan_progress_tracker_persists_plan_status_and_emits_task_updates(
+    tmp_path: Path,
+) -> None:
+    tracker, _, handler, history = await _make_started_tracker(tmp_path)
+
+    async def _fake_call_llm(
+        tracker_prompt: str, conversation: list[dict[str, object]]
+    ) -> dict[str, object]:
+        del tracker_prompt, conversation
         return {"updates": [{"id": "1", "status": "running"}]}
 
     tracker._call_llm = _fake_call_llm  # type: ignore[method-assign]
 
-    await tracker.update_status("Write", {"file_path": "PLAN.yaml"}, "ok")
+    try:
+        tracker.schedule_update(
+            _tracker_conversation("wrote PLAN.yaml"),
+            loop_name="root",
+            trigger_tool="Write",
+        )
+        await _wait_until(lambda: len(history.entries) == 1)
 
-    assert len(history.entries) == 1
-    assert history.entries[0]["kind"] == "plan_status"
-    assert history.entries[0]["loop_name"] == "root"
-    assert history.entries[0]["data"]["statuses"] == {"1": "running"}
-    assert history.entries[0]["data"]["plan_yaml"] == (
+        assert history.entries[0]["kind"] == "plan_status"
+        assert history.entries[0]["loop_name"] == "root"
+        assert history.entries[0]["data"]["statuses"] == {"1": "running"}
+        assert history.entries[0]["data"]["trigger_tool"] == "Write"
+        assert history.entries[0]["data"]["source_loop"] == "root"
+        assert history.entries[0]["data"]["plan_yaml"] == (
+            "title: demo\n"
+            "objective: ship it\n"
+            "steps:\n"
+            "- id: '1'\n"
+            "  label: first step\n"
+            "  status: running\n"
+        )
+        assert [event.type for event in handler.events] == ["plan:status:update", "task:updated"]
+        assert handler.events[1].payload["tasks"] == [
+            {
+                "id": "1",
+                "goal": "first step",
+                "skills": [],
+                "depends_on": [],
+                "status": "in_progress",
+                "result_summary": "",
+                "number": "1",
+            }
+        ]
+    finally:
+        await tracker.finalize(conversation=_tracker_conversation("done"))
+
+
+def test_validate_plan_yaml_valid_done_when() -> None:
+    data = {
+        "title": "title",
+        "objective": "objective",
+        "steps": [
+            {
+                "label": "leaf",
+                "done_when": ["condition 1", "condition 2"],
+            }
+        ],
+    }
+
+    assert validate_plan_yaml(data) == []
+
+
+def test_validate_plan_yaml_invalid_done_when_type() -> None:
+    data = {
+        "title": "title",
+        "objective": "objective",
+        "steps": [{"label": "leaf", "done_when": "condition"}],
+    }
+
+    errors = validate_plan_yaml(data)
+
+    assert any("done_when 必须是字符串列表" in error for error in errors)
+
+
+def test_validate_plan_yaml_invalid_done_when_empty_item() -> None:
+    data = {
+        "title": "title",
+        "objective": "objective",
+        "steps": [{"label": "leaf", "done_when": ["condition", "  "]}],
+    }
+
+    errors = validate_plan_yaml(data)
+
+    assert any("done_when[2] 不能为空" in error for error in errors)
+
+
+@pytest.mark.asyncio
+async def test_valid_transition_pending_to_running(tmp_path: Path) -> None:
+    tracker, _, _, _ = await _make_started_tracker(tmp_path)
+
+    try:
+        plan_data = {"steps": [{"id": "1", "label": "step", "status": "pending"}]}
+
+        applied = tracker._apply_updates(plan_data, {"1": "running"})
+
+        assert applied == {"1": "running"}
+        assert plan_data["steps"][0]["status"] == "running"
+    finally:
+        await tracker.finalize(conversation=_tracker_conversation("done"))
+
+
+@pytest.mark.asyncio
+async def test_valid_transition_running_to_done(tmp_path: Path) -> None:
+    tracker, _, _, _ = await _make_started_tracker(tmp_path)
+
+    try:
+        plan_data = {"steps": [{"id": "1", "label": "step", "status": "running"}]}
+
+        applied = tracker._apply_updates(plan_data, {"1": "done"})
+
+        assert applied == {"1": "done"}
+        assert plan_data["steps"][0]["status"] == "done"
+    finally:
+        await tracker.finalize(conversation=_tracker_conversation("done"))
+
+
+@pytest.mark.asyncio
+async def test_invalid_transition_done_to_pending(tmp_path: Path) -> None:
+    tracker, _, _, _ = await _make_started_tracker(tmp_path)
+
+    try:
+        plan_data = {"steps": [{"id": "1", "label": "step", "status": "done"}]}
+
+        applied = tracker._apply_updates(plan_data, {"1": "pending"})
+
+        assert applied == {}
+        assert plan_data["steps"][0]["status"] == "done"
+    finally:
+        await tracker.finalize(conversation=_tracker_conversation("done"))
+
+
+@pytest.mark.asyncio
+async def test_valid_transition_done_to_running(tmp_path: Path) -> None:
+    tracker, _, _, _ = await _make_started_tracker(tmp_path)
+
+    try:
+        plan_data = {"steps": [{"id": "1", "label": "step", "status": "done"}]}
+
+        applied = tracker._apply_updates(plan_data, {"1": "running"})
+
+        assert applied == {"1": "running"}
+        assert plan_data["steps"][0]["status"] == "running"
+    finally:
+        await tracker.finalize(conversation=_tracker_conversation("done"))
+
+
+@pytest.mark.asyncio
+async def test_valid_transition_failed_to_running(tmp_path: Path) -> None:
+    tracker, _, _, _ = await _make_started_tracker(tmp_path)
+
+    try:
+        plan_data = {"steps": [{"id": "1", "label": "step", "status": "failed"}]}
+
+        applied = tracker._apply_updates(plan_data, {"1": "running"})
+
+        assert applied == {"1": "running"}
+        assert plan_data["steps"][0]["status"] == "running"
+    finally:
+        await tracker.finalize(conversation=_tracker_conversation("done"))
+
+
+@pytest.mark.asyncio
+async def test_propagate_parent_done_all_children_done(tmp_path: Path) -> None:
+    tracker, _, _, _ = await _make_started_tracker(tmp_path)
+
+    try:
+        plan_data = {
+            "steps": [
+                {
+                    "id": "1",
+                    "label": "parent",
+                    "status": "running",
+                    "children": [
+                        {"id": "1.1", "label": "child 1", "status": "done"},
+                        {"id": "1.2", "label": "child 2", "status": "running"},
+                    ],
+                }
+            ]
+        }
+
+        applied = tracker._apply_updates(plan_data, {"1.2": "done"})
+
+        assert applied == {"1.2": "done", "1": "done"}
+        assert plan_data["steps"][0]["status"] == "done"
+    finally:
+        await tracker.finalize(conversation=_tracker_conversation("done"))
+
+
+@pytest.mark.asyncio
+async def test_propagate_parent_done_skips_parent_with_done_when(tmp_path: Path) -> None:
+    tracker, _, _, _ = await _make_started_tracker(tmp_path)
+
+    try:
+        plan_data = {
+            "steps": [
+                {
+                    "id": "1",
+                    "label": "parent",
+                    "status": "running",
+                    "done_when": ["manual verification"],
+                    "children": [
+                        {"id": "1.1", "label": "child 1", "status": "done"},
+                        {"id": "1.2", "label": "child 2", "status": "running"},
+                    ],
+                }
+            ]
+        }
+
+        applied = tracker._apply_updates(plan_data, {"1.2": "done"})
+
+        assert applied == {"1.2": "done"}
+        assert plan_data["steps"][0]["status"] == "running"
+    finally:
+        await tracker.finalize(conversation=_tracker_conversation("done"))
+
+
+@pytest.mark.asyncio
+async def test_burst_merge_same_loop(tmp_path: Path) -> None:
+    tracker, _, _, _ = await _make_started_tracker(tmp_path)
+    processed: list[tuple[str, str, list[dict[str, object]]]] = []
+    processed_event = asyncio.Event()
+
+    async def _fake_process(request) -> None:
+        processed.append((request.loop_name, request.trigger_tool, request.conversation))
+        processed_event.set()
+
+    tracker._process = _fake_process  # type: ignore[method-assign]
+
+    try:
+        tracker.schedule_update(_tracker_conversation("first"), loop_name="root", trigger_tool="Write")
+        tracker.schedule_update(_tracker_conversation("second"), loop_name="root", trigger_tool="Edit")
+        tracker.schedule_update(_tracker_conversation("third"), loop_name="root", trigger_tool="RunSkillTool")
+
+        await asyncio.wait_for(processed_event.wait(), timeout=1)
+
+        assert processed == [
+            ("root", "RunSkillTool", _tracker_conversation("third")),
+        ]
+    finally:
+        await tracker.finalize(conversation=_tracker_conversation("done"))
+
+
+@pytest.mark.asyncio
+async def test_burst_no_merge_different_loop(tmp_path: Path) -> None:
+    tracker, _, _, _ = await _make_started_tracker(tmp_path)
+    processed: list[tuple[str, str]] = []
+
+    async def _fake_process(request) -> None:
+        processed.append((request.loop_name, request.trigger_tool))
+
+    tracker._process = _fake_process  # type: ignore[method-assign]
+
+    try:
+        tracker.schedule_update(_tracker_conversation("root update"), loop_name="root", trigger_tool="Write")
+        tracker.schedule_update(
+            _tracker_conversation("worker update"),
+            loop_name="worker-1",
+            trigger_tool="RunSkillTool",
+        )
+
+        await _wait_until(lambda: len(processed) == 2)
+
+        assert processed == [("root", "Write"), ("worker-1", "RunSkillTool")]
+    finally:
+        await tracker.finalize(conversation=_tracker_conversation("done"))
+
+
+@pytest.mark.asyncio
+async def test_finalize_receives_conversation(tmp_path: Path) -> None:
+    tracker, _, _, _ = await _make_started_tracker(tmp_path)
+    llm_calls: list[list[dict[str, object]]] = []
+
+    async def _fake_call_llm(
+        tracker_prompt: str, conversation: list[dict[str, object]]
+    ) -> dict[str, object]:
+        del tracker_prompt
+        llm_calls.append(conversation)
+        return {}
+
+    tracker._call_llm = _fake_call_llm  # type: ignore[method-assign]
+
+    queued_conversation = _tracker_conversation("queued update")
+    final_conversation = _tracker_conversation("final conversation")
+
+    tracker.schedule_update(queued_conversation, loop_name="root", trigger_tool="Write")
+    await _wait_until(lambda: len(llm_calls) == 1)
+    await tracker.finalize(conversation=final_conversation)
+
+    assert llm_calls[0] == queued_conversation
+    assert llm_calls[1] == [
+        *final_conversation,
+        {
+            "role": "user",
+            "content": "智能体已完成本轮对话。请做最终状态判断。",
+        },
+    ]
+
+
+@pytest.mark.asyncio
+async def test_process_reloads_latest_plan_before_writing(tmp_path: Path) -> None:
+    original_plan = (
         "title: demo\n"
         "objective: ship it\n"
         "steps:\n"
-        "- id: '1'\n"
-        "  label: first step\n"
-        "  status: running\n"
+        "  - id: '1'\n"
+        "    label: first step\n"
     )
-    assert [event.type for event in handler.events] == ["plan:status:update", "task:updated"]
-    assert handler.events[1].payload["tasks"] == [
-        {
-            "id": "1",
-            "goal": "first step",
-            "skills": [],
-            "depends_on": [],
-            "status": "in_progress",
-            "result_summary": "",
-            "number": "1",
-        }
-    ]
+    tracker, plan_path, _, history = await _make_started_tracker(
+        tmp_path,
+        plan_text=original_plan,
+    )
+    llm_started = asyncio.Event()
+    allow_llm_finish = asyncio.Event()
+
+    async def _fake_call_llm(
+        tracker_prompt: str, conversation: list[dict[str, object]]
+    ) -> dict[str, object]:
+        del tracker_prompt, conversation
+        llm_started.set()
+        await allow_llm_finish.wait()
+        return {"updates": [{"id": "1", "status": "running"}]}
+
+    tracker._call_llm = _fake_call_llm  # type: ignore[method-assign]
+
+    try:
+        tracker.schedule_update(
+            _tracker_conversation("wrote source file"),
+            loop_name="root",
+            trigger_tool="Write",
+        )
+        await asyncio.wait_for(llm_started.wait(), timeout=1)
+
+        plan_path.write_text(
+            original_plan + "notes:\n  - keep me\n",
+            encoding="utf-8",
+        )
+
+        allow_llm_finish.set()
+        await _wait_until(lambda: len(history.entries) == 1)
+
+        updated_plan = plan_path.read_text(encoding="utf-8")
+        assert "status: running" in updated_plan
+        assert "notes:\n- keep me\n" in updated_plan
+    finally:
+        allow_llm_finish.set()
+        await tracker.finalize(conversation=_tracker_conversation("done"))

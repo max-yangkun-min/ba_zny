@@ -202,6 +202,7 @@ async def spawn_fork_agent(
                 on_background_task_completed=request.context.on_background_task_completed,
             ),
             event_handler=handler,
+            plan_progress_tracker=request.plan_progress_tracker,
         )
         return ToolResult(output=result.output)
     except Exception as exc:

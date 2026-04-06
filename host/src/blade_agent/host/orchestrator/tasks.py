@@ -55,6 +55,17 @@ def _validate_non_empty_string(
     return stripped
 
 
+def _validate_non_empty_string_list(
+    value: Any, field_name: str, errors: list[str], prefix: str = ""
+) -> None:
+    path = f"{prefix}{field_name}"
+    if not isinstance(value, list):
+        errors.append(f"{path} 必须是字符串列表")
+        return
+    for index, item in enumerate(value, start=1):
+        _validate_non_empty_string(item, "", errors, f"{path}[{index}]")
+
+
 def _validate_step_list(
     steps: Any, errors: list[str], prefix: str, require_non_empty: bool
 ) -> None:
@@ -78,6 +89,12 @@ def _validate_step_list(
         skill = step.get("skill")
         if skill is not None:
             _validate_non_empty_string(skill, "skill", errors, f"{step_prefix}.")
+
+        done_when = step.get("done_when")
+        if done_when is not None:
+            _validate_non_empty_string_list(
+                done_when, "done_when", errors, f"{step_prefix}."
+            )
 
         children = step.get("children")
         if "children" in step and not isinstance(children, list):

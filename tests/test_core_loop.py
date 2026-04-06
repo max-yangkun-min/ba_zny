@@ -95,19 +95,22 @@ class _StaticApproval:
 
 class _PlanTracker:
     def __init__(self) -> None:
-        self.should_trigger_calls: list[str] = []
-        self.scheduled: list[tuple[str, dict[str, Any], Any]] = []
+        self.scheduled: list[dict[str, Any]] = []
         self.finalized = False
+        self.finalize_conversation: list[dict[str, Any]] | None = None
 
-    def should_trigger(self, tool_name: str) -> bool:
-        self.should_trigger_calls.append(tool_name)
-        return True
+    def schedule_update(
+        self,
+        conversation: list[dict[str, Any]],
+        *,
+        loop_name: str = "root",
+        trigger_tool: str = "",
+    ) -> None:
+        self.scheduled.append({"loop_name": loop_name, "trigger_tool": trigger_tool})
 
-    def schedule_update(self, tool_name: str, tool_input: dict[str, Any], tool_result: Any) -> None:
-        self.scheduled.append((tool_name, dict(tool_input), tool_result))
-
-    async def finalize(self) -> None:
+    async def finalize(self, *, conversation: list[dict[str, Any]]) -> None:
         self.finalized = True
+        self.finalize_conversation = list(conversation)
 
 
 def _tool_call(name: str, arguments: dict[str, Any], tool_call_id: str = "tool-1") -> dict[str, Any]:
@@ -290,7 +293,11 @@ async def test_agent_loop_updates_and_finalizes_plan_progress_tracker() -> None:
             {"role": "assistant", "content": "done"},
         ]
     )
-    caller = _ToolCaller(lambda _tool_name, _arguments: ToolResult(output="ok"))
+    caller = _ToolCaller(
+        lambda _tool_name, _arguments: ToolResult(
+            output="ok", metadata={"workspace_changed": True}
+        )
+    )
     tracker = _PlanTracker()
 
     result = await agent_loop(
@@ -306,9 +313,10 @@ async def test_agent_loop_updates_and_finalizes_plan_progress_tracker() -> None:
     )
 
     assert result.output == "done"
-    assert tracker.should_trigger_calls == ["Write"]
-    assert tracker.scheduled == [("Write", {"path": "notes.txt"}, "ok")]
+    assert len(tracker.scheduled) == 1
+    assert tracker.scheduled[0]["trigger_tool"] == "file_ops:Write"
     assert tracker.finalized is True
+    assert tracker.finalize_conversation is not None
 
 
 @pytest.mark.asyncio

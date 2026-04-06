@@ -139,6 +139,45 @@ class LocalPathFileSystem(FakeFileSystem):
         return WriteResult(chars_written=len(content), path=path)
 
 
+class PlanEditFileSystem(FakeFileSystem):
+    def __init__(self, content: str) -> None:
+        super().__init__()
+        self.content = content
+        self.checksum = "plan-sum-1"
+
+    async def read_file(
+        self,
+        path: str,
+        *,
+        offset: int = 0,
+        limit: int | None = None,
+    ) -> ReadResult:
+        self.read_calls.append((path, offset, limit))
+        if Path(path).name == "PLAN.yaml":
+            return ReadResult(
+                self.content,
+                self.checksum,
+                len(self.content.splitlines()),
+            )
+        return await super().read_file(path, offset=offset, limit=limit)
+
+    async def write_file(self, path: str, content: str) -> WriteResult:
+        self.write_calls.append((path, content))
+        if Path(path).name == "PLAN.yaml":
+            self.content = content
+            self.checksum = f"plan-sum-{len(self.write_calls) + 1}"
+            return WriteResult(chars_written=len(content), path=path)
+        return await super().write_file(path, content)
+
+    async def edit_file(self, path: str, old: str, new: str) -> EditResult:
+        self.edit_calls.append((path, old, new))
+        if Path(path).name == "PLAN.yaml":
+            self.content = self.content.replace(old, new, 1)
+            self.checksum = "plan-sum-2"
+            return EditResult(path=path)
+        return await super().edit_file(path, old, new)
+
+
 class FakeSkillRunner:
     def __init__(self) -> None:
         self.calls: list[tuple[Path, str, dict[str, Any], dict[str, Any] | None]] = []
@@ -445,6 +484,31 @@ async def test_file_tool_provider_rejects_invalid_plan_yaml_in_planning_mode(tmp
 
 
 @pytest.mark.asyncio
+async def test_file_tool_provider_rolls_back_invalid_plan_yaml_edit_in_planning_mode(
+    tmp_path: Path,
+) -> None:
+    original = "title: demo\nobjective: ship it\nsteps:\n  - label: first step\n"
+    file_system = PlanEditFileSystem(original)
+    provider = FileToolProvider(file_system)
+
+    result = await provider.call_tool(
+        "Edit",
+        {
+            "file_path": "PLAN.yaml",
+            "old_string": "objective: ship it",
+            "new_string": "objective: ",
+            "expected_checksum": "plan-sum-1",
+        },
+        context=_context(tmp_path, mode="planning"),
+    )
+
+    assert result.is_error is True
+    assert "已回滚本次编辑" in json.loads(result.output)["error"]
+    assert file_system.content == original
+    assert file_system.write_calls == [(str((tmp_path / "PLAN.yaml").resolve()), original)]
+
+
+@pytest.mark.asyncio
 async def test_skill_tool_provider_lists_and_runs_skill_tools(tmp_path: Path) -> None:
     builtin_dir = tmp_path / "skills"
     _write_skill(builtin_dir, "demo", "demo")
@@ -715,3 +779,26 @@ async def test_fork_tool_provider_passes_subset_registry() -> None:
 
     assert result.output == "child done"
     assert captured[0].description == "执行子任务"
+
+
+@pytest.mark.asyncio
+async def test_fork_tool_provider_looks_up_plan_tracker_by_session() -> None:
+    captured: list[ForkRequest] = []
+    trackers = {"s1": object(), "s2": object()}
+
+    async def spawn(request: ForkRequest) -> ToolResult:
+        captured.append(request)
+        return ToolResult(output="child done")
+
+    fork_provider = ForkToolProvider(
+        spawn,
+        get_plan_tracker=lambda session_id: trackers.get(session_id),
+    )
+
+    await fork_provider.call_tool(
+        "Agent",
+        {"description": "执行子任务", "prompt": "分析日志"},
+        context=_context(Path.cwd()),
+    )
+
+    assert captured[0].plan_progress_tracker is trackers["s1"]

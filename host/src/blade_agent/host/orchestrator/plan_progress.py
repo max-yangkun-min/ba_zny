@@ -6,6 +6,7 @@ import asyncio
 import importlib
 import json
 import logging
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
@@ -20,34 +21,6 @@ from .tasks import plan_data_to_tasks
 PlanTrackerClientFactory = Callable[[Any], LLMClient]
 
 logger = logging.getLogger(__name__)
-
-PLAN_TRACKER_SYSTEM_PROMPT = """
-你是 plan 进度追踪器。根据工具执行结果，判断 plan 中哪些 step 的状态发生了变化。
-
-状态定义：
-- pending: 尚未开始
-- running: 正在进行中（有相关操作但未完成）
-- done: 已完成
-- failed: 执行失败
-
-判断规则：
-- 只报告状态发生变化的 step，无变化则传空数组
-- 一个 step 的所有子 step 都 done 时，父 step 也应标记为 done
-- 如果工具执行失败且与某个 step 直接相关，标记该 step 为 failed
-- running 表示有相关操作在进行但尚未完成（如文件创建了一半、API 只实现了部分端点）
-
-调用 update_plan_status 工具返回你的判断。
-""".strip()
-
-PLAN_TRACKER_FINALIZE_PROMPT = """
-当前 Plan：
-{plan_yaml}
-
-智能体已完成本轮对话。请根据当前状态做最终判断：
-- running 状态的 step 如果实际已完成，更新为 done
-- 如果所有子 step 已完成，父 step 也应标记为 done
-调用 update_plan_status 工具返回。
-""".strip()
 
 PLAN_STATUS_TOOL = ToolSpec(
     name="update_plan_status",
@@ -80,12 +53,23 @@ PLAN_STATUS_TOOL = ToolSpec(
 )
 
 _VALID_STATUSES = {"pending", "running", "done", "failed"}
+_VALID_TRANSITIONS: dict[str, set[str]] = {
+    "pending": {"running", "done", "failed"},
+    "running": {"done", "failed"},
+    "done": {"running"},
+    "failed": {"running"},
+}
+
+
+@dataclass(slots=True)
+class _UpdateRequest:
+    conversation: list[dict[str, Any]]
+    loop_name: str
+    trigger_tool: str
 
 
 class PlanProgressTracker:
-    """Track and persist plan step status updates from tool execution outcomes."""
-
-    PRIORITY_TOOLS = {"RunSkillTool", "Agent", "Write", "Edit"}
+    """Track and persist plan step status updates from conversation snapshots."""
 
     def __init__(
         self,
@@ -103,33 +87,216 @@ class PlanProgressTracker:
         self._session_id = session_id
         self._llm_factory = llm_factory
         self._history_store = history_store
-        self._other_tool_counter = 0
-        self._lock = asyncio.Lock()
-        self._pending_task: asyncio.Task | None = None
+        self._queue: asyncio.Queue[_UpdateRequest | None] = asyncio.Queue()
+        self._worker_task: asyncio.Task[None] | None = None
+        self._file_lock = asyncio.Lock()
+        self._closed = False
 
-    def should_trigger(self, tool_name: str) -> bool:
-        if not self._plan_yaml_path.exists():
-            return False
-        if tool_name in self.PRIORITY_TOOLS:
-            return True
-        self._other_tool_counter += 1
-        if self._other_tool_counter >= 3:
-            self._other_tool_counter = 0
-            return True
-        return False
+    def start(self) -> None:
+        if self._worker_task is None:
+            self._worker_task = asyncio.create_task(self._worker())
+
+    def schedule_update(
+        self,
+        conversation: list[dict[str, Any]],
+        *,
+        loop_name: str = "root",
+        trigger_tool: str = "",
+    ) -> None:
+        if self._closed:
+            logger.warning(
+                "plan progress update ignored after finalize: source_loop=%s trigger_tool=%s",
+                loop_name,
+                trigger_tool,
+            )
+            return
+        self.start()
+        self._queue.put_nowait(
+            _UpdateRequest(
+                conversation=list(conversation),
+                loop_name=loop_name,
+                trigger_tool=trigger_tool,
+            )
+        )
+
+    async def finalize(self, *, conversation: list[dict[str, Any]]) -> None:
+        if not self._closed:
+            self._closed = True
+            if self._worker_task is not None:
+                self._queue.put_nowait(None)
+        if self._worker_task is not None:
+            await self._worker_task
+        await self._final_pass(conversation)
+
+    async def _worker(self) -> None:
+        marker = object()
+        while True:
+            request = await self._queue.get()
+            if request is None:
+                return
+
+            latest = request
+            while True:
+                try:
+                    next_request: _UpdateRequest | None | object = self._queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    next_request = marker
+
+                if next_request is marker:
+                    await self._process_safely(latest)
+                    break
+
+                if next_request is None:
+                    await self._process_safely(latest)
+                    return
+
+                if next_request.loop_name == latest.loop_name:
+                    latest = next_request
+                    continue
+
+                await self._process_safely(latest)
+                latest = next_request
+
+    async def _process_safely(self, request: _UpdateRequest) -> None:
+        try:
+            await self._process(request)
+        except Exception:
+            logger.warning("plan progress update failed", exc_info=True)
+
+    async def _process(self, request: _UpdateRequest) -> None:
+        plan_data, plan_text = self._read_plan()
+        if not isinstance(plan_data, dict):
+            return
+
+        tracker_prompt = self._build_tracker_prompt(
+            plan_text,
+            is_sub_agent=request.loop_name != "root",
+            loop_name=request.loop_name,
+        )
+        updates_payload = await self._call_llm(tracker_prompt, request.conversation)
+        updates = self._parse_updates(updates_payload)
+        if not updates:
+            return
+
+        async with self._file_lock:
+            latest_plan_data, _ = self._read_plan()
+            if not isinstance(latest_plan_data, dict):
+                return
+
+            applied = self._apply_updates(latest_plan_data, updates)
+            if not applied:
+                return
+
+            self._write_plan_atomic(latest_plan_data)
+            self._persist_status_update(
+                applied,
+                latest_plan_data,
+                trigger_tool=request.trigger_tool,
+                source_loop=request.loop_name,
+            )
+            self._emit_status_update(applied, latest_plan_data)
+
+    async def _final_pass(self, conversation: list[dict[str, Any]]) -> None:
+        try:
+            plan_data, plan_text = self._read_plan()
+            if not isinstance(plan_data, dict):
+                return
+
+            tracker_prompt = self._build_tracker_prompt(
+                plan_text,
+                is_sub_agent=False,
+                loop_name="root",
+            )
+            final_conversation = [
+                *list(conversation),
+                {
+                    "role": "user",
+                    "content": "智能体已完成本轮对话。请做最终状态判断。",
+                },
+            ]
+            updates_payload = await self._call_llm(tracker_prompt, final_conversation)
+            updates = self._parse_updates(updates_payload)
+            if not updates:
+                return
+
+            async with self._file_lock:
+                latest_plan_data, _ = self._read_plan()
+                if not isinstance(latest_plan_data, dict):
+                    return
+
+                applied = self._apply_updates(latest_plan_data, updates)
+                if not applied:
+                    return
+
+                self._write_plan_atomic(latest_plan_data)
+                self._persist_status_update(
+                    applied,
+                    latest_plan_data,
+                    trigger_tool="finalize",
+                    source_loop="root",
+                )
+                self._emit_status_update(applied, latest_plan_data)
+        except Exception:
+            logger.warning("plan progress finalize failed", exc_info=True)
+
+    def _build_tracker_prompt(
+        self,
+        plan_text: str,
+        is_sub_agent: bool,
+        loop_name: str,
+    ) -> str:
+        prompt = f"""
+你是 plan 进度追踪器。请结合完整对话上下文，判断 PLAN.yaml 中哪些 step 的状态发生了变化。
+
+当前完整 PLAN.yaml（包含 done_when 验收标准）：
+```yaml
+{plan_text}
+```
+
+状态定义：
+- pending: 尚未开始
+- running: 正在进行中（有明确推进但尚未满足完成条件）
+- done: 已完成
+- failed: 执行失败，且和该 step 直接相关
+
+判断规则：
+- 只报告状态发生变化的 step，无变化时返回空数组
+- 有 done_when 的 step 必须所有条件满足才能标记为 done；只满足部分条件时最多标记为 running
+- 无 done_when 的 step 可以根据对话中的实际进展综合判断
+- 不要因为提到某个 step、讨论计划、或描述意图就标记为 done
+- 如果一个 step 明确遇到失败且与其任务直接相关，可以标记为 failed
+- 父 step 可能由子 step 聚合自动完成，不要仅因为父 step 被提到就修改它
+
+调用 update_plan_status 工具返回判断。
+""".strip()
+        if is_sub_agent:
+            prompt = (
+                f"{prompt}\n\n"
+                f"这是子智能体（{loop_name}）的对话。子智能体通常只负责 plan 中的部分 step。"
+                "请只判断与子智能体当前任务直接相关的 step 状态，不要更新与其任务无关的 step。"
+            )
+        return prompt
 
     async def _call_llm(
         self,
-        user_content: str,
+        tracker_prompt: str,
+        conversation: list[dict[str, Any]],
     ) -> dict[str, Any]:
         if self._profile is None:
             return {}
         llm = self._build_llm_client()
         if llm is None:
             return {}
+
+        history = list(conversation[1:])[-40:] if len(conversation) > 1 else []
+        history = self._clip_tool_content(history)
         messages = [
-            {"role": "system", "content": PLAN_TRACKER_SYSTEM_PROMPT},
-            {"role": "user", "content": user_content},
+            {"role": "system", "content": tracker_prompt},
+            *history,
+            {
+                "role": "user",
+                "content": "根据以上对话进展，判断 plan 中哪些 step 的状态发生了变化。",
+            },
         ]
         result = await llm.complete(
             messages,
@@ -152,7 +319,11 @@ class PlanProgressTracker:
         arguments = tool_call.get("function", {}).get("arguments", "")
         if not arguments:
             return {}
-        return json.loads(arguments)
+        try:
+            return json.loads(arguments)
+        except json.JSONDecodeError:
+            logger.warning("plan progress tracker returned invalid tool arguments")
+            return {}
 
     def _build_llm_client(self) -> LLMClient | None:
         if self._llm_factory is not None:
@@ -171,68 +342,6 @@ class PlanProgressTracker:
             )
             return None
         return OpenAICompatLLMClient(self._profile)
-
-    async def update_status(self, tool_name: str, tool_input: Any, tool_result: Any) -> None:
-        try:
-            async with self._lock:
-                plan_data, plan_text = self._read_plan()
-                if not isinstance(plan_data, dict):
-                    return
-
-                tool_input_text = self._to_text(tool_input)[:500]
-                tool_result_text = self._to_text(tool_result)[:2000]
-                user_content = (
-                    f"当前 Plan：\n{plan_text}\n\n"
-                    f"刚执行的工具：{tool_name}\n"
-                    f"工具参数：{tool_input_text}\n"
-                    f"工具结果：{tool_result_text}"
-                )
-                updates_payload = await self._call_llm(user_content)
-                updates = self._parse_updates(updates_payload)
-                if not updates:
-                    return
-
-                applied = self._apply_updates(plan_data, updates)
-                if not applied:
-                    return
-
-                self._write_plan_atomic(plan_data)
-                self._persist_status_update(applied, plan_data)
-                self._emit_status_update(applied, plan_data)
-        except Exception:
-            logger.warning("plan progress update failed", exc_info=True)
-
-    async def finalize(self) -> None:
-        if self._pending_task and not self._pending_task.done():
-            await self._pending_task
-
-        try:
-            async with self._lock:
-                plan_data, plan_text = self._read_plan()
-                if not isinstance(plan_data, dict):
-                    return
-
-                updates_payload = await self._call_llm(
-                    PLAN_TRACKER_FINALIZE_PROMPT.format(plan_yaml=plan_text),
-                )
-                updates = self._parse_updates(updates_payload)
-                if not updates:
-                    return
-
-                applied = self._apply_updates(plan_data, updates)
-                if not applied:
-                    return
-
-                self._write_plan_atomic(plan_data)
-                self._persist_status_update(applied, plan_data)
-                self._emit_status_update(applied, plan_data)
-        except Exception:
-            logger.warning("plan progress finalize failed", exc_info=True)
-
-    def schedule_update(self, tool_name: str, tool_input: Any, tool_result: Any) -> None:
-        self._pending_task = asyncio.create_task(
-            self.update_status(tool_name, tool_input, tool_result)
-        )
 
     def _read_plan(self) -> tuple[dict[str, Any] | None, str]:
         if not self._plan_yaml_path.exists():
@@ -253,6 +362,30 @@ class PlanProgressTracker:
                 sort_keys=False,
             )
         tmp_path.replace(self._plan_yaml_path)
+
+    @staticmethod
+    def _clip_tool_content(
+        messages: list[dict[str, Any]],
+        max_content_len: int = 2000,
+    ) -> list[dict[str, Any]]:
+        """Truncate tool message and assistant tool_calls arguments to avoid exceeding LLM context limits."""
+        result: list[dict[str, Any]] = []
+        for msg in messages:
+            if msg.get("role") == "tool":
+                content = msg.get("content", "")
+                if isinstance(content, str) and len(content) > max_content_len:
+                    msg = {**msg, "content": content[:max_content_len] + "\n...(truncated)"}
+            elif msg.get("role") == "assistant" and msg.get("tool_calls"):
+                clipped_calls = []
+                for tc in msg["tool_calls"]:
+                    func = tc.get("function", {})
+                    args = func.get("arguments", "")
+                    if isinstance(args, str) and len(args) > max_content_len:
+                        tc = {**tc, "function": {**func, "arguments": args[:max_content_len] + "...(truncated)"}}
+                    clipped_calls.append(tc)
+                msg = {**msg, "tool_calls": clipped_calls}
+            result.append(msg)
+        return result
 
     @staticmethod
     def _to_text(value: Any) -> str:
@@ -279,10 +412,13 @@ class PlanProgressTracker:
         return updates
 
     def _apply_updates(
-        self, plan_data: dict[str, Any], updates: dict[str, str]
+        self,
+        plan_data: dict[str, Any],
+        updates: dict[str, str],
     ) -> dict[str, str]:
         if not isinstance(plan_data.get("steps"), list):
             return {}
+
         steps = self._index_steps(plan_data["steps"], {})
         applied: dict[str, str] = {}
         for step_id, status in updates.items():
@@ -290,11 +426,68 @@ class PlanProgressTracker:
             if step is None:
                 logger.warning("plan progress update skipped: missing step id=%s", step_id)
                 continue
-            if step.get("status") == status:
+
+            current = step.get("status")
+            if not isinstance(current, str) or current not in _VALID_STATUSES:
+                current = "pending"
+
+            if current == status:
                 continue
+
+            allowed = _VALID_TRANSITIONS.get(current, set())
+            if status not in allowed:
+                logger.warning(
+                    "plan progress transition ignored: id=%s %s -> %s",
+                    step_id,
+                    current,
+                    status,
+                )
+                continue
+
+            if current == "done" and status == "running":
+                logger.warning(
+                    "plan progress transition reverted: id=%s done -> running",
+                    step_id,
+                )
+
             step["status"] = status
             applied[step_id] = status
+
+        self._propagate_parent_done(plan_data["steps"], applied)
         return applied
+
+    def _propagate_parent_done(
+        self,
+        steps: list[Any],
+        applied: dict[str, str],
+    ) -> None:
+        for step in steps:
+            if not isinstance(step, dict):
+                continue
+
+            children = step.get("children")
+            if not isinstance(children, list) or not children:
+                continue
+
+            self._propagate_parent_done(children, applied)
+            valid_children = [child for child in children if isinstance(child, dict)]
+            if not valid_children:
+                continue
+            all_done = all(child.get("status") == "done" for child in valid_children)
+            if all_done:
+                # Promote parent to done (skip if parent has its own done_when)
+                if step.get("status") != "done" and not step.get("done_when"):
+                    step["status"] = "done"
+                    step_id = step.get("id")
+                    if isinstance(step_id, str):
+                        applied[step_id] = "done"
+            else:
+                # Demote parent from done if any child is no longer done
+                if step.get("status") == "done" and not step.get("done_when"):
+                    step["status"] = "running"
+                    step_id = step.get("id")
+                    if isinstance(step_id, str):
+                        applied[step_id] = "running"
 
     def _emit_status_update(
         self, statuses: dict[str, str], plan_data: dict[str, Any]
@@ -319,7 +512,12 @@ class PlanProgressTracker:
         )
 
     def _persist_status_update(
-        self, statuses: dict[str, str], plan_data: dict[str, Any]
+        self,
+        statuses: dict[str, str],
+        plan_data: dict[str, Any],
+        *,
+        trigger_tool: str,
+        source_loop: str,
     ) -> None:
         if self._history_store is None:
             return
@@ -335,6 +533,8 @@ class PlanProgressTracker:
                 "data": {
                     "plan_yaml": updated_plan_text,
                     "statuses": dict(statuses),
+                    "trigger_tool": trigger_tool,
+                    "source_loop": source_loop,
                 },
             }
         )

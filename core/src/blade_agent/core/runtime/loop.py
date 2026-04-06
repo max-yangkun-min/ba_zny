@@ -396,23 +396,22 @@ async def agent_loop(
                                     is_error=tool_result.is_error,
                                     metadata=tool_result.metadata,
                                 )
-                        tracker_tool_name = (resolved_tool_name or llm_tool_name).split(":", 1)[-1]
-                        if (
-                            plan_progress_tracker is not None
-                            and plan_progress_tracker.should_trigger(tracker_tool_name)
-                        ):
-                            plan_progress_tracker.schedule_update(
-                                tracker_tool_name,
-                                exec_arguments,
-                                tool_result.output,
-                            )
-
                 tool_message = {
                     "role": "tool",
                     "tool_call_id": tool_call_id,
                     "content": tool_result.output,
                 }
                 _append_entry(conversation, tool_message, on_entry)
+                if (
+                    plan_progress_tracker is not None
+                    and tool_result.metadata
+                    and tool_result.metadata.get("workspace_changed") is True
+                ):
+                    plan_progress_tracker.schedule_update(
+                        conversation=list(conversation),
+                        loop_name=context.loop_name,
+                        trigger_tool=resolved_tool_name or llm_tool_name,
+                    )
                 emit(
                     handler,
                     "tool:result:done",
@@ -456,5 +455,5 @@ async def agent_loop(
             finish_reason="max_turns",
         )
     finally:
-        if plan_progress_tracker is not None:
-            await plan_progress_tracker.finalize()
+        if plan_progress_tracker is not None and context.loop_name == "root":
+            await plan_progress_tracker.finalize(conversation=list(conversation))
