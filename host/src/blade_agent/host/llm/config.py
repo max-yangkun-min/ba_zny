@@ -154,9 +154,6 @@ class EngineConfig(BaseSettings):
     )
 
     def create_profile(self) -> LLMProfile:
-        headers: dict[str, str] = {}
-        if self.helicone_api_key:
-            headers["Helicone-Auth"] = f"Bearer {self.helicone_api_key}"
         provider_list = [
             provider.strip()
             for provider in self.provider_order.split(",")
@@ -169,7 +166,7 @@ class EngineConfig(BaseSettings):
             model=self.model,
             api_base=self.base_url,
             api_key=self.api_key,
-            extra_headers=headers,
+            extra_headers={},
             drop_params=self.drop_params,
             provider_order=provider_list,
             enable_thinking=self.enable_thinking,

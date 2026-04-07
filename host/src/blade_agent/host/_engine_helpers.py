@@ -14,8 +14,10 @@ from typing import Any
 
 from blade_agent.core.events import EventHandler, emit
 from blade_agent.core.protocols.llm import LLMClient as LLMClientProtocol
+from blade_agent.core.protocols.tracing import TracingProvider
 from blade_agent.core.runtime.loop import agent_loop
 from blade_agent.core.runtime.types import LLMRequestConfig, ToolCallContext, ToolResult
+from blade_agent.core.tracing import build_trace_headers, extract_trace_context
 
 from .orchestrator.prompt import DEFAULT_BASE_PROMPT
 
@@ -92,6 +94,8 @@ async def maybe_generate_session_title(
     profile: Any,
     first_user_input: str,
     first_assistant_output: str,
+    *,
+    trace_context: dict[str, str] | None = None,
 ) -> str | None:
     fallback_title = fallback_session_title(first_user_input)
     prompt = (
@@ -102,13 +106,20 @@ async def maybe_generate_session_title(
         "请生成标题。"
     )
 
+    config = LLMRequestConfig(model=profile.model, enable_thinking=False)
+    trace_session_id, chat_run_id, _ = extract_trace_context(trace_context)
+    if trace_session_id and chat_run_id:
+        config = config.with_extra_headers(
+            build_trace_headers(trace_session_id, chat_run_id, "meta:title")
+        )
+
     try:
         response = await llm.complete(
             [
                 {"role": "system", "content": _SESSION_TITLE_SYSTEM_PROMPT},
                 {"role": "user", "content": prompt},
             ],
-            config=LLMRequestConfig(model=profile.model, enable_thinking=False),
+            config=config,
         )
     except Exception:
         return fallback_title
@@ -132,6 +143,7 @@ async def spawn_fork_agent(
     prompt_builder: Any,
     llm: LLMClientProtocol,
     event_handler: EventHandler | None,
+    tracing_provider: TracingProvider | None = None,
 ) -> ToolResult:
     """Run a fork agent loop — extracted from Engine for file-size reasons."""
     if request.tool_registry is None:
@@ -180,12 +192,19 @@ async def spawn_fork_agent(
 
     ok = True
     error: str | None = None
+    _, parent_chat_run_id, _ = extract_trace_context(request.context.trace_context)
+    child_trace_context = (
+        build_trace_headers(session_id, parent_chat_run_id, loop_name)
+        if parent_chat_run_id
+        else None
+    )
     try:
         result = await agent_loop(
             llm=llm,
             llm_config=LLMRequestConfig(
                 model=session_config.model,
                 enable_thinking=session_config.enable_thinking,
+                extra_headers=child_trace_context,
             ),
             system_prompt=prompt.system_prompt,
             history=[*llm_history, {"role": "user", "content": request.prompt}],
@@ -196,6 +215,7 @@ async def spawn_fork_agent(
                 session_id=session_id,
                 loop_name=loop_name,
                 cwd=request.context.cwd,
+                trace_context=child_trace_context,
                 event_handler=handler,
                 mode=request.context.mode,
                 drain_background_tasks=request.context.drain_background_tasks,
@@ -203,6 +223,7 @@ async def spawn_fork_agent(
             ),
             event_handler=handler,
             plan_progress_tracker=request.plan_progress_tracker,
+            tracing_provider=tracing_provider,
         )
         return ToolResult(output=result.output)
     except Exception as exc:

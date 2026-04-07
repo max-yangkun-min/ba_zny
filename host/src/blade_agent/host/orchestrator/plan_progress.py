@@ -15,6 +15,7 @@ import yaml
 from blade_agent.core.events import EventHandler, emit
 from blade_agent.core.protocols.llm import LLMClient
 from blade_agent.core.runtime.types import LLMRequestConfig, ToolSpec
+from blade_agent.core.tracing import build_trace_headers, extract_trace_context
 
 from .tasks import plan_data_to_tasks
 
@@ -80,6 +81,7 @@ class PlanProgressTracker:
         *,
         llm_factory: PlanTrackerClientFactory | None = None,
         history_store: Any | None = None,
+        trace_context: dict[str, str] | None = None,
     ) -> None:
         self._plan_yaml_path = plan_yaml_path
         self._profile = profile
@@ -87,6 +89,7 @@ class PlanProgressTracker:
         self._session_id = session_id
         self._llm_factory = llm_factory
         self._history_store = history_store
+        self._trace_context = dict(trace_context or {})
         self._queue: asyncio.Queue[_UpdateRequest | None] = asyncio.Queue()
         self._worker_task: asyncio.Task[None] | None = None
         self._file_lock = asyncio.Lock()
@@ -173,7 +176,11 @@ class PlanProgressTracker:
             is_sub_agent=request.loop_name != "root",
             loop_name=request.loop_name,
         )
-        updates_payload = await self._call_llm(tracker_prompt, request.conversation)
+        updates_payload = await self._call_llm(
+            tracker_prompt,
+            request.conversation,
+            loop_name=request.loop_name,
+        )
         updates = self._parse_updates(updates_payload)
         if not updates:
             return
@@ -214,7 +221,11 @@ class PlanProgressTracker:
                     "content": "智能体已完成本轮对话。请做最终状态判断。",
                 },
             ]
-            updates_payload = await self._call_llm(tracker_prompt, final_conversation)
+            updates_payload = await self._call_llm(
+                tracker_prompt,
+                final_conversation,
+                loop_name="root",
+            )
             updates = self._parse_updates(updates_payload)
             if not updates:
                 return
@@ -281,6 +292,8 @@ class PlanProgressTracker:
         self,
         tracker_prompt: str,
         conversation: list[dict[str, Any]],
+        *,
+        loop_name: str = "root",
     ) -> dict[str, Any]:
         if self._profile is None:
             return {}
@@ -298,6 +311,12 @@ class PlanProgressTracker:
                 "content": "根据以上对话进展，判断 plan 中哪些 step 的状态发生了变化。",
             },
         ]
+        config = LLMRequestConfig(model=self._profile.model)
+        _, chat_run_id, _ = extract_trace_context(self._trace_context)
+        if chat_run_id:
+            config = config.with_extra_headers(
+                build_trace_headers(self._session_id, chat_run_id, loop_name)
+            )
         result = await llm.complete(
             messages,
             tools=[
@@ -310,7 +329,7 @@ class PlanProgressTracker:
                     },
                 }
             ],
-            config=LLMRequestConfig(model=self._profile.model),
+            config=config,
         )
         tool_calls = result.get("tool_calls", [])
         if not tool_calls:

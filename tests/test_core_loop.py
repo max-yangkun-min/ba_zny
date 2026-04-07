@@ -9,7 +9,7 @@ import pytest
 
 from blade_agent.core.events import Event
 from blade_agent.core.protocols.tool_host import ApprovalDecision, ApprovalResult
-from blade_agent.core.runtime.loop import agent_loop
+from blade_agent.core.runtime.loop import _parse_arguments, agent_loop
 from blade_agent.core.runtime.types import LLMRequestConfig, ToolCallContext, ToolResult
 
 
@@ -113,6 +113,39 @@ class _PlanTracker:
         self.finalize_conversation = list(conversation)
 
 
+class _RecordingTracingProvider:
+    def __init__(self) -> None:
+        self.tool_starts: list[dict[str, Any]] = []
+        self.tool_ends: list[dict[str, Any]] = []
+
+    def on_chat_start(self, **_: Any) -> None:
+        return None
+
+    def on_chat_end(self, **_: Any) -> None:
+        return None
+
+    def on_llm_request(self, **_: Any) -> None:
+        return None
+
+    def on_llm_response(self, **_: Any) -> None:
+        return None
+
+    def on_llm_error(self, **_: Any) -> None:
+        return None
+
+    def on_tool_start(self, **kwargs: Any) -> None:
+        self.tool_starts.append(kwargs)
+
+    def on_tool_end(self, **kwargs: Any) -> None:
+        self.tool_ends.append(kwargs)
+
+    def get_extra_headers(self, **_: Any) -> dict[str, str]:
+        return {}
+
+    def flush(self) -> None:
+        return None
+
+
 def _tool_call(name: str, arguments: dict[str, Any], tool_call_id: str = "tool-1") -> dict[str, Any]:
     return {
         "id": tool_call_id,
@@ -153,6 +186,25 @@ class _BackgroundFollowUpManager:
         return True
 
 
+def test_parse_arguments_extracts_json_from_wrapped_text() -> None:
+    assert _parse_arguments(
+        '这里是参数：\n{"text":"hello","count":1}\n以上是完整 JSON。',
+        tool_name="Echo",
+    ) == {"text": "hello", "count": 1}
+
+
+def test_parse_arguments_repairs_tail_truncated_json() -> None:
+    assert _parse_arguments('{"text":"hello"', tool_name="Echo") == {"text": "hello"}
+
+
+def test_parse_arguments_keeps_invalid_mid_json_as_error() -> None:
+    result = _parse_arguments('{"text" "hello"}', tool_name="Echo")
+
+    assert isinstance(result, ToolResult)
+    assert result.is_error is True
+    assert "Invalid arguments for tool 'Echo'" in result.output
+
+
 @pytest.mark.asyncio
 async def test_agent_loop_completes_after_tool_result() -> None:
     recorder = _EventRecorder()
@@ -189,7 +241,15 @@ async def test_agent_loop_completes_after_tool_result() -> None:
     assert caller.calls[0][0] == "Echo"
     assert caller.calls[0][1] == {"text": "hello"}
     assert [entry["role"] for entry in entries] == ["assistant", "tool", "assistant"]
-    assert "tool:result:done" in [event.type for event in recorder.events]
+    event_types = [event.type for event in recorder.events]
+    assert "tool:start" in event_types
+    assert "tool:result:done" in event_types
+    assert event_types.index("tool:start") < event_types.index("tool:result:done")
+    tool_start_event = next(event for event in recorder.events if event.type == "tool:start")
+    tool_done_event = next(event for event in recorder.events if event.type == "tool:result:done")
+    assert tool_start_event.payload["arguments"] == {"text": "hello"}
+    assert tool_done_event.payload["is_error"] is False
+    assert tool_done_event.payload["duration_ms"] >= 0
 
 
 @pytest.mark.asyncio
@@ -279,6 +339,127 @@ async def test_agent_loop_emits_workspace_changed_when_tool_result_metadata_requ
     assert workspace_changed_index == tool_done_index + 1
     assert recorder.events[workspace_changed_index].payload["function"] == {"name": "Write"}
     assert recorder.events[workspace_changed_index].payload["tool_call_id"] == "tool-1"
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_emits_llm_error_when_complete_raises() -> None:
+    recorder = _EventRecorder()
+    llm = _FakeLLM([RuntimeError("llm boom")])
+
+    with pytest.raises(RuntimeError, match="llm boom"):
+        await agent_loop(
+            llm=llm,
+            llm_config=LLMRequestConfig(model="test-model"),
+            system_prompt="system prompt",
+            history=[{"role": "user", "content": "执行任务"}],
+            tool_specs=[],
+            call_tool=_ToolCaller(lambda *_args: ToolResult(output="unused")),
+            resolve_tool_name=lambda name: name,
+            context=_context(recorder),
+            event_handler=recorder,
+        )
+
+    llm_error_event = next(event for event in recorder.events if event.type == "llm:error")
+    assert llm_error_event.payload == {"loop_name": "root", "error": "llm boom"}
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_reports_tool_tracing_with_trace_context() -> None:
+    recorder = _EventRecorder()
+    tracing_provider = _RecordingTracingProvider()
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_tool_call("Echo", {"text": "hello"})],
+            },
+            {"role": "assistant", "content": "done"},
+        ]
+    )
+    caller = _ToolCaller(lambda tool_name, arguments: ToolResult(output=f"{tool_name}:{arguments['text']}"))
+
+    await agent_loop(
+        llm=llm,
+        llm_config=LLMRequestConfig(
+            model="test-model",
+            extra_headers={
+                "X-Trace-Session-Id": "session-1",
+                "X-Trace-Chat-Run-Id": "chat-1",
+                "X-Trace-Loop-Name": "root",
+            },
+        ),
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "执行任务"}],
+        tool_specs=[{"type": "function", "function": {"name": "Echo"}}],
+        call_tool=caller,
+        resolve_tool_name=lambda name: name,
+        context=_context(recorder),
+        event_handler=recorder,
+        tracing_provider=tracing_provider,
+    )
+
+    assert tracing_provider.tool_starts == [
+        {
+            "session_id": "session-1",
+            "chat_run_id": "chat-1",
+            "loop_name": "root",
+            "tool_name": "Echo",
+            "arguments": {"text": "hello"},
+        }
+    ]
+    assert tracing_provider.tool_ends[0]["result"] == "Echo:hello"
+    assert tracing_provider.tool_ends[0]["is_error"] is False
+    assert tracing_provider.tool_ends[0]["duration_ms"] >= 0
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_reports_tool_tracing_when_tool_raises() -> None:
+    recorder = _EventRecorder()
+    tracing_provider = _RecordingTracingProvider()
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_tool_call("Echo", {"text": "hello"})],
+            }
+        ]
+    )
+
+    async def _failing_tool(
+        tool_name: str,
+        arguments: dict[str, Any],
+        *,
+        context: ToolCallContext,
+    ) -> ToolResult:
+        del tool_name, arguments, context
+        raise RuntimeError("tool boom")
+
+    with pytest.raises(RuntimeError, match="tool boom"):
+        await agent_loop(
+            llm=llm,
+            llm_config=LLMRequestConfig(
+                model="test-model",
+                extra_headers={
+                    "X-Trace-Session-Id": "session-1",
+                    "X-Trace-Chat-Run-Id": "chat-1",
+                    "X-Trace-Loop-Name": "root",
+                },
+            ),
+            system_prompt="system prompt",
+            history=[{"role": "user", "content": "执行任务"}],
+            tool_specs=[{"type": "function", "function": {"name": "Echo"}}],
+            call_tool=_failing_tool,
+            resolve_tool_name=lambda name: name,
+            context=_context(recorder),
+            event_handler=recorder,
+            tracing_provider=tracing_provider,
+        )
+
+    assert tracing_provider.tool_starts[0]["tool_name"] == "Echo"
+    assert tracing_provider.tool_ends[0]["result"] == "tool boom"
+    assert tracing_provider.tool_ends[0]["is_error"] is True
 
 
 @pytest.mark.asyncio

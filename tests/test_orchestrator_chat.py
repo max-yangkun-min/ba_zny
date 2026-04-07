@@ -17,6 +17,7 @@ import blade_agent.host._engine_helpers as helpers_module
 from blade_agent.core.events import Event
 from blade_agent.core.protocols.execution import EditResult, GrepMatch, LsEntry, ReadResult, WriteResult
 from blade_agent.core.runtime.types import AgentLoopResult, LLMRequestConfig, ToolSpec
+from blade_agent.core.tracing import TracingLLMClient
 from blade_agent.host.engine import Engine
 from blade_agent.host.llm import EngineConfig
 from blade_agent.host.orchestrator import (
@@ -286,6 +287,41 @@ class _StubLLM:
     default_model = "default-model"
 
 
+class _RecordingTracingProvider:
+    def __init__(self) -> None:
+        self.chat_starts: list[dict[str, Any]] = []
+        self.chat_ends: list[dict[str, Any]] = []
+        self.flush_calls = 0
+
+    def on_chat_start(self, **kwargs: Any) -> None:
+        self.chat_starts.append(kwargs)
+
+    def on_chat_end(self, **kwargs: Any) -> None:
+        self.chat_ends.append(kwargs)
+
+    def on_llm_request(self, **kwargs: Any) -> None:
+        del kwargs
+
+    def on_llm_response(self, **kwargs: Any) -> None:
+        del kwargs
+
+    def on_llm_error(self, **kwargs: Any) -> None:
+        del kwargs
+
+    def on_tool_start(self, **kwargs: Any) -> None:
+        del kwargs
+
+    def on_tool_end(self, **kwargs: Any) -> None:
+        del kwargs
+
+    def get_extra_headers(self, **kwargs: Any) -> dict[str, str]:
+        del kwargs
+        return {}
+
+    def flush(self) -> None:
+        self.flush_calls += 1
+
+
 class _RecordingChatOrchestrator:
     def __init__(self) -> None:
         self.calls: list[tuple[ChatRequest, Any]] = []
@@ -408,6 +444,60 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
 
 
 @pytest.mark.asyncio
+async def test_chat_orchestrator_injects_tracing_headers_and_callbacks(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
+        captured.update(kwargs)
+        return AgentLoopResult(output="ok", turns_used=1)
+
+    monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
+
+    tracing_provider = _RecordingTracingProvider()
+    orchestrator = ChatOrchestrator(
+        llm=_StubLLM(),
+        session_manager=_RecordingSessionManager(tmp_path),
+        tool_registry=_RecordingToolRegistry(),
+        prompt_builder=_RecordingPromptBuilder(),
+        skill_registry=_RecordingSkillRegistry(),
+        memory_store=_RecordingMemoryStore(),
+        tracing_provider=tracing_provider,
+    )
+
+    result = await orchestrator.chat(ChatRequest(session_id="session-1", message="hello"))
+
+    assert result.status == "completed"
+    assert captured["llm_config"].extra_headers is not None
+    assert captured["llm_config"].extra_headers["X-Trace-Session-Id"] == "session-1"
+    assert captured["llm_config"].extra_headers["X-Trace-Chat-Run-Id"]
+    assert captured["llm_config"].extra_headers["X-Trace-Loop-Name"] == "root"
+    assert captured["context"].trace_context == captured["llm_config"].extra_headers
+    assert tracing_provider.chat_starts == [
+        {
+            "session_id": "session-1",
+            "chat_run_id": captured["llm_config"].extra_headers["X-Trace-Chat-Run-Id"],
+            "loop_name": "root",
+            "metadata": {"mode": "executing", "model": "session-model"},
+        }
+    ]
+    assert tracing_provider.chat_ends == [
+        {
+            "session_id": "session-1",
+            "chat_run_id": captured["llm_config"].extra_headers["X-Trace-Chat-Run-Id"],
+            "loop_name": "root",
+            "metadata": {
+                "status": "completed",
+                "duration_ms": tracing_provider.chat_ends[0]["metadata"]["duration_ms"],
+            },
+        }
+    ]
+    assert tracing_provider.flush_calls == 1
+
+
+@pytest.mark.asyncio
 async def test_chat_orchestrator_injects_skill_editor_guidance_layer(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -521,13 +611,17 @@ async def test_chat_orchestrator_passes_plan_progress_tracker_in_executing_mode(
             profile: Any,
             event_handler: Any,
             session_id: str,
+            llm_factory: Any | None = None,
             history_store: Any | None = None,
+            trace_context: dict[str, str] | None = None,
         ) -> None:
             self.plan_yaml_path = plan_yaml_path
             self.profile = profile
             self.event_handler = event_handler
             self.session_id = session_id
+            self.llm_factory = llm_factory
             self.history_store = history_store
+            self.trace_context = trace_context
 
         async def finalize(self) -> None:
             return None
@@ -561,6 +655,68 @@ async def test_chat_orchestrator_passes_plan_progress_tracker_in_executing_mode(
     assert tracker.plan_yaml_path.name == "PLAN.yaml"
     assert tracker.profile.model == "fast-model"
     assert tracker.session_id == "session-1"
+    assert callable(tracker.llm_factory)
+    assert tracker.trace_context is None
+
+
+@pytest.mark.asyncio
+async def test_chat_orchestrator_passes_tracing_context_into_plan_progress_tracker(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    class _FakeTracker:
+        def __init__(
+            self,
+            plan_yaml_path: Path,
+            profile: Any,
+            event_handler: Any,
+            session_id: str,
+            llm_factory: Any | None = None,
+            history_store: Any | None = None,
+            trace_context: dict[str, str] | None = None,
+        ) -> None:
+            del plan_yaml_path, event_handler, history_store
+            captured["profile"] = profile
+            captured["session_id"] = session_id
+            captured["llm_factory"] = llm_factory
+            captured["trace_context"] = trace_context
+
+        async def finalize(self) -> None:
+            return None
+
+    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
+        return AgentLoopResult(output="ok", turns_used=1)
+
+    monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
+    monkeypatch.setattr("blade_agent.host.orchestrator.chat.PlanProgressTracker", _FakeTracker)
+
+    session_manager = _RecordingSessionManager(tmp_path)
+    (session_manager.session_dir("session-1") / "PLAN.yaml").write_text(
+        "title: x\nobjective: y\nsteps: []\n",
+        encoding="utf-8",
+    )
+    tracing_provider = _RecordingTracingProvider()
+    orchestrator = ChatOrchestrator(
+        llm=_StubLLM(),
+        session_manager=session_manager,
+        tool_registry=_RecordingToolRegistry(),
+        prompt_builder=_RecordingPromptBuilder(),
+        skill_registry=_RecordingSkillRegistry(),
+        memory_store=_RecordingMemoryStore(),
+        plan_progress_profile=SimpleNamespace(model="fast-model"),
+        tracing_provider=tracing_provider,
+    )
+
+    await orchestrator.chat(ChatRequest(session_id="session-1", message="hello"))
+
+    assert captured["profile"].model == "fast-model"
+    assert captured["session_id"] == "session-1"
+    assert captured["trace_context"]["X-Trace-Session-Id"] == "session-1"
+    assert captured["trace_context"]["X-Trace-Chat-Run-Id"]
+    assert captured["trace_context"]["X-Trace-Loop-Name"] == "root"
+    assert isinstance(captured["llm_factory"](captured["profile"]), TracingLLMClient)
 
 
 @pytest.mark.asyncio
@@ -577,9 +733,11 @@ async def test_chat_orchestrator_clears_plan_tracker_on_pre_loop_failure(
             profile: Any,
             event_handler: Any,
             session_id: str,
+            llm_factory: Any | None = None,
             history_store: Any | None = None,
+            trace_context: dict[str, str] | None = None,
         ) -> None:
-            del plan_yaml_path, profile, event_handler, history_store
+            del plan_yaml_path, profile, event_handler, history_store, llm_factory, trace_context
             self.session_id = session_id
 
     class _FailingIndex(_RecordingIndex):
@@ -816,6 +974,26 @@ async def test_engine_assembles_services_and_delegates_chat(
     }
 
 
+def test_engine_wraps_llm_with_tracing_client_when_provider_available(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    tracing_provider = _RecordingTracingProvider()
+    monkeypatch.setattr(engine_module, "create_tracing_provider", lambda: tracing_provider)
+
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_StubLLM(),
+    )
+
+    assert isinstance(engine._llm, TracingLLMClient)
+    assert engine._tracing_provider is tracing_provider
+    assert engine.chat_orchestrator._llm is engine._llm
+    assert engine.chat_orchestrator._tracing_provider is tracing_provider
+
+
 def test_engine_plan_trackers_are_scoped_per_session(tmp_path: Path) -> None:
     engine = Engine(
         tmp_path / "skills",
@@ -879,6 +1057,8 @@ async def test_engine_queues_and_finalizes_title_and_memory(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    captured: dict[str, Any] = {}
+
     async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
         kwargs["on_entry"]({"role": "assistant", "content": "assistant-output"})
         return AgentLoopResult(output="assistant-output", turns_used=1)
@@ -889,14 +1069,27 @@ async def test_engine_queues_and_finalizes_title_and_memory(
     monkeypatch.setattr(
         engine_module,
         "maybe_generate_session_title",
-        lambda llm, profile, first_user_input, first_assistant_output: asyncio.sleep(0, result="生成标题"),
+        lambda llm, profile, first_user_input, first_assistant_output, trace_context=None: (
+            captured.update({"title_trace_context": trace_context})
+            or asyncio.sleep(0, result="生成标题")
+        ),
     )
     monkeypatch.setattr(
         engine_module,
         "extract_memories",
-        lambda profile, messages: asyncio.sleep(
-            0,
-            result=[{"type": "feedback", "content": "记住这个偏好"}],
+        lambda profile, messages, llm_client=None, trace_context=None: (
+            captured.update(
+                {
+                    "extract_profile": profile,
+                    "extract_messages": messages,
+                    "extract_llm_client": llm_client,
+                    "extract_trace_context": trace_context,
+                }
+            )
+            or asyncio.sleep(
+                0,
+                result=[{"type": "feedback", "content": "记住这个偏好"}],
+            )
         ),
     )
 
@@ -916,7 +1109,11 @@ async def test_engine_queues_and_finalizes_title_and_memory(
     assert pending_title == {
         "first_user_input": "hello",
         "first_assistant_output": "assistant-output",
+        "trace_context": pending_title["trace_context"],
     }
+    assert pending_title["trace_context"]["X-Trace-Session-Id"] == session_id
+    assert pending_title["trace_context"]["X-Trace-Chat-Run-Id"]
+    assert pending_title["trace_context"]["X-Trace-Loop-Name"] == "root"
     assert pending_memory == {
         "messages": [
             {"role": "user", "content": "hello"},
@@ -924,12 +1121,19 @@ async def test_engine_queues_and_finalizes_title_and_memory(
         ],
         "user_id": None,
         "skill_name": "skill/demo",
+        "trace_context": pending_memory["trace_context"],
     }
+    assert pending_memory["trace_context"] == pending_title["trace_context"]
 
     await engine.finalize_pending_session_title(session_id, pending_title)
     await engine.finalize_pending_memory_extraction(session_id, pending_memory)
 
     assert engine.get_session(session_id).intent == "生成标题"
+    assert captured["title_trace_context"] == pending_title["trace_context"]
+    assert captured["extract_profile"] is engine._profile
+    assert captured["extract_messages"] == pending_memory["messages"]
+    assert captured["extract_llm_client"] is engine._llm
+    assert captured["extract_trace_context"] == pending_memory["trace_context"]
     assert engine._memory_store is not None
     memories = engine._memory_store.list_recent(skill_name="skill/demo")
     assert len(memories) == 1

@@ -20,6 +20,7 @@ from blade_agent.core.protocols.execution import (
 )
 from blade_agent.core.protocols.history import CheckpointGranularity, HistoryStore
 from blade_agent.core.protocols.llm import LLMClient
+from blade_agent.core.protocols.tracing import TracingProvider
 from blade_agent.core.protocols.tool_host import (
     ApprovalDecision,
     ApprovalResult,
@@ -176,6 +177,35 @@ class _FakeLLMClient:
         return "fake-model"
 
 
+class _FakeTracingProvider:
+    def on_chat_start(self, **_: object) -> None:
+        return None
+
+    def on_chat_end(self, **_: object) -> None:
+        return None
+
+    def on_llm_request(self, **_: object) -> None:
+        return None
+
+    def on_llm_response(self, **_: object) -> None:
+        return None
+
+    def on_llm_error(self, **_: object) -> None:
+        return None
+
+    def on_tool_start(self, **_: object) -> None:
+        return None
+
+    def on_tool_end(self, **_: object) -> None:
+        return None
+
+    def get_extra_headers(self, **_: object) -> dict[str, str]:
+        return {}
+
+    def flush(self) -> None:
+        return None
+
+
 def test_core_protocols_are_runtime_checkable() -> None:
     assert isinstance(_FakeCommandRunner(), CommandRunner)
     assert isinstance(_FakeFileSystem(), FileSystem)
@@ -184,6 +214,7 @@ def test_core_protocols_are_runtime_checkable() -> None:
     assert isinstance(_FakeToolApproval(), ToolApproval)
     assert isinstance(_FakeHistoryStore(), HistoryStore)
     assert isinstance(_FakeLLMClient(), LLMClient)
+    assert isinstance(_FakeTracingProvider(), TracingProvider)
 
 
 def test_core_types_support_round_trip_serialization() -> None:
@@ -240,3 +271,20 @@ def test_tool_spec_namespaces_and_builtin_providers() -> None:
     ).name.startswith("mcp:")
     with pytest.raises(AttributeError):
         BUILTIN_PROVIDERS.add("extra")  # type: ignore[attr-defined]
+
+
+def test_llm_request_config_with_extra_headers_returns_replaced_copy() -> None:
+    config = LLMRequestConfig(
+        model="gpt-test",
+        enable_thinking=True,
+        extra_headers={"X-Base": "1"},
+    )
+
+    updated = config.with_extra_headers({"X-Trace": "1"})
+
+    assert updated == LLMRequestConfig(
+        model="gpt-test",
+        enable_thinking=True,
+        extra_headers={"X-Trace": "1"},
+    )
+    assert config.extra_headers == {"X-Base": "1"}

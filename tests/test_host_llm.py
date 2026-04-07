@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 
 from blade_agent.core.runtime.types import LLMRequestConfig
-from blade_agent.host.llm import LLMProfile, OpenAICompatLLMClient
+from blade_agent.host.llm import EngineConfig, LLMProfile, OpenAICompatLLMClient
 from blade_agent.host.llm.client import _build_request_kwargs, _prepare_messages_for_request
 from blade_agent.host.llm.compat import OpenAICompat, resolve_compat
 
@@ -225,3 +225,17 @@ async def test_complete_uses_per_request_config_without_cross_session_leak(
 
     assert create_calls[1]["model"] == "openai/gpt-5"
     assert client_headers[1]["default_headers"] == {"X-Base": "1"}
+
+
+def test_engine_config_does_not_inject_helicone_headers_into_profiles() -> None:
+    config = EngineConfig(
+        model="openai/gpt-5",
+        helicone_api_key="sk-helicone",
+        fast_model="openai/gpt-5-mini",
+    )
+
+    profile = config.create_profile()
+    fast_profile = config.fast_profile()
+
+    assert profile.extra_headers == {}
+    assert fast_profile.extra_headers == {}

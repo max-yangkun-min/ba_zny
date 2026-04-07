@@ -14,6 +14,7 @@ from .execution import (
 )
 from .history import CheckpointGranularity, HistoryStore
 from .llm import LLMClient
+from .tracing import CompositeTracingProvider, TracingProvider
 from .tool_host import (
     ApprovalDecision,
     ApprovalResult,
@@ -36,6 +37,8 @@ __all__ = [
     "LsEntry",
     "ReadResult",
     "SkillRunner",
+    "CompositeTracingProvider",
+    "TracingProvider",
     "ToolApproval",
     "ToolProvider",
     "WriteResult",
