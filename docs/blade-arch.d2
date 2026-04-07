@@ -1,0 +1,238 @@
+direction: down
+
+title: {
+  label: Blade Agent Architecture\ncore / host / server / web
+  near: top-center
+  shape: text
+  style.font-size: 32
+  style.bold: true
+}
+
+# ============================================================
+# Web Frontend
+# ============================================================
+web: Web Frontend (React 19 + Vite) {
+  style.fill: "#dbe4ff"
+  style.stroke: "#4a9eed"
+  style.border-radius: 8
+
+  grid-rows: 1
+  stores: "Zustand Stores\n8+ 状态仓库" {style.fill: "#a5d8ff"; style.border-radius: 6; style.font-size: 22}
+  socket: "socket.ts\n事件路由分发" {style.fill: "#a5d8ff"; style.border-radius: 6; style.font-size: 22}
+  projection: "TurnProjection\n统一对话渲染模型" {style.fill: "#a5d8ff"; style.border-radius: 6; style.font-size: 22}
+  schemas: "Arktype Schemas\n运行时类型校验" {style.fill: "#a5d8ff"; style.border-radius: 6; style.font-size: 22}
+}
+
+# ============================================================
+# TUI
+# ============================================================
+tui: TUI (Textual) {
+  style.fill: "#c3fae8"
+  style.stroke: "#22c55e"
+  style.border-radius: 8
+
+  grid-rows: 1
+  app: "TUI App\n终端交互界面" {style.fill: "#b2f2bb"; style.border-radius: 6; style.font-size: 22}
+  bridge: "EventBridge\n本地事件桥接" {style.fill: "#b2f2bb"; style.border-radius: 6; style.font-size: 22}
+}
+
+# ============================================================
+# Server
+# ============================================================
+server: Server (~2,107 lines) {
+  style.fill: "#ffd8a8"
+  style.stroke: "#f59e0b"
+  style.border-radius: 8
+
+  grid-rows: 1
+  rest: "REST Routes\n会话/技能/任务 API" {style.fill: "#ffe8cc"; style.border-radius: 6; style.font-size: 22}
+  socketbridge: "SocketBridge\n事件流投影推送" {style.fill: "#ffe8cc"; style.border-radius: 6; style.font-size: 22}
+  auth: "JWT Auth\n请求认证" {style.fill: "#ffe8cc"; style.border-radius: 6; style.font-size: 22}
+}
+
+# ============================================================
+# Host — 核心业务层
+# ============================================================
+host: Host (~12,846 lines) {
+  style.fill: "#e5dbff"
+  style.stroke: "#8b5cf6"
+  style.border-radius: 8
+
+  engine: "Engine\n总调度台，组装所有子模块" {
+    style.fill: "#d0bfff"
+    style.stroke: "#6d28d9"
+    style.stroke-width: 2
+    style.border-radius: 6
+    style.font-size: 24
+  }
+
+  # --- Orchestrator 子系统 ---
+  orch: Orchestrator {
+    style.fill: "#d0bfff"
+    style.stroke: "#8b5cf6"
+    style.border-radius: 6
+
+    chat: "ChatOrchestrator\n驱动完整对话流程" {style.fill: "#c4b5fd"; style.border-radius: 6; style.font-size: 22}
+    prompt: "PromptBuilder\n7 层优先级提示词构建" {style.fill: "#c4b5fd"; style.border-radius: 6; style.font-size: 22}
+    plan: "PlanProgressTracker\n异步追踪 PLAN.yaml 步骤状态" {style.fill: "#c4b5fd"; style.border-radius: 6; style.font-size: 22}
+    tasks: "tasks.py\nPLAN.yaml 校验与解析" {style.fill: "#c4b5fd"; style.border-radius: 6; style.font-size: 22}
+
+    chat -> prompt: 构建提示词 {style.stroke: "#6d28d9"}
+    chat -> plan: 追踪进度 {style.stroke: "#6d28d9"}
+    plan -> tasks: 读写 PLAN {style.stroke: "#6d28d9"}
+  }
+
+  # --- Sessions 子系统 ---
+  sess: Sessions {
+    style.fill: "#d0bfff"
+    style.stroke: "#8b5cf6"
+    style.border-radius: 6
+
+    index: "SessionIndex\nSQLite 会话索引" {style.fill: "#c4b5fd"; style.border-radius: 6; style.font-size: 22}
+    history: "JsonlHistoryStore\n分支感知的 JSONL 历史" {style.fill: "#c4b5fd"; style.border-radius: 6; style.font-size: 22}
+    context: "ContextBuilder\n历史→LLM 上下文，规划段压缩" {style.fill: "#c4b5fd"; style.border-radius: 6; style.font-size: 22}
+    modes: "ModeManager\n模式检测 + Policy 解析" {style.fill: "#c4b5fd"; style.border-radius: 6; style.font-size: 22}
+
+    history -> context: 构造上下文 {style.stroke: "#6d28d9"}
+  }
+
+  # --- Tool Host 子系统 ---
+  toolhost: Tool Host {
+    style.fill: "#d0bfff"
+    style.stroke: "#8b5cf6"
+    style.border-radius: 6
+
+    registry: "ToolRegistry\n注册、命名空间、分发" {style.fill: "#c4b5fd"; style.border-radius: 6; style.font-size: 22}
+
+    providers: Tool Providers {
+      style.fill: "#eebefa"
+      style.stroke: "#8b5cf6"
+      style.border-radius: 6
+
+      grid-rows: 1
+      builtin: "Builtin\nAskUser / ExitPlan / Artifact" {style.fill: "#f3d5ff"; style.border-radius: 4; style.font-size: 20}
+      bash: "Bash\nShell 命令执行" {style.fill: "#f3d5ff"; style.border-radius: 4; style.font-size: 20}
+      file: "File Ops\nRead/Write/Edit/Ls/Grep" {style.fill: "#f3d5ff"; style.border-radius: 4; style.font-size: 20}
+      skill: "Skill\nRunSkill 技能执行" {style.fill: "#f3d5ff"; style.border-radius: 4; style.font-size: 20}
+      fork: "Fork\n派生子代理 (Agent 工具)" {style.fill: "#f3d5ff"; style.border-radius: 4; style.font-size: 20}
+    }
+
+    registry -> providers {style.stroke: "#8b5cf6"; style.stroke-dash: 3}
+  }
+
+  # --- Skills 子系统 ---
+  skills: Skills {
+    style.fill: "#d0bfff"
+    style.stroke: "#8b5cf6"
+    style.border-radius: 6
+
+    reg: "SkillRegistry\n语义搜索 + ClawHub 远程查询" {style.fill: "#c4b5fd"; style.border-radius: 6; style.font-size: 22}
+    mcp_client: "McpClient\nMCP Server 生命周期管理" {style.fill: "#c4b5fd"; style.border-radius: 6; style.font-size: 22; style.stroke-dash: 3}
+  }
+
+  # --- Execution 子系统 ---
+  exec: Execution {
+    style.fill: "#d0bfff"
+    style.stroke: "#8b5cf6"
+    style.border-radius: 6
+
+    runtime: "SessionExecutionRuntime\n每会话沙箱 + 后台任务" {style.fill: "#c4b5fd"; style.border-radius: 6; style.font-size: 22}
+    sandbox: "SandboxManager\nLocal / Docker 沙箱" {style.fill: "#c4b5fd"; style.border-radius: 6; style.font-size: 22}
+    bg: "BackgroundManager\n长运行进程管理与完成通知" {style.fill: "#c4b5fd"; style.border-radius: 6; style.font-size: 22}
+
+    runtime -> sandbox {style.stroke: "#6d28d9"}
+    runtime -> bg {style.stroke: "#6d28d9"}
+  }
+
+  # --- LLM ---
+  llm: "LLM Client\n无状态，OpenAI 兼容层" {style.fill: "#d0bfff"; style.border-radius: 6; style.font-size: 22}
+
+  # --- Memory ---
+  memory: "MemoryStore\n跨会话记忆抽取与注入" {style.fill: "#d0bfff"; style.border-radius: 6; style.font-size: 22}
+
+  # --- Projection ---
+  proj: "ProjectionBuilder\n事件→TurnProjection\n流式 + 历史两条路径" {style.fill: "#d0bfff"; style.border-radius: 6; style.font-size: 22}
+
+  # ========== Host 内部依赖 ==========
+
+  # Engine 组装
+  engine -> orch.chat: 委托聊天 {style.stroke: "#8b5cf6"; style.stroke-dash: 3}
+  engine -> sess: 管理会话 {style.stroke: "#8b5cf6"; style.stroke-dash: 3}
+  engine -> toolhost.registry: 注册工具 {style.stroke: "#8b5cf6"; style.stroke-dash: 3}
+  engine -> skills.reg: 搜索技能 {style.stroke: "#8b5cf6"; style.stroke-dash: 3}
+  engine -> exec.runtime: 管理执行环境 {style.stroke: "#8b5cf6"; style.stroke-dash: 3}
+  engine -> llm {style.stroke: "#8b5cf6"; style.stroke-dash: 3}
+  engine -> memory {style.stroke: "#8b5cf6"; style.stroke-dash: 3}
+  engine -> proj: 构建投影 {style.stroke: "#8b5cf6"; style.stroke-dash: 3}
+
+  # ChatOrchestrator 协调
+  orch.chat -> sess.modes: 获取 ModePolicy {style.stroke: "#6d28d9"}
+  orch.chat -> sess.context: 构造 LLM 上下文 {style.stroke: "#6d28d9"}
+  orch.chat -> toolhost.registry: 按 Policy 裁剪工具 {style.stroke: "#6d28d9"}
+  orch.chat -> skills.reg: 自动搜索技能 {style.stroke: "#6d28d9"}
+  orch.chat -> memory: 注入记忆 {style.stroke: "#6d28d9"}
+
+  # ToolProvider 依赖
+  toolhost.providers.skill -> skills.reg: 加载技能工具 {style.stroke: "#8b5cf6"; style.stroke-dash: 3}
+  toolhost.providers.fork -> engine: spawn_fork_agent {style.stroke: "#ef4444"; style.stroke-dash: 5}
+  toolhost.providers.file -> orch.tasks: 校验 PLAN.yaml {style.stroke: "#8b5cf6"; style.stroke-dash: 3}
+}
+
+# ============================================================
+# Core — 协议 + 运行时内核
+# ============================================================
+core: Core (~1,363 lines) {
+  style.fill: "#d3f9d8"
+  style.stroke: "#22c55e"
+  style.border-radius: 8
+
+  grid-rows: 1
+  protocols: "Protocols\n接口定义，零实现" {style.fill: "#b2f2bb"; style.border-radius: 6; style.font-size: 22}
+  loop: "agent_loop\nLLM→工具→历史 循环" {style.fill: "#b2f2bb"; style.border-radius: 6; style.font-size: 22}
+  hooks: "Hooks\n4 类生命周期拦截" {style.fill: "#b2f2bb"; style.border-radius: 6; style.font-size: 22}
+  events: "Events\n可观测事件系统" {style.fill: "#b2f2bb"; style.border-radius: 6; style.font-size: 22}
+}
+
+# ============================================================
+# External Services
+# ============================================================
+ext: External {
+  style.fill: transparent
+  style.stroke: transparent
+
+  grid-rows: 1
+  docker: "Docker\n容器沙箱" {
+    style.fill: "#fff3bf"
+    style.stroke: "#f59e0b"
+    style.stroke-width: 2
+    style.border-radius: 6
+    style.font-size: 22
+  }
+  llm_ext: "LLM API\nMiniMax / OpenRouter" {
+    style.fill: "#fff3bf"
+    style.stroke: "#f59e0b"
+    style.stroke-width: 2
+    style.border-radius: 6
+    style.font-size: 22
+  }
+  clawhub: "ClawHub\n远程技能库" {
+    style.fill: "#fff3bf"
+    style.stroke: "#f59e0b"
+    style.stroke-width: 2
+    style.border-radius: 6
+    style.font-size: 22
+  }
+}
+
+# ============================================================
+# Layer Connections
+# ============================================================
+web -> server: REST + WebSocket {style.stroke: "#333"}
+tui -> host.engine: 本地调用 {style.stroke: "#333"}
+server -> host.engine {style.stroke: "#333"}
+host -> core: 依赖注入 Protocols {style.stroke: "#333"}
+
+# External
+host.llm -> ext.llm_ext: OpenAI compat API {style.stroke-dash: 5; style.stroke: "#f59e0b"}
+host.exec.sandbox -> ext.docker {style.stroke-dash: 5; style.stroke: "#f59e0b"}
+host.skills.reg -> ext.clawhub: 远程技能搜索 {style.stroke-dash: 5; style.stroke: "#f59e0b"}

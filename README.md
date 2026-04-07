@@ -6,22 +6,16 @@
 
 UV workspace monorepo，4 个 Python 包通过 namespace package `blade_agent` 共享命名空间，外加 1 个前端 pnpm monorepo：
 
-```
-core (协议 + agent loop 纯函数)
-  ↑
-host (所有具体实现 + 投影)  ←── tui    (Terminal UI, Textual)
-  ↑
-server (传输层)
-  ↕ REST + WebSocket
-web  (React 19 + Vite, pnpm monorepo)
-```
+![Blade Agent Architecture](docs/blade-arch.svg)
+
+> 架构图源文件：[docs/blade-arch.d2](docs/blade-arch.d2)（使用 [D2](https://d2lang.com) + ELK 布局引擎渲染）
 
 | 模块 | 包名 | 说明 |
 |------|------|------|
-| `core/` | `blade-agent-core` | 协议定义 + `agent_loop` 纯函数，无上游依赖（~300 行） |
-| `host/` | `blade-agent-host` | 所有具体实现：Engine 协调器、execution、sessions、llm、skills、tool_host、orchestrator、projections |
+| `core/` | `blade-agent-core` | 协议定义 + `agent_loop` 纯函数，无上游依赖（~1,363 行） |
+| `host/` | `blade-agent-host` | 所有具体实现：Engine 总调度台、execution、sessions、llm、skills、tool_host、orchestrator、projections（~12,846 行） |
 | `tui/` | `blade-agent-tui` | 终端交互界面，依赖 host。基于 Textual 框架 |
-| `server/` | `blade-agent-server` | HTTP/WebSocket 传输层，依赖 host。FastAPI + Socket.IO + JWT 认证 |
+| `server/` | `blade-agent-server` | HTTP/WebSocket 传输层，依赖 host。FastAPI + Socket.IO + JWT 认证（~2,107 行） |
 | `web/` | pnpm monorepo | React 前端（独立于 Python workspace）。`packages/core` 共享库 + `apps/web` 主应用 |
 
 ## 环境要求
