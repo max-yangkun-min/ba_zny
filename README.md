@@ -6,9 +6,9 @@
 
 UV workspace monorepo，4 个 Python 包通过 namespace package `blade_agent` 共享命名空间，外加 1 个前端 pnpm monorepo：
 
-![Blade Agent Architecture](docs/blade-arch.svg)
+![Blade Agent Architecture](docs/diagrams/blade-arch.svg)
 
-> 架构图源文件：[docs/blade-arch.d2](docs/blade-arch.d2)（使用 [D2](https://d2lang.com) + ELK 布局引擎渲染）
+> 架构图源文件：[docs/diagrams/](docs/diagrams/)（使用 [D2](https://d2lang.com) + ELK 布局引擎渲染）
 
 | 模块 | 包名 | 说明 |
 |------|------|------|

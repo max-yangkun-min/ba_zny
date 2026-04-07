@@ -1,0 +1,111 @@
+direction: down
+
+title: {
+  label: Blade Agent Architecture
+  near: top-center
+  shape: text
+  style.font-size: 32
+  style.bold: true
+}
+
+# ============================================================
+# Clients
+# ============================================================
+clients: Clients {
+  style.fill: transparent
+  style.stroke: transparent
+
+  grid-rows: 1
+  tui: "TUI\nTextual + EventBridge" {
+    style.fill: "#c3fae8"
+    style.stroke: "#22c55e"
+    style.border-radius: 8
+    style.font-size: 22
+  }
+  web: "Web Frontend\nReact 19 + Vite + Zustand + Socket.IO" {
+    style.fill: "#dbe4ff"
+    style.stroke: "#4a9eed"
+    style.border-radius: 8
+    style.font-size: 22
+  }
+}
+
+# ============================================================
+# Server
+# ============================================================
+server: "Server\nFastAPI + Socket.IO + JWT" {
+  style.fill: "#ffd8a8"
+  style.stroke: "#f59e0b"
+  style.border-radius: 8
+  style.font-size: 22
+}
+
+# ============================================================
+# Host
+# ============================================================
+host: Host {
+  style.fill: "#e5dbff"
+  style.stroke: "#8b5cf6"
+  style.border-radius: 8
+
+  engine: "Engine\n总调度台" {
+    style.fill: "#d0bfff"
+    style.stroke: "#6d28d9"
+    style.stroke-width: 2
+    style.border-radius: 6
+    style.font-size: 24
+  }
+
+  orchestrator: "Orchestrator\n聊天编排 + 提示词构建 + 规划追踪" {style.fill: "#d0bfff"; style.border-radius: 6; style.font-size: 20}
+  sessions: "Sessions\n历史存储 + 上下文构建 + 模式策略" {style.fill: "#d0bfff"; style.border-radius: 6; style.font-size: 20}
+  toolhost: "Tool Host\n工具注册 + 6 个 Provider" {style.fill: "#d0bfff"; style.border-radius: 6; style.font-size: 20}
+  execution: "Execution\n沙箱 + 后台任务" {style.fill: "#d0bfff"; style.border-radius: 6; style.font-size: 20}
+  skills: "Skills\n语义搜索 + MCP" {style.fill: "#d0bfff"; style.border-radius: 6; style.font-size: 20}
+  projections: "Projections\n事件→UI 投影" {style.fill: "#d0bfff"; style.border-radius: 6; style.font-size: 20}
+  llm: "LLM Client\nOpenAI 兼容层" {style.fill: "#d0bfff"; style.border-radius: 6; style.font-size: 20}
+  memory: "MemoryStore\n跨会话记忆" {style.fill: "#d0bfff"; style.border-radius: 6; style.font-size: 20}
+
+  engine -> orchestrator {style.stroke: "#8b5cf6"; style.stroke-dash: 3}
+  engine -> sessions {style.stroke: "#8b5cf6"; style.stroke-dash: 3}
+  engine -> toolhost {style.stroke: "#8b5cf6"; style.stroke-dash: 3}
+  engine -> execution {style.stroke: "#8b5cf6"; style.stroke-dash: 3}
+  engine -> skills {style.stroke: "#8b5cf6"; style.stroke-dash: 3}
+  engine -> projections {style.stroke: "#8b5cf6"; style.stroke-dash: 3}
+  engine -> llm {style.stroke: "#8b5cf6"; style.stroke-dash: 3}
+  engine -> memory {style.stroke: "#8b5cf6"; style.stroke-dash: 3}
+}
+
+# ============================================================
+# Core
+# ============================================================
+core: "Core\nProtocols + agent_loop + Hooks + Events" {
+  style.fill: "#d3f9d8"
+  style.stroke: "#22c55e"
+  style.border-radius: 8
+  style.font-size: 22
+}
+
+# ============================================================
+# External
+# ============================================================
+ext: External {
+  style.fill: transparent
+  style.stroke: transparent
+
+  grid-rows: 1
+  docker: "Docker" {style.fill: "#fff3bf"; style.stroke: "#f59e0b"; style.stroke-width: 2; style.border-radius: 6; style.font-size: 20}
+  llm_ext: "LLM API\nMiniMax / OpenRouter" {style.fill: "#fff3bf"; style.stroke: "#f59e0b"; style.stroke-width: 2; style.border-radius: 6; style.font-size: 20}
+  clawhub: "ClawHub\n远程技能库" {style.fill: "#fff3bf"; style.stroke: "#f59e0b"; style.stroke-width: 2; style.border-radius: 6; style.font-size: 20}
+}
+
+# ============================================================
+# Connections
+# ============================================================
+clients.web -> server: REST + WebSocket {style.stroke: "#333"}
+clients.tui -> host.engine: 本地调用 {style.stroke: "#333"}
+server -> host.engine {style.stroke: "#333"}
+host -> core: 依赖注入 {style.stroke: "#333"}
+
+host.execution -> ext.docker {style.stroke-dash: 5; style.stroke: "#f59e0b"}
+host.llm -> ext.llm_ext {style.stroke-dash: 5; style.stroke: "#f59e0b"}
+host.skills -> ext.clawhub {style.stroke-dash: 5; style.stroke: "#f59e0b"}

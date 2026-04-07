@@ -73,7 +73,7 @@ web  (React 19 + Vite, pnpm monorepo)
 - `llm/`: 无状态 `LLMClient` 实现，OpenAI 兼容层 (OpenRouter, MiniMax, Qwen, Kimi 等)
 - `skills/`: `SkillRegistry`（语义搜索，SiliconFlow embedding + ClawHub）、`McpRegistry` + `McpClient`（MCP server 生命周期）
 - `tool_host/`: `ToolRegistry`（注册/命名空间/分发）、各 `ToolProvider`（Bash/File/Skill/Fork/Builtin/LangChain）
-- `orchestrator/`: `ChatOrchestrator`（完整编排流程）、`PromptBuilder`（7 层优先级提示词构建）
+- `orchestrator/`: `ChatOrchestrator`（完整编排流程）、`PromptBuilder`（8 层优先级提示词构建）
 - `projections/`: `ProjectionBuilder`（事件 → TurnProjection）、`TurnProjection` + `PatchEnvelope` 数据结构
 - `memory/`: `MemoryStore`
 

@@ -1,0 +1,126 @@
+direction: down
+
+title: {
+  label: L1 — Sessions 子系统
+  near: top-center
+  shape: text
+  style.font-size: 28
+  style.bold: true
+}
+
+# ============================================================
+# SessionManager — 顶层入口
+# ============================================================
+manager: SessionManager {
+  style.fill: "#e5dbff"
+  style.stroke: "#8b5cf6"
+  style.border-radius: 8
+  style.font-size: 22
+
+  desc: "会话 CRUD + 子组件组装\ncreate / delete / list / get" {
+    style.fill: "#d0bfff"
+    style.border-radius: 6
+    style.font-size: 20
+  }
+}
+
+# ============================================================
+# SessionIndex
+# ============================================================
+index: SessionIndex {
+  style.fill: "#dbe4ff"
+  style.stroke: "#4a9eed"
+  style.border-radius: 8
+
+  db: "SQLite 数据库\n会话元数据索引" {style.fill: "#a5d8ff"; style.border-radius: 6; style.font-size: 20}
+  fields: "字段: session_id / title / status\nentry_type / workspace / created_at" {style.fill: "#a5d8ff"; style.border-radius: 6; style.font-size: 18}
+
+  db -> fields {style.stroke: "#4a9eed"; style.stroke-dash: 3}
+}
+
+# ============================================================
+# JsonlHistoryStore
+# ============================================================
+history: JsonlHistoryStore {
+  style.fill: "#d3f9d8"
+  style.stroke: "#22c55e"
+  style.border-radius: 8
+
+  storage: "JSONL 文件存储\n每会话一个 .jsonl 文件" {style.fill: "#b2f2bb"; style.border-radius: 6; style.font-size: 20}
+  branch: "分支模型\nbranch_tip 指向当前分支末端\ncheckout 可回退到任意历史点" {style.fill: "#b2f2bb"; style.border-radius: 6; style.font-size: 20}
+  entries: "条目类型 (kind)" {
+    style.fill: "#b2f2bb"
+    style.border-radius: 6
+
+    grid-rows: 2
+    grid-columns: 3
+    k1: "message\n对话消息" {style.fill: "#d3f9d8"; style.border-radius: 4; style.font-size: 18}
+    k2: "planning_enter\n进入规划模式" {style.fill: "#d3f9d8"; style.border-radius: 4; style.font-size: 18}
+    k3: "planning_exit\n退出规划模式" {style.fill: "#d3f9d8"; style.border-radius: 4; style.font-size: 18}
+    k4: "planning_summary\n规划摘要" {style.fill: "#d3f9d8"; style.border-radius: 4; style.font-size: 18}
+    k5: "compaction\n历史压缩" {style.fill: "#d3f9d8"; style.border-radius: 4; style.font-size: 18}
+    k6: "tool_result\n外置的大工具结果" {style.fill: "#d3f9d8"; style.border-radius: 4; style.font-size: 18}
+  }
+
+  storage -> branch {style.stroke: "#22c55e"}
+  branch -> entries {style.stroke: "#22c55e"}
+}
+
+# ============================================================
+# ContextBuilder
+# ============================================================
+context: ContextBuilder {
+  style.fill: "#ffd8a8"
+  style.stroke: "#f59e0b"
+  style.border-radius: 8
+
+  build: "build_llm_context()\n从历史构造 LLM 可用上下文" {style.fill: "#ffe8cc"; style.border-radius: 6; style.font-size: 20}
+  compress: "规划段压缩\nplanning_enter → planning_summary 之间\n的对话被折叠，只保留摘要" {style.fill: "#ffe8cc"; style.border-radius: 6; style.font-size: 20}
+  markers: "标记扫描\nhas_marker() / scan_markers()\n检测历史中的关键字标记" {style.fill: "#ffe8cc"; style.border-radius: 6; style.font-size: 20}
+
+  build -> compress {style.stroke: "#f59e0b"}
+  build -> markers {style.stroke: "#f59e0b"}
+}
+
+# ============================================================
+# ModeManager
+# ============================================================
+modes: ModeManager {
+  style.fill: "#eebefa"
+  style.stroke: "#8b5cf6"
+  style.border-radius: 8
+
+  detect: "get_mode(history)\n扫描 planning_enter/exit 标记\n返回 planning 或 executing" {style.fill: "#f3d5ff"; style.border-radius: 6; style.font-size: 20}
+  policy: "get_policy(mode)\n返回 ModePolicy 配置" {style.fill: "#f3d5ff"; style.border-radius: 6; style.font-size: 20}
+  resolve: "resolve_loop_params(policy)\n将 Policy 转为 agent_loop 参数\nallowed_tools / pause_on_tools / max_turns" {style.fill: "#f3d5ff"; style.border-radius: 6; style.font-size: 20}
+
+  detect -> policy -> resolve {style.stroke: "#8b5cf6"}
+}
+
+policy_detail: "ModePolicy 字段\nallowed_tools — 工具白名单\nallowed_providers — Provider 白名单\ndisallowed_tools — 工具黑名单\npause_on_tools — 暂停点\nmax_turns — 最大轮次\nrequire_exit_tool — 必须调用退出工具" {
+  style.fill: "#f3d5ff"
+  style.stroke: "#8b5cf6"
+  style.border-radius: 6
+  style.font-size: 18
+}
+
+# ============================================================
+# Entry Types
+# ============================================================
+entry_types: "Session Entry Types\nchat (普通对话)\nskill_editor:create_from_scratch\nskill_editor:import_deliverables\nskill_editor:import_document\nskill_editor:extract_from_history" {
+  style.fill: "#dbe4ff"
+  style.stroke: "#4a9eed"
+  style.border-radius: 6
+  style.font-size: 18
+}
+
+# ============================================================
+# Connections
+# ============================================================
+manager -> index: 查询/创建会话 {style.stroke: "#333"}
+manager -> history: 获取历史存储 {style.stroke: "#333"}
+manager -> modes: 获取模式管理器 {style.stroke: "#333"}
+history -> context: 构造上下文 {style.stroke: "#f59e0b"; style.stroke-dash: 3}
+modes.detect -> history: 扫描历史标记 {style.stroke: "#8b5cf6"; style.stroke-dash: 3}
+modes.policy -> policy_detail {style.stroke: "#8b5cf6"; style.stroke-dash: 3}
+index -> entry_types: entry_type 字段 {style.stroke: "#4a9eed"; style.stroke-dash: 3}

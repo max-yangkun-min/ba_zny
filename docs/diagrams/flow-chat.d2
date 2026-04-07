@@ -1,0 +1,131 @@
+direction: right
+
+title: {
+  label: L2 — 一次完整聊天的时序
+  near: top-center
+  shape: text
+  style.font-size: 28
+  style.bold: true
+}
+
+# ============================================================
+# Actors
+# ============================================================
+user: User {
+  style.fill: "#dbe4ff"
+  style.stroke: "#4a9eed"
+  style.border-radius: 8
+  style.font-size: 22
+  shape: person
+}
+
+frontend: "Web / TUI" {
+  style.fill: "#dbe4ff"
+  style.stroke: "#4a9eed"
+  style.border-radius: 6
+  style.font-size: 20
+}
+
+server: Server {
+  style.fill: "#ffd8a8"
+  style.stroke: "#f59e0b"
+  style.border-radius: 6
+  style.font-size: 20
+}
+
+engine: Engine {
+  style.fill: "#d0bfff"
+  style.stroke: "#6d28d9"
+  style.stroke-width: 2
+  style.border-radius: 6
+  style.font-size: 20
+}
+
+orch: ChatOrchestrator {
+  style.fill: "#d0bfff"
+  style.stroke: "#8b5cf6"
+  style.border-radius: 6
+  style.font-size: 20
+}
+
+prompt_b: PromptBuilder {
+  style.fill: "#ffd8a8"
+  style.stroke: "#f59e0b"
+  style.border-radius: 6
+  style.font-size: 20
+}
+
+mode_mgr: ModeManager {
+  style.fill: "#eebefa"
+  style.stroke: "#8b5cf6"
+  style.border-radius: 6
+  style.font-size: 20
+}
+
+ctx: ContextBuilder {
+  style.fill: "#d0bfff"
+  style.stroke: "#8b5cf6"
+  style.border-radius: 6
+  style.font-size: 20
+}
+
+loop: "agent_loop()\nCore Runtime" {
+  style.fill: "#b2f2bb"
+  style.stroke: "#22c55e"
+  style.stroke-width: 2
+  style.border-radius: 6
+  style.font-size: 20
+}
+
+llm: LLM API {
+  style.fill: "#fff3bf"
+  style.stroke: "#f59e0b"
+  style.border-radius: 6
+  style.font-size: 20
+}
+
+tools: ToolRegistry {
+  style.fill: "#d0bfff"
+  style.stroke: "#8b5cf6"
+  style.border-radius: 6
+  style.font-size: 20
+}
+
+history: HistoryStore {
+  style.fill: "#d3f9d8"
+  style.stroke: "#22c55e"
+  style.border-radius: 6
+  style.font-size: 20
+}
+
+proj: ProjectionBuilder {
+  style.fill: "#d0bfff"
+  style.stroke: "#8b5cf6"
+  style.border-radius: 6
+  style.font-size: 20
+}
+
+# ============================================================
+# 时序流
+# ============================================================
+user -> frontend: 输入消息 {style.stroke: "#333"}
+frontend -> server: "chat:send\n(WebSocket)" {style.stroke: "#333"}
+server -> engine: chat() {style.stroke: "#333"}
+engine -> orch: _run_chat() {style.stroke: "#333"}
+
+orch -> mode_mgr: "get_mode()\n+ get_policy()" {style.stroke: "#8b5cf6"}
+orch -> prompt_b: "build()\n8 层 prompt" {style.stroke: "#f59e0b"}
+orch -> ctx: "build_llm_context()\n规划段压缩" {style.stroke: "#8b5cf6"}
+
+orch -> loop: "调用 agent_loop\n(tools, prompt, history)" {style.stroke: "#22c55e"; style.stroke-width: 2}
+
+loop -> llm: "LLM.complete()\n流式 delta" {style.stroke: "#f59e0b"}
+loop -> tools: "call_tool()\n执行工具" {style.stroke: "#8b5cf6"}
+loop -> loop: "循环直到完成\n或遇到 pause_on_tools" {style.stroke: "#22c55e"; style.stroke-dash: 3}
+
+loop -> history: "append()\n写入历史" {style.stroke: "#22c55e"}
+loop -> proj: "emit events\nturn:patch / turn:end" {style.stroke: "#8b5cf6"}
+
+proj -> server: "PatchEnvelope\nTurnProjection" {style.stroke: "#f59e0b"; style.stroke-dash: 3}
+server -> frontend: "turn:start / turn:patch / turn:end\n(WebSocket)" {style.stroke: "#333"; style.stroke-dash: 3}
+frontend -> user: 渲染对话 {style.stroke: "#333"; style.stroke-dash: 3}

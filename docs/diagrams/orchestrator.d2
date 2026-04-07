@@ -1,0 +1,130 @@
+direction: down
+
+title: {
+  label: L1 — Orchestrator 子系统
+  near: top-center
+  shape: text
+  style.font-size: 28
+  style.bold: true
+}
+
+# ============================================================
+# 入口
+# ============================================================
+engine: "Engine.chat()" {
+  style.fill: "#d0bfff"
+  style.stroke: "#6d28d9"
+  style.stroke-width: 2
+  style.border-radius: 6
+  style.font-size: 22
+}
+
+# ============================================================
+# ChatOrchestrator 主流程
+# ============================================================
+chat: ChatOrchestrator._run_chat() {
+  style.fill: "#e5dbff"
+  style.stroke: "#8b5cf6"
+  style.border-radius: 8
+
+  step1: "1. 获取会话信息\nSessionManager.get()" {style.fill: "#d0bfff"; style.border-radius: 6; style.font-size: 20}
+  step2: "2. 检测当前模式\nModeManager.get_mode()" {style.fill: "#d0bfff"; style.border-radius: 6; style.font-size: 20}
+  step3: "3. 获取模式策略\nModeManager.get_policy()" {style.fill: "#d0bfff"; style.border-radius: 6; style.font-size: 20}
+  step4: "4. 裁剪工具集\nToolRegistry.subset(allowed_tools)" {style.fill: "#d0bfff"; style.border-radius: 6; style.font-size: 20}
+  step5: "5. 构建提示词\nPromptBuilder.build()" {style.fill: "#ffd8a8"; style.border-radius: 6; style.font-size: 20}
+  step6: "6. 构造 LLM 上下文\nContextBuilder.build_llm_context()" {style.fill: "#d0bfff"; style.border-radius: 6; style.font-size: 20}
+  step7: "7. 调用核心循环\nagent_loop()" {style.fill: "#b2f2bb"; style.border-radius: 6; style.font-size: 20; style.stroke: "#22c55e"; style.stroke-width: 2}
+  step8: "8. 写入历史\nHistoryStore.append()" {style.fill: "#d0bfff"; style.border-radius: 6; style.font-size: 20}
+  step9: "9. 追踪规划进度\nPlanProgressTracker.finalize()" {style.fill: "#d0bfff"; style.border-radius: 6; style.font-size: 20}
+
+  step1 -> step2 -> step3 -> step4 -> step5 -> step6 -> step7 -> step8 -> step9 {style.stroke: "#6d28d9"}
+}
+
+# ============================================================
+# PromptBuilder 8 层
+# ============================================================
+prompt: PromptBuilder — 8 层优先级 {
+  style.fill: "#ffd8a8"
+  style.stroke: "#f59e0b"
+  style.border-radius: 8
+
+  grid-rows: 1
+  grid-columns: 4
+  l1: "① base_prompt\n基础指令 (可缓存)" {style.fill: "#ffe8cc"; style.border-radius: 6; style.font-size: 18}
+  l2: "② tool_guidance\n工具用法 (可缓存)" {style.fill: "#ffe8cc"; style.border-radius: 6; style.font-size: 18}
+  l3: "③ skills\n已搜索技能列表" {style.fill: "#ffe8cc"; style.border-radius: 6; style.font-size: 18}
+  l4: "④ memory\n历史会话记忆" {style.fill: "#ffe8cc"; style.border-radius: 6; style.font-size: 18}
+  l5: "⑤ skill_editor\n技能编辑器指导" {style.fill: "#ffe8cc"; style.border-radius: 6; style.font-size: 18}
+  l6: "⑥ mode_constraint\n模式约束 (瞬时)" {style.fill: "#ffe8cc"; style.border-radius: 6; style.font-size: 18}
+  l7: "⑦ date_reminder\n当前日期 (瞬时)" {style.fill: "#ffe8cc"; style.border-radius: 6; style.font-size: 18}
+  l8: "⑧ auto_search\n自动搜索建议 (瞬时)" {style.fill: "#ffe8cc"; style.border-radius: 6; style.font-size: 18}
+}
+
+# ============================================================
+# ModePolicy 对比
+# ============================================================
+policy: ModePolicy {
+  style.fill: "#dbe4ff"
+  style.stroke: "#4a9eed"
+  style.border-radius: 8
+
+  grid-rows: 1
+  planning: "Planning 模式\n工具白名单: Read/Write/Ls/Grep\n+ SearchSkills/AskUser/ExitPlan\npause: AskUser, ExitPlan\nmax_turns: 30" {
+    style.fill: "#a5d8ff"
+    style.border-radius: 6
+    style.font-size: 18
+  }
+  executing: "Executing 模式\n工具: 全部可用\npause: AskUser\nmax_turns: 30" {
+    style.fill: "#a5d8ff"
+    style.border-radius: 6
+    style.font-size: 18
+  }
+}
+
+# ============================================================
+# PlanProgressTracker
+# ============================================================
+tracker: PlanProgressTracker {
+  style.fill: "#d3f9d8"
+  style.stroke: "#22c55e"
+  style.border-radius: 8
+
+  queue: "异步队列\nbatch 多个快速连续请求" {style.fill: "#b2f2bb"; style.border-radius: 6; style.font-size: 20}
+  analyze: "LLM 分析对话\n提取步骤完成情况" {style.fill: "#b2f2bb"; style.border-radius: 6; style.font-size: 20}
+  write: "更新 PLAN.yaml\nstatus: pending→running→done" {style.fill: "#b2f2bb"; style.border-radius: 6; style.font-size: 20}
+  emit: "发出事件\nplan:status:update" {style.fill: "#b2f2bb"; style.border-radius: 6; style.font-size: 20}
+
+  queue -> analyze -> write -> emit {style.stroke: "#22c55e"}
+}
+
+# ============================================================
+# Skill Editor 入口
+# ============================================================
+skill_editor: Skill Editor 入口类型 {
+  style.fill: "#eebefa"
+  style.stroke: "#8b5cf6"
+  style.border-radius: 8
+
+  grid-rows: 1
+  e1: "create_from_scratch\n从零创建技能" {style.fill: "#f3d5ff"; style.border-radius: 6; style.font-size: 18}
+  e2: "import_deliverables\n从交付物导入" {style.fill: "#f3d5ff"; style.border-radius: 6; style.font-size: 18}
+  e3: "import_document\n从文档导入" {style.fill: "#f3d5ff"; style.border-radius: 6; style.font-size: 18}
+  e4: "extract_from_history\n从历史会话提取" {style.fill: "#f3d5ff"; style.border-radius: 6; style.font-size: 18}
+}
+
+skill_editor_effect: "效果: 解锁 ListSessions / GetSessionHistory\n+ 注入 skill_editor_guidance 提示词层" {
+  style.fill: "#f3d5ff"
+  style.stroke: "#8b5cf6"
+  style.border-radius: 6
+  style.font-size: 20
+}
+
+# ============================================================
+# Connections
+# ============================================================
+engine -> chat.step1 {style.stroke: "#333"}
+chat.step3 -> policy: 返回 Policy {style.stroke: "#4a9eed"; style.stroke-dash: 3}
+chat.step5 -> prompt: 构建 8 层 {style.stroke: "#f59e0b"; style.stroke-dash: 3}
+chat.step9 -> tracker.queue: schedule_update {style.stroke: "#22c55e"; style.stroke-dash: 3}
+chat.step1 -> skill_editor: 检测 entry_type {style.stroke: "#8b5cf6"; style.stroke-dash: 3}
+skill_editor -> skill_editor_effect {style.stroke: "#8b5cf6"; style.stroke-dash: 3}
