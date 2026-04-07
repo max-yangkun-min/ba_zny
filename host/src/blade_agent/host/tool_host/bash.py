@@ -12,6 +12,8 @@ from blade_agent.core.events import emit
 from blade_agent.core.protocols.execution import CommandRunner
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
 
+from ._util import activation_scope
+
 logger = logging.getLogger(__name__)
 
 
@@ -147,12 +149,13 @@ class BashToolProvider:
 
         if local_name == "Bash":
             try:
-                result = await self._command_runner.run_command(
-                    command,
-                    cwd=cwd,
-                    timeout=_coerce_timeout_ms(arguments.get("timeout")),
-                    env=env,
-                )
+                with activation_scope(self._command_runner, context.session_id):
+                    result = await self._command_runner.run_command(
+                        command,
+                        cwd=cwd,
+                        timeout=_coerce_timeout_ms(arguments.get("timeout")),
+                        env=env,
+                    )
             except Exception as exc:
                 logger.exception("Failed to execute foreground command: %s", command)
                 return _json_error(str(exc))
@@ -203,13 +206,14 @@ class BashToolProvider:
                     elif self._on_bg_complete is not None:
                         self._on_bg_complete(context.session_id, dict(status))
 
-                task_id = await self._command_runner.run_background(
-                    command,
-                    cwd=cwd,
-                    task_id=task_id_value,
-                    description=description,
-                    on_complete=_emit_completed,
-                )
+                with activation_scope(self._command_runner, context.session_id):
+                    task_id = await self._command_runner.run_background(
+                        command,
+                        cwd=cwd,
+                        task_id=task_id_value,
+                        description=description,
+                        on_complete=_emit_completed,
+                    )
             except Exception as exc:
                 logger.exception("Failed to execute background command: %s", command)
                 return _json_error(str(exc))

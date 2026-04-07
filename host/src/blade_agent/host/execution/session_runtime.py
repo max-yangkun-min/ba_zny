@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
+import logging
+import threading
 from collections.abc import Callable, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -19,14 +24,40 @@ from blade_agent.core.runtime.types import ToolResult
 from blade_agent.host.sandbox.protocol import SandboxProvider
 
 from .local import LocalExecutionRuntime
-from .sandbox_mgr import SandboxManager
+
+logger = logging.getLogger(__name__)
 
 SandboxProviderFactory = Callable[[Path, str], SandboxProvider | None]
 SessionDirResolver = Callable[[str], Path]
 
 
 class SessionExecutionRuntime(ExecutionRuntime):
-    """Route execution calls to per-session runtimes rooted at each session dir."""
+    """Route execution calls to per-session runtimes rooted at each session dir.
+
+    Session routing uses two mechanisms (priority order):
+    1. **Explicit session context** — ``activate_session(session_id)`` context
+       manager sets a ``ContextVar`` so all runtime calls within the scope
+       route to the correct session without path parsing.
+    2. **Path-based fallback** — ``_session_id_from_path(path)`` extracts the
+       session id from a workspace-relative path.  This is kept for backward
+       compatibility but is fragile and should be phased out.
+    """
+
+    _active_session: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+        "_active_session", default=None,
+    )
+    # 这里保留类级 ContextVar：当前架构下 Engine 只持有一个
+    # SessionExecutionRuntime 实例，工具执行链共享这一上下文语义。
+    # 如果后续需要在同一进程内并行挂多个独立 runtime，需要把它下沉为实例级状态。
+
+    @contextmanager
+    def activate_session(self, session_id: str):
+        """Set the active session for the current async context."""
+        token = self._active_session.set(session_id)
+        try:
+            yield
+        finally:
+            self._active_session.reset(token)
 
     def __init__(
         self,
@@ -40,37 +71,75 @@ class SessionExecutionRuntime(ExecutionRuntime):
         self._session_dir_resolver = session_dir_resolver
         self._sandbox_provider_factory = sandbox_provider_factory
         self._runtimes: dict[str, LocalExecutionRuntime] = {}
+        self._session_locks: dict[str, threading.Lock] = {}
+        self._locks_guard = threading.Lock()  # protects _session_locks
 
     @property
     def workspace_root(self) -> Path:
         return self._workspace_root
+
+    def _lock_for(self, session_id: str) -> threading.Lock:
+        lock = self._session_locks.get(session_id)
+        if lock is not None:
+            return lock
+        with self._locks_guard:
+            lock = self._session_locks.get(session_id)
+            if lock is None:
+                lock = threading.Lock()
+                self._session_locks[session_id] = lock
+            return lock
 
     def runtime_for_session(self, session_id: str) -> LocalExecutionRuntime:
         runtime = self._runtimes.get(session_id)
         if runtime is not None:
             return runtime
 
-        session_dir = self._session_dir_resolver(session_id).resolve()
-        sandbox_provider = (
-            self._sandbox_provider_factory(session_dir, session_id)
-            if self._sandbox_provider_factory is not None
-            else None
-        )
-        runtime = LocalExecutionRuntime(
-            SandboxManager(session_dir, provider=sandbox_provider),
-        )
-        self._runtimes[session_id] = runtime
-        return runtime
+        with self._lock_for(session_id):
+            # Double-check after acquiring per-session lock
+            runtime = self._runtimes.get(session_id)
+            if runtime is not None:
+                return runtime
+
+            session_dir = self._session_dir_resolver(session_id).resolve()
+            sandbox_provider = (
+                self._sandbox_provider_factory(session_dir, session_id)
+                if self._sandbox_provider_factory is not None
+                else None
+            )
+            runtime = LocalExecutionRuntime(
+                session_dir, provider=sandbox_provider,
+            )
+            self._runtimes[session_id] = runtime
+            return runtime
 
     def background_manager_for_session(self, session_id: str):
         return self.runtime_for_session(session_id).background_manager
 
     def drop_session(self, session_id: str) -> None:
-        runtime = self._runtimes.get(session_id)
+        runtime = self._runtimes.pop(session_id, None)
         if runtime is None:
             return
         runtime.background_manager.stop_all()
-        self._runtimes.pop(session_id, None)
+        # Fire-and-forget sandbox cleanup if an event loop is running.
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        loop.create_task(self._stop_sandbox_safe(runtime))
+
+    async def drop_session_async(self, session_id: str) -> None:
+        runtime = self._runtimes.pop(session_id, None)
+        if runtime is None:
+            return
+        runtime.background_manager.stop_all()
+        await self._stop_sandbox_safe(runtime)
+
+    @staticmethod
+    async def _stop_sandbox_safe(runtime: LocalExecutionRuntime) -> None:
+        try:
+            await runtime.sandbox.stop()
+        except Exception:
+            logger.warning("sandbox stop 失败 (non-fatal)", exc_info=True)
 
     def _session_id_from_path(self, path: str) -> str:
         candidate = Path(path)
@@ -93,6 +162,9 @@ class SessionExecutionRuntime(ExecutionRuntime):
         return session_id
 
     def _runtime_for_path(self, path: str) -> LocalExecutionRuntime:
+        active = self._active_session.get()
+        if active is not None:
+            return self.runtime_for_session(active)
         return self.runtime_for_session(self._session_id_from_path(path))
 
     async def run_command(
@@ -193,9 +265,16 @@ class SessionExecutionRuntime(ExecutionRuntime):
         *,
         injections: dict[str, Any] | None = None,
     ) -> ToolResult:
+        # 优先通过 active session context 路由（session_id 驱动），
+        # 回退到 injections.session_dir 做路径解析（兼容旧路径）。
+        active = self._active_session.get()
+        if active is not None:
+            return await self.runtime_for_session(active).run_skill_tool(
+                skill_dir, tool_name, arguments, injections=injections,
+            )
         session_dir = injections.get("session_dir") if isinstance(injections, dict) else None
         if not isinstance(session_dir, str) or not session_dir:
-            raise ValueError("run_skill_tool requires injections.session_dir")
+            raise ValueError("run_skill_tool requires injections.session_dir or active session")
         return await self._runtime_for_path(session_dir).run_skill_tool(
             skill_dir,
             tool_name,

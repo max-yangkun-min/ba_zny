@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import re
 import shutil
@@ -32,7 +33,7 @@ from ._engine_helpers import (
     sync_builtin_skills,
 )
 
-from .execution import SandboxManager, SessionExecutionRuntime
+from .execution import SessionExecutionRuntime
 from .llm import EngineConfig, OpenAICompatLLMClient
 from .memory import (
     _MULTI_SKILL,
@@ -85,7 +86,6 @@ class Engine:
         event_handler: EventHandler | None = None,
         prompt_builder: PromptBuilder | None = None,
         tool_approval: ToolApproval | None = None,
-        sandbox_provider: SandboxProvider | None = None,
         llm_client: LLMClientProtocol | None = None,
         skill_registry: SkillRegistry | None = None,
         execution_runtime: ExecutionRuntime | None = None,
@@ -109,10 +109,6 @@ class Engine:
         )
         self._llm = llm_client or OpenAICompatLLMClient(profile)
         self._skill_registry = skill_registry or SkillRegistry(self._skills_path)
-        self._sandbox_manager = SandboxManager(
-            self._workspace,
-            provider=sandbox_provider or self._create_sandbox_provider(),
-        )
         self._execution_runtime: ExecutionRuntime = execution_runtime or SessionExecutionRuntime(
             self._workspace,
             session_dir_resolver=self._session_manager.session_dir,
@@ -135,8 +131,6 @@ class Engine:
         self._pending_memory_extractions: dict[str, dict[str, Any]] = {}
         self._session_event_handlers: dict[str, EventHandler] = {}
         self._background_wakeup_tasks: dict[str, asyncio.Task[None]] = {}
-        self._sandboxes: dict[str, Any] = {}
-        self._sandbox_creation_locks: dict[str, asyncio.Lock] = {}
         self._prompt_builder = prompt_builder or PromptBuilder()
         self._chat_orchestrator = chat_orchestrator or ChatOrchestrator(
             llm=self._llm,
@@ -220,7 +214,7 @@ class Engine:
             if is_skill_editor_entry_type(entry_type):
                 self._initialize_skill_editor_session(session_id)
         except Exception:
-            self.delete_session(session_id)
+            self._rollback_session(session_id)
             raise
         return session_id
 
@@ -279,6 +273,25 @@ description: "{skill_description}"
         )
 
     def delete_session(self, session_id: str) -> bool:
+        """同步删除 session，并执行完整的 runtime/sandbox 清理。
+
+        在同步上下文中直接运行异步清理链路；在已有事件循环中要求调用方改用
+        ``delete_session_async()``，避免保留一条语义不完整的旧路径。
+        """
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(self.delete_session_async(session_id))
+        raise RuntimeError("请在异步上下文中使用 delete_session_async()")
+
+    async def delete_session_async(self, session_id: str) -> bool:
+        """异步删除 session，包含完整的 sandbox 容器清理。"""
+        self._cleanup_session_state(session_id)
+        await self._execution_runtime.drop_session_async(session_id)
+        return self._session_manager.delete_session(session_id)
+
+    def _cleanup_session_state(self, session_id: str) -> None:
+        """清理 session 关联的内存状态（不涉及 runtime/sandbox）。"""
         self._chat_orchestrator.stop(session_id)
         self._plan_trackers.pop(session_id, None)
         self._pending_session_titles.pop(session_id, None)
@@ -287,32 +300,17 @@ description: "{skill_description}"
         if wakeup_task is not None and not wakeup_task.done():
             wakeup_task.cancel()
         self._session_event_handlers.pop(session_id, None)
-        self._sandboxes.pop(session_id, None)
-        self._sandbox_creation_locks.pop(session_id, None)
+
+    def _rollback_session(self, session_id: str) -> None:
+        """Best-effort session cleanup for create_session rollback.
+
+        Works in both sync and async contexts: uses the sync drop_session path
+        (background stop + fire-and-forget sandbox cleanup) so it never raises
+        RuntimeError under a running event loop.
+        """
+        self._cleanup_session_state(session_id)
         self._execution_runtime.drop_session(session_id)
-        return self._session_manager.delete_session(session_id)
-
-    async def _get_or_create_sandbox(self, session_id: str):
-        sandbox = self._sandboxes.get(session_id)
-        if sandbox is not None:
-            return sandbox
-
-        lock = self._sandbox_creation_locks.setdefault(session_id, asyncio.Lock())
-        async with lock:
-            sandbox = self._sandboxes.get(session_id)
-            if sandbox is None:
-                session_dir = self._session_manager.session_dir(session_id)
-                manager = SandboxManager(
-                    session_dir,
-                    provider=self._create_sandbox_provider(
-                        root=session_dir,
-                        session_id=session_id,
-                    ),
-                )
-                await manager.start()
-                sandbox = manager.sandbox
-                self._sandboxes[session_id] = sandbox
-        return sandbox
+        self._session_manager.delete_session(session_id)
 
     def _get_bg_manager(self, session_id: str) -> BackgroundTaskManager | None:
         return self._execution_runtime.background_manager_for_session(session_id)
@@ -363,24 +361,29 @@ description: "{skill_description}"
             not any(entry.get("kind") == "message" for entry in pre_history_entries)
             and not (session.intent if session is not None else "")
         )
-        result = await self._chat_orchestrator.chat(
-            ChatRequest(
-                session_id=session_id,
+        # Activate session context so SessionExecutionRuntime routes
+        # by session_id rather than parsing paths.
+        activate = getattr(self._execution_runtime, "activate_session", None)
+        ctx = activate(session_id) if activate is not None else contextlib.nullcontext()
+        with ctx:
+            result = await self._chat_orchestrator.chat(
+                ChatRequest(
+                    session_id=session_id,
+                    message=message,
+                    model_override=model_override,
+                    thinking_override=thinking_override,
+                    branch_tip=next_branch_tip,
+                ),
+                event_handler=event_handler,
+            )
+            self._queue_post_chat_tasks(
+                session_id,
                 message=message,
-                model_override=model_override,
-                thinking_override=thinking_override,
-                branch_tip=next_branch_tip,
-            ),
-            event_handler=event_handler,
-        )
-        self._queue_post_chat_tasks(
-            session_id,
-            message=message,
-            interaction_start=interaction_start,
-            should_generate_title=should_generate_title,
-            interaction_messages=result.interaction_messages,
-        )
-        return result
+                interaction_start=interaction_start,
+                should_generate_title=should_generate_title,
+                interaction_messages=result.interaction_messages,
+            )
+            return result
 
     def answer_agent_question(
         self,
@@ -689,7 +692,16 @@ description: "{skill_description}"
         return self._session_manager.index.list_resumable()
 
     async def reap_sandbox_orphans(self) -> None:
-        return None
+        if not self._config.sandbox_enabled:
+            return
+        cfg = SandboxConfig(image_prefix=self._config.sandbox_image_prefix)
+        try:
+            await DockerSandboxProvider.reap_orphans(
+                timeout_sec=cfg.session_cleanup_timeout_sec,
+                grace_period_sec=cfg.orphan_grace_period_sec,
+            )
+        except Exception:
+            logger.warning("orphan reap 失败 (non-fatal)", exc_info=True)
 
     def take_pending_session_title(self, session_id: str) -> dict[str, Any] | None:
         return self._pending_session_titles.pop(session_id, None)
@@ -752,7 +764,15 @@ description: "{skill_description}"
         if isinstance(runtime, FileSystem):
             self._tool_registry.register(FileToolProvider(runtime))
         if isinstance(runtime, SkillRunner):
-            self._tool_registry.register(SkillToolProvider(self._skill_registry, runtime))
+            sandbox_resolver = None
+            if hasattr(runtime, "runtime_for_session"):
+                def sandbox_resolver(sid: str, _rt: Any = runtime) -> Any:
+                    return _rt.runtime_for_session(sid)
+            self._tool_registry.register(SkillToolProvider(
+                self._skill_registry,
+                runtime,
+                runtime_resolver=sandbox_resolver,
+            ))
         self._tool_registry.register(
             ForkToolProvider(
                 self._spawn_fork_agent,

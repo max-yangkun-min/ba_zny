@@ -1340,21 +1340,3 @@ async def test_engine_chat_resyncs_builtin_skills_for_existing_session(
     assert orchestrator.calls[0][0].session_id == session_id
 
 
-@pytest.mark.asyncio
-async def test_engine_get_or_create_sandbox_is_scoped_per_session(tmp_path: Path) -> None:
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-    )
-    session_a = engine.create_session("a")
-    session_b = engine.create_session("b")
-
-    sandbox_a = await engine._get_or_create_sandbox(session_a)
-    sandbox_b = await engine._get_or_create_sandbox(session_b)
-
-    assert sandbox_a is await engine._get_or_create_sandbox(session_a)
-    assert sandbox_a.root == engine.session_manager.session_dir(session_a)
-    assert sandbox_b.root == engine.session_manager.session_dir(session_b)
-    assert sandbox_a.root != sandbox_b.root

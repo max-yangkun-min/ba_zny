@@ -16,10 +16,22 @@ import uuid
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
+from blade_agent.core.runtime.types import ToolCallContext
+from blade_agent.host.engine import Engine
+from blade_agent.host.execution import LocalExecutionRuntime
+from blade_agent.host.llm import EngineConfig
+from blade_agent.host.skills import SkillRegistry
+from blade_agent.host.tool_host import SkillToolProvider
 from blade_agent.host.sandbox import DockerSandboxProvider
+from blade_agent.server.app import create_app
 
 pytestmark = pytest.mark.docker
+
+
+class _StubLLM:
+    default_model = "default-model"
 
 
 def _docker_client():
@@ -81,6 +93,72 @@ where = ["src"]
     (pkg_dir / "__init__.py").write_text(
         f'VALUE = "{value}"\n',
         encoding="utf-8",
+    )
+
+
+def _write_skill(
+    skills_dir: Path,
+    dir_name: str,
+    *,
+    sandbox_type: str = "default",
+    tools_py: str,
+) -> Path:
+    skill_dir = skills_dir / dir_name
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    (skill_dir / "SKILL.md").write_text(
+        (
+            f"---\nname: {dir_name}\ndescription: 测试技能\n"
+            f"sandbox:\n  type: {sandbox_type}\n---\nbody\n"
+        ),
+        encoding="utf-8",
+    )
+    (skill_dir / "tools.py").write_text(tools_py, encoding="utf-8")
+    return skill_dir
+
+
+def _write_requirements_skill(skill_dir: Path, package_name: str, value: str) -> None:
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: reqskill\ndescription: 测试技能\nsandbox:\n  type: default\n---\nbody\n",
+        encoding="utf-8",
+    )
+    (skill_dir / "tools.py").write_text(
+        (
+            "from langchain_core.tools import tool\n"
+            f"from {package_name} import VALUE\n\n"
+            "@tool(\"get_value\")\n"
+            "def get_value() -> str:\n"
+            "    \"\"\"Return installed package value.\"\"\"\n"
+            "    return VALUE\n"
+        ),
+        encoding="utf-8",
+    )
+    vendor_root = skill_dir / "vendorpkg"
+    vendor_root.mkdir(parents=True, exist_ok=True)
+    (vendor_root / "pyproject.toml").write_text(
+        (
+            "[build-system]\n"
+            'requires = ["setuptools>=61"]\n'
+            'build-backend = "setuptools.build_meta"\n\n'
+            "[project]\n"
+            f'name = "{package_name}"\n'
+            'version = "0.1.0"\n\n'
+            "[tool.setuptools.packages.find]\n"
+            'where = ["src"]\n'
+        ),
+        encoding="utf-8",
+    )
+    src_pkg = vendor_root / "src" / package_name
+    src_pkg.mkdir(parents=True, exist_ok=True)
+    (src_pkg / "__init__.py").write_text(f'VALUE = "{value}"\n', encoding="utf-8")
+
+
+def _context(session_id: str, cwd: Path) -> ToolCallContext:
+    return ToolCallContext(
+        session_id=session_id,
+        loop_name="root",
+        cwd=str(cwd),
+        event_handler=None,
     )
 
 
@@ -216,7 +294,7 @@ async def test_real_deps_cache_key_isolation_for_same_container(tmp_path: Path) 
 
         entries = {
             (sandbox_type, cache_key)
-            for _, sandbox_type, cache_key in provider._deps_installed
+            for _, _, sandbox_type, cache_key in provider._deps_installed
         }
         assert ("default", "builtin:demo") in entries
         assert ("default", "session:demo") in entries
@@ -282,3 +360,263 @@ async def test_real_reap_orphans_grace_and_expiry(tmp_path: Path) -> None:
                 container.remove(force=True)
             except Exception:
                 pass
+
+
+def test_server_startup_reaps_expired_orphans(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _docker_client()
+    _require_images(client, "blade-sandbox:default")
+
+    workspace = tmp_path / "workspace"
+    skills_root = tmp_path / "skills"
+    workspace.mkdir(parents=True)
+    skills_root.mkdir()
+
+    session_id = f"risk-startup-reap-{uuid.uuid4().hex[:8]}"
+    expired = None
+    try:
+        expired = client.containers.run(
+            "blade-sandbox:default",
+            command=["bash", "-lc", "sleep 999"],
+            detach=True,
+            labels={
+                "blade.session_id": session_id,
+                "blade.sandbox_type": "default",
+                "blade.last_active": str(time.time() - 2100),
+            },
+        )
+        assert _session_containers(client, session_id)
+
+        monkeypatch.setenv("SANDBOX_ENABLED", "true")
+        monkeypatch.setenv("SANDBOX_IMAGE_PREFIX", "blade-sandbox")
+
+        with TestClient(create_app(workspace=workspace, skills_path=skills_root)):
+            pass
+
+        assert _session_containers(client, session_id) == []
+    finally:
+        if expired is not None:
+            try:
+                expired.remove(force=True)
+            except Exception:
+                pass
+
+
+@pytest.mark.asyncio
+async def test_real_full_chain_run_skill_tool_uses_python_data_container(tmp_path: Path) -> None:
+    client = _docker_client()
+    _require_images(client, "blade-sandbox:default", "blade-sandbox:python-data")
+
+    session_id = f"risk-skill-{uuid.uuid4().hex[:8]}"
+    workspace = tmp_path / "workspace" / session_id
+    skills_root = tmp_path / "skills"
+    workspace.mkdir(parents=True)
+    skills_root.mkdir()
+
+    _write_skill(
+        skills_root,
+        "numskill",
+        sandbox_type="python-data",
+        tools_py=(
+            "import sys\n"
+            "from pathlib import Path\n"
+            "from langchain_core.tools import tool\n\n"
+            "@tool(\"probe\")\n"
+            "def probe() -> dict:\n"
+            "    \"\"\"Return container execution facts.\"\"\"\n"
+            "    import numpy as np\n"
+            "    return {\n"
+            '        "numpy": np.__name__,\n'
+            '        "python": sys.executable,\n'
+            '        "in_container": Path("/.dockerenv").exists(),\n'
+            '        "workspace_exists": Path("/workspace").exists(),\n'
+            '        "skill_mounted": Path("/opt/blade/skills/numskill/tools.py").exists(),\n'
+            "    }\n"
+        ),
+    )
+
+    provider = DockerSandboxProvider(
+        root=workspace,
+        image_prefix="blade-sandbox",
+        session_id=session_id,
+        skills_root=skills_root,
+    )
+    runtime = LocalExecutionRuntime(workspace, provider=provider)
+    registry = SkillRegistry(skills_root, registry_url="")
+    skill_provider = SkillToolProvider(
+        registry,
+        runtime,
+        runtime_resolver=lambda _: runtime,
+    )
+
+    try:
+        result = await skill_provider.call_tool(
+            "RunSkillTool",
+            {"skill_id": "numskill", "tool_name": "probe", "args": {}},
+            context=_context(session_id, workspace),
+        )
+
+        assert result.is_error is False
+        payload = __import__("json").loads(result.output)
+        data = payload["result"]
+        assert data["numpy"] == "numpy"
+        assert data["in_container"] is True
+        assert data["workspace_exists"] is True
+        assert data["skill_mounted"] is True
+        assert "python-data" in provider._containers
+        assert "default" not in provider._containers
+        containers = _session_containers(client, session_id)
+        labels = {c.labels.get("blade.sandbox_type") for c in containers}
+        assert labels == {"python-data"}
+    finally:
+        await provider.stop()
+        _force_remove_session_containers(client, session_id)
+
+
+@pytest.mark.asyncio
+async def test_real_full_chain_run_skill_tool_installs_requirements_txt(tmp_path: Path) -> None:
+    client = _docker_client()
+    _require_images(client, "blade-sandbox:default")
+
+    session_id = f"risk-reqskill-{uuid.uuid4().hex[:8]}"
+    workspace = tmp_path / "workspace" / session_id
+    skills_root = tmp_path / "skills"
+    workspace.mkdir(parents=True)
+    skills_root.mkdir()
+
+    package_name = f"reqpkg_{uuid.uuid4().hex[:8]}"
+    session_skill_dir = workspace / ".agent" / "skills" / "reqskill"
+    _write_requirements_skill(
+        session_skill_dir,
+        package_name,
+        "installed-from-requirements",
+    )
+    (session_skill_dir / "requirements.txt").write_text(
+        "/workspace/.agent/skills/reqskill/vendorpkg\n",
+        encoding="utf-8",
+    )
+
+    provider = DockerSandboxProvider(
+        root=workspace,
+        image_prefix="blade-sandbox",
+        session_id=session_id,
+        skills_root=skills_root,
+    )
+    runtime = LocalExecutionRuntime(workspace, provider=provider)
+    registry = SkillRegistry(skills_root, registry_url="")
+    skill_provider = SkillToolProvider(
+        registry,
+        runtime,
+        runtime_resolver=lambda _: runtime,
+    )
+
+    try:
+        result = await skill_provider.call_tool(
+            "RunSkillTool",
+            {"skill_id": "reqskill", "tool_name": "get_value", "args": {}},
+            context=_context(session_id, workspace),
+        )
+
+        assert result.is_error is False
+        payload = __import__("json").loads(result.output)
+        assert payload["result"] == "installed-from-requirements"
+        assert any(
+            sandbox_type == "default" and cache_key.startswith("session:reqskill:")
+            for _, _, sandbox_type, cache_key in provider._deps_installed
+        )
+    finally:
+        await provider.stop()
+        _force_remove_session_containers(client, session_id)
+
+
+@pytest.mark.asyncio
+async def test_real_session_dir_injected_as_workspace(tmp_path: Path) -> None:
+    """Verify that session_dir injected to skill inside Docker container is /workspace."""
+    client = _docker_client()
+    _require_images(client, "blade-sandbox:default")
+
+    session_id = f"risk-inject-{uuid.uuid4().hex[:8]}"
+    workspace = tmp_path / "workspace" / session_id
+    skills_root = tmp_path / "skills"
+    workspace.mkdir(parents=True)
+    skills_root.mkdir()
+
+    _write_skill(
+        skills_root,
+        "injskill",
+        tools_py=(
+            "from typing import Annotated\n"
+            "from langchain_core.tools import InjectedToolArg, tool\n\n"
+            "@tool(\"get_session_dir\")\n"
+            "def get_session_dir(\n"
+            "    session_dir: Annotated[str, InjectedToolArg],\n"
+            ") -> str:\n"
+            "    \"\"\"Return injected session_dir.\"\"\"\n"
+            "    return session_dir\n"
+        ),
+    )
+
+    provider = DockerSandboxProvider(
+        root=workspace,
+        image_prefix="blade-sandbox",
+        session_id=session_id,
+        skills_root=skills_root,
+    )
+    runtime = LocalExecutionRuntime(workspace, provider=provider)
+    registry = SkillRegistry(skills_root, registry_url="")
+    skill_provider = SkillToolProvider(
+        registry,
+        runtime,
+        runtime_resolver=lambda _: runtime,
+    )
+
+    try:
+        result = await skill_provider.call_tool(
+            "RunSkillTool",
+            {"skill_id": "injskill", "tool_name": "get_session_dir", "args": {}},
+            context=_context(session_id, workspace),
+        )
+
+        assert result.is_error is False
+        payload = __import__("json").loads(result.output)
+        # Inside Docker, session_dir should be the container-visible /workspace
+        assert payload["result"] == "/workspace"
+    finally:
+        await provider.stop()
+        _force_remove_session_containers(client, session_id)
+
+
+@pytest.mark.asyncio
+async def test_real_engine_delete_session_async_removes_containers(tmp_path: Path) -> None:
+    client = _docker_client()
+    _require_images(client, "blade-sandbox:default")
+
+    skills_path = tmp_path / "skills"
+    workspace = tmp_path / "workspace"
+    skills_path.mkdir()
+    workspace.mkdir()
+
+    engine = Engine(
+        skills_path,
+        workspace,
+        EngineConfig(
+            model="test-model",
+            sandbox_enabled=True,
+            sandbox_image_prefix="blade-sandbox",
+        ),
+        llm_client=_StubLLM(),
+    )
+    session_id = engine.create_session("docker cleanup")
+    session_dir = engine.session_manager.session_dir(session_id)
+
+    runtime = engine._execution_runtime.runtime_for_session(session_id)
+    try:
+        result = await runtime.run_command("echo cleanup-ok", cwd=str(session_dir))
+        assert result.exit_code == 0
+        assert _session_containers(client, session_id)
+
+        deleted = await engine.delete_session_async(session_id)
+
+        assert deleted is True
+        assert _session_containers(client, session_id) == []
+    finally:
+        _force_remove_session_containers(client, session_id)

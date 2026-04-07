@@ -9,6 +9,7 @@ from blade_agent.core.protocols.execution import SkillRunner
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
 
 from ..skills.loader import ToolLoader
+from ._util import activation_scope
 
 
 class LangChainToolAdapter:
@@ -43,12 +44,16 @@ class LangChainToolAdapter:
         context: ToolCallContext,
         injections: dict[str, Any] | None = None,
     ) -> ToolResult:
+        # session_dir 用于 SessionExecutionRuntime 路由到正确的 per-session runtime。
+        # 实际传给 runner 的 session_dir 由 LocalExecutionRuntime 统一决定
+        # （本地用 workspace_root，Docker 用 container_session_dir）。
         final_injections = {"session_dir": str(Path(context.cwd))}
         if injections:
             final_injections.update(injections)
-        return await self._skill_runner.run_skill_tool(
-            self._skill_dir,
-            tool_name,
-            arguments,
-            injections=final_injections,
-        )
+        with activation_scope(self._skill_runner, context.session_id):
+            return await self._skill_runner.run_skill_tool(
+                self._skill_dir,
+                tool_name,
+                arguments,
+                injections=final_injections,
+            )

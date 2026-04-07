@@ -114,7 +114,8 @@ class DockerSandboxProvider:
         self._containers: dict[str, docker.models.containers.Container] = {}
         self._container_locks: dict[str, asyncio.Lock] = {}
         self._container_ids: dict[str, str] = {}  # sandbox_type → 当前容器 id
-        self._deps_installed: set[tuple[str, str, str]] = set()  # (container_id, sandbox_type, cache_key)
+        self._deps_installed: set[tuple[str, str, str, str]] = set()  # (container_id, image_digest, sandbox_type, cache_key)
+        self._image_digests: dict[str, str] = {}  # sandbox_type → image digest
         self._background_tasks: set[asyncio.Task[Any]] = set()
         self._docker_client: Any = None
 
@@ -234,8 +235,9 @@ class DockerSandboxProvider:
                 self._container_locks.pop(sandbox_type, None)
                 self._deps_installed = {
                     entry for entry in self._deps_installed
-                    if entry[1] != sandbox_type
+                    if entry[2] != sandbox_type
                 }
+                self._image_digests.pop(sandbox_type, None)
             except Exception as exc:
                 logger.warning(
                     "停止容器 %s 失败，保留跟踪以便 reap_orphans 兜底: %s",
@@ -257,15 +259,25 @@ class DockerSandboxProvider:
                 return container
 
             if container is not None:
-                # 容器不健康，清理后重建
+                # 容器不健康，尝试移除后重建
+                old_id = container.short_id
                 logger.warning(
                     "容器 %s (session=%s, type=%s) 不健康，重建",
-                    container.short_id, self._session_id, sandbox_type,
+                    old_id, self._session_id, sandbox_type,
                 )
                 try:
                     await _to_thread(container.remove, force=True)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    # 移除失败：保留 _containers/_container_ids/_deps_installed
+                    # 中的条目不变，避免旧容器变成未跟踪的幽灵容器。
+                    # reap_orphans 根据 label 扫描兜底回收。
+                    logger.warning(
+                        "移除不健康容器 %s 失败，保留跟踪状态: %s",
+                        old_id, exc,
+                    )
+                    raise SandboxError(
+                        f"容器 {old_id} 不健康且无法移除，sandbox_type={sandbox_type}"
+                    ) from exc
 
             container = await self._create_container(sandbox_type)
             self._containers[sandbox_type] = container
@@ -275,9 +287,8 @@ class DockerSandboxProvider:
             previous_id = self._container_ids.get(sandbox_type)
             if previous_id is not None and previous_id != container_id:
                 self._deps_installed = {
-                    (cid, t, d)
-                    for cid, t, d in self._deps_installed
-                    if not (t == sandbox_type and cid != container_id)
+                    entry for entry in self._deps_installed
+                    if not (entry[2] == sandbox_type and entry[0] != container_id)
                 }
             self._container_ids[sandbox_type] = container_id
 
@@ -340,7 +351,15 @@ class DockerSandboxProvider:
             ) from exc
 
         # 刷新状态，确保 container.status 反映实际运行状态
-        await _to_thread(container.reload)
+        await asyncio.wait_for(_to_thread(container.reload), timeout=10)
+
+        # 缓存镜像 digest，用于依赖安装缓存失效
+        try:
+            img = container.image
+            digests = getattr(img, "attrs", {}).get("RepoDigests", [])
+            self._image_digests[sandbox_type] = digests[0] if digests else img.id
+        except Exception:
+            self._image_digests[sandbox_type] = ""
 
         logger.info(
             "容器已创建: id=%s, session=%s, type=%s, image=%s",
@@ -360,10 +379,16 @@ class DockerSandboxProvider:
         import docker.errors
 
         try:
-            await _to_thread(container.reload)
+            await asyncio.wait_for(_to_thread(container.reload), timeout=10)
             return container.status == "running"
         except docker.errors.NotFound:
             return False
+        except asyncio.TimeoutError:
+            logger.warning(
+                "reload 容器 %s 超时 (10s)，保守保持旧容器",
+                container.short_id,
+            )
+            return True
         except Exception:
             logger.debug(
                 "reload 容器 %s 瞬态失败，保守保持旧容器",
@@ -499,6 +524,13 @@ class DockerSandboxProvider:
             except Exception as exc:
                 if not cancelled:
                     logger.warning("读取流式输出失败: %s", exc)
+                    loop.call_soon_threadsafe(
+                        chunk_queue.put_nowait,
+                        SandboxExecChunk(
+                            kind="stderr",
+                            data=f"Stream error: {exc}",
+                        ),
+                    )
             finally:
                 loop.call_soon_threadsafe(chunk_queue.put_nowait, None)
 
@@ -607,13 +639,15 @@ class DockerSandboxProvider:
     ) -> None:
         """在容器中安装 Python 依赖（DepsInstallProvider 实现）。
 
-        使用 (container_id, sandbox_type, cache_key) 三元组做安装记忆，
-        同一容器+同一 cache_key 不重复安装。容器重建后缓存自动失效。
+        使用 (container_id, image_digest, sandbox_type, cache_key) 四元组做
+        安装记忆。同一容器+同一镜像+同一 cache_key 不重复安装。
+        容器重建或镜像更新后缓存自动失效。
         """
         container = await self._ensure_container(sandbox_type)
         container_id: str = container.id or container.short_id or ""
+        image_digest = self._image_digests.get(sandbox_type, "")
 
-        memo_key = (container_id, sandbox_type, cache_key)
+        memo_key = (container_id, image_digest, sandbox_type, cache_key)
         if memo_key in self._deps_installed:
             logger.debug(
                 "跳过依赖安装 (已缓存): cache_key=%s, sandbox_type=%s",
@@ -818,13 +852,43 @@ async def _read_last_active(
 
 
 def _close_docker_stream(output_gen: Any) -> None:
-    """关闭 Docker 流式输出生成器，中断底层 socket 读取。"""
+    """关闭 Docker 流式输出生成器，中断底层 socket 读取。
+
+    docker-py exec_start(stream=True) 返回的 generator 内部持有 ``_response``
+    属性。仅调用 generator.close() 不一定能中断正在阻塞的 socket read，需要
+    显式关闭底层连接才能让消费线程退出。
+
+    注意：这里依赖 docker-py 当前版本暴露的内部链路
+    ``generator._response.raw._fp`` / ``.fp``。后续升级 docker-py 时，
+    如果流对象内部结构变化，需要同步验证这段清理逻辑。
+    """
+    # 1. 关闭底层 HTTP response / socket，强制中断阻塞的 read
+    response = getattr(output_gen, "_response", None)
+    if response is not None:
+        raw = getattr(response, "raw", None)
+        if raw is not None:
+            sock = getattr(raw, "_fp", None) or getattr(raw, "fp", None)
+            if sock is not None:
+                close_sock = getattr(sock, "close", None)
+                if callable(close_sock):
+                    try:
+                        close_sock()
+                    except Exception:
+                        logger.debug("关闭 Docker stream 底层 socket 失败", exc_info=True)
+        resp_close = getattr(response, "close", None)
+        if callable(resp_close):
+            try:
+                resp_close()
+            except Exception:
+                logger.debug("关闭 Docker stream response 失败", exc_info=True)
+
+    # 2. 关闭 generator 本身
     close = getattr(output_gen, "close", None)
     if callable(close):
         try:
             close()
         except Exception:
-            pass
+            logger.debug("关闭 Docker stream generator 失败", exc_info=True)
 
 
 def _shell_quote(s: str) -> str:

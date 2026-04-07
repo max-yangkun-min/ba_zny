@@ -143,21 +143,26 @@ class LocalSandboxProvider:
                     await process.wait()
                 return -1, True
 
-        waiter = asyncio.create_task(_wait_process())
+        done_event = asyncio.Event()
+
+        async def _wait_and_signal() -> tuple[int | None, bool]:
+            result = await _wait_process()
+            await stdout_task
+            await stderr_task
+            # Signal the consumer that all output has been flushed.
+            await queue.put(None)
+            done_event.set()
+            return result
+
+        waiter = asyncio.create_task(_wait_and_signal())
 
         try:
             while True:
-                if waiter.done() and queue.empty():
+                chunk = await queue.get()
+                if chunk is None:
                     break
-                try:
-                    chunk = await asyncio.wait_for(queue.get(), timeout=0.05)
-                except asyncio.TimeoutError:
-                    continue
-                if chunk is not None:
-                    yield chunk
-            exit_code, timed_out = await waiter
-            await stdout_task
-            await stderr_task
+                yield chunk
+            exit_code, timed_out = waiter.result()
             if timed_out:
                 yield SandboxExecChunk(
                     kind="stdout",
