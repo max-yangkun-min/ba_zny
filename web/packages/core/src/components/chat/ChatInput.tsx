@@ -81,7 +81,8 @@ type FileComposerAttachment = {
   name: string
   size: number
   mimeType: string
-  status: "uploading" | "uploaded" | "failed"
+  status: "pending" | "uploading" | "uploaded" | "failed"
+  file?: File
   uploadedPath?: string
   textContent?: string | null
 }
@@ -188,7 +189,7 @@ function buildSubmitPayload(
   return onBeforeSend ? onBeforeSend(payload) : payload
 }
 
-function ComposerFileCard({
+function ComposerFilePill({
   attachment,
   onRemove,
 }: {
@@ -202,34 +203,25 @@ function ComposerFileCard({
 
   return (
     <div
-      className={`flex items-center gap-3 rounded-xl border px-3 py-2.5 ${
+      className={`flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] ${
         isFailed
-          ? "border-red-500/30 bg-red-500/5"
-          : "border-[hsl(var(--border))] bg-black/10"
+          ? "border-red-500/30 bg-red-500/5 text-red-400"
+          : "border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--foreground))]"
       }`}
     >
-      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/5 text-[hsl(var(--muted-foreground))]">
-        {isUploading ? <Loader2 size={16} className="animate-spin" /> : <Icon size={16} />}
-      </div>
-      <div className="min-w-0 flex-1">
-        <div className="truncate text-sm font-medium text-[hsl(var(--foreground))]">
-          {attachment.name}
-        </div>
-        <div
-          className={`text-xs ${
-            isFailed ? "text-red-400" : "text-[hsl(var(--muted-foreground))]"
-          }`}
-        >
-          {isUploading ? "上传中..." : isFailed ? "上传失败" : formatFileSize(attachment.size)}
-        </div>
-      </div>
+      {isUploading ? (
+        <Loader2 size={12} className="shrink-0 animate-spin text-[hsl(var(--muted-foreground))]" />
+      ) : (
+        <Icon size={12} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
+      )}
+      <span className="max-w-32 truncate">{attachment.name}</span>
       <button
         type="button"
         onClick={() => onRemove(attachment.id)}
         aria-label={`移除 ${attachment.name}`}
-        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[hsl(var(--border))] bg-white/5 text-[hsl(var(--muted-foreground))] transition hover:border-rose-400/40 hover:bg-rose-500/10 hover:text-rose-200"
+        className="ml-0.5 inline-flex shrink-0 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition hover:text-rose-400"
       >
-        <X size={12} />
+        <X size={10} />
       </button>
     </div>
   )
@@ -474,80 +466,35 @@ export function ChatInput({
       return
     }
 
-    const fileAttachmentEntries = nonImageFiles.map((file) => {
+    const pendingFileAttachments: FileComposerAttachment[] = nonImageFiles.map((file) => {
       const id = `${file.name}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2)}`
-      const attachment: FileComposerAttachment = {
+      return {
         id,
         kind: "file",
         name: file.name || "未命名文件",
         size: file.size,
         mimeType: file.type,
-        status: "uploading",
+        status: "pending",
+        file,
       }
-      return { file, attachment }
     })
-    const fileAttachments = fileAttachmentEntries.map((entry) => entry.attachment)
     const imageAttachments = await imageAttachmentsPromise
 
-    if (imageAttachments.length > 0 || fileAttachments.length > 0) {
-      setComposerAttachments((prev) => [...prev, ...imageAttachments, ...fileAttachments])
-    }
-
-    if (nonImageFiles.length > 0 && sessionId) {
-      const fileAttachmentEntriesById = new Map(
-        fileAttachmentEntries.map((entry) => [entry.attachment.id, entry]),
-      )
-
-      try {
-        const result = await uploadFiles(sessionId, ".", nonImageFiles)
-        const uploadedSet = new Set(result.uploaded)
-
-        setComposerAttachments((prev) =>
-          prev.map((attachment) => {
-            if (attachment.kind !== "file") {
-              return attachment
-            }
-
-            const entry = fileAttachmentEntriesById.get(attachment.id)
-            if (!entry) {
-              return attachment
-            }
-
-            if (uploadedSet.has(entry.file.name)) {
-              return {
-                ...attachment,
-                status: "uploaded" as const,
-                uploadedPath: entry.file.name,
-              }
-            }
-
-            return { ...attachment, status: "failed" as const }
-          }),
-        )
-
-        if (uploadedSet.size > 0) {
-          void queryClient.invalidateQueries({ queryKey: ["file-tree", sessionId] })
-        }
-      } catch {
-        const failedIds = new Set(fileAttachmentEntries.map((entry) => entry.attachment.id))
-        setComposerAttachments((prev) =>
-          prev.map((attachment) =>
-            attachment.kind === "file" && failedIds.has(attachment.id)
-              ? { ...attachment, status: "failed" as const }
-              : attachment,
-          ),
-        )
-      }
+    if (imageAttachments.length > 0 || pendingFileAttachments.length > 0) {
+      setComposerAttachments((prev) => [...prev, ...imageAttachments, ...pendingFileAttachments])
     }
   }
 
   const stableAppendFiles = useEffectEvent((files: FileList | File[]) => appendFiles(files))
+
+  const stableHandleSubmit = useEffectEvent(() => handleSubmit())
 
   const getEditorState = useEffectEvent(() => ({
     isStreaming,
     composerAttachments,
     onSend,
     onBeforeSend,
+    handleSubmit: stableHandleSubmit,
   }))
 
   const syncEditorState = (editorInstance: TiptapEditor) => {
@@ -778,30 +725,7 @@ export function ChatInput({
 
           if (event.key === "Enter" && !event.shiftKey) {
             event.preventDefault()
-            if (state.isStreaming) {
-              return true
-            }
-            if (
-              state.composerAttachments.some(
-                (attachment) => attachment.kind === "file" && attachment.status === "uploading",
-              )
-            ) {
-              return true
-            }
-            const json = editorRef.current?.getJSON()
-            const rawText = serializeEditorContent(json)
-            const skillName = findLeadingSkillMention(json)
-            const text = skillName ? transformSlashCommand(skillName, rawText) : rawText
-            const nextPayload = buildSubmitPayload(
-              text,
-              state.composerAttachments,
-              state.onBeforeSend,
-            )
-            if (isMessageContentEmpty(nextPayload)) {
-              return true
-            }
-            state.onSend(nextPayload)
-            resetComposer()
+            void state.handleSubmit()
             return true
           }
 
@@ -842,7 +766,7 @@ export function ChatInput({
     clearDraftAppend(activeSessionId)
   }, [activeSessionId, clearDraftAppend, draftAppend, editor])
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     if (isStreaming) {
       return
     }
@@ -858,7 +782,39 @@ export function ChatInput({
     const rawText = serializeEditorContent(json)
     const skillName = findLeadingSkillMention(json)
     const text = skillName ? transformSlashCommand(skillName, rawText) : rawText
-    const nextPayload = buildSubmitPayload(text, composerAttachments, onBeforeSend)
+
+    // Upload pending files before sending
+    const pendingFiles = composerAttachments.filter(
+      (a): a is FileComposerAttachment => a.kind === "file" && a.status === "pending" && !!a.file,
+    )
+    let updatedAttachments = composerAttachments
+    if (pendingFiles.length > 0 && activeSessionId) {
+      setComposerAttachments((prev) =>
+        prev.map((a) => (a.kind === "file" && a.status === "pending" ? { ...a, status: "uploading" as const } : a)),
+      )
+      try {
+        const result = await uploadFiles(activeSessionId, ".", pendingFiles.map((a) => a.file!))
+        const uploadedSet = new Set(result.uploaded)
+        setComposerAttachments((prev) => {
+          updatedAttachments = prev.map((a) => {
+            if (a.kind !== "file" || a.status !== "uploading") return a
+            if (uploadedSet.has(a.name)) return { ...a, status: "uploaded" as const, uploadedPath: a.name }
+            return { ...a, status: "failed" as const }
+          })
+          return updatedAttachments
+        })
+        if (uploadedSet.size > 0) {
+          void queryClient.invalidateQueries({ queryKey: ["file-tree", activeSessionId] })
+        }
+      } catch {
+        setComposerAttachments((prev) =>
+          prev.map((a) => (a.kind === "file" && a.status === "uploading" ? { ...a, status: "failed" as const } : a)),
+        )
+        return
+      }
+    }
+
+    const nextPayload = buildSubmitPayload(text, updatedAttachments, onBeforeSend)
     if (isMessageContentEmpty(nextPayload)) {
       return
     }
@@ -915,7 +871,7 @@ export function ChatInput({
             }`}
           >
             {composerAttachments.length > 0 && (
-              <div className="flex max-h-40 flex-col gap-3 overflow-y-auto border-b border-[hsl(var(--border))] px-3 py-3">
+              <div className="flex max-h-40 flex-col gap-2 overflow-y-auto border-b border-[hsl(var(--border))] px-3 py-2">
                 {imageAttachments.length > 0 && (
                   <div className="grid grid-cols-3 gap-2">
                     {imageAttachments.map((attachment) => (
@@ -941,9 +897,9 @@ export function ChatInput({
                   </div>
                 )}
                 {fileAttachments.length > 0 && (
-                  <div className="flex flex-col gap-2">
+                  <div className="flex flex-wrap gap-1.5">
                     {fileAttachments.map((attachment) => (
-                      <ComposerFileCard
+                      <ComposerFilePill
                         key={attachment.id}
                         attachment={attachment}
                         onRemove={removeAttachment}

@@ -18,6 +18,13 @@ def _json_error(message: str) -> ToolResult:
     return ToolResult(output=json.dumps({"error": message}, ensure_ascii=False), is_error=True)
 
 
+def _is_validation_error(parsed_output: Any) -> bool:
+    if not isinstance(parsed_output, dict):
+        return False
+    error_text = str(parsed_output.get("error", ""))
+    return "validation error" in error_text.lower() or "Field required" in error_text
+
+
 class SkillToolProvider:
     name = "skill"
 
@@ -192,11 +199,16 @@ class SkillToolProvider:
                 parsed_output = json.loads(result.output)
             except (TypeError, json.JSONDecodeError):
                 parsed_output = result.output
-            payload = {
+            payload: dict[str, Any] = {
                 "skill_id": meta.skill_id or skill_id,
                 "tool_name": tool_local_name,
                 "result": parsed_output,
             }
+            if result.is_error and _is_validation_error(parsed_output):
+                payload["suggestion"] = (
+                    f"参数校验失败，请先调用 ListSkillTools(skill_id=\"{meta.skill_id or skill_id}\") "
+                    f"获取 {tool_local_name} 的完整参数 Schema，然后按 Schema 重新构造参数。"
+                )
             metadata = dict(result.metadata or {})
             metadata["workspace_changed"] = True
             return ToolResult(

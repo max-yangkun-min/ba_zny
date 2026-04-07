@@ -423,7 +423,8 @@ async def test_agent_loop_reports_tool_tracing_when_tool_raises() -> None:
                 "role": "assistant",
                 "content": "",
                 "tool_calls": [_tool_call("Echo", {"text": "hello"})],
-            }
+            },
+            {"role": "assistant", "content": "tool failed, stopping"},
         ]
     )
 
@@ -436,30 +437,30 @@ async def test_agent_loop_reports_tool_tracing_when_tool_raises() -> None:
         del tool_name, arguments, context
         raise RuntimeError("tool boom")
 
-    with pytest.raises(RuntimeError, match="tool boom"):
-        await agent_loop(
-            llm=llm,
-            llm_config=LLMRequestConfig(
-                model="test-model",
-                extra_headers={
-                    "X-Trace-Session-Id": "session-1",
-                    "X-Trace-Chat-Run-Id": "chat-1",
-                    "X-Trace-Loop-Name": "root",
-                },
-            ),
-            system_prompt="system prompt",
-            history=[{"role": "user", "content": "执行任务"}],
-            tool_specs=[{"type": "function", "function": {"name": "Echo"}}],
-            call_tool=_failing_tool,
-            resolve_tool_name=lambda name: name,
-            context=_context(recorder),
-            event_handler=recorder,
-            tracing_provider=tracing_provider,
-        )
+    result = await agent_loop(
+        llm=llm,
+        llm_config=LLMRequestConfig(
+            model="test-model",
+            extra_headers={
+                "X-Trace-Session-Id": "session-1",
+                "X-Trace-Chat-Run-Id": "chat-1",
+                "X-Trace-Loop-Name": "root",
+            },
+        ),
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "执行任务"}],
+        tool_specs=[{"type": "function", "function": {"name": "Echo"}}],
+        call_tool=_failing_tool,
+        resolve_tool_name=lambda name: name,
+        context=_context(recorder),
+        event_handler=recorder,
+        tracing_provider=tracing_provider,
+    )
 
     assert tracing_provider.tool_starts[0]["tool_name"] == "Echo"
-    assert tracing_provider.tool_ends[0]["result"] == "tool boom"
+    assert "tool boom" in tracing_provider.tool_ends[0]["result"]
     assert tracing_provider.tool_ends[0]["is_error"] is True
+    assert result.output == "tool failed, stopping"
 
 
 @pytest.mark.asyncio

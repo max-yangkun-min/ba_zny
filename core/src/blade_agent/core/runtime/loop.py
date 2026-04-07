@@ -562,21 +562,7 @@ async def agent_loop(
                                 context=context,
                             )
                         except Exception as exc:
-                            tool_duration_ms = (time.monotonic() - tool_started_at) * 1000
-                            if tracing_provider is not None and trace_chat_run_id:
-                                try:
-                                    tracing_provider.on_tool_end(
-                                        session_id=trace_session_id,
-                                        chat_run_id=trace_chat_run_id,
-                                        loop_name=trace_loop_name,
-                                        tool_name=resolved_tool_name,
-                                        result=str(exc),
-                                        is_error=True,
-                                        duration_ms=tool_duration_ms,
-                                    )
-                                except Exception:
-                                    pass
-                            raise
+                            tool_result = _error_result(str(exc))
                         tool_duration_ms = (time.monotonic() - tool_started_at) * 1000
                         if hook_runner is not None and hook_ctx is not None:
                             post_result = await hook_runner.check_post_tool_use(
