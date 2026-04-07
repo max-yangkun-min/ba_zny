@@ -12,14 +12,17 @@ import {
   FileText,
   Film,
   Lightbulb,
+  Loader2,
   Music,
   Paperclip,
   Send,
   Square,
   X,
 } from "lucide-react"
+import { useQueryClient } from "@tanstack/react-query"
 import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react"
 import { createRoot } from "react-dom/client"
+import { uploadFiles } from "../../api/sessions"
 import { listSessionSkills, searchSkills } from "../../api/skills"
 import { buildMessageContent, transformSlashCommand } from "../../lib/chat"
 import type { MessageContent } from "../../schemas/message"
@@ -78,67 +81,40 @@ type FileComposerAttachment = {
   name: string
   size: number
   mimeType: string
-  textContent: string | null
+  status: "uploading" | "uploaded" | "failed"
+  uploadedPath?: string
+  textContent?: string | null
 }
 
 type ComposerAttachment = ImageComposerAttachment | FileComposerAttachment
 
 const FILE_SIZE_LIMIT_BYTES = 20 * 1024 * 1024
-const TEXT_FILE_EXTENSIONS = new Set([
-  "c",
-  "cc",
-  "conf",
-  "cpp",
-  "css",
-  "csv",
-  "env",
-  "go",
-  "h",
-  "hpp",
-  "html",
-  "htm",
-  "ini",
-  "java",
-  "js",
-  "json",
-  "jsx",
-  "kt",
-  "less",
-  "log",
-  "lua",
-  "map",
-  "markdown",
-  "md",
-  "mdx",
-  "mjs",
-  "py",
-  "rb",
-  "rs",
-  "sass",
-  "scss",
-  "sh",
-  "sql",
-  "svg",
-  "toml",
-  "ts",
-  "tsx",
-  "txt",
-  "xml",
-  "yaml",
-  "yml",
-  "zsh",
+
+const TEXT_MIME_PREFIXES = ["text/", "application/json", "application/xml"]
+const TEXT_EXTENSIONS = new Set([
+  "c", "cc", "conf", "cpp", "css", "csv", "env", "go", "h", "hpp", "html", "htm",
+  "ini", "java", "js", "json", "jsx", "kt", "less", "log", "lua", "map", "md", "mdx",
+  "mjs", "py", "rb", "rs", "sass", "scss", "sh", "sql", "svg", "toml", "ts", "tsx",
+  "txt", "xml", "yaml", "yml", "zsh",
 ])
+
 const TEXT_FILE_NAMES = new Set([
-  ".env",
-  ".env.example",
-  ".env.local",
-  ".gitignore",
-  ".npmrc",
-  "dockerfile",
-  "makefile",
-  "readme",
-  "readme.md",
+  ".env", ".env.example", ".env.local", ".gitignore", ".npmrc",
+  "dockerfile", "makefile", "readme", "readme.md",
 ])
+
+function isTextFile(file: File) {
+  const mime = file.type.toLowerCase()
+  if (TEXT_MIME_PREFIXES.some((p) => mime.startsWith(p)) || mime.endsWith("+json") || mime.endsWith("+xml")) {
+    return true
+  }
+  const lowerName = file.name.trim().toLowerCase()
+  if (TEXT_FILE_NAMES.has(lowerName)) {
+    return true
+  }
+  const ext = lowerName.split(".").pop()
+  return Boolean(ext && TEXT_EXTENSIONS.has(ext))
+}
 
 function getEditorText(editor: TiptapEditor | null) {
   return editor?.getText({ blockSeparator: "\n" }) ?? ""
@@ -152,11 +128,6 @@ function formatFileSize(size: number) {
     return `${(size / 1024).toFixed(size >= 100 * 1024 ? 0 : 1)} KB`
   }
   return `${(size / (1024 * 1024)).toFixed(size >= 10 * 1024 * 1024 ? 0 : 1)} MB`
-}
-
-function getAttachmentExtension(fileName: string) {
-  const extension = fileName.split(".").pop()
-  return extension && extension !== fileName ? extension.toUpperCase() : "FILE"
 }
 
 function getFileCardIcon(attachment: ComposerAttachment) {
@@ -189,39 +160,6 @@ function readFileAsDataUrl(file: File) {
   })
 }
 
-function isTextAttachmentFile(file: File) {
-  const mimeType = file.type.toLowerCase()
-  if (
-    mimeType.startsWith("text/") ||
-    mimeType === "application/json" ||
-    mimeType === "application/xml" ||
-    mimeType.endsWith("+json") ||
-    mimeType.endsWith("+xml") ||
-    mimeType === "image/svg+xml"
-  ) {
-    return true
-  }
-
-  const lowerName = file.name.trim().toLowerCase()
-  if (TEXT_FILE_NAMES.has(lowerName)) {
-    return true
-  }
-
-  const extension = lowerName.split(".").pop()
-  return Boolean(extension && TEXT_FILE_EXTENSIONS.has(extension))
-}
-
-async function readTextAttachmentContent(file: File) {
-  if (!isTextAttachmentFile(file)) {
-    return null
-  }
-
-  try {
-    return await file.text()
-  } catch {
-    return null
-  }
-}
 
 function isMessageContentEmpty(content: MessageContent) {
   if (typeof content === "string") {
@@ -242,7 +180,11 @@ function buildSubmitPayload(
   attachments: ComposerAttachment[],
   onBeforeSend?: (content: MessageContent) => MessageContent,
 ) {
-  const payload = buildMessageContent(text, attachments)
+  // 过滤掉上传失败的文件附件
+  const validAttachments = attachments.filter(
+    (a) => a.kind !== "file" || a.status !== "failed",
+  )
+  const payload = buildMessageContent(text, validAttachments)
   return onBeforeSend ? onBeforeSend(payload) : payload
 }
 
@@ -254,19 +196,31 @@ function ComposerFileCard({
   onRemove: (id: string) => void
 }) {
   const Icon = getFileCardIcon(attachment)
+  const isFile = attachment.kind === "file"
+  const isFailed = isFile && attachment.status === "failed"
+  const isUploading = isFile && attachment.status === "uploading"
 
   return (
-    <div className="flex items-center gap-3 rounded-xl border border-[hsl(var(--border))] bg-black/10 px-3 py-2.5">
+    <div
+      className={`flex items-center gap-3 rounded-xl border px-3 py-2.5 ${
+        isFailed
+          ? "border-red-500/30 bg-red-500/5"
+          : "border-[hsl(var(--border))] bg-black/10"
+      }`}
+    >
       <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/5 text-[hsl(var(--muted-foreground))]">
-        <Icon size={16} />
+        {isUploading ? <Loader2 size={16} className="animate-spin" /> : <Icon size={16} />}
       </div>
       <div className="min-w-0 flex-1">
         <div className="truncate text-sm font-medium text-[hsl(var(--foreground))]">
           {attachment.name}
         </div>
-        <div className="flex items-center gap-2 text-[11px] uppercase tracking-[0.12em] text-[hsl(var(--muted-foreground))]">
-          <span>{getAttachmentExtension(attachment.name)}</span>
-          <span>{formatFileSize(attachment.size)}</span>
+        <div
+          className={`text-xs ${
+            isFailed ? "text-red-400" : "text-[hsl(var(--muted-foreground))]"
+          }`}
+        >
+          {isUploading ? "上传中..." : isFailed ? "上传失败" : formatFileSize(attachment.size)}
         </div>
       </div>
       <button
@@ -444,6 +398,7 @@ export function ChatInput({
   const [composerAttachments, setComposerAttachments] = useState<ComposerAttachment[]>([])
   const [dragging, setDragging] = useState(false)
   const [isEditorFocused, setIsEditorFocused] = useState(false)
+  const queryClient = useQueryClient()
   const fileInputRef = useRef<HTMLInputElement>(null)
   const editorRef = useRef<TiptapEditor | null>(null)
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
@@ -463,35 +418,126 @@ export function ChatInput({
       return
     }
 
-    const nextAttachments = await Promise.all(
-      nextFiles.map(async (file): Promise<ComposerAttachment> => {
+    const imageFiles: File[] = []
+    const nonImageFiles: File[] = []
+    for (const file of nextFiles) {
+      if (file.type.startsWith("image/")) {
+        imageFiles.push(file)
+      } else {
+        nonImageFiles.push(file)
+      }
+    }
+
+    const imageAttachmentsPromise = Promise.all(
+      imageFiles.map(async (file): Promise<ImageComposerAttachment> => {
         const id = `${file.name}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2)}`
-        const name = file.name || "未命名文件"
-
-        if (file.type.startsWith("image/")) {
-          return {
-            id,
-            kind: "image",
-            name,
-            data: await readFileAsDataUrl(file),
-            size: file.size,
-            mimeType: file.type,
-          }
-        }
-
         return {
           id,
-          kind: "file",
-          name,
+          kind: "image",
+          name: file.name || "未命名文件",
+          data: await readFileAsDataUrl(file),
           size: file.size,
           mimeType: file.type,
-          textContent: await readTextAttachmentContent(file),
         }
       }),
     )
+    const sessionId = getSessionId()
 
-    if (nextAttachments.length > 0) {
-      setComposerAttachments((prev) => [...prev, ...nextAttachments])
+    // 没有 session 时无法上传，回退到读取文件文本嵌入消息
+    if (!sessionId && nonImageFiles.length > 0) {
+      const fallbackAttachments = await Promise.all(
+        nonImageFiles.map(async (file): Promise<FileComposerAttachment> => {
+          const id = `${file.name}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2)}`
+          let textContent: string | null = null
+          if (isTextFile(file)) {
+            try {
+              textContent = await file.text()
+            } catch {
+              // 读取失败，textContent 保持 null
+            }
+          }
+          return {
+            id,
+            kind: "file",
+            name: file.name || "未命名文件",
+            size: file.size,
+            mimeType: file.type,
+            status: "uploaded",
+            textContent,
+          }
+        }),
+      )
+      const imageAttachments = await imageAttachmentsPromise
+      if (imageAttachments.length > 0 || fallbackAttachments.length > 0) {
+        setComposerAttachments((prev) => [...prev, ...imageAttachments, ...fallbackAttachments])
+      }
+      return
+    }
+
+    const fileAttachmentEntries = nonImageFiles.map((file) => {
+      const id = `${file.name}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2)}`
+      const attachment: FileComposerAttachment = {
+        id,
+        kind: "file",
+        name: file.name || "未命名文件",
+        size: file.size,
+        mimeType: file.type,
+        status: "uploading",
+      }
+      return { file, attachment }
+    })
+    const fileAttachments = fileAttachmentEntries.map((entry) => entry.attachment)
+    const imageAttachments = await imageAttachmentsPromise
+
+    if (imageAttachments.length > 0 || fileAttachments.length > 0) {
+      setComposerAttachments((prev) => [...prev, ...imageAttachments, ...fileAttachments])
+    }
+
+    if (nonImageFiles.length > 0 && sessionId) {
+      const fileAttachmentEntriesById = new Map(
+        fileAttachmentEntries.map((entry) => [entry.attachment.id, entry]),
+      )
+
+      try {
+        const result = await uploadFiles(sessionId, ".", nonImageFiles)
+        const uploadedSet = new Set(result.uploaded)
+
+        setComposerAttachments((prev) =>
+          prev.map((attachment) => {
+            if (attachment.kind !== "file") {
+              return attachment
+            }
+
+            const entry = fileAttachmentEntriesById.get(attachment.id)
+            if (!entry) {
+              return attachment
+            }
+
+            if (uploadedSet.has(entry.file.name)) {
+              return {
+                ...attachment,
+                status: "uploaded" as const,
+                uploadedPath: entry.file.name,
+              }
+            }
+
+            return { ...attachment, status: "failed" as const }
+          }),
+        )
+
+        if (uploadedSet.size > 0) {
+          void queryClient.invalidateQueries({ queryKey: ["file-tree", sessionId] })
+        }
+      } catch {
+        const failedIds = new Set(fileAttachmentEntries.map((entry) => entry.attachment.id))
+        setComposerAttachments((prev) =>
+          prev.map((attachment) =>
+            attachment.kind === "file" && failedIds.has(attachment.id)
+              ? { ...attachment, status: "failed" as const }
+              : attachment,
+          ),
+        )
+      }
     }
   }
 
@@ -735,6 +781,13 @@ export function ChatInput({
             if (state.isStreaming) {
               return true
             }
+            if (
+              state.composerAttachments.some(
+                (attachment) => attachment.kind === "file" && attachment.status === "uploading",
+              )
+            ) {
+              return true
+            }
             const json = editorRef.current?.getJSON()
             const rawText = serializeEditorContent(json)
             const skillName = findLeadingSkillMention(json)
@@ -793,6 +846,13 @@ export function ChatInput({
     if (isStreaming) {
       return
     }
+    if (
+      composerAttachments.some(
+        (attachment) => attachment.kind === "file" && attachment.status === "uploading",
+      )
+    ) {
+      return
+    }
 
     const json = editor?.getJSON()
     const rawText = serializeEditorContent(json)
@@ -817,6 +877,10 @@ export function ChatInput({
   const imageAttachments = composerAttachments.filter(isImageAttachment)
   const fileAttachments = composerAttachments.filter(
     (attachment): attachment is FileComposerAttachment => attachment.kind === "file",
+  )
+  const hasUploadingFiles = fileAttachments.some((attachment) => attachment.status === "uploading")
+  const hasValidAttachments = composerAttachments.some(
+    (a) => a.kind === "image" || (a.kind === "file" && a.status !== "failed"),
   )
 
   return (
@@ -851,7 +915,7 @@ export function ChatInput({
             }`}
           >
             {composerAttachments.length > 0 && (
-              <div className="flex flex-col gap-3 border-b border-[hsl(var(--border))] px-3 py-3">
+              <div className="flex max-h-40 flex-col gap-3 overflow-y-auto border-b border-[hsl(var(--border))] px-3 py-3">
                 {imageAttachments.length > 0 && (
                   <div className="grid grid-cols-3 gap-2">
                     {imageAttachments.map((attachment) => (
@@ -957,9 +1021,8 @@ export function ChatInput({
                   type="button"
                   onClick={handleSubmit}
                   disabled={
-                    !input.trim() &&
-                    composerAttachments.length === 0 &&
-                    !hasRenderedAttachments
+                    hasUploadingFiles ||
+                    (!input.trim() && !hasValidAttachments && !hasRenderedAttachments)
                   }
                   aria-label="发送消息"
                   className={`flex h-7 w-7 items-center justify-center rounded-lg text-black transition-opacity hover:opacity-80 disabled:opacity-25 ${

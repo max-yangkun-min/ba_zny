@@ -576,16 +576,17 @@ function SkillCreatorLeftPanel({
         sessionId={sessionId}
         skillName={skillName}
       />
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="flex min-h-0 flex-1 flex-col">
         <WorkspaceFilesPanel
           key={sessionId}
           sessionId={sessionId}
           enableEditor
-          className="border-b px-3 py-3"
+          className="min-h-0 flex-1 border-b px-3 py-3"
+          treeContainerClassName="min-h-0 flex-1 overflow-y-auto"
         />
 
         {/* Resources Section */}
-        <div>
+        <div className="min-h-0 flex-1 overflow-y-auto">
           <div className="flex items-center justify-between px-3 py-2">
             <span className="text-[10px] font-medium tracking-[0.18em] text-[hsl(var(--muted-foreground))] uppercase">
               可用资源

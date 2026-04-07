@@ -46,7 +46,7 @@ export function buildMessageContent(
   text: string,
   attachments: Array<
     | { kind: "image"; data: string; name: string }
-    | { kind: "file"; name: string; textContent: string | null }
+    | { kind: "file"; name: string; uploadedPath?: string; textContent?: string | null }
   >,
 ): MessageContent {
   if (attachments.length === 0) return text
@@ -62,21 +62,20 @@ export function buildMessageContent(
       continue
     }
 
-    const MAX_TEXT_ATTACHMENT_CHARS = 100_000
-    let textContent = attachment.textContent
-    let truncatedNotice = ""
-    if (textContent !== null && textContent.length > MAX_TEXT_ATTACHMENT_CHARS) {
-      textContent = textContent.slice(0, MAX_TEXT_ATTACHMENT_CHARS)
-      truncatedNotice = `\n\n[内容已截断，原始文件共 ${attachment.textContent!.length} 字符，仅展示前 ${MAX_TEXT_ATTACHMENT_CHARS} 字符]`
+    let fileText: string
+    if (attachment.uploadedPath) {
+      fileText = `[附件: ${attachment.name}] 已上传到工作区路径: ${attachment.uploadedPath}`
+    } else if (attachment.textContent) {
+      const MAX_TEXT_CHARS = 100_000
+      const content =
+        attachment.textContent.length > MAX_TEXT_CHARS
+          ? `${attachment.textContent.slice(0, MAX_TEXT_CHARS)}\n\n[内容已截断，原始共 ${attachment.textContent.length} 字符]`
+          : attachment.textContent
+      fileText = `[附件: ${attachment.name}]\n${content}`
+    } else {
+      fileText = `[附件: ${attachment.name}]`
     }
-
-    fileTextParts.push({
-      type: "text" as const,
-      text:
-        textContent !== null
-          ? `[附件: ${attachment.name}]\n${textContent}${truncatedNotice}`
-          : `[附件: ${attachment.name}]`,
-    })
+    fileTextParts.push({ type: "text" as const, text: fileText })
   }
 
   if (text.trim()) {
