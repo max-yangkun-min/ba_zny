@@ -76,14 +76,15 @@ class SkillAddResourceRequest(BaseModel):
 
     Example:
     {
-        "id": "ds_mysql_001",
+        "id": "13",
         "name": "订单中心MySQL",
         "description": "订单中心主库",
         "tags": ["order", "production"],
         "type": "datasource",
         "subtype": "db",
         "driver": "mysql",
-        "config": { ... }
+        "config": { ... },
+        "official_skill_id": "data_source/mysql数据接入"
     }
     """
 
@@ -92,16 +93,18 @@ class SkillAddResourceRequest(BaseModel):
     description: str = ""
     tags: list[str] = Field(default_factory=list)
     type: str  # 'datasource', 'knowledge', 'tools', or 'agent'
-    subtype: str  # e.g., 'db', 'api'
+    subtype: str  # e.g., 'db', 'api', 'mcp', 'http'
     config: dict[str, Any] = Field(default_factory=dict)
-    driver: str = ""  # Optional driver field
-    model_config = {"extra": "allow"}  # Allow additional fields like 'driver'
+    driver: str = ""
+    official_skill_id: str | None = None
+    model_config = {"extra": "allow"}
 
 
 class SkillDeleteResourceRequest(BaseModel):
     type: str
     subtype: str
-    id: str
+    id: str = ""
+    name: str = ""
 
 
 def _get_owned_session(engine, session_id: str, user_id: str):
@@ -432,60 +435,44 @@ def skill_add_resource(
     body: SkillAddResourceRequest,
     user_id: str = Depends(get_current_user_id),
 ) -> dict:
+    """Add a new resource to a skill.
+
+    Writes config JSON to ``resource/``, fetches OpenAPI spec for HTTP
+    resources, downloads associated skill to ``.agent/skills/``, and
+    regenerates ``resource/README.md``.
     """
-    Add a new resource to a skill.
-
-    Request body should be the resource data object containing:
-    - type: 'datasource', 'knowledge', 'tools', or 'agent'
-    - subtype: subtype of the resource (e.g., 'db', 'api')
-    - id: resource id
-    - (other fields): all other configuration fields
-
-    Example:
-    {
-        "id": "ds_mysql_001",
-        "name": "订单中心MySQL",
-        "type": "datasource",
-        "subtype": "db",
-        "driver": "mysql",
-        "config": { ... }
-    }
-
-    Returns:
-    {
-        "success": bool,
-        "message": str,
-        "filename": str (if successful),
-        "filepath": str (if successful)
-    }
-    """
-    from blade_agent.host.skills import add_skill_resource
+    from blade_agent.host.skills import SKILL_REGISTRY_URL, add_skill_resource
 
     engine = get_engine()
     sandbox = engine.get_session_sandbox(session_id).resolve()
     skill_data_dir = sandbox / "skill_data"
 
-    # Verify session ownership
     session = engine.get_session(session_id)
     if not session:
         raise HTTPException(404, "Session not found")
     if session.user_id != user_id:
         raise HTTPException(403, "Access denied")
 
-    # Verify skill_data directory exists
     if not skill_data_dir.exists() or not skill_data_dir.is_dir():
         raise HTTPException(400, "skill_data directory not found in session")
 
-    # Add resource - convert body to dict
     try:
         resource_data = body.model_dump()
-        result = add_skill_resource(skill_data_dir, resource_data)
+        result = add_skill_resource(
+            skill_data_dir,
+            resource_data,
+            skill_registry=engine.skill_registry,
+            registry_url=SKILL_REGISTRY_URL,
+            sandbox_path=sandbox,
+        )
         if result["success"]:
             return result
         else:
             raise HTTPException(400, result["message"])
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(500, f"Failed to add resource: {str(e)}") from e
 
@@ -517,7 +504,9 @@ def skill_delete_resource(
             skill_data_dir,
             resource_type=body.type,
             subtype=body.subtype,
+            resource_name=body.name,
             resource_id=body.id,
+            sandbox_path=sandbox,
         )
         if result["success"]:
             return result
@@ -724,11 +713,8 @@ def init_skill_creator(
         # Create skill_data directory
         skill_data.mkdir(parents=True, exist_ok=True)
 
-        # Create subdirectories
-        (skill_data / "resource" / "agent").mkdir(parents=True, exist_ok=True)
-        (skill_data / "resource" / "datasource").mkdir(parents=True, exist_ok=True)
-        (skill_data / "resource" / "knowledge").mkdir(parents=True, exist_ok=True)
-        (skill_data / "resource" / "tool").mkdir(parents=True, exist_ok=True)
+        # Create subdirectories (flat resource layout)
+        (skill_data / "resource").mkdir(parents=True, exist_ok=True)
         (skill_data / "scripts").mkdir(parents=True, exist_ok=True)
 
         # Create SKILL.md with basic yaml header
@@ -815,6 +801,97 @@ def init_skill_from_registry(
 
         logging.error(f"Failed to init skill from registry: {e}")
         raise HTTPException(500, f"Failed to init skill from registry: {e}")
+
+
+class SkillPublishRequest(BaseModel):
+    org: str
+    version: str
+
+
+@router.post("/{session_id}/skill-publish")
+async def skill_publish(
+    session_id: str,
+    body: SkillPublishRequest,
+    user_id: str = Depends(get_current_user_id),
+) -> dict:
+    """Package skill_data as a zip and upload to skill registry.
+
+    Body: { "org": "my_org", "version": "1.0.0" }
+    """
+    import io
+    import zipfile
+
+    import httpx
+
+    from blade_agent.host.skills import SKILL_REGISTRY_URL, parse_skill_markdown
+
+    engine = get_engine()
+    session = engine.get_session(session_id)
+    if not session:
+        raise HTTPException(404, "Session not found")
+    if session.user_id != user_id:
+        raise HTTPException(403, "Access denied")
+
+    sandbox = engine.get_session_sandbox(session_id).resolve()
+    skill_data = sandbox / "skill_data"
+    if not skill_data.exists() or not skill_data.is_dir():
+        raise HTTPException(400, "skill_data directory not found")
+
+    # Extract skill_name from SKILL.md
+    skill_md = skill_data / "SKILL.md"
+    if not skill_md.exists():
+        raise HTTPException(400, "SKILL.md not found in skill_data")
+
+    metadata = parse_skill_markdown(skill_md)
+    skill_name = metadata.get("_parsed_name")
+    if not skill_name:
+        raise HTTPException(400, "Cannot extract skill name from SKILL.md")
+
+    # Directories/files to exclude from the zip
+    exclude_dirs = {"__pycache__", ".git", ".agent"}
+    exclude_files = {".skill_id", ".env"}
+
+    # Build zip in memory
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for file_path in sorted(skill_data.rglob("*")):
+            if not file_path.is_file():
+                continue
+            rel = file_path.relative_to(skill_data)
+            if any(part in exclude_dirs for part in rel.parts):
+                continue
+            if rel.name in exclude_files:
+                continue
+            zf.write(file_path, str(rel))
+    buf.seek(0)
+
+    # Upload to skill registry
+    upload_url = (
+        f"{SKILL_REGISTRY_URL.rstrip('/')}/skills"
+        f"/{body.org}/{skill_name}/versions/{body.version}"
+    )
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(60)) as client:
+            resp = await client.post(
+                upload_url,
+                files={"file": (f"{skill_name}.zip", buf, "application/zip")},
+                data={"changelog": ""},
+                params={"overwrite": "true"},
+            )
+            resp.raise_for_status()
+            upload_result = resp.json()
+    except httpx.HTTPStatusError as exc:
+        detail = exc.response.text or "Upload failed"
+        raise HTTPException(exc.response.status_code, detail) from exc
+    except Exception as exc:
+        raise HTTPException(502, f"Failed to upload skill: {exc}") from exc
+
+    return {
+        "success": True,
+        "skill_id": f"{body.org}/{skill_name}",
+        "version": body.version,
+        "upload_result": upload_result,
+    }
 
 
 @router.post("/{session_id}/upload/{dir_path:path}")

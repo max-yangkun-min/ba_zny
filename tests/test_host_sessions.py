@@ -156,10 +156,7 @@ def test_engine_create_session_initializes_skill_data_for_skill_editor_entry_typ
     assert (skill_data / "SKILL.md").is_file()
     assert (skill_data / ".skill_id").read_text(encoding="utf-8") == "skill_data"
     assert (skill_data / "tools.py").read_text(encoding="utf-8") == "__all__ = []\n"
-    assert (skill_data / "resource" / "agent").is_dir()
-    assert (skill_data / "resource" / "datasource").is_dir()
-    assert (skill_data / "resource" / "knowledge").is_dir()
-    assert (skill_data / "resource" / "tool").is_dir()
+    assert (skill_data / "resource").is_dir()
     assert (skill_data / "scripts").is_dir()
 
 

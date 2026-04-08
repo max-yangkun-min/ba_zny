@@ -15,7 +15,7 @@ const API_TO_FRONTEND_TYPE: Record<string, string> = {
   tool: "tools",
   datasource: "data",
   knowledgebase: "knowledge",
-  scenario: "agent",
+  agent: "agent",
 }
 
 type RawResourceResponse = {
@@ -92,4 +92,20 @@ export function createResourceApi<T extends Record<string, unknown>>(apiType: st
 export const databaseApi = createResourceApi<DatabaseResource>("datasource")
 export const toolApi = createResourceApi<ToolResource>("tool")
 export const knowledgeApi = createResourceApi<KnowledgeResource>("knowledgebase")
-export const agentApi = createResourceApi<AgentResource>("scenario")
+export const agentApi = createResourceApi<AgentResource>("agent")
+
+export function listSkillOrgs(): Promise<{ orgs: string[] }> {
+  return apiFetch(`${REGISTRY_PREFIX}/skills/orgs`)
+}
+
+export function publishSkill(
+  sessionId: string,
+  org: string,
+  version: string,
+): Promise<{ success: boolean; skill_id: string; version: string }> {
+  return apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/skill-publish`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ org, version }),
+  })
+}

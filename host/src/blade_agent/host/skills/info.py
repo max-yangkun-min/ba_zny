@@ -5,15 +5,74 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
+import shutil
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+import httpx
 import yaml
 
 from .loader import _extract_schema, load_langchain_tools
 
+if TYPE_CHECKING:
+    from .registry import SkillRegistry
+
 logger = logging.getLogger(__name__)
 SKILL_ID_FILENAME = ".skill_id"
+_DISK_SEP = "____"
+
+# ---------------------------------------------------------------------------
+# Filename helpers
+# ---------------------------------------------------------------------------
+
+
+def _sanitize_filename(name: str) -> str:
+    """Make a resource name safe for use as a filename component."""
+    return re.sub(r"[/\\]+", "-", name).strip().replace(" ", "-")
+
+
+def _resolve_file_prefix(subtype: str) -> str:
+    """Map handler subtype to the prefix used in resource filenames."""
+    if subtype == "http":
+        return "openapi"
+    return subtype
+
+
+def _resource_type_label(data: dict[str, Any]) -> str:
+    """Build a human-readable label for a resource (used in README)."""
+    subtype = data.get("subtype", "")
+    driver = data.get("driver", "")
+    res_type = data.get("type", "")
+
+    if driver:
+        return f"{driver.upper()} {_TYPE_DISPLAY.get(res_type, res_type)}"
+    if subtype == "http":
+        return "HTTP 接口"
+    if subtype:
+        return f"{subtype} {_TYPE_DISPLAY.get(res_type, res_type)}"
+    return _TYPE_DISPLAY.get(res_type, res_type)
+
+
+_TYPE_DISPLAY: dict[str, str] = {
+    "datasource": "数据源",
+    "knowledge": "知识库",
+    "tools": "工具",
+    "agent": "智能体",
+}
+
+# Mapping from JSON `type` field → resources dict key
+_TYPE_TO_CATEGORY: dict[str, str] = {
+    "datasource": "datasource",
+    "knowledge": "knowledge",
+    "tools": "tools",
+    "agent": "agent",
+}
+
+
+# ---------------------------------------------------------------------------
+# SkillInfo reader
+# ---------------------------------------------------------------------------
 
 
 class SkillInfo:
@@ -38,17 +97,42 @@ class SkillInfo:
             logger.warning("No resource directory found: %s", resource_dir)
             return self.resources
 
-        self._process_resources(resource_dir, "datasource", "datasource")
-        self._process_resources(resource_dir, "knowledge", "knowledge")
-        self._process_resources(resource_dir, "tool", "tools")
-        self._process_resources(resource_dir, "agent", "agent")
+        # Try flat format first (new)
+        flat_files = [
+            f for f in sorted(resource_dir.glob("*.json"))
+            if not f.name.endswith(".openapi.json")
+        ]
+        if flat_files:
+            self._process_flat_resources(resource_dir, flat_files)
+        else:
+            # Legacy fallback: subdirectory-based layout
+            self._process_subdir_resources(resource_dir, "datasource", "datasource")
+            self._process_subdir_resources(resource_dir, "knowledge", "knowledge")
+            self._process_subdir_resources(resource_dir, "tool", "tools")
+            self._process_subdir_resources(resource_dir, "agent", "agent")
         return self.resources
 
-    def _process_resources(self, resource_dir: Path, subdir_name: str, resource_type: str) -> None:
+    def _process_flat_resources(self, resource_dir: Path, json_files: list[Path]) -> None:
+        for json_file in json_files:
+            try:
+                resource_data = json.loads(json_file.read_text(encoding="utf-8"))
+                resource_data["_filename"] = json_file.name
+                resource_data["_filepath"] = str(json_file)
+                res_type = resource_data.get("type", "")
+                category = _TYPE_TO_CATEGORY.get(res_type)
+                if category and category in self.resources:
+                    self.resources[category].append(resource_data)
+                else:
+                    logger.warning("Unknown resource type '%s' in %s", res_type, json_file.name)
+            except json.JSONDecodeError as exc:
+                logger.error("Failed to parse JSON from %s: %s", json_file.name, exc)
+            except Exception as exc:
+                logger.error("Error processing %s: %s", json_file.name, exc)
+
+    def _process_subdir_resources(self, resource_dir: Path, subdir_name: str, resource_type: str) -> None:
         subdir = resource_dir / subdir_name
         if not subdir.exists():
             return
-
         for json_file in sorted(subdir.glob("*.json")):
             try:
                 resource_data = json.loads(json_file.read_text(encoding="utf-8"))
@@ -66,6 +150,11 @@ class SkillInfo:
                 if resource.get("id") == resource_id:
                     return resource
         return None
+
+
+# ---------------------------------------------------------------------------
+# SKILL.md parsing
+# ---------------------------------------------------------------------------
 
 
 def parse_skill_markdown(skill_file_path: str | Path) -> dict[str, str | None]:
@@ -127,6 +216,11 @@ def get_skill_info(skill_path: str | Path) -> dict[str, Any]:
     return SkillInfo().get_skill_info(skill_path)
 
 
+# ---------------------------------------------------------------------------
+# Tools extraction from tools.py
+# ---------------------------------------------------------------------------
+
+
 def _load_tools_by_skill(skill_data_path: Path) -> list[dict[str, Any]]:
     tools_py = skill_data_path / "tools.py"
     if not tools_py.exists():
@@ -169,30 +263,87 @@ def get_skill_metadata_with_resources(skill_data_path: str | Path) -> dict[str, 
     }
 
 
-def add_skill_resource(skill_data_path: str | Path, resource_data: dict[str, Any]) -> dict[str, Any]:
+# ---------------------------------------------------------------------------
+# README.md generation
+# ---------------------------------------------------------------------------
+
+
+def _generate_readme(resource_dir: Path) -> None:
+    """Regenerate resource/README.md from all config JSON files."""
+    config_files = sorted(
+        f for f in resource_dir.glob("*.json")
+        if not f.name.endswith(".openapi.json")
+    )
+
+    lines = [
+        "# 资源清单",
+        "",
+        "以下是本技能引用的外部资源配置。LLM 应根据资源类型选择对应的技能来操作。",
+        "",
+    ]
+
+    for cf in config_files:
+        try:
+            data = json.loads(cf.read_text(encoding="utf-8"))
+        except Exception:
+            lines.append(f"- {cf.name}")
+            continue
+
+        label = _resource_type_label(data)
+        official_skill = data.get("official_skill_id")
+        openapi_file = cf.parent / (cf.name.removesuffix(".json") + ".openapi.json")
+
+        parts = [f"- {cf.name} 是 {label}"]
+        if openapi_file.exists():
+            parts.append(f"(OpenAPI spec: {openapi_file.name})")
+        if official_skill:
+            parts.append(f"应该使用 [[{official_skill}]] 技能来处理")
+        lines.append(", ".join(parts))
+
+    readme_path = resource_dir / "README.md"
+    readme_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# Add resource
+# ---------------------------------------------------------------------------
+
+
+def add_skill_resource(
+    skill_data_path: str | Path,
+    resource_data: dict[str, Any],
+    *,
+    skill_registry: SkillRegistry | None = None,
+    registry_url: str | None = None,
+    sandbox_path: Path | None = None,
+) -> dict[str, Any]:
+    """Add a resource config to the flat resource/ directory.
+
+    - Writes ``{prefix}____{name}.json`` to ``resource/``
+    - For HTTP resources: fetches OpenAPI spec from skill_registry and saves
+      a companion ``.openapi.json`` file
+    - If the resource has an ``official_skill_id``, downloads the associated
+      skill to ``.agent/skills/``
+    - Regenerates ``resource/README.md``
+    """
     skill_data_path = Path(skill_data_path)
-    type_mapping = {
-        "datasource": "datasource",
-        "knowledge": "knowledge",
-        "tools": "tool",
-        "agent": "agent",
-    }
 
     if "type" not in resource_data:
         raise ValueError("resource_data must contain 'type' field")
     if "subtype" not in resource_data:
         raise ValueError("resource_data must contain 'subtype' field")
-    if "id" not in resource_data:
-        raise ValueError("resource_data must contain 'id' field")
+    if "name" not in resource_data:
+        raise ValueError("resource_data must contain 'name' field")
 
-    resource_type = resource_data["type"]
-    if resource_type not in type_mapping:
-        raise ValueError(f"Invalid resource type: {resource_type}. Must be one of {list(type_mapping.keys())}")
+    subtype = resource_data["subtype"]
+    name = resource_data["name"]
+    prefix = _resolve_file_prefix(subtype)
+    safe_name = _sanitize_filename(name)
 
-    resource_dir = skill_data_path / "resource" / type_mapping[resource_type]
+    resource_dir = skill_data_path / "resource"
     resource_dir.mkdir(parents=True, exist_ok=True)
 
-    filename = f"{resource_data['subtype']}____{resource_data['id']}.json"
+    filename = f"{prefix}{_DISK_SEP}{safe_name}.json"
     resource_file = resource_dir / filename
     if resource_file.exists():
         return {
@@ -203,69 +354,188 @@ def add_skill_resource(skill_data_path: str | Path, resource_data: dict[str, Any
             "already_exists": True,
         }
 
+    # --- Write config JSON ---
     try:
         resource_file.write_text(
             json.dumps(resource_data, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
-        return {
-            "success": True,
-            "message": "Resource added successfully",
-            "filename": filename,
-            "filepath": str(resource_file),
-        }
     except Exception as exc:
-        logger.error("Failed to add resource: %s", exc)
-        return {
-            "success": False,
-            "message": f"Failed to add resource: {exc}",
-            "filename": None,
-        }
+        logger.error("Failed to write resource config: %s", exc)
+        return {"success": False, "message": f"Failed to write resource: {exc}", "filename": None}
+
+    result: dict[str, Any] = {
+        "success": True,
+        "message": "Resource added successfully",
+        "filename": filename,
+        "filepath": str(resource_file),
+        "openapi_saved": False,
+        "skill_downloaded": False,
+    }
+
+    # --- Fetch & save OpenAPI spec for HTTP resources ---
+    if subtype == "http":
+        result["openapi_saved"] = _fetch_and_save_openapi_spec(
+            resource_data, resource_dir, prefix, safe_name, registry_url,
+        )
+
+    # --- Download associated skill ---
+    official_skill_id = resource_data.get("official_skill_id")
+    if official_skill_id and skill_registry and sandbox_path:
+        result["skill_downloaded"] = _download_associated_skill(
+            official_skill_id, skill_registry, sandbox_path,
+        )
+
+    # --- Regenerate README ---
+    try:
+        _generate_readme(resource_dir)
+    except Exception as exc:
+        logger.warning("Failed to generate README.md: %s", exc)
+
+    return result
+
+
+def _fetch_and_save_openapi_spec(
+    resource_data: dict[str, Any],
+    resource_dir: Path,
+    prefix: str,
+    safe_name: str,
+    registry_url: str | None,
+) -> bool:
+    """Fetch openapi_spec_cache from skill_registry and save as .openapi.json."""
+    from .registry import SKILL_REGISTRY_URL
+
+    url = registry_url or SKILL_REGISTRY_URL
+    resource_id = resource_data.get("id")
+    if not resource_id or not url:
+        return False
+
+    try:
+        resp = httpx.get(f"{url.rstrip('/')}/resources/{resource_id}", timeout=10)
+        resp.raise_for_status()
+        detail = resp.json()
+        spec_cache = (detail.get("extra") or {}).get("openapi_spec_cache")
+        if not spec_cache:
+            logger.info("No openapi_spec_cache for resource %s", resource_id)
+            return False
+
+        openapi_filename = f"{prefix}{_DISK_SEP}{safe_name}.openapi.json"
+        openapi_file = resource_dir / openapi_filename
+
+        # Try to pretty-print if it's valid JSON, otherwise save raw
+        try:
+            parsed = json.loads(spec_cache)
+            openapi_file.write_text(
+                json.dumps(parsed, ensure_ascii=False, indent=2), encoding="utf-8",
+            )
+        except (json.JSONDecodeError, TypeError):
+            openapi_file.write_text(spec_cache, encoding="utf-8")
+
+        logger.info("Saved OpenAPI spec: %s", openapi_filename)
+        return True
+    except Exception as exc:
+        logger.warning("Failed to fetch OpenAPI spec for resource %s: %s", resource_id, exc)
+        return False
+
+
+def _download_associated_skill(
+    official_skill_id: str,
+    skill_registry: SkillRegistry,
+    sandbox_path: Path,
+) -> bool:
+    """Download the official skill to .agent/skills/ if not already present."""
+    from .registry import canonical_to_disk
+
+    skills_dir = sandbox_path / ".agent" / "skills"
+    disk_name = canonical_to_disk(official_skill_id)
+    target_dir = skills_dir / disk_name
+
+    if target_dir.exists():
+        logger.info("Skill already exists at %s, skipping download", target_dir)
+        return True
+
+    skills_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        meta = skill_registry.download_skill(official_skill_id, skills_dir)
+        if meta:
+            logger.info("Downloaded skill '%s' to %s", official_skill_id, skills_dir / disk_name)
+            return True
+        logger.warning("download_skill returned None for '%s'", official_skill_id)
+        return False
+    except Exception as exc:
+        logger.warning("Failed to download skill '%s': %s", official_skill_id, exc)
+        return False
+
+
+# ---------------------------------------------------------------------------
+# Delete resource
+# ---------------------------------------------------------------------------
 
 
 def delete_skill_resource(
     skill_data_path: str | Path,
     resource_type: str,
     subtype: str,
-    resource_id: str,
+    resource_name: str,
+    *,
+    resource_id: str = "",
+    sandbox_path: Path | None = None,
 ) -> dict[str, Any]:
+    """Delete a resource and its companion files from the flat resource/ dir.
+
+    - Removes ``{prefix}____{name}.json``
+    - Removes companion ``.openapi.json`` if present
+    - If the resource had an ``official_skill_id``, checks whether any remaining
+      resource still references the same skill; if not, removes the skill from
+      ``.agent/skills/``
+    - Regenerates ``resource/README.md``
+    """
     skill_data_path = Path(skill_data_path)
-    type_mapping = {
-        "datasource": "datasource",
-        "knowledge": "knowledge",
-        "tools": "tool",
-        "agent": "agent",
-    }
+    prefix = _resolve_file_prefix(subtype)
+    safe_name = _sanitize_filename(resource_name)
 
-    if resource_type not in type_mapping:
-        raise ValueError(
-            f"Invalid resource type: {resource_type}. Must be one of {list(type_mapping.keys())}"
-        )
-    if not subtype:
-        raise ValueError("subtype is required")
-    if not resource_id:
-        raise ValueError("resource_id is required")
+    resource_dir = skill_data_path / "resource"
+    filename = f"{prefix}{_DISK_SEP}{safe_name}.json"
+    resource_file = resource_dir / filename
 
-    resource_file = (
-        skill_data_path / "resource" / type_mapping[resource_type] / f"{subtype}____{resource_id}.json"
-    )
+    # Fallback: try legacy subdirectory path if flat file not found
+    if not resource_file.exists():
+        type_mapping = {
+            "datasource": "datasource",
+            "knowledge": "knowledge",
+            "tools": "tool",
+            "agent": "agent",
+        }
+        legacy_subdir = type_mapping.get(resource_type, resource_type)
+        # Try with name first, then with id
+        for suffix in (safe_name, _sanitize_filename(resource_id) if resource_id else ""):
+            if not suffix:
+                continue
+            candidate = resource_dir / legacy_subdir / f"{subtype}{_DISK_SEP}{suffix}.json"
+            if candidate.exists():
+                resource_file = candidate
+                break
+
     if not resource_file.exists():
         return {
             "success": False,
-            "message": f"Resource not found: {resource_file.name}",
-            "filename": resource_file.name,
+            "message": f"Resource not found: {filename}",
+            "filename": filename,
             "filepath": str(resource_file),
             "not_found": True,
         }
 
+    # Read data before deletion (for skill cleanup)
+    official_skill_id = None
+    try:
+        data = json.loads(resource_file.read_text(encoding="utf-8"))
+        official_skill_id = data.get("official_skill_id")
+    except Exception:
+        pass
+
+    # Delete config file
     try:
         resource_file.unlink()
-        return {
-            "success": True,
-            "message": "Resource deleted successfully",
-            "filename": resource_file.name,
-            "filepath": str(resource_file),
-        }
     except Exception as exc:
         logger.error("Failed to delete resource: %s", exc)
         return {
@@ -274,3 +544,59 @@ def delete_skill_resource(
             "filename": resource_file.name,
             "filepath": str(resource_file),
         }
+
+    # Delete companion .openapi.json
+    openapi_file = resource_file.parent / (resource_file.name.removesuffix(".json") + ".openapi.json")
+    if openapi_file.exists():
+        try:
+            openapi_file.unlink()
+            logger.info("Deleted companion OpenAPI spec: %s", openapi_file.name)
+        except Exception as exc:
+            logger.warning("Failed to delete OpenAPI spec %s: %s", openapi_file.name, exc)
+
+    # Clean up associated skill if no other resource references it
+    if official_skill_id and sandbox_path:
+        _maybe_remove_skill(official_skill_id, resource_dir, sandbox_path)
+
+    # Regenerate README
+    try:
+        _generate_readme(resource_dir)
+    except Exception as exc:
+        logger.warning("Failed to regenerate README.md: %s", exc)
+
+    return {
+        "success": True,
+        "message": "Resource deleted successfully",
+        "filename": resource_file.name,
+        "filepath": str(resource_file),
+    }
+
+
+def _maybe_remove_skill(
+    official_skill_id: str,
+    resource_dir: Path,
+    sandbox_path: Path,
+) -> None:
+    """Remove the skill from .agent/skills/ if no remaining resource references it."""
+    # Check if any remaining config still references this skill
+    for cf in resource_dir.glob("*.json"):
+        if cf.name.endswith(".openapi.json"):
+            continue
+        try:
+            data = json.loads(cf.read_text(encoding="utf-8"))
+            if data.get("official_skill_id") == official_skill_id:
+                return  # Still referenced
+        except Exception:
+            continue
+
+    # No remaining reference — remove the skill directory
+    from .registry import canonical_to_disk
+
+    disk_name = canonical_to_disk(official_skill_id)
+    skill_dir = sandbox_path / ".agent" / "skills" / disk_name
+    if skill_dir.exists():
+        try:
+            shutil.rmtree(skill_dir)
+            logger.info("Removed unreferenced skill: %s", skill_dir)
+        except Exception as exc:
+            logger.warning("Failed to remove skill dir %s: %s", skill_dir, exc)

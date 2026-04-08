@@ -2,7 +2,7 @@ import { type } from "arktype"
 
 import { ResourceBase } from "./resource-base"
 
-export const AgentDriver = type("'mcp' | 'http'")
+export const AgentDriver = type("'dify'")
 export type AgentDriver = typeof AgentDriver.infer
 
 export const AgentResource = type({

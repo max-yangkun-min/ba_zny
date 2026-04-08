@@ -233,10 +233,7 @@ class Engine:
         skill_description = ""
 
         skill_data.mkdir(parents=True, exist_ok=True)
-        (skill_data / "resource" / "agent").mkdir(parents=True, exist_ok=True)
-        (skill_data / "resource" / "datasource").mkdir(parents=True, exist_ok=True)
-        (skill_data / "resource" / "knowledge").mkdir(parents=True, exist_ok=True)
-        (skill_data / "resource" / "tool").mkdir(parents=True, exist_ok=True)
+        (skill_data / "resource").mkdir(parents=True, exist_ok=True)
         (skill_data / "scripts").mkdir(parents=True, exist_ok=True)
 
         skill_md_content = f"""---
