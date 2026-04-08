@@ -125,14 +125,14 @@ class Engine:
         )
         self._plan_trackers: dict[str, Any] = {}
         self._tool_registry = tool_registry or ToolRegistry()
-        if tool_registry is None:
-            self._register_builtin_providers(self._execution_runtime)
         self._memory_store = memory_store
         if self._memory_store is None and config.enable_memory:
             self._memory_store = MemoryStore(
                 self._session_manager.index._conn,
                 self._session_manager.index._lock,
             )
+        if tool_registry is None:
+            self._register_builtin_providers(self._execution_runtime)
         self._pending_session_titles: dict[str, dict[str, Any]] = {}
         self._pending_memory_extractions: dict[str, dict[str, Any]] = {}
         self._session_event_handlers: dict[str, EventHandler] = {}
@@ -252,6 +252,10 @@ description: "{skill_description}"
 
     def get_session(self, session_id: str) -> SessionInfo | None:
         return self._session_manager.index.get(session_id)
+
+    def _resolve_session_user_id(self, session_id: str) -> str | None:
+        info = self._session_manager.index.get(session_id)
+        return info.user_id if info is not None else None
 
     def list_sessions(
         self,
@@ -783,6 +787,8 @@ description: "{skill_description}"
                 self._skill_registry,
                 runtime,
                 runtime_resolver=sandbox_resolver,
+                memory_store=self._memory_store,
+                user_id_resolver=self._resolve_session_user_id,
             ))
         self._tool_registry.register(
             ForkToolProvider(
@@ -915,6 +921,7 @@ description: "{skill_description}"
             llm=self._llm,
             event_handler=self._event_handler,
             tracing_provider=self._tracing_provider,
+            memory_store=self._memory_store,
         )
 
     @staticmethod

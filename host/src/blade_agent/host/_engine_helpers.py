@@ -19,6 +19,7 @@ from blade_agent.core.runtime.loop import agent_loop
 from blade_agent.core.runtime.types import LLMRequestConfig, ToolCallContext, ToolResult
 from blade_agent.core.tracing import build_trace_headers, extract_trace_context
 
+from .memory import MemoryInjectionCoordinator, MemoryStore
 from .orchestrator.prompt import DEFAULT_BASE_PROMPT
 
 logger = logging.getLogger(__name__)
@@ -144,6 +145,7 @@ async def spawn_fork_agent(
     llm: LLMClientProtocol,
     event_handler: EventHandler | None,
     tracing_provider: TracingProvider | None = None,
+    memory_store: MemoryStore | None = None,
 ) -> ToolResult:
     """Run a fork agent loop — extracted from Engine for file-size reasons."""
     if request.tool_registry is None:
@@ -170,11 +172,28 @@ async def spawn_fork_agent(
             priority=35,
         )
 
+    # Inject memories for child agent via Coordinator
+    memories_text = ""
+    if memory_store is not None:
+        coordinator = MemoryInjectionCoordinator(memory_store)
+        mem_result = coordinator.inject(
+            user_id=session_info.user_id,
+            skill_name=request.skill_id or None,
+        )
+        memories_text = mem_result["text"]
+        if mem_result["injected"]:
+            logger.info(
+                "[Memory:注入] fork skill=%s 注入 %d 条记忆（技能 %d + 通用 %d）",
+                request.skill_id, len(mem_result["injected"]),
+                len(mem_result["skill_memories"]), len(mem_result["general_memories"]),
+            )
+
     prompt = prompt_builder.build(
         base_prompt=DEFAULT_BASE_PROMPT,
         tool_guidance=prompt_builder.build_tool_guidance(
             request.tool_registry.list_tools()
         ),
+        memory=memories_text,
         date_reminder=prompt_builder.build_date_reminder(),
         extra_layers=[skill_layer],
     )

@@ -18,7 +18,7 @@ from blade_agent.core.runtime.types import LLMRequestConfig, ToolCallContext
 from blade_agent.core.tracing import TracingLLMClient, build_trace_headers
 
 from ..llm import OpenAICompatLLMClient
-from ..memory.store import MemoryStore, format_for_injection
+from ..memory import MemoryInjectionCoordinator, MemoryStore
 from ..sessions import SessionManager, SessionStatus, is_skill_editor_entry_type
 from ..skills import SkillRegistry
 from ..tool_host import ToolRegistry
@@ -418,10 +418,9 @@ class ChatOrchestrator:
 
         memories_text = ""
         if self._memory_store is not None:
-            memories = self._memory_store.list_recent(user_id=session_user_id)
-            memories_text = format_for_injection(memories)
-            if memories:
-                self._memory_store.increment_hit_count([int(item["id"]) for item in memories])
+            coordinator = MemoryInjectionCoordinator(self._memory_store)
+            result = coordinator.inject(user_id=session_user_id)
+            memories_text = result["text"]
 
         session_skills = (
             self._skill_registry.get_session_skills(session_dir)
