@@ -314,13 +314,19 @@ class SkillToolProvider:
             else None
         )
         coordinator = MemoryInjectionCoordinator(self._memory_store)
-        # Try requested name first
-        result = coordinator.inject(user_id=user_id, skill_name=skill_name)
+        # Try requested name first, without auto-incrementing hit_count
+        result = coordinator.inject(
+            user_id=user_id, skill_name=skill_name, update_hit_count=False,
+        )
         # Fallback: try canonical name if different and no skill-specific memories
         if not result["skill_memories"] and canonical_name and canonical_name != skill_name:
-            result = coordinator.inject(user_id=user_id, skill_name=canonical_name)
+            result = coordinator.inject(
+                user_id=user_id, skill_name=canonical_name, update_hit_count=False,
+            )
         if result["text"]:
             payload["workspace_memory"] = result["text"]
+            # Commit hit_count only once, for the final chosen result
+            coordinator.commit_hit_count(result)
 
     def _find_session_skill(self, skill_name: str, session_dir: Path) -> SkillMeta | None:
         for meta in self._skill_registry.get_session_skills(session_dir):

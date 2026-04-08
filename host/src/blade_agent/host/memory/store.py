@@ -85,7 +85,17 @@ class MemoryStore:
         user_id: str | None = None,
         skill_name: str | None = None,
         limit: int = 20,
+        *,
+        skill_only: bool = False,
     ) -> list[dict[str, Any]]:
+        """Query recent memories.
+
+        Args:
+            skill_only: When True and skill_name is set, only return memories
+                with that exact skill_name (excluding general/NULL memories).
+                Default False preserves the legacy behavior of including both
+                skill-scoped and general memories.
+        """
         with self._lock:
             if user_id:
                 user_clause = "(user_id = ? OR user_id IS NULL)"
@@ -94,7 +104,10 @@ class MemoryStore:
                 user_clause = "user_id IS NULL"
                 user_params = ()
             if skill_name:
-                skill_clause = "(skill_name = ? OR skill_name IS NULL)"
+                if skill_only:
+                    skill_clause = "skill_name = ?"
+                else:
+                    skill_clause = "(skill_name = ? OR skill_name IS NULL)"
                 skill_params: tuple[object, ...] = (skill_name,)
             else:
                 skill_clause = "skill_name IS NULL"

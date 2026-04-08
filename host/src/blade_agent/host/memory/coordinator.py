@@ -32,6 +32,7 @@ class MemoryInjectionCoordinator:
         user_id: str | None,
         skill_name: str | None = None,
         limit: int = _DEFAULT_INJECTION_LIMIT,
+        update_hit_count: bool = True,
     ) -> InjectionResult:
         """Retrieve and format memories for injection.
 
@@ -39,20 +40,22 @@ class MemoryInjectionCoordinator:
         fills remaining budget with general memories. Skill memories always
         appear before general memories in the output.
 
-        Returns an InjectionResult with separated lists and formatted text.
+        Args:
+            update_hit_count: If True (default), increment hit_count on all
+                injected memories. Set to False when the caller needs to
+                inspect results before deciding whether to commit the hit
+                (e.g. canonical-name fallback in GetSkillContent).
         """
         skill_memories: list[dict[str, Any]] = []
         general_memories: list[dict[str, Any]] = []
 
         if skill_name:
-            # Skill-scoped: query skill memories and general memories separately
+            # Query skill memories and general memories as two separate queries
+            # to avoid general memories crowding out skill memories via LIMIT.
             skill_memories = self._store.list_recent(
                 user_id=user_id, skill_name=skill_name, limit=limit,
+                skill_only=True,
             )
-            # Filter: keep only actual skill memories (skill_name matches)
-            skill_memories = [
-                m for m in skill_memories if m.get("skill_name") == skill_name
-            ]
             remaining = limit - len(skill_memories)
             if remaining > 0:
                 general_memories = self._store.list_recent(
@@ -71,7 +74,7 @@ class MemoryInjectionCoordinator:
         text = format_for_injection(injected) if injected else ""
 
         # Update hit counts
-        if injected:
+        if injected and update_hit_count:
             self._store.increment_hit_count([int(m["id"]) for m in injected])
             logger.info(
                 "[Memory:注入] user=%s skill=%s 注入 %d 条（技能 %d + 通用 %d）",
@@ -85,6 +88,17 @@ class MemoryInjectionCoordinator:
             general_memories=general_memories,
             text=text,
         )
+
+    def commit_hit_count(self, result: InjectionResult) -> None:
+        """Manually commit hit_count for an InjectionResult.
+
+        Use after inject(update_hit_count=False) when the caller has confirmed
+        the result will be used.
+        """
+        if result["injected"]:
+            self._store.increment_hit_count(
+                [int(m["id"]) for m in result["injected"]]
+            )
 
 
 # ---------------------------------------------------------------------------

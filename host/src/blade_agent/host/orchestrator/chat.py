@@ -18,7 +18,7 @@ from blade_agent.core.runtime.types import LLMRequestConfig, ToolCallContext
 from blade_agent.core.tracing import TracingLLMClient, build_trace_headers
 
 from ..llm import OpenAICompatLLMClient
-from ..memory import MemoryInjectionCoordinator, MemoryStore
+from ..memory import MemoryInjectionCoordinator, MemoryStore, detect_latest_skill_for_injection
 from ..sessions import SessionManager, SessionStatus, is_skill_editor_entry_type
 from ..skills import SkillRegistry
 from ..tool_host import ToolRegistry
@@ -192,6 +192,13 @@ class ChatOrchestrator:
         tool_specs = scoped_registry.to_llm_schema()
         available_tools = scoped_registry.list_tools()
 
+        llm_history = context_builder.build_llm_context(branch_tip=request.branch_tip)
+
+        # Detect current skill from history for memory injection
+        current_skill: str | None = None
+        if self._memory_store is not None:
+            current_skill = detect_latest_skill_for_injection(llm_history)
+
         prompt = self._build_prompt(
             session_id=request.session_id,
             message=request.message,
@@ -200,6 +207,7 @@ class ChatOrchestrator:
             session_user_id=session_info.user_id,
             session_dir=session_dir,
             tools=available_tools,
+            current_skill=current_skill,
         )
         llm_config = self._build_llm_config(request)
         chat_run_id = str(uuid.uuid4())
@@ -219,7 +227,6 @@ class ChatOrchestrator:
         interaction_messages: list[dict[str, Any]] = [
             {"role": "user", "content": request.message}
         ]
-        llm_history = context_builder.build_llm_context(branch_tip=request.branch_tip)
         current_branch_tip = (
             request.branch_tip
             if request.branch_tip is not None
@@ -404,6 +411,7 @@ class ChatOrchestrator:
         session_user_id: str | None,
         session_dir: Any,
         tools: list[Any],
+        current_skill: str | None = None,
     ) -> PromptBuildResult:
         session_info = self._session_manager.index.get(session_id)
         skill_editor_guidance_layer = None
@@ -419,7 +427,9 @@ class ChatOrchestrator:
         memories_text = ""
         if self._memory_store is not None:
             coordinator = MemoryInjectionCoordinator(self._memory_store)
-            result = coordinator.inject(user_id=session_user_id)
+            result = coordinator.inject(
+                user_id=session_user_id, skill_name=current_skill,
+            )
             memories_text = result["text"]
 
         session_skills = (
