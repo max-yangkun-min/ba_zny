@@ -28,7 +28,7 @@ class ModeManager:
     def __init__(
         self,
         *,
-        default_max_turns: int = 30,
+        default_max_turns: int = 100,
         policies: dict[str, ModePolicy] | None = None,
     ) -> None:
         self._default_max_turns = default_max_turns

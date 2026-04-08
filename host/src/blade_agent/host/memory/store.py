@@ -10,7 +10,9 @@ import threading
 from datetime import datetime, timezone
 from typing import Any
 
+from blade_agent.core.protocols.llm import LLMClient
 from blade_agent.core.runtime.types import LLMRequestConfig
+from blade_agent.core.tracing import build_trace_headers, extract_trace_context
 
 from ..llm import LLMProfile, OpenAICompatLLMClient
 
@@ -233,12 +235,21 @@ def format_for_injection(memories: list[dict[str, Any]]) -> str:
 async def extract_memories(
     profile: LLMProfile,
     messages: list[dict[str, Any]],
+    *,
+    llm_client: LLMClient | None = None,
+    trace_context: dict[str, str] | None = None,
 ) -> list[dict[str, str]]:
     conversation_text = _serialize_messages(messages)
     if not conversation_text.strip():
         return []
 
-    client = OpenAICompatLLMClient(profile)
+    client = llm_client or OpenAICompatLLMClient(profile)
+    config = LLMRequestConfig(model=profile.model, enable_thinking=False)
+    trace_session_id, chat_run_id, _ = extract_trace_context(trace_context)
+    if trace_session_id and chat_run_id:
+        config = config.with_extra_headers(
+            build_trace_headers(trace_session_id, chat_run_id, "meta:memory")
+        )
     response = await client.complete(
         [
             {"role": "system", "content": _EXTRACTION_SYSTEM_PROMPT},
@@ -247,7 +258,7 @@ async def extract_memories(
                 "content": f"<conversation>\n{conversation_text}\n</conversation>\n\n请提取可复用的经验。",
             },
         ],
-        config=LLMRequestConfig(model=profile.model, enable_thinking=False),
+        config=config,
     )
     raw = str(response.get("content", ""))
     logger.info("[Memory:LLM输出] %s", raw[:500])

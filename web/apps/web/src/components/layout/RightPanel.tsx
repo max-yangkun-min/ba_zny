@@ -62,7 +62,7 @@ export function RightPanel() {
   const setTab = useUiStore((state) => state.setActiveRightTab)
   const artifacts = useUiStore((state) => state.artifacts)
   const activeIndex = useUiStore((state) => state.activeArtifactIndex)
-  const { exists: hasSkillTest } = useCheckSkillFile(activeSessionId)
+  const { exists: hasSkillTest, refetch: refetchSkillFile } = useCheckSkillFile(activeSessionId)
   const isStreaming = useChatStore(
     (state) => (activeSessionId ? state.isStreaming[activeSessionId] : false) ?? false,
   )
@@ -74,19 +74,12 @@ export function RightPanel() {
   const planMessages = useMemo(() => extractLatestPlanMessages(messages), [messages])
   const hasPlan = planMessages.length > 0
 
-  // Refetch skill file status when streaming completes or session changes
-  const { refetch: refetchSkillFile } = useCheckSkillFile(activeSessionId)
+  // Refetch skill file status when streaming completes
   useEffect(() => {
     if (!isStreaming) {
-      // Refetch when agent completes
       void refetchSkillFile()
     }
   }, [isStreaming, refetchSkillFile])
-
-  useEffect(() => {
-    // Refetch when session changes
-    void refetchSkillFile()
-  }, [refetchSkillFile])
 
   const tabs = useMemo<[ActiveRightTab, string][]>(() => {
     const result: [ActiveRightTab, string][] = []

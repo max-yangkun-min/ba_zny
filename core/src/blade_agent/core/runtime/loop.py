@@ -3,15 +3,23 @@
 from __future__ import annotations
 
 import json
+import logging
+import re
+import time
 from typing import Any, Callable
 
 from ..events import EventHandler, emit
 from ..hooks import HookContext, HookRunner
 from ..protocols.llm import LLMClient
+from ..protocols.tracing import TracingProvider
 from ..protocols.tool_host import ApprovalDecision, ToolApproval
+from ..tracing import extract_trace_context
 from .types import AgentLoopResult, Entry, LLMRequestConfig, ToolCallContext, ToolResult
 
 _BG_TASK_COMPLETION_WAIT_SECONDS = 5.0
+_MARKDOWN_CODE_BLOCK_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
+
+logger = logging.getLogger(__name__)
 
 
 def _to_payload(value: Any) -> dict[str, Any]:
@@ -44,6 +52,105 @@ def _normalize_message(message: Any) -> dict[str, Any]:
     return raw
 
 
+def _extract_json_from_markdown(text: str) -> str:
+    for match in _MARKDOWN_CODE_BLOCK_RE.finditer(text):
+        candidate = match.group(1).strip()
+        if candidate.startswith("{") or candidate.startswith("["):
+            return candidate
+    return text
+
+
+def _extract_json_from_wrapped_text(text: str) -> str:
+    stripped = text.strip()
+    if stripped.startswith("{") or stripped.startswith("["):
+        return stripped
+
+    start = min(
+        (index for index in (stripped.find("{"), stripped.find("[")) if index >= 0),
+        default=-1,
+    )
+    if start < 0:
+        return stripped
+
+    stack: list[str] = []
+    in_string = False
+    escape = False
+    pairs = {"{": "}", "[": "]"}
+
+    for index in range(start, len(stripped)):
+        char = stripped[index]
+        if in_string:
+            if escape:
+                escape = False
+            elif char == "\\":
+                escape = True
+            elif char == '"':
+                in_string = False
+            continue
+
+        if char == '"':
+            in_string = True
+            continue
+        if char in pairs:
+            stack.append(pairs[char])
+            continue
+        if char in {"}", "]"}:
+            if not stack or stack.pop() != char:
+                return stripped[start:]
+            if not stack:
+                return stripped[start : index + 1]
+
+    return stripped[start:]
+
+
+def _try_repair_truncated_json(text: str) -> str | None:
+    stripped = text.rstrip()
+    if not stripped or stripped[-1] in {":", ",", "{", "["}:
+        return None
+
+    stack: list[str] = []
+    in_string = False
+    escape = False
+
+    for char in stripped:
+        if in_string:
+            if escape:
+                escape = False
+            elif char == "\\":
+                escape = True
+            elif char == '"':
+                in_string = False
+            continue
+
+        if char == '"':
+            in_string = True
+        elif char == "{":
+            stack.append("}")
+        elif char == "[":
+            stack.append("]")
+        elif char in {"}", "]"}:
+            if not stack or stack.pop() != char:
+                return None
+
+    if escape:
+        return None
+
+    suffix: list[str] = []
+    if in_string:
+        suffix.append('"')
+    if stack:
+        suffix.extend(reversed(stack))
+    if not suffix:
+        return None
+
+    candidate = stripped + "".join(suffix)
+    try:
+        json.loads(candidate)
+    except json.JSONDecodeError:
+        return None
+    return candidate
+
+
 def _parse_arguments(raw_arguments: Any, *, tool_name: str) -> dict[str, Any] | ToolResult:
     if isinstance(raw_arguments, dict):
         return dict(raw_arguments)
@@ -53,12 +160,46 @@ def _parse_arguments(raw_arguments: Any, *, tool_name: str) -> dict[str, Any] | 
         text = raw_arguments.strip()
         if not text:
             return {}
+        text = _extract_json_from_markdown(text)
+        extracted = _extract_json_from_wrapped_text(text)
+        if extracted != text:
+            logger.info(
+                "Extracted embedded JSON payload for tool '%s' arguments",
+                tool_name,
+            )
+            text = extracted
         try:
             parsed = json.loads(text)
         except json.JSONDecodeError as exc:
-            return _error_result(
-                f"Invalid arguments for tool '{tool_name}': {exc.msg}"
-            )
+            if exc.pos >= int(len(text) * 0.8):
+                logger.info(
+                    "Attempting truncated JSON repair for tool '%s' arguments",
+                    tool_name,
+                )
+                repaired = _try_repair_truncated_json(text)
+                if repaired is not None:
+                    logger.info(
+                        "Repaired truncated JSON for tool '%s' arguments",
+                        tool_name,
+                    )
+                    try:
+                        parsed = json.loads(repaired)
+                    except json.JSONDecodeError:
+                        return _error_result(
+                            f"Invalid arguments for tool '{tool_name}': {exc.msg}"
+                        )
+                else:
+                    logger.warning(
+                        "Failed truncated JSON repair for tool '%s' arguments",
+                        tool_name,
+                    )
+                    return _error_result(
+                        f"Invalid arguments for tool '{tool_name}': {exc.msg}"
+                    )
+            else:
+                return _error_result(
+                    f"Invalid arguments for tool '{tool_name}': {exc.msg}"
+                )
         if isinstance(parsed, dict):
             return parsed
         return _error_result(
@@ -169,6 +310,7 @@ async def agent_loop(
     event_handler: EventHandler | None = None,
     on_entry: Callable[[Entry], None] | None = None,
     plan_progress_tracker: Any | None = None,
+    tracing_provider: TracingProvider | None = None,
 ) -> AgentLoopResult:
     """Run the minimal LLM -> tool -> history loop with injected dependencies."""
 
@@ -188,6 +330,15 @@ async def agent_loop(
     )
 
     try:
+        trace_headers = dict(context.trace_context or {})
+        if llm_config is not None and llm_config.extra_headers:
+            trace_headers.update(llm_config.extra_headers)
+        trace_session_id, trace_chat_run_id, trace_loop_name = extract_trace_context(trace_headers)
+        if not trace_session_id:
+            trace_session_id = context.session_id
+        if not trace_loop_name:
+            trace_loop_name = context.loop_name
+
         turn_limit = max_turns
         turn_index = 0
         while turn_index < turn_limit:
@@ -235,8 +386,8 @@ async def agent_loop(
                 )
 
             prepared_history = llm.prepare_history(conversation, config=llm_config)
-            assistant_message = _normalize_message(
-                await llm.complete(
+            try:
+                raw_response = await llm.complete(
                     prepared_history,
                     tools=tool_specs or None,
                     config=llm_config,
@@ -244,7 +395,16 @@ async def agent_loop(
                     on_reasoning_delta=_on_reasoning_delta,
                     on_tool_call_created=_on_tool_call_created,
                 )
-            )
+            except Exception as exc:
+                emit(
+                    handler,
+                    "llm:error",
+                    context.session_id,
+                    loop_name=context.loop_name,
+                    error=str(exc),
+                )
+                raise
+            assistant_message = _normalize_message(raw_response)
             emit(
                 handler,
                 "llm:content:done",
@@ -307,6 +467,7 @@ async def agent_loop(
 
                 tool_result: ToolResult
                 pause_payload: dict[str, Any] | None = None
+                tool_duration_ms = 0.0
 
                 if resolved_tool_name is None:
                     tool_result = _error_result(f"Tool '{llm_tool_name}' is not registered")
@@ -373,11 +534,36 @@ async def agent_loop(
                             )
 
                     if should_call_tool:
-                        tool_result = await call_tool(
-                            resolved_tool_name,
-                            exec_arguments,
-                            context=context,
+                        tool_started_at = time.monotonic()
+                        emit(
+                            handler,
+                            "tool:start",
+                            context.session_id,
+                            loop_name=context.loop_name,
+                            tool_call_id=tool_call_id,
+                            tool_name=resolved_tool_name,
+                            arguments=exec_arguments,
                         )
+                        if tracing_provider is not None and trace_chat_run_id:
+                            try:
+                                tracing_provider.on_tool_start(
+                                    session_id=trace_session_id,
+                                    chat_run_id=trace_chat_run_id,
+                                    loop_name=trace_loop_name,
+                                    tool_name=resolved_tool_name,
+                                    arguments=exec_arguments,
+                                )
+                            except Exception:
+                                pass
+                        try:
+                            tool_result = await call_tool(
+                                resolved_tool_name,
+                                exec_arguments,
+                                context=context,
+                            )
+                        except Exception as exc:
+                            tool_result = _error_result(str(exc))
+                        tool_duration_ms = (time.monotonic() - tool_started_at) * 1000
                         if hook_runner is not None and hook_ctx is not None:
                             post_result = await hook_runner.check_post_tool_use(
                                 hook_ctx,
@@ -396,6 +582,19 @@ async def agent_loop(
                                     is_error=tool_result.is_error,
                                     metadata=tool_result.metadata,
                                 )
+                        if tracing_provider is not None and trace_chat_run_id:
+                            try:
+                                tracing_provider.on_tool_end(
+                                    session_id=trace_session_id,
+                                    chat_run_id=trace_chat_run_id,
+                                    loop_name=trace_loop_name,
+                                    tool_name=resolved_tool_name,
+                                    result=tool_result.output,
+                                    is_error=tool_result.is_error,
+                                    duration_ms=tool_duration_ms,
+                                )
+                            except Exception:
+                                pass
                 tool_message = {
                     "role": "tool",
                     "tool_call_id": tool_call_id,
@@ -420,6 +619,8 @@ async def agent_loop(
                     tool_call_id=tool_call_id,
                     function={"name": resolved_tool_name or llm_tool_name},
                     content=tool_result.output,
+                    is_error=tool_result.is_error,
+                    duration_ms=tool_duration_ms,
                 )
                 if tool_result.metadata and tool_result.metadata.get("workspace_changed") is True:
                     emit(

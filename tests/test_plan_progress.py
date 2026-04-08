@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -244,6 +245,35 @@ async def _make_started_tracker(
     return tracker, plan_path, handler, history
 
 
+class _RecordingLLM:
+    def __init__(self) -> None:
+        self.complete_calls: list[dict[str, Any]] = []
+
+    async def complete(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        config: Any = None,
+    ) -> dict[str, Any]:
+        self.complete_calls.append(
+            {
+                "messages": messages,
+                "tools": tools,
+                "config": config,
+            }
+        )
+        return {
+            "tool_calls": [
+                {
+                    "function": {
+                        "arguments": '{"updates":[{"id":"1","status":"running"}]}',
+                    }
+                }
+            ]
+        }
+
+
 @pytest.mark.asyncio
 async def test_plan_progress_tracker_persists_plan_status_and_emits_task_updates(
     tmp_path: Path,
@@ -251,9 +281,12 @@ async def test_plan_progress_tracker_persists_plan_status_and_emits_task_updates
     tracker, _, handler, history = await _make_started_tracker(tmp_path)
 
     async def _fake_call_llm(
-        tracker_prompt: str, conversation: list[dict[str, object]]
+        tracker_prompt: str,
+        conversation: list[dict[str, object]],
+        *,
+        loop_name: str = "root",
     ) -> dict[str, object]:
-        del tracker_prompt, conversation
+        del tracker_prompt, conversation, loop_name
         return {"updates": [{"id": "1", "status": "running"}]}
 
     tracker._call_llm = _fake_call_llm  # type: ignore[method-assign]
@@ -293,6 +326,35 @@ async def test_plan_progress_tracker_persists_plan_status_and_emits_task_updates
         ]
     finally:
         await tracker.finalize(conversation=_tracker_conversation("done"))
+
+
+@pytest.mark.asyncio
+async def test_plan_progress_tracker_injects_trace_headers_per_loop(tmp_path: Path) -> None:
+    llm = _RecordingLLM()
+    tracker, _, _, _ = await _make_started_tracker(tmp_path)
+    tracker._profile = type("Profile", (), {"model": "fast-model"})()
+    tracker._llm_factory = lambda profile: llm  # type: ignore[assignment]
+    tracker._trace_context = {
+        "X-Trace-Session-Id": "session-1",
+        "X-Trace-Chat-Run-Id": "chat-1",
+        "X-Trace-Loop-Name": "root",
+    }
+
+    try:
+        await tracker._call_llm(
+            "prompt",
+            _tracker_conversation("wrote PLAN.yaml"),
+            loop_name="agent:child-1",
+        )
+    finally:
+        await tracker.finalize(conversation=_tracker_conversation("done"))
+
+    assert llm.complete_calls[0]["config"].model == "fast-model"
+    assert llm.complete_calls[0]["config"].extra_headers == {
+        "X-Trace-Session-Id": "session-1",
+        "X-Trace-Chat-Run-Id": "chat-1",
+        "X-Trace-Loop-Name": "agent:child-1",
+    }
 
 
 def test_validate_plan_yaml_valid_done_when() -> None:
@@ -521,9 +583,12 @@ async def test_finalize_receives_conversation(tmp_path: Path) -> None:
     llm_calls: list[list[dict[str, object]]] = []
 
     async def _fake_call_llm(
-        tracker_prompt: str, conversation: list[dict[str, object]]
+        tracker_prompt: str,
+        conversation: list[dict[str, object]],
+        *,
+        loop_name: str = "root",
     ) -> dict[str, object]:
-        del tracker_prompt
+        del tracker_prompt, loop_name
         llm_calls.append(conversation)
         return {}
 
@@ -563,9 +628,12 @@ async def test_process_reloads_latest_plan_before_writing(tmp_path: Path) -> Non
     allow_llm_finish = asyncio.Event()
 
     async def _fake_call_llm(
-        tracker_prompt: str, conversation: list[dict[str, object]]
+        tracker_prompt: str,
+        conversation: list[dict[str, object]],
+        *,
+        loop_name: str = "root",
     ) -> dict[str, object]:
-        del tracker_prompt, conversation
+        del tracker_prompt, conversation, loop_name
         llm_started.set()
         await allow_llm_finish.wait()
         return {"updates": [{"id": "1", "status": "running"}]}

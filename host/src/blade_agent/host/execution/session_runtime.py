@@ -151,7 +151,9 @@ class SessionExecutionRuntime(ExecutionRuntime):
         try:
             relative = resolved.relative_to(self._workspace_root)
         except ValueError as exc:
-            raise ValueError("path must stay within workspace_root") from exc
+            raise ValueError(
+                f"path '{path}' (resolved: {resolved}) must stay within workspace_root: {self._workspace_root}"
+            ) from exc
         if not relative.parts:
             raise ValueError(
                 f"path '{path}' must resolve inside a session directory under workspace_root"

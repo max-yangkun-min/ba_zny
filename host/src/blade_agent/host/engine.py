@@ -24,6 +24,7 @@ from blade_agent.core.protocols.history import CheckpointGranularity
 from blade_agent.core.protocols.llm import LLMClient as LLMClientProtocol
 from blade_agent.core.protocols.tool_host import ToolApproval
 from blade_agent.core.runtime.types import ToolResult
+from blade_agent.core.tracing import TracingLLMClient
 
 from ._engine_helpers import (
     extract_message_text,
@@ -68,6 +69,7 @@ from .tool_host import (
     SkillToolProvider,
     ToolRegistry,
 )
+from .tracing import create_tracing_provider
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +110,10 @@ class Engine:
             default_model=profile.model,
         )
         self._llm = llm_client or OpenAICompatLLMClient(profile)
+        tracing_provider = create_tracing_provider()
+        if tracing_provider is not None:
+            self._llm = TracingLLMClient(self._llm, tracing_provider)
+        self._tracing_provider = tracing_provider
         self._skill_registry = skill_registry or SkillRegistry(self._skills_path)
         self._execution_runtime: ExecutionRuntime = execution_runtime or SessionExecutionRuntime(
             self._workspace,
@@ -127,7 +133,7 @@ class Engine:
                 self._session_manager.index._conn,
                 self._session_manager.index._lock,
             )
-        self._pending_session_titles: dict[str, dict[str, str]] = {}
+        self._pending_session_titles: dict[str, dict[str, Any]] = {}
         self._pending_memory_extractions: dict[str, dict[str, Any]] = {}
         self._session_event_handlers: dict[str, EventHandler] = {}
         self._background_wakeup_tasks: dict[str, asyncio.Task[None]] = {}
@@ -146,6 +152,7 @@ class Engine:
             background_task_drainer=self._build_background_task_drainer(),
             on_bg_complete=self._on_background_task_completed,
             set_plan_tracker=self.set_plan_tracker,
+            tracing_provider=tracing_provider,
         )
         self._projection_builder_factory = lambda: ProjectionBuilder(self.display_name_for_tool)
 
@@ -382,6 +389,7 @@ description: "{skill_description}"
                 interaction_start=interaction_start,
                 should_generate_title=should_generate_title,
                 interaction_messages=result.interaction_messages,
+                trace_context=result.trace_context,
             )
             return result
 
@@ -723,6 +731,7 @@ description: "{skill_description}"
             self._profile,
             pending.get("first_user_input", ""),
             pending.get("first_assistant_output", ""),
+            trace_context=pending.get("trace_context"),
         )
         if generated_title:
             self._session_manager.index.update_intent(session_id, generated_title)
@@ -742,6 +751,8 @@ description: "{skill_description}"
             memories = await extract_memories(
                 self._profile,
                 pending["messages"],
+                llm_client=self._llm,
+                trace_context=pending.get("trace_context"),
             )
         except Exception:
             return
@@ -842,6 +853,7 @@ description: "{skill_description}"
         interaction_start: int,
         should_generate_title: bool,
         interaction_messages: tuple[dict[str, Any], ...] | None = None,
+        trace_context: dict[str, str] | None = None,
     ) -> None:
         history = self._session_manager.history_store(session_id)
         if interaction_messages is None:
@@ -865,6 +877,7 @@ description: "{skill_description}"
             self._pending_session_titles[session_id] = {
                 "first_user_input": extract_message_text(message),
                 "first_assistant_output": first_assistant_output,
+                "trace_context": dict(trace_context or {}),
             }
 
         if not self._config.enable_memory or self._memory_store is None:
@@ -890,6 +903,7 @@ description: "{skill_description}"
             "messages": interaction_messages_list,
             "user_id": session.user_id if session is not None else None,
             "skill_name": detected_skill,
+            "trace_context": dict(trace_context or {}),
         }
 
     async def _spawn_fork_agent(self, request: ForkRequest) -> ToolResult:
@@ -900,6 +914,7 @@ description: "{skill_description}"
             prompt_builder=self._prompt_builder,
             llm=self._llm,
             event_handler=self._event_handler,
+            tracing_provider=self._tracing_provider,
         )
 
     @staticmethod

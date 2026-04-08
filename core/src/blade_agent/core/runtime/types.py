@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, TypeAlias
 
 from ..events import EventHandler
@@ -39,6 +39,7 @@ class ToolCallContext:
     session_id: str
     loop_name: str
     cwd: str
+    trace_context: dict[str, str] | None = None
     event_handler: EventHandler | None = None
     mode: str = "executing"
     drain_background_tasks: Callable[[], list[dict[str, Any]]] | None = None
@@ -52,6 +53,9 @@ class LLMRequestConfig:
     model: str | None = None
     enable_thinking: bool | None = None
     extra_headers: dict[str, str] | None = None
+
+    def with_extra_headers(self, headers: dict[str, str] | None) -> LLMRequestConfig:
+        return replace(self, extra_headers=headers)
 
 
 @dataclass(frozen=True, slots=True)

@@ -42,26 +42,17 @@ export function MessageFileAttachmentList({
   }
 
   return (
-    <div className={cn("grid gap-2", className)}>
+    <div className={cn("flex flex-wrap gap-1.5", className)}>
       {files.map((file) => {
         const Icon = getFileIcon(file.name)
         return (
           <div
             key={`${file.name}-${file.data.slice(0, 32)}`}
-            className="flex items-center gap-3 rounded-xl border border-[hsl(var(--border))] bg-black/20 px-3 py-2.5"
+            className="flex shrink-0 items-center gap-1.5 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1 text-[11px] text-[hsl(var(--foreground))]"
             title={file.name}
           >
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white/5 text-[hsl(var(--muted-foreground))]">
-              <Icon size={16} />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="truncate text-sm font-medium text-[hsl(var(--foreground))]">
-                {file.name}
-              </div>
-              <div className="text-[11px] uppercase tracking-[0.16em] text-[hsl(var(--muted-foreground))]">
-                {getFileExtension(file.name)}
-              </div>
-            </div>
+            <Icon size={12} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
+            <span className="max-w-32 truncate">{file.name}</span>
           </div>
         )
       })}

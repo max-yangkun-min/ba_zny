@@ -1,3 +1,4 @@
+import { useCallback } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { apiFetch } from "../api/client"
 
@@ -11,15 +12,14 @@ export function useCheckSkillFile(sessionId: string | null) {
       const response = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/check-skill-file`)
       return (response as { exists: boolean }).exists
     },
-    enabled: !!sessionId, // Only run if sessionId is provided
-    staleTime: 5000, // Cache for 5 seconds
-    gcTime: 10000, // Garbage collect after 10 seconds
+    enabled: !!sessionId,
+    staleTime: 5000,
+    gcTime: 10000,
   })
 
-  // Method to manually refresh the check
-  const refetch = () => {
+  const refetch = useCallback(() => {
     return queryClient.invalidateQueries({ queryKey: ["sessions", sessionId, "skill-file"] })
-  }
+  }, [queryClient, sessionId])
 
   return {
     exists: data ?? false,

@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import asyncio
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
 from blade_agent.core.events import EventHandler, emit
 from blade_agent.core.protocols.llm import LLMClient
+from blade_agent.core.protocols.tracing import TracingProvider
 from blade_agent.core.protocols.tool_host import ToolApproval
 from blade_agent.core.runtime.loop import agent_loop
 from blade_agent.core.runtime.types import LLMRequestConfig, ToolCallContext
+from blade_agent.core.tracing import TracingLLMClient, build_trace_headers
 
+from ..llm import OpenAICompatLLMClient
 from ..memory.store import MemoryStore, format_for_injection
 from ..sessions import SessionManager, SessionStatus, is_skill_editor_entry_type
 from ..skills import SkillRegistry
@@ -63,6 +67,7 @@ class ChatResult:
     system_prompt: str = ""
     user_message_injections: tuple[str, ...] = ()
     interaction_messages: tuple[dict[str, Any], ...] = ()
+    trace_context: dict[str, str] | None = None
 
 
 class ChatOrchestrator:
@@ -84,6 +89,7 @@ class ChatOrchestrator:
         background_task_drainer: Callable[[str], Callable[[], list[dict[str, Any]]] | None] | None = None,
         on_bg_complete: Callable[[str, dict[str, Any]], None] | None = None,
         set_plan_tracker: Callable[[str, Any | None], None] | None = None,
+        tracing_provider: TracingProvider | None = None,
     ) -> None:
         self._llm = llm
         self._session_manager = session_manager
@@ -98,6 +104,7 @@ class ChatOrchestrator:
         self._background_task_drainer = background_task_drainer
         self._on_bg_complete = on_bg_complete
         self._set_plan_tracker = set_plan_tracker
+        self._tracing_provider = tracing_provider
         self._running_tasks: dict[str, asyncio.Task[ChatResult]] = {}
 
     @property
@@ -134,6 +141,12 @@ class ChatOrchestrator:
             return False
         task.cancel()
         return True
+
+    def _build_tracker_llm(self, profile: Any) -> LLMClient:
+        llm: LLMClient = OpenAICompatLLMClient(profile)
+        if self._tracing_provider is None:
+            return llm
+        return TracingLLMClient(llm, self._tracing_provider)
 
     async def _run_chat(
         self,
@@ -189,6 +202,13 @@ class ChatOrchestrator:
             tools=available_tools,
         )
         llm_config = self._build_llm_config(request)
+        chat_run_id = str(uuid.uuid4())
+        tracing_headers: dict[str, str] | None = None
+        if self._tracing_provider is not None:
+            tracing_headers = build_trace_headers(request.session_id, chat_run_id, "root")
+            existing_headers = dict(llm_config.extra_headers or {})
+            existing_headers.update(tracing_headers)
+            llm_config = llm_config.with_extra_headers(existing_headers)
         runtime_user_message = {
             "role": "user",
             "content": self._inject_user_message(
@@ -222,7 +242,9 @@ class ChatOrchestrator:
                 profile=self._plan_progress_profile,
                 event_handler=handler,
                 session_id=request.session_id,
+                llm_factory=self._build_tracker_llm,
                 history_store=history_store,
+                trace_context=tracing_headers,
             )
 
         def _record_interaction_message(message: dict[str, Any]) -> str:
@@ -235,6 +257,24 @@ class ChatOrchestrator:
 
         started = time.monotonic()
         tracker_registered = False
+
+        def _finish_tracing(status: str, duration_ms: int) -> None:
+            if self._tracing_provider is None:
+                return
+            try:
+                self._tracing_provider.on_chat_end(
+                    session_id=request.session_id,
+                    chat_run_id=chat_run_id,
+                    loop_name="root",
+                    metadata={"status": status, "duration_ms": duration_ms},
+                )
+            except Exception:
+                pass
+            try:
+                self._tracing_provider.flush()
+            except Exception:
+                pass
+
         try:
             if self._set_plan_tracker is not None:
                 self._set_plan_tracker(request.session_id, plan_progress_tracker)
@@ -242,6 +282,16 @@ class ChatOrchestrator:
 
             self._session_manager.index.update_status(request.session_id, SessionStatus.RUNNING)
             emit(handler, "chat:start", request.session_id, message=self._message_preview(request.message))
+            if self._tracing_provider is not None:
+                try:
+                    self._tracing_provider.on_chat_start(
+                        session_id=request.session_id,
+                        chat_run_id=chat_run_id,
+                        loop_name="root",
+                        metadata={"mode": mode, "model": llm_config.model},
+                    )
+                except Exception:
+                    pass
 
             loop_result = await agent_loop(
                 llm=self._llm,
@@ -255,6 +305,7 @@ class ChatOrchestrator:
                     session_id=request.session_id,
                     loop_name="root",
                     cwd=str(session_dir),
+                    trace_context=tracing_headers,
                     event_handler=handler,
                     mode=mode,
                     drain_background_tasks=(
@@ -271,6 +322,7 @@ class ChatOrchestrator:
                 event_handler=handler,
                 on_entry=_record_interaction_message,
                 plan_progress_tracker=plan_progress_tracker,
+                tracing_provider=self._tracing_provider,
             )
         except asyncio.CancelledError:
             duration_ms = int((time.monotonic() - started) * 1000)
@@ -285,6 +337,7 @@ class ChatOrchestrator:
                 status="interrupted",
                 duration_ms=duration_ms,
             )
+            _finish_tracing("interrupted", duration_ms)
             raise
         except Exception as exc:
             duration_ms = int((time.monotonic() - started) * 1000)
@@ -297,6 +350,7 @@ class ChatOrchestrator:
                 status="failed",
                 duration_ms=duration_ms,
             )
+            _finish_tracing("failed", duration_ms)
             raise
         finally:
             if tracker_registered and self._set_plan_tracker is not None:
@@ -323,6 +377,7 @@ class ChatOrchestrator:
             request.session_id,
             **end_payload,
         )
+        _finish_tracing(status, duration_ms)
         return ChatResult(
             output=loop_result.output,
             status=status,
@@ -336,6 +391,7 @@ class ChatOrchestrator:
             system_prompt=prompt.system_prompt,
             user_message_injections=prompt.user_message_injections,
             interaction_messages=tuple(interaction_messages),
+            trace_context=dict(tracing_headers) if tracing_headers else None,
         )
 
     def _build_prompt(
