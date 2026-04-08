@@ -291,7 +291,7 @@ def _generate_readme(resource_dir: Path) -> None:
 
         label = _resource_type_label(data)
         official_skill = data.get("official_skill_id")
-        openapi_file = cf.with_suffix("").with_suffix(".openapi.json")
+        openapi_file = cf.parent / (cf.name.removesuffix(".json") + ".openapi.json")
 
         parts = [f"- {cf.name} 是 {label}"]
         if openapi_file.exists():
@@ -546,7 +546,7 @@ def delete_skill_resource(
         }
 
     # Delete companion .openapi.json
-    openapi_file = resource_file.with_suffix("").with_suffix(".openapi.json")
+    openapi_file = resource_file.parent / (resource_file.name.removesuffix(".json") + ".openapi.json")
     if openapi_file.exists():
         try:
             openapi_file.unlink()
