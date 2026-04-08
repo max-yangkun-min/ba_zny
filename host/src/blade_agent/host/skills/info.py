@@ -354,10 +354,16 @@ def add_skill_resource(
             "already_exists": True,
         }
 
-    # --- Write config JSON ---
+    # --- Fetch plaintext config from registry (avoids masked passwords) ---
+    resource_id = resource_data.get("id")
+    registry_detail = _fetch_resource_detail(resource_id, registry_url)
+
+    # Build the config-only payload to write to disk
+    config_payload = _build_config_payload(resource_data, registry_detail)
+
     try:
         resource_file.write_text(
-            json.dumps(resource_data, ensure_ascii=False, indent=2),
+            json.dumps(config_payload, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
     except Exception as exc:
@@ -375,8 +381,8 @@ def add_skill_resource(
 
     # --- Fetch & save OpenAPI spec for HTTP resources ---
     if subtype == "http":
-        result["openapi_saved"] = _fetch_and_save_openapi_spec(
-            resource_data, resource_dir, prefix, safe_name, registry_url,
+        result["openapi_saved"] = _save_openapi_spec(
+            registry_detail, resource_dir, prefix, safe_name,
         )
 
     # --- Download associated skill ---
@@ -395,47 +401,81 @@ def add_skill_resource(
     return result
 
 
-def _fetch_and_save_openapi_spec(
-    resource_data: dict[str, Any],
-    resource_dir: Path,
-    prefix: str,
-    safe_name: str,
+def _fetch_resource_detail(
+    resource_id: str | None,
     registry_url: str | None,
-) -> bool:
-    """Fetch openapi_spec_cache from skill_registry and save as .openapi.json."""
+) -> dict[str, Any] | None:
+    """Fetch full resource detail (with plaintext config) from skill_registry."""
+    if not resource_id:
+        return None
     from .registry import SKILL_REGISTRY_URL
 
     url = registry_url or SKILL_REGISTRY_URL
-    resource_id = resource_data.get("id")
-    if not resource_id or not url:
-        return False
-
+    if not url:
+        return None
     try:
         resp = httpx.get(f"{url.rstrip('/')}/resources/{resource_id}", timeout=10)
         resp.raise_for_status()
-        detail = resp.json()
-        spec_cache = (detail.get("extra") or {}).get("openapi_spec_cache")
-        if not spec_cache:
-            logger.info("No openapi_spec_cache for resource %s", resource_id)
-            return False
-
-        openapi_filename = f"{prefix}{_DISK_SEP}{safe_name}.openapi.json"
-        openapi_file = resource_dir / openapi_filename
-
-        # Try to pretty-print if it's valid JSON, otherwise save raw
-        try:
-            parsed = json.loads(spec_cache)
-            openapi_file.write_text(
-                json.dumps(parsed, ensure_ascii=False, indent=2), encoding="utf-8",
-            )
-        except (json.JSONDecodeError, TypeError):
-            openapi_file.write_text(spec_cache, encoding="utf-8")
-
-        logger.info("Saved OpenAPI spec: %s", openapi_filename)
-        return True
+        return resp.json()
     except Exception as exc:
-        logger.warning("Failed to fetch OpenAPI spec for resource %s: %s", resource_id, exc)
+        logger.warning("Failed to fetch resource detail for %s: %s", resource_id, exc)
+        return None
+
+
+def _build_config_payload(
+    resource_data: dict[str, Any],
+    registry_detail: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Build the config-only JSON to write to disk.
+
+    Uses plaintext config from the registry if available (avoids masked
+    passwords from the proxy layer), falling back to the frontend-supplied data.
+    The saved JSON contains only the fields needed by the LLM at runtime.
+    """
+    # Prefer registry detail for config (plaintext, including secrets)
+    if registry_detail:
+        config = registry_detail.get("config", {})
+    else:
+        config = resource_data.get("config", {})
+
+    return {
+        "name": resource_data.get("name", ""),
+        "type": resource_data.get("type", ""),
+        "subtype": resource_data.get("subtype", ""),
+        "driver": resource_data.get("driver", ""),
+        "description": resource_data.get("description", ""),
+        "official_skill_id": resource_data.get("official_skill_id"),
+        "config": config,
+    }
+
+
+def _save_openapi_spec(
+    registry_detail: dict[str, Any] | None,
+    resource_dir: Path,
+    prefix: str,
+    safe_name: str,
+) -> bool:
+    """Extract openapi_spec_cache from registry detail and save as .openapi.json."""
+    if not registry_detail:
         return False
+
+    spec_cache = (registry_detail.get("extra") or {}).get("openapi_spec_cache")
+    if not spec_cache:
+        return False
+
+    openapi_filename = f"{prefix}{_DISK_SEP}{safe_name}.openapi.json"
+    openapi_file = resource_dir / openapi_filename
+
+    try:
+        parsed = json.loads(spec_cache)
+        openapi_file.write_text(
+            json.dumps(parsed, ensure_ascii=False, indent=2), encoding="utf-8",
+        )
+    except (json.JSONDecodeError, TypeError):
+        openapi_file.write_text(spec_cache, encoding="utf-8")
+
+    logger.info("Saved OpenAPI spec: %s", openapi_filename)
+    return True
 
 
 def _download_associated_skill(
