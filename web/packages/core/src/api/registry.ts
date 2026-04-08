@@ -6,94 +6,66 @@ import type { KnowledgeResource } from "../schemas/studio/knowledge"
 
 export const REGISTRY_PREFIX = "/api-registry"
 
-type RawRegistryResource = {
+/**
+ * Map API resource type → frontend schema type.
+ * The skill_registry unified API uses "datasource" / "tool" / "knowledgebase" / "scenario",
+ * while the frontend schemas expect "data" / "tools" / "knowledge" / "agent".
+ */
+const API_TO_FRONTEND_TYPE: Record<string, string> = {
+  tool: "tools",
+  datasource: "data",
+  knowledgebase: "knowledge",
+  scenario: "agent",
+}
+
+type RawResourceResponse = {
   id: number | string
+  type: string
+  subtype: string
+  driver?: string | null
   name: string
   description: string
-  tags?: string | string[]
-  config_json?: string | null
+  tags: string[]
+  config: Record<string, unknown>
+  status?: string | null
+  status_message?: string | null
+  last_checked_at?: string | null
+  extra?: Record<string, unknown>
+  capabilities?: string[]
+  actions?: unknown[]
+  created_at?: string
+  updated_at?: string
   [key: string]: unknown
 }
 
-function parseResourceTags(value: string | string[] | undefined): string[] {
-  if (!value) return []
-  if (Array.isArray(value)) {
-    return value
-      .filter((tag): tag is string => typeof tag === "string")
-      .map((tag) => tag.trim())
-      .filter(Boolean)
-  }
-  return value
-    .split(",")
-    .map((tag) => tag.trim())
-    .filter(Boolean)
-}
+type PaginatedResponse = { items: RawResourceResponse[]; total: number }
 
-function parseResourceConfig(
-  value: string | Record<string, unknown> | null | undefined,
-): Record<string, unknown> {
-  if (!value) return {}
-  if (typeof value === "string") {
-    try {
-      const parsed = JSON.parse(value)
-      return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
-        ? (parsed as Record<string, unknown>)
-        : {}
-    } catch {
-      return {}
-    }
-  }
-  return value
-}
-
-export function normalizeResource<T extends Record<string, unknown>>(raw: RawRegistryResource): T {
-  const { config_json: _, ...rest } = raw
+export function normalizeResource<T extends Record<string, unknown>>(
+  raw: RawResourceResponse,
+): T {
   return {
-    ...rest,
+    ...raw,
     id: String(raw.id),
-    tags: parseResourceTags(raw.tags),
-    config: parseResourceConfig(raw.config_json),
+    type: API_TO_FRONTEND_TYPE[raw.type] ?? raw.type,
   } as unknown as T
 }
 
-type PaginatedResponse<T> = { items: T[]; total: number }
-
-function extractItems<T>(response: unknown): T[] {
-  if (Array.isArray(response)) return response
-  if (response && typeof response === "object" && "items" in response) {
-    const paginated = response as PaginatedResponse<T>
-    return Array.isArray(paginated.items) ? paginated.items : []
-  }
-  return []
-}
-
-export function createResourceApi<T, R = T>(
-  resourcePath: string,
-  normalize?: (raw: R) => T,
-) {
+export function createResourceApi<T extends Record<string, unknown>>(apiType: string) {
   return {
     list(init?: RequestInit): Promise<T[]> {
-      if (normalize) {
-        return apiFetch<unknown>(`${REGISTRY_PREFIX}${resourcePath}`, init).then((response) => {
-          const items = extractItems<R>(response)
-          return items.map((item) => normalize(item))
-        })
-      }
-      return apiFetch<unknown>(`${REGISTRY_PREFIX}${resourcePath}`, init).then(
-        (response) => extractItems<T>(response),
-      )
+      return apiFetch<PaginatedResponse>(
+        `${REGISTRY_PREFIX}/resources?type=${apiType}`,
+        init,
+      ).then((response) => (response.items ?? []).map((item) => normalizeResource<T>(item)))
     },
     get(id: string, init?: RequestInit): Promise<T> {
-      if (normalize) {
-        return apiFetch<R>(
-          `${REGISTRY_PREFIX}${resourcePath}/${encodeURIComponent(id)}`,
-          init,
-        ).then((item) => normalize(item))
-      }
-      return apiFetch<T>(`${REGISTRY_PREFIX}${resourcePath}/${encodeURIComponent(id)}`, init)
+      return apiFetch<RawResourceResponse>(
+        `${REGISTRY_PREFIX}/resources/${encodeURIComponent(id)}`,
+        init,
+      ).then((item) => normalizeResource<T>(item))
     },
-    create(data: T, init?: RequestInit): Promise<T> {
-      return apiFetch(`${REGISTRY_PREFIX}${resourcePath}`, {
+    create(data: Partial<T>, init?: RequestInit): Promise<T> {
+      return apiFetch(`${REGISTRY_PREFIX}/resources`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),
@@ -101,7 +73,7 @@ export function createResourceApi<T, R = T>(
       })
     },
     update(id: string, data: Partial<T>, init?: RequestInit): Promise<T> {
-      return apiFetch(`${REGISTRY_PREFIX}${resourcePath}/${encodeURIComponent(id)}`, {
+      return apiFetch(`${REGISTRY_PREFIX}/resources/${encodeURIComponent(id)}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),
@@ -109,7 +81,7 @@ export function createResourceApi<T, R = T>(
       })
     },
     async delete(id: string, init?: RequestInit): Promise<void> {
-      await apiFetchText(`${REGISTRY_PREFIX}${resourcePath}/${encodeURIComponent(id)}`, {
+      await apiFetchText(`${REGISTRY_PREFIX}/resources/${encodeURIComponent(id)}`, {
         method: "DELETE",
         ...init,
       })
@@ -117,21 +89,7 @@ export function createResourceApi<T, R = T>(
   }
 }
 
-export const databaseApi = createResourceApi<DatabaseResource, RawRegistryResource>(
-  "/data-sources",
-  (raw) => normalizeResource<DatabaseResource>(raw),
-)
-export const toolApi = createResourceApi<ToolResource, RawRegistryResource>(
-  "/tools/providers",
-  (raw) => normalizeResource<ToolResource>(raw),
-)
-export const knowledgeApi = createResourceApi<KnowledgeResource, RawRegistryResource>(
-  "/knowledge-bases",
-  (raw) => normalizeResource<KnowledgeResource>(raw),
-)
-export const agentApi = createResourceApi<AgentResource, RawRegistryResource>(
-  "/agents",
-  (raw) => normalizeResource<AgentResource>(raw),
-)
-export const sceneApi = createResourceApi<unknown, RawRegistryResource>("/scenarios")
-export const envApi = createResourceApi<unknown>("/resources/env") // TODO: 待对齐 skill_registry 的实际路径与返回结构
+export const databaseApi = createResourceApi<DatabaseResource>("datasource")
+export const toolApi = createResourceApi<ToolResource>("tool")
+export const knowledgeApi = createResourceApi<KnowledgeResource>("knowledgebase")
+export const agentApi = createResourceApi<AgentResource>("scenario")
