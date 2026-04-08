@@ -546,7 +546,29 @@ async def test_skill_tool_provider_lists_and_runs_skill_tools(tmp_path: Path) ->
     assert json.loads(run_result.output)["result"] == {"value": 3}
     assert run_result.metadata == {"workspace_changed": True}
     assert runner.calls[0][1] == "demo_tool"
-    assert runner.calls[0][3] == {"session_dir": str(tmp_path)}
+    assert runner.calls[0][3]["session_dir"] == str(tmp_path)
+    assert runner.calls[0][3]["_sandbox_type"] == "default"
+
+
+@pytest.mark.asyncio
+async def test_skill_tool_provider_resolves_session_skill_from_subdir(tmp_path: Path) -> None:
+    session_skill_dir = tmp_path / ".agent" / "skills" / "session-demo"
+    _write_skill(tmp_path / ".agent" / "skills", "session-demo", "session-demo")
+    runner = FakeSkillRunner()
+    provider = SkillToolProvider(SkillRegistry(tmp_path / "skills", registry_url=""), runner)
+
+    subdir = tmp_path / "work" / "nested"
+    subdir.mkdir(parents=True, exist_ok=True)
+
+    result = await provider.call_tool(
+        "RunSkillTool",
+        {"skill_id": "session-demo", "tool_name": "demo_tool", "args": {"city": "shanghai"}},
+        context=_context(subdir),
+    )
+
+    assert result.is_error is False
+    assert runner.calls[0][0] == session_skill_dir
+    assert runner.calls[0][3]["session_dir"] == str(tmp_path)
 
 
 @pytest.mark.asyncio

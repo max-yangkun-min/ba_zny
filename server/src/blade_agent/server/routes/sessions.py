@@ -213,7 +213,7 @@ async def delete_session(session_id: str, user_id: str = Depends(get_current_use
         raise HTTPException(404, "Session not found")
     if session.user_id != user_id:
         raise HTTPException(403, "Access denied")
-    return {"deleted": engine.delete_session(session_id)}
+    return {"deleted": await engine.delete_session_async(session_id)}
 
 
 @router.get("/{session_id}/messages")

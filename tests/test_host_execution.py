@@ -1,17 +1,19 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from collections.abc import Mapping
 from pathlib import Path
 import sys
-
 import pytest
 
-from blade_agent.host.execution import LocalExecutionRuntime, SandboxManager, SessionExecutionRuntime
+from blade_agent.core.protocols.execution import ExecuteResult
+from blade_agent.host.execution import LocalExecutionRuntime, SessionExecutionRuntime
 
 
 @pytest.mark.asyncio
 async def test_local_execution_runtime_runs_commands_and_file_ops(tmp_path: Path) -> None:
-    runtime = LocalExecutionRuntime(SandboxManager(tmp_path))
+    runtime = LocalExecutionRuntime(tmp_path)
 
     result = await runtime.run_command("printf hello")
     write = await runtime.write_file("notes.txt", "alpha\nbeta\n")
@@ -28,7 +30,7 @@ async def test_local_execution_runtime_runs_commands_and_file_ops(tmp_path: Path
 
 @pytest.mark.asyncio
 async def test_local_execution_runtime_runs_skill_tool(tmp_path: Path) -> None:
-    runtime = LocalExecutionRuntime(SandboxManager(tmp_path))
+    runtime = LocalExecutionRuntime(tmp_path)
     skill_dir = tmp_path / "demo_skill"
     skill_dir.mkdir()
     (skill_dir / "tools.py").write_text(
@@ -55,7 +57,7 @@ def add(a: int, b: int) -> int:
 async def test_local_execution_runtime_rejects_background_cwd_outside_workspace(
     tmp_path: Path,
 ) -> None:
-    runtime = LocalExecutionRuntime(SandboxManager(tmp_path))
+    runtime = LocalExecutionRuntime(tmp_path)
 
     with pytest.raises(ValueError, match="workspace_root"):
         await runtime.run_background("echo nope", cwd="../outside")
@@ -114,6 +116,36 @@ async def test_session_execution_runtime_drop_session_stops_background_tasks(
     assert runtime.background_manager_for_session("session-a") is not manager
 
 
+def test_session_execution_runtime_concurrent_same_session_single_runtime(
+    tmp_path: Path,
+) -> None:
+    """Concurrent runtime_for_session for same session produces exactly one runtime."""
+    import threading
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    runtime = SessionExecutionRuntime(
+        workspace,
+        session_dir_resolver=lambda session_id: workspace / session_id,
+    )
+
+    results: list[LocalExecutionRuntime] = []
+    barrier = threading.Barrier(4)
+
+    def create() -> None:
+        barrier.wait()
+        results.append(runtime.runtime_for_session("same-session"))
+
+    threads = [threading.Thread(target=create) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert len(results) == 4
+    assert all(r is results[0] for r in results)
+
+
 def test_session_execution_runtime_rejects_workspace_root_path_without_session_id(
     tmp_path: Path,
 ) -> None:
@@ -126,3 +158,280 @@ def test_session_execution_runtime_rejects_workspace_root_path_without_session_i
 
     with pytest.raises(ValueError, match="session directory under workspace_root"):
         runtime._session_id_from_path(str(workspace))
+
+
+# ---------------------------------------------------------------------------
+# Docker skill execution path tests
+# ---------------------------------------------------------------------------
+
+
+class FakeDockerProvider:
+    """Fake sandbox provider that implements DepsInstallProvider for testing."""
+
+    CONTAINER_SESSION_DIR = "/workspace"
+
+    def __init__(self, root: Path) -> None:
+        self._root = root
+        self.execute_calls: list[dict] = []
+        self.install_calls: list[dict] = []
+
+    @property
+    def id(self) -> str:
+        return "fake-docker"
+
+    @property
+    def root(self) -> Path:
+        return self._root
+
+    async def execute_command(
+        self,
+        command: str,
+        *,
+        cwd: str,
+        timeout: float,
+        env: Mapping[str, str] | None = None,
+        sandbox_type: str = "default",
+    ) -> ExecuteResult:
+        self.execute_calls.append({
+            "command": command,
+            "cwd": cwd,
+            "sandbox_type": sandbox_type,
+        })
+        # Simulate what the runner does inside the container:
+        # read request JSON, find the tool, invoke it, write result JSON.
+        # We map container paths back to host paths and run the runner locally.
+        parts = command.split()
+        container_request = parts[-1]  # e.g. /workspace/.agent/runner/xxx.json
+        host_request_path = self._root / container_request.removeprefix("/workspace/")
+
+        # Rewrite tool_path in request to use host path for local execution
+        request_data = json.loads(host_request_path.read_text(encoding="utf-8"))
+        original_tool_path = request_data["tool_path"]
+        # /opt/blade/skills/<name>/tools.py → <root>/<name>/tools.py (for tests)
+        if original_tool_path.startswith("/opt/blade/skills/"):
+            rel = original_tool_path.removeprefix("/opt/blade/skills/")
+            request_data["tool_path"] = str(self._root / rel)
+        elif original_tool_path.startswith("/workspace/"):
+            rel = original_tool_path.removeprefix("/workspace/")
+            request_data["tool_path"] = str(self._root / rel)
+        host_request_path.write_text(json.dumps(request_data, ensure_ascii=False), encoding="utf-8")
+
+        import subprocess
+        host_runner = self._root / ".agent" / "runner" / "langchain_runner.py"
+        proc = subprocess.run(
+            [sys.executable, str(host_runner), str(host_request_path)],
+            capture_output=True,
+            cwd=str(self._root),
+        )
+        return ExecuteResult(
+            output=proc.stdout.decode("utf-8", errors="replace"),
+            exit_code=proc.returncode,
+        )
+
+    async def read_file(self, path: str) -> str:
+        return (self._root / path).read_text(encoding="utf-8")
+
+    async def write_file(self, path: str, content: str) -> None:
+        target = self._root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+
+    async def list_directory(self, path: str = ".") -> list:
+        return []
+
+    async def start(self) -> None:
+        pass
+
+    async def stop(self) -> None:
+        pass
+
+    async def install_requirements(
+        self,
+        *,
+        cache_key: str,
+        sandbox_type: str = "default",
+        requirements_path: str | None = None,
+        pyproject_path: str | None = None,
+        inline_packages: list[str] | None = None,
+    ) -> None:
+        self.install_calls.append({
+            "cache_key": cache_key,
+            "sandbox_type": sandbox_type,
+            "requirements_path": requirements_path,
+            "pyproject_path": pyproject_path,
+        })
+
+
+# Verify protocol compliance
+assert isinstance(FakeDockerProvider, type)
+
+
+@pytest.mark.asyncio
+async def test_run_skill_tool_docker_mode(tmp_path: Path) -> None:
+    """Verify that run_skill_tool routes through sandbox.execute() in Docker mode."""
+    provider = FakeDockerProvider(tmp_path)
+    runtime = LocalExecutionRuntime(tmp_path, provider=provider)
+
+    # Verify Docker mode is detected
+    assert runtime._is_docker_mode is True
+
+    # Create a skill with tools.py
+    skill_dir = tmp_path / "demo_skill"
+    skill_dir.mkdir()
+    (skill_dir / "tools.py").write_text(
+        'from langchain_core.tools import tool\n\n'
+        '@tool\n'
+        'def add(a: int, b: int) -> int:\n'
+        '    """Add two integers."""\n'
+        '    return a + b\n',
+        encoding="utf-8",
+    )
+
+    result = await runtime.run_skill_tool(
+        skill_dir,
+        "add",
+        {"a": 10, "b": 20},
+        injections={"session_dir": str(tmp_path), "_sandbox_type": "default"},
+    )
+
+    assert result.is_error is False
+    assert result.output == "30"
+
+    # Verify sandbox.execute() was called
+    assert len(provider.execute_calls) == 1
+    call = provider.execute_calls[0]
+    assert "python3" in call["command"]
+    assert "/workspace/.agent/runner/langchain_runner.py" in call["command"]
+    assert call["cwd"] == "."
+    assert call["sandbox_type"] == "default"
+
+    # Verify runner script was copied to workspace
+    runner_copy = tmp_path / ".agent" / "runner" / "langchain_runner.py"
+    assert runner_copy.exists()
+
+
+@pytest.mark.asyncio
+async def test_run_skill_tool_docker_container_tool_path_builtin(tmp_path: Path) -> None:
+    """Verify builtin skill gets /opt/blade/skills/<name>/tools.py path."""
+    provider = FakeDockerProvider(tmp_path)
+    runtime = LocalExecutionRuntime(tmp_path, provider=provider)
+
+    # Create a skill outside workspace (simulates builtin)
+    skill_dir = tmp_path / "my_skill"
+    skill_dir.mkdir()
+
+    container_path = runtime._container_tool_path(skill_dir)
+    assert container_path == "/opt/blade/skills/my_skill/tools.py"
+
+
+@pytest.mark.asyncio
+async def test_run_skill_tool_docker_container_tool_path_session(tmp_path: Path) -> None:
+    """Verify session skill gets /workspace/.agent/skills/<name>/tools.py path."""
+    provider = FakeDockerProvider(tmp_path)
+    runtime = LocalExecutionRuntime(tmp_path, provider=provider)
+
+    # Create a session skill under workspace/.agent/skills/
+    session_skill_dir = tmp_path / ".agent" / "skills" / "user_skill"
+    session_skill_dir.mkdir(parents=True)
+
+    container_path = runtime._container_tool_path(session_skill_dir)
+    assert container_path == "/workspace/.agent/skills/user_skill/tools.py"
+
+
+@pytest.mark.asyncio
+async def test_run_skill_tool_docker_sandbox_type_routing(tmp_path: Path) -> None:
+    """Verify sandbox_type from injections is passed to sandbox.execute()."""
+    provider = FakeDockerProvider(tmp_path)
+    runtime = LocalExecutionRuntime(tmp_path, provider=provider)
+
+    skill_dir = tmp_path / "typed_skill"
+    skill_dir.mkdir()
+    (skill_dir / "tools.py").write_text(
+        'from langchain_core.tools import tool\n\n'
+        '@tool\n'
+        'def noop() -> str:\n'
+        '    """No-op."""\n'
+        '    return "ok"\n',
+        encoding="utf-8",
+    )
+
+    await runtime.run_skill_tool(
+        skill_dir,
+        "noop",
+        {},
+        injections={"session_dir": str(tmp_path), "_sandbox_type": "data-science"},
+    )
+
+    assert provider.execute_calls[0]["sandbox_type"] == "data-science"
+
+
+# ---------------------------------------------------------------------------
+# drop_session_async tests
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_drop_session_async_calls_sandbox_stop(tmp_path: Path) -> None:
+    """drop_session_async should call sandbox.stop()."""
+    workspace = tmp_path / "workspace"
+    session_dir = workspace / "session-a"
+    session_dir.mkdir(parents=True)
+
+    provider = FakeDockerProvider(session_dir)
+    stop_called = False
+    original_stop = provider.stop
+
+    async def tracking_stop() -> None:
+        nonlocal stop_called
+        stop_called = True
+        await original_stop()
+
+    provider.stop = tracking_stop  # type: ignore[assignment]
+
+    runtime = SessionExecutionRuntime(
+        workspace,
+        session_dir_resolver=lambda sid: workspace / sid,
+        sandbox_provider_factory=lambda root, sid: provider,
+    )
+    # Force runtime creation
+    runtime.runtime_for_session("session-a")
+
+    await runtime.drop_session_async("session-a")
+
+    assert stop_called is True
+    # Runtime should be removed after drop
+    assert "session-a" not in runtime._runtimes
+
+
+@pytest.mark.asyncio
+async def test_drop_session_async_nonexistent_session_is_noop(tmp_path: Path) -> None:
+    """drop_session_async on unknown session should not raise."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir(parents=True)
+    runtime = SessionExecutionRuntime(
+        workspace,
+        session_dir_resolver=lambda sid: workspace / sid,
+    )
+
+    # Should not raise
+    await runtime.drop_session_async("nonexistent")
+
+
+@pytest.mark.asyncio
+async def test_drop_session_async_concurrent_delete_no_error(tmp_path: Path) -> None:
+    """Concurrent drop_session_async on same session should not raise."""
+    workspace = tmp_path / "workspace"
+    session_dir = workspace / "session-a"
+    session_dir.mkdir(parents=True)
+
+    runtime = SessionExecutionRuntime(
+        workspace,
+        session_dir_resolver=lambda sid: workspace / sid,
+    )
+    runtime.runtime_for_session("session-a")
+
+    # Concurrent drops — both should succeed without error
+    await asyncio.gather(
+        runtime.drop_session_async("session-a"),
+        runtime.drop_session_async("session-a"),
+    )

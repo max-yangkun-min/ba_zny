@@ -1,0 +1,142 @@
+"""Engine-level tests for sandbox lifecycle: reap_orphans and delete_session."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from blade_agent.host.engine import Engine
+from blade_agent.host.llm import EngineConfig
+
+
+class _StubLLM:
+    default_model = "default-model"
+
+
+def _make_engine(tmp_path: Path, *, sandbox_enabled: bool = False) -> Engine:
+    return Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="test-model", sandbox_enabled=sandbox_enabled),
+        llm_client=_StubLLM(),
+    )
+
+
+# ---------------------------------------------------------------------------
+# reap_sandbox_orphans
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_reap_sandbox_orphans_noop_when_disabled(tmp_path: Path) -> None:
+    engine = _make_engine(tmp_path, sandbox_enabled=False)
+
+    with patch(
+        "blade_agent.host.sandbox.docker.DockerSandboxProvider.reap_orphans",
+        new_callable=AsyncMock,
+    ) as mock_reap:
+        await engine.reap_sandbox_orphans()
+
+    mock_reap.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_reap_sandbox_orphans_delegates_when_enabled(tmp_path: Path) -> None:
+    engine = _make_engine(tmp_path, sandbox_enabled=True)
+
+    with patch(
+        "blade_agent.host.sandbox.docker.DockerSandboxProvider.reap_orphans",
+        new_callable=AsyncMock,
+    ) as mock_reap:
+        await engine.reap_sandbox_orphans()
+
+    mock_reap.assert_called_once()
+    kwargs = mock_reap.call_args.kwargs
+    assert "timeout_sec" in kwargs
+    assert "grace_period_sec" in kwargs
+    assert kwargs["timeout_sec"] > 0
+    assert kwargs["grace_period_sec"] > 0
+
+
+@pytest.mark.asyncio
+async def test_reap_sandbox_orphans_swallows_exception(tmp_path: Path) -> None:
+    engine = _make_engine(tmp_path, sandbox_enabled=True)
+
+    with patch(
+        "blade_agent.host.sandbox.docker.DockerSandboxProvider.reap_orphans",
+        new_callable=AsyncMock,
+        side_effect=RuntimeError("docker daemon unreachable"),
+    ):
+        # Should not raise
+        await engine.reap_sandbox_orphans()
+
+
+# ---------------------------------------------------------------------------
+# delete_session_async
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_delete_session_async_calls_drop_session_async(tmp_path: Path) -> None:
+    engine = _make_engine(tmp_path)
+    session_id = engine.create_session("intent")
+
+    drop_mock = AsyncMock()
+    engine._execution_runtime.drop_session_async = drop_mock  # type: ignore[assignment]
+
+    await engine.delete_session_async(session_id)
+
+    drop_mock.assert_called_once_with(session_id)
+    assert engine.get_session(session_id) is None
+
+
+@pytest.mark.asyncio
+async def test_delete_session_async_concurrent_same_session(tmp_path: Path) -> None:
+    engine = _make_engine(tmp_path)
+    session_id = engine.create_session("intent")
+
+    # Both should succeed without error
+    results = await asyncio.gather(
+        engine.delete_session_async(session_id),
+        engine.delete_session_async(session_id),
+    )
+    assert all(isinstance(r, bool) for r in results)
+
+
+# ---------------------------------------------------------------------------
+# delete_session (sync) — delegates to async cleanup
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_create_session_rollback_works_under_event_loop(tmp_path: Path) -> None:
+    """create_session rollback should not raise RuntimeError under a running event loop."""
+    engine = _make_engine(tmp_path)
+
+    # Patch sync_builtin_skills to fail — simulates initialization error
+    with patch(
+        "blade_agent.host.engine.sync_builtin_skills",
+        side_effect=RuntimeError("init failed"),
+    ):
+        with pytest.raises(RuntimeError, match="init failed"):
+            engine.create_session("will-fail")
+
+    # The partially created session should have been cleaned up
+    # (no leftover session in session manager)
+    sessions = engine._session_manager.index.list_all()
+    assert len(sessions) == 0
+
+
+def test_delete_session_sync_delegates_to_async_cleanup(tmp_path: Path) -> None:
+    engine = _make_engine(tmp_path)
+    session_id = engine.create_session("intent")
+
+    with patch.object(engine, "delete_session_async", new_callable=AsyncMock) as mock_delete_async:
+        mock_delete_async.return_value = True
+        deleted = engine.delete_session(session_id)
+
+    assert deleted is True
+    mock_delete_async.assert_called_once_with(session_id)

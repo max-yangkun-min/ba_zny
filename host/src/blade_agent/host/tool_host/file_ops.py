@@ -13,6 +13,8 @@ from blade_agent.core.events import emit
 from blade_agent.core.protocols.execution import FileSystem
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
 
+from ._util import activation_scope
+
 
 _READ_DEFAULT_LIMIT = 2000
 _PLANNING_WRITE_ALLOWLIST = frozenset({"PLAN.yaml"})
@@ -292,7 +294,10 @@ class FileToolProvider:
             limit = _READ_DEFAULT_LIMIT if limit_raw is None else max(1, int(limit_raw))
             start = max(offset - 1, 0)
             try:
-                result = await self._file_system.read_file(resolved_path, offset=start, limit=limit)
+                with activation_scope(self._file_system, context.session_id):
+                    result = await self._file_system.read_file(
+                        resolved_path, offset=start, limit=limit,
+                    )
             except Exception as exc:
                 return _json_error(str(exc))
             output = _format_lines_with_numbers(result.content.splitlines(), start_line=start + 1)
@@ -330,7 +335,8 @@ class FileToolProvider:
             if context.mode == "planning":
                 resolved_path = str(Path(resolved_path).resolve())
             try:
-                result = await self._file_system.write_file(resolved_path, content)
+                with activation_scope(self._file_system, context.session_id):
+                    result = await self._file_system.write_file(resolved_path, content)
             except Exception as exc:
                 return _json_error(str(exc))
             actual_path = Path(result.path).resolve()
@@ -371,7 +377,8 @@ class FileToolProvider:
             resolved_path = Path(_resolve_path(file_path, context.cwd))
 
             try:
-                current = await self._file_system.read_file(str(resolved_path))
+                with activation_scope(self._file_system, context.session_id):
+                    current = await self._file_system.read_file(str(resolved_path))
             except Exception as exc:
                 return _json_error(str(exc))
             if current.checksum != expected_checksum:
@@ -388,8 +395,11 @@ class FileToolProvider:
                 return _json_error(f"old_string 匹配了 {matches} 处，请补充更多上下文")
 
             try:
-                result = await self._file_system.edit_file(str(resolved_path), old_string, new_string)
-                updated = await self._file_system.read_file(str(resolved_path))
+                with activation_scope(self._file_system, context.session_id):
+                    result = await self._file_system.edit_file(
+                        str(resolved_path), old_string, new_string,
+                    )
+                    updated = await self._file_system.read_file(str(resolved_path))
             except Exception as exc:
                 return _json_error(str(exc))
 
@@ -401,7 +411,8 @@ class FileToolProvider:
 
                 async def _rollback_plan_edit(message: str) -> ToolResult:
                     try:
-                        await self._file_system.write_file(str(resolved_path), current.content)
+                        with activation_scope(self._file_system, context.session_id):
+                            await self._file_system.write_file(str(resolved_path), current.content)
                     except Exception as rollback_exc:
                         return _json_error(f"{message}\n回滚失败: {rollback_exc}")
                     return _json_error(f"{message}\n已回滚本次编辑。")
@@ -440,7 +451,8 @@ class FileToolProvider:
         if local_name == "Ls":
             path = _resolve_path(str(arguments.get("path") or "."), context.cwd)
             try:
-                entries = await self._file_system.list_directory(path)
+                with activation_scope(self._file_system, context.session_id):
+                    entries = await self._file_system.list_directory(path)
             except Exception as exc:
                 return _json_error(str(exc))
             payload = [
@@ -457,7 +469,10 @@ class FileToolProvider:
             include = arguments.get("include")
             include_value = None if include in (None, "") else str(include)
             try:
-                matches = await self._file_system.grep(pattern, path=path, include=include_value)
+                with activation_scope(self._file_system, context.session_id):
+                    matches = await self._file_system.grep(
+                        pattern, path=path, include=include_value,
+                    )
             except Exception as exc:
                 return _json_error(str(exc))
             payload = [

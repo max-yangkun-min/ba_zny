@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import logging
+import shlex
+import shutil
+import uuid
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from blade_agent.core.events import emit
 from blade_agent.core.protocols.execution import SkillRunner
@@ -12,6 +18,13 @@ from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
 
 from ..skills import SkillMeta, SkillRegistry
 from .langchain import LangChainToolAdapter
+
+if TYPE_CHECKING:
+    from ..execution.local import LocalExecutionRuntime
+
+logger = logging.getLogger(__name__)
+
+RuntimeResolver = Callable[[str], "LocalExecutionRuntime | None"]
 
 
 def _json_error(message: str) -> ToolResult:
@@ -33,10 +46,12 @@ class SkillToolProvider:
         skill_registry: SkillRegistry,
         skill_runner: SkillRunner,
         *,
+        runtime_resolver: RuntimeResolver | None = None,
         adapter_cls: type[LangChainToolAdapter] = LangChainToolAdapter,
     ) -> None:
         self._skill_registry = skill_registry
         self._skill_runner = skill_runner
+        self._runtime_resolver = runtime_resolver
         self._adapter_cls = adapter_cls
         self._adapter_cache: dict[Path, LangChainToolAdapter] = {}
 
@@ -109,13 +124,13 @@ class SkillToolProvider:
         *,
         context: ToolCallContext,
     ) -> ToolResult:
+        session_root = self._session_root(context)
         local_name = tool_name.removeprefix(f"{self.name}:")
         if local_name == "SearchSkills":
             query = str(arguments.get("query", "")).strip()
             if not query:
                 return _json_error("query 参数必填")
-            session_dir = Path(context.cwd)
-            results = self._skill_registry.search(query, session_dir=session_dir)
+            results = self._skill_registry.search(query, session_dir=session_root)
             payload = [
                 {
                     "skill_id": item.skill_id,
@@ -129,7 +144,7 @@ class SkillToolProvider:
             skill_id = str(arguments.get("skill_id") or arguments.get("skill_name") or "").strip()
             if not skill_id:
                 return _json_error("skill_id 参数必填")
-            meta, content, downloaded = self._get_skill_content(skill_id, context)
+            meta, content, downloaded = self._get_skill_content(skill_id, session_root)
             if meta is None or content is None:
                 return _json_error(f"Skill '{skill_id}' not found")
             if downloaded:
@@ -154,12 +169,21 @@ class SkillToolProvider:
             skill_id = str(arguments.get("skill_id", "")).strip()
             if not skill_id:
                 return _json_error("skill_id 参数必填")
-            meta = self._resolve_skill(skill_id, context)
+            meta = self._resolve_skill(skill_id, session_root)
             if meta is None:
                 return _json_error(f"Skill '{skill_id}' not found")
             skill_dir = Path(meta.md_path).parent
-            adapter = self._adapter_for(skill_dir)
-            tools = adapter.list_tools()
+
+            rt = self._resolve_runtime(context.session_id)
+            if rt is not None and rt.sandbox.supports_deps_install():
+                try:
+                    tools = await self._list_tools_via_sandbox(meta, skill_dir, rt)
+                except Exception as exc:
+                    logger.warning("ListSkillTools 沙盒读取失败: skill=%s, error=%s", skill_id, exc)
+                    return _json_error(f"技能工具读取失败: {exc}")
+            else:
+                adapter = self._adapter_for(skill_dir)
+                tools = adapter.list_tools()
             payload = {
                 "skill_id": meta.skill_id or skill_id,
                 "tools": [
@@ -188,12 +212,30 @@ class SkillToolProvider:
                 return _json_error("tool_name 参数必填")
             if not isinstance(tool_args, dict):
                 return _json_error("args 必须是对象")
-            meta = self._resolve_skill(skill_id, context)
+            meta = self._resolve_skill(skill_id, session_root)
             if meta is None:
                 return _json_error(f"Skill '{skill_id}' not found")
             skill_dir = Path(meta.md_path).parent
+
+            # 依赖安装（Docker 模式下）
+            rt = self._resolve_runtime(context.session_id)
+            try:
+                await self._install_skill_deps(meta, skill_dir, rt)
+            except Exception as exc:
+                logger.warning("skill 依赖安装失败: skill=%s, error=%s", skill_id, exc)
+                return _json_error(f"技能依赖安装失败: {exc}")
+
             adapter = self._adapter_for(skill_dir)
-            result = await adapter.call_tool(tool_local_name, tool_args, context=context)
+            # 通过 injections 透传 sandbox_type
+            skill_injections: dict[str, Any] = {
+                "_sandbox_type": meta.sandbox_type,
+                "session_dir": str(session_root),
+            }
+            result = await adapter.call_tool(
+                tool_local_name, tool_args,
+                context=context,
+                injections=skill_injections,
+            )
             parsed_output: Any
             try:
                 parsed_output = json.loads(result.output)
@@ -219,28 +261,28 @@ class SkillToolProvider:
 
         return _json_error(f"未知工具: {tool_name}")
 
-    def _resolve_skill(self, skill_name: str, context: ToolCallContext) -> SkillMeta | None:
-        session_skill = self._find_session_skill(skill_name, Path(context.cwd))
+    def _resolve_skill(self, skill_name: str, session_root: Path) -> SkillMeta | None:
+        session_skill = self._find_session_skill(skill_name, session_root)
         if session_skill is not None:
             return session_skill
         if self._skill_registry.has(skill_name):
             return self._skill_registry.get(skill_name)
-        session_skills_dir = Path(context.cwd) / ".agent" / "skills"
+        session_skills_dir = session_root / ".agent" / "skills"
         session_skills_dir.mkdir(parents=True, exist_ok=True)
         return self._skill_registry.resolve_skill(skill_name, session_skills_dir)
 
     def _get_skill_content(
         self,
         skill_name: str,
-        context: ToolCallContext,
+        session_root: Path,
     ) -> tuple[SkillMeta | None, str | None, bool]:
-        session_skill = self._find_session_skill(skill_name, Path(context.cwd))
+        session_skill = self._find_session_skill(skill_name, session_root)
         if session_skill is not None:
             return session_skill, Path(session_skill.md_path).read_text(encoding="utf-8"), False
         if self._skill_registry.has(skill_name):
             meta = self._skill_registry.get(skill_name)
             return meta, self._skill_registry.get_content(skill_name), False
-        meta = self._resolve_skill(skill_name, context)
+        meta = self._resolve_skill(skill_name, session_root)
         if meta is None:
             return None, None, False
         return meta, Path(meta.md_path).read_text(encoding="utf-8"), True
@@ -250,6 +292,178 @@ class SkillToolProvider:
             if skill_name in meta.aliases():
                 return meta
         return None
+
+    def _session_root(self, context: ToolCallContext) -> Path:
+        """Resolve stable session root directory.
+
+        Primary path: use runtime.workspace_root (session_id driven).
+        Fallback: walk up from cwd to find .agent directory (deprecated, cwd
+        dependent — only used when runtime_resolver is not configured).
+        """
+        rt = self._resolve_runtime(context.session_id)
+        if rt is not None:
+            return rt.workspace_root
+
+        logger.debug(
+            "runtime_resolver 未配置，回退到 cwd 路径遍历 "
+            "(session_id=%s, cwd=%s)",
+            context.session_id, context.cwd,
+        )
+        current = Path(context.cwd).resolve()
+        for candidate in (current, *current.parents):
+            if (candidate / ".agent").exists():
+                return candidate
+        return current
+
+    def _resolve_runtime(self, session_id: str) -> "LocalExecutionRuntime | None":
+        if self._runtime_resolver is None:
+            return None
+        return self._runtime_resolver(session_id)
+
+    @staticmethod
+    def _deps_cache_key(
+        source_root: str,
+        skill_dir: Path,
+        requirements_path: Path,
+        pyproject_path: Path,
+    ) -> str:
+        """Generate a cache key that includes dependency manifest content hash.
+
+        When requirements.txt or pyproject.toml is edited, the hash changes
+        and install_requirements() re-runs without needing a container restart.
+        """
+        h = hashlib.md5()
+        h.update(f"{source_root}:{skill_dir.name}".encode())
+        for dep_file in (requirements_path, pyproject_path):
+            if dep_file.exists():
+                h.update(dep_file.read_bytes())
+        return f"{source_root}:{skill_dir.name}:{h.hexdigest()[:12]}"
+
+    async def _install_skill_deps(
+        self,
+        meta: SkillMeta,
+        skill_dir: Path,
+        rt: "LocalExecutionRuntime | None",
+    ) -> None:
+        """Docker 模式下，在 skill 执行前安装依赖。"""
+        if rt is None:
+            return
+        sandbox = rt.sandbox
+        if not sandbox.supports_deps_install():
+            return
+
+        source_root, container_skill_dir = rt.container_skill_location(skill_dir)
+
+        # 检查依赖声明文件
+        requirements_path = skill_dir / "requirements.txt"
+        pyproject_path = skill_dir / "pyproject.toml"
+
+        # cache_key 包含依赖文件内容摘要，编辑后自动失效
+        cache_key = self._deps_cache_key(source_root, skill_dir, requirements_path, pyproject_path)
+
+        kwargs: dict[str, Any] = {
+            "cache_key": cache_key,
+            "sandbox_type": meta.sandbox_type,
+        }
+        if requirements_path.exists():
+            kwargs["requirements_path"] = f"{container_skill_dir}/requirements.txt"
+        if pyproject_path.exists():
+            kwargs["pyproject_path"] = f"{container_skill_dir}/pyproject.toml"
+
+        # 无依赖声明则跳过
+        if "requirements_path" not in kwargs and "pyproject_path" not in kwargs:
+            return
+
+        logger.debug(
+            "安装 skill 依赖: skill=%s, sandbox_type=%s, cache_key=%s",
+            meta.skill_id, meta.sandbox_type, cache_key,
+        )
+        await sandbox.install_requirements(**kwargs)
+
+    async def _list_tools_via_sandbox(
+        self,
+        meta: SkillMeta,
+        skill_dir: Path,
+        rt: "LocalExecutionRuntime | None",
+    ) -> list[ToolSpec]:
+        """Docker 模式下通过 runner describe action 在容器内获取 tool schemas。
+
+        调用方应仅在 Docker 模式下调用；失败时抛出异常，由上层转换为结构化错误。
+        """
+        if rt is None or not rt.sandbox.supports_deps_install():
+            raise RuntimeError("当前运行环境不支持沙盒读取工具定义")
+
+        sandbox = rt.sandbox
+
+        workspace_root = rt.workspace_root
+        container_session_dir = sandbox.container_session_dir
+        _, container_skill_dir = rt.container_skill_location(skill_dir)
+        container_tool_path = rt.container_tool_path(skill_dir)
+
+        try:
+            await self._install_skill_deps(meta, skill_dir, rt)
+        except Exception as exc:
+            raise RuntimeError(f"技能依赖安装失败: {exc}") from exc
+
+        # 复制 runner 到 workspace
+        runner_dir = workspace_root / ".agent" / "runner"
+        runner_dir.mkdir(parents=True, exist_ok=True)
+        host_runner = Path(__file__).parent.parent / "execution" / "langchain_runner.py"
+        dest_runner = runner_dir / "langchain_runner.py"
+        shutil.copy2(host_runner, dest_runner)
+
+        # 写 describe request
+        safe_name = skill_dir.name.replace(" ", "_")
+        request_name = f"{safe_name}-describe-{uuid.uuid4().hex[:8]}.json"
+        request_path = runner_dir / request_name
+        request_path.write_text(
+            json.dumps({
+                "action": "describe",
+                "tool_path": container_tool_path,
+                "tool_name": "",
+                "arguments": {},
+                "injections": {},
+            }, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        result_path = Path(f"{request_path}.result.json")
+
+        container_runner = f"{container_session_dir}/.agent/runner/langchain_runner.py"
+        container_request = f"{container_session_dir}/.agent/runner/{request_name}"
+
+        try:
+            exec_result = await sandbox.execute(
+                f"python3 {shlex.quote(container_runner)} {shlex.quote(container_request)}",
+                cwd=".",
+                timeout=60,
+                sandbox_type=meta.sandbox_type,
+            )
+            if not result_path.exists():
+                raise RuntimeError("沙盒未生成工具定义结果")
+            payload = json.loads(result_path.read_text(encoding="utf-8"))
+            if exec_result.exit_code != 0:
+                raise RuntimeError(payload.get("error") or exec_result.output or "沙盒执行失败")
+            if payload.get("status") != "ok":
+                raise RuntimeError(payload.get("error") or "沙盒读取工具定义失败")
+            return [
+                ToolSpec(
+                    name=t["name"],
+                    display_name=t.get("display_name") or t["name"],
+                    description=t.get("description", ""),
+                    parameters=t.get("args_schema", {}),
+                )
+                for t in payload.get("tools", [])
+            ]
+        except RuntimeError:
+            raise
+        except Exception as exc:
+            raise RuntimeError(f"沙盒执行失败: {exc}") from exc
+        finally:
+            for p in (request_path, result_path):
+                try:
+                    p.unlink()
+                except FileNotFoundError:
+                    pass
 
     def _adapter_for(self, skill_dir: Path) -> LangChainToolAdapter:
         key = skill_dir.resolve()

@@ -208,7 +208,7 @@ async def test_delete_session_keeps_background_manager_accessible(
     task_id = await bg_manager.run("echo session-bound")
     await asyncio.sleep(0.3)
 
-    deleted = engine.delete_session(session_id)
+    deleted = await engine.delete_session_async(session_id)
 
     assert deleted is True
     status = bg_manager.get_status(task_id)

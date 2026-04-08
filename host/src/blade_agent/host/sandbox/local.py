@@ -143,21 +143,35 @@ class LocalSandboxProvider:
                     await process.wait()
                 return -1, True
 
-        waiter = asyncio.create_task(_wait_process())
+        done_event = asyncio.Event()
+
+        async def _wait_and_signal() -> tuple[int | None, bool]:
+            try:
+                result = await _wait_process()
+                await stdout_task
+                await stderr_task
+                return result
+            except BaseException:
+                for t in (stdout_task, stderr_task):
+                    if not t.done():
+                        t.cancel()
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await t
+                raise
+            finally:
+                # Always signal the consumer so queue.get() never blocks forever.
+                await queue.put(None)
+                done_event.set()
+
+        waiter = asyncio.create_task(_wait_and_signal())
 
         try:
             while True:
-                if waiter.done() and queue.empty():
+                chunk = await queue.get()
+                if chunk is None:
                     break
-                try:
-                    chunk = await asyncio.wait_for(queue.get(), timeout=0.05)
-                except asyncio.TimeoutError:
-                    continue
-                if chunk is not None:
-                    yield chunk
-            exit_code, timed_out = await waiter
-            await stdout_task
-            await stderr_task
+                yield chunk
+            exit_code, timed_out = waiter.result()
             if timed_out:
                 yield SandboxExecChunk(
                     kind="stdout",
