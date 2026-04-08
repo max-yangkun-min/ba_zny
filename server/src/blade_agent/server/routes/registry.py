@@ -15,30 +15,6 @@ router = APIRouter(tags=["registry"])
 
 _TIMEOUT_SECONDS = 10
 
-_SENSITIVE_KEYS = {
-    "password",
-    "api_key",
-    "api_token",
-    "access_key",
-    "private_key",
-    "auth_token",
-    "secret_key",
-    "secret_access_key",
-    "secret",
-}
-
-
-def _mask_secrets(payload: Any) -> Any:
-    if isinstance(payload, dict):
-        return {
-            k: "***" if k.strip().lower().replace("-", "_") in _SENSITIVE_KEYS else _mask_secrets(v)
-            for k, v in payload.items()
-        }
-    if isinstance(payload, list):
-        return [_mask_secrets(item) for item in payload]
-    return payload
-
-
 async def _proxy(target: str) -> Any:
     upstream_url = f"{SKILL_REGISTRY_URL.rstrip('/')}/{target}"
     timeout = httpx.Timeout(_TIMEOUT_SECONDS)
@@ -56,7 +32,7 @@ async def _proxy(target: str) -> Any:
                 data = resp.json()
             except ValueError as exc:
                 raise HTTPException(502, "Invalid JSON response from registry") from exc
-            return _mask_secrets(data)
+            return data
     except httpx.TimeoutException as exc:
         raise HTTPException(504, "Skill registry request timed out") from exc
     except httpx.RequestError as exc:

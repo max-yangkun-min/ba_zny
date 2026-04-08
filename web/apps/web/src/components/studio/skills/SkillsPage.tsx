@@ -1,5 +1,5 @@
 import { type SessionInfo, sessionsApi, useSessionStore } from "@agent/core"
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   ArrowRight,
   Clock3,
@@ -8,6 +8,7 @@ import {
   Lightbulb,
   Loader2,
   Sparkles,
+  Trash2,
   X,
 } from "lucide-react"
 import { type ChangeEvent, type DragEvent, useRef, useState } from "react"
@@ -127,6 +128,8 @@ export function SkillEditorLanding() {
   const [pendingFiles, setPendingFiles] = useState<File[]>([])
   const [isCreating, setIsCreating] = useState(false)
   const [isDragOver, setIsDragOver] = useState(false)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
+  const queryClient = useQueryClient()
 
   const { data: developingSkills, isLoading, isError } = useQuery({
     queryKey: ["skill-editor", "developing-skills"],
@@ -371,27 +374,58 @@ export function SkillEditorLanding() {
           <div className="mt-10">
             <h2 className="mb-4 text-lg font-semibold text-white">开发中技能</h2>
             <div className="space-y-2">
-              {developingSkills.map((session) => (
-                <button
-                  type="button"
-                  key={session.id}
-                  onClick={() =>
-                    setLocation(`/studio/skill-editor/${encodeURIComponent(session.id)}`)
-                  }
-                  className="group flex w-full items-center justify-between gap-4 rounded-xl border border-white/8 bg-zinc-900 px-5 py-3.5 text-left transition hover:border-white/15 hover:bg-zinc-800/80"
+              {developingSkills.map((skill) => (
+                <div
+                  key={skill.id}
+                  className="group flex w-full items-center gap-4 rounded-xl border border-white/8 bg-zinc-900 px-5 py-3.5 transition hover:border-white/15 hover:bg-zinc-800/80"
                 >
-                  <div className="min-w-0">
-                    <div className="truncate text-sm font-medium text-white">{session.title}</div>
-                    <div className="mt-1 flex items-center gap-2 text-xs text-zinc-500">
-                      <Clock3 className="h-3.5 w-3.5 shrink-0" />
-                      <span className="truncate">创建于 {formatDateTime(session.createdAt)}</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLocation(`/studio/skill-editor/${encodeURIComponent(skill.id)}`)
+                    }
+                    className="flex min-w-0 flex-1 items-center justify-between gap-4 text-left"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-medium text-white">{skill.title}</div>
+                      <div className="mt-1 flex items-center gap-2 text-xs text-zinc-500">
+                        <Clock3 className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate">创建于 {formatDateTime(skill.createdAt)}</span>
+                      </div>
                     </div>
-                  </div>
-                  <div className="flex items-center gap-1.5 text-xs text-zinc-500 transition group-hover:text-white">
-                    <span className="hidden sm:inline">继续编辑</span>
-                    <ArrowRight className="h-3.5 w-3.5" />
-                  </div>
-                </button>
+                    <div className="flex items-center gap-1.5 text-xs text-zinc-500 transition group-hover:text-white">
+                      <span className="hidden sm:inline">继续编辑</span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async (e) => {
+                      e.stopPropagation()
+                      if (deletingId) return
+                      if (!confirm(`确定要删除「${skill.title}」吗？此操作不可恢复。`)) return
+                      setDeletingId(skill.id)
+                      try {
+                        await sessionsApi.deleteSession(skill.id)
+                        queryClient.invalidateQueries({ queryKey: ["skill-editor", "developing-skills"] })
+                      } catch (err) {
+                        console.error("Failed to delete skill:", err)
+                        alert("删除失败")
+                      } finally {
+                        setDeletingId(null)
+                      }
+                    }}
+                    disabled={deletingId === skill.id}
+                    className="shrink-0 rounded-lg p-1.5 text-zinc-600 opacity-0 transition hover:bg-red-500/15 hover:text-red-400 group-hover:opacity-100 disabled:opacity-50"
+                    title="删除"
+                  >
+                    {deletingId === skill.id ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-4 w-4" />
+                    )}
+                  </button>
+                </div>
               ))}
             </div>
           </div>

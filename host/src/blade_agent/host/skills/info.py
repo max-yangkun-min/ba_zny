@@ -41,9 +41,9 @@ def _resolve_file_prefix(subtype: str) -> str:
 
 def _resource_type_label(data: dict[str, Any]) -> str:
     """Build a human-readable label for a resource (used in README)."""
-    subtype = data.get("subtype", "")
-    driver = data.get("driver", "")
-    res_type = data.get("type", "")
+    subtype = data.get("_subtype", "") or data.get("subtype", "")
+    driver = data.get("_driver", "") or data.get("driver", "")
+    res_type = data.get("_type", "") or data.get("type", "")
 
     if driver:
         return f"{driver.upper()} {_TYPE_DISPLAY.get(res_type, res_type)}"
@@ -103,7 +103,7 @@ class SkillInfo:
             if not f.name.endswith(".openapi.json")
         ]
         if flat_files:
-            self._process_flat_resources(resource_dir, flat_files)
+            self._process_flat_resources(flat_files)
         else:
             # Legacy fallback: subdirectory-based layout
             self._process_subdir_resources(resource_dir, "datasource", "datasource")
@@ -112,16 +112,16 @@ class SkillInfo:
             self._process_subdir_resources(resource_dir, "agent", "agent")
         return self.resources
 
-    def _process_flat_resources(self, resource_dir: Path, json_files: list[Path]) -> None:
+    def _process_flat_resources(self, json_files: list[Path]) -> None:
         for json_file in json_files:
             try:
-                resource_data = json.loads(json_file.read_text(encoding="utf-8"))
-                resource_data["_filename"] = json_file.name
-                resource_data["_filepath"] = str(json_file)
-                res_type = resource_data.get("type", "")
+                data = json.loads(json_file.read_text(encoding="utf-8"))
+                data["_filename"] = json_file.name
+                data["_filepath"] = str(json_file)
+                res_type = data.get("_type", "")
                 category = _TYPE_TO_CATEGORY.get(res_type)
                 if category and category in self.resources:
-                    self.resources[category].append(resource_data)
+                    self.resources[category].append(data)
                 else:
                     logger.warning("Unknown resource type '%s' in %s", res_type, json_file.name)
             except json.JSONDecodeError as exc:
@@ -269,11 +269,17 @@ def get_skill_metadata_with_resources(skill_data_path: str | Path) -> dict[str, 
 
 
 def _generate_readme(resource_dir: Path) -> None:
-    """Regenerate resource/README.md from all config JSON files."""
+    """Regenerate resource/README.md from the _-prefixed metadata in config JSONs."""
     config_files = sorted(
         f for f in resource_dir.glob("*.json")
         if not f.name.endswith(".openapi.json")
     )
+
+    if not config_files:
+        readme_path = resource_dir / "README.md"
+        if readme_path.exists():
+            readme_path.unlink()
+        return
 
     lines = [
         "# 资源清单",
@@ -290,8 +296,8 @@ def _generate_readme(resource_dir: Path) -> None:
             continue
 
         label = _resource_type_label(data)
-        official_skill = data.get("official_skill_id")
-        openapi_file = cf.parent / (cf.name.removesuffix(".json") + ".openapi.json")
+        official_skill = data.get("_skill")
+        openapi_file = resource_dir / (cf.name.removesuffix(".json") + ".openapi.json")
 
         parts = [f"- {cf.name} 是 {label}"]
         if openapi_file.exists():
@@ -354,10 +360,16 @@ def add_skill_resource(
             "already_exists": True,
         }
 
-    # --- Write config JSON ---
+    # --- Fetch plaintext config from registry (avoids masked passwords) ---
+    resource_id = resource_data.get("id")
+    registry_detail = _fetch_resource_detail(resource_id, registry_url)
+
+    # Build the pure-config payload to write to disk (no metadata)
+    config_payload = _build_config_payload(resource_data, registry_detail)
+
     try:
         resource_file.write_text(
-            json.dumps(resource_data, ensure_ascii=False, indent=2),
+            json.dumps(config_payload, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
     except Exception as exc:
@@ -375,8 +387,8 @@ def add_skill_resource(
 
     # --- Fetch & save OpenAPI spec for HTTP resources ---
     if subtype == "http":
-        result["openapi_saved"] = _fetch_and_save_openapi_spec(
-            resource_data, resource_dir, prefix, safe_name, registry_url,
+        result["openapi_saved"] = _save_openapi_spec(
+            registry_detail, resource_dir, prefix, safe_name,
         )
 
     # --- Download associated skill ---
@@ -395,47 +407,77 @@ def add_skill_resource(
     return result
 
 
-def _fetch_and_save_openapi_spec(
-    resource_data: dict[str, Any],
-    resource_dir: Path,
-    prefix: str,
-    safe_name: str,
+def _fetch_resource_detail(
+    resource_id: str | None,
     registry_url: str | None,
-) -> bool:
-    """Fetch openapi_spec_cache from skill_registry and save as .openapi.json."""
+) -> dict[str, Any] | None:
+    """Fetch full resource detail (with plaintext config) from skill_registry."""
+    if not resource_id:
+        return None
     from .registry import SKILL_REGISTRY_URL
 
     url = registry_url or SKILL_REGISTRY_URL
-    resource_id = resource_data.get("id")
-    if not resource_id or not url:
-        return False
-
+    if not url:
+        return None
     try:
         resp = httpx.get(f"{url.rstrip('/')}/resources/{resource_id}", timeout=10)
         resp.raise_for_status()
-        detail = resp.json()
-        spec_cache = (detail.get("extra") or {}).get("openapi_spec_cache")
-        if not spec_cache:
-            logger.info("No openapi_spec_cache for resource %s", resource_id)
-            return False
-
-        openapi_filename = f"{prefix}{_DISK_SEP}{safe_name}.openapi.json"
-        openapi_file = resource_dir / openapi_filename
-
-        # Try to pretty-print if it's valid JSON, otherwise save raw
-        try:
-            parsed = json.loads(spec_cache)
-            openapi_file.write_text(
-                json.dumps(parsed, ensure_ascii=False, indent=2), encoding="utf-8",
-            )
-        except (json.JSONDecodeError, TypeError):
-            openapi_file.write_text(spec_cache, encoding="utf-8")
-
-        logger.info("Saved OpenAPI spec: %s", openapi_filename)
-        return True
+        return resp.json()
     except Exception as exc:
-        logger.warning("Failed to fetch OpenAPI spec for resource %s: %s", resource_id, exc)
+        logger.warning("Failed to fetch resource detail for %s: %s", resource_id, exc)
+        return None
+
+
+def _build_config_payload(
+    resource_data: dict[str, Any],
+    registry_detail: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Build the resource JSON to write to disk.
+
+    Config params are flat at the top level. A few ``_``-prefixed fields
+    carry metadata for README generation and resource categorization.
+    Plaintext config is fetched from the registry when available.
+    """
+    if registry_detail:
+        config = dict(registry_detail.get("config", {}))
+    else:
+        config = dict(resource_data.get("config", {}))
+
+    # _ prefixed metadata for system use (README / categorization / skill cleanup)
+    config["_type"] = resource_data.get("type", "")
+    config["_subtype"] = resource_data.get("subtype", "")
+    config["_driver"] = resource_data.get("driver", "")
+    config["_skill"] = resource_data.get("official_skill_id") or ""
+    return config
+
+
+def _save_openapi_spec(
+    registry_detail: dict[str, Any] | None,
+    resource_dir: Path,
+    prefix: str,
+    safe_name: str,
+) -> bool:
+    """Extract openapi_spec_cache from registry detail and save as .openapi.json."""
+    if not registry_detail:
         return False
+
+    spec_cache = (registry_detail.get("extra") or {}).get("openapi_spec_cache")
+    if not spec_cache:
+        return False
+
+    openapi_filename = f"{prefix}{_DISK_SEP}{safe_name}.openapi.json"
+    openapi_file = resource_dir / openapi_filename
+
+    try:
+        parsed = json.loads(spec_cache)
+        openapi_file.write_text(
+            json.dumps(parsed, ensure_ascii=False, indent=2), encoding="utf-8",
+        )
+    except (json.JSONDecodeError, TypeError):
+        openapi_file.write_text(spec_cache, encoding="utf-8")
+
+    logger.info("Saved OpenAPI spec: %s", openapi_filename)
+    return True
 
 
 def _download_associated_skill(
@@ -525,11 +567,11 @@ def delete_skill_resource(
             "not_found": True,
         }
 
-    # Read data before deletion (for skill cleanup)
+    # Read _skill from JSON before deletion (for skill cleanup)
     official_skill_id = None
     try:
         data = json.loads(resource_file.read_text(encoding="utf-8"))
-        official_skill_id = data.get("official_skill_id")
+        official_skill_id = data.get("_skill")
     except Exception:
         pass
 
@@ -578,18 +620,16 @@ def _maybe_remove_skill(
     sandbox_path: Path,
 ) -> None:
     """Remove the skill from .agent/skills/ if no remaining resource references it."""
-    # Check if any remaining config still references this skill
     for cf in resource_dir.glob("*.json"):
         if cf.name.endswith(".openapi.json"):
             continue
         try:
             data = json.loads(cf.read_text(encoding="utf-8"))
-            if data.get("official_skill_id") == official_skill_id:
-                return  # Still referenced
+            if data.get("_skill") == official_skill_id:
+                return  # Still referenced by another resource
         except Exception:
             continue
 
-    # No remaining reference — remove the skill directory
     from .registry import canonical_to_disk
 
     disk_name = canonical_to_disk(official_skill_id)
