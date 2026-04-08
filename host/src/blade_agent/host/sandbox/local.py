@@ -146,13 +146,22 @@ class LocalSandboxProvider:
         done_event = asyncio.Event()
 
         async def _wait_and_signal() -> tuple[int | None, bool]:
-            result = await _wait_process()
-            await stdout_task
-            await stderr_task
-            # Signal the consumer that all output has been flushed.
-            await queue.put(None)
-            done_event.set()
-            return result
+            try:
+                result = await _wait_process()
+                await stdout_task
+                await stderr_task
+                return result
+            except BaseException:
+                for t in (stdout_task, stderr_task):
+                    if not t.done():
+                        t.cancel()
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await t
+                raise
+            finally:
+                # Always signal the consumer so queue.get() never blocks forever.
+                await queue.put(None)
+                done_event.set()
 
         waiter = asyncio.create_task(_wait_and_signal())
 
