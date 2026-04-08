@@ -7,9 +7,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 本项目尚未发布，开发时不需要考虑任何向后兼容，始终选择最优雅的方案。
 本产品的目标用户是财务、法务、市场、产品经理等非技术人员。UI 设计、功能命名、提示文案等一律使用业务语言，避免技术术语和开发者视角的表述。
 
-### 当前优先级（2026-03-12 周）
+### 当前优先级（2026-04-08 周）
 
-- **规划模式 UI 对接**是本周最重要的功能：ChatInput 规划模式开关 + PlanVisualization 动画与新规划模式架构的重新对接
+- **Mode + SessionTemplate 架构重构收尾**是本周最重要的功能：完成测试修复、CI 行数检查、`template_id`/`mode_change` 事件链路和相关文档更新
 
 ## 开发环境配置
 
@@ -69,11 +69,11 @@ web  (React 19 + Vite, pnpm monorepo)
 **host** (`blade-agent-host`) -- 依赖 core，所有具体实现
 - `engine.py`: 顶层装配入口，组装所有 services（ToolRegistry + ToolProviders + SessionManager + ExecutionRuntime + LLMClient + SkillRegistry + MemoryStore + ChatOrchestrator）
 - `execution/`: `LocalExecutionRuntime` 实现 CommandRunner + FileSystem + SkillRunner，含 SandboxProvider、BackgroundManager
-- `sessions/`: `JsonlHistoryStore`（实现 HistoryStore 协议）、`SessionIndex`（SQLite）、`ContextBuilder`（build_llm_context）、`ModeManager`（mode 推断与策略）
+- `sessions/`: `JsonlHistoryStore`（实现 HistoryStore 协议）、`SessionIndex`（SQLite）、`ContextBuilder`（build_llm_context）; 历史存储 + 上下文构建 + `SessionTemplate` + `ModeSpec`
 - `llm/`: 无状态 `LLMClient` 实现，OpenAI 兼容层 (OpenRouter, MiniMax, Qwen, Kimi 等)
 - `skills/`: `SkillRegistry`（语义搜索，SiliconFlow embedding + ClawHub）、`McpRegistry` + `McpClient`（MCP server 生命周期）
 - `tool_host/`: `ToolRegistry`（注册/命名空间/分发）、各 `ToolProvider`（Bash/File/Skill/Fork/Builtin/LangChain）
-- `orchestrator/`: `ChatOrchestrator`（完整编排流程）、`PromptBuilder`（8 层优先级提示词构建）
+- `orchestrator/`: `ChatOrchestrator`（聊天编排）、`PromptBuilder`（固定顺序提示词构建）; 聊天编排 + 固定顺序提示词构建
 - `projections/`: `ProjectionBuilder`（事件 → TurnProjection）、`TurnProjection` + `PatchEnvelope` 数据结构
 - `memory/`: `MemoryStore`
 
@@ -103,11 +103,14 @@ web  (React 19 + Vite, pnpm monorepo)
 - `.env` 从项目根目录加载 (config.py 向上遍历至 `.git` 所在目录)
 - Hatchling 作为 Python build backend
 - Web 端: Biome (line width 100, double quotes, no semicolons), Vite dev server 代理后端
+- `SessionTemplate` ID 和 `ModeSpec` ID 使用 `StrEnum`
 - **React 前端禁止滥用 `useEffect` 和 `useRef`**：除非万不得已（DOM 测量、第三方库集成、定时器 cleanup 等），否则不要使用。优先使用成熟的包（如 TanStack Query 替代 fetch+useEffect、`use-stick-to-bottom` 替代自动滚动、`react-intersection-observer` 替代 IntersectionObserver），次优选择是参考 GitHub 高星项目的实现。派生状态用 `useMemo` 内联计算，数据获取用 `useQuery`，状态管理用 Zustand。需要在回调中读取最新 props/state 时，用 `useEffectEvent` 替代 `useRef` + 手动赋值的模式
 - `/plan-dev` 页面是 Plan UI 的独立开发调试页面，不要删除，方便未来迭代和 debug
 - **流式/历史一致性**: WebSocket 流式输出与 REST 历史加载必须产生相同的事件序列和渲染结果（唯一例外：流式时 LLM token 逐字到达，历史加载时合并为完整消息）。新增前端事件路径时，必须同时验证流式和历史两个通道
+- `mode_change` 事件格式固定为 `{kind: "mode_change", data: {from: "...", to: "..."}}`
+- `entry_type` 已废弃，统一改用 `template_id`
 - **LLM 工具参数中的长度限制必须用"词数"而非"字数"**：LLM 通过 tokenizer 理解文本，token 没有字数概念，只有词数。例如 `description` 参数应写"5 词以内"而非"10 字以内"
-- **单个 Python 文件不超过 1000 行**：Release 构建使用 PyArmor 试用版加密 core/host，试用版无法处理大文件。超过时需拆分到辅助模块
+- **单个 Python 文件不超过 900 行（CI 强制检查）**：Release 构建使用 PyArmor 试用版加密 core/host，试用版无法处理大文件。超过时需拆分到辅助模块
 - 禁止直接推送到 main 分支，必须通过 PR 来更新 main 分支的代码
 
 ### Git 操作与提交信息

@@ -42,10 +42,13 @@ export function GlobalHeader() {
     <>
       <header className="flex h-11 items-center justify-between border-b border-[hsl(var(--border))] bg-black px-5">
         <div className="flex items-center gap-2.5">
-          <div className="flex items-center gap-2 text-[hsl(var(--foreground))]">
+          <Link
+            href="/chat"
+            className="flex items-center gap-2 text-[hsl(var(--foreground))] transition-opacity hover:opacity-80"
+          >
             <Zap size={15} className="text-emerald-400" fill="currentColor" aria-hidden="true" />
             <span className="font-mono text-sm font-semibold tracking-tight">Blade</span>
-          </div>
+          </Link>
         </div>
 
         <div className="flex min-w-0 items-center gap-2 px-4">

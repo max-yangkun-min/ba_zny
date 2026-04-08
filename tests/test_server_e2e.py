@@ -181,6 +181,8 @@ async def _run_server(tmp_path: Path) -> AsyncIterator[str]:
     fake_llm = _FakeLLM()
     engine._llm = fake_llm
     engine.chat_orchestrator._llm = fake_llm
+    engine.skill_registry.auto_search = lambda *args, **kwargs: []
+    engine.chat_orchestrator._skill_registry = engine.skill_registry
     get_background_sessions().clear()
 
     port = _free_port()
@@ -198,7 +200,7 @@ async def _run_server(tmp_path: Path) -> AsyncIterator[str]:
 
 
 async def _register_user(base_url: str, *, username: str = "e2e-user") -> str:
-    async with httpx.AsyncClient(base_url=base_url, timeout=10) as client:
+    async with httpx.AsyncClient(base_url=base_url, timeout=10, trust_env=False) as client:
         response = await client.post(
             "/api/auth/register",
             json={"username": username, "password": "secret-123"},
@@ -207,29 +209,40 @@ async def _register_user(base_url: str, *, username: str = "e2e-user") -> str:
         return str(response.json()["token"])
 
 
-async def _create_session(base_url: str, token: str, intent: str = "") -> str:
+async def _create_session(
+    base_url: str,
+    token: str,
+    intent: str = "",
+    *,
+    template_id: str | None = None,
+) -> str:
     async with httpx.AsyncClient(
         base_url=base_url,
         headers={"Authorization": f"Bearer {token}"},
         timeout=10,
+        trust_env=False,
     ) as client:
-        response = await client.post("/api/sessions", json={"intent": intent})
+        payload: dict[str, Any] = {"intent": intent}
+        if template_id is not None:
+            payload["template_id"] = template_id
+        response = await client.post("/api/sessions", json=payload)
         response.raise_for_status()
         return str(response.json()["session_id"])
 
 
 @pytest.mark.asyncio
-async def test_create_session_rejects_unknown_entry_type(tmp_path: Path) -> None:
+async def test_create_session_rejects_unknown_template_id(tmp_path: Path) -> None:
     async with _run_server(tmp_path) as base_url:
         token = await _register_user(base_url, username="entry-type-user")
         async with httpx.AsyncClient(
             base_url=base_url,
             headers={"Authorization": f"Bearer {token}"},
             timeout=10,
+            trust_env=False,
         ) as client:
             response = await client.post(
                 "/api/sessions",
-                json={"intent": "invalid-entry-type", "entry_type": "skill_editor:unknown"},
+                json={"intent": "invalid-template-id", "template_id": "skill_editor_unknown"},
             )
 
         assert response.status_code == 422
@@ -247,6 +260,7 @@ async def test_list_sessions_returns_paginated_payload(tmp_path: Path) -> None:
             base_url=base_url,
             headers={"Authorization": f"Bearer {token}"},
             timeout=10,
+            trust_env=False,
         ) as client:
             response = await client.get("/api/sessions", params={"limit": 2, "offset": 1})
 
@@ -265,7 +279,33 @@ async def test_list_sessions_returns_paginated_payload(tmp_path: Path) -> None:
             assert isinstance(item["updated_at"], str)
             assert item["plan_summary"] is None
             assert isinstance(item["user_id"], str)
-            assert item["entry_type"] is None
+            assert item["template_id"] == "default"
+
+
+@pytest.mark.asyncio
+async def test_list_sessions_with_skill_data_route_is_not_shadowed(tmp_path: Path) -> None:
+    async with _run_server(tmp_path) as base_url:
+        token = await _register_user(base_url, username="skill-data-user")
+        skill_session_id = await _create_session(
+            base_url,
+            token,
+            intent="技能编辑",
+            template_id="skill_editor",
+        )
+
+        async with httpx.AsyncClient(
+            base_url=base_url,
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=10,
+            trust_env=False,
+        ) as client:
+            response = await client.get("/api/sessions/with-skill-data")
+
+        assert response.status_code == 200
+        payload = response.json()
+        assert isinstance(payload, list)
+        assert [item["session"]["id"] for item in payload] == [skill_session_id]
+        assert payload[0]["session"]["template_id"] == "skill_editor"
 
 
 class _SocketCollector:
@@ -375,6 +415,7 @@ async def test_server_rest_socket_projection_e2e(tmp_path: Path) -> None:
                 base_url=base_url,
                 headers={"Authorization": f"Bearer {token}"},
                 timeout=10,
+                trust_env=False,
             ) as client:
                 write_response = await client.put(
                     f"/api/sessions/{session_id}/files/note.txt",
@@ -402,7 +443,9 @@ async def test_server_rest_socket_projection_e2e(tmp_path: Path) -> None:
             planning_enter = await collector.wait_for(
                 "turn:end",
                 predicate=lambda payload: any(
-                    block.get("type") == "planning_enter" for block in payload.get("blocks", [])
+                    block.get("type") == "mode_change"
+                    and block.get("content") == {"from": "executing", "to": "planning"}
+                    for block in payload.get("blocks", [])
                 ),
             )
             assert planning_enter["status"] == "completed"
@@ -414,7 +457,9 @@ async def test_server_rest_socket_projection_e2e(tmp_path: Path) -> None:
             planning_exit = await collector.wait_for(
                 "turn:end",
                 predicate=lambda payload: any(
-                    block.get("type") == "planning_exit" for block in payload.get("blocks", [])
+                    block.get("type") == "mode_change"
+                    and block.get("content") == {"from": "planning", "to": "executing"}
+                    for block in payload.get("blocks", [])
                 ),
             )
             assert planning_exit["status"] == "completed"
@@ -438,6 +483,7 @@ async def test_server_rest_socket_projection_e2e(tmp_path: Path) -> None:
                 base_url=base_url,
                 headers={"Authorization": f"Bearer {token}"},
                 timeout=10,
+                trust_env=False,
             ) as client:
                 history_response = await client.get(f"/api/sessions/{session_id}/messages")
                 history_response.raise_for_status()
@@ -458,11 +504,19 @@ async def test_server_rest_socket_projection_e2e(tmp_path: Path) -> None:
             _assistant_turn_by_text(turns, "read 执行完成")
 
             assert any(
-                any(block.get("type") == "planning_enter" for block in turn.get("blocks", []))
+                any(
+                    block.get("type") == "mode_change"
+                    and block.get("content") == {"from": "executing", "to": "planning"}
+                    for block in turn.get("blocks", [])
+                )
                 for turn in turns
             )
             assert any(
-                any(block.get("type") == "planning_exit" for block in turn.get("blocks", []))
+                any(
+                    block.get("type") == "mode_change"
+                    and block.get("content") == {"from": "planning", "to": "executing"}
+                    for block in turn.get("blocks", [])
+                )
                 for turn in turns
             )
         finally:
@@ -480,6 +534,7 @@ async def test_server_session_routes_require_owner(tmp_path: Path) -> None:
             base_url=base_url,
             headers={"Authorization": f"Bearer {intruder_token}"},
             timeout=10,
+            trust_env=False,
         ) as client:
             session_response = await client.get(f"/api/sessions/{session_id}")
             messages_response = await client.get(f"/api/sessions/{session_id}/messages")
@@ -589,6 +644,7 @@ async def test_server_socket_askuser_resume_e2e(tmp_path: Path) -> None:
                 base_url=base_url,
                 headers={"Authorization": f"Bearer {token}"},
                 timeout=10,
+                trust_env=False,
             ) as client:
                 history_response = await client.get(f"/api/sessions/{session_id}/messages")
                 history_response.raise_for_status()

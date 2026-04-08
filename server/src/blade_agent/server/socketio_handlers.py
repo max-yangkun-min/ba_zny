@@ -9,6 +9,7 @@ from typing import Any
 
 import socketio
 
+from blade_agent.host.sessions import ModeId
 from blade_agent.server.auth import verify_token
 from blade_agent.server.bridge import SocketBridge
 from blade_agent.server.deps import get_background_sessions, get_engine
@@ -123,11 +124,8 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             pending_title: dict[str, Any] | None = None
             pending_memory: dict[str, Any] | None = None
             try:
-                # Auto-enter planning mode if client requests it
-                if mode == "planning" and current_mode != "planning":
-                    engine.enter_planning_mode(session_id, event_handler=bridge)
-                elif mode == "executing" and current_mode == "planning":
-                    await engine.exit_planning_mode(session_id, event_handler=bridge)
+                if mode in {ModeId.PLANNING.value, ModeId.EXECUTING.value} and current_mode != mode:
+                    await engine.switch_mode(session_id, ModeId(mode), event_handler=bridge)
 
                 await engine.chat(
                     session_id,

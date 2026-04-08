@@ -2,38 +2,27 @@ import { type SessionInfo, sessionsApi, useSessionStore } from "@agent/core"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   ArrowRight,
-  BookOpenText,
-  BriefcaseBusiness,
   Clock3,
-  History,
+  CloudUpload,
+  FileText,
   Lightbulb,
   Loader2,
   Sparkles,
   Trash2,
+  X,
 } from "lucide-react"
-import { useState } from "react"
+import { type ChangeEvent, type DragEvent, useRef, useState } from "react"
 import { useLocation } from "wouter"
 
-type SkillEditorEntryType =
-  | "skill_editor:import_deliverables"
-  | "skill_editor:import_document"
-  | "skill_editor:extract_from_history"
-  | "skill_editor:create_from_scratch"
-
-interface EntryCard {
-  entryType: SkillEditorEntryType
+interface MaterialCard {
   title: string
   description: string
   tip: string
-  icon: typeof BriefcaseBusiness
   heroImage: string
-  tone: {
-    cardGlow: string
-    iconWrap: string
-    iconColor: string
-    button: string
-    buttonText: string
-  }
+  accentText: string
+  accentGlow: string
+  imageRing: string
+  tipBackground: string
 }
 
 interface DevelopingSkillItem {
@@ -43,66 +32,36 @@ interface DevelopingSkillItem {
   updatedAt: string
 }
 
-const ENTRY_CARDS: EntryCard[] = [
+const MATERIAL_CARDS: MaterialCard[] = [
   {
-    entryType: "skill_editor:import_deliverables",
-    title: "从业务成果导入",
-    description: "上传上次的工作文件，AI 帮你复盘并整理成可复用的流程",
-    tip: "把上个月报销用的 Excel 和发票传上来，AI 帮你梳理出完整的报销流程，下个月直接复用",
-    icon: BriefcaseBusiness,
+    title: "业务文档",
+    description: "给任务书、表格或业务资料，AI 会提炼目标、输入输出与关键约束。",
+    tip: "例如：活动复盘、报价清单、周报模板，都能整理成明确的执行步骤。",
     heroImage: "/images/skill-editor/import-deliverables.webp",
-    tone: {
-      cardGlow: "from-sky-500/18 via-sky-500/6 to-transparent",
-      iconWrap: "bg-sky-400/14 ring-sky-300/15",
-      iconColor: "text-sky-300",
-      button: "bg-sky-400 hover:bg-sky-300",
-      buttonText: "text-sky-950",
-    },
+    accentText: "text-[#60A5FA]",
+    accentGlow: "from-[#3B82F6]/24 via-[#3B82F6]/10 to-transparent",
+    imageRing: "ring-[#3B82F6]/30",
+    tipBackground: "bg-[#172554]/40",
   },
   {
-    entryType: "skill_editor:import_document",
-    title: "从流程文档导入",
-    description: "已有现成的操作手册或 SOP，直接解析生成可复用流程",
-    tip: "把部门的《合同审批流程》传上来，AI 就能按这套规则自动帮你把关了",
-    icon: BookOpenText,
+    title: "流程文档",
+    description: "给制度、SOP 或操作手册，AI 会还原流程节点、判断条件和协作方式。",
+    tip: "例如：合同审批、采购申请、入职办理，都能快速转成可复用的技能草稿。",
     heroImage: "/images/skill-editor/import-document.webp",
-    tone: {
-      cardGlow: "from-violet-500/18 via-violet-500/6 to-transparent",
-      iconWrap: "bg-violet-400/14 ring-violet-300/15",
-      iconColor: "text-violet-300",
-      button: "bg-violet-400 hover:bg-violet-300",
-      buttonText: "text-violet-950",
-    },
+    accentText: "text-[#C084FC]",
+    accentGlow: "from-[#A855F7]/24 via-[#A855F7]/10 to-transparent",
+    imageRing: "ring-[#A855F7]/30",
+    tipBackground: "bg-[#3B0764]/35",
   },
   {
-    entryType: "skill_editor:extract_from_history",
-    title: "从历史任务提取",
-    description: "之前和 AI 协作完成的任务，一键保存为可复用流程",
-    tip: "上次你和 AI 一起从各部门收集数据、反复调整排版，最终发出了季度宣传稿——现在可以把这整套协作过程保存下来，下季度直接复用",
-    icon: History,
+    title: "参考案例",
+    description: "给历史对话、产出样例或完成记录，AI 会提取通用方法和关键判断。",
+    tip: "例如：重复做过的宣传稿、汇报材料、调研任务，都能沉淀成下一次的起点。",
     heroImage: "/images/skill-editor/extract-history.webp",
-    tone: {
-      cardGlow: "from-emerald-500/18 via-emerald-500/6 to-transparent",
-      iconWrap: "bg-emerald-400/14 ring-emerald-300/15",
-      iconColor: "text-emerald-300",
-      button: "bg-emerald-400 hover:bg-emerald-300",
-      buttonText: "text-emerald-950",
-    },
-  },
-  {
-    entryType: "skill_editor:create_from_scratch",
-    title: "从头创建",
-    description: "从零开始，用自然语言描述你的需求",
-    tip: "告诉 AI：每月 25 号自动从财务系统导出报表，汇总后发到部门群里——从零搭建一套专属的自动化流程",
-    icon: Sparkles,
-    heroImage: "/images/skill-editor/create-scratch.webp",
-    tone: {
-      cardGlow: "from-amber-500/18 via-amber-500/6 to-transparent",
-      iconWrap: "bg-amber-400/14 ring-amber-300/15",
-      iconColor: "text-amber-300",
-      button: "bg-amber-400 hover:bg-amber-300",
-      buttonText: "text-amber-950",
-    },
+    accentText: "text-[#4ADE80]",
+    accentGlow: "from-[#22C55E]/24 via-[#22C55E]/10 to-transparent",
+    imageRing: "ring-[#22C55E]/30",
+    tipBackground: "bg-[#052E16]/45",
   },
 ]
 
@@ -120,9 +79,19 @@ function formatDateTime(value: string) {
   }).format(new Date(value))
 }
 
+function formatFileSize(size: number) {
+  if (size < 1024) {
+    return `${size} B`
+  }
+  if (size < 1024 * 1024) {
+    return `${(size / 1024).toFixed(1)} KB`
+  }
+  return `${(size / (1024 * 1024)).toFixed(1)} MB`
+}
+
 async function loadDevelopingSkills(): Promise<DevelopingSkillItem[]> {
   const [skillEditorSessions, legacySkillSessions] = await Promise.all([
-    sessionsApi.listSessions("skill_editor:"),
+    sessionsApi.listSessions("skill_editor"),
     sessionsApi.listSessionsWithSkillData(),
   ])
 
@@ -154,7 +123,11 @@ async function loadDevelopingSkills(): Promise<DevelopingSkillItem[]> {
 
 export function SkillEditorLanding() {
   const [, setLocation] = useLocation()
-  const [creatingEntryType, setCreatingEntryType] = useState<SkillEditorEntryType | null>(null)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const dragDepthRef = useRef(0)
+  const [pendingFiles, setPendingFiles] = useState<File[]>([])
+  const [isCreating, setIsCreating] = useState(false)
+  const [isDragOver, setIsDragOver] = useState(false)
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const queryClient = useQueryClient()
 
@@ -163,11 +136,75 @@ export function SkillEditorLanding() {
     queryFn: loadDevelopingSkills,
   })
 
-  const handleCreateSession = async (entryType: SkillEditorEntryType) => {
-    setCreatingEntryType(entryType)
+  const appendFiles = (files: FileList | File[]) => {
+    const nextFiles = Array.from(files)
+    if (nextFiles.length === 0) {
+      return
+    }
+
+    setPendingFiles((current) => {
+      const merged = [...current]
+
+      for (const file of nextFiles) {
+        const exists = merged.some(
+          (item) =>
+            item.name === file.name &&
+            item.size === file.size &&
+            item.lastModified === file.lastModified,
+        )
+
+        if (!exists) {
+          merged.push(file)
+        }
+      }
+
+      return merged
+    })
+  }
+
+  const handleFileDragEnter = (event: DragEvent<HTMLElement>) => {
+    event.preventDefault()
+    dragDepthRef.current += 1
+    setIsDragOver(true)
+  }
+
+  const handleFileDragOver = (event: DragEvent<HTMLElement>) => {
+    event.preventDefault()
+    setIsDragOver(true)
+  }
+
+  const handleFileDragLeave = (event: DragEvent<HTMLElement>) => {
+    event.preventDefault()
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
+    if (dragDepthRef.current === 0) {
+      setIsDragOver(false)
+    }
+  }
+
+  const handleFileDrop = (event: DragEvent<HTMLElement>) => {
+    event.preventDefault()
+    dragDepthRef.current = 0
+    setIsDragOver(false)
+    appendFiles(event.dataTransfer.files)
+  }
+
+  const handleFileSelect = (event: ChangeEvent<HTMLInputElement>) => {
+    const files = event.target.files
+    if (files) {
+      appendFiles(files)
+    }
+    event.target.value = ""
+  }
+
+  const removeFile = (index: number) => {
+    setPendingFiles((current) => current.filter((_, currentIndex) => currentIndex !== index))
+  }
+
+  const handleCreateSession = async () => {
+    setIsCreating(true)
 
     try {
-      const { session_id: sessionId } = await sessionsApi.createSession("技能编辑", entryType)
+      const { session_id: sessionId } = await sessionsApi.createSession("技能编辑", "skill_editor")
       const now = new Date().toISOString()
       useSessionStore.getState().registerCreatedSession({
         id: sessionId,
@@ -175,90 +212,164 @@ export function SkillEditorLanding() {
         status: "created",
         created_at: now,
         updated_at: now,
-        entry_type: entryType,
+        template_id: "skill_editor",
       })
+
+      if (pendingFiles.length > 0) {
+        const result = await sessionsApi.uploadFiles(sessionId, ".", pendingFiles)
+        if (result.failed.length > 0) {
+          console.warn("部分文件上传失败:", result.failed)
+          alert(`部分文件上传失败：${result.failed.join("、")}`)
+        }
+        if (result.uploaded.length > 0) {
+          sessionStorage.setItem(`pending_files:${sessionId}`, JSON.stringify(result.uploaded))
+        }
+      }
+
       setLocation(`/studio/skill-editor/${encodeURIComponent(sessionId)}`)
     } catch (error) {
       console.error("Failed to create skill editor session:", error)
       alert("创建技能编辑会话失败")
     } finally {
-      setCreatingEntryType(null)
+      setIsCreating(false)
     }
   }
 
   return (
-    <div className="h-[calc(100vh-3.5rem)] overflow-y-auto bg-zinc-950 text-zinc-100">
-      <div className="mx-auto max-w-[1100px] px-6 py-10">
-        {/* 居中标题区 - 对齐原型图 */}
-        <div className="mb-10 text-center">
-          <h1 className="text-4xl font-bold tracking-tight text-white">创建新技能</h1>
-          <p className="mt-3 text-sm text-zinc-400">
-            选择一种方式，快速将你的经验转化为可复用的自动化流程
-          </p>
-        </div>
+    <div className="h-[calc(100vh-3.5rem)] overflow-y-auto bg-[#09090B] text-zinc-100">
+      <div className="mx-auto max-w-[980px] px-6 py-14">
+        <header className="mb-10 text-center">
+          <h1 className="text-[32px] font-bold tracking-[-0.02em] text-white">创建新技能</h1>
+        </header>
 
-        {/* 2×2 卡片网格 - 对齐原型图 */}
-        <div className="grid gap-5 md:grid-cols-2">
-          {ENTRY_CARDS.map((card) => {
-            const Icon = card.icon
-            const isCreating = creatingEntryType === card.entryType
+        <section className="rounded-[24px] border border-zinc-800 bg-zinc-900 px-7 py-7 shadow-[0_24px_80px_rgba(0,0,0,0.28)]">
+          <div className="mb-6 flex items-center gap-2 text-sm text-zinc-200">
+            <span className="flex h-6 w-6 items-center justify-center rounded-full bg-violet-500/15">
+              <Sparkles className="h-3.5 w-3.5 text-violet-300" />
+            </span>
+            <span className="font-medium">准备好相关资料，可以让 AI 更快地完成创建</span>
+          </div>
 
-            return (
+          <div className="grid gap-4 lg:grid-cols-3">
+            {MATERIAL_CARDS.map((card) => (
               <article
-                key={card.entryType}
-                className="overflow-hidden rounded-2xl border border-white/10 bg-zinc-900"
+                key={card.title}
+                className="overflow-hidden rounded-[18px] border border-zinc-800 bg-zinc-950/60 p-3"
               >
-                {/* 插画区域 */}
-                <div className="relative h-40 overflow-hidden">
+                <div
+                  className={`relative mb-4 overflow-hidden rounded-[12px] bg-zinc-800 ring-1 ${card.imageRing}`}
+                >
+                  <div
+                    className={`pointer-events-none absolute inset-0 bg-gradient-to-br ${card.accentGlow}`}
+                  />
                   <img
                     src={card.heroImage}
                     alt={card.title}
-                    className="h-full w-full object-cover"
+                    className="relative h-[120px] w-full object-cover"
                   />
-                  <div
-                    className={`absolute left-1/2 top-1/2 flex h-12 w-12 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-xl shadow-lg ${card.tone.iconWrap}`}
-                  >
-                    <Icon className={`h-5 w-5 ${card.tone.iconColor}`} />
-                  </div>
                 </div>
-
-                {/* 内容区域 */}
-                <div className="flex flex-col gap-3 p-5">
-                  <h2 className="text-base font-semibold text-white">{card.title}</h2>
-                  <p className="text-sm leading-relaxed text-zinc-400">{card.description}</p>
-
-                  {/* 灯泡提示 */}
-                  <div className="flex items-start gap-2.5 rounded-xl bg-white/[0.04] px-3.5 py-3">
-                    <Lightbulb className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${card.tone.iconColor}`} />
-                    <p className="text-xs leading-relaxed text-zinc-400">{card.tip}</p>
-                  </div>
-
-                  {/* 全宽按钮 - 对齐原型图 */}
-                  <button
-                    type="button"
-                    onClick={() => handleCreateSession(card.entryType)}
-                    disabled={creatingEntryType !== null}
-                    className={`mt-1 inline-flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${card.tone.button} ${card.tone.buttonText}`}
-                  >
-                    {isCreating ? (
-                      <>
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                        创建中
-                      </>
-                    ) : (
-                      <>
-                        开始
-                        <ArrowRight className="h-4 w-4" />
-                      </>
-                    )}
-                  </button>
+                <h2 className="text-[17px] font-semibold leading-6 text-white">{card.title}</h2>
+                <p className="mt-2 min-h-[39px] text-[13px] leading-[1.5] text-zinc-400">
+                  {card.description}
+                </p>
+                <div
+                  className={`mt-4 flex min-h-[68px] items-start gap-2 rounded-[10px] px-3 py-3 ${card.tipBackground}`}
+                >
+                  <Lightbulb className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${card.accentText}`} />
+                  <p className="text-[12px] leading-[1.5] text-zinc-300">{card.tip}</p>
                 </div>
               </article>
-            )
-          })}
+            ))}
+          </div>
+
+          <div
+            className={`mt-6 overflow-hidden rounded-[16px] border border-dashed bg-[#18181B] transition ${
+              isDragOver
+                ? "border-violet-400 bg-violet-500/10"
+                : "border-[#3F3F46]"
+            }`}
+            onDragEnter={handleFileDragEnter}
+            onDragOver={handleFileDragOver}
+            onDragLeave={handleFileDragLeave}
+            onDrop={handleFileDrop}
+          >
+            {pendingFiles.length === 0 ? (
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="flex h-[120px] w-full cursor-pointer flex-col items-center justify-center px-6 text-center outline-none transition hover:bg-zinc-800/70"
+              >
+                <CloudUpload className="h-6 w-6 text-zinc-300" />
+                <p className="mt-3 text-sm font-medium text-zinc-100">
+                  已有资料？拖拽文件到此处，或点击上传
+                </p>
+                <p className="mt-2 text-xs leading-5 text-zinc-500">
+                  支持 Word、Excel、PDF、图片等常见格式，AI 自动识别内容类型
+                </p>
+              </button>
+            ) : (
+              <div className="p-3">
+                <div className="flex max-h-[200px] flex-wrap gap-2 overflow-y-auto">
+                  {pendingFiles.map((file, index) => (
+                    <div
+                      key={`${file.name}-${file.size}-${file.lastModified}`}
+                      className="flex max-w-[260px] items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-950/70 py-1.5 pl-3 pr-1.5"
+                    >
+                      <FileText className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                      <span className="truncate text-xs text-zinc-200">{file.name}</span>
+                      <span className="shrink-0 text-[10px] text-zinc-500">{formatFileSize(file.size)}</span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          removeFile(index)
+                        }}
+                        className="shrink-0 rounded-full p-1 text-zinc-500 transition hover:bg-zinc-700 hover:text-zinc-200"
+                        aria-label={`移除 ${file.name}`}
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="flex items-center gap-1.5 rounded-lg border border-dashed border-zinc-700 px-3 py-1.5 text-xs text-zinc-400 transition hover:border-zinc-500 hover:text-zinc-200"
+                  >
+                    <CloudUpload className="h-3.5 w-3.5" />
+                    添加更多
+                  </button>
+                </div>
+              </div>
+            )}
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              className="hidden"
+              onChange={handleFileSelect}
+            />
+          </div>
+        </section>
+
+        <div className="mt-8 flex justify-center">
+          <button
+            type="button"
+            onClick={handleCreateSession}
+            disabled={isCreating}
+            className="inline-flex h-12 w-[280px] items-center justify-center gap-2 rounded-[12px] bg-gradient-to-r from-[#A855F7] to-[#7C3AED] text-sm font-semibold text-white shadow-[0_16px_40px_rgba(124,58,237,0.38)] transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-70"
+          >
+            {isCreating ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                创建中
+              </>
+            ) : (
+              "开始创建 →"
+            )}
+          </button>
         </div>
 
-        {/* 开发中技能列表 */}
         {!isLoading && !isError && developingSkills && developingSkills.length > 0 && (
           <div className="mt-10">
             <h2 className="mb-4 text-lg font-semibold text-white">开发中技能</h2>

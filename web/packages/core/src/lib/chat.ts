@@ -107,6 +107,50 @@ export function transformSlashCommand(skillName: string, rawInput: string): stri
     : `请使用 ${skillName} skill 完成任务`
 }
 
+const ATTACHMENT_TAG_RE = /\[附件:\s*([^\]]+)\](?:\s*已上传到工作区路径:\s*.+)?/g
+
+export interface ParsedTextAttachment {
+  name: string
+}
+
+/**
+ * Extract `[附件: name]` tags from text parts and return the cleaned text
+ * plus the list of file names found.  Each text part is matched individually
+ * to avoid cross-part concatenation breaking the regex.
+ */
+export function extractTextAttachments(content: MessageContent): {
+  cleanText: string
+  attachments: ParsedTextAttachment[]
+} {
+  if (typeof content === "string") {
+    const attachments: ParsedTextAttachment[] = []
+    for (const match of content.matchAll(ATTACHMENT_TAG_RE)) {
+      attachments.push({ name: match[1].trim() })
+    }
+    return { cleanText: content.replace(ATTACHMENT_TAG_RE, "").trim(), attachments }
+  }
+
+  const attachments: ParsedTextAttachment[] = []
+  const cleanParts: string[] = []
+
+  for (const part of content) {
+    if (part.type !== "text") continue
+    let hasAttachment = false
+    for (const match of part.text.matchAll(ATTACHMENT_TAG_RE)) {
+      attachments.push({ name: match[1].trim() })
+      hasAttachment = true
+    }
+    if (hasAttachment) {
+      const remaining = part.text.replace(ATTACHMENT_TAG_RE, "").trim()
+      if (remaining) cleanParts.push(remaining)
+    } else {
+      cleanParts.push(part.text)
+    }
+  }
+
+  return { cleanText: cleanParts.join("\n").trim(), attachments }
+}
+
 export function getImageParts(content: MessageContent): ImageUrlContentPart[] {
   if (typeof content === "string") return []
   return content.filter((part): part is ImageUrlContentPart => part.type === "image_url")

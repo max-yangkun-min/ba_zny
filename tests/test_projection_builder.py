@@ -132,7 +132,17 @@ def test_projection_builder_on_event_accumulates_blocks_and_sequences() -> None:
                 payload={"loop_name": "root", "tool_call_id": "call_1", "content": "ok"},
             )
         ),
-        builder.on_event(_event("planning:enter", seconds=7, payload={"loop_name": "root"})),
+        builder.on_event(
+            _event(
+                "mode:change",
+                seconds=7,
+                payload={
+                    "loop_name": "root",
+                    "from_mode": "executing",
+                    "to_mode": "planning",
+                },
+            )
+        ),
     ]
 
     realized = [item for item in outputs if item is not None]
@@ -163,7 +173,8 @@ def test_projection_builder_on_event_accumulates_blocks_and_sequences() -> None:
 
     marker = realized[7]
     assert isinstance(marker, TurnProjection)
-    assert marker.blocks[0].type == "planning_enter"
+    assert marker.blocks[0].type == "mode_change"
+    assert marker.blocks[0].content == {"from": "executing", "to": "planning"}
 
 
 def test_projection_builder_waits_for_pause_tool_until_chat_end() -> None:
@@ -417,8 +428,18 @@ def test_projection_builder_from_history_reconstructs_final_turns() -> None:
                 "loop_name": "root",
                 "message": {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
             },
-            {"id": "p1", "kind": "planning_enter", "loop_name": "root"},
-            {"id": "p2", "kind": "planning_exit", "loop_name": "root"},
+            {
+                "id": "p1",
+                "kind": "mode_change",
+                "loop_name": "root",
+                "data": {"from": "executing", "to": "planning"},
+            },
+            {
+                "id": "p2",
+                "kind": "mode_change",
+                "loop_name": "root",
+                "data": {"from": "planning", "to": "executing"},
+            },
         ]
     )
     builder = ProjectionBuilder(lambda name: {"Bash": "执行命令"}.get(name, name))
@@ -432,8 +453,10 @@ def test_projection_builder_from_history_reconstructs_final_turns() -> None:
     assert [block.type for block in turns[1].blocks] == ["thinking", "text", "tool_use", "tool_result"]
     assert turns[1].tool_calls[0].display_name == "执行命令"
     assert turns[1].tool_calls[0].status == "done"
-    assert turns[2].blocks[0].type == "planning_enter"
-    assert turns[3].blocks[0].type == "planning_exit"
+    assert turns[2].blocks[0].type == "mode_change"
+    assert turns[2].blocks[0].content == {"from": "executing", "to": "planning"}
+    assert turns[3].blocks[0].type == "mode_change"
+    assert turns[3].blocks[0].content == {"from": "planning", "to": "executing"}
 
 
 def test_projection_builder_from_history_reconstructs_plan_status_entries() -> None:

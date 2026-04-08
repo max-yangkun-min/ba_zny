@@ -1,22 +1,28 @@
-"""Session persistence and mode helpers."""
+"""Session persistence and mode/template helpers."""
 
 from .context import ContextBuilder
-from .entry_types import SkillEditorEntryType, is_skill_editor_entry_type
 from .history import JsonlHistoryStore
 from .index import SessionIndex, SessionInfo, SessionStatus
 from .manager import SessionConfig, SessionManager
-from .modes import ModeManager, ModePolicy
+from .mode_helpers import is_planning_enter, is_planning_exit
+from .modes import MODES, ModeId, ModeManager, ModeSpec
+from .templates import TEMPLATES, SessionTemplate, TemplateId
 
 __all__ = [
     "ContextBuilder",
     "JsonlHistoryStore",
+    "MODES",
+    "ModeId",
     "ModeManager",
-    "ModePolicy",
+    "ModeSpec",
     "SessionConfig",
-    "SkillEditorEntryType",
+    "SessionTemplate",
     "SessionIndex",
     "SessionInfo",
     "SessionManager",
     "SessionStatus",
-    "is_skill_editor_entry_type",
+    "TEMPLATES",
+    "TemplateId",
+    "is_planning_enter",
+    "is_planning_exit",
 ]

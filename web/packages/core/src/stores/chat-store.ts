@@ -2,7 +2,7 @@ import { create } from "zustand"
 import type { AskUserAnswerData } from "../components/chat/AskUserQuestionBlock"
 import { normalizeMessageContent } from "../lib/chat"
 import type { ChatMessage, MessageContent, ToolCallInfo } from "../schemas/message"
-import type { PatchEnvelope, TurnProjection } from "../schemas/projection"
+import type { ContentBlock, PatchEnvelope, TurnProjection } from "../schemas/projection"
 import { useUiStore } from "./ui-store"
 
 let _getActiveSessionId: (() => string | null) | null = null
@@ -72,9 +72,31 @@ function buildReasoning(turn: TurnProjection): string | undefined {
   return thinking.join("\n\n")
 }
 
+function isModeChangeContent(value: unknown): value is { from: string; to: string } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { from?: unknown }).from === "string" &&
+    typeof (value as { to?: unknown }).to === "string"
+  )
+}
+
+function extractModeFromBlocks(blocks: ContentBlock[]): "planning" | "executing" | null {
+  const modeBlock = blocks.find((block) => block.type === "mode_change")
+  if (modeBlock && isModeChangeContent(modeBlock.content)) {
+    return modeBlock.content.to === "planning" || modeBlock.content.to === "executing"
+      ? modeBlock.content.to
+      : null
+  }
+  if (blocks.some((block) => block.type === "planning_enter")) return "planning"
+  if (blocks.some((block) => block.type === "planning_exit")) return "executing"
+  return null
+}
+
 function projectionToMessage(turn: TurnProjection): ChatMessage | null {
   const planningBlock = turn.blocks.find(
     (block) =>
+      block.type === "mode_change" ||
       block.type === "planning_enter" ||
       block.type === "planning_exit" ||
       block.type === "plan_status",
@@ -95,7 +117,12 @@ function projectionToMessage(turn: TurnProjection): ChatMessage | null {
     }
     return {
       role: "assistant",
-      content: "",
+      content:
+        planningBlock.type === "mode_change"
+          ? typeof planningBlock.content === "string"
+            ? planningBlock.content
+            : JSON.stringify(planningBlock.content ?? {})
+          : "",
       kind: planningBlock.type,
       loop_name: turn.loop_id,
       entry_id: turn.turn_id,
@@ -165,14 +192,11 @@ function rebuildAgentLoops(turns: TurnProjection[]): Record<string, AgentLoopInf
 }
 
 function applyPlanningSideEffects(sessionId: string, turns: TurnProjection[]) {
-  const latestPlanningMarker = [...turns]
+  const latestMode = [...turns]
     .reverse()
-    .flatMap((turn) =>
-      turn.blocks
-        .filter((block) => block.type === "planning_enter" || block.type === "planning_exit")
-        .map((block) => block.type),
-    )[0]
-  if (latestPlanningMarker !== "planning_enter") return
+    .map((turn) => extractModeFromBlocks(turn.blocks))
+    .find((mode): mode is "planning" | "executing" => mode !== null)
+  if (latestMode !== "planning") return
   if (_getActiveSessionId?.() !== sessionId) return
   const ui = useUiStore.getState()
   ui.setActiveRightTab("situation")

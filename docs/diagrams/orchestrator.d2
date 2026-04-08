@@ -29,9 +29,9 @@ chat: ChatOrchestrator._run_chat() {
 
   step1: "1. 获取会话信息\nSessionManager.get()" {style.fill: "#d0bfff"; style.border-radius: 6; style.font-size: 20}
   step2: "2. 检测当前模式\nModeManager.get_mode()" {style.fill: "#d0bfff"; style.border-radius: 6; style.font-size: 20}
-  step3: "3. 获取模式策略\nModeManager.get_policy()" {style.fill: "#d0bfff"; style.border-radius: 6; style.font-size: 20}
-  step4: "4. 裁剪工具集\nToolRegistry.subset(allowed_tools)" {style.fill: "#d0bfff"; style.border-radius: 6; style.font-size: 20}
-  step5: "5. 构建提示词\nPromptBuilder.build()" {style.fill: "#ffd8a8"; style.border-radius: 6; style.font-size: 20}
+  step3: "3. 读取 ModeSpec + SessionTemplate\nmode_manager.get_spec() + TEMPLATES[]" {style.fill: "#d0bfff"; style.border-radius: 6; style.font-size: 20}
+  step4: "4. 构建模式工具注册表\n_build_mode_tool_registry() + ToolRegistry.subset()" {style.fill: "#d0bfff"; style.border-radius: 6; style.font-size: 20}
+  step5: "5. 构建提示词\nPromptBuilder.build_prompt()" {style.fill: "#ffd8a8"; style.border-radius: 6; style.font-size: 20}
   step6: "6. 构造 LLM 上下文\nContextBuilder.build_llm_context()" {style.fill: "#d0bfff"; style.border-radius: 6; style.font-size: 20}
   step7: "7. 调用核心循环\nagent_loop()" {style.fill: "#b2f2bb"; style.border-radius: 6; style.font-size: 20; style.stroke: "#22c55e"; style.stroke-width: 2}
   step8: "8. 写入历史\nHistoryStore.append()" {style.fill: "#d0bfff"; style.border-radius: 6; style.font-size: 20}
@@ -41,40 +41,40 @@ chat: ChatOrchestrator._run_chat() {
 }
 
 # ============================================================
-# PromptBuilder 8 层
+# PromptBuilder 固定顺序
 # ============================================================
-prompt: PromptBuilder — 8 层优先级 {
+prompt: PromptBuilder — 固定顺序拼接 {
   style.fill: "#ffd8a8"
   style.stroke: "#f59e0b"
   style.border-radius: 8
 
-  grid-rows: 1
+  grid-rows: 2
   grid-columns: 4
-  l1: "① base_prompt\n基础指令 (可缓存)" {style.fill: "#ffe8cc"; style.border-radius: 6; style.font-size: 18}
-  l2: "② tool_guidance\n工具用法 (可缓存)" {style.fill: "#ffe8cc"; style.border-radius: 6; style.font-size: 18}
-  l3: "③ skills\n已搜索技能列表" {style.fill: "#ffe8cc"; style.border-radius: 6; style.font-size: 18}
-  l4: "④ memory\n历史会话记忆" {style.fill: "#ffe8cc"; style.border-radius: 6; style.font-size: 18}
-  l5: "⑤ skill_editor\n技能编辑器指导" {style.fill: "#ffe8cc"; style.border-radius: 6; style.font-size: 18}
-  l6: "⑥ mode_constraint\n模式约束 (瞬时)" {style.fill: "#ffe8cc"; style.border-radius: 6; style.font-size: 18}
-  l7: "⑦ date_reminder\n当前日期 (瞬时)" {style.fill: "#ffe8cc"; style.border-radius: 6; style.font-size: 18}
-  l8: "⑧ auto_search\n自动搜索建议 (瞬时)" {style.fill: "#ffe8cc"; style.border-radius: 6; style.font-size: 18}
+  l1: "① base_prompt\n基础指令" {style.fill: "#ffe8cc"; style.border-radius: 6; style.font-size: 18}
+  l2: "② template.prompt\n模板提示词" {style.fill: "#ffe8cc"; style.border-radius: 6; style.font-size: 18}
+  l3: "③ tool_guidance\n可见工具说明" {style.fill: "#ffe8cc"; style.border-radius: 6; style.font-size: 18}
+  l4: "④ skills\n已加载技能列表" {style.fill: "#ffe8cc"; style.border-radius: 6; style.font-size: 18}
+  l5: "⑤ memory\n历史会话记忆" {style.fill: "#ffe8cc"; style.border-radius: 6; style.font-size: 18}
+  l6: "⑥ mode.prompt\n注入 user message" {style.fill: "#ffe8cc"; style.border-radius: 6; style.font-size: 18}
+  l7: "⑦ date_reminder\n注入 user message" {style.fill: "#ffe8cc"; style.border-radius: 6; style.font-size: 18}
+  l8: "⑧ auto_search\n注入 user message" {style.fill: "#ffe8cc"; style.border-radius: 6; style.font-size: 18}
 }
 
 # ============================================================
-# ModePolicy 对比
+# ModeSpec + SessionTemplate
 # ============================================================
-policy: ModePolicy {
+mode_template: ModeSpec + SessionTemplate {
   style.fill: "#dbe4ff"
   style.stroke: "#4a9eed"
   style.border-radius: 8
 
   grid-rows: 1
-  planning: "Planning 模式\n工具白名单: Read/Write/Ls/Grep\n+ SearchSkills/AskUser/ExitPlan\npause: AskUser, ExitPlan\nmax_turns: 30" {
+  planning: "Planning ModeSpec\ninclude_names: Read/Write/Ls/Grep\n+ SearchSkills/AskUser/ExitPlan\npause: AskUser, ExitPlan\nmax_turns: 100" {
     style.fill: "#a5d8ff"
     style.border-radius: 6
     style.font-size: 18
   }
-  executing: "Executing 模式\n工具: 全部可用\npause: AskUser\nmax_turns: 30" {
+  template: "SessionTemplate\nprompt / default_mode / skill_ids\nextra_tools / init_session" {
     style.fill: "#a5d8ff"
     style.border-radius: 6
     style.font-size: 18
@@ -98,21 +98,21 @@ tracker: PlanProgressTracker {
 }
 
 # ============================================================
-# Skill Editor 入口
+# Skill Editor 模板
 # ============================================================
-skill_editor: Skill Editor 入口类型 {
+skill_editor: Skill Editor SessionTemplate {
   style.fill: "#eebefa"
   style.stroke: "#8b5cf6"
   style.border-radius: 8
 
   grid-rows: 1
-  e1: "create_from_scratch\n从零创建技能" {style.fill: "#f3d5ff"; style.border-radius: 6; style.font-size: 18}
-  e2: "import_deliverables\n从交付物导入" {style.fill: "#f3d5ff"; style.border-radius: 6; style.font-size: 18}
-  e3: "import_document\n从文档导入" {style.fill: "#f3d5ff"; style.border-radius: 6; style.font-size: 18}
-  e4: "extract_from_history\n从历史会话提取" {style.fill: "#f3d5ff"; style.border-radius: 6; style.font-size: 18}
+  e1: "skill_editor_create_scratch\n从零创建技能" {style.fill: "#f3d5ff"; style.border-radius: 6; style.font-size: 18}
+  e2: "skill_editor_import_deliverables\n从交付物导入" {style.fill: "#f3d5ff"; style.border-radius: 6; style.font-size: 18}
+  e3: "skill_editor_import_document\n从文档导入" {style.fill: "#f3d5ff"; style.border-radius: 6; style.font-size: 18}
+  e4: "skill_editor_extract_history\n从历史会话提取" {style.fill: "#f3d5ff"; style.border-radius: 6; style.font-size: 18}
 }
 
-skill_editor_effect: "效果: 解锁 ListSessions / GetSessionHistory\n+ 注入 skill_editor_guidance 提示词层" {
+skill_editor_effect: "效果: 模板 prompt + init_session\nextract_history 额外解锁 ListSessions / GetSessionHistory" {
   style.fill: "#f3d5ff"
   style.stroke: "#8b5cf6"
   style.border-radius: 6
@@ -123,8 +123,8 @@ skill_editor_effect: "效果: 解锁 ListSessions / GetSessionHistory\n+ 注入 
 # Connections
 # ============================================================
 engine -> chat.step1 {style.stroke: "#333"}
-chat.step3 -> policy: 返回 Policy {style.stroke: "#4a9eed"; style.stroke-dash: 3}
-chat.step5 -> prompt: 构建 8 层 {style.stroke: "#f59e0b"; style.stroke-dash: 3}
+chat.step3 -> mode_template: 读取 spec / template {style.stroke: "#4a9eed"; style.stroke-dash: 3}
+chat.step5 -> prompt: 固定顺序拼装 {style.stroke: "#f59e0b"; style.stroke-dash: 3}
 chat.step9 -> tracker.queue: schedule_update {style.stroke: "#22c55e"; style.stroke-dash: 3}
-chat.step1 -> skill_editor: 检测 entry_type {style.stroke: "#8b5cf6"; style.stroke-dash: 3}
+chat.step3 -> skill_editor: 读取 template_id {style.stroke: "#8b5cf6"; style.stroke-dash: 3}
 skill_editor -> skill_editor_effect {style.stroke: "#8b5cf6"; style.stroke-dash: 3}

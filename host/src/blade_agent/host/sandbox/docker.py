@@ -6,7 +6,6 @@ import asyncio
 import logging
 import math
 import os
-import shlex
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -16,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Mapping
 
 from blade_agent.core.protocols.execution import ExecuteResult, LsEntry
 
+from .docker_utils import close_docker_stream, shell_quote, unwrap_exec_id
 from .local import LocalSandboxProvider
 from .protocol import SandboxExecChunk
 
@@ -499,7 +499,7 @@ class DockerSandboxProvider:
         assert container.client is not None, "Container has no Docker client"
         api = container.client.api
         timeout_sec = max(1, math.ceil(timeout))
-        wrapped_cmd = f"timeout {timeout_sec} bash -c {_shell_quote(command)}"
+        wrapped_cmd = f"timeout {timeout_sec} bash -c {shell_quote(command)}"
 
         # 合并额外环境变量
         exec_env: dict[str, str] | None = None
@@ -514,7 +514,7 @@ class DockerSandboxProvider:
                 workdir=workdir,
                 environment=exec_env,
             )
-            exec_id = _unwrap_exec_id(resp)
+            exec_id = unwrap_exec_id(resp)
         except Exception as exc:
             raise SandboxCommError(
                 f"与容器 {container.short_id} 通信失败: {exc}"
@@ -587,7 +587,7 @@ class DockerSandboxProvider:
         finally:
             # 关闭 Docker stream 并中断消费线程
             cancelled = True
-            _close_docker_stream(output_gen)
+            close_docker_stream(output_gen)
             try:
                 await asyncio.wait_for(asyncio.shield(consume_future), timeout=5.0)
             except (asyncio.TimeoutError, asyncio.CancelledError):
@@ -698,7 +698,7 @@ class DockerSandboxProvider:
             # pyproject.toml 可能在只读挂载上，复制到可写临时目录后安装
             project_dir = pyproject_path.rsplit("/", 1)[0] if "/" in pyproject_path else "."
             tmp_dir = f"/tmp/_blade_deps_{uuid.uuid4().hex[:8]}"
-            copy_cmd = f"cp -r {_shell_quote(project_dir)} {tmp_dir}"
+            copy_cmd = f"cp -r {shell_quote(project_dir)} {tmp_dir}"
             await self._exec_in_container(container, copy_cmd)
             await self._pip_install(container, tmp_dir)
 
@@ -718,7 +718,7 @@ class DockerSandboxProvider:
         *args: str,
     ) -> None:
         """在容器中执行 pip install，清除代理环境变量。"""
-        quoted_args = " ".join(_shell_quote(a) for a in args)
+        quoted_args = " ".join(shell_quote(a) for a in args)
         cmd = f"pip install --no-cache-dir {quoted_args}"
 
         exit_code: int | None = None
@@ -884,58 +884,3 @@ async def _read_last_active(
     # 4. 超过保护窗口或 stopped 容器按 label 老化
     return label_ts if label_ts is not None else 0.0
 
-
-def _close_docker_stream(output_gen: Any) -> None:
-    """关闭 Docker 流式输出生成器，中断底层 socket 读取。
-
-    docker-py exec_start(stream=True) 返回的 generator 内部持有 ``_response``
-    属性。仅调用 generator.close() 不一定能中断正在阻塞的 socket read，需要
-    显式关闭底层连接才能让消费线程退出。
-
-    注意：这里依赖 docker-py 当前版本暴露的内部链路
-    ``generator._response.raw._fp`` / ``.fp``。后续升级 docker-py 时，
-    如果流对象内部结构变化，需要同步验证这段清理逻辑。
-    """
-    # 1. 关闭底层 HTTP response / socket，强制中断阻塞的 read
-    response = getattr(output_gen, "_response", None)
-    if response is not None:
-        raw = getattr(response, "raw", None)
-        if raw is not None:
-            sock = getattr(raw, "_fp", None) or getattr(raw, "fp", None)
-            if sock is not None:
-                close_sock = getattr(sock, "close", None)
-                if callable(close_sock):
-                    try:
-                        close_sock()
-                    except Exception:
-                        logger.debug("关闭 Docker stream 底层 socket 失败", exc_info=True)
-        resp_close = getattr(response, "close", None)
-        if callable(resp_close):
-            try:
-                resp_close()
-            except Exception:
-                logger.debug("关闭 Docker stream response 失败", exc_info=True)
-
-    # 2. 关闭 generator 本身
-    close = getattr(output_gen, "close", None)
-    if callable(close):
-        try:
-            close()
-        except Exception:
-            logger.debug("关闭 Docker stream generator 失败", exc_info=True)
-
-
-def _shell_quote(s: str) -> str:
-    """Shell-safe quote helper."""
-    return shlex.quote(s)
-
-
-def _unwrap_exec_id(resp: Any) -> str:
-    """Normalize docker exec_create response to a raw exec id string."""
-    if isinstance(resp, str):
-        return resp
-    if isinstance(resp, dict):
-        exec_id = resp.get("Id")
-        if isinstance(exec_id, str) and exec_id:
-            return exec_id
-    raise ValueError(f"无法解析 exec id: {resp!r}")

@@ -302,7 +302,6 @@ async def agent_loop(
     call_tool: Callable[..., Any],
     resolve_tool_name: Callable[[str], str | None],
     context: ToolCallContext,
-    allowed_tools: set[str] | None = None,
     pause_on_tools: set[str] | None = None,
     max_turns: int = 30,
     tool_approval: ToolApproval | None = None,
@@ -473,10 +472,6 @@ async def agent_loop(
                     tool_result = _error_result(f"Tool '{llm_tool_name}' is not registered")
                 elif isinstance(parsed_arguments, ToolResult):
                     tool_result = parsed_arguments
-                elif allowed_tools is not None and resolved_tool_name not in allowed_tools:
-                    tool_result = _error_result(
-                        f"Tool '{resolved_tool_name}' is not allowed in the current mode"
-                    )
                 else:
                     exec_arguments = parsed_arguments
                     should_call_tool = True

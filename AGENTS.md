@@ -7,9 +7,9 @@ This file provides guidance to AI coding agents when working with code in this r
 本项目尚未发布，开发时不需要考虑任何向后兼容，始终选择最优雅的方案。
 本产品的目标用户是财务、法务、市场、产品经理等非技术人员。UI 设计、功能命名、提示文案等一律使用业务语言，避免技术术语和开发者视角的表述。
 
-### 当前优先级（2026-03-12 周）
+### 当前优先级（2026-04-08 周）
 
-- **规划模式 UI 对接**是本周最重要的功能：ChatInput 规划模式开关 + PlanVisualization 动画与新规划模式架构的重新对接
+- **Mode + SessionTemplate 架构重构收尾**是本周最重要的功能：完成测试修复、CI 行数检查、`template_id`/`mode_change` 事件链路和相关文档更新
 
 ## 常用命令
 
@@ -34,7 +34,7 @@ uv run pytest tests/test_tasks.py              # 单个文件
 uv run pytest tests/test_tasks.py::test_name   # 单个用例
 
 # Lint
-uv run ruff check core/src/ tui/src/ server/src/ tests/
+uv run ruff check core/src/ host/src/ tui/src/ server/src/ tests/
 cd web && pnpm lint                             # Biome
 cd web && pnpm typecheck                        # TypeScript
 ```
@@ -87,10 +87,13 @@ core  ←── tui    (Terminal UI, Textual)
 - Python namespace packages: `core/src/blade_agent/core/`, `tui/src/blade_agent/tui/`, `server/src/blade_agent/server/` -- `blade_agent/` 下无 `__init__.py`
 - `.env` 从项目根目录加载 (config.py 向上遍历至 `.git` 所在目录)
 - Hatchling 作为 Python build backend
+- `SessionTemplate` ID 和 `ModeSpec` ID 使用 `StrEnum`
 - Web 端: Biome (line width 100, double quotes, no semicolons), Vite dev server 代理后端
 - `/plan-dev` 页面是 Plan UI 的独立开发调试页面，不要删除，方便未来迭代和 debug
 - **流式/历史一致性**: WebSocket 流式输出与 REST 历史加载必须产生相同的事件序列和渲染结果（唯一例外：流式时 LLM token 逐字到达，历史加载时合并为完整消息）。新增前端事件路径时，必须同时验证流式和历史两个通道
-- **单个 Python 文件不超过 1000 行**：Release 构建使用 PyArmor 试用版加密 core/host，试用版无法处理大文件。超过时需拆分到辅助模块
+- `mode_change` 事件格式固定为 `{kind: "mode_change", data: {from: "...", to: "..."}}`
+- `entry_type` 已废弃，统一改用 `template_id`
+- **单个 Python 文件不超过 900 行（CI 强制检查）**：Release 构建使用 PyArmor 试用版加密 core/host，试用版无法处理大文件。超过时需拆分到辅助模块
 - 禁止直接推送到 main 分支，必须通过 PR 来更新 main 分支的代码
 
 ### Git 操作与提交信息

@@ -43,7 +43,7 @@ env:
 
 jobs:
   validate-python:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@v4
 
@@ -59,7 +59,7 @@ jobs:
         run: uv run ruff check core/src tui/src server/src tests/
 
   validate-web:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@v4
 
@@ -89,7 +89,7 @@ jobs:
     needs:
       - validate-python
       - validate-web
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@v4
 
@@ -133,7 +133,8 @@ jobs:
 
       - uses: docker/setup-qemu-action@v3
 
-      - uses: docker/setup-buildx-action@v3
+      - name: Setup Blacksmith Builder
+        uses: useblacksmith/setup-docker-builder@v1
 
       - name: Validate Aliyun ACR secrets
         if: steps.prep.outputs.is_release == 'true'
@@ -163,7 +164,7 @@ jobs:
           password: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
 
       - name: Build and push image
-        uses: docker/build-push-action@v6
+        uses: useblacksmith/build-push-action@v2
         with:
           context: .
           file: cicd/Dockerfile
@@ -172,14 +173,10 @@ jobs:
           tags: ${{ steps.prep.outputs.tags }}
           build-args: |
             ENCRYPT=${{ steps.prep.outputs.is_release }}
-          cache-from: |
-            type=gha,scope=${{ env.CACHE_SCOPE }}-${{ github.ref_type == 'tag' && 'tag' || 'branch' }}
-            type=gha,scope=${{ env.CACHE_SCOPE }}-branch
-          cache-to: type=gha,scope=${{ env.CACHE_SCOPE }}-${{ github.ref_type == 'tag' && 'tag' || 'branch' }},mode=max
 
   notify:
     needs: build-and-publish
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     if: always()
     steps:
       - name: Send Feishu notification
