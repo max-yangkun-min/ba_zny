@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import shlex
 import shutil
 import uuid
 from collections.abc import Callable
@@ -412,7 +413,8 @@ class SkillToolProvider:
         shutil.copy2(host_runner, dest_runner)
 
         # 写 describe request
-        request_name = f"{skill_dir.name}-describe-{uuid.uuid4().hex[:8]}.json"
+        safe_name = skill_dir.name.replace(" ", "_")
+        request_name = f"{safe_name}-describe-{uuid.uuid4().hex[:8]}.json"
         request_path = runner_dir / request_name
         request_path.write_text(
             json.dumps({
@@ -431,7 +433,7 @@ class SkillToolProvider:
 
         try:
             exec_result = await sandbox.execute(
-                f"python3 {container_runner} {container_request}",
+                f"python3 {shlex.quote(container_runner)} {shlex.quote(container_request)}",
                 cwd=".",
                 timeout=60,
                 sandbox_type=meta.sandbox_type,
