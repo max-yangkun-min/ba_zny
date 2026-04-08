@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import urlencode
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from blade_agent.host.skills import SKILL_REGISTRY_URL
 from blade_agent.server.deps import get_current_user_id
@@ -14,11 +14,8 @@ from blade_agent.server.deps import get_current_user_id
 router = APIRouter(tags=["registry"])
 
 _TIMEOUT_SECONDS = 10
-_SECRETS_MASK = "***"
 
 _SENSITIVE_KEYS = {
-    "secrets_json",
-    "secret",
     "password",
     "api_key",
     "api_token",
@@ -27,40 +24,22 @@ _SENSITIVE_KEYS = {
     "auth_token",
     "secret_key",
     "secret_access_key",
+    "secret",
 }
 
 
-def _mask_secrets_json(payload: Any) -> Any:
+def _mask_secrets(payload: Any) -> Any:
     if isinstance(payload, dict):
-        for key, value in payload.items():
-            normalized_key = key.strip().lower().replace("-", "_")
-            if normalized_key in _SENSITIVE_KEYS:
-                payload[key] = _SECRETS_MASK
-            elif normalized_key == "config_json" and isinstance(value, str):
-                payload[key] = _mask_config_json_string(value)
-            else:
-                payload[key] = _mask_secrets_json(value)
-        return payload
+        return {
+            k: "***" if k.strip().lower().replace("-", "_") in _SENSITIVE_KEYS else _mask_secrets(v)
+            for k, v in payload.items()
+        }
     if isinstance(payload, list):
-        return [_mask_secrets_json(item) for item in payload]
+        return [_mask_secrets(item) for item in payload]
     return payload
 
 
-def _mask_config_json_string(value: str) -> str:
-    """Parse a JSON string, redact sensitive fields inside, and re-serialize."""
-    import json
-
-    try:
-        parsed = json.loads(value)
-    except (json.JSONDecodeError, TypeError):
-        return value
-    masked = _mask_secrets_json(parsed)
-    return json.dumps(masked, ensure_ascii=False)
-
-
-async def _proxy(
-    target: str,
-) -> Any:
+async def _proxy(target: str) -> Any:
     upstream_url = f"{SKILL_REGISTRY_URL.rstrip('/')}/{target}"
     timeout = httpx.Timeout(_TIMEOUT_SECONDS)
 
@@ -77,76 +56,58 @@ async def _proxy(
                 data = resp.json()
             except ValueError as exc:
                 raise HTTPException(502, "Invalid JSON response from registry") from exc
-            return _mask_secrets_json(data)
+            return _mask_secrets(data)
     except httpx.TimeoutException as exc:
         raise HTTPException(504, "Skill registry request timed out") from exc
     except httpx.RequestError as exc:
         raise HTTPException(502, "Failed to request skill registry") from exc
 
 
-@router.get("/api-registry/tools/providers")
-@router.get("/api/registry/tools/providers")
-async def list_tool_providers(
+@router.get("/api-registry/resources")
+@router.get("/api/registry/resources")
+async def list_resources(
+    type: str | None = Query(None),
+    subtype: str | None = Query(None),
+    limit: int = Query(200),
+    offset: int = Query(0),
     _user_id: str = Depends(get_current_user_id),
 ):
-    return await _proxy("tools/providers")
+    params: dict[str, str] = {}
+    if type:
+        params["type"] = type
+    if subtype:
+        params["subtype"] = subtype
+    params["limit"] = str(limit)
+    params["offset"] = str(offset)
+    return await _proxy(f"resources?{urlencode(params)}")
 
 
-@router.get("/api-registry/tools/providers/{provider_id}")
-@router.get("/api/registry/tools/providers/{provider_id}")
-async def get_tool_provider(
-    provider_id: str,
+@router.get("/api-registry/resources/{resource_id}")
+@router.get("/api/registry/resources/{resource_id}")
+async def get_resource(
+    resource_id: str,
     _user_id: str = Depends(get_current_user_id),
 ):
-    return await _proxy(f"tools/providers/{quote(provider_id, safe='')}")
+    return await _proxy(f"resources/{resource_id}")
 
 
-@router.get("/api-registry/data-sources")
-@router.get("/api/registry/data-sources")
-async def list_data_sources(
+@router.get("/api-registry/templates")
+@router.get("/api/registry/templates")
+async def list_templates(
     _user_id: str = Depends(get_current_user_id),
 ):
-    return await _proxy("data-sources")
+    return await _proxy("templates")
 
 
-@router.get("/api-registry/data-sources/{data_source_id}")
-@router.get("/api/registry/data-sources/{data_source_id}")
-async def get_data_source(
-    data_source_id: str,
+@router.get("/api-registry/templates/{type_key}/{subtype}")
+@router.get("/api/registry/templates/{type_key}/{subtype}")
+async def get_template(
+    type_key: str,
+    subtype: str,
+    driver: str | None = Query(None),
     _user_id: str = Depends(get_current_user_id),
 ):
-    return await _proxy(f"data-sources/{quote(data_source_id, safe='')}")
-
-
-@router.get("/api-registry/knowledge-bases")
-@router.get("/api/registry/knowledge-bases")
-async def list_knowledge_bases(
-    _user_id: str = Depends(get_current_user_id),
-):
-    return await _proxy("knowledge-bases")
-
-
-@router.get("/api-registry/knowledge-bases/{knowledge_base_id}")
-@router.get("/api/registry/knowledge-bases/{knowledge_base_id}")
-async def get_knowledge_base(
-    knowledge_base_id: str,
-    _user_id: str = Depends(get_current_user_id),
-):
-    return await _proxy(f"knowledge-bases/{quote(knowledge_base_id, safe='')}")
-
-
-@router.get("/api-registry/agents")
-@router.get("/api/registry/agents")
-async def list_agents(
-    _user_id: str = Depends(get_current_user_id),
-):
-    return await _proxy("agents")
-
-
-@router.get("/api-registry/agents/{agent_id}")
-@router.get("/api/registry/agents/{agent_id}")
-async def get_agent(
-    agent_id: str,
-    _user_id: str = Depends(get_current_user_id),
-):
-    return await _proxy(f"agents/{quote(agent_id, safe='')}")
+    target = f"templates/{type_key}/{subtype}"
+    if driver:
+        target += f"?driver={driver}"
+    return await _proxy(target)
