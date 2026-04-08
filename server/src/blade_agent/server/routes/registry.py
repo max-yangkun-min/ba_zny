@@ -91,6 +91,14 @@ async def get_resource(
     return await _proxy(f"resources/{resource_id}")
 
 
+@router.get("/api-registry/skills/orgs")
+@router.get("/api/registry/skills/orgs")
+async def list_skill_orgs(
+    _user_id: str = Depends(get_current_user_id),
+):
+    return await _proxy("skills/orgs")
+
+
 @router.get("/api-registry/templates")
 @router.get("/api/registry/templates")
 async def list_templates(
