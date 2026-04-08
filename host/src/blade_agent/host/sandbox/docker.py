@@ -366,8 +366,26 @@ class DockerSandboxProvider:
                 f"创建容器失败 (image={image}): {exc}"
             ) from exc
 
-        # 刷新状态，确保 container.status 反映实际运行状态
-        await asyncio.wait_for(_to_thread(container.reload), timeout=10)
+        # 刷新状态，确保 container.status 反映实际运行状态。
+        # 如果 reload 超时，容器已创建但未被 _containers 跟踪，
+        # 必须主动移除避免产生幽灵容器。
+        try:
+            await asyncio.wait_for(_to_thread(container.reload), timeout=10)
+        except (asyncio.TimeoutError, Exception) as exc:
+            logger.warning(
+                "容器 %s 创建后 reload 失败，移除避免幽灵容器: %s",
+                container.short_id, exc,
+            )
+            try:
+                await _to_thread(container.remove, force=True)
+            except Exception:
+                logger.warning(
+                    "移除幽灵容器 %s 失败，依赖 reap_orphans 兜底",
+                    container.short_id,
+                )
+            raise SandboxCreateError(
+                f"容器创建后状态刷新失败 (image={image}): {exc}"
+            ) from exc
 
         # 缓存镜像 digest，用于依赖安装缓存失效
         try:
