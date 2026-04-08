@@ -14,11 +14,16 @@ from .templates import (
     TemplateId,
     coerce_template_id,
     legacy_entry_type_from_template_id,
+    template_prefix_from_legacy,
 )
 
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _escape_like_prefix(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 class SessionStatus(str, Enum):
@@ -111,14 +116,10 @@ class SessionIndex:
         )
 
     def _backfill_entry_type_from_template_id(self) -> None:
-        for template_id, legacy_entry_type in (
-            (template_id, legacy_entry_type)
-            for template_id, legacy_entry_type in (
-                (item, legacy_entry_type_from_template_id(item))
-                for item in TemplateId
-            )
-            if legacy_entry_type is not None
-        ):
+        for template_id in TemplateId:
+            legacy_entry_type = legacy_entry_type_from_template_id(template_id)
+            if legacy_entry_type is None:
+                continue
             self._conn.execute(
                 "UPDATE sessions SET entry_type=? "
                 "WHERE template_id=? AND (entry_type IS NULL OR entry_type='')",
@@ -210,9 +211,10 @@ class SessionIndex:
         if user_id is not None:
             conditions.append("user_id=?")
             params.append(user_id)
-        if template_id_prefix not in (None, ""):
-            conditions.append("template_id LIKE ?")
-            params.append(f"{template_id_prefix}%")
+        normalized_prefix = template_prefix_from_legacy(template_id_prefix)
+        if normalized_prefix is not None:
+            conditions.append(r"template_id LIKE ? ESCAPE '\'")
+            params.append(f"{_escape_like_prefix(normalized_prefix)}%")
         where_clause = f" WHERE {' AND '.join(conditions)}" if conditions else ""
         return where_clause, params
 

@@ -7,12 +7,9 @@ export type SessionStatus = typeof SessionStatus.infer
 
 export type TemplateId =
   | "default"
-  | "skill_editor_import_deliverables"
-  | "skill_editor_import_document"
-  | "skill_editor_extract_history"
-  | "skill_editor_create_scratch"
+  | "skill_editor"
 
-export type SkillEditorTemplateId = Exclude<TemplateId, "default">
+export type SkillEditorTemplateId = "skill_editor"
 
 export type ModeId = "planning" | "executing"
 

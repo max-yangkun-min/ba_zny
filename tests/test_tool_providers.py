@@ -29,7 +29,6 @@ from blade_agent.host.tool_host import (
     ToolRegistry,
 )
 
-
 class FakeCommandRunner:
     def __init__(self) -> None:
         self.run_calls: list[tuple[str, str, float, dict[str, str] | None]] = []
@@ -178,6 +177,45 @@ class PlanEditFileSystem(FakeFileSystem):
         return await super().edit_file(path, old, new)
 
 
+class SkillEditFileSystem(FakeFileSystem):
+    def __init__(self, content: str) -> None:
+        super().__init__()
+        self.content = content
+        self.checksum = "skill-sum-1"
+
+    async def read_file(
+        self,
+        path: str,
+        *,
+        offset: int = 0,
+        limit: int | None = None,
+    ) -> ReadResult:
+        self.read_calls.append((path, offset, limit))
+        if Path(path).parts[-2:] == ("skill_data", "SKILL.md"):
+            return ReadResult(
+                self.content,
+                self.checksum,
+                len(self.content.splitlines()),
+            )
+        return await super().read_file(path, offset=offset, limit=limit)
+
+    async def write_file(self, path: str, content: str) -> WriteResult:
+        self.write_calls.append((path, content))
+        if Path(path).parts[-2:] == ("skill_data", "SKILL.md"):
+            self.content = content
+            self.checksum = f"skill-sum-{len(self.write_calls) + 1}"
+            return WriteResult(chars_written=len(content), path=path)
+        return await super().write_file(path, content)
+
+    async def edit_file(self, path: str, old: str, new: str) -> EditResult:
+        self.edit_calls.append((path, old, new))
+        if Path(path).parts[-2:] == ("skill_data", "SKILL.md"):
+            self.content = self.content.replace(old, new, 1)
+            self.checksum = "skill-sum-2"
+            return EditResult(path=path)
+        return await super().edit_file(path, old, new)
+
+
 class FakeSkillRunner:
     def __init__(self) -> None:
         self.calls: list[tuple[Path, str, dict[str, Any], dict[str, Any] | None]] = []
@@ -239,6 +277,23 @@ demo_tool.metadata = {"display_name": "演示工具"}
 """.strip()
         + "\n",
         encoding="utf-8",
+    )
+
+
+def _valid_skill_md() -> str:
+    return (
+        "---\n"
+        "name: skill_data\n"
+        'description: "待完善"\n'
+        "---\n\n"
+        "## 何时使用\n\n"
+        "（待完善）\n\n"
+        "## 执行流程\n\n"
+        "```mermaid\n"
+        "flowchart TD\n"
+        "    A[开始] --> B[待完善]\n"
+        "    B --> C[结束]\n"
+        "```\n"
     )
 
 

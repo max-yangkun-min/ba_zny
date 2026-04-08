@@ -12,6 +12,7 @@ from ..modes import ModeId
 
 class TemplateId(StrEnum):
     DEFAULT = "default"
+    SKILL_EDITOR = "skill_editor"
     SKILL_EDITOR_IMPORT_DELIVERABLES = "skill_editor_import_deliverables"
     SKILL_EDITOR_IMPORT_DOCUMENT = "skill_editor_import_document"
     SKILL_EDITOR_EXTRACT_HISTORY = "skill_editor_extract_history"

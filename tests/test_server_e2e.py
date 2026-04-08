@@ -290,7 +290,7 @@ async def test_list_sessions_with_skill_data_route_is_not_shadowed(tmp_path: Pat
             base_url,
             token,
             intent="技能编辑",
-            template_id="skill_editor_create_scratch",
+            template_id="skill_editor",
         )
 
         async with httpx.AsyncClient(
@@ -305,7 +305,7 @@ async def test_list_sessions_with_skill_data_route_is_not_shadowed(tmp_path: Pat
         payload = response.json()
         assert isinstance(payload, list)
         assert [item["session"]["id"] for item in payload] == [skill_session_id]
-        assert payload[0]["session"]["template_id"] == "skill_editor_create_scratch"
+        assert payload[0]["session"]["template_id"] == "skill_editor"
 
 
 class _SocketCollector:

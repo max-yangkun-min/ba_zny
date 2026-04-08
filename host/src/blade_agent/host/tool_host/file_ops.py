@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import re
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,7 @@ _MARKDOWN_EXTENSIONS = frozenset({".md", ".markdown"})
 _EXCEL_EXTENSIONS = frozenset({".xlsx", ".xls", ".xlsm", ".xlsb"})
 _DOC_EXTENSIONS = frozenset({".docx", ".doc"})
 _BINARY_ARTIFACT_EXTENSIONS = _EXCEL_EXTENSIONS | _DOC_EXTENSIONS | frozenset({".pdf"})
+_MERMAID_FLOWCHART_PATTERN = re.compile(r"^flowchart\s+(?:TB|TD|BT|LR|RL)\b")
 
 
 def _infer_content_type(file_path: Path) -> str:
@@ -180,6 +182,79 @@ def _normalize_plan_yaml(content: str) -> tuple[str | None, str | None]:
     return normalized, None
 
 
+def _extract_markdown_section(content: str, title: str) -> str | None:
+    normalized = content.replace("\r\n", "\n")
+    pattern = re.compile(
+        rf"(?ms)^## {re.escape(title)}\s*$\n(.*?)(?=^## |\Z)"
+    )
+    match = pattern.search(normalized)
+    if match is None:
+        return None
+    return match.group(1)
+
+
+def _is_skill_md_path(path: Path) -> bool:
+    return path.parts[-2:] == ("skill_data", "SKILL.md")
+
+
+def _validate_skill_md(content: str) -> tuple[str | None, str | None]:
+    normalized = content.replace("\r\n", "\n")
+    lines = normalized.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return None, "SKILL.md 缺少 YAML frontmatter。"
+
+    frontmatter_end = None
+    for index, line in enumerate(lines[1:], start=1):
+        if line.strip() == "---":
+            frontmatter_end = index
+            break
+    if frontmatter_end is None:
+        return None, "SKILL.md 的 YAML frontmatter 未正确结束。"
+
+    frontmatter_text = "\n".join(lines[1:frontmatter_end])
+    try:
+        frontmatter = yaml.safe_load(frontmatter_text)
+    except yaml.YAMLError as exc:
+        return None, f"SKILL.md 的 YAML frontmatter 不合法：{exc}"
+    if not isinstance(frontmatter, dict):
+        return None, "SKILL.md 的 YAML frontmatter 必须是对象。"
+
+    name = frontmatter.get("name")
+    if not isinstance(name, str) or not name.strip():
+        return None, "SKILL.md frontmatter 中的 name 必须是非空字符串。"
+    description = frontmatter.get("description")
+    if not isinstance(description, str) or not description.strip():
+        return None, "SKILL.md frontmatter 中的 description 必须是非空字符串。"
+
+    when_to_use = _extract_markdown_section(normalized, "何时使用")
+    if when_to_use is None:
+        return None, "SKILL.md 缺少必选章节：## 何时使用。"
+
+    execution_flow = _extract_markdown_section(normalized, "执行流程")
+    if execution_flow is None:
+        return None, "SKILL.md 缺少必选章节：## 执行流程。"
+
+    mermaid_matches = re.findall(
+        r"```mermaid\s*\n(.*?)```",
+        execution_flow,
+        flags=re.DOTALL,
+    )
+    if not mermaid_matches:
+        return None, "SKILL.md 的 ## 执行流程 章节必须包含 Mermaid 代码块。"
+
+    for block in mermaid_matches:
+        first_line = next((line.strip() for line in block.splitlines() if line.strip()), "")
+        if _MERMAID_FLOWCHART_PATTERN.match(first_line):
+            summary = (
+                f"解析结果: 技能名称 {name.strip()}\n"
+                "- 已识别必选章节：何时使用、执行流程\n"
+                f"- 已检测 Mermaid {first_line}"
+            )
+            return summary, None
+
+    return None, "SKILL.md 的 Mermaid 代码块必须以合法的 flowchart 方向开头（如 TD、LR、TB、RL）。"
+
+
 class FileToolProvider:
     name = "file_ops"
 
@@ -320,6 +395,7 @@ class FileToolProvider:
                 return _json_error("file_path 参数必填")
             if not isinstance(content, str):
                 return _json_error("content 必须是字符串")
+            resolved = Path(_resolve_path(file_path, context.cwd))
             if context.mode == "planning":
                 resolved_path_obj, error = _validate_planning_write_path(file_path, context.cwd)
                 if error is not None:
@@ -331,7 +407,12 @@ class FileToolProvider:
                         return _json_error(error)
                     assert normalized_content is not None
                     content = normalized_content
-            resolved_path = _resolve_path(file_path, context.cwd)
+            skill_feedback: str | None = None
+            if _is_skill_md_path(resolved):
+                skill_feedback, error = _validate_skill_md(content)
+                if error is not None:
+                    return _json_error(error)
+            resolved_path = str(resolved)
             if context.mode == "planning":
                 resolved_path = str(Path(resolved_path).resolve())
             try:
@@ -354,6 +435,8 @@ class FileToolProvider:
             output = f"已写入 {result.chars_written} 字符到 {result.path}"
             if context.mode == "planning" and Path(resolved_path).name == "PLAN.yaml":
                 output = f"{output}\n\n{_format_plan_parse_feedback(content)}"
+            elif skill_feedback is not None:
+                output = f"{output}\n\n{skill_feedback}"
             return ToolResult(
                 output=output,
                 metadata={
@@ -403,44 +486,49 @@ class FileToolProvider:
             except Exception as exc:
                 return _json_error(str(exc))
 
+            async def _rollback_edit(message: str) -> ToolResult:
+                try:
+                    with activation_scope(self._file_system, context.session_id):
+                        await self._file_system.write_file(str(resolved_path), current.content)
+                except Exception as rollback_exc:
+                    return _json_error(f"{message}\n回滚失败: {rollback_exc}")
+                return _json_error(f"{message}\n已回滚本次编辑。")
+
+            skill_feedback: str | None = None
             if context.mode == "planning" and resolved_path.name == "PLAN.yaml":
                 from blade_agent.host.orchestrator.tasks import (
                     _check_no_circular_refs,
                     validate_plan_yaml,
                 )
 
-                async def _rollback_plan_edit(message: str) -> ToolResult:
-                    try:
-                        with activation_scope(self._file_system, context.session_id):
-                            await self._file_system.write_file(str(resolved_path), current.content)
-                    except Exception as rollback_exc:
-                        return _json_error(f"{message}\n回滚失败: {rollback_exc}")
-                    return _json_error(f"{message}\n已回滚本次编辑。")
-
                 try:
                     data = yaml.safe_load(updated.content)
                 except yaml.YAMLError as exc:
-                    return await _rollback_plan_edit(
+                    return await _rollback_edit(
                         f"PLAN.yaml YAML 语法不合法: {exc}"
                     )
 
                 try:
                     _check_no_circular_refs(data)
                 except ValueError as exc:
-                    return await _rollback_plan_edit(str(exc))
+                    return await _rollback_edit(str(exc))
 
                 errors = validate_plan_yaml(data)
                 if errors:
-                    return await _rollback_plan_edit(
+                    return await _rollback_edit(
                         "PLAN.yaml 校验失败:\n- "
                         + "\n- ".join(errors)
                     )
+            elif _is_skill_md_path(resolved_path):
+                skill_feedback, error = _validate_skill_md(updated.content)
+                if error is not None:
+                    return await _rollback_edit(error)
 
+            output = f"已更新 {Path(result.path).name}。[checksum: {updated.checksum}]"
+            if skill_feedback is not None:
+                output = f"{output}\n\n{skill_feedback}"
             return ToolResult(
-                output=(
-                    f"已更新 {Path(result.path).name}。"
-                    f"[checksum: {updated.checksum}]"
-                ),
+                output=output,
                 metadata={
                     "path": result.path,
                     "checksum": updated.checksum,

@@ -216,9 +216,9 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
         history = self._session_manager.history_store(session_id)
         try:
             sync_builtin_skills(session_dir)
-            self._sync_template_skills(session_dir, template.skill_ids)
             if template.init_session is not None:
                 template.init_session(session_dir)
+            self._sync_template_skills(session_dir, template.skill_ids)
             if template.default_mode != ModeId.EXECUTING:
                 history.append(
                     {

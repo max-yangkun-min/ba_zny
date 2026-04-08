@@ -1,7 +1,8 @@
-import { getFileParts, getImageParts, getTextContent } from "../../lib/chat"
+import { extractTextAttachments, getFileParts, getImageParts, getTextContent } from "../../lib/chat"
 import type { ChatMessage } from "../../schemas/message"
 import { MarkdownContent } from "../markdown/MarkdownContent"
 import { MessageFileAttachmentList } from "./MessageFileAttachmentList"
+import { TextAttachmentPills } from "./TextAttachmentPills"
 import { MessageActions } from "./MessageActions"
 
 export type UserChatMessage = ChatMessage & { role: "user" }
@@ -23,7 +24,8 @@ export function UserMessageBubble({ message }: UserMessageProps) {
   const textContent = getTextContent(message.content)
   const fileParts = getFileParts(message.content)
   const imageParts = getImageParts(message.content)
-  const trimmedContent = textContent.trim()
+  const { cleanText, attachments: textAttachments } = extractTextAttachments(message.content)
+  const trimmedClean = cleanText.trim()
 
   return (
     <div className="flex justify-end">
@@ -41,17 +43,18 @@ export function UserMessageBubble({ message }: UserMessageProps) {
           </div>
         )}
         <MessageFileAttachmentList files={fileParts} />
-        {trimmedContent && (
+        <TextAttachmentPills attachments={textAttachments} />
+        {trimmedClean && (
           <div className="rounded-2xl border border-emerald-500/18 bg-emerald-950/55 px-4 py-2.5 text-sm leading-relaxed text-emerald-50/95 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
             <MarkdownContent
               className="prose prose-sm prose-invert max-w-none [&_li>p]:inline [&_p]:mb-3 [&_p:last-child]:mb-0"
               controls={{ code: true }}
             >
-              {textContent}
+              {cleanText}
             </MarkdownContent>
           </div>
         )}
-        {trimmedContent && (
+        {trimmedClean && (
           <MessageActions
             content={textContent}
             className="opacity-0 transition-opacity group-hover:opacity-100"

@@ -466,7 +466,7 @@ async def test_chat_orchestrator_preserves_template_extra_tools(
 
     session_manager = _RecordingSessionManager(tmp_path)
     session_manager.index._session_info.template_id = (
-        TemplateId.SKILL_EDITOR_EXTRACT_HISTORY.value
+        TemplateId.SKILL_EDITOR.value
     )
     prompt_builder = _RecordingPromptBuilder()
     orchestrator = ChatOrchestrator(
@@ -483,7 +483,7 @@ async def test_chat_orchestrator_preserves_template_extra_tools(
     assert orchestrator._tool_registry.subset_calls == []
     assert (
         prompt_builder.build_calls[0]["template"].id
-        == TemplateId.SKILL_EDITOR_EXTRACT_HISTORY
+        == TemplateId.SKILL_EDITOR
     )
 
 

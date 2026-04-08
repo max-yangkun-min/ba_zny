@@ -23,7 +23,7 @@ def test_prompt_builder_builds_prompt_in_fixed_order() -> None:
         md_path=Path("/tmp/remote-skill/SKILL.md"),
     )
     result = builder.build_prompt(
-        template=TEMPLATES[TemplateId.SKILL_EDITOR_EXTRACT_HISTORY],
+        template=TEMPLATES[TemplateId.SKILL_EDITOR],
         mode=MODES[ModeId.PLANNING],
         base_prompt="base",
         tools=[
@@ -42,7 +42,7 @@ def test_prompt_builder_builds_prompt_in_fixed_order() -> None:
 
     expected_system_parts = [
         "base",
-        TEMPLATES[TemplateId.SKILL_EDITOR_EXTRACT_HISTORY].prompt.strip(),
+        TEMPLATES[TemplateId.SKILL_EDITOR].prompt.strip(),
         MODES[ModeId.PLANNING].prompt.strip(),
         PromptBuilder.build_skills_prompt([skill]),
         "memory",
@@ -93,8 +93,8 @@ def test_planning_mode_constraint_references_read_file() -> None:
     assert "ExitPlanMode" in constraint
 
 
-def test_skill_editor_guidance_extract_from_history_mentions_session_tools() -> None:
-    guidance = TEMPLATES[TemplateId.SKILL_EDITOR_EXTRACT_HISTORY].prompt
+def test_skill_editor_guidance_mentions_session_tools() -> None:
+    guidance = TEMPLATES[TemplateId.SKILL_EDITOR].prompt
 
     assert "ListSessions" in guidance
     assert "GetSessionHistory" in guidance

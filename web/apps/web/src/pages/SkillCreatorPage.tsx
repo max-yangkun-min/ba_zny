@@ -33,6 +33,7 @@ import {
   PanelGroup,
   PanelResizeHandle,
 } from "react-resizable-panels"
+import { GlobalHeader } from "../components/layout/GlobalHeader"
 import { SkillCreatorPanel } from "../components/layout/SkillCreatorPanel"
 import { CenterPanel } from "../components/layout/CenterPanel"
 import { WorkspaceFilesPanel } from "../components/workspace/WorkspaceFilesPanel"
@@ -173,7 +174,30 @@ export function SkillCreatorPage() {
     sessionStore.setActiveSession(sessionId)
 
     if (shouldAutoStart) {
-      getSocket().send(sessionId, "开始", "executing")
+      const storageKey = `pending_files:${sessionId}`
+      const raw = sessionStorage.getItem(storageKey)
+      sessionStorage.removeItem(storageKey)
+
+      let message: MessageContent = "开始"
+      if (raw) {
+        try {
+          const fileNames = JSON.parse(raw) as string[]
+          if (fileNames.length > 0) {
+            const parts: MessageContentPart[] = [
+              { type: "text" as const, text: "开始" },
+              ...fileNames.map((name) => ({
+                type: "text" as const,
+                text: `[附件: ${name}] 已上传到工作区路径: ./${name}`,
+              })),
+            ]
+            message = parts
+          }
+        } catch {
+          // ignore parse error
+        }
+      }
+
+      getSocket().send(sessionId, message, "executing")
     }
   }, [sessionId])
 
@@ -289,6 +313,7 @@ export function SkillCreatorPage() {
 
   return (
     <div className="flex h-screen flex-col bg-[hsl(var(--background))]">
+      <GlobalHeader />
       <div className="min-h-0 flex-1">
         <PanelGroup direction="horizontal" className="h-full">
           <Panel defaultSize={18} minSize={16} collapsible>
