@@ -85,7 +85,7 @@ async def list_resources(
 @router.get("/api-registry/resources/{resource_id}")
 @router.get("/api/registry/resources/{resource_id}")
 async def get_resource(
-    resource_id: int,
+    resource_id: str,
     _user_id: str = Depends(get_current_user_id),
 ):
     return await _proxy(f"resources/{resource_id}")
