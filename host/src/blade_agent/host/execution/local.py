@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import shlex
 import shutil
 import sys
 import uuid
@@ -277,7 +278,7 @@ class LocalExecutionRuntime(ExecutionRuntime):
         container_runner = f"{container_session_dir}/.agent/runner/langchain_runner.py"
         container_request = f"{container_session_dir}/.agent/runner/{request_path.name}"
 
-        cmd = f"python3 {container_runner} {container_request}"
+        cmd = f"python3 {shlex.quote(container_runner)} {shlex.quote(container_request)}"
         logger.debug("Docker skill exec: sandbox_type=%s, cmd=%s", sandbox_type, cmd)
 
         exec_result = await sandbox.execute(
@@ -334,7 +335,8 @@ class LocalExecutionRuntime(ExecutionRuntime):
         """将 request JSON 写入 workspace，返回 (request_path, result_path)。"""
         request_dir = session_dir / ".agent" / "runner"
         request_dir.mkdir(parents=True, exist_ok=True)
-        request_path = request_dir / f"{skill_dir.name}-{uuid.uuid4().hex[:8]}.json"
+        safe_name = skill_dir.name.replace(" ", "_")
+        request_path = request_dir / f"{safe_name}-{uuid.uuid4().hex[:8]}.json"
         request_path.write_text(
             json.dumps(
                 {

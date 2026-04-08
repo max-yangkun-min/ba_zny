@@ -268,16 +268,32 @@ class DockerSandboxProvider:
                 try:
                     await _to_thread(container.remove, force=True)
                 except Exception as exc:
-                    # 移除失败：保留 _containers/_container_ids/_deps_installed
-                    # 中的条目不变，避免旧容器变成未跟踪的幽灵容器。
-                    # reap_orphans 根据 label 扫描兜底回收。
-                    logger.warning(
-                        "移除不健康容器 %s 失败，保留跟踪状态: %s",
-                        old_id, exc,
-                    )
-                    raise SandboxError(
-                        f"容器 {old_id} 不健康且无法移除，sandbox_type={sandbox_type}"
-                    ) from exc
+                    import docker.errors
+
+                    if not isinstance(exc, docker.errors.NotFound):
+                        # 移除失败（非 NotFound）：保留跟踪状态，
+                        # 避免旧容器变成未跟踪的幽灵容器。
+                        # reap_orphans 根据 label 扫描兜底回收。
+                        logger.warning(
+                            "移除不健康容器 %s 失败，保留跟踪状态: %s",
+                            old_id, exc,
+                        )
+                        raise SandboxError(
+                            f"容器 {old_id} 不健康且无法移除，sandbox_type={sandbox_type}"
+                        ) from exc
+                    # NotFound → 容器已不存在，视为移除成功
+                    logger.debug("容器 %s 已不存在 (NotFound)，继续重建", old_id)
+
+                # 旧容器已移除，先清除跟踪状态再创建新容器。
+                # 这样即使 _create_container 失败，下次重试时
+                # _containers 中不会残留已删除的容器引用。
+                self._containers.pop(sandbox_type, None)
+                self._container_ids.pop(sandbox_type, None)
+                self._image_digests.pop(sandbox_type, None)
+                self._deps_installed = {
+                    entry for entry in self._deps_installed
+                    if entry[2] != sandbox_type
+                }
 
             container = await self._create_container(sandbox_type)
             self._containers[sandbox_type] = container
