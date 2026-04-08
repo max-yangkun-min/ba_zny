@@ -9,6 +9,7 @@ dependencies = [
     "blade-agent-tui",
     "blade-agent-server",
     "ecdsa>=0.19.1",
+    "pillow>=11.0.0",
 ]
 
 [tool.uv.sources]
