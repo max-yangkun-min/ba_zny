@@ -5,29 +5,24 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import time
 from dataclasses import dataclass, field
 from functools import partial
-from pathlib import Path
 from typing import Any
 
 from textual import on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 
-from blade_agent.host import Engine, EngineConfig
-from blade_agent.host.projections import PatchEnvelope, ProjectionBuilder, TurnProjection
+from blade_agent.host import Engine
+from blade_agent.host.projections import PatchEnvelope, TurnProjection
 
 from .commands import COMMANDS
 from .event_bridge import (
     ControlEvent,
     LoopColorMap,
     ProjectionEvent,
-    TextualEventBridge,
-    display_tool_name,
 )
-from .event_logger import EventFileLogger, MultiEventHandler
 from .widgets.chat_view import ChatView
 from .widgets.ask_user import AskUserQuestionWidget
 from .widgets.messages import (
@@ -40,12 +35,6 @@ from .widgets.messages import (
 )
 from .widgets.prompt_input import PromptInput
 from .widgets.status_bar import StatusBar
-
-
-def _fmt_ms(ms: int) -> str:
-    if ms < 1000:
-        return f"{ms}ms"
-    return f"{ms / 1000:.1f}s"
 
 
 @dataclass
@@ -810,206 +799,3 @@ class AgentApp(App):
 
 
 # ---- Single-shot mode (no TUI) ----
-
-
-class _StdoutDisplay:
-    """Minimal event handler for single-shot mode: streams text to stdout."""
-
-    def __init__(self, verbose: bool = False) -> None:
-        self.verbose = verbose
-        self._has_streamed = False
-        self._projection_builder = ProjectionBuilder(display_tool_name)
-        self._thinking_by_turn: dict[str, str] = {}
-        self._text_by_turn: dict[str, str] = {}
-        self._seen_tool_calls: set[str] = set()
-        self._seen_tool_results: set[str] = set()
-
-    def on_event(self, event: Any) -> None:
-        import sys
-        if event.type == "system:error":
-            print(f"  [ERROR] {event.payload.get('message', '')}")
-            return
-
-        projection = self._projection_builder.on_event(event)
-        if projection is None:
-            return
-
-        if isinstance(projection, PatchEnvelope):
-            turn_payload = projection.data.get("turn")
-            if not isinstance(turn_payload, dict):
-                return
-            turn = TurnProjection.model_validate(turn_payload)
-        else:
-            turn = projection
-
-        if turn.role == "system":
-            for block in turn.blocks:
-                if block.type != "system_notification" or not isinstance(block.content, dict):
-                    continue
-                title = str(block.content.get("title") or block.content.get("notification_type") or "system")
-                detail = block.content.get("detail")
-                print(title if detail in (None, "") else f"{title}: {detail}")
-            return
-
-        thinking = "".join(
-            str(block.content) for block in turn.blocks if block.type == "thinking"
-        )
-        text = "".join(str(block.content) for block in turn.blocks if block.type == "text")
-
-        previous_thinking = self._thinking_by_turn.get(turn.turn_id, "")
-        if self.verbose and thinking.startswith(previous_thinking):
-            delta_thinking = thinking[len(previous_thinking) :]
-            if delta_thinking:
-                sys.stdout.write(f"\033[2m{delta_thinking}\033[0m")
-                sys.stdout.flush()
-
-        previous_text = self._text_by_turn.get(turn.turn_id, "")
-        delta_text = text[len(previous_text) :] if text.startswith(previous_text) else text
-        if delta_text:
-            sys.stdout.write(delta_text)
-            sys.stdout.flush()
-            self._has_streamed = True
-
-        for tool_call in turn.tool_calls:
-            if tool_call.id not in self._seen_tool_calls:
-                self._seen_tool_calls.add(tool_call.id)
-                print(f"\n  [tool] {tool_call.display_name or tool_call.tool_name}...")
-            if tool_call.result and tool_call.id not in self._seen_tool_results:
-                self._seen_tool_results.add(tool_call.id)
-                result = tool_call.result if self.verbose else tool_call.result[:80]
-                print(f"  [tool] -> {result}")
-
-        self._thinking_by_turn[turn.turn_id] = thinking
-        self._text_by_turn[turn.turn_id] = text
-        if turn.status != "streaming":
-            if self._has_streamed:
-                sys.stdout.write("\n")
-                sys.stdout.flush()
-            self._thinking_by_turn.pop(turn.turn_id, None)
-            self._text_by_turn.pop(turn.turn_id, None)
-
-    @property
-    def has_streamed_text(self) -> bool:
-        return self._has_streamed
-
-
-async def _run_once(
-    engine: Engine, prompt_arg: str, display: _StdoutDisplay | None = None
-) -> None:
-    """Run a single prompt in non-interactive mode."""
-    p = Path(prompt_arg)
-    message = p.read_text(encoding="utf-8").strip() if p.is_file() else prompt_arg
-
-    session_id = engine.create_session(intent=message[:60])
-    print(f"> {message[:120]}{'...' if len(message) > 120 else ''}\n")
-
-    response = await engine.chat(session_id, message)
-    pending_title = engine.take_pending_session_title(session_id)
-    # Print fallback only when no text was streamed (e.g. hook-deny paths)
-    if pending_title:
-        try:
-            await engine.finalize_pending_session_title(session_id, pending_title)
-        except Exception:
-            logging.exception("Session title generation failed")
-    pending_memory = engine.take_pending_memory_extraction(session_id)
-    if pending_memory:
-        try:
-            await engine.finalize_pending_memory_extraction(session_id, pending_memory)
-        except Exception:
-            logging.exception("Memory extraction failed")
-    if response and (display is None or not display.has_streamed_text):
-        print(f"\n{response}")
-
-
-# ---- Entry point ----
-
-
-def main() -> None:
-    """Entry point for python -m blade_agent.tui."""
-    import argparse
-
-    parser = argparse.ArgumentParser(description="Agent CLI")
-    parser.add_argument(
-        "--workspace", default="./workspace", help="Workspace directory"
-    )
-    parser.add_argument(
-        "--skills", default="./agent_env/skills", help="Skills directory"
-    )
-    parser.add_argument(
-        "--model", default=None, help="LLM model name (default: MODEL_ID from .env)"
-    )
-    parser.add_argument(
-        "--prompt",
-        default=None,
-        help="Run a single prompt (file path or string) then exit",
-    )
-    parser.add_argument("--debug", action="store_true", help="Enable debug logging")
-    parser.add_argument(
-        "--verbose",
-        "-v",
-        action="store_true",
-        help="Verbose output: full tool args/results, token usage, timing",
-    )
-    args = parser.parse_args()
-
-    verbose = args.verbose or os.environ.get("AGENT_VERBOSE", "").lower() in (
-        "1",
-        "true",
-        "yes",
-    )
-
-    # Configure logging: in TUI mode, redirect to file to avoid polluting Textual;
-    # in single-shot mode, log to stderr as usual.
-    if args.prompt:
-        logging.basicConfig(
-            level=logging.DEBUG if args.debug else logging.WARNING,
-            format="%(name)s %(levelname)s: %(message)s",
-        )
-    else:
-        # TUI mode: log to file so warnings don't appear in Textual's display
-        log_path = Path("logs/agent.log")
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        logging.basicConfig(
-            level=logging.DEBUG if args.debug else logging.WARNING,
-            format="%(asctime)s %(name)s %(levelname)s: %(message)s",
-            filename=str(log_path),
-            filemode="w",
-        )
-
-    config = EngineConfig(**{"model": args.model} if args.model else {})
-
-    if args.prompt:
-        # Single-shot mode: no TUI, just run and print
-        import asyncio
-
-        display = _StdoutDisplay(verbose=verbose)
-        if os.environ.get("AGENT_EVENT_LOG"):
-            handler: Any = MultiEventHandler(display, EventFileLogger())
-        else:
-            handler = display
-        engine = Engine(
-            skills_path=Path(args.skills),
-            workspace_path=Path(args.workspace),
-            config=config,
-            event_handler=handler,
-        )
-        asyncio.run(_run_once(engine, args.prompt, display=display))
-    else:
-        # Interactive TUI mode
-        engine = Engine(
-            skills_path=Path(args.skills),
-            workspace_path=Path(args.workspace),
-            config=config,
-        )
-
-        app = AgentApp(engine=engine, verbose=verbose)
-
-        # Create event bridge and wire it up
-        event_bridge = TextualEventBridge(app)
-        if os.environ.get("AGENT_EVENT_LOG"):
-            handler: Any = MultiEventHandler(event_bridge, EventFileLogger())
-        else:
-            handler = event_bridge
-        engine.set_event_handler(handler)
-
-        app.run()

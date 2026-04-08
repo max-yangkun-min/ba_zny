@@ -1,12 +1,12 @@
 import { create } from "zustand"
 import * as sessionsApi from "../api/sessions"
 import type { AskUserAnswerData } from "../components/chat/AskUserQuestionBlock"
-import type { TurnProjection } from "../schemas/projection"
-import type { SessionInfo, SessionStatus } from "../schemas/session"
+import type { ContentBlock, TurnProjection } from "../schemas/projection"
+import type { ModeId, SessionInfo, SessionStatus } from "../schemas/session"
 import { setChatStoreSessionAccessor, useChatStore } from "./chat-store"
 import { useTaskStore } from "./task-store"
 
-export type SessionMode = "planning" | "executing"
+export type SessionMode = ModeId
 const DEFAULT_SESSION_MODE: SessionMode = "executing"
 
 type QueryClientLike = {
@@ -54,6 +54,20 @@ function invalidateHomeSidebarSessions() {
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function extractModeFromBlocks(blocks: ContentBlock[]): SessionMode | null {
+  const modeBlock = blocks.find((block) => block.type === "mode_change")
+  if (
+    modeBlock &&
+    isPlainRecord(modeBlock.content) &&
+    (modeBlock.content.to === "planning" || modeBlock.content.to === "executing")
+  ) {
+    return modeBlock.content.to
+  }
+  if (blocks.some((block) => block.type === "planning_enter")) return "planning"
+  if (blocks.some((block) => block.type === "planning_exit")) return "executing"
+  return null
 }
 
 function toSelectionMap(value: unknown): Record<number, number[]> {
@@ -159,8 +173,10 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       useChatStore.getState().setAskAnswers(id, extractAskAnswers(turns))
       let inferredMode: SessionMode = DEFAULT_SESSION_MODE
       for (const turn of turns) {
-        if (turn.blocks.some((block) => block.type === "planning_enter")) inferredMode = "planning"
-        else if (turn.blocks.some((block) => block.type === "planning_exit")) inferredMode = "executing"
+        const nextMode = extractModeFromBlocks(turn.blocks)
+        if (nextMode) {
+          inferredMode = nextMode
+        }
       }
       set((state) => {
         if (state.modes[id] == null) {

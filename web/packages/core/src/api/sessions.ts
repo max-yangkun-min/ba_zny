@@ -1,6 +1,6 @@
 import type { BackgroundTask } from "../schemas/background"
 import type { TurnProjection } from "../schemas/projection"
-import type { SessionInfo } from "../schemas/session"
+import type { SessionInfo, TemplateId } from "../schemas/session"
 import type { Task } from "../schemas/task"
 import { apiFetch, getBaseUrl } from "./client"
 import { useAuthStore } from "../stores/auth-store"
@@ -23,30 +23,30 @@ export interface PaginatedSessionsResult {
 interface ListSessionsPageParams {
   limit: number
   offset: number
-  entry_type_prefix?: string
+  template_id_prefix?: string
 }
 
 async function fetchSessionsPage({
   limit,
   offset,
-  entry_type_prefix,
+  template_id_prefix,
 }: ListSessionsPageParams): Promise<PaginatedSessionsResult> {
   const searchParams = new URLSearchParams()
   searchParams.set("limit", String(limit))
   searchParams.set("offset", String(offset))
-  if (entry_type_prefix) {
-    searchParams.set("entry_type_prefix", entry_type_prefix)
+  if (template_id_prefix) {
+    searchParams.set("template_id_prefix", template_id_prefix)
   }
   return apiFetch(`/api/sessions?${searchParams.toString()}`)
 }
 
-export async function listSessions(entry_type_prefix?: string): Promise<SessionInfo[]> {
+export async function listSessions(template_id_prefix?: string): Promise<SessionInfo[]> {
   const pageSize = 100
   const sessions: SessionInfo[] = []
   let offset = 0
 
   while (true) {
-    const page = await fetchSessionsPage({ limit: pageSize, offset, entry_type_prefix })
+    const page = await fetchSessionsPage({ limit: pageSize, offset, template_id_prefix })
     sessions.push(...page.items)
 
     if (sessions.length >= page.total || page.items.length === 0) {
@@ -76,11 +76,11 @@ export async function listSessionsWithSkillData(): Promise<SkillDevSession[]> {
 
 export async function createSession(
   intent?: string,
-  entry_type?: string,
+  template_id?: TemplateId,
 ): Promise<{ session_id: string }> {
   return apiFetch("/api/sessions", {
     method: "POST",
-    body: JSON.stringify({ intent: intent ?? "", entry_type }),
+    body: JSON.stringify({ intent: intent ?? "", template_id }),
   })
 }
 

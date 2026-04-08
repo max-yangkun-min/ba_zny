@@ -160,7 +160,10 @@ git config core.hooksPath .githooks
 - **Namespace packages**: `blade_agent/` 目录下无 `__init__.py`，各模块路径如 `core/src/blade_agent/core/`
 - **环境变量**: `.env` 从项目根目录加载
 - **Build backend**: Hatchling
+- **SessionTemplate / ModeSpec**: session 创建后持久化 `template_id`，mode 切换统一写入 `mode_change` 历史事件
+- **历史兼容**: 旧 `planning_enter/planning_exit` 与旧 SQLite `entry_type` 数据会在读取/迁移时兼容处理
 - **前端代码风格**: Biome (line width 100, double quotes, no semicolons)
+- **Python 文件行数**: CI 强制检查 `core/src/ host/src/ server/src/ tui/src/ tests/` 下单文件不超过 900 行
 - **Git 工作流**: 禁止直接推送 main，必须通过 PR
 
 ## 环境变量

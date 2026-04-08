@@ -17,6 +17,7 @@ Thumbs.db
 
 # === 本地数据 ===
 /workspace
+tmp_e2e_debug*/
 web/workspace/
 web/pnpm-*.tgz
 .context/

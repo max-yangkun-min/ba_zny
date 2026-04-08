@@ -225,14 +225,18 @@ class ProjectionTurnWidget(Markdown):
             text = "\n\n".join(_content_to_text(block.content) for block in projection.blocks)
             return f"> {text}".strip()
 
-        if projection.blocks and projection.blocks[0].type == "planning_enter":
-            return "--- 进入规划模式 ---"
-        if projection.blocks and projection.blocks[0].type == "planning_exit":
-            return "--- 规划完成 ---"
-        if projection.blocks and projection.blocks[0].type == "plan_status":
-            return _content_to_text(projection.blocks[0].content)
-        if projection.blocks and projection.blocks[0].type == "system_notification":
-            return _content_to_text(projection.blocks[0].content)
+        if projection.blocks:
+            first_block = projection.blocks[0]
+            if first_block.type == "mode_change":
+                return _render_mode_change(first_block.content)
+            if first_block.type == "planning_enter":
+                return "--- 进入规划模式 ---"
+            if first_block.type == "planning_exit":
+                return "--- 规划完成 ---"
+            if first_block.type == "plan_status":
+                return _content_to_text(first_block.content)
+            if first_block.type == "system_notification":
+                return _content_to_text(first_block.content)
 
         sections: list[str] = []
         for block in projection.blocks:
@@ -282,3 +286,18 @@ def _content_to_text(content: object) -> str:
     if isinstance(content, dict):
         return json.dumps(content, ensure_ascii=False, indent=2)
     return str(content)
+
+
+def _render_mode_change(content: object) -> str:
+    if not isinstance(content, dict):
+        return "--- 模式已切换 ---"
+
+    previous = content.get("from")
+    target = content.get("to")
+    if target == "planning":
+        return "--- 进入规划模式 ---"
+    if previous == "planning":
+        return "--- 规划完成 ---"
+    if isinstance(previous, str) and isinstance(target, str) and previous and target:
+        return f"--- 模式切换：{previous} -> {target} ---"
+    return "--- 模式已切换 ---"

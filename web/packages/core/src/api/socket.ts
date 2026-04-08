@@ -1,7 +1,7 @@
 import { type Socket, io } from "socket.io-client"
 import { contentPreview } from "../lib/chat"
 import type { MessageContent } from "../schemas/message"
-import type { PatchEnvelope, TurnProjection } from "../schemas/projection"
+import type { ContentBlock, PatchEnvelope, TurnProjection } from "../schemas/projection"
 import { useAuthStore } from "../stores/auth-store"
 import { useBackgroundStore } from "../stores/background-store"
 import { useCardStateStore } from "../stores/card-state-store"
@@ -91,6 +91,16 @@ function notifyWorkspaceFilesChanged(sessionId: string, filePath?: string) {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null
+}
+
+function extractModeFromBlocks(blocks: ContentBlock[]): string | null {
+  const modeBlock = blocks.find((block) => block.type === "mode_change")
+  if (modeBlock && isRecord(modeBlock.content) && typeof modeBlock.content.to === "string") {
+    return modeBlock.content.to
+  }
+  if (blocks.some((block) => block.type === "planning_enter")) return "planning"
+  if (blocks.some((block) => block.type === "planning_exit")) return "executing"
+  return null
 }
 
 function normalizeSocketUrl(backendUrl: string) {
@@ -197,10 +207,9 @@ class AgentSocket {
 
     const applyTurn = (sessionId: string, turn: TurnProjection) => {
       useChatStore.getState().upsertTurn(sessionId, turn)
-      if (turn.blocks.some((block) => block.type === "planning_enter")) {
-        useSessionStore.getState().setMode(sessionId, "planning")
-      } else if (turn.blocks.some((block) => block.type === "planning_exit")) {
-        useSessionStore.getState().setMode(sessionId, "executing")
+      const mode = extractModeFromBlocks(turn.blocks)
+      if (mode === "planning" || mode === "executing") {
+        useSessionStore.getState().setMode(sessionId, mode)
       }
       this._applyProjectionSideEffects(sessionId, turn)
     }
@@ -220,10 +229,9 @@ class AgentSocket {
       }
       const turn = data.data.turn
       if (!turn) return
-      if (turn.blocks.some((block) => block.type === "planning_enter")) {
-        useSessionStore.getState().setMode(sessionId, "planning")
-      } else if (turn.blocks.some((block) => block.type === "planning_exit")) {
-        useSessionStore.getState().setMode(sessionId, "executing")
+      const mode = extractModeFromBlocks(turn.blocks)
+      if (mode === "planning" || mode === "executing") {
+        useSessionStore.getState().setMode(sessionId, mode)
       }
       this._applyProjectionSideEffects(sessionId, turn)
     })

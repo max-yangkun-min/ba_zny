@@ -29,6 +29,7 @@ jobs:
           filters: |
             python:
               - 'core/**'
+              - 'host/**'
               - 'server/**'
               - 'tui/**'
               - 'tests/**'
@@ -54,7 +55,23 @@ jobs:
         run: uv sync --group dev
 
       - name: Ruff lint
-        run: uv run ruff check core/src/ tui/src/ server/src/ tests/
+        run: uv run ruff check core/src/ host/src/ tui/src/ server/src/ tests/
+
+      - name: Check Python file line limits
+        run: |
+          MAX_LINES=900
+          FAILED=0
+          for f in $(find core/src/ host/src/ server/src/ tui/src/ tests/ -name "*.py"); do
+            LINES=$(wc -l < "$f")
+            if [ "$LINES" -gt "$MAX_LINES" ]; then
+              echo "::error file=$f::$f has $LINES lines (max $MAX_LINES)"
+              FAILED=1
+            fi
+          done
+          if [ "$FAILED" -eq 1 ]; then
+            echo "::error::Some Python files exceed the $MAX_LINES line limit"
+            exit 1
+          fi
 
       - name: Pyright type check
         run: uv run pyright core/src/ server/src/ tui/src/

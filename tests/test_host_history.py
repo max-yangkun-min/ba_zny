@@ -164,6 +164,72 @@ def test_context_builder_filters_compressed_planning_messages(tmp_path: Path) ->
     ]
 
 
+def test_context_builder_filters_compressed_mode_change_planning_messages(tmp_path: Path) -> None:
+    store = JsonlHistoryStore(tmp_path / "session")
+    store.append(
+        {
+            "kind": "mode_change",
+            "data": {"from": "executing", "to": "planning"},
+        }
+    )
+    _append_message(store, "user", "plan this")
+    _append_message(store, "assistant", "draft plan")
+    store.append(
+        {
+            "kind": "mode_change",
+            "data": {"from": "planning", "to": "executing"},
+        }
+    )
+    store.append(
+        {
+            "kind": "planning_summary",
+            "message": {"role": "user", "content": "<planning-summary>summary</planning-summary>"},
+        }
+    )
+    _append_message(store, "assistant", "after planning")
+
+    context = ContextBuilder(store).build_llm_context(branch_tip=store.active_branch)
+
+    assert [message["content"] for message in context] == [
+        "<planning-summary>summary</planning-summary>",
+        "after planning",
+    ]
+
+
+def test_context_builder_filters_compressed_mode_change_planning_messages_when_summary_precedes_exit(
+    tmp_path: Path,
+) -> None:
+    store = JsonlHistoryStore(tmp_path / "session")
+    store.append(
+        {
+            "kind": "mode_change",
+            "data": {"from": "executing", "to": "planning"},
+        }
+    )
+    _append_message(store, "user", "plan this")
+    _append_message(store, "assistant", "draft plan")
+    store.append(
+        {
+            "kind": "planning_summary",
+            "message": {"role": "user", "content": "<planning-summary>summary</planning-summary>"},
+        }
+    )
+    store.append(
+        {
+            "kind": "mode_change",
+            "data": {"from": "planning", "to": "executing"},
+        }
+    )
+    _append_message(store, "assistant", "after planning")
+
+    context = ContextBuilder(store).build_llm_context(branch_tip=store.active_branch)
+
+    assert [message["content"] for message in context] == [
+        "<planning-summary>summary</planning-summary>",
+        "after planning",
+    ]
+
+
 def test_context_builder_scan_markers_reads_externalized_messages(tmp_path: Path) -> None:
     store = JsonlHistoryStore(tmp_path / "session")
     long_text = "x" * (11 * 1024) + "<remote-skills-searched>"

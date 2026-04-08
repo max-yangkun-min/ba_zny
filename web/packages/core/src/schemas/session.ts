@@ -5,13 +5,26 @@ export const SessionStatus = type(
 )
 export type SessionStatus = typeof SessionStatus.infer
 
+export type TemplateId =
+  | "default"
+  | "skill_editor_import_deliverables"
+  | "skill_editor_import_document"
+  | "skill_editor_extract_history"
+  | "skill_editor_create_scratch"
+
+export type SkillEditorTemplateId = Exclude<TemplateId, "default">
+
+export type ModeId = "planning" | "executing"
+
 export const SessionInfo = type({
   id: "string",
   intent: "string",
   status: SessionStatus,
   created_at: "string",
   updated_at: "string",
-  "entry_type?": "string | null",
+  "template_id?": "string | null",
   "plan_summary?": "string | null",
 })
-export type SessionInfo = typeof SessionInfo.infer
+export type SessionInfo = Omit<typeof SessionInfo.infer, "template_id"> & {
+  template_id?: TemplateId | null
+}

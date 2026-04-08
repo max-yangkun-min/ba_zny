@@ -1,38 +1,6 @@
 from __future__ import annotations
 
-from blade_agent.core.runtime.types import ToolSpec
-from blade_agent.host.sessions import JsonlHistoryStore, ModeManager, ModePolicy
-
-
-class FakeRegistry:
-    def list_tools(self) -> list[ToolSpec]:
-        return [
-            ToolSpec(name="bash:exec", display_name="", description="", parameters={}),
-            ToolSpec(name="file_ops:Read", display_name="", description="", parameters={}),
-            ToolSpec(name="file_ops:Write", display_name="", description="", parameters={}),
-            ToolSpec(name="file_ops:Ls", display_name="", description="", parameters={}),
-            ToolSpec(name="skill:SearchSkills", display_name="", description="", parameters={}),
-            ToolSpec(name="skill:GetSkillContent", display_name="", description="", parameters={}),
-            ToolSpec(name="skill:RunSkillTool", display_name="", description="", parameters={}),
-            ToolSpec(name="builtin:AskUserQuestion", display_name="", description="", parameters={}),
-            ToolSpec(name="ExitPlanMode", display_name="", description="", parameters={}),
-        ]
-
-
-class FakeResolvingRegistry:
-    def list_runtime_names(self) -> list[str]:
-        return [
-            "builtin:AskUserQuestion",
-            "builtin:ExitPlanMode",
-            "skill:SearchSkills",
-        ]
-
-    def resolve_from_llm(self, llm_tool_name: str) -> str | None:
-        mapping = {
-            "AskUserQuestion": "builtin:AskUserQuestion",
-            "ExitPlanMode": "builtin:ExitPlanMode",
-        }
-        return mapping.get(llm_tool_name)
+from blade_agent.host.sessions import JsonlHistoryStore, ModeId, ModeManager
 
 
 def test_mode_manager_infers_planning_and_executing(tmp_path):
@@ -48,13 +16,23 @@ def test_mode_manager_infers_planning_and_executing(tmp_path):
     assert manager.get_mode(store) == "executing"
 
 
-def test_mode_manager_default_policies_pause_on_expected_tools() -> None:
+def test_mode_manager_prefers_latest_mode_change_in_mixed_history(tmp_path) -> None:
+    store = JsonlHistoryStore(tmp_path / "session")
     manager = ModeManager()
 
-    planning = manager.get_policy("planning")
-    executing = manager.get_policy("executing")
+    store.append({"kind": "planning_enter"})
+    store.append({"kind": "mode_change", "data": {"from": "planning", "to": "executing"}})
+    store.append({"kind": "planning_enter"})
 
-    assert planning.allowed_tools == {
+    assert manager.get_mode(store) == "planning"
+
+
+def test_mode_manager_returns_planning_spec() -> None:
+    manager = ModeManager()
+    planning = manager.get_spec(ModeId.PLANNING)
+
+    assert planning.id == ModeId.PLANNING
+    assert planning.tool_filter.include_names == {
         "builtin:AskUserQuestion",
         "builtin:ExitPlanMode",
         "file_ops:Read",
@@ -64,50 +42,18 @@ def test_mode_manager_default_policies_pause_on_expected_tools() -> None:
         "skill:SearchSkills",
         "skill:GetSkillContent",
     }
-    assert planning.pause_on_tools == {"AskUserQuestion", "ExitPlanMode"}
-    assert executing.pause_on_tools == {"AskUserQuestion"}
-
-
-def test_mode_manager_resolves_policy_to_loop_params() -> None:
-    manager = ModeManager(
-        policies={
-            "custom": ModePolicy(
-                allowed_providers={"skill", "builtin"},
-                disallowed_tools={"skill:SearchSkills"},
-                pause_on_tools={"ExitPlanMode"},
-                max_turns=7,
-                require_exit_tool=True,
-            )
-        }
-    )
-
-    params = manager.resolve_loop_params(manager.get_policy("custom"), FakeRegistry())
-
-    assert params["allowed_tools"] == {
+    assert planning.pause_on_tools == {
         "builtin:AskUserQuestion",
-        "skill:GetSkillContent",
-        "skill:RunSkillTool",
-        "ExitPlanMode",
+        "builtin:ExitPlanMode",
     }
-    assert params["pause_on_tools"] == {"ExitPlanMode"}
-    assert params["max_turns"] == 7
-    assert params["require_exit_tool"] is True
+    assert planning.max_turns == 100
 
 
-def test_mode_manager_resolves_pause_tools_to_runtime_names() -> None:
+def test_mode_manager_returns_executing_spec() -> None:
     manager = ModeManager()
+    executing = manager.get_spec("executing")
 
-    params = manager.resolve_loop_params(
-        manager.get_policy("planning"),
-        FakeResolvingRegistry(),
-    )
-
-    assert params["allowed_tools"] == {
-        "builtin:AskUserQuestion",
-        "builtin:ExitPlanMode",
-        "skill:SearchSkills",
-    }
-    assert params["pause_on_tools"] == {
-        "builtin:AskUserQuestion",
-        "builtin:ExitPlanMode",
-    }
+    assert executing.id == ModeId.EXECUTING
+    assert executing.tool_filter.include_names is None
+    assert executing.pause_on_tools == {"builtin:AskUserQuestion"}
+    assert executing.max_turns == 100

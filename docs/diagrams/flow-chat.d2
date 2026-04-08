@@ -113,8 +113,8 @@ frontend -> server: "chat:send\n(WebSocket)" {style.stroke: "#333"}
 server -> engine: chat() {style.stroke: "#333"}
 engine -> orch: _run_chat() {style.stroke: "#333"}
 
-orch -> mode_mgr: "get_mode()\n+ get_policy()" {style.stroke: "#8b5cf6"}
-orch -> prompt_b: "build()\n8 层 prompt" {style.stroke: "#f59e0b"}
+orch -> mode_mgr: "get_mode()\n+ get_spec()" {style.stroke: "#8b5cf6"}
+orch -> prompt_b: "build_prompt()\n固定顺序 prompt" {style.stroke: "#f59e0b"}
 orch -> ctx: "build_llm_context()\n规划段压缩" {style.stroke: "#8b5cf6"}
 
 orch -> loop: "调用 agent_loop\n(tools, prompt, history)" {style.stroke: "#22c55e"; style.stroke-width: 2}

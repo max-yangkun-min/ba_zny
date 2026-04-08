@@ -17,6 +17,7 @@ _PAUSE_TOOL_NAMES = frozenset({"AskUserQuestion", "ExitPlanMode"})
 _VISIBLE_HISTORY_KINDS = frozenset(
     {
         "message",
+        "mode_change",
         "planning_enter",
         "planning_exit",
         "plan_status",
@@ -119,10 +120,16 @@ class ProjectionBuilder:
             self._last_turn_ids[loop_id] = turn_id
             return state.snapshot(sequence=self._next_sequence(), status="streaming")
 
-        if event_type == "planning:enter":
-            return self._emit_marker("planning_enter", loop_id, event.timestamp)
-        if event_type == "planning:exit":
-            return self._emit_marker("planning_exit", loop_id, event.timestamp)
+        if event_type == "mode:change":
+            return self._emit_marker(
+                "mode_change",
+                loop_id,
+                event.timestamp,
+                content=self._mode_change_content(
+                    payload.get("from_mode"),
+                    payload.get("to_mode"),
+                ),
+            )
         if event_type == "plan:status:update":
             statuses = payload.get("statuses")
             if not isinstance(statuses, dict):
@@ -325,7 +332,8 @@ class ProjectionBuilder:
                     self._history_marker(
                         turn_id=str(entry.get("id") or self._next_turn_id("planning_enter")),
                         loop_id=str(entry.get("loop_name") or "root"),
-                        block_type="planning_enter",
+                        block_type="mode_change",
+                        content={"from": "executing", "to": "planning"},
                     )
                 )
                 continue
@@ -335,7 +343,24 @@ class ProjectionBuilder:
                     self._history_marker(
                         turn_id=str(entry.get("id") or self._next_turn_id("planning_exit")),
                         loop_id=str(entry.get("loop_name") or "root"),
-                        block_type="planning_exit",
+                        block_type="mode_change",
+                        content={"from": "planning", "to": "executing"},
+                    )
+                )
+                continue
+
+            if kind == "mode_change":
+                data = entry.get("data")
+                projections.append(
+                    self._history_marker(
+                        turn_id=str(entry.get("id") or self._next_turn_id("mode_change")),
+                        loop_id=str(entry.get("loop_name") or "root"),
+                        block_type="mode_change",
+                        content=(
+                            self._mode_change_content(data.get("from"), data.get("to"))
+                            if isinstance(data, dict)
+                            else {}
+                        ),
                     )
                 )
                 continue
@@ -724,6 +749,15 @@ class ProjectionBuilder:
             usage=None,
             duration_ms=0,
         )
+
+    @staticmethod
+    def _mode_change_content(from_mode: Any, to_mode: Any) -> dict[str, str]:
+        content: dict[str, str] = {}
+        if from_mode not in (None, ""):
+            content["from"] = str(from_mode)
+        if to_mode not in (None, ""):
+            content["to"] = str(to_mode)
+        return content
 
     def _sync_patch(self, state: _TurnState) -> PatchEnvelope:
         sequence = self._next_sequence()

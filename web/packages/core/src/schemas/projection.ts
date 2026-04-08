@@ -5,6 +5,7 @@ export interface ContentBlock {
     | "tool_use"
     | "tool_result"
     | "system_notification"
+    | "mode_change"
     | "planning_enter"
     | "planning_exit"
     | "plan_status"

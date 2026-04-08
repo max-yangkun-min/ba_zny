@@ -20,6 +20,7 @@ from .tool_host import (
     ApprovalResult,
     ToolApproval,
     ToolProvider,
+    ToolRegistry,
 )
 
 __all__ = [
@@ -41,5 +42,6 @@ __all__ = [
     "TracingProvider",
     "ToolApproval",
     "ToolProvider",
+    "ToolRegistry",
     "WriteResult",
 ]

@@ -1,4 +1,4 @@
-import { type SessionInfo, sessionsApi, useSessionStore } from "@agent/core"
+import { type SessionInfo, type SkillEditorTemplateId, sessionsApi, useSessionStore } from "@agent/core"
 import { useQuery } from "@tanstack/react-query"
 import {
   ArrowRight,
@@ -13,14 +13,8 @@ import {
 import { useState } from "react"
 import { useLocation } from "wouter"
 
-type SkillEditorEntryType =
-  | "skill_editor:import_deliverables"
-  | "skill_editor:import_document"
-  | "skill_editor:extract_from_history"
-  | "skill_editor:create_from_scratch"
-
 interface EntryCard {
-  entryType: SkillEditorEntryType
+  templateId: SkillEditorTemplateId
   title: string
   description: string
   tip: string
@@ -44,7 +38,7 @@ interface DevelopingSkillItem {
 
 const ENTRY_CARDS: EntryCard[] = [
   {
-    entryType: "skill_editor:import_deliverables",
+    templateId: "skill_editor_import_deliverables",
     title: "从业务成果导入",
     description: "上传上次的工作文件，AI 帮你复盘并整理成可复用的流程",
     tip: "把上个月报销用的 Excel 和发票传上来，AI 帮你梳理出完整的报销流程，下个月直接复用",
@@ -59,7 +53,7 @@ const ENTRY_CARDS: EntryCard[] = [
     },
   },
   {
-    entryType: "skill_editor:import_document",
+    templateId: "skill_editor_import_document",
     title: "从流程文档导入",
     description: "已有现成的操作手册或 SOP，直接解析生成可复用流程",
     tip: "把部门的《合同审批流程》传上来，AI 就能按这套规则自动帮你把关了",
@@ -74,7 +68,7 @@ const ENTRY_CARDS: EntryCard[] = [
     },
   },
   {
-    entryType: "skill_editor:extract_from_history",
+    templateId: "skill_editor_extract_history",
     title: "从历史任务提取",
     description: "之前和 AI 协作完成的任务，一键保存为可复用流程",
     tip: "上次你和 AI 一起从各部门收集数据、反复调整排版，最终发出了季度宣传稿——现在可以把这整套协作过程保存下来，下季度直接复用",
@@ -89,7 +83,7 @@ const ENTRY_CARDS: EntryCard[] = [
     },
   },
   {
-    entryType: "skill_editor:create_from_scratch",
+    templateId: "skill_editor_create_scratch",
     title: "从头创建",
     description: "从零开始，用自然语言描述你的需求",
     tip: "告诉 AI：每月 25 号自动从财务系统导出报表，汇总后发到部门群里——从零搭建一套专属的自动化流程",
@@ -121,7 +115,7 @@ function formatDateTime(value: string) {
 
 async function loadDevelopingSkills(): Promise<DevelopingSkillItem[]> {
   const [skillEditorSessions, legacySkillSessions] = await Promise.all([
-    sessionsApi.listSessions("skill_editor:"),
+    sessionsApi.listSessions("skill_editor_"),
     sessionsApi.listSessionsWithSkillData(),
   ])
 
@@ -153,18 +147,18 @@ async function loadDevelopingSkills(): Promise<DevelopingSkillItem[]> {
 
 export function SkillEditorLanding() {
   const [, setLocation] = useLocation()
-  const [creatingEntryType, setCreatingEntryType] = useState<SkillEditorEntryType | null>(null)
+  const [creatingTemplateId, setCreatingTemplateId] = useState<SkillEditorTemplateId | null>(null)
 
   const { data: developingSkills, isLoading, isError } = useQuery({
     queryKey: ["skill-editor", "developing-skills"],
     queryFn: loadDevelopingSkills,
   })
 
-  const handleCreateSession = async (entryType: SkillEditorEntryType) => {
-    setCreatingEntryType(entryType)
+  const handleCreateSession = async (templateId: SkillEditorTemplateId) => {
+    setCreatingTemplateId(templateId)
 
     try {
-      const { session_id: sessionId } = await sessionsApi.createSession("技能编辑", entryType)
+      const { session_id: sessionId } = await sessionsApi.createSession("技能编辑", templateId)
       const now = new Date().toISOString()
       useSessionStore.getState().registerCreatedSession({
         id: sessionId,
@@ -172,14 +166,14 @@ export function SkillEditorLanding() {
         status: "created",
         created_at: now,
         updated_at: now,
-        entry_type: entryType,
+        template_id: templateId,
       })
       setLocation(`/studio/skill-editor/${encodeURIComponent(sessionId)}`)
     } catch (error) {
       console.error("Failed to create skill editor session:", error)
       alert("创建技能编辑会话失败")
     } finally {
-      setCreatingEntryType(null)
+      setCreatingTemplateId(null)
     }
   }
 
@@ -198,11 +192,11 @@ export function SkillEditorLanding() {
         <div className="grid gap-5 md:grid-cols-2">
           {ENTRY_CARDS.map((card) => {
             const Icon = card.icon
-            const isCreating = creatingEntryType === card.entryType
+            const isCreating = creatingTemplateId === card.templateId
 
             return (
               <article
-                key={card.entryType}
+                key={card.templateId}
                 className="overflow-hidden rounded-2xl border border-white/10 bg-zinc-900"
               >
                 {/* 插画区域 */}
@@ -233,8 +227,8 @@ export function SkillEditorLanding() {
                   {/* 全宽按钮 - 对齐原型图 */}
                   <button
                     type="button"
-                    onClick={() => handleCreateSession(card.entryType)}
-                    disabled={creatingEntryType !== null}
+                    onClick={() => handleCreateSession(card.templateId)}
+                    disabled={creatingTemplateId !== null}
                     className={`mt-1 inline-flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${card.tone.button} ${card.tone.buttonText}`}
                   >
                     {isCreating ? (

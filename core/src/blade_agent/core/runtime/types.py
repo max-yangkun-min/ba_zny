@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from typing import Any, TypeAlias
+from typing import TYPE_CHECKING, Any, TypeAlias
 
 from ..events import EventHandler
+
+if TYPE_CHECKING:
+    from ..protocols.tool_host import ToolRegistry
 
 Entry: TypeAlias = dict[str, Any]
 
@@ -42,6 +45,7 @@ class ToolCallContext:
     trace_context: dict[str, str] | None = None
     event_handler: EventHandler | None = None
     mode: str = "executing"
+    tool_registry: ToolRegistry | None = None
     drain_background_tasks: Callable[[], list[dict[str, Any]]] | None = None
     on_background_task_completed: Callable[[str, dict[str, Any]], None] | None = None
 

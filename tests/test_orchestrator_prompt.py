@@ -1,39 +1,55 @@
 from __future__ import annotations
 
+from datetime import date
+from pathlib import Path
+from types import SimpleNamespace
+
 from blade_agent.core.runtime.types import ToolSpec
 from blade_agent.host.orchestrator import PromptBuilder
+from blade_agent.host.sessions import MODES, TEMPLATES, ModeId, TemplateId
 
 
-def test_prompt_builder_sorts_layers_and_splits_transient_content() -> None:
+def test_prompt_builder_builds_prompt_in_fixed_order() -> None:
     builder = PromptBuilder()
 
-    result = builder.compose(
-        [
-            builder.layer("auto_search", "auto-search"),
-            builder.layer("skills", "skill-list"),
-            builder.layer("base_prompt", "base"),
-            builder.layer("memory", "   "),
-            builder.layer("tool_guidance", "tool-guide"),
-            builder.layer("date_reminder", "date-reminder"),
-            builder.layer("mode_constraint", "mode-constraint"),
-        ]
+    skill = SimpleNamespace(
+        skill_id="skill-a",
+        description="本地技能",
+        md_path=Path("/tmp/skill-a/SKILL.md"),
+    )
+    remote_skill = SimpleNamespace(
+        skill_id="remote-skill",
+        description="远程技能",
+        md_path=Path("/tmp/remote-skill/SKILL.md"),
+    )
+    result = builder.build_prompt(
+        template=TEMPLATES[TemplateId.SKILL_EDITOR_EXTRACT_HISTORY],
+        mode=MODES[ModeId.PLANNING],
+        base_prompt="base",
+        tools=[
+            ToolSpec(
+                name="builtin:AskUserQuestion",
+                display_name="提问",
+                description="向用户提问",
+                parameters={},
+            )
+        ],
+        skills=[skill],
+        memory="memory",
+        today=date(2026, 4, 8),
+        auto_search_skills=[remote_skill],
     )
 
-    assert [layer.name for layer in result.layers] == [
-        "base_prompt",
-        "tool_guidance",
-        "skills",
-        "mode_constraint",
-        "date_reminder",
-        "auto_search",
+    expected_system_parts = [
+        "base",
+        TEMPLATES[TemplateId.SKILL_EDITOR_EXTRACT_HISTORY].prompt.strip(),
+        MODES[ModeId.PLANNING].prompt.strip(),
+        PromptBuilder.build_skills_prompt([skill]),
+        "memory",
+        PromptBuilder.build_date_reminder(date(2026, 4, 8)),
     ]
-    assert result.system_prompt == "base\n\ntool-guide\n\nskill-list"
-    assert result.user_message_injections == (
-        "mode-constraint",
-        "date-reminder",
-        "auto-search",
-    )
-    assert result.stable_prefix_length == len("base\n\ntool-guide")
+    assert result.system_prompt == "\n\n".join(expected_system_parts)
+    assert result.user_message_injections == (PromptBuilder.build_auto_search_prompt([remote_skill]),)
 
 
 def test_prompt_builder_tool_guidance_uses_llm_visible_tool_names() -> None:
@@ -68,15 +84,17 @@ def test_prompt_builder_tool_guidance_uses_llm_visible_tool_names() -> None:
 
 
 def test_planning_mode_constraint_references_read_file() -> None:
-    constraint = PromptBuilder.build_mode_constraint("planning")
+    constraint = MODES[ModeId.PLANNING].prompt
 
-    assert "使用 Read " in constraint
+    assert "Read" in constraint
+    assert "SearchSkills" in constraint
+    assert "GetSkillContent" in constraint
+    assert "AskUserQuestion" in constraint
+    assert "ExitPlanMode" in constraint
 
 
 def test_skill_editor_guidance_extract_from_history_mentions_session_tools() -> None:
-    guidance = PromptBuilder().build_skill_editor_guidance(
-        "skill_editor:extract_from_history"
-    )
+    guidance = TEMPLATES[TemplateId.SKILL_EDITOR_EXTRACT_HISTORY].prompt
 
     assert "ListSessions" in guidance
     assert "GetSessionHistory" in guidance
