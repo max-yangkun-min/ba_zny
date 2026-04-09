@@ -362,6 +362,11 @@ export function ImageGalleryCard({
   const [currentIndex, setCurrentIndex] = useState(0)
   const [lightboxOpen, setLightboxOpen] = useState(false)
 
+  // Reset index when files change to avoid out-of-bounds access
+  useEffect(() => {
+    setCurrentIndex(0)
+  }, [files.length])
+
   const imageQueries = useQueries({
     queries: files.map((file) => ({
       queryKey: ["session-image", sessionId, file.path] as const,
@@ -378,7 +383,20 @@ export function ImageGalleryCard({
     })),
   })
 
-  const currentBlobUrl = imageQueries[currentIndex]?.data
+  // Revoke blob URLs on unmount to prevent memory leaks
+  const urlsRef = useRef<Set<string>>(new Set())
+  for (const q of imageQueries) {
+    if (q.data) urlsRef.current.add(q.data)
+  }
+  useEffect(() => {
+    const urls = urlsRef.current
+    return () => {
+      for (const url of urls) URL.revokeObjectURL(url)
+    }
+  }, [])
+
+  const safeIndex = Math.min(currentIndex, Math.max(0, files.length - 1))
+  const currentBlobUrl = imageQueries[safeIndex]?.data
 
   const lightboxImages = imageQueries
     .map((q, i) => (q.data ? { src: q.data, alt: files[i].fileName } : null))
@@ -398,7 +416,7 @@ export function ImageGalleryCard({
             >
               <img
                 src={currentBlobUrl}
-                alt={files[currentIndex].fileName}
+                alt={files[safeIndex].fileName}
                 className="w-full rounded-lg object-contain"
               />
             </button>
@@ -407,18 +425,18 @@ export function ImageGalleryCard({
                 <button
                   type="button"
                   onClick={() => setCurrentIndex((i) => Math.max(0, i - 1))}
-                  disabled={currentIndex === 0}
+                  disabled={safeIndex === 0}
                   className="rounded-full p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:opacity-30"
                 >
                   <ChevronLeft size={16} />
                 </button>
                 <span className="text-xs text-[hsl(var(--muted-foreground))]">
-                  {currentIndex + 1} / {files.length}
+                  {safeIndex + 1} / {files.length}
                 </span>
                 <button
                   type="button"
                   onClick={() => setCurrentIndex((i) => Math.min(files.length - 1, i + 1))}
-                  disabled={currentIndex === files.length - 1}
+                  disabled={safeIndex === files.length - 1}
                   className="rounded-full p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:opacity-30"
                 >
                   <ChevronRight size={16} />
@@ -429,7 +447,7 @@ export function ImageGalleryCard({
               open={lightboxOpen}
               onOpenChange={setLightboxOpen}
               images={lightboxImages}
-              initialIndex={currentIndex}
+              initialIndex={safeIndex}
             />
           </>
         ) : (
