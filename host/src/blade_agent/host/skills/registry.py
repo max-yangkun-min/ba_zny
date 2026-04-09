@@ -481,7 +481,7 @@ class SkillRegistry:
             return False, 0
         try:
             response = httpx.get(
-                f"{self._registry_url}/health",
+                f"{self._registry_url}/api/health",
                 timeout=3,
                 verify=get_ssl_verify(),
             )
@@ -568,7 +568,7 @@ class SkillRegistry:
         if self._registry_url:
             try:
                 response = httpx.get(
-                    f"{self._registry_url}/skills/search",
+                    f"{self._registry_url}/api/skills/search",
                     params={"q": query, "limit": top_k + 10},
                     timeout=20,
                     verify=get_ssl_verify(),
@@ -618,7 +618,7 @@ class SkillRegistry:
             try:
                 encoded_path = quote(candidate, safe="/")
                 response = httpx.get(
-                    f"{self._registry_url}/skills/{encoded_path}",
+                    f"{self._registry_url}/api/skills/{encoded_path}",
                     timeout=10,
                     verify=get_ssl_verify(),
                 )
@@ -641,7 +641,7 @@ class SkillRegistry:
                 try:
                     encoded_path = quote(candidate, safe="/")
                     response = httpx.get(
-                        f"{self._registry_url}/skills/{encoded_path}/download",
+                        f"{self._registry_url}/api/skills/{encoded_path}/download",
                         timeout=30,
                         verify=get_ssl_verify(),
                     )

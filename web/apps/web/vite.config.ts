@@ -47,7 +47,7 @@ export default defineConfig({
       "/api-registry": {
         target: process.env.VITE_REGISTRY_URL || "http://localhost:8010",
         changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/api-registry/, ""),
+        rewrite: (path) => path.replace(/^\/api-registry/, "/api"),
       },
       "/api": {
         target: "http://localhost:8927",

@@ -48,7 +48,7 @@ cd skill_registry
 验证服务可用：
 
 ```bash
-curl http://localhost:4873/skills/search?q=test
+curl http://localhost:4873/api/skills/search?q=test
 ```
 
 ---

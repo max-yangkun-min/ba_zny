@@ -34,7 +34,7 @@ services:
       - SKILL_REGISTRY_EMBEDDING_PROVIDER=none
       - SKILL_REGISTRY_USE_POLLING=true
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8010/health')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8010/api/health')"]
       interval: 10s
       retries: 3
 
@@ -110,7 +110,7 @@ Skill Registry 通过环境变量配置，所有变量均以 `SKILL_REGISTRY_` �
 docker compose up -d
 
 # 验证 Skill Registry
-curl http://localhost:8010/health
+curl http://localhost:8010/api/health
 
 # 验证 Blade Agent（返回前端页面即表示服务正常）
 curl -s -o /dev/null -w "%{http_code}" http://localhost:8927/

@@ -16,7 +16,7 @@ router = APIRouter(tags=["registry"])
 _TIMEOUT_SECONDS = 10
 
 async def _proxy(target: str) -> Any:
-    upstream_url = f"{SKILL_REGISTRY_URL.rstrip('/')}/{target}"
+    upstream_url = f"{SKILL_REGISTRY_URL.rstrip('/')}/api/{target}"
     timeout = httpx.Timeout(_TIMEOUT_SECONDS)
 
     try:

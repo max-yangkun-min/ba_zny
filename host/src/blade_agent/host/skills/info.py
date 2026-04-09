@@ -420,7 +420,7 @@ def _fetch_resource_detail(
     if not url:
         return None
     try:
-        resp = httpx.get(f"{url.rstrip('/')}/resources/{resource_id}", timeout=10)
+        resp = httpx.get(f"{url.rstrip('/')}/api/resources/{resource_id}", timeout=10)
         resp.raise_for_status()
         return resp.json()
     except Exception as exc:
