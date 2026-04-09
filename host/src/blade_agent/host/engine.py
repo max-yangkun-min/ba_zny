@@ -734,10 +734,20 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
                     and dr["match_id"] in valid_ids
                     and dr["match_id"] not in updated_ids
                 ):
-                    self._memory_store.update_content(
+                    ok = self._memory_store.update_content(
                         dr["match_id"], dr["merged_content"],
                     )
-                    updated_ids.add(dr["match_id"])
+                    if ok:
+                        updated_ids.add(dr["match_id"])
+                    else:
+                        # Target was evicted — fall back to insert
+                        self._memory_store.add(
+                            type=mem["type"],
+                            content=dr["merged_content"],
+                            source_session=session_id,
+                            user_id=user_id,
+                            skill_name=skill_name,
+                        )
                 else:
                     # Not duplicate / invalid match_id / already merged → add new
                     self._memory_store.add(

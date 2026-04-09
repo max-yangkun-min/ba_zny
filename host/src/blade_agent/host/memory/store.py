@@ -837,9 +837,12 @@ def _parse_dedupe_response(
         if not isinstance(item, dict):
             continue
         try:
+            new_index = int(item["new_index"])
+            if new_index < 0 or new_index >= expected_count:
+                continue
             result: dict[str, Any] = {
-                "new_index": int(item["new_index"]),
-                "duplicate": bool(item.get("duplicate", False)),
+                "new_index": new_index,
+                "duplicate": str(item.get("duplicate", False)).lower() in ("true", "1", "yes"),
                 "match_id": item.get("match_id"),
                 "merged_content": item.get("merged_content"),
             }
