@@ -153,6 +153,8 @@ def update_memory(
         raise HTTPException(404, "Memory not found")
 
     mem = store.get(memory_id, user_id=user_id)
+    if mem is None:
+        raise HTTPException(404, "Memory not found")
     return _to_response(mem)
 
 
@@ -168,6 +170,8 @@ def patch_memory(
         raise HTTPException(404, "Memory not found")
 
     mem = store.get(memory_id, user_id=user_id)
+    if mem is None:
+        raise HTTPException(404, "Memory not found")
     return _to_response(mem)
 
 
