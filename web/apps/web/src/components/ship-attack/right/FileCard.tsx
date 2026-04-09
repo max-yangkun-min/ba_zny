@@ -388,12 +388,13 @@ export function ImageGalleryCard({
   })
 
   // Revoke superseded blob URLs immediately, and all on unmount
-  const urlMapRef = useRef(new Map<number, string>())
+  const urlMapRef = useRef(new Map<string, string>())
   for (let i = 0; i < imageQueries.length; i++) {
     const url = imageQueries[i].data
-    const prev = urlMapRef.current.get(i)
+    const key = files[i]?.path ?? String(i)
+    const prev = urlMapRef.current.get(key)
     if (prev && url && prev !== url) URL.revokeObjectURL(prev)
-    if (url) urlMapRef.current.set(i, url)
+    if (url) urlMapRef.current.set(key, url)
   }
   useEffect(() => {
     const urls = urlMapRef.current
