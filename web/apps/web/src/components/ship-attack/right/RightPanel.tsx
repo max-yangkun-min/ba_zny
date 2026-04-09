@@ -2,7 +2,7 @@ import { useSessionStore } from "@agent/core"
 import { Eye, FileText, FolderOpen, MousePointerClick } from "lucide-react"
 import type { TaskGroupStatus } from "../../task/task-hierarchy"
 import { useShipAttackStore } from "../store"
-import { FileCard, sortFiles } from "./FileCard"
+import { FileCard, ImageGalleryCard, isFigureImage, sortFiles } from "./FileCard"
 
 const STATUS_LABELS: Record<TaskGroupStatus, { label: string; className: string }> = {
   done: { label: "已完成", className: "bg-emerald-100 text-emerald-700" },
@@ -19,7 +19,9 @@ export function RightPanel() {
   const hasStep = selectedStepIndex != null && steps[selectedStepIndex]
   const step = hasStep ? steps[selectedStepIndex] : null
   const statusCfg = step ? STATUS_LABELS[step.status] : null
-  const sorted = step ? sortFiles(step.files.filter((f) => f.fileName !== "summary.md")) : []
+  const allSorted = step ? sortFiles(step.files.filter((f) => f.fileName !== "summary.md")) : []
+  const figureFiles = allSorted.filter((f) => isFigureImage(f.fileName))
+  const otherFiles = allSorted.filter((f) => !isFigureImage(f.fileName))
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
@@ -82,14 +84,17 @@ export function RightPanel() {
 
           {/* File cards */}
           <div className="flex-1 overflow-y-auto p-4">
-            {sorted.length === 0 ? (
+            {allSorted.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-16 text-[hsl(var(--muted-foreground))]">
                 <FileText size={24} className="mb-2 opacity-40" />
                 <span className="text-xs">该步骤暂无文件产出</span>
               </div>
             ) : (
               <div className="flex flex-col gap-3">
-                {sorted.map((file) => (
+                {figureFiles.length > 0 && (
+                  <ImageGalleryCard files={figureFiles} sessionId={sessionId} />
+                )}
+                {otherFiles.map((file) => (
                   <FileCard key={file.path} file={file} sessionId={sessionId} />
                 ))}
               </div>

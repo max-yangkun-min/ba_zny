@@ -1,8 +1,44 @@
 import { MarkdownContent, apiFetchText, getAuthedUrl, getBaseUrl, useAuthStore, useUiStore } from "@agent/core"
-import { useQuery } from "@tanstack/react-query"
-import { ChevronDown, ChevronRight, ChevronUp, FileCode2, FileImage, FileJson, FileText } from "lucide-react"
+import { useQueries, useQuery } from "@tanstack/react-query"
+import {
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  FileCode2,
+  FileImage,
+  FileJson,
+  FileText,
+} from "lucide-react"
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
 import { ImageLightbox } from "./ImageLightbox"
+
+const FILE_DISPLAY_NAME: Record<string, string> = {
+  "explanation.md": "战术分析",
+  "summary.md": "阶段总结",
+  "mechanism.md": "战法机理",
+  "data.json": "核心数据",
+}
+
+export function getDisplayName(fileName: string): string {
+  if (FILE_DISPLAY_NAME[fileName]) return FILE_DISPLAY_NAME[fileName]
+  if (/^figure.*\.png$/i.test(fileName)) return "分析图"
+  return fileName
+}
+
+/** 带后缀的显示名，用于关键输出列表 */
+export function getDisplayNameWithExt(fileName: string): string {
+  const dotIdx = fileName.lastIndexOf(".")
+  const ext = dotIdx >= 0 ? fileName.slice(dotIdx) : ""
+  const base = FILE_DISPLAY_NAME[fileName]
+  if (base) return `${base}${ext}`
+  if (/^figure.*\.png$/i.test(fileName)) return `分析图${ext}`
+  return fileName
+}
+
+export function isFigureImage(fileName: string): boolean {
+  return /^figure.*\.png$/i.test(fileName)
+}
 
 const COLLAPSED_HEIGHT = 200
 
@@ -120,7 +156,7 @@ function ImageCard({
   }, [blobUrl])
 
   return (
-    <CardWrapper fileName={file.fileName} icon={<FileImage size={14} />}>
+    <CardWrapper fileName={getDisplayName(file.fileName)} icon={<FileImage size={14} />}>
       <div className="p-2">
         {blobUrl ? (
           <>
@@ -138,8 +174,7 @@ function ImageCard({
             <ImageLightbox
               open={lightboxOpen}
               onOpenChange={setLightboxOpen}
-              src={blobUrl}
-              alt={file.fileName}
+              images={blobUrl ? [{ src: blobUrl, alt: file.fileName }] : []}
             />
           </>
         ) : (
@@ -175,7 +210,7 @@ function MarkdownCard({
   }, [sessionId, file.path])
 
   return (
-    <CardWrapper fileName={file.fileName} icon={<FileText size={14} />}>
+    <CardWrapper fileName={getDisplayName(file.fileName)} icon={<FileText size={14} />}>
       <div className="relative">
         <div
           ref={contentRef}
@@ -241,7 +276,7 @@ function JsonCard({
   }, [sessionId, file.path])
 
   return (
-    <CardWrapper fileName={file.fileName} icon={<FileJson size={14} />}>
+    <CardWrapper fileName={getDisplayName(file.fileName)} icon={<FileJson size={14} />}>
       <div className="relative">
         <div
           ref={contentRef}
@@ -317,6 +352,130 @@ function GenericFileCard({
         {file.path.split("/").slice(0, -1).join("/")}
       </span>
     </button>
+  )
+}
+
+export function ImageGalleryCard({
+  files,
+  sessionId,
+}: { files: { path: string; fileName: string }[]; sessionId: string }) {
+  const [currentIndex, setCurrentIndex] = useState(0)
+  const [lightboxOpen, setLightboxOpen] = useState(false)
+  const [frozenLightbox, setFrozenLightbox] = useState<{
+    images: { src: string; alt: string }[]
+    initialIndex: number
+  }>({ images: [], initialIndex: 0 })
+
+  // Reset index when files change to avoid out-of-bounds access
+  useEffect(() => {
+    setCurrentIndex(0)
+  }, [files.length])
+
+  const imageQueries = useQueries({
+    queries: files.map((file) => ({
+      queryKey: ["session-image", sessionId, file.path] as const,
+      queryFn: async ({ signal }: { signal: AbortSignal }) => {
+        const apiPath = `/api/sessions/${sessionId}/files/${encodeURIComponent(file.path)}`
+        const res = await fetch(`${getBaseUrl()}${apiPath}`, {
+          signal,
+          headers: { Authorization: `Bearer ${useAuthStore.getState().token ?? ""}` },
+        })
+        if (!res.ok) throw new Error("Failed to fetch image")
+        const blob = await res.blob()
+        return URL.createObjectURL(blob)
+      },
+    })),
+  })
+
+  // Revoke superseded blob URLs immediately, and all on unmount
+  const urlMapRef = useRef(new Map<string, string>())
+  for (let i = 0; i < imageQueries.length; i++) {
+    const url = imageQueries[i].data
+    const key = files[i]?.path ?? String(i)
+    const prev = urlMapRef.current.get(key)
+    if (prev && url && prev !== url) URL.revokeObjectURL(prev)
+    if (url) urlMapRef.current.set(key, url)
+  }
+  useEffect(() => {
+    const urls = urlMapRef.current
+    return () => {
+      for (const url of urls.values()) URL.revokeObjectURL(url)
+    }
+  }, [])
+
+  const safeIndex = Math.min(currentIndex, Math.max(0, files.length - 1))
+  const currentBlobUrl = imageQueries[safeIndex]?.data
+
+  // Keep placeholders so indices stay aligned with files order
+  const lightboxImages = imageQueries.map((q, i) => ({
+    src: q.data ?? "",
+    alt: files[i].fileName,
+    loaded: !!q.data,
+  }))
+
+  const displayLabel = files.length > 1 ? `分析图 (${files.length}张)` : "分析图"
+
+  return (
+    <CardWrapper fileName={displayLabel} icon={<FileImage size={14} />}>
+      <div className="p-2">
+        {/* Image display area */}
+        {currentBlobUrl ? (
+          <button
+            type="button"
+            onClick={() => {
+              const loaded = lightboxImages.filter((img) => img.loaded)
+              const mappedIndex = Math.max(
+                0,
+                lightboxImages.slice(0, safeIndex + 1).filter((img) => img.loaded).length - 1,
+              )
+              setFrozenLightbox({ images: loaded, initialIndex: mappedIndex })
+              setLightboxOpen(true)
+            }}
+            className="w-full cursor-pointer rounded-lg transition-opacity hover:opacity-90"
+          >
+            <img
+              src={currentBlobUrl}
+              alt={files[safeIndex].fileName}
+              className="w-full rounded-lg object-contain"
+            />
+          </button>
+        ) : (
+          <span className="text-xs text-[hsl(var(--muted-foreground))]">加载中...</span>
+        )}
+
+        {/* Navigation controls - always visible when multiple images */}
+        {files.length > 1 && (
+          <div className="mt-2 flex items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => setCurrentIndex((i) => Math.max(0, i - 1))}
+              disabled={safeIndex === 0}
+              className="rounded-full p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:opacity-30"
+            >
+              <ChevronLeft size={16} />
+            </button>
+            <span className="text-xs text-[hsl(var(--muted-foreground))]">
+              {safeIndex + 1} / {files.length}
+            </span>
+            <button
+              type="button"
+              onClick={() => setCurrentIndex((i) => Math.min(files.length - 1, i + 1))}
+              disabled={safeIndex === files.length - 1}
+              className="rounded-full p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:opacity-30"
+            >
+              <ChevronRight size={16} />
+            </button>
+          </div>
+        )}
+
+        <ImageLightbox
+          open={lightboxOpen}
+          onOpenChange={setLightboxOpen}
+          images={frozenLightbox.images}
+          initialIndex={frozenLightbox.initialIndex}
+        />
+      </div>
+    </CardWrapper>
   )
 }
 

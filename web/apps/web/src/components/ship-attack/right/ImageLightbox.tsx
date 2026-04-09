@@ -1,15 +1,16 @@
-import { Minus, Plus, RotateCcw, X } from "lucide-react"
+import { ChevronLeft, ChevronRight, Minus, Plus, RotateCcw, X } from "lucide-react"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 
 interface ImageLightboxProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  src: string
-  alt: string
+  images: { src: string; alt: string }[]
+  initialIndex?: number
 }
 
-export function ImageLightbox({ open, onOpenChange, src, alt }: ImageLightboxProps) {
+export function ImageLightbox({ open, onOpenChange, images, initialIndex = 0 }: ImageLightboxProps) {
+  const [currentIndex, setCurrentIndex] = useState(initialIndex)
   const [scale, setScale] = useState(1)
   const [translate, setTranslate] = useState({ x: 0, y: 0 })
   const dragging = useRef(false)
@@ -30,15 +31,39 @@ export function ImageLightbox({ open, onOpenChange, src, alt }: ImageLightboxPro
   const zoomIn = useCallback(() => setScale((s) => Math.min(s + 0.5, 5)), [])
   const zoomOut = useCallback(() => setScale((s) => Math.max(s - 0.5, 0.5)), [])
 
-  // ESC to close
+  const goPrev = useCallback(() => {
+    setCurrentIndex((i) => Math.max(0, i - 1))
+    reset()
+  }, [reset])
+
+  const goNext = useCallback(() => {
+    setCurrentIndex((i) => Math.min(images.length - 1, i + 1))
+    reset()
+  }, [images.length, reset])
+
+  // Reset state only on closed→open transition
+  const prevOpenRef = useRef(false)
+  useEffect(() => {
+    if (open && !prevOpenRef.current) {
+      setCurrentIndex(initialIndex)
+      reset()
+    }
+    prevOpenRef.current = open
+  }, [open, initialIndex, reset])
+
+  // Keyboard: ESC to close, arrow keys to navigate
   useEffect(() => {
     if (!open) return
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") close()
+      if (images.length > 1) {
+        if (e.key === "ArrowLeft") goPrev()
+        if (e.key === "ArrowRight") goNext()
+      }
     }
     document.addEventListener("keydown", handleKey)
     return () => document.removeEventListener("keydown", handleKey)
-  }, [open, close])
+  }, [open, close, goPrev, goNext, images.length])
 
   // Prevent body scroll when open
   useEffect(() => {
@@ -95,14 +120,14 @@ export function ImageLightbox({ open, onOpenChange, src, alt }: ImageLightboxPro
     [close],
   )
 
-  if (!open) return null
+  if (!open || images.length === 0) return null
+
+  const current = images[currentIndex] ?? images[0]
+  const showNav = images.length > 1
 
   return createPortal(
     // biome-ignore lint/a11y/useKeyWithClickEvents: ESC handler is registered via useEffect
-    <div
-      className="fixed inset-0 z-50 bg-black/80"
-      onClick={handleAreaClick}
-    >
+    <div className="fixed inset-0 z-50 bg-black/80" onClick={handleAreaClick}>
       {/* Close button */}
       <button
         type="button"
@@ -112,7 +137,35 @@ export function ImageLightbox({ open, onOpenChange, src, alt }: ImageLightboxPro
         <X size={20} />
       </button>
 
-      {/* Zoom controls */}
+      {/* Prev arrow */}
+      {showNav && currentIndex > 0 && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation()
+            goPrev()
+          }}
+          className="absolute left-4 top-1/2 z-10 -translate-y-1/2 rounded-full bg-black/50 p-2 text-white/80 transition-colors hover:bg-black/70 hover:text-white"
+        >
+          <ChevronLeft size={24} />
+        </button>
+      )}
+
+      {/* Next arrow */}
+      {showNav && currentIndex < images.length - 1 && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation()
+            goNext()
+          }}
+          className="absolute right-4 top-1/2 z-10 -translate-y-1/2 rounded-full bg-black/50 p-2 text-white/80 transition-colors hover:bg-black/70 hover:text-white"
+        >
+          <ChevronRight size={24} />
+        </button>
+      )}
+
+      {/* Zoom controls + image counter */}
       <div className="absolute bottom-6 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-full bg-black/50 px-2 py-1">
         <button
           type="button"
@@ -138,6 +191,14 @@ export function ImageLightbox({ open, onOpenChange, src, alt }: ImageLightboxPro
         >
           <RotateCcw size={16} />
         </button>
+        {showNav && (
+          <>
+            <div className="mx-1 h-4 w-px bg-white/20" />
+            <span className="min-w-[3rem] text-center text-xs text-white/80">
+              {currentIndex + 1} / {images.length}
+            </span>
+          </>
+        )}
       </div>
 
       {/* Image area */}
@@ -153,8 +214,8 @@ export function ImageLightbox({ open, onOpenChange, src, alt }: ImageLightboxPro
       >
         <img
           ref={imgRef}
-          src={src}
-          alt={alt}
+          src={current.src}
+          alt={current.alt}
           draggable={false}
           className="max-h-full max-w-full select-none object-contain"
           style={{
