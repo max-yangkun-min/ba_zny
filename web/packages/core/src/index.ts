@@ -12,6 +12,8 @@ export {
 } from "./api/client"
 export type * from "./api/client"
 export * as licensesApi from "./api/licenses"
+export * as memoriesApi from "./api/memories"
+export type { Memory, MemoryListParams, MemoryListResponse } from "./api/memories"
 export * as sessionsApi from "./api/sessions"
 export { uploadFiles } from "./api/sessions"
 export * as skillsApi from "./api/skills"

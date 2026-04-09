@@ -39,6 +39,7 @@ from .llm import EngineConfig, OpenAICompatLLMClient
 from .memory import (
     _MULTI_SKILL,
     MemoryStore,
+    dedupe_memories,
     detect_skill_from_messages,
     extract_memories,
     should_extract,
@@ -163,6 +164,10 @@ class Engine:
     @property
     def session_manager(self) -> SessionManager:
         return self._session_manager
+
+    @property
+    def memory_store(self) -> MemoryStore | None:
+        return self._memory_store
 
     @property
     def chat_orchestrator(self) -> ChatOrchestrator:
@@ -759,16 +764,63 @@ description: "{skill_description}"
                 trace_context=pending.get("trace_context"),
             )
         except Exception:
+            logger.exception("memory extraction failed for session %s", session_id)
             return
 
-        for memory in memories:
-            self._memory_store.add(
-                type=memory["type"],
-                content=memory["content"],
-                source_session=session_id,
-                user_id=pending.get("user_id"),
-                skill_name=pending.get("skill_name"),
+        user_id = pending.get("user_id")
+        skill_name = pending.get("skill_name")
+
+        # Group new memories by type for batched dedupe
+        by_type: dict[str, list[dict[str, str]]] = {}
+        for m in memories:
+            by_type.setdefault(m["type"], []).append(m)
+
+        for mem_type, new_batch in by_type.items():
+            candidates = self._memory_store.find_dedupe_candidates(
+                user_id=user_id, skill_name=skill_name, type=mem_type,
             )
+            dedupe_results: list[dict[str, Any]] = []
+            if candidates:
+                try:
+                    dedupe_results = await dedupe_memories(
+                        self._profile,
+                        new_batch,
+                        candidates,
+                        llm_client=self._llm,
+                        trace_context=pending.get("trace_context"),
+                    )
+                except Exception:
+                    logger.warning("[Memory:去重] 去重失败，回退为直接写入", exc_info=True)
+
+            # Build index of dedupe results by new_index
+            dedupe_map = {r["new_index"]: r for r in dedupe_results}
+            # Valid candidate IDs — reject hallucinated match_ids
+            valid_ids = {c["id"] for c in candidates}
+            # Track which match_ids have already been updated this round
+            # to avoid the second merge overwriting the first
+            updated_ids: set[int] = set()
+
+            for i, mem in enumerate(new_batch):
+                dr = dedupe_map.get(i)
+                if (
+                    dr
+                    and dr["duplicate"]
+                    and dr["match_id"] in valid_ids
+                    and dr["match_id"] not in updated_ids
+                ):
+                    self._memory_store.update_content(
+                        dr["match_id"], dr["merged_content"],
+                    )
+                    updated_ids.add(dr["match_id"])
+                else:
+                    # Not duplicate / invalid match_id / already merged → add new
+                    self._memory_store.add(
+                        type=mem["type"],
+                        content=mem["content"],
+                        source_session=session_id,
+                        user_id=user_id,
+                        skill_name=skill_name,
+                    )
 
     def _register_builtin_providers(self, runtime: Any) -> None:
         self._tool_registry.register(BuiltinToolProvider(self._session_manager))
@@ -888,16 +940,19 @@ description: "{skill_description}"
 
         if not self._config.enable_memory or self._memory_store is None:
             return
-        if not should_extract(interaction_messages_list):
+        # Full history for the >= 4 message gate; current interaction only
+        # for signal detection — avoids re-triggering extraction on every
+        # turn once a correction keyword appeared anywhere in the session.
+        all_messages = [
+            entry["message"]
+            for entry in history.entries()
+            if isinstance(entry, dict) and "message" in entry
+        ]
+        if not should_extract(all_messages, interaction_messages_list):
             return
 
         detected_skill = detect_skill_from_messages(interaction_messages_list)
         if detected_skill is None:
-            all_messages = [
-                entry["message"]
-                for entry in history.entries()
-                if isinstance(entry, dict) and "message" in entry
-            ]
             detected_skill = detect_skill_from_messages(all_messages)
             if detected_skill == _MULTI_SKILL:
                 detected_skill = None
@@ -906,7 +961,7 @@ description: "{skill_description}"
 
         session = self.get_session(session_id)
         self._pending_memory_extractions[session_id] = {
-            "messages": interaction_messages_list,
+            "messages": all_messages,
             "user_id": session.user_id if session is not None else None,
             "skill_name": detected_skill,
             "trace_context": dict(trace_context or {}),

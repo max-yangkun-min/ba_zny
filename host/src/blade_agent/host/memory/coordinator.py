@@ -46,26 +46,11 @@ class MemoryInjectionCoordinator:
                 inspect results before deciding whether to commit the hit
                 (e.g. canonical-name fallback in GetSkillContent).
         """
-        skill_memories: list[dict[str, Any]] = []
-        general_memories: list[dict[str, Any]] = []
-
-        if skill_name:
-            # Query skill memories and general memories as two separate queries
-            # to avoid general memories crowding out skill memories via LIMIT.
-            skill_memories = self._store.list_recent(
-                user_id=user_id, skill_name=skill_name, limit=limit,
-                skill_only=True,
-            )
-            remaining = limit - len(skill_memories)
-            if remaining > 0:
-                general_memories = self._store.list_recent(
-                    user_id=user_id, skill_name=None, limit=remaining,
-                )
-        else:
-            # General only
-            general_memories = self._store.list_recent(
-                user_id=user_id, skill_name=None, limit=limit,
-            )
+        # list_for_injection handles two separate queries (skill vs general),
+        # composite scoring, disabled filtering, and budget allocation.
+        skill_memories, general_memories = self._store.list_for_injection(
+            user_id=user_id, skill_name=skill_name, limit=limit,
+        )
 
         # Merge: skill first, then general
         injected = skill_memories + general_memories

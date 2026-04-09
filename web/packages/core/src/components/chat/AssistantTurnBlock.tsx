@@ -1,9 +1,10 @@
-import { ChevronRight } from "lucide-react"
+import { BookOpen, ChevronRight } from "lucide-react"
 import { useCallback, useMemo, useState } from "react"
 import { getSocket } from "../../api/socket"
 import { getFileParts, getImageParts } from "../../lib/chat"
 import { cn } from "../../lib/utils"
-import type { ChatMessage } from "../../schemas/message"
+import { MEMORIES_ROUTE } from "../../routes"
+import type { ChatMessage, MemoryRefInfo } from "../../schemas/message"
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "../ai-elements/reasoning"
 import { CardContext, type CardContextValue } from "../card/CardContext"
 import { MarkdownContent } from "../markdown/MarkdownContent"
@@ -82,8 +83,13 @@ export function AssistantTurnBlock({
   const messagesToRender = expanded ? messages : visibleMessages
   const hasInterruptedState = messages.some((message) => message.status === "interrupted")
 
+  const memoryRefs = messages[0]?.memory_refs
+
   return (
     <div className={cn("flex flex-col gap-3", level === 2 && "gap-2.5")}>
+      {memoryRefs && memoryRefs.length > 0 && (
+        <MemoryRefsHint refs={memoryRefs} />
+      )}
       {hasInterruptedState && (
         <div className="ml-4 w-fit rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[10px] font-medium uppercase tracking-[0.12em] text-amber-300">
           已中断
@@ -308,5 +314,49 @@ function DetailToggleButton({
       <ChevronRight size={11} className={cn("transition-transform", expanded && "rotate-90")} />
       {expanded ? "收起本轮详情" : "展开本轮详情"}
     </button>
+  )
+}
+
+function MemoryRefsHint({ refs }: { refs: MemoryRefInfo[] }) {
+  const [expanded, setExpanded] = useState(false)
+  const hasSkill = refs.some((r) => r.skill_name)
+  const label = hasSkill ? "参考了该技能的历史经验" : "参考了历史经验"
+
+  return (
+    <div className="ml-4">
+      <button
+        type="button"
+        onClick={() => setExpanded(!expanded)}
+        className="inline-flex items-center gap-1.5 rounded-md border border-violet-500/20 bg-violet-500/5 px-2.5 py-1 text-[11px] text-violet-300 transition-colors hover:bg-violet-500/10"
+      >
+        <BookOpen size={12} />
+        <span>{label}（{refs.length}）</span>
+        <ChevronRight
+          size={10}
+          className={cn("transition-transform", expanded && "rotate-90")}
+        />
+      </button>
+      {expanded && (
+        <div className="mt-1.5 flex flex-col gap-1 rounded-md border border-violet-500/10 bg-violet-500/5 px-3 py-2">
+          {refs.map((ref) => (
+            <div key={ref.id} className="flex items-start gap-2 text-[11px] text-violet-200/80">
+              <span className="mt-0.5 shrink-0 text-violet-400">•</span>
+              <span className="line-clamp-1">{ref.content_preview}</span>
+              {ref.skill_name && (
+                <span className="ml-auto shrink-0 rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] text-violet-300">
+                  {ref.skill_name}
+                </span>
+              )}
+            </div>
+          ))}
+          <a
+            href={MEMORIES_ROUTE}
+            className="mt-1 self-start text-[10px] text-violet-400 transition-colors hover:text-violet-300"
+          >
+            查看全部经验 →
+          </a>
+        </div>
+      )}
+    </div>
   )
 }

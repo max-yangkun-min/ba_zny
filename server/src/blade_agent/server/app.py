@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .deps import init_deps
 from .deps import get_engine
-from .routes import auth, frontend_config, licenses, registry, sessions, skills, swagger
+from .routes import auth, frontend_config, licenses, memories, registry, sessions, skills, swagger
 from .socketio_handlers import register_handlers
 
 logger = logging.getLogger(__name__)
@@ -128,6 +128,7 @@ def create_app(
     app.include_router(auth.router)
     app.include_router(sessions.router)
     app.include_router(skills.router)
+    app.include_router(memories.router)
     app.include_router(registry.router)
     app.include_router(licenses.router)
     app.include_router(swagger.router)

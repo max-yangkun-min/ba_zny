@@ -50,6 +50,12 @@ export function inferToolStatus(
   return "done"
 }
 
+export interface MemoryRefInfo {
+  id: number
+  content_preview: string
+  skill_name?: string | null
+}
+
 export interface ChatMessage {
   role: "user" | "assistant" | "tool" | "error"
   content: MessageContent
@@ -62,4 +68,6 @@ export interface ChatMessage {
   loop_name?: string
   /** Entry kind from backend — present for non-message entries like planning_enter/exit */
   kind?: string
+  /** Memory references injected into this turn's context */
+  memory_refs?: MemoryRefInfo[]
 }

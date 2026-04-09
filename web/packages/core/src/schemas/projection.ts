@@ -24,6 +24,12 @@ export interface ToolCallProjection {
   result?: string | null
 }
 
+export interface MemoryRef {
+  id: number
+  content_preview: string
+  skill_name?: string | null
+}
+
 export interface TurnProjection {
   id: string
   sequence: number
@@ -36,6 +42,7 @@ export interface TurnProjection {
   model?: string | null
   usage?: Record<string, unknown> | null
   duration_ms?: number
+  memory_refs?: MemoryRef[] | null
 }
 
 export interface PatchEnvelope {

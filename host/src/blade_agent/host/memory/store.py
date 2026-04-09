@@ -18,6 +18,13 @@ from ..llm import LLMProfile, OpenAICompatLLMClient
 
 logger = logging.getLogger(__name__)
 
+
+class _Sentinel:
+    """Sentinel to distinguish 'not provided' from None."""
+
+
+_UNSET = _Sentinel()
+
 _CORRECTION_KEYWORDS = re.compile(
     r"不对|错了|不是这样|应该是|改成|不要|换一种|别用|搞错|重新来|不行"
 )
@@ -56,10 +63,16 @@ class MemoryStore:
             )
             """
         )
-        try:
-            self._conn.execute("ALTER TABLE memories ADD COLUMN skill_name TEXT")
-        except sqlite3.OperationalError:
-            pass
+        for stmt in (
+            "ALTER TABLE memories ADD COLUMN skill_name TEXT",
+            "ALTER TABLE memories ADD COLUMN last_hit_at TEXT",
+            "ALTER TABLE memories ADD COLUMN updated_at TEXT",
+            "ALTER TABLE memories ADD COLUMN disabled INTEGER DEFAULT 0",
+        ):
+            try:
+                self._conn.execute(stmt)
+            except sqlite3.OperationalError:
+                pass
         self._conn.commit()
 
     def add(
@@ -78,7 +91,9 @@ class MemoryStore:
                 (type, content, source_session, user_id, skill_name, now),
             )
             self._conn.commit()
-            return int(cursor.lastrowid)
+            row_id = int(cursor.lastrowid)
+            self._evict_locked(user_id)
+        return row_id
 
     def list_recent(
         self,
@@ -132,14 +147,114 @@ class MemoryStore:
             for row in rows
         ]
 
+    # ------------------------------------------------------------------
+    # Scoring SQL fragment shared by list_for_injection and evict
+    # ------------------------------------------------------------------
+    _SCORE_SQL = """
+        CASE
+            WHEN last_hit_at IS NOT NULL THEN
+                (MIN(hit_count, 5) / 5.0) * 0.4
+                + (1.0 - MIN((julianday('now') - julianday(last_hit_at)), 30) / 30.0) * 0.35
+                + (1.0 - MIN((julianday('now') - julianday(created_at)), 90) / 90.0) * 0.25
+            ELSE
+                (MIN(hit_count, 5) / 5.0) * 0.4
+                + (1.0 - MIN((julianday('now') - julianday(created_at)), 90) / 90.0) * 0.6
+        END
+    """
+
+    def _query_with_score(
+        self,
+        *,
+        user_clause: str,
+        user_params: tuple[object, ...],
+        skill_clause: str,
+        skill_params: tuple[object, ...],
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        """Run a scored query and return dicts with all fields."""
+        sql = (
+            "SELECT id, type, content, source_session, user_id, skill_name,"
+            " created_at, hit_count, last_hit_at, updated_at, disabled,"
+            f" ({self._SCORE_SQL}) AS score"
+            f" FROM memories WHERE {user_clause} AND {skill_clause}"
+            " AND disabled = 0"
+            " ORDER BY score DESC LIMIT ?"
+        )
+        rows = self._conn.execute(
+            sql, (*user_params, *skill_params, limit)
+        ).fetchall()
+        return [
+            {
+                "id": row[0],
+                "type": row[1],
+                "content": row[2],
+                "source_session": row[3],
+                "user_id": row[4],
+                "skill_name": row[5],
+                "created_at": row[6],
+                "hit_count": row[7],
+                "last_hit_at": row[8],
+                "updated_at": row[9],
+                "disabled": row[10],
+                "score": row[11],
+            }
+            for row in rows
+        ]
+
+    def list_for_injection(
+        self,
+        *,
+        user_id: str | None,
+        skill_name: str | None,
+        limit: int = 20,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Return (skill_memories, general_memories) sorted by composite score.
+
+        Skill memories and general memories are queried separately so that
+        general memories cannot crowd out skill memories via LIMIT.  Each
+        set is internally sorted by the composite relevance score.
+        """
+        with self._lock:
+            if user_id:
+                user_clause = "(user_id = ? OR user_id IS NULL)"
+                user_params: tuple[object, ...] = (user_id,)
+            else:
+                user_clause = "user_id IS NULL"
+                user_params = ()
+
+            skill_memories: list[dict[str, Any]] = []
+            if skill_name:
+                skill_memories = self._query_with_score(
+                    user_clause=user_clause,
+                    user_params=user_params,
+                    skill_clause="skill_name = ?",
+                    skill_params=(skill_name,),
+                    limit=limit,
+                )
+
+            remaining = limit - len(skill_memories)
+            general_memories: list[dict[str, Any]] = []
+            if remaining > 0:
+                general_memories = self._query_with_score(
+                    user_clause=user_clause,
+                    user_params=user_params,
+                    skill_clause="skill_name IS NULL",
+                    skill_params=(),
+                    limit=remaining,
+                )
+
+        return skill_memories, general_memories
+
     def increment_hit_count(self, ids: list[int]) -> None:
         if not ids:
             return
+        now = datetime.now(timezone.utc).isoformat()
         placeholders = ",".join("?" for _ in ids)
         with self._lock:
             self._conn.execute(
-                f"UPDATE memories SET hit_count = hit_count + 1 WHERE id IN ({placeholders})",
-                ids,
+                f"UPDATE memories SET hit_count = hit_count + 1, last_hit_at = ?"
+                f" WHERE id IN ({placeholders})",
+                [now, *ids],
             )
             self._conn.commit()
 
@@ -148,11 +263,312 @@ class MemoryStore:
             row = self._conn.execute("SELECT COUNT(*) FROM memories").fetchone()
         return int(row[0]) if row else 0
 
+    def find_dedupe_candidates(
+        self,
+        *,
+        user_id: str | None,
+        skill_name: str | None,
+        type: str,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """Return candidate memories for deduplication.
 
-def should_extract(messages: list[dict[str, Any]]) -> bool:
-    if len(messages) < 4:
+        Filters by user_id + skill_name + type boundary.  Only active
+        (``disabled = 0``) memories are returned.  Results are ordered by
+        ``created_at DESC`` — no scoring involved, keeping this query
+        decoupled from the injection ranking.
+        """
+        with self._lock:
+            if user_id is not None:
+                user_clause = "user_id = ?"
+                user_params: tuple[object, ...] = (user_id,)
+            else:
+                user_clause = "user_id IS NULL"
+                user_params = ()
+
+            if skill_name is not None:
+                skill_clause = "skill_name = ?"
+                skill_params: tuple[object, ...] = (skill_name,)
+            else:
+                skill_clause = "skill_name IS NULL"
+                skill_params = ()
+
+            rows = self._conn.execute(
+                "SELECT id, type, content, source_session, user_id, skill_name,"
+                " created_at, hit_count, last_hit_at, updated_at, disabled"
+                f" FROM memories WHERE {user_clause} AND {skill_clause}"
+                " AND type = ? AND disabled = 0"
+                " ORDER BY created_at DESC LIMIT ?",
+                (*user_params, *skill_params, type, limit),
+            ).fetchall()
+
+        return [
+            {
+                "id": row[0],
+                "type": row[1],
+                "content": row[2],
+                "source_session": row[3],
+                "user_id": row[4],
+                "skill_name": row[5],
+                "created_at": row[6],
+                "hit_count": row[7],
+                "last_hit_at": row[8],
+                "updated_at": row[9],
+                "disabled": row[10],
+            }
+            for row in rows
+        ]
+
+    def update_content(self, id: int, content: str) -> bool:
+        """Update content and set updated_at. Preserves created_at, hit_count, last_hit_at."""
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE memories SET content = ?, updated_at = ? WHERE id = ?",
+                (content, now, id),
+            )
+            self._conn.commit()
+            return cursor.rowcount > 0
+
+    # ------------------------------------------------------------------
+    # CRUD for user-facing management
+    # ------------------------------------------------------------------
+
+    _ALL_COLUMNS = (
+        "id, type, content, source_session, user_id, skill_name,"
+        " created_at, hit_count, last_hit_at, updated_at, disabled"
+    )
+
+    def _row_to_dict(self, row: tuple[Any, ...]) -> dict[str, Any]:
+        return {
+            "id": row[0],
+            "type": row[1],
+            "content": row[2],
+            "source_session": row[3],
+            "user_id": row[4],
+            "skill_name": row[5],
+            "created_at": row[6],
+            "hit_count": row[7],
+            "last_hit_at": row[8],
+            "updated_at": row[9],
+            "disabled": row[10],
+        }
+
+    def get(self, id: int, *, user_id: str) -> dict[str, Any] | None:
+        """Get a single memory by id, scoped to user_id."""
+        with self._lock:
+            row = self._conn.execute(
+                f"SELECT {self._ALL_COLUMNS} FROM memories"
+                " WHERE id = ? AND user_id = ?",
+                (id, user_id),
+            ).fetchone()
+        return self._row_to_dict(row) if row else None
+
+    def update(
+        self,
+        id: int,
+        *,
+        user_id: str,
+        content: str | None = None,
+        type: str | None = None,
+        skill_name: str | _Sentinel = _UNSET,
+        disabled: int | None = None,
+    ) -> bool:
+        """Update memory fields. All writes are scoped to user_id.
+
+        Only provided (non-None / non-sentinel) fields are updated.
+        Always refreshes updated_at.
+        """
+        sets: list[str] = []
+        vals: list[object] = []
+        if content is not None:
+            sets.append("content = ?")
+            vals.append(content)
+        if type is not None:
+            sets.append("type = ?")
+            vals.append(type)
+        if not isinstance(skill_name, _Sentinel):
+            sets.append("skill_name = ?")
+            vals.append(skill_name)
+        if disabled is not None:
+            sets.append("disabled = ?")
+            vals.append(disabled)
+        if not sets:
+            return False
+        sets.append("updated_at = ?")
+        vals.append(datetime.now(timezone.utc).isoformat())
+        vals.extend([id, user_id])
+        with self._lock:
+            cursor = self._conn.execute(
+                f"UPDATE memories SET {', '.join(sets)}"
+                " WHERE id = ? AND user_id = ?",
+                vals,
+            )
+            self._conn.commit()
+            return cursor.rowcount > 0
+
+    def delete(self, id: int, *, user_id: str) -> bool:
+        """Delete a single memory, scoped to user_id."""
+        with self._lock:
+            cursor = self._conn.execute(
+                "DELETE FROM memories WHERE id = ? AND user_id = ?",
+                (id, user_id),
+            )
+            self._conn.commit()
+            return cursor.rowcount > 0
+
+    def batch_delete(self, ids: list[int], *, user_id: str) -> int:
+        """Delete multiple memories, scoped to user_id. Returns deleted count."""
+        if not ids:
+            return 0
+        placeholders = ",".join("?" for _ in ids)
+        with self._lock:
+            cursor = self._conn.execute(
+                f"DELETE FROM memories WHERE id IN ({placeholders}) AND user_id = ?",
+                [*ids, user_id],
+            )
+            self._conn.commit()
+            return cursor.rowcount
+
+    def batch_update_disabled(
+        self, ids: list[int], *, user_id: str, disabled: int,
+    ) -> int:
+        """Enable or disable multiple memories. Returns updated count."""
+        if not ids:
+            return 0
+        now = datetime.now(timezone.utc).isoformat()
+        placeholders = ",".join("?" for _ in ids)
+        with self._lock:
+            cursor = self._conn.execute(
+                f"UPDATE memories SET disabled = ?, updated_at = ?"
+                f" WHERE id IN ({placeholders}) AND user_id = ?",
+                [disabled, now, *ids, user_id],
+            )
+            self._conn.commit()
+            return cursor.rowcount
+
+    def list_page(
+        self,
+        user_id: str,
+        *,
+        skill_name: str | _Sentinel = _UNSET,
+        type: str | None = None,
+        keyword: str | None = None,
+        status: str | None = None,
+        offset: int = 0,
+        limit: int = 20,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Paginated listing with filters. Returns (items, total).
+
+        Args:
+            skill_name: Filter by skill. Pass None to match general-only,
+                pass a string to match that skill. Omit (sentinel) for all.
+            status: 'active' (disabled=0), 'disabled' (disabled=1), or None (all).
+        """
+        clauses = ["user_id = ?"]
+        params: list[object] = [user_id]
+
+        if not isinstance(skill_name, _Sentinel):
+            if skill_name is None:
+                clauses.append("skill_name IS NULL")
+            else:
+                clauses.append("skill_name = ?")
+                params.append(skill_name)
+        if type is not None:
+            clauses.append("type = ?")
+            params.append(type)
+        if keyword:
+            clauses.append("content LIKE ? ESCAPE '\\'")
+            params.append(f"%{_escape_like(keyword)}%")
+        if status == "active":
+            clauses.append("disabled = 0")
+        elif status == "disabled":
+            clauses.append("disabled = 1")
+
+        where = " AND ".join(clauses)
+
+        with self._lock:
+            total_row = self._conn.execute(
+                f"SELECT COUNT(*) FROM memories WHERE {where}", params,
+            ).fetchone()
+            total = int(total_row[0]) if total_row else 0
+
+            rows = self._conn.execute(
+                f"SELECT {self._ALL_COLUMNS} FROM memories WHERE {where}"
+                " ORDER BY created_at DESC LIMIT ? OFFSET ?",
+                [*params, limit, offset],
+            ).fetchall()
+
+        return [self._row_to_dict(r) for r in rows], total
+
+    _EVICTION_LIMIT = 100
+
+    def evict(self, user_id: str | None) -> int:
+        with self._lock:
+            return self._evict_locked(user_id)
+
+    def _evict_locked(self, user_id: str | None) -> int:
+        """Evict low-scoring active memories exceeding the per-bucket limit.
+
+        Only ``disabled = 0`` memories participate in eviction. Disabled
+        memories are preserved unconditionally.
+
+        Returns the number of deleted rows.
+        """
+        if user_id is not None:
+            user_clause = "user_id = ?"
+            user_params: tuple[object, ...] = (user_id,)
+        else:
+            user_clause = "user_id IS NULL"
+            user_params = ()
+
+        count_row = self._conn.execute(
+            f"SELECT COUNT(*) FROM memories WHERE {user_clause} AND disabled = 0",
+            user_params,
+        ).fetchone()
+        total = int(count_row[0]) if count_row else 0
+
+        if total <= self._EVICTION_LIMIT:
+            return 0
+
+        keep_rows = self._conn.execute(
+            f"SELECT id FROM memories WHERE {user_clause} AND disabled = 0"
+            f" ORDER BY ({self._SCORE_SQL}) DESC LIMIT ?",
+            (*user_params, self._EVICTION_LIMIT),
+        ).fetchall()
+        keep_ids = {row[0] for row in keep_rows}
+
+        keep_placeholders = ",".join("?" for _ in keep_ids)
+        cursor = self._conn.execute(
+            f"DELETE FROM memories WHERE {user_clause} AND disabled = 0"
+            f" AND id NOT IN ({keep_placeholders})",
+            (*user_params, *keep_ids),
+        )
+        self._conn.commit()
+        deleted = cursor.rowcount
+        if deleted:
+            logger.info(
+                "[Memory:淘汰] user=%s 淘汰 %d 条（保留 %d）",
+                user_id, deleted, self._EVICTION_LIMIT,
+            )
+        return deleted
+
+
+def should_extract(
+    all_messages: list[dict[str, Any]],
+    interaction_messages: list[dict[str, Any]] | None = None,
+) -> bool:
+    """Decide whether to trigger memory extraction.
+
+    ``all_messages`` is the full session history — used only for the
+    minimum-length gate (>= 4 messages).  Signal detection (corrections,
+    tool errors) runs on ``interaction_messages`` only so that a single
+    earlier correction does not cause extraction on every subsequent turn.
+    """
+    if len(all_messages) < 4:
         return False
-    for message in messages:
+    scan = interaction_messages if interaction_messages is not None else all_messages
+    for message in scan:
         role = message.get("role", "")
         content = message.get("content", "")
         if not isinstance(content, str):
@@ -220,6 +636,18 @@ def _serialize_messages(messages: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_")
+
+
+def _strip_code_fences(raw: str) -> str:
+    raw = raw.strip()
+    if not raw.startswith("```"):
+        return raw
+    lines = [line for line in raw.split("\n") if not line.strip().startswith("```")]
+    return "\n".join(lines).strip()
+
+
 def _format_memory_item(memory: dict[str, Any]) -> str:
     skill_name = memory.get("skill_name")
     if skill_name:
@@ -257,7 +685,7 @@ async def extract_memories(
         return []
 
     client = llm_client or OpenAICompatLLMClient(profile)
-    config = LLMRequestConfig(model=profile.model, enable_thinking=False)
+    config = LLMRequestConfig(model=profile.model)
     trace_session_id, chat_run_id, _ = extract_trace_context(trace_context)
     if trace_session_id and chat_run_id:
         config = config.with_extra_headers(
@@ -279,10 +707,7 @@ async def extract_memories(
 
 
 def _parse_extraction_response(raw: str) -> list[dict[str, str]]:
-    raw = raw.strip()
-    if raw.startswith("```"):
-        lines = [line for line in raw.split("\n") if not line.strip().startswith("```")]
-        raw = "\n".join(lines).strip()
+    raw = _strip_code_fences(raw)
 
     try:
         data = json.loads(raw)
@@ -310,3 +735,122 @@ def _parse_extraction_response(raw: str) -> list[dict[str, str]]:
                 {"type": str(item["type"]), "content": item["content"].strip()}
             )
     return valid[:5]
+
+
+_DEDUPE_SYSTEM_PROMPT = """\
+你是一个记忆去重助手。给定一组新提取的经验和一组已有的经验，判断每条新经验是否与某条已有经验重复。
+
+重复的判断标准：两条经验描述的是同一个知识点、同一个教训、或同一条用户偏好，即使措辞不同。
+
+对于每条新经验，返回一个 JSON 对象：
+- `new_index`: 新经验在输入数组中的索引（从 0 开始）
+- `duplicate`: 是否重复（true/false）
+- `match_id`: 如果重复，匹配的已有经验的 id；如果不重复，为 null
+- `merged_content`: 如果重复，合并后的内容（结合两条经验的信息，50 词以内，中文）；如果不重复，为 null
+
+返回一个 JSON 数组，每条新经验对应一个结果。
+"""
+
+
+async def dedupe_memories(
+    profile: LLMProfile,
+    new_memories: list[dict[str, str]],
+    candidates: list[dict[str, Any]],
+    *,
+    llm_client: LLMClient | None = None,
+    trace_context: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Ask LLM to check new memories against existing candidates for duplicates.
+
+    Returns a list of dicts with keys: new_index, duplicate, match_id, merged_content.
+    On any failure, returns an empty list (caller should fallback to add).
+    """
+    if not new_memories or not candidates:
+        return []
+
+    new_text = json.dumps(
+        [{"index": i, "type": m["type"], "content": m["content"]}
+         for i, m in enumerate(new_memories)],
+        ensure_ascii=False,
+    )
+    existing_text = json.dumps(
+        [{"id": c["id"], "type": c["type"], "content": c["content"]}
+         for c in candidates],
+        ensure_ascii=False,
+    )
+
+    client = llm_client or OpenAICompatLLMClient(profile)
+    config = LLMRequestConfig(model=profile.model)
+    trace_session_id, chat_run_id, _ = extract_trace_context(trace_context)
+    if trace_session_id and chat_run_id:
+        config = config.with_extra_headers(
+            build_trace_headers(trace_session_id, chat_run_id, "meta:memory-dedupe")
+        )
+
+    try:
+        response = await client.complete(
+            [
+                {"role": "system", "content": _DEDUPE_SYSTEM_PROMPT},
+                {
+                    "role": "user",
+                    "content": (
+                        f"<new_memories>\n{new_text}\n</new_memories>\n\n"
+                        f"<existing_memories>\n{existing_text}\n</existing_memories>\n\n"
+                        "请判断每条新经验是否与已有经验重复。"
+                    ),
+                },
+            ],
+            config=config,
+        )
+    except Exception:
+        logger.warning("[Memory:去重] LLM 调用失败，跳过去重", exc_info=True)
+        return []
+
+    raw = str(response.get("content", ""))
+    logger.info("[Memory:去重LLM输出] %s", raw[:500])
+    return _parse_dedupe_response(raw, len(new_memories))
+
+
+def _parse_dedupe_response(
+    raw: str, expected_count: int,
+) -> list[dict[str, Any]]:
+    """Parse dedupe LLM response into structured results."""
+    raw = _strip_code_fences(raw)
+
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        match = re.search(r"\[.*\]", raw, re.DOTALL)
+        if not match:
+            return []
+        try:
+            data = json.loads(match.group())
+        except json.JSONDecodeError:
+            logger.warning("[Memory:去重] 无法解析去重响应: %s", raw[:200])
+            return []
+
+    if not isinstance(data, list):
+        return []
+
+    valid: list[dict[str, Any]] = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        try:
+            result: dict[str, Any] = {
+                "new_index": int(item["new_index"]),
+                "duplicate": bool(item.get("duplicate", False)),
+                "match_id": item.get("match_id"),
+                "merged_content": item.get("merged_content"),
+            }
+            if result["duplicate"] and (
+                result["match_id"] is None or result["merged_content"] is None
+            ):
+                continue
+            if result["duplicate"]:
+                result["match_id"] = int(result["match_id"])
+            valid.append(result)
+        except (KeyError, ValueError, TypeError):
+            continue
+
+    return valid

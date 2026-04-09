@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable
@@ -11,7 +12,9 @@ from uuid import uuid4
 from blade_agent.core.events import Event
 from blade_agent.core.protocols.history import HistoryStore
 
-from .types import ContentBlock, PatchEnvelope, ToolCallProjection, TurnProjection
+from .types import ContentBlock, MemoryRef, PatchEnvelope, ToolCallProjection, TurnProjection
+
+logger = logging.getLogger(__name__)
 
 _PAUSE_TOOL_NAMES = frozenset({"AskUserQuestion", "ExitPlanMode"})
 _VISIBLE_HISTORY_KINDS = frozenset(
@@ -23,6 +26,7 @@ _VISIBLE_HISTORY_KINDS = frozenset(
         "planning_summary",
         "compaction",
         "ask_user_answer",
+        "memory_inject",
     }
 )
 
@@ -65,6 +69,7 @@ class _TurnState:
     blocks: list[ContentBlock] = field(default_factory=list)
     tool_calls: list[ToolCallProjection] = field(default_factory=list)
     usage: dict[str, Any] | None = None
+    memory_refs: list[MemoryRef] | None = None
 
     def snapshot(self, *, sequence: int, status: str, finished_at: datetime | None = None) -> TurnProjection:
         duration_ms = 0
@@ -85,6 +90,7 @@ class _TurnState:
             model=self.model,
             usage=None if self.usage is None else dict(self.usage),
             duration_ms=duration_ms,
+            memory_refs=self.memory_refs,
         )
 
 
@@ -100,20 +106,57 @@ class ProjectionBuilder:
         self._last_turn_ids: dict[str, str] = {}
         self._display_name_resolver = display_name_resolver or (lambda name: name)
         self._synthetic_counter = 0
+        # Keyed by loop_id: (turn_id, refs) bind to the next assistant turn
+        # in the same loop. turn_id comes from the memory:inject:done event
+        # and overrides the synthetic turn_id so the turn is precisely
+        # addressable from the orchestrator's perspective.
+        self._pending_memory_inject: dict[str, tuple[str, list[MemoryRef]]] = {}
 
     def on_event(self, event: Event) -> PatchEnvelope | TurnProjection | None:
         event_type = event.type
         payload = event.payload
         loop_id = str(payload.get("loop_name") or "root")
 
+        if event_type == "memory:inject:done":
+            refs = payload.get("memory_refs")
+            turn_id = str(payload.get("turn_id") or "")
+            if isinstance(refs, list) and refs:
+                self._pending_memory_inject[loop_id] = (
+                    turn_id,
+                    [
+                        MemoryRef(
+                            id=int(r["id"]),
+                            content_preview=str(r.get("content_preview", "")),
+                            skill_name=r.get("skill_name"),
+                        )
+                        for r in refs
+                    ],
+                )
+            return None
+
+        if event_type == "memory:inject:none":
+            return None
+
         if event_type == "loop:turn":
             turn_id = str(payload.get("turn_id") or self._next_turn_id(f"turn:{loop_id}"))
+            # Bind memory refs to the first assistant turn in this loop;
+            # use the pre-generated turn_id from memory:inject:done so the
+            # turn is precisely addressable.
+            pending = self._pending_memory_inject.pop(loop_id, None)
+            if pending is not None:
+                inject_turn_id, refs = pending
+                if inject_turn_id:
+                    turn_id = inject_turn_id
+                memory_refs = refs
+            else:
+                memory_refs = None
             state = _TurnState(
                 turn_id=turn_id,
                 loop_id=loop_id,
                 role="assistant",
                 model=self._as_optional_str(payload.get("model")),
                 started_at=event.timestamp,
+                memory_refs=memory_refs,
             )
             self._active_turns[loop_id] = state
             self._last_turn_ids[loop_id] = turn_id
@@ -214,6 +257,9 @@ class ProjectionBuilder:
 
         state = self._active_turns.get(loop_id)
         if state is None:
+            if event_type == "chat:end":
+                self._pending_memory_inject.pop(loop_id, None)
+                return None
             if event_type == "agent:end":
                 return self._emit_system_notification(
                     loop_id,
@@ -288,6 +334,8 @@ class ProjectionBuilder:
             }.get(status)
             if final_status is None:
                 return None
+            if loop_id not in self._active_turns:
+                self._pending_memory_inject.pop(loop_id, None)
             return self._finalize(loop_id, final_status, event.timestamp)
 
         if event_type == "agent:end":
@@ -315,6 +363,7 @@ class ProjectionBuilder:
     ) -> list[TurnProjection]:
         projections: list[TurnProjection] = []
         last_assistant_by_loop: dict[str, TurnProjection] = {}
+        pending_memory_inject: dict[str, tuple[str, list[MemoryRef]]] = {}
         for entry in store.entries(branch_tip=branch_tip):
             kind = str(entry.get("kind") or "message")
             if kind not in _VISIBLE_HISTORY_KINDS:
@@ -349,6 +398,27 @@ class ProjectionBuilder:
                         content=entry.get("data") if isinstance(entry.get("data"), dict) else "",
                     )
                 )
+                continue
+
+            if kind == "memory_inject":
+                data = entry.get("data")
+                if isinstance(data, dict):
+                    refs_raw = data.get("memory_refs")
+                    if isinstance(refs_raw, list) and refs_raw:
+                        loop_id = str(entry.get("loop_name") or "root")
+                        inject_turn_id = str(data.get("turn_id") or "")
+                        pending_memory_inject[loop_id] = (
+                            inject_turn_id,
+                            [
+                                MemoryRef(
+                                    id=int(r["id"]),
+                                    content_preview=str(r.get("content_preview", "")),
+                                    skill_name=r.get("skill_name"),
+                                )
+                                for r in refs_raw
+                                if isinstance(r, dict) and "id" in r
+                            ],
+                        )
                 continue
 
             if kind == "ask_user_answer":
@@ -388,6 +458,13 @@ class ProjectionBuilder:
 
             if role == "user":
                 last_assistant_by_loop.pop(loop_id, None)
+                # Drop stale memory refs from a previous failed run.
+                # memory_inject is persisted after the user message but
+                # before the assistant turn.  If the assistant turn never
+                # arrived (e.g. LLM error) and a new user message appears,
+                # the pending refs belong to the failed run and must not
+                # leak onto the next assistant turn.
+                pending_memory_inject.pop(loop_id, None)
                 projections.append(
                     TurnProjection(
                         id=entry_id,
@@ -407,17 +484,31 @@ class ProjectionBuilder:
                 )
                 continue
 
+            pending = pending_memory_inject.pop(loop_id, None)
+            if pending is not None:
+                inject_turn_id, refs = pending
+                if inject_turn_id:
+                    entry_id = inject_turn_id
+            else:
+                refs = None
             projection = self._projection_from_assistant_message(
                 entry_id=entry_id,
                 loop_id=loop_id,
                 message=message,
                 sequence=len(projections) + 1,
             )
+            if refs:
+                projection.memory_refs = refs
             projections.append(projection)
             last_assistant_by_loop[loop_id] = projection
 
         for index, projection in enumerate(projections, start=1):
             projection.sequence = index
+        if pending_memory_inject:
+            logger.debug(
+                "Dropping stale memory refs during history rebuild for loops: %s",
+                ", ".join(sorted(pending_memory_inject)),
+            )
         return projections
 
     def _projection_from_assistant_message(
