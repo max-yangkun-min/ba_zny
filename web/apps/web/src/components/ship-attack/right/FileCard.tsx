@@ -398,61 +398,66 @@ export function ImageGalleryCard({
   const safeIndex = Math.min(currentIndex, Math.max(0, files.length - 1))
   const currentBlobUrl = imageQueries[safeIndex]?.data
 
-  const lightboxImages = imageQueries
-    .map((q, i) => (q.data ? { src: q.data, alt: files[i].fileName } : null))
-    .filter((item): item is { src: string; alt: string } => item != null)
+  // Keep placeholders so indices stay aligned with files order
+  const lightboxImages = imageQueries.map((q, i) => ({
+    src: q.data ?? "",
+    alt: files[i].fileName,
+    loaded: !!q.data,
+  }))
 
   const displayLabel = files.length > 1 ? `分析图 (${files.length}张)` : "分析图"
 
   return (
     <CardWrapper fileName={displayLabel} icon={<FileImage size={14} />}>
       <div className="p-2">
+        {/* Image display area */}
         {currentBlobUrl ? (
-          <>
-            <button
-              type="button"
-              onClick={() => setLightboxOpen(true)}
-              className="w-full cursor-pointer rounded-lg transition-opacity hover:opacity-90"
-            >
-              <img
-                src={currentBlobUrl}
-                alt={files[safeIndex].fileName}
-                className="w-full rounded-lg object-contain"
-              />
-            </button>
-            {files.length > 1 && (
-              <div className="mt-2 flex items-center justify-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => setCurrentIndex((i) => Math.max(0, i - 1))}
-                  disabled={safeIndex === 0}
-                  className="rounded-full p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:opacity-30"
-                >
-                  <ChevronLeft size={16} />
-                </button>
-                <span className="text-xs text-[hsl(var(--muted-foreground))]">
-                  {safeIndex + 1} / {files.length}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setCurrentIndex((i) => Math.min(files.length - 1, i + 1))}
-                  disabled={safeIndex === files.length - 1}
-                  className="rounded-full p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:opacity-30"
-                >
-                  <ChevronRight size={16} />
-                </button>
-              </div>
-            )}
-            <ImageLightbox
-              open={lightboxOpen}
-              onOpenChange={setLightboxOpen}
-              images={lightboxImages}
-              initialIndex={safeIndex}
+          <button
+            type="button"
+            onClick={() => setLightboxOpen(true)}
+            className="w-full cursor-pointer rounded-lg transition-opacity hover:opacity-90"
+          >
+            <img
+              src={currentBlobUrl}
+              alt={files[safeIndex].fileName}
+              className="w-full rounded-lg object-contain"
             />
-          </>
+          </button>
         ) : (
           <span className="text-xs text-[hsl(var(--muted-foreground))]">加载中...</span>
         )}
+
+        {/* Navigation controls - always visible when multiple images */}
+        {files.length > 1 && (
+          <div className="mt-2 flex items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => setCurrentIndex((i) => Math.max(0, i - 1))}
+              disabled={safeIndex === 0}
+              className="rounded-full p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:opacity-30"
+            >
+              <ChevronLeft size={16} />
+            </button>
+            <span className="text-xs text-[hsl(var(--muted-foreground))]">
+              {safeIndex + 1} / {files.length}
+            </span>
+            <button
+              type="button"
+              onClick={() => setCurrentIndex((i) => Math.min(files.length - 1, i + 1))}
+              disabled={safeIndex === files.length - 1}
+              className="rounded-full p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:opacity-30"
+            >
+              <ChevronRight size={16} />
+            </button>
+          </div>
+        )}
+
+        <ImageLightbox
+          open={lightboxOpen}
+          onOpenChange={setLightboxOpen}
+          images={lightboxImages.filter((img) => img.loaded)}
+          initialIndex={lightboxImages.slice(0, safeIndex + 1).filter((img) => img.loaded).length - 1}
+        />
       </div>
     </CardWrapper>
   )
