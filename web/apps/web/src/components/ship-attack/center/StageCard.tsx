@@ -2,7 +2,7 @@ import { MarkdownContent, apiFetchText } from "@agent/core"
 import { useQuery } from "@tanstack/react-query"
 import { FileText, Layers } from "lucide-react"
 import type { TaskGroupStatus } from "../../task/task-hierarchy"
-import { getFileIcon } from "../right/FileCard"
+import { getDisplayNameWithExt, getFileIcon, isFigureImage } from "../right/FileCard"
 import type { StepInfo } from "../store"
 
 const STATUS_LABELS: Record<TaskGroupStatus, { label: string; className: string }> = {
@@ -39,6 +39,8 @@ export function StageCard({ step, sessionId }: StageCardProps) {
   const statusCfg = STATUS_LABELS[step.status]
   const summaryFile = step.files.find((f) => f.fileName === "summary.md")
   const otherFiles = step.files.filter((f) => f.fileName !== "summary.md")
+  const figureFiles = otherFiles.filter((f) => isFigureImage(f.fileName))
+  const nonFigureFiles = otherFiles.filter((f) => !isFigureImage(f.fileName))
 
   return (
     <div className="overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
@@ -80,13 +82,21 @@ export function StageCard({ step, sessionId }: StageCardProps) {
           <span className="text-xs text-[hsl(var(--muted-foreground))]">暂无关键输出</span>
         ) : (
           <div className="flex flex-col gap-1">
-            {otherFiles.map((file) => (
+            {figureFiles.length > 0 && (
+              <div className="flex items-center gap-2 rounded-md px-2 py-1 text-xs text-[hsl(var(--foreground))]">
+                <span className="text-[hsl(var(--primary))]">{getFileIcon(figureFiles[0].fileName)}</span>
+                <span className="truncate">
+                  分析图.png{figureFiles.length > 1 ? ` (${figureFiles.length}张)` : ""}
+                </span>
+              </div>
+            )}
+            {nonFigureFiles.map((file) => (
               <div
                 key={file.path}
                 className="flex items-center gap-2 rounded-md px-2 py-1 text-xs text-[hsl(var(--foreground))]"
               >
                 <span className="text-[hsl(var(--primary))]">{getFileIcon(file.fileName)}</span>
-                <span className="truncate font-mono">{file.fileName}</span>
+                <span className="truncate">{getDisplayNameWithExt(file.fileName)}</span>
               </div>
             ))}
           </div>
