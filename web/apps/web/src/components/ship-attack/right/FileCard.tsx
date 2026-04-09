@@ -361,6 +361,10 @@ export function ImageGalleryCard({
 }: { files: { path: string; fileName: string }[]; sessionId: string }) {
   const [currentIndex, setCurrentIndex] = useState(0)
   const [lightboxOpen, setLightboxOpen] = useState(false)
+  const [frozenLightbox, setFrozenLightbox] = useState<{
+    images: { src: string; alt: string }[]
+    initialIndex: number
+  }>({ images: [], initialIndex: 0 })
 
   // Reset index when files change to avoid out-of-bounds access
   useEffect(() => {
@@ -417,7 +421,15 @@ export function ImageGalleryCard({
         {currentBlobUrl ? (
           <button
             type="button"
-            onClick={() => setLightboxOpen(true)}
+            onClick={() => {
+              const loaded = lightboxImages.filter((img) => img.loaded)
+              const mappedIndex = Math.max(
+                0,
+                lightboxImages.slice(0, safeIndex + 1).filter((img) => img.loaded).length - 1,
+              )
+              setFrozenLightbox({ images: loaded, initialIndex: mappedIndex })
+              setLightboxOpen(true)
+            }}
             className="w-full cursor-pointer rounded-lg transition-opacity hover:opacity-90"
           >
             <img
@@ -458,8 +470,8 @@ export function ImageGalleryCard({
         <ImageLightbox
           open={lightboxOpen}
           onOpenChange={setLightboxOpen}
-          images={lightboxImages.filter((img) => img.loaded)}
-          initialIndex={lightboxImages.slice(0, safeIndex + 1).filter((img) => img.loaded).length - 1}
+          images={frozenLightbox.images}
+          initialIndex={frozenLightbox.initialIndex}
         />
       </div>
     </CardWrapper>
