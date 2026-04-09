@@ -441,7 +441,7 @@ async def skill_publish(
     buf.seek(0)
 
     upload_url = (
-        f"{SKILL_REGISTRY_URL.rstrip('/')}/skills"
+        f"{SKILL_REGISTRY_URL.rstrip('/')}/api/skills"
         f"/{body.org}/{skill_name}/versions/{body.version}"
     )
     try:

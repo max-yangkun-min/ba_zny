@@ -56,7 +56,7 @@ def test_skill_registry_resolve_skill_checks_session_then_builtin_then_remote(
             return None
 
     def fake_httpx_get(url: str, *args: Any, **kwargs: Any) -> FakeResponse:
-        assert url.endswith("/skills/remote/ops/download")
+        assert url.endswith("/api/skills/remote/ops/download")
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w") as zf:
             zf.writestr(
