@@ -5,12 +5,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import re
-import shutil
 from pathlib import Path
 from typing import Any
-
-import yaml
 
 from blade_agent.core.events import EventHandler, emit
 from blade_agent.core.protocols.execution import (
@@ -27,22 +23,20 @@ from blade_agent.core.runtime.types import ToolResult
 from blade_agent.core.tracing import TracingLLMClient
 
 from ._engine_helpers import (
-    extract_message_text,
+    EngineHelperMixin,
     maybe_generate_session_title,
     short_session_id,
     spawn_fork_agent,
     sync_builtin_skills,
 )
+from ._engine_skills import EngineSkillMixin
 
 from .execution import SessionExecutionRuntime
 from .llm import EngineConfig, OpenAICompatLLMClient
 from .memory import (
-    _MULTI_SKILL,
     MemoryStore,
     dedupe_memories,
-    detect_skill_from_messages,
     extract_memories,
-    should_extract,
 )
 from .orchestrator import (
     ChatOrchestrator,
@@ -55,12 +49,14 @@ from .orchestrator import (
 from .projections import ProjectionBuilder
 from .sandbox import DockerSandboxProvider, SandboxConfig, SandboxProvider
 from .sessions import (
+    ModeId,
     SessionInfo,
     SessionManager,
-    SessionStatus,
-    is_skill_editor_entry_type,
+    TEMPLATES,
+    TemplateId,
 )
-from .skills import SkillMeta, SkillRegistry, canonical_to_disk, resolve_skill_id
+from .sessions.templates import coerce_template_id
+from .skills import SkillRegistry
 from .tool_host import (
     BashToolProvider,
     BuiltinToolProvider,
@@ -75,10 +71,8 @@ from .tracing import create_tracing_provider
 logger = logging.getLogger(__name__)
 
 
-class Engine:
+class Engine(EngineSkillMixin, EngineHelperMixin):
     """Compose host services and expose a small public API."""
-
-    _SKILL_REF_RE = re.compile(r"\[\[([^\]]+)\]\]")
 
     def __init__(
         self,
@@ -211,49 +205,50 @@ class Engine:
         *,
         user_id: str | None = None,
         model: str | None = None,
-        entry_type: str | None = None,
+        template_id: TemplateId | str = TemplateId.DEFAULT,
     ) -> str:
+        resolved_template_id = coerce_template_id(template_id)
+        template = TEMPLATES[resolved_template_id]
         session_id = short_session_id()
         self._session_manager.create_session(
             session_id,
             intent,
             user_id=user_id,
             model=model,
-            entry_type=entry_type,
+            template_id=resolved_template_id.value,
         )
+        session_dir = self._session_manager.session_dir(session_id)
+        history = self._session_manager.history_store(session_id)
         try:
-            sync_builtin_skills(self._session_manager.session_dir(session_id))
-            if is_skill_editor_entry_type(entry_type):
-                self._initialize_skill_editor_session(session_id)
+            sync_builtin_skills(session_dir)
+            if template.init_session is not None:
+                template.init_session(session_dir)
+            self._sync_template_skills(session_dir, template.skill_ids)
+            if template.default_mode != ModeId.EXECUTING:
+                history.append(
+                    {
+                        "kind": "mode_change",
+                        "loop_name": "root",
+                        "data": {
+                            "from": ModeId.EXECUTING,
+                            "to": template.default_mode,
+                        },
+                    }
+                )
         except Exception:
             self._rollback_session(session_id)
             raise
         return session_id
 
-    def _initialize_skill_editor_session(self, session_id: str) -> None:
-        from .skills import SKILL_ID_FILENAME
-
-        skill_data = self.get_session_sandbox(session_id).resolve() / "skill_data"
-        skill_name = "skill_data"
-        skill_description = ""
-
-        skill_data.mkdir(parents=True, exist_ok=True)
-        (skill_data / "resource" / "agent").mkdir(parents=True, exist_ok=True)
-        (skill_data / "resource" / "datasource").mkdir(parents=True, exist_ok=True)
-        (skill_data / "resource" / "knowledge").mkdir(parents=True, exist_ok=True)
-        (skill_data / "resource" / "tool").mkdir(parents=True, exist_ok=True)
-        (skill_data / "scripts").mkdir(parents=True, exist_ok=True)
-
-        skill_md_content = f"""---
-name: {skill_name}
-description: "{skill_description}"
----
-
-# {skill_name}
-"""
-        (skill_data / "SKILL.md").write_text(skill_md_content, encoding="utf-8")
-        (skill_data / SKILL_ID_FILENAME).write_text(skill_name, encoding="utf-8")
-        (skill_data / "tools.py").write_text("__all__ = []\n", encoding="utf-8")
+    def _sync_template_skills(self, session_dir: Path, skill_ids: tuple[str, ...]) -> None:
+        if not skill_ids:
+            return
+        skills_dir = session_dir / ".agent" / "skills"
+        skills_dir.mkdir(parents=True, exist_ok=True)
+        for skill_id in skill_ids:
+            meta = self._skill_registry.resolve_skill(skill_id, skills_dir)
+            if meta is None:
+                raise ValueError(f"未找到模板预加载技能: {skill_id}")
 
     def get_session(self, session_id: str) -> SessionInfo | None:
         return self._session_manager.index.get(session_id)
@@ -266,13 +261,13 @@ description: "{skill_description}"
         self,
         *,
         user_id: str | None = None,
-        entry_type_prefix: str | None = None,
+        template_id_prefix: str | None = None,
         limit: int | None = None,
         offset: int = 0,
     ) -> list[SessionInfo]:
         return self._session_manager.index.list(
             user_id=user_id,
-            entry_type_prefix=entry_type_prefix,
+            template_id_prefix=template_id_prefix,
             limit=limit,
             offset=offset,
         )
@@ -281,11 +276,11 @@ description: "{skill_description}"
         self,
         *,
         user_id: str | None = None,
-        entry_type_prefix: str | None = None,
+        template_id_prefix: str | None = None,
     ) -> int:
         return self._session_manager.index.count(
             user_id=user_id,
-            entry_type_prefix=entry_type_prefix,
+            template_id_prefix=template_id_prefix,
         )
 
     def delete_session(self, session_id: str) -> bool:
@@ -355,8 +350,6 @@ description: "{skill_description}"
         askuser_answer: dict[str, Any] | None = None,
     ) -> ChatResult:
         self._remember_session_event_handler(session_id, event_handler)
-        if self.get_session(session_id) is not None:
-            sync_builtin_skills(self._session_manager.session_dir(session_id))
         next_branch_tip = branch_tip
         if askuser_answer is not None:
             history = self._session_manager.history_store(session_id)
@@ -420,38 +413,6 @@ description: "{skill_description}"
             }
         )
 
-    def search_skills(self, query: str, *, top_k: int = 10) -> list[Any]:
-        return [
-            self._skill_search_result(meta)
-            for meta in self._skill_registry.search(query, top_k=top_k)
-        ]
-
-    def list_skills(self) -> list[dict[str, Any]]:
-        skills = sorted(
-            self._skill_registry.all_unique(),
-            key=lambda meta: meta.skill_id.lower(),
-        )
-        return [self._skill_summary(meta) for meta in skills]
-
-    def get_skill(self, skill_name: str) -> dict[str, Any] | None:
-        if self._skill_registry.has(skill_name):
-            meta = self._skill_registry.get(skill_name)
-            content = self._skill_registry.get_content(skill_name)
-            return self._skill_detail(meta, content)
-
-        content = self._skill_registry.fetch_remote_content(skill_name)
-        if content is None:
-            return None
-        return {
-            "skill_id": skill_name,
-            "dir_name": canonical_to_disk(skill_name),
-            "description": "",
-            "path": "",
-            "references": self._extract_skill_references(content),
-            "local": False,
-            "content": content,
-        }
-
     def list_background_tasks(self, session_id: str) -> list[dict[str, Any]]:
         manager = self._get_bg_manager(session_id)
         if manager is None:
@@ -467,25 +428,6 @@ description: "{skill_description}"
         store = self._session_manager.history_store(session_id)
         plan_yaml = extract_plan_yaml_from_history_entries(store.entries(branch_tip=branch_tip))
         return load_tasks_from_plan_yaml(plan_yaml)
-
-    def get_skill_stats(self, session_id: str) -> dict[str, Any]:
-        session_skills = self._skill_registry.get_session_skills(
-            self._session_manager.session_dir(session_id)
-        )
-        remote_connected, remote_skill_count = self._skill_registry.check_remote()
-        return {
-            "loaded_skill_count": len(session_skills),
-            "loaded_skill_names": [skill.skill_id for skill in session_skills],
-            "remote_connected": remote_connected,
-            "remote_skill_count": remote_skill_count,
-        }
-
-    def list_session_skills(self, session_id: str) -> list[dict[str, Any]]:
-        session_dir = self._session_manager.session_dir(session_id)
-        return [
-            self._skill_summary(meta)
-            for meta in self._skill_registry.get_session_skills(session_dir)
-        ]
 
     def get_background_task_output(
         self,
@@ -523,61 +465,55 @@ description: "{skill_description}"
             "task": manager.get_status(task_id),
         }
 
-    def reset_skill_test(
-        self,
-        session_id: str,
-        source_session_id: str | None = None,
-    ) -> bool:
-        session = self.get_session(session_id)
-        if session is None:
-            return False
-
-        session_dir = self._session_manager.session_dir(session_id)
-        agent_dir = session_dir / ".agent"
-        skills_dir = agent_dir / "skills"
-
-        for child in ("session.jsonl", "subagents", "tool-results"):
-            path = agent_dir / child
-            if path.is_dir():
-                shutil.rmtree(path)
-            elif path.exists():
-                path.unlink()
-
-        if skills_dir.exists():
-            shutil.rmtree(skills_dir)
-        skills_dir.mkdir(parents=True, exist_ok=True)
-
-        config = self._session_manager.get_session_config(session_id)
-        history = self._session_manager.history_store(session_id)
-        history.create_header(
-            session_id=session_id,
-            model=config.model,
-            intent=session.intent,
-        )
-        self._session_manager.index.update_status(session_id, SessionStatus.CREATED)
-
-        if source_session_id is None:
-            return True
-
-        source_skill_dir = self._session_manager.session_dir(source_session_id) / "skill_data"
-        skill_md = source_skill_dir / "SKILL.md"
-        if not source_skill_dir.is_dir() or not skill_md.is_file():
-            return False
-
-        from .skills import _extract_skill_meta_from_content
-
-        content = skill_md.read_text(encoding="utf-8")
-        skill_name, _ = _extract_skill_meta_from_content(content, fallback_name="skill_data")
-        skill_id = resolve_skill_id(source_skill_dir, skill_name) or skill_name
-        shutil.copytree(
-            source_skill_dir,
-            skills_dir / canonical_to_disk(skill_id),
-            dirs_exist_ok=True,
-        )
-        return True
-
     def get_mode(self, session_id: str, *, branch_tip: str | None = None) -> str:
         return self._session_manager.get_mode(session_id, branch_tip=branch_tip)
+
+    async def switch_mode(
+        self,
+        session_id: str,
+        target_mode: ModeId | str,
+        *,
+        event_handler: EventHandler | None = None,
+    ) -> dict[str, Any]:
+        history = self._session_manager.history_store(session_id)
+        current_mode = ModeId(str(self.get_mode(session_id)))
+        resolved_target = ModeId(str(target_mode))
+        self._remember_session_event_handler(session_id, event_handler)
+        if current_mode == resolved_target:
+            return {
+                "changed": False,
+                "from_mode": current_mode,
+                "to_mode": resolved_target,
+            }
+
+        result: dict[str, Any] = {}
+        if current_mode == ModeId.PLANNING:
+            result = await self.finalize_planning(session_id, history, event_handler)
+
+        history.append(
+            {
+                "kind": "mode_change",
+                "loop_name": "root",
+                "data": {
+                    "from": current_mode,
+                    "to": resolved_target,
+                },
+            }
+        )
+        emit(
+            event_handler or self._event_handler,
+            "mode:change",
+            session_id,
+            loop_name="root",
+            from_mode=current_mode,
+            to_mode=resolved_target,
+        )
+        return {
+            **result,
+            "changed": True,
+            "from_mode": current_mode,
+            "to_mode": resolved_target,
+        }
 
     def enter_planning_mode(
         self,
@@ -585,9 +521,29 @@ description: "{skill_description}"
         *,
         event_handler: EventHandler | None = None,
     ) -> None:
-        history = self._session_manager.history_store(session_id)
-        history.append({"kind": "planning_enter", "loop_name": "root"})
+        current_mode = ModeId(str(self.get_mode(session_id)))
+        if current_mode == ModeId.PLANNING:
+            return
         self._remember_session_event_handler(session_id, event_handler)
+        history = self._session_manager.history_store(session_id)
+        history.append(
+            {
+                "kind": "mode_change",
+                "loop_name": "root",
+                "data": {
+                    "from": current_mode,
+                    "to": ModeId.PLANNING,
+                },
+            }
+        )
+        emit(
+            event_handler or self._event_handler,
+            "mode:change",
+            session_id,
+            loop_name="root",
+            from_mode=current_mode,
+            to_mode=ModeId.PLANNING,
+        )
         emit(event_handler or self._event_handler, "planning:enter", session_id, loop_name="root")
 
     async def exit_planning_mode(
@@ -596,49 +552,19 @@ description: "{skill_description}"
         *,
         event_handler: EventHandler | None = None,
     ) -> dict[str, Any]:
-        history = self._session_manager.history_store(session_id)
-        session_dir = self._session_manager.session_dir(session_id)
-        self._remember_session_event_handler(session_id, event_handler)
-        plan_path = session_dir / "PLAN.yaml"
-        plan_yaml = plan_path.read_text(encoding="utf-8") if plan_path.exists() else ""
-        tasks = load_tasks_from_plan_yaml(plan_yaml)
-        summary = self._build_plan_summary(plan_yaml)
-        history.append({"kind": "planning_exit", "loop_name": "root", "data": {}})
-        history.append(
-            {
-                "kind": "plan_status",
-                "loop_name": "root",
-                "data": {
-                    "plan_yaml": plan_yaml,
-                    "statuses": {},
-                },
-            }
-        )
-        history.append(
-            {
-                "kind": "planning_summary",
-                "loop_name": "root",
-                "message": {
-                    "role": "user",
-                    "content": f"<planning-summary>\n{summary}\n</planning-summary>",
-                },
-            }
-        )
-        session = self._session_manager.index.get(session_id)
-        if session is not None:
-            self._session_manager.index.update_status(
-                session_id,
-                session.status,
-                plan_summary=summary,
-            )
-        emit(event_handler or self._event_handler, "planning:exit", session_id, loop_name="root")
-        emit(
-            event_handler or self._event_handler,
-            "task:synced",
+        result = await self.switch_mode(
             session_id,
-            tasks=tasks,
+            ModeId.EXECUTING,
+            event_handler=event_handler,
         )
-        return {"summary_length": len(summary), "task_count": len(tasks)}
+        if result.get("changed"):
+            emit(
+                event_handler or self._event_handler,
+                "planning:exit",
+                session_id,
+                loop_name="root",
+            )
+        return result
 
     def get_session_sandbox(self, session_id: str) -> Path:
         return self._session_manager.session_dir(session_id)
@@ -867,106 +793,6 @@ description: "{skill_description}"
             config=SandboxConfig(image_prefix=self._config.sandbox_image_prefix),
         )
 
-    @classmethod
-    def _extract_skill_references(cls, content: str) -> list[str]:
-        seen: set[str] = set()
-        references: list[str] = []
-        for match in cls._SKILL_REF_RE.finditer(content):
-            reference = match.group(1).strip()
-            if not reference or reference in seen:
-                continue
-            seen.add(reference)
-            references.append(reference)
-        return references
-
-    def _skill_search_result(self, meta: SkillMeta) -> dict[str, Any]:
-        return {
-            "skill_id": meta.skill_id,
-            "dir_name": meta.dir_name,
-            "description": meta.description,
-            "local": meta.local,
-        }
-
-    def _skill_summary(self, meta: SkillMeta) -> dict[str, Any]:
-        content = Path(meta.md_path).read_text(encoding="utf-8") if meta.md_path else ""
-        return {
-            "skill_id": meta.skill_id,
-            "dir_name": meta.dir_name,
-            "description": meta.description,
-            "path": meta.md_path,
-            "references": self._extract_skill_references(content),
-            "local": meta.local,
-        }
-
-    def _skill_detail(self, meta: SkillMeta, content: str) -> dict[str, Any]:
-        detail = self._skill_summary(meta)
-        detail["content"] = content
-        return detail
-
-    def _queue_post_chat_tasks(
-        self,
-        session_id: str,
-        *,
-        message: Any,
-        interaction_start: int,
-        should_generate_title: bool,
-        interaction_messages: tuple[dict[str, Any], ...] | None = None,
-        trace_context: dict[str, str] | None = None,
-    ) -> None:
-        history = self._session_manager.history_store(session_id)
-        if interaction_messages is None:
-            interaction_messages_list = [
-                entry["message"]
-                for entry in history.entries()[interaction_start:]
-                if isinstance(entry, dict) and "message" in entry
-            ]
-        else:
-            interaction_messages_list = list(interaction_messages)
-
-        if should_generate_title:
-            first_assistant_output = next(
-                (
-                    extract_message_text(entry.get("content", ""))
-                    for entry in interaction_messages_list
-                    if entry.get("role") == "assistant"
-                ),
-                "",
-            )
-            self._pending_session_titles[session_id] = {
-                "first_user_input": extract_message_text(message),
-                "first_assistant_output": first_assistant_output,
-                "trace_context": dict(trace_context or {}),
-            }
-
-        if not self._config.enable_memory or self._memory_store is None:
-            return
-        # Full history for the >= 4 message gate; current interaction only
-        # for signal detection — avoids re-triggering extraction on every
-        # turn once a correction keyword appeared anywhere in the session.
-        all_messages = [
-            entry["message"]
-            for entry in history.entries()
-            if isinstance(entry, dict) and "message" in entry
-        ]
-        if not should_extract(all_messages, interaction_messages_list):
-            return
-
-        detected_skill = detect_skill_from_messages(interaction_messages_list)
-        if detected_skill is None:
-            detected_skill = detect_skill_from_messages(all_messages)
-            if detected_skill == _MULTI_SKILL:
-                detected_skill = None
-        if detected_skill == _MULTI_SKILL:
-            return
-
-        session = self.get_session(session_id)
-        self._pending_memory_extractions[session_id] = {
-            "messages": all_messages,
-            "user_id": session.user_id if session is not None else None,
-            "skill_name": detected_skill,
-            "trace_context": dict(trace_context or {}),
-        }
-
     async def _spawn_fork_agent(self, request: ForkRequest) -> ToolResult:
         return await spawn_fork_agent(
             request=request,
@@ -978,35 +804,6 @@ description: "{skill_description}"
             tracing_provider=self._tracing_provider,
             memory_store=self._memory_store,
         )
-
-    @staticmethod
-    def _build_plan_summary(plan_yaml: str) -> str:
-        if not plan_yaml.strip():
-            return "（规划阶段无产出）"
-        try:
-            data = yaml.safe_load(plan_yaml)
-        except yaml.YAMLError as exc:
-            return f"计划文件存在 YAML 语法错误：{exc}"
-        if not isinstance(data, dict):
-            return "计划文件格式无效"
-        title = str(data.get("title") or "").strip()
-        objective = str(data.get("objective") or "").strip()
-        lines = ["## 计划摘要"]
-        if title:
-            lines.append(f"标题: {title}")
-        if objective:
-            lines.append(f"目标: {objective}")
-        lines.append("已记录 PLAN.yaml，可开始执行。")
-        return "\n".join(lines)
-
-    def _remember_session_event_handler(
-        self,
-        session_id: str,
-        event_handler: EventHandler | None,
-    ) -> None:
-        if event_handler is None:
-            return
-        self._session_event_handlers[session_id] = event_handler
 
     def _event_handler_for_session(self, session_id: str) -> EventHandler | None:
         return self._session_event_handlers.get(session_id, self._event_handler)

@@ -1,0 +1,158 @@
+"""Skill-related Engine helpers."""
+
+from __future__ import annotations
+
+import re
+import shutil
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from .sessions import SessionStatus
+from .skills import canonical_to_disk, resolve_skill_id
+
+if TYPE_CHECKING:
+    from .skills import SkillMeta
+
+
+class EngineSkillMixin:
+    _SKILL_REF_RE = re.compile(r"\[\[([^\]]+)\]\]")
+
+    def search_skills(self, query: str, *, top_k: int = 10) -> list[Any]:
+        return [
+            self._skill_search_result(meta)
+            for meta in self._skill_registry.search(query, top_k=top_k)
+        ]
+
+    def list_skills(self) -> list[dict[str, Any]]:
+        skills = sorted(
+            self._skill_registry.all_unique(),
+            key=lambda meta: meta.skill_id.lower(),
+        )
+        return [self._skill_summary(meta) for meta in skills]
+
+    def get_skill(self, skill_name: str) -> dict[str, Any] | None:
+        if self._skill_registry.has(skill_name):
+            meta = self._skill_registry.get(skill_name)
+            content = self._skill_registry.get_content(skill_name)
+            return self._skill_detail(meta, content)
+
+        content = self._skill_registry.fetch_remote_content(skill_name)
+        if content is None:
+            return None
+        return {
+            "skill_id": skill_name,
+            "dir_name": canonical_to_disk(skill_name),
+            "description": "",
+            "path": "",
+            "references": self._extract_skill_references(content),
+            "local": False,
+            "content": content,
+        }
+
+    def get_skill_stats(self, session_id: str) -> dict[str, Any]:
+        session_skills = self._skill_registry.get_session_skills(
+            self._session_manager.session_dir(session_id)
+        )
+        remote_connected, remote_skill_count = self._skill_registry.check_remote()
+        return {
+            "loaded_skill_count": len(session_skills),
+            "loaded_skill_names": [skill.skill_id for skill in session_skills],
+            "remote_connected": remote_connected,
+            "remote_skill_count": remote_skill_count,
+        }
+
+    def list_session_skills(self, session_id: str) -> list[dict[str, Any]]:
+        session_dir = self._session_manager.session_dir(session_id)
+        return [
+            self._skill_summary(meta)
+            for meta in self._skill_registry.get_session_skills(session_dir)
+        ]
+
+    def reset_skill_test(
+        self,
+        session_id: str,
+        source_session_id: str | None = None,
+    ) -> bool:
+        session = self.get_session(session_id)
+        if session is None:
+            return False
+
+        session_dir = self._session_manager.session_dir(session_id)
+        agent_dir = session_dir / ".agent"
+        skills_dir = agent_dir / "skills"
+
+        for child in ("session.jsonl", "subagents", "tool-results"):
+            path = agent_dir / child
+            if path.is_dir():
+                shutil.rmtree(path)
+            elif path.exists():
+                path.unlink()
+
+        if skills_dir.exists():
+            shutil.rmtree(skills_dir)
+        skills_dir.mkdir(parents=True, exist_ok=True)
+
+        config = self._session_manager.get_session_config(session_id)
+        history = self._session_manager.history_store(session_id)
+        history.create_header(
+            session_id=session_id,
+            model=config.model,
+            intent=session.intent,
+        )
+        self._session_manager.index.update_status(session_id, SessionStatus.CREATED)
+
+        if source_session_id is None:
+            return True
+
+        source_skill_dir = self._session_manager.session_dir(source_session_id) / "skill_data"
+        skill_md = source_skill_dir / "SKILL.md"
+        if not source_skill_dir.is_dir() or not skill_md.is_file():
+            return False
+
+        from .skills import _extract_skill_meta_from_content
+
+        content = skill_md.read_text(encoding="utf-8")
+        skill_name, _ = _extract_skill_meta_from_content(content, fallback_name="skill_data")
+        skill_id = resolve_skill_id(source_skill_dir, skill_name) or skill_name
+        shutil.copytree(
+            source_skill_dir,
+            skills_dir / canonical_to_disk(skill_id),
+            dirs_exist_ok=True,
+        )
+        return True
+
+    @classmethod
+    def _extract_skill_references(cls, content: str) -> list[str]:
+        seen: set[str] = set()
+        references: list[str] = []
+        for match in cls._SKILL_REF_RE.finditer(content):
+            reference = match.group(1).strip()
+            if not reference or reference in seen:
+                continue
+            seen.add(reference)
+            references.append(reference)
+        return references
+
+    def _skill_search_result(self, meta: SkillMeta) -> dict[str, Any]:
+        return {
+            "skill_id": meta.skill_id,
+            "dir_name": meta.dir_name,
+            "description": meta.description,
+            "local": meta.local,
+        }
+
+    def _skill_summary(self, meta: SkillMeta) -> dict[str, Any]:
+        content = Path(meta.md_path).read_text(encoding="utf-8") if meta.md_path else ""
+        return {
+            "skill_id": meta.skill_id,
+            "dir_name": meta.dir_name,
+            "description": meta.description,
+            "path": meta.md_path,
+            "references": self._extract_skill_references(content),
+            "local": meta.local,
+        }
+
+    def _skill_detail(self, meta: SkillMeta, content: str) -> dict[str, Any]:
+        detail = self._skill_summary(meta)
+        detail["content"] = content
+        return detail

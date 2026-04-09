@@ -1,9 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
-import re
-import shutil
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,23 +9,17 @@ from typing import Any
 
 import pytest
 
-import blade_agent.host.engine as engine_module
-import blade_agent.host._engine_helpers as helpers_module
 from blade_agent.core.events import Event
-from blade_agent.core.protocols.execution import EditResult, GrepMatch, LsEntry, ReadResult, WriteResult
 from blade_agent.core.runtime.types import AgentLoopResult, LLMRequestConfig, ToolSpec
 from blade_agent.core.tracing import TracingLLMClient
-from blade_agent.host.engine import Engine
-from blade_agent.host.llm import EngineConfig
 from blade_agent.host.orchestrator import (
     ChatOrchestrator,
     ChatRequest,
     ChatResult,
     PromptBuildResult,
-    PromptLayer,
 )
-from blade_agent.host.sessions import ModePolicy, SessionConfig, SessionStatus
-from blade_agent.host.skills import SkillRegistry
+from blade_agent.host.sessions import ModeId, ModeSpec, SessionConfig, SessionStatus, TemplateId
+from blade_agent.host.sessions.modes import ToolFilter
 
 
 @dataclass
@@ -40,7 +31,7 @@ class _SessionInfo:
     updated_at: datetime = datetime.now(timezone.utc)
     plan_summary: str | None = None
     user_id: str | None = "user-1"
-    entry_type: str | None = None
+    template_id: str = TemplateId.DEFAULT.value
 
 
 class _RecordingEventHandler:
@@ -99,22 +90,25 @@ class _RecordingIndex:
 
 class _RecordingModeManager:
     def __init__(self, mode: str = "executing") -> None:
-        self.mode = mode
-        self.policy = ModePolicy(allowed_providers={"builtin"}, max_turns=7)
-        self.resolve_calls: list[Any] = []
+        self.mode = ModeId(str(mode))
+        self.get_mode_calls: list[str | None] = []
+        self.spec = ModeSpec(
+            id=self.mode,
+            title="规划模式" if self.mode == ModeId.PLANNING else "执行模式",
+            prompt="" if self.mode == ModeId.EXECUTING else "planning-constraint",
+            tool_filter=ToolFilter(),
+            pause_on_tools=frozenset({"builtin:AskUserQuestion"}),
+            max_turns=7,
+        )
 
-    def get_policy(self, mode: str) -> ModePolicy:
-        assert mode == self.mode
-        return self.policy
+    def get_mode(self, history_store: Any, branch_tip: str | None = None) -> ModeId:
+        del history_store
+        self.get_mode_calls.append(branch_tip)
+        return self.mode
 
-    def resolve_loop_params(self, policy: ModePolicy, tool_registry: Any) -> dict[str, Any]:
-        self.resolve_calls.append((policy, tool_registry))
-        return {
-            "allowed_tools": {"builtin:AskUserQuestion"},
-            "pause_on_tools": None,
-            "max_turns": 7,
-            "require_exit_tool": False,
-        }
+    def get_spec(self, mode: ModeId | str) -> ModeSpec:
+        assert ModeId(str(mode)) == self.mode
+        return self.spec
 
 
 class _RecordingSessionManager:
@@ -125,7 +119,6 @@ class _RecordingSessionManager:
         self._context_builder = _RecordingContextBuilder(
             [{"role": "assistant", "content": "existing-history"}]
         )
-        self.mode_calls: list[str | None] = []
         self._session_dir = tmp_path / "session-1"
         self._session_dir.mkdir(parents=True, exist_ok=True)
 
@@ -140,11 +133,6 @@ class _RecordingSessionManager:
     def session_dir(self, session_id: str) -> Path:
         assert session_id == "session-1"
         return self._session_dir
-
-    def get_mode(self, session_id: str, *, branch_tip: str | None = None) -> str:
-        assert session_id == "session-1"
-        self.mode_calls.append(branch_tip)
-        return self.mode_manager.mode
 
     def get_session_config(self, session_id: str) -> SessionConfig:
         assert session_id == "session-1"
@@ -187,6 +175,19 @@ class _RecordingToolRegistry:
     def __init__(self) -> None:
         self.subset_calls: list[tuple[set[str] | None, set[str] | None]] = []
         self.scoped = _ScopedRegistry()
+        self.call_tool = self.scoped.call_tool
+
+    def to_llm_schema(self) -> list[dict[str, Any]]:
+        return self.scoped.to_llm_schema()
+
+    def list_tools(self) -> list[ToolSpec]:
+        return self.scoped.list_tools()
+
+    def list_runtime_names(self) -> list[str]:
+        return [tool.name for tool in self.list_tools()]
+
+    def resolve_from_llm(self, name: str) -> str | None:
+        return self.scoped.resolve_from_llm(name)
 
     def subset(
         self,
@@ -201,59 +202,12 @@ class _RecordingToolRegistry:
 class _RecordingPromptBuilder:
     def __init__(self) -> None:
         self.build_calls: list[dict[str, Any]] = []
-        self.skill_editor_entry_types: list[str] = []
 
-    def build_tool_guidance(self, tools: list[Any]) -> str:
-        assert len(tools) == 1
-        return "tool-guidance"
-
-    def build_skills_prompt(self, skills: list[Any]) -> str:
-        assert skills == ["skill-a"]
-        return "skills-prompt"
-
-    def build_mode_constraint(self, mode: str) -> str:
-        assert mode in {"executing", "planning"}
-        return "" if mode == "executing" else "planning-constraint"
-
-    def build_date_reminder(self) -> str:
-        return "date-reminder"
-
-    def build_auto_search_prompt(self, skills: list[Any]) -> str:
-        assert len(skills) == 1
-        assert getattr(skills[0], "skill_id", "") == "remote-skill"
-        return "auto-search"
-
-    def build_skill_editor_guidance(self, entry_type: str) -> str:
-        self.skill_editor_entry_types.append(entry_type)
-        return f"guidance:{entry_type}"
-
-    def layer(
-        self,
-        name: str,
-        content: str | None,
-        *,
-        priority: int | None = None,
-        cacheable: bool | None = None,
-        transient: bool | None = None,
-    ) -> PromptLayer | None:
-        text = "" if content is None else str(content).strip()
-        if not text:
-            return None
-        return PromptLayer(
-            name=name,
-            priority=45 if priority is None else priority,
-            content=text,
-            cacheable=False if cacheable is None else cacheable,
-            transient=False if transient is None else transient,
-        )
-
-    def build(self, **kwargs: Any) -> PromptBuildResult:
+    def build_prompt(self, **kwargs: Any) -> PromptBuildResult:
         self.build_calls.append(kwargs)
         return PromptBuildResult(
             system_prompt="system-prompt",
             user_message_injections=("inject-1", "inject-2"),
-            stable_prefix_length=23,
-            layers=(),
         )
 
 
@@ -386,10 +340,9 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
     assert result.output == "final-output"
     assert result.status == "completed"
     assert result.model == "override-model"
-    assert result.stable_prefix_length == 23
     assert tool_registry.subset_calls == [
         (
-            {"builtin"},
+            None,
             {"builtin:ListSessions", "builtin:GetSessionHistory"},
         )
     ]
@@ -407,7 +360,9 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
         enable_thinking=False,
     )
     assert captured["context"].mode == "executing"
-    assert session_manager.mode_calls == ["branch-root"]
+    assert captured["pause_on_tools"] == {"builtin:AskUserQuestion"}
+    assert captured["max_turns"] == 7
+    assert session_manager.mode_manager.get_mode_calls == ["branch-root"]
     assert session_manager._context_builder.calls == ["branch-root"]
     history_entries = session_manager._history_store.entries
     assert len(history_entries) == 3
@@ -449,6 +404,8 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
         "2",  # branch_tip after memory_inject
     )
     assert prompt_builder.build_calls[0]["base_prompt"]
+    assert prompt_builder.build_calls[0]["template"].id == TemplateId.DEFAULT
+    assert prompt_builder.build_calls[0]["mode"].id == ModeId.EXECUTING
     assert memory_store.increment_calls == [[9]]
 
 
@@ -507,7 +464,7 @@ async def test_chat_orchestrator_injects_tracing_headers_and_callbacks(
 
 
 @pytest.mark.asyncio
-async def test_chat_orchestrator_injects_skill_editor_guidance_layer(
+async def test_chat_orchestrator_preserves_template_extra_tools(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -517,7 +474,9 @@ async def test_chat_orchestrator_injects_skill_editor_guidance_layer(
     monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
 
     session_manager = _RecordingSessionManager(tmp_path)
-    session_manager.index._session_info.entry_type = "skill_editor:extract_from_history"
+    session_manager.index._session_info.template_id = (
+        TemplateId.SKILL_EDITOR.value
+    )
     prompt_builder = _RecordingPromptBuilder()
     orchestrator = ChatOrchestrator(
         llm=_StubLLM(),
@@ -530,19 +489,11 @@ async def test_chat_orchestrator_injects_skill_editor_guidance_layer(
 
     await orchestrator.chat(ChatRequest(session_id="session-1", message="hello"))
 
-    assert prompt_builder.skill_editor_entry_types == [
-        "skill_editor:extract_from_history"
-    ]
-    assert orchestrator._tool_registry.subset_calls == [({"builtin"}, None)]
-    assert prompt_builder.build_calls[0]["extra_layers"] == [
-        PromptLayer(
-            name="skill_editor_guidance",
-            priority=45,
-            content="guidance:skill_editor:extract_from_history",
-            cacheable=False,
-            transient=False,
-        )
-    ]
+    assert orchestrator._tool_registry.subset_calls == []
+    assert (
+        prompt_builder.build_calls[0]["template"].id
+        == TemplateId.SKILL_EDITOR
+    )
 
 
 @pytest.mark.asyncio
@@ -920,658 +871,3 @@ async def test_chat_orchestrator_stop_cancels_only_target_session(
         SessionStatus.INTERRUPTED,
     )
 
-
-class _FileOnlyRuntime:
-    async def read_file(self, path: str, *, offset: int = 0, limit: int | None = None) -> ReadResult:
-        del path, offset, limit
-        return ReadResult(content="", checksum="x", total_lines=0)
-
-    async def write_file(self, path: str, content: str) -> WriteResult:
-        del content
-        return WriteResult(chars_written=0, path=path)
-
-    async def edit_file(self, path: str, old: str, new: str) -> EditResult:
-        del old, new
-        return EditResult(path=path)
-
-    async def list_directory(self, path: str = ".") -> list[LsEntry]:
-        del path
-        return []
-
-    async def grep(
-        self,
-        pattern: str,
-        *,
-        path: str = ".",
-        include: str | None = None,
-    ) -> list[GrepMatch]:
-        del pattern, path, include
-        return []
-
-
-def _write_skill_doc(skills_dir: Path, dir_name: str, title: str, description: str) -> None:
-    skill_dir = skills_dir / dir_name
-    skill_dir.mkdir(parents=True, exist_ok=True)
-    (skill_dir / "SKILL.md").write_text(
-        f"---\nname: {title}\ndescription: {description}\n---\nbody\n",
-        encoding="utf-8",
-    )
-
-
-@pytest.mark.asyncio
-async def test_engine_assembles_services_and_delegates_chat(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
-        kwargs["on_entry"]({"role": "assistant", "content": "assistant"})
-        return AgentLoopResult(output="engine-output", turns_used=1)
-
-    monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
-
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-    )
-    session_id = engine.create_session("intent")
-
-    result = await engine.chat(session_id, "hello", model_override="chat-model")
-
-    assert result.output == "engine-output"
-    assert result.model == "chat-model"
-    assert set(engine.tool_registry.provider_names()) == {
-        "builtin",
-        "bash",
-        "file_ops",
-        "fork",
-        "skill",
-    }
-
-
-def test_engine_wraps_llm_with_tracing_client_when_provider_available(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    tracing_provider = _RecordingTracingProvider()
-    monkeypatch.setattr(engine_module, "create_tracing_provider", lambda: tracing_provider)
-
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-    )
-
-    assert isinstance(engine._llm, TracingLLMClient)
-    assert engine._tracing_provider is tracing_provider
-    assert engine.chat_orchestrator._llm is engine._llm
-    assert engine.chat_orchestrator._tracing_provider is tracing_provider
-
-
-def test_engine_plan_trackers_are_scoped_per_session(tmp_path: Path) -> None:
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-    )
-    session_id_1 = engine.create_session("intent-1")
-    session_id_2 = engine.create_session("intent-2")
-    tracker_1 = object()
-    tracker_2 = object()
-
-    engine.set_plan_tracker(session_id_1, tracker_1)
-    engine.set_plan_tracker(session_id_2, tracker_2)
-
-    assert engine._get_plan_tracker(session_id_1) is tracker_1
-    assert engine._get_plan_tracker(session_id_2) is tracker_2
-
-    engine.set_plan_tracker(session_id_1, None)
-
-    assert engine._get_plan_tracker(session_id_1) is None
-    assert engine._get_plan_tracker(session_id_2) is tracker_2
-
-
-@pytest.mark.asyncio
-async def test_engine_persists_askuser_answer_before_chat(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
-        kwargs["on_entry"]({"role": "assistant", "content": "assistant"})
-        return AgentLoopResult(output="engine-output", turns_used=1)
-
-    monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
-
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-    )
-    session_id = engine.create_session("intent")
-
-    await engine.chat(
-        session_id,
-        "hello",
-        askuser_answer={"tool_call_id": "ask-1", "answer": "yes"},
-    )
-
-    entries = engine.session_manager.history_store(session_id).entries()
-    assert [entry["kind"] for entry in entries] == [
-        "ask_user_answer",
-        "message",
-        "message",
-    ]
-    assert entries[0]["data"] == {"tool_call_id": "ask-1", "answer": "yes"}
-
-
-@pytest.mark.asyncio
-async def test_engine_queues_and_finalizes_title_and_memory(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    captured: dict[str, Any] = {}
-
-    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
-        kwargs["on_entry"]({"role": "assistant", "content": "assistant-output"})
-        return AgentLoopResult(output="assistant-output", turns_used=1)
-
-    monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
-    monkeypatch.setattr(
-        engine_module,
-        "should_extract",
-        lambda all_msgs, interaction=None: (
-            captured.update(
-                {
-                    "should_extract_all_messages": all_msgs,
-                    "should_extract_interaction_messages": interaction,
-                }
-            )
-            or bool(all_msgs)
-        ),
-    )
-    monkeypatch.setattr(engine_module, "detect_skill_from_messages", lambda messages: "skill/demo")
-    monkeypatch.setattr(
-        engine_module,
-        "maybe_generate_session_title",
-        lambda llm, profile, first_user_input, first_assistant_output, trace_context=None: (
-            captured.update({"title_trace_context": trace_context})
-            or asyncio.sleep(0, result="生成标题")
-        ),
-    )
-    monkeypatch.setattr(
-        engine_module,
-        "extract_memories",
-        lambda profile, messages, llm_client=None, trace_context=None: (
-            captured.update(
-                {
-                    "extract_profile": profile,
-                    "extract_messages": messages,
-                    "extract_llm_client": llm_client,
-                    "extract_trace_context": trace_context,
-                }
-            )
-            or asyncio.sleep(
-                0,
-                result=[{"type": "feedback", "content": "记住这个偏好"}],
-            )
-        ),
-    )
-
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model", enable_memory=True),
-        llm_client=_StubLLM(),
-    )
-    session_id = engine.create_session("")
-
-    await engine.chat(session_id, "hello")
-
-    pending_title = engine.take_pending_session_title(session_id)
-    pending_memory = engine.take_pending_memory_extraction(session_id)
-
-    assert pending_title == {
-        "first_user_input": "hello",
-        "first_assistant_output": "assistant-output",
-        "trace_context": pending_title["trace_context"],
-    }
-    assert pending_title["trace_context"]["X-Trace-Session-Id"] == session_id
-    assert pending_title["trace_context"]["X-Trace-Chat-Run-Id"]
-    assert pending_title["trace_context"]["X-Trace-Loop-Name"] == "root"
-    assert captured["should_extract_all_messages"] == pending_memory["messages"]
-    assert captured["should_extract_interaction_messages"] == [
-        {"role": "user", "content": "hello"},
-        {"role": "assistant", "content": "assistant-output"},
-    ]
-    assert pending_memory == {
-        "messages": [
-            {"role": "user", "content": "hello"},
-            {"role": "assistant", "content": "assistant-output"},
-        ],
-        "user_id": None,
-        "skill_name": "skill/demo",
-        "trace_context": pending_memory["trace_context"],
-    }
-    assert pending_memory["trace_context"] == pending_title["trace_context"]
-
-    await engine.finalize_pending_session_title(session_id, pending_title)
-    await engine.finalize_pending_memory_extraction(session_id, pending_memory)
-
-    assert engine.get_session(session_id).intent == "生成标题"
-    assert captured["title_trace_context"] == pending_title["trace_context"]
-    assert captured["extract_profile"] is engine._profile
-    assert captured["extract_messages"] == pending_memory["messages"]
-    assert captured["extract_llm_client"] is engine._llm
-    assert captured["extract_trace_context"] == pending_memory["trace_context"]
-    assert engine._memory_store is not None
-    memories = engine._memory_store.list_recent(skill_name="skill/demo")
-    assert len(memories) == 1
-    assert memories[0]["type"] == "feedback"
-    assert memories[0]["content"] == "记住这个偏好"
-    assert memories[0]["source_session"] == session_id
-    assert memories[0]["skill_name"] == "skill/demo"
-
-
-def test_engine_registers_tool_providers_by_capability(tmp_path: Path) -> None:
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-        execution_runtime=_FileOnlyRuntime(),
-    )
-
-    assert engine.tool_registry.provider_names() == ["builtin", "file_ops", "fork"]
-
-
-def test_engine_create_session_uses_timestamped_short_id(tmp_path: Path) -> None:
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-    )
-
-    session_id = engine.create_session("intent")
-
-    assert re.fullmatch(r"\d{4}-\d{4}-[a-z0-9]{4}", session_id)
-
-
-def test_engine_get_tasks_reads_plan_status_history(tmp_path: Path) -> None:
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-    )
-    session_id = engine.create_session("intent")
-    history = engine.session_manager.history_store(session_id)
-    history.append(
-        {
-            "kind": "plan_status",
-            "loop_name": "root",
-            "data": {
-                "plan_yaml": (
-                    "title: demo\n"
-                    "objective: ship it\n"
-                    "steps:\n"
-                    "  - label: first step\n"
-                    "    status: running\n"
-                ),
-                "statuses": {"1": "running"},
-            },
-        }
-    )
-
-    assert engine.get_tasks(session_id) == [
-        {
-            "id": "1",
-            "goal": "first step",
-            "skills": [],
-            "depends_on": [],
-            "status": "in_progress",
-            "result_summary": "",
-            "number": "1",
-        }
-    ]
-
-
-@pytest.mark.asyncio
-async def test_engine_exit_planning_mode_emits_task_sync_and_persists_plan_status(
-    tmp_path: Path,
-) -> None:
-    handler = _RecordingEventHandler()
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-        event_handler=handler,
-    )
-    session_id = engine.create_session("intent")
-    session_dir = engine.session_manager.session_dir(session_id)
-    session_dir.mkdir(parents=True, exist_ok=True)
-    (session_dir / "PLAN.yaml").write_text(
-        "title: demo\nobjective: ship it\nsteps:\n  - label: first step\n",
-        encoding="utf-8",
-    )
-
-    result = await engine.exit_planning_mode(session_id)
-    entries = engine.session_manager.history_store(session_id).entries()
-
-    assert result["task_count"] == 1
-    assert any(entry.get("kind") == "plan_status" for entry in entries)
-    task_event = next(event for event in handler.events if event.type == "task:synced")
-    assert task_event.payload["tasks"] == [
-        {
-            "id": "1",
-            "goal": "first step",
-            "skills": [],
-            "depends_on": [],
-            "status": "pending",
-            "result_summary": "",
-            "number": "1",
-        }
-    ]
-
-
-def test_engine_delete_session_stops_chat_before_removing_session(tmp_path: Path) -> None:
-    orchestrator = _RecordingChatOrchestrator()
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-        chat_orchestrator=orchestrator,
-    )
-    session_id = engine.create_session("intent")
-
-    deleted = engine.delete_session(session_id)
-
-    assert deleted is True
-    assert orchestrator.stop_calls == [session_id]
-    assert engine.get_session(session_id) is None
-
-
-@pytest.mark.asyncio
-async def test_engine_background_completion_triggers_chat_when_idle(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-    )
-    session_id = engine.create_session("intent")
-    handler = _RecordingEventHandler()
-    engine._session_event_handlers[session_id] = handler
-    calls: list[tuple[str, str, Any]] = []
-
-    async def fake_chat(
-        session_id_arg: str,
-        message: Any,
-        *,
-        event_handler: Any = None,
-        **kwargs: Any,
-    ) -> ChatResult:
-        del kwargs
-        calls.append((session_id_arg, str(message), event_handler))
-        return ChatResult(output="ok", status="completed", duration_ms=0, mode="executing")
-
-    monkeypatch.setattr(engine, "chat", fake_chat)
-    monkeypatch.setattr(engine, "take_pending_session_title", lambda session_id_arg: None)
-    monkeypatch.setattr(engine, "take_pending_memory_extraction", lambda session_id_arg: None)
-
-    async def _noop_finalize(session_id_arg: str, pending: Any) -> None:
-        del session_id_arg, pending
-
-    monkeypatch.setattr(engine, "finalize_pending_session_title", _noop_finalize)
-    monkeypatch.setattr(engine, "finalize_pending_memory_extraction", _noop_finalize)
-
-    engine._on_background_task_completed(
-        session_id,
-        {
-            "id": "task-1",
-            "task_id": "task-1",
-            "status": "done",
-            "exit_code": 0,
-            "command": "sleep 20",
-            "description": "长任务",
-        },
-    )
-
-    await asyncio.sleep(0)
-
-    assert calls == [
-        (
-            session_id,
-            "<system-notification>后台任务 task-1 已完成，状态 done，退出码 0。任务：长任务</system-notification>",
-            handler,
-        )
-    ]
-
-
-@pytest.mark.asyncio
-async def test_engine_background_completion_does_not_trigger_chat_when_running(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-    )
-    session_id = engine.create_session("intent")
-    calls: list[Any] = []
-
-    async def fake_chat(*args: Any, **kwargs: Any) -> ChatResult:
-        calls.append((args, kwargs))
-        return ChatResult(output="ok", status="completed", duration_ms=0, mode="executing")
-
-    monkeypatch.setattr(engine, "chat", fake_chat)
-
-    running_task = asyncio.create_task(asyncio.sleep(60))
-    engine.chat_orchestrator.running_tasks[session_id] = running_task
-    try:
-        engine._on_background_task_completed(
-            session_id,
-            {
-                "id": "task-1",
-                "task_id": "task-1",
-                "status": "done",
-                "command": "sleep 20",
-            },
-        )
-
-        await asyncio.sleep(0)
-
-        assert calls == []
-    finally:
-        running_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await running_task
-        engine.chat_orchestrator.running_tasks.pop(session_id, None)
-
-
-def test_engine_create_session_syncs_builtin_skills(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    builtin_dir = tmp_path / "builtin_skills"
-    builtin_skill_dir = builtin_dir / "builtin____demo"
-    builtin_skill_dir.mkdir(parents=True)
-    (builtin_skill_dir / "SKILL.md").write_text(
-        "---\nname: demo\ndescription: 示例技能\n---\nbody\n",
-        encoding="utf-8",
-    )
-    (builtin_dir / ".hidden-skill").mkdir()
-    (builtin_dir / "README.md").write_text("ignored\n", encoding="utf-8")
-
-    monkeypatch.setattr(
-        "blade_agent.host._engine_helpers.resolve_builtin_skills_dir",
-        lambda: builtin_dir,
-    )
-
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-    )
-
-    session_id = engine.create_session("intent")
-    session_skills_dir = engine.session_manager.session_dir(session_id) / ".agent" / "skills"
-
-    assert (session_skills_dir / "builtin____demo" / "SKILL.md").is_file()
-    assert not (session_skills_dir / ".hidden-skill").exists()
-    assert not (session_skills_dir / "README.md").exists()
-
-
-def test_engine_skill_stats_and_session_skills_use_skill_id(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    builtin_dir = tmp_path / "builtin_skills"
-    local_dir = tmp_path / "skills"
-    _write_skill_doc(
-        builtin_dir,
-        "builtin____skill-registry",
-        "Skill Registry 探索指南",
-        "内置技能",
-    )
-    _write_skill_doc(
-        local_dir,
-        "builtin____skill-registry",
-        "Skill Registry 探索指南",
-        "内置技能",
-    )
-
-    monkeypatch.setattr(
-        "blade_agent.host._engine_helpers.resolve_builtin_skills_dir",
-        lambda: builtin_dir,
-    )
-
-    engine = Engine(
-        local_dir,
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-        skill_registry=SkillRegistry(local_dir, registry_url=""),
-    )
-    session_id = engine.create_session("intent")
-    session_skill_path = (
-        engine.session_manager.session_dir(session_id)
-        / ".agent"
-        / "skills"
-        / "builtin____skill-registry"
-        / "SKILL.md"
-    )
-    local_skill_path = local_dir / "builtin____skill-registry" / "SKILL.md"
-
-    assert engine.get_skill_stats(session_id) == {
-        "loaded_skill_count": 1,
-        "loaded_skill_names": ["builtin/skill-registry"],
-        "remote_connected": False,
-        "remote_skill_count": 0,
-    }
-    assert engine.list_session_skills(session_id) == [
-        {
-            "skill_id": "builtin/skill-registry",
-            "dir_name": "builtin____skill-registry",
-            "description": "内置技能",
-            "path": str(session_skill_path),
-            "references": [],
-            "local": True,
-        }
-    ]
-    assert engine.list_skills() == [
-        {
-            "skill_id": "builtin/skill-registry",
-            "dir_name": "builtin____skill-registry",
-            "description": "内置技能",
-            "path": str(local_skill_path),
-            "references": [],
-            "local": True,
-        }
-    ]
-    assert engine.search_skills("builtin/skill-registry") == [
-        {
-            "skill_id": "builtin/skill-registry",
-            "dir_name": "builtin____skill-registry",
-            "description": "内置技能",
-            "local": True,
-        }
-    ]
-
-
-def test_resolve_builtin_skills_dir_from_git_root(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    repo_root = tmp_path / "repo"
-    helpers_file = repo_root / "host" / "src" / "blade_agent" / "host" / "_engine_helpers.py"
-    helpers_file.parent.mkdir(parents=True)
-    helpers_file.write_text("", encoding="utf-8")
-    (repo_root / ".git").write_text("gitdir: /tmp/worktree\n", encoding="utf-8")
-    builtin_dir = repo_root / "core" / "builtin_skills"
-    builtin_dir.mkdir(parents=True)
-
-    monkeypatch.setattr(helpers_module, "__file__", str(helpers_file))
-
-    assert helpers_module.resolve_builtin_skills_dir() == builtin_dir
-
-
-@pytest.mark.asyncio
-async def test_engine_chat_resyncs_builtin_skills_for_existing_session(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    builtin_dir = tmp_path / "builtin_skills"
-    builtin_skill_dir = builtin_dir / "builtin____demo"
-    builtin_skill_dir.mkdir(parents=True)
-    builtin_skill_file = builtin_skill_dir / "SKILL.md"
-    builtin_skill_file.write_text(
-        "---\nname: demo\ndescription: 初版技能\n---\nbody\n",
-        encoding="utf-8",
-    )
-
-    monkeypatch.setattr(
-        "blade_agent.host._engine_helpers.resolve_builtin_skills_dir",
-        lambda: builtin_dir,
-    )
-
-    orchestrator = _RecordingChatOrchestrator()
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-        chat_orchestrator=orchestrator,
-    )
-    session_id = engine.create_session("intent")
-    session_skill_file = (
-        engine.session_manager.session_dir(session_id)
-        / ".agent"
-        / "skills"
-        / "builtin____demo"
-        / "SKILL.md"
-    )
-    assert "初版技能" in session_skill_file.read_text(encoding="utf-8")
-
-    builtin_skill_file.write_text(
-        "---\nname: demo\ndescription: 新版技能\n---\nbody\n",
-        encoding="utf-8",
-    )
-    shutil.rmtree(session_skill_file.parent)
-
-    await engine.chat(session_id, "hello")
-
-    assert "新版技能" in session_skill_file.read_text(encoding="utf-8")
-    assert orchestrator.calls[0][0].session_id == session_id

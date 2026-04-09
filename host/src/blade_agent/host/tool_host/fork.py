@@ -97,7 +97,7 @@ class ForkToolProvider:
             prompt=prompt,
             skill_id=None if skill_id in (None, "") else str(skill_id),
             context=context,
-            tool_registry=self._child_registry(),
+            tool_registry=self._child_registry(context),
             plan_progress_tracker=(
                 self._get_plan_tracker(context.session_id)
                 if self._get_plan_tracker is not None
@@ -111,11 +111,12 @@ class ForkToolProvider:
             return result
         return ToolResult(output=str(result))
 
-    def _child_registry(self) -> ToolRegistry | None:
-        if self._tool_registry is None:
+    def _child_registry(self, context: ToolCallContext) -> ToolRegistry | None:
+        source_registry = context.tool_registry or self._tool_registry
+        if source_registry is None:
             return None
         include = (
-            set(self._tool_registry.provider_names())
+            set(source_registry.provider_names())
             if self._include_providers is None
             else set(self._include_providers)
         )
@@ -123,10 +124,10 @@ class ForkToolProvider:
         exclude = set(self._exclude_tools)
         exclude.update(
             runtime_name
-            for runtime_name in self._tool_registry.list_runtime_names()
+            for runtime_name in source_registry.list_runtime_names()
             if runtime_name.startswith(f"{self.name}:")
         )
-        return self._tool_registry.subset(
+        return source_registry.subset(
             include_providers=include,
             exclude_tools=exclude,
         )

@@ -9,9 +9,21 @@ from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 
+from .templates import (
+    LEGACY_ENTRY_TYPE_TO_TEMPLATE_ID,
+    TemplateId,
+    coerce_template_id,
+    legacy_entry_type_from_template_id,
+    template_prefix_from_legacy,
+)
+
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _escape_like_prefix(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 class SessionStatus(str, Enum):
@@ -32,15 +44,13 @@ class SessionInfo:
     updated_at: datetime
     plan_summary: str | None = None
     user_id: str | None = None
-    entry_type: str | None = None
+    template_id: str = TemplateId.DEFAULT
 
 
 class SessionIndex:
     """SQLite session index stored at ``workspace/.sessions.db``."""
 
-    _SELECT_COLUMNS = (
-        "id, intent, status, created_at, updated_at, plan_summary, user_id, entry_type"
-    )
+    _SELECT_COLUMNS = "id, intent, status, created_at, updated_at, plan_summary, user_id, template_id"
 
     def __init__(self, workspace: Path) -> None:
         self._workspace = workspace
@@ -54,9 +64,9 @@ class SessionIndex:
         )
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA busy_timeout=5000")
-        self._ensure_table()
+        self._ensure_schema()
 
-    def _ensure_table(self) -> None:
+    def _ensure_schema(self) -> None:
         self._conn.execute(
             """
             CREATE TABLE IF NOT EXISTS sessions (
@@ -67,12 +77,16 @@ class SessionIndex:
                 updated_at TEXT NOT NULL,
                 plan_summary TEXT,
                 user_id TEXT,
+                template_id TEXT,
                 entry_type TEXT
             )
             """
         )
         self._ensure_column("user_id", "TEXT")
+        self._ensure_column("template_id", "TEXT")
         self._ensure_column("entry_type", "TEXT")
+        self._migrate_entry_type_to_template_id()
+        self._backfill_entry_type_from_template_id()
         self._conn.commit()
 
     def _ensure_column(self, name: str, definition: str) -> None:
@@ -83,20 +97,51 @@ class SessionIndex:
         if name not in cols:
             self._conn.execute(f"ALTER TABLE sessions ADD COLUMN {name} {definition}")
 
+    def _migrate_entry_type_to_template_id(self) -> None:
+        self._ensure_column("template_id", "TEXT")
+        needs_migration = self._conn.execute(
+            "SELECT COUNT(*) FROM sessions WHERE template_id IS NULL"
+        ).fetchone()
+        if needs_migration is None or int(needs_migration[0]) == 0:
+            return
+        for old_value, template_id in LEGACY_ENTRY_TYPE_TO_TEMPLATE_ID.items():
+            self._conn.execute(
+                "UPDATE sessions SET template_id=? "
+                "WHERE entry_type=? AND template_id IS NULL",
+                (template_id.value, old_value),
+            )
+        self._conn.execute(
+            "UPDATE sessions SET template_id=? WHERE template_id IS NULL",
+            (TemplateId.DEFAULT.value,),
+        )
+
+    def _backfill_entry_type_from_template_id(self) -> None:
+        for template_id in TemplateId:
+            legacy_entry_type = legacy_entry_type_from_template_id(template_id)
+            if legacy_entry_type is None:
+                continue
+            self._conn.execute(
+                "UPDATE sessions SET entry_type=? "
+                "WHERE template_id=? AND (entry_type IS NULL OR entry_type='')",
+                (legacy_entry_type, template_id.value),
+            )
+
     def create(
         self,
         session_id: str,
         intent: str,
         user_id: str | None = None,
-        entry_type: str | None = None,
+        template_id: str | None = None,
     ) -> SessionInfo:
         now = _now()
         now_str = now.isoformat()
+        resolved_template_id = coerce_template_id(template_id).value
+        legacy_entry_type = legacy_entry_type_from_template_id(resolved_template_id)
         with self._lock:
             self._conn.execute(
                 "INSERT INTO sessions "
-                "(id, intent, status, created_at, updated_at, user_id, entry_type) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "(id, intent, status, created_at, updated_at, user_id, template_id, entry_type) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     session_id,
                     intent,
@@ -104,7 +149,8 @@ class SessionIndex:
                     now_str,
                     now_str,
                     user_id,
-                    entry_type,
+                    resolved_template_id,
+                    legacy_entry_type,
                 ),
             )
             self._conn.commit()
@@ -115,7 +161,7 @@ class SessionIndex:
             created_at=now,
             updated_at=now,
             user_id=user_id,
-            entry_type=entry_type,
+            template_id=resolved_template_id,
         )
 
     def update_status(
@@ -158,27 +204,31 @@ class SessionIndex:
     @staticmethod
     def _build_filters(
         user_id: str | None = None,
-        entry_type_prefix: str | None = None,
+        template_id_prefix: str | None = None,
     ) -> tuple[str, list[str]]:
         conditions: list[str] = []
         params: list[str] = []
         if user_id is not None:
             conditions.append("user_id=?")
             params.append(user_id)
-        if entry_type_prefix is not None:
-            conditions.append("entry_type LIKE ?")
-            params.append(f"{entry_type_prefix}%")
+        normalized_prefix = template_prefix_from_legacy(template_id_prefix)
+        if normalized_prefix is not None:
+            conditions.append(r"template_id LIKE ? ESCAPE '\'")
+            params.append(f"{_escape_like_prefix(normalized_prefix)}%")
         where_clause = f" WHERE {' AND '.join(conditions)}" if conditions else ""
         return where_clause, params
 
     def list(
         self,
         user_id: str | None = None,
-        entry_type_prefix: str | None = None,
+        template_id_prefix: str | None = None,
         limit: int | None = None,
         offset: int = 0,
     ) -> list[SessionInfo]:
-        where_clause, filter_params = self._build_filters(user_id, entry_type_prefix)
+        where_clause, filter_params = self._build_filters(
+            user_id,
+            template_id_prefix,
+        )
         query = f"SELECT {self._SELECT_COLUMNS} FROM sessions{where_clause}"
         params: list[str | int] = list(filter_params)
         query += " ORDER BY created_at DESC"
@@ -192,9 +242,12 @@ class SessionIndex:
     def count(
         self,
         user_id: str | None = None,
-        entry_type_prefix: str | None = None,
+        template_id_prefix: str | None = None,
     ) -> int:
-        where_clause, params = self._build_filters(user_id, entry_type_prefix)
+        where_clause, params = self._build_filters(
+            user_id,
+            template_id_prefix,
+        )
         query = f"SELECT COUNT(*) FROM sessions{where_clause}"
         with self._lock:
             row = self._conn.execute(query, params).fetchone()
@@ -203,11 +256,11 @@ class SessionIndex:
     def list_all(
         self,
         user_id: str | None = None,
-        entry_type_prefix: str | None = None,
+        template_id_prefix: str | None = None,
     ) -> list[SessionInfo]:
         return self.list(
             user_id=user_id,
-            entry_type_prefix=entry_type_prefix,
+            template_id_prefix=template_id_prefix,
         )
 
     def list_resumable(self) -> list[SessionInfo]:
@@ -230,7 +283,7 @@ class SessionIndex:
 
     @staticmethod
     def _row_to_info(row: tuple[object, ...]) -> SessionInfo:
-        sid, intent, status, created, updated, summary, uid, entry_type = row
+        sid, intent, status, created, updated, summary, uid, template_id = row
         return SessionInfo(
             id=str(sid),
             intent=str(intent),
@@ -239,5 +292,5 @@ class SessionIndex:
             updated_at=datetime.fromisoformat(str(updated).replace("Z", "+00:00")),
             plan_summary=None if summary is None else str(summary),
             user_id=None if uid is None else str(uid),
-            entry_type=None if entry_type is None else str(entry_type),
+            template_id=coerce_template_id(template_id).value,
         )

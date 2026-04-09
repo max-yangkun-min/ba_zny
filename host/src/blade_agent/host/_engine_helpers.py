@@ -8,6 +8,7 @@ import shutil
 import string
 import uuid
 import logging
+import asyncio
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -19,8 +20,17 @@ from blade_agent.core.runtime.loop import agent_loop
 from blade_agent.core.runtime.types import LLMRequestConfig, ToolCallContext, ToolResult
 from blade_agent.core.tracing import build_trace_headers, extract_trace_context
 
-from .memory import MemoryInjectionCoordinator, MemoryStore
+from .memory import (
+    MemoryInjectionCoordinator,
+    MemoryStore,
+    _MULTI_SKILL,
+    detect_skill_from_messages,
+    should_extract,
+)
+from .orchestrator import load_tasks_from_plan_yaml
 from .orchestrator.prompt import DEFAULT_BASE_PROMPT
+from .sessions import TEMPLATES, TemplateId
+import yaml
 
 logger = logging.getLogger(__name__)
 
@@ -166,11 +176,7 @@ async def spawn_fork_agent(
             skill_body = skill_registry.get_body(request.skill_id)
         except Exception:
             skill_body = ""
-        skill_layer = prompt_builder.layer(
-            "fork_skill_context",
-            f"<skill-context>\n{skill_body}\n</skill-context>" if skill_body else "",
-            priority=35,
-        )
+        skill_layer = f"<skill-context>\n{skill_body}\n</skill-context>" if skill_body else None
 
     # Inject memories for child agent via Coordinator
     memories_text = ""
@@ -188,15 +194,21 @@ async def spawn_fork_agent(
                 len(mem_result["skill_memories"]), len(mem_result["general_memories"]),
             )
 
-    prompt = prompt_builder.build(
+    prompt = prompt_builder.build_prompt(
+        template=TEMPLATES[TemplateId(str(session_info.template_id))],
+        mode=session_manager.mode_manager.get_spec(request.context.mode),
         base_prompt=DEFAULT_BASE_PROMPT,
-        tool_guidance=prompt_builder.build_tool_guidance(
-            request.tool_registry.list_tools()
-        ),
+        tools=request.tool_registry.list_tools(),
         memory=memories_text,
-        date_reminder=prompt_builder.build_date_reminder(),
-        extra_layers=[skill_layer],
     )
+    system_prompt = prompt.system_prompt
+    if skill_layer:
+        system_prompt = "\n\n".join(part for part in (system_prompt, skill_layer) if part)
+    user_prompt = request.prompt
+    if prompt.user_message_injections:
+        prefix = "\n\n".join(item for item in prompt.user_message_injections if item)
+        if prefix:
+            user_prompt = f"{prefix}\n\n{request.prompt}"
 
     handler = request.context.event_handler or event_handler
     emit(
@@ -225,8 +237,8 @@ async def spawn_fork_agent(
                 enable_thinking=session_config.enable_thinking,
                 extra_headers=child_trace_context,
             ),
-            system_prompt=prompt.system_prompt,
-            history=[*llm_history, {"role": "user", "content": request.prompt}],
+            system_prompt=system_prompt,
+            history=[*llm_history, {"role": "user", "content": user_prompt}],
             tool_specs=request.tool_registry.to_llm_schema(),
             call_tool=request.tool_registry.call_tool,
             resolve_tool_name=request.tool_registry.resolve_from_llm,
@@ -237,6 +249,7 @@ async def spawn_fork_agent(
                 trace_context=child_trace_context,
                 event_handler=handler,
                 mode=request.context.mode,
+                tool_registry=request.tool_registry,
                 drain_background_tasks=request.context.drain_background_tasks,
                 on_background_task_completed=request.context.on_background_task_completed,
             ),
@@ -260,3 +273,149 @@ async def spawn_fork_agent(
             ok=ok,
             error=error,
         )
+
+
+class EngineHelperMixin:
+    def _queue_post_chat_tasks(
+        self,
+        session_id: str,
+        *,
+        message: Any,
+        interaction_start: int,
+        should_generate_title: bool,
+        interaction_messages: tuple[dict[str, Any], ...] | None = None,
+        trace_context: dict[str, str] | None = None,
+    ) -> None:
+        history = self._session_manager.history_store(session_id)
+        if interaction_messages is None:
+            interaction_messages_list = [
+                entry["message"]
+                for entry in history.entries()[interaction_start:]
+                if isinstance(entry, dict) and "message" in entry
+            ]
+        else:
+            interaction_messages_list = list(interaction_messages)
+
+        if should_generate_title:
+            first_assistant_output = next(
+                (
+                    extract_message_text(entry.get("content", ""))
+                    for entry in interaction_messages_list
+                    if entry.get("role") == "assistant"
+                ),
+                "",
+            )
+            self._pending_session_titles[session_id] = {
+                "first_user_input": extract_message_text(message),
+                "first_assistant_output": first_assistant_output,
+                "trace_context": dict(trace_context or {}),
+            }
+
+        if not self._config.enable_memory or self._memory_store is None:
+            return
+        # Full history for the >= 4 message gate; current interaction only
+        # for signal detection — avoids re-triggering extraction on every
+        # turn once a correction keyword appeared anywhere in the session.
+        all_messages = [
+            entry["message"]
+            for entry in history.entries()
+            if isinstance(entry, dict) and "message" in entry
+        ]
+        if not should_extract(all_messages, interaction_messages_list):
+            return
+
+        detected_skill = detect_skill_from_messages(interaction_messages_list)
+        if detected_skill is None:
+            detected_skill = detect_skill_from_messages(all_messages)
+            if detected_skill == _MULTI_SKILL:
+                detected_skill = None
+        if detected_skill == _MULTI_SKILL:
+            return
+
+        session = self.get_session(session_id)
+        self._pending_memory_extractions[session_id] = {
+            "messages": all_messages,
+            "user_id": session.user_id if session is not None else None,
+            "skill_name": detected_skill,
+            "trace_context": dict(trace_context or {}),
+        }
+
+    @staticmethod
+    def _build_plan_summary(plan_yaml: str) -> str:
+        if not plan_yaml.strip():
+            return "（规划阶段无产出）"
+        try:
+            data = yaml.safe_load(plan_yaml)
+        except yaml.YAMLError as exc:
+            return f"计划文件存在 YAML 语法错误：{exc}"
+        if not isinstance(data, dict):
+            return "计划文件格式无效"
+        title = str(data.get("title") or "").strip()
+        objective = str(data.get("objective") or "").strip()
+        lines = ["## 计划摘要"]
+        if title:
+            lines.append(f"标题: {title}")
+        if objective:
+            lines.append(f"目标: {objective}")
+        lines.append("已记录 PLAN.yaml，可开始执行。")
+        return "\n".join(lines)
+
+    def _remember_session_event_handler(
+        self,
+        session_id: str,
+        event_handler: EventHandler | None,
+    ) -> None:
+        if event_handler is None:
+            return
+        self._session_event_handlers[session_id] = event_handler
+
+    async def finalize_planning(
+        self,
+        session_id: str,
+        history: Any,
+        event_handler: EventHandler | None = None,
+    ) -> dict[str, Any]:
+        session_dir = self._session_manager.session_dir(session_id)
+        self._remember_session_event_handler(session_id, event_handler)
+        plan_path = session_dir / "PLAN.yaml"
+        plan_yaml = (
+            await asyncio.to_thread(plan_path.read_text, encoding="utf-8")
+            if plan_path.exists()
+            else ""
+        )
+        tasks = load_tasks_from_plan_yaml(plan_yaml)
+        summary = self._build_plan_summary(plan_yaml)
+        history.append(
+            {
+                "kind": "plan_status",
+                "loop_name": "root",
+                "data": {
+                    "plan_yaml": plan_yaml,
+                    "statuses": {},
+                },
+            }
+        )
+        history.append(
+            {
+                "kind": "planning_summary",
+                "loop_name": "root",
+                "message": {
+                    "role": "user",
+                    "content": f"<planning-summary>\n{summary}\n</planning-summary>",
+                },
+            }
+        )
+        session = self._session_manager.index.get(session_id)
+        if session is not None:
+            self._session_manager.index.update_status(
+                session_id,
+                session.status,
+                plan_summary=summary,
+            )
+        emit(
+            event_handler or self._event_handler,
+            "task:synced",
+            session_id,
+            tasks=tasks,
+        )
+        return {"summary_length": len(summary), "task_count": len(tasks)}

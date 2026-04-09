@@ -1,11 +1,11 @@
 import {
   apiFetch,
-  apiFetchText,
   getSocket,
+  listSkillOrgs,
   type MessageContent,
   type MessageContentPart,
+  publishSkill,
   useAgents,
-  useChatStore,
   useDataSources,
   useKnowledgeBases,
   useSessionStore,
@@ -18,7 +18,7 @@ import {
   useCoEditStore,
 } from "@agent/collab-editor"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { ChevronDown, ChevronRight, Search, Database, BookOpen, Wrench, Bot, Check, Plus, X } from "lucide-react"
+import { ChevronDown, ChevronRight, Search, Database, BookOpen, Wrench, Bot, Check, Plus, Minus, X, Upload } from "lucide-react"
 import {
   useCallback,
   useEffect,
@@ -28,12 +28,12 @@ import {
   type ReactNode,
 } from "react"
 import { useLocation, useParams } from "wouter"
-import { useEditorStore } from "@/stores/editor-store"
 import {
   Panel,
   PanelGroup,
   PanelResizeHandle,
 } from "react-resizable-panels"
+import { GlobalHeader } from "../components/layout/GlobalHeader"
 import { SkillCreatorPanel } from "../components/layout/SkillCreatorPanel"
 import { CenterPanel } from "../components/layout/CenterPanel"
 import { WorkspaceFilesPanel } from "../components/workspace/WorkspaceFilesPanel"
@@ -92,56 +92,6 @@ function buildResourceConfigPayload(item: ResourceItem): Record<string, unknown>
       return true
     }),
   )
-}
-
-function buildSkillResourceRelativePath(resourceType: string, subtype: string, resourceId: string) {
-  const subdir = resourceType === "tools" ? "tool" : resourceType
-  return `resource/${subdir}/${subtype}____${resourceId}.json`
-}
-
-function formatSkillDependencyLine(
-  resourceName: string,
-  resourcePath: string,
-  resourceDescription: string,
-) {
-  return `- **${resourceName}** (\`${resourcePath}\`)：${resourceDescription || "用途说明"}`
-}
-
-function upsertSkillDependencySection(
-  skillMd: string,
-  resourceName: string,
-  resourcePath: string,
-  resourceDescription: string,
-) {
-  const sectionTitle = "## 依赖资源"
-  const nextSectionPattern = /^##\s+/m
-  const newLine = formatSkillDependencyLine(resourceName, resourcePath, resourceDescription)
-
-  if (skillMd.includes(`\`${resourcePath}\``)) {
-    return skillMd
-  }
-
-  const sectionIndex = skillMd.indexOf(sectionTitle)
-  if (sectionIndex === -1) {
-    const normalized = skillMd.trimEnd()
-    const prefix = normalized.length > 0 ? `${normalized}\n\n` : ""
-    return `${prefix}${sectionTitle}\n${newLine}\n`
-  }
-
-  const afterHeaderStart = skillMd.indexOf("\n", sectionIndex)
-  if (afterHeaderStart === -1) {
-    return `${skillMd}\n${newLine}\n`
-  }
-
-  const afterHeader = afterHeaderStart + 1
-  const remaining = skillMd.slice(afterHeader)
-  const nextSectionMatch = remaining.match(nextSectionPattern)
-  const sectionEnd = nextSectionMatch?.index !== undefined ? afterHeader + nextSectionMatch.index : skillMd.length
-  const sectionBody = skillMd.slice(afterHeader, sectionEnd).trimEnd()
-  const nextSection = skillMd.slice(sectionEnd)
-  const updatedBody = sectionBody ? `${sectionBody}\n${newLine}` : newLine
-
-  return `${skillMd.slice(0, afterHeader)}${updatedBody}\n${nextSection.replace(/^\n*/, "\n")}`
 }
 
 function appendDiffText(content: MessageContent, diffText: string): MessageContent {
@@ -224,7 +174,30 @@ export function SkillCreatorPage() {
     sessionStore.setActiveSession(sessionId)
 
     if (shouldAutoStart) {
-      getSocket().send(sessionId, "开始", "executing")
+      const storageKey = `pending_files:${sessionId}`
+      const raw = sessionStorage.getItem(storageKey)
+      sessionStorage.removeItem(storageKey)
+
+      let message: MessageContent = "开始"
+      if (raw) {
+        try {
+          const fileNames = JSON.parse(raw) as string[]
+          if (fileNames.length > 0) {
+            const parts: MessageContentPart[] = [
+              { type: "text" as const, text: "开始" },
+              ...fileNames.map((name) => ({
+                type: "text" as const,
+                text: `[附件: ${name}] 已上传到工作区路径: ./${name}`,
+              })),
+            ]
+            message = parts
+          }
+        } catch {
+          // ignore parse error
+        }
+      }
+
+      getSocket().send(sessionId, message, "executing")
     }
   }, [sessionId])
 
@@ -340,6 +313,7 @@ export function SkillCreatorPage() {
 
   return (
     <div className="flex h-screen flex-col bg-[hsl(var(--background))]">
+      <GlobalHeader />
       <div className="min-h-0 flex-1">
         <PanelGroup direction="horizontal" className="h-full">
           <Panel defaultSize={18} minSize={16} collapsible>
@@ -373,17 +347,32 @@ function SkillCreatorHeader({
   sessionId: string
   skillName: string
 }) {
+  const [showPublish, setShowPublish] = useState(false)
+
   return (
-    <header className="border-b border-[hsl(var(--border))] px-6 py-4">
-      <div className="flex items-center justify-between">
-        <div className="flex flex-col gap-0.5">
-          <h1 className="text-sm font-semibold">编辑 {skillName}</h1>
-          <p className="text-xs text-[hsl(var(--muted-foreground))]">
-            会话ID: {sessionId}
-          </p>
+    <>
+      <header className="border-b border-[hsl(var(--border))] px-6 py-4">
+        <div className="flex items-center justify-between">
+          <div className="flex flex-col gap-0.5">
+            <h1 className="text-sm font-semibold">编辑 {skillName}</h1>
+            <p className="text-xs text-[hsl(var(--muted-foreground))]">
+              会话ID: {sessionId}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowPublish(true)}
+            className="flex items-center gap-1.5 rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-xs text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))]"
+          >
+            <Upload size={12} />
+            发布
+          </button>
         </div>
-      </div>
-    </header>
+      </header>
+      {showPublish && (
+        <PublishDialog sessionId={sessionId} onClose={() => setShowPublish(false)} />
+      )}
+    </>
   )
 }
 
@@ -404,7 +393,6 @@ function SkillCreatorLeftPanel({
   } | null>(null)
   const [addingResource, setAddingResource] = useState(false)
   const queryClient = useQueryClient()
-  const syncFileContent = useEditorStore((state) => state.syncFileContent)
 
   // Fetch skill-info to check which resources are already added
   const { data: skillInfo } = useQuery({
@@ -528,7 +516,9 @@ function SkillCreatorLeftPanel({
         tags: item.tags || [],
         type: category.apiType,
         subtype: (item.subtype as string) || category.apiType,
+        driver: (item.driver as string) || "",
         config: buildResourceConfigPayload(item),
+        official_skill_id: (item.official_skill_id as string) || undefined,
       }
 
       await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/skill-add-resource`, {
@@ -536,30 +526,6 @@ function SkillCreatorLeftPanel({
         body: JSON.stringify(resourceData),
       })
 
-      const resourcePath = buildSkillResourceRelativePath(
-        category.apiType,
-        resourceData.subtype,
-        item.id,
-      )
-      const currentSkillMd = await apiFetchText(
-        `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent("skill_data/SKILL.md")}`,
-      )
-      const updatedSkillMd = upsertSkillDependencySection(
-        currentSkillMd,
-        item.name,
-        resourcePath,
-        item.description || "用途说明",
-      )
-
-      if (updatedSkillMd !== currentSkillMd) {
-        await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent("skill_data/SKILL.md")}`, {
-          method: "PUT",
-          body: JSON.stringify({ content: updatedSkillMd }),
-        })
-        syncFileContent(sessionId, "skill_data/SKILL.md", updatedSkillMd)
-      }
-
-      // Refresh skill-info to update added status
       queryClient.invalidateQueries({ queryKey: ["sessions", sessionId, "skill-info"] })
       setSelectedResource(null)
     } catch (error) {
@@ -567,6 +533,24 @@ function SkillCreatorLeftPanel({
       alert(error instanceof Error ? error.message : "添加资源失败")
     } finally {
       setAddingResource(false)
+    }
+  }
+
+  const handleRemoveResource = async (item: ResourceItem, category: ResourceCategoryConfig) => {
+    try {
+      await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/skill-delete-resource`, {
+        method: "POST",
+        body: JSON.stringify({
+          type: category.apiType,
+          subtype: (item.subtype as string) || category.apiType,
+          id: item.id,
+          name: item.name,
+        }),
+      })
+      queryClient.invalidateQueries({ queryKey: ["sessions", sessionId, "skill-info"] })
+    } catch (error) {
+      console.error("Failed to remove resource:", error)
+      alert(error instanceof Error ? error.message : "移除资源失败")
     }
   }
 
@@ -618,6 +602,7 @@ function SkillCreatorLeftPanel({
                 onToggle={() => toggleResource(category.key)}
                 addedResourceIds={addedResourceIds}
                 onAddClick={(item) => setSelectedResource({ item, category })}
+                onRemoveClick={(item) => handleRemoveResource(item, category)}
               />
             ))}
           </div>
@@ -644,12 +629,14 @@ function ResourceCategory({
   onToggle,
   addedResourceIds,
   onAddClick,
+  onRemoveClick,
 }: {
   category: ResourceCategoryConfig
   expanded: boolean
   onToggle: () => void
   addedResourceIds: Set<string>
   onAddClick: (item: ResourceItem) => void
+  onRemoveClick: (item: ResourceItem) => void
 }) {
   const { icon, label, colorClass, items } = category
 
@@ -700,7 +687,16 @@ function ResourceCategory({
                     <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${resolveDotClass(colorClass)}`} />
                   )}
                   <span className="truncate flex-1">{item.name}</span>
-                  {!isAdded && (
+                  {isAdded ? (
+                    <button
+                      type="button"
+                      onClick={() => onRemoveClick(item)}
+                      className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-red-500/20 transition-opacity"
+                      title="从 SKILL 移除"
+                    >
+                      <Minus size={14} className="text-red-400" />
+                    </button>
+                  ) : (
                     <button
                       type="button"
                       onClick={() => onAddClick(item)}
@@ -900,4 +896,121 @@ function resolveDialogBadgeClass(colorClass: string): string {
   if (colorClass.includes("violet")) return "bg-violet-500"
   if (colorClass.includes("yellow")) return "bg-yellow-500"
   return "bg-[hsl(var(--studio-primary))]"
+}
+
+function PublishDialog({ sessionId, onClose }: { sessionId: string; onClose: () => void }) {
+  const [org, setOrg] = useState("")
+  const [version, setVersion] = useState("")
+  const [publishing, setPublishing] = useState(false)
+  const [result, setResult] = useState<{ success: boolean; message: string } | null>(null)
+
+  const { data: orgsData } = useQuery({
+    queryKey: ["skill-orgs"],
+    queryFn: () => listSkillOrgs(),
+  })
+  const orgs = orgsData?.orgs ?? []
+
+  const handlePublish = async () => {
+    if (!org || !version) return
+    setPublishing(true)
+    setResult(null)
+    try {
+      const res = await publishSkill(sessionId, org, version)
+      setResult({ success: true, message: `发布成功: ${res.skill_id} v${res.version}` })
+    } catch (error) {
+      setResult({
+        success: false,
+        message: error instanceof Error ? error.message : "发布失败",
+      })
+    } finally {
+      setPublishing(false)
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+      onClick={onClose}
+      onKeyDown={(e) => { if (e.key === "Escape") onClose() }}
+    >
+      <div
+        className="w-full max-w-md rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-5 py-4">
+          <h3 className="text-base font-semibold text-[hsl(var(--foreground))]">发布技能</h3>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-md p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))]"
+          >
+            <X size={16} />
+          </button>
+        </div>
+
+        <div className="px-5 py-4 space-y-4">
+          <div>
+            <label htmlFor="publish-org" className="block text-sm font-medium text-[hsl(var(--foreground))] mb-1.5">
+              组织
+            </label>
+            <select
+              id="publish-org"
+              value={org}
+              onChange={(e) => setOrg(e.target.value)}
+              className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm text-[hsl(var(--foreground))] outline-none focus-visible:border-[hsl(var(--ring))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))]"
+            >
+              <option value="">选择组织...</option>
+              {orgs.map((o) => (
+                <option key={o} value={o}>{o}</option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="publish-version" className="block text-sm font-medium text-[hsl(var(--foreground))] mb-1.5">
+              版本号
+            </label>
+            <input
+              id="publish-version"
+              value={version}
+              onChange={(e) => setVersion(e.target.value)}
+              placeholder="例如 1.0.0"
+              className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm text-[hsl(var(--foreground))] placeholder:text-[hsl(var(--muted-foreground))] outline-none focus-visible:border-[hsl(var(--ring))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))]"
+            />
+          </div>
+
+          {result && (
+            <div className={`rounded-md px-3 py-2 text-sm ${
+              result.success
+                ? "bg-emerald-500/10 text-emerald-400"
+                : "bg-red-500/10 text-red-400"
+            }`}>
+              {result.message}
+            </div>
+          )}
+        </div>
+
+        <div className="flex justify-end gap-2 border-t border-[hsl(var(--border))] px-5 py-4">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={publishing}
+            className="rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-sm text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:opacity-50"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            onClick={handlePublish}
+            disabled={publishing || !org || !version}
+            className="flex items-center gap-1.5 rounded-md bg-blue-500 px-3 py-1.5 text-sm text-white transition-colors hover:bg-blue-600 disabled:opacity-50"
+          >
+            <Upload size={14} />
+            {publishing ? "发布中..." : "确认发布"}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
 }

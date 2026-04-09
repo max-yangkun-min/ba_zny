@@ -20,6 +20,33 @@ type RenderBlock =
   | { type: "assistant_turn"; messages: ChatMessage[]; key: string; isStreaming: boolean }
   | { type: "planning_divider"; kind: "planning_enter" | "planning_exit"; key: string }
 
+function parseModeChange(message: ChatMessage): { from: string; to: string } | null {
+  if (message.kind !== "mode_change" || typeof message.content !== "string") {
+    return null
+  }
+  try {
+    const parsed = JSON.parse(message.content) as { from?: unknown; to?: unknown }
+    if (typeof parsed.from === "string" && typeof parsed.to === "string") {
+      return { from: parsed.from, to: parsed.to }
+    }
+  } catch {}
+  return null
+}
+
+function getPlanningDividerKind(message: ChatMessage): "planning_enter" | "planning_exit" | null {
+  if (message.kind === "planning_enter" || message.kind === "planning_exit") {
+    return message.kind
+  }
+  const modeChange = parseModeChange(message)
+  if (modeChange?.to === "planning") {
+    return "planning_enter"
+  }
+  if (modeChange?.from === "planning") {
+    return "planning_exit"
+  }
+  return null
+}
+
 interface Props {
   sessionId: string
   messages: ChatMessage[]
@@ -45,11 +72,7 @@ export function MessageList({
       if (loopName !== "root") return false
       if (agentLoopNameSet.has(loopName)) return false
       if (isHiddenInternalMessage(message)) return false
-      return (
-        message.role !== "tool" ||
-        message.kind === "planning_enter" ||
-        message.kind === "planning_exit"
-      )
+      return message.role !== "tool" || getPlanningDividerKind(message) !== null
     })
 
     const blocks: RenderBlock[] = []
@@ -69,12 +92,13 @@ export function MessageList({
 
     for (const message of visible) {
       // Planning dividers: keep the visual separator lines, but let messages flow normally
-      if (message.kind === "planning_enter" || message.kind === "planning_exit") {
+      const dividerKind = getPlanningDividerKind(message)
+      if (dividerKind) {
         flushAssistant()
         blocks.push({
           type: "planning_divider",
-          kind: message.kind,
-          key: message.entry_id ?? `${message.kind}-${blocks.length}`,
+          kind: dividerKind,
+          key: message.entry_id ?? `${dividerKind}-${blocks.length}`,
         })
         continue
       }
@@ -127,7 +151,7 @@ export function MessageList({
               <span className="text-sm opacity-60">在下方输入消息开始聊天</span>
             </div>
           ) : (
-            renderBlocks.map((block) => {
+            renderBlocks.map((block, blockIndex) => {
               if (block.type === "message") {
                 return (
                   <div key={block.key} className="msg-animate">
@@ -141,13 +165,17 @@ export function MessageList({
               }
 
               if (block.type === "assistant_turn") {
+                const nextBlock = renderBlocks[blockIndex + 1]
                 const hasExitPlan = block.messages.some((m) =>
                   m.tool_calls?.some(
                     (tc) => tc.name === "ExitPlanMode" && tc.status !== "error" && tc.status !== "cancelled",
                   ),
                 )
+                const isFollowedByPlanningExit =
+                  nextBlock?.type === "planning_divider" &&
+                  nextBlock.kind === "planning_exit"
                 const showPlanCard =
-                  hasExitPlan &&
+                  (hasExitPlan || isFollowedByPlanningExit) &&
                   onConfirmPlan &&
                   sessionStatus === "waiting_for_input"
                 return (

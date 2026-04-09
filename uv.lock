@@ -256,6 +256,7 @@ dependencies = [
     { name = "blade-agent-server" },
     { name = "blade-agent-tui" },
     { name = "ecdsa" },
+    { name = "pillow" },
 ]
 
 [package.dev-dependencies]
@@ -274,6 +275,7 @@ requires-dist = [
     { name = "blade-agent-server", editable = "server" },
     { name = "blade-agent-tui", editable = "tui" },
     { name = "ecdsa", specifier = ">=0.19.1" },
+    { name = "pillow", specifier = ">=11.0.0" },
 ]
 
 [package.metadata.requires-dev]

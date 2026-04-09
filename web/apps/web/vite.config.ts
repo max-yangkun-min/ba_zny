@@ -44,16 +44,16 @@ export default defineConfig({
     port: 5927,
     strictPort: true,
     proxy: {
+      "/api-registry": {
+        target: process.env.VITE_REGISTRY_URL || "http://localhost:8010",
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/api-registry/, ""),
+      },
       "/api": {
         target: "http://localhost:8927",
         configure: (proxy) => {
           proxy.on("error", () => {})
         },
-      },
-      "/api-registry": {
-        target: process.env.VITE_REGISTRY_URL || "http://localhost:8000",
-        changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/api-registry/, ""),
       },
       "/socket.io": {
         target: "http://localhost:8927",

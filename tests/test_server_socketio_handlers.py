@@ -12,8 +12,7 @@ class _FakeEngine:
     def __init__(self, *, mode: str = "planning") -> None:
         self._mode = mode
         self.chat_calls: list[dict[str, object]] = []
-        self.enter_planning_calls: list[str] = []
-        self.exit_planning_calls: list[str] = []
+        self.switch_mode_calls: list[tuple[str, str]] = []
         self.call_order: list[str] = []
         self._session = SimpleNamespace(
             user_id="user-1",
@@ -33,15 +32,11 @@ class _FakeEngine:
     def display_name_for_tool(self, runtime_name: str) -> str:
         return runtime_name
 
-    def enter_planning_mode(self, session_id: str, event_handler=None) -> None:
+    async def switch_mode(self, session_id: str, target_mode, event_handler=None) -> None:
         del event_handler
-        self.enter_planning_calls.append(session_id)
-        self.call_order.append("enter")
-
-    async def exit_planning_mode(self, session_id: str, event_handler=None) -> None:
-        del event_handler
-        self.exit_planning_calls.append(session_id)
-        self.call_order.append("exit")
+        self.switch_mode_calls.append((session_id, str(target_mode)))
+        self.call_order.append(f"switch:{target_mode}")
+        self._mode = str(target_mode)
 
     async def chat(
         self,
@@ -130,8 +125,8 @@ async def test_chat_send_allows_executing_resume_with_askuser_answer(
             "askuser_answer": {"tool_call_id": "exit-1", "answer": "execute"},
         }
     ]
-    assert engine.exit_planning_calls == ["session01"]
-    assert engine.call_order[:2] == ["exit", "chat"]
+    assert engine.switch_mode_calls == [("session01", "executing")]
+    assert engine.call_order[:2] == ["switch:executing", "chat"]
     assert not any(event == "system:error" for event, _ in emitted)
 
 
@@ -188,6 +183,6 @@ async def test_chat_send_exits_planning_before_plain_executing_switch(
             "askuser_answer": None,
         }
     ]
-    assert engine.exit_planning_calls == ["session01"]
-    assert engine.call_order[:2] == ["exit", "chat"]
+    assert engine.switch_mode_calls == [("session01", "executing")]
+    assert engine.call_order[:2] == ["switch:executing", "chat"]
     assert not any(event == "system:error" for event, _ in emitted)

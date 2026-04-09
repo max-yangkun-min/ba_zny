@@ -4,16 +4,26 @@ from .engine import Engine
 from .execution import LocalExecutionRuntime, SessionExecutionRuntime
 from .llm import EngineConfig, LLMProfile, OpenAICompatLLMClient
 from .memory import MemoryStore
-from .orchestrator import ChatOrchestrator, ChatRequest, ChatResult, PromptBuildResult, PromptBuilder, PromptLayer
+from .orchestrator import (
+    ChatOrchestrator,
+    ChatRequest,
+    ChatResult,
+    PromptBuildResult,
+    PromptBuilder,
+)
 from .projections import ContentBlock, PatchEnvelope, ProjectionBuilder, ToolCallProjection, TurnProjection
 from .sessions import (
     ContextBuilder,
     JsonlHistoryStore,
+    MODES,
+    TEMPLATES,
+    ModeId,
     ModeManager,
-    ModePolicy,
+    ModeSpec,
     SessionConfig,
     SessionIndex,
     SessionManager,
+    TemplateId,
 )
 from .skills import SkillMeta, SkillRegistry
 
@@ -28,21 +38,24 @@ __all__ = [
     "JsonlHistoryStore",
     "LLMProfile",
     "LocalExecutionRuntime",
+    "MODES",
+    "ModeId",
     "MemoryStore",
     "ModeManager",
-    "ModePolicy",
+    "ModeSpec",
     "OpenAICompatLLMClient",
     "PatchEnvelope",
     "ProjectionBuilder",
     "PromptBuildResult",
     "PromptBuilder",
-    "PromptLayer",
     "SessionExecutionRuntime",
     "SessionConfig",
     "SessionIndex",
     "SessionManager",
     "SkillMeta",
     "SkillRegistry",
+    "TEMPLATES",
+    "TemplateId",
     "ToolCallProjection",
     "TurnProjection",
 ]

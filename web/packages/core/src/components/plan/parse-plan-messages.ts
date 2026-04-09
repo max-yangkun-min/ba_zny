@@ -21,6 +21,30 @@ function getSkillId(payload: { skill_id?: string; name?: string } | null | undef
   return ""
 }
 
+function parseModeChange(message: ChatMessage): { from: string; to: string } | null {
+  if (message.kind !== "mode_change" || typeof message.content !== "string") {
+    return null
+  }
+  try {
+    const parsed = JSON.parse(message.content) as { from?: unknown; to?: unknown }
+    if (typeof parsed.from === "string" && typeof parsed.to === "string") {
+      return { from: parsed.from, to: parsed.to }
+    }
+  } catch {}
+  return null
+}
+
+function isPlanningBoundaryMessage(message: ChatMessage): boolean {
+  if (message.kind === "planning_enter" || message.kind === "planning_exit") {
+    return true
+  }
+  const modeChange = parseModeChange(message)
+  if (!modeChange) {
+    return false
+  }
+  return modeChange.to === "planning" || modeChange.from === "planning"
+}
+
 /**
  * Extract structured plan data from planning phase messages.
  *
@@ -46,7 +70,7 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
   }
 
   const plannerMsgs = allMessages.filter(
-    (m) => m.kind !== "planning_enter" && m.kind !== "planning_exit",
+    (message) => !isPlanningBoundaryMessage(message),
   )
   const searchResults: SkillInfo[] = []
   const searchMap = new Map<string, SkillInfo>()

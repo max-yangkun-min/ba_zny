@@ -4,7 +4,10 @@
 
 FROM python:3.12-slim
 
-RUN apt-get update && \
+RUN sed -i 's/^Components: main$/Components: main contrib/' /etc/apt/sources.list.d/debian.sources && \
+    apt-get update && \
+    echo "ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula select true" \
+        | debconf-set-selections && \
     apt-get install -y --no-install-recommends \
         bash \
         coreutils \
@@ -15,6 +18,11 @@ RUN apt-get update && \
         npm \
         procps \
         wget \
+        # 字体（中文 + 西文）
+        fonts-wqy-microhei \
+        fonts-wqy-zenhei \
+        fonts-dejavu \
+        ttf-mscorefonts-installer \
     && rm -rf /var/lib/apt/lists/*
 
 RUN pip install --no-cache-dir \

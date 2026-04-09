@@ -19,7 +19,17 @@ from blade_agent.core.tracing import TracingLLMClient, build_trace_headers
 
 from ..llm import OpenAICompatLLMClient
 from ..memory import InjectionResult, MemoryInjectionCoordinator, MemoryStore, detect_latest_skill_for_injection
-from ..sessions import SessionManager, SessionStatus, is_skill_editor_entry_type
+from ..sessions import (
+    ModeId,
+    ModeManager,
+    ModeSpec,
+    SessionManager,
+    SessionStatus,
+    SessionTemplate,
+    TEMPLATES,
+    TemplateId,
+)
+from ..sessions.modes import ToolFilter
 from ..skills import SkillRegistry
 from ..tool_host import ToolRegistry
 from .plan_progress import PlanProgressTracker
@@ -68,6 +78,29 @@ class ChatResult:
     user_message_injections: tuple[str, ...] = ()
     interaction_messages: tuple[dict[str, Any], ...] = ()
     trace_context: dict[str, str] | None = None
+
+
+def _build_mode_tool_registry(
+    registry: ToolRegistry,
+    tool_filter: ToolFilter,
+    extra_tools: frozenset[str],
+) -> ToolRegistry:
+    template_scoped_tools = frozenset().union(
+        *(template.extra_tools for template in TEMPLATES.values())
+    )
+    include_names = tool_filter.include_names
+    exclude_names = set(tool_filter.exclude_names)
+    if include_names is None:
+        exclude_names.update(template_scoped_tools - set(extra_tools))
+        if not exclude_names:
+            return registry
+        return registry.subset(exclude_tools=exclude_names)
+
+    allowed = set(include_names)
+    allowed.update(extra_tools)
+    exclude = set(registry.list_runtime_names()) - allowed
+    exclude.update(exclude_names)
+    return registry.subset(exclude_tools=exclude or None)
 
 
 class ChatOrchestrator:
@@ -162,35 +195,21 @@ class ChatOrchestrator:
         history_store = self._session_manager.history_store(request.session_id)
         context_builder = self._session_manager.context_builder(request.session_id)
         session_dir = self._session_manager.session_dir(request.session_id)
-        mode = self._session_manager.get_mode(
-            request.session_id,
+        template = TEMPLATES[TemplateId(str(session_info.template_id))]
+        mode_manager: ModeManager = self._session_manager.mode_manager
+        mode_id = mode_manager.get_mode(
+            history_store,
             branch_tip=request.branch_tip,
         )
-        policy = self._session_manager.mode_manager.get_policy(mode)
+        mode = mode_manager.get_spec(mode_id)
 
-        exclude_tools = set(policy.disallowed_tools or set())
-        if not is_skill_editor_entry_type(session_info.entry_type):
-            exclude_tools.update(
-                {"builtin:ListSessions", "builtin:GetSessionHistory"}
-            )
-        if policy.allowed_tools is not None:
-            allowed_runtime_tools = set(policy.allowed_tools)
-            available_runtime_tools = set(
-                self._tool_registry.list_runtime_names(
-                    include_providers=policy.allowed_providers,
-                )
-            )
-            exclude_tools.update(available_runtime_tools - allowed_runtime_tools)
-        scoped_registry = self._tool_registry.subset(
-            include_providers=policy.allowed_providers,
-            exclude_tools=exclude_tools or None,
+        mode_registry = _build_mode_tool_registry(
+            self._tool_registry,
+            mode.tool_filter,
+            template.extra_tools,
         )
-        loop_params = self._session_manager.mode_manager.resolve_loop_params(
-            policy,
-            scoped_registry,
-        )
-        tool_specs = scoped_registry.to_llm_schema()
-        available_tools = scoped_registry.list_tools()
+        tool_specs = mode_registry.to_llm_schema()
+        available_tools = mode_registry.list_tools()
 
         llm_history = context_builder.build_llm_context(branch_tip=request.branch_tip)
 
@@ -200,16 +219,15 @@ class ChatOrchestrator:
             current_skill = detect_latest_skill_for_injection(llm_history)
 
         prompt, injection_result = self._build_prompt(
-            session_id=request.session_id,
             message=request.message,
+            template=template,
             mode=mode,
-            branch_tip=request.branch_tip,
             session_user_id=session_info.user_id,
             session_dir=session_dir,
             tools=available_tools,
             current_skill=current_skill,
         )
-        llm_config = self._build_llm_config(request)
+        llm_config = self._build_llm_config(request, mode=mode)
         chat_run_id = str(uuid.uuid4())
         first_turn_id = str(uuid.uuid4())
 
@@ -284,7 +302,7 @@ class ChatOrchestrator:
         current_branch_tip_ref = [current_branch_tip]
         plan_progress_tracker: PlanProgressTracker | None = None
         plan_path = session_dir / "PLAN.yaml"
-        if mode == "executing" and plan_path.exists():
+        if mode.id == ModeId.EXECUTING and plan_path.exists():
             plan_progress_tracker = PlanProgressTracker(
                 plan_yaml_path=plan_path,
                 profile=self._plan_progress_profile,
@@ -336,7 +354,7 @@ class ChatOrchestrator:
                         session_id=request.session_id,
                         chat_run_id=chat_run_id,
                         loop_name="root",
-                        metadata={"mode": mode, "model": llm_config.model},
+                        metadata={"mode": mode.id.value, "model": llm_config.model},
                     )
                 except Exception:
                     pass
@@ -347,15 +365,16 @@ class ChatOrchestrator:
                 system_prompt=prompt.system_prompt,
                 history=[*llm_history, runtime_user_message],
                 tool_specs=tool_specs,
-                call_tool=scoped_registry.call_tool,
-                resolve_tool_name=scoped_registry.resolve_from_llm,
+                call_tool=mode_registry.call_tool,
+                resolve_tool_name=mode_registry.resolve_from_llm,
                 context=ToolCallContext(
                     session_id=request.session_id,
                     loop_name="root",
                     cwd=str(session_dir),
                     trace_context=tracing_headers,
                     event_handler=handler,
-                    mode=mode,
+                    mode=mode.id.value,
+                    tool_registry=mode_registry,
                     drain_background_tasks=(
                         self._background_task_drainer(request.session_id)
                         if self._background_task_drainer is not None
@@ -363,9 +382,8 @@ class ChatOrchestrator:
                     ),
                     on_background_task_completed=self._on_bg_complete,
                 ),
-                allowed_tools=loop_params["allowed_tools"],
-                pause_on_tools=loop_params["pause_on_tools"],
-                max_turns=loop_params["max_turns"],
+                pause_on_tools=set(mode.pause_on_tools) or None,
+                max_turns=mode.max_turns,
                 tool_approval=self._tool_approval,
                 event_handler=handler,
                 on_entry=_record_interaction_message,
@@ -430,12 +448,11 @@ class ChatOrchestrator:
             output=loop_result.output,
             status=status,
             duration_ms=duration_ms,
-            mode=mode,
+            mode=mode.id.value,
             model=llm_config.model,
             turns_used=loop_result.turns_used,
             finish_reason=loop_result.finish_reason,
             pause_tool=loop_result.pause_tool,
-            stable_prefix_length=prompt.stable_prefix_length,
             system_prompt=prompt.system_prompt,
             user_message_injections=prompt.user_message_injections,
             interaction_messages=tuple(interaction_messages),
@@ -445,26 +462,14 @@ class ChatOrchestrator:
     def _build_prompt(
         self,
         *,
-        session_id: str,
         message: Any,
-        mode: str,
-        branch_tip: str | None,
+        template: SessionTemplate,
+        mode: ModeSpec,
         session_user_id: str | None,
         session_dir: Any,
         tools: list[Any],
         current_skill: str | None = None,
     ) -> tuple[PromptBuildResult, InjectionResult | None]:
-        session_info = self._session_manager.index.get(session_id)
-        skill_editor_guidance_layer = None
-        if session_info is not None and is_skill_editor_entry_type(session_info.entry_type):
-            skill_editor_guidance = self._prompt_builder.build_skill_editor_guidance(
-                session_info.entry_type
-            )
-            skill_editor_guidance_layer = self._prompt_builder.layer(
-                "skill_editor_guidance",
-                skill_editor_guidance,
-            )
-
         memories_text = ""
         injection_result: InjectionResult | None = None
         if self._memory_store is not None:
@@ -485,20 +490,23 @@ class ChatOrchestrator:
             else []
         )
         remote_auto_search = [item for item in auto_search_results if not item.local]
-        del branch_tip
-        prompt = self._prompt_builder.build(
+        prompt = self._prompt_builder.build_prompt(
+            template=template,
+            mode=mode,
             base_prompt=DEFAULT_BASE_PROMPT,
-            tool_guidance=self._prompt_builder.build_tool_guidance(tools),
-            skills=self._prompt_builder.build_skills_prompt(session_skills),
+            tools=tools,
+            skills=session_skills,
             memory=memories_text,
-            mode_constraint=self._prompt_builder.build_mode_constraint(mode),
-            date_reminder=self._prompt_builder.build_date_reminder(),
-            auto_search=self._prompt_builder.build_auto_search_prompt(remote_auto_search),
-            extra_layers=[skill_editor_guidance_layer],
+            auto_search_skills=remote_auto_search,
         )
         return prompt, injection_result
 
-    def _build_llm_config(self, request: ChatRequest) -> LLMRequestConfig:
+    def _build_llm_config(
+        self,
+        request: ChatRequest,
+        *,
+        mode: ModeSpec,
+    ) -> LLMRequestConfig:
         session_config = self._session_manager.get_session_config(request.session_id)
         enable_thinking = (
             request.thinking_override
@@ -510,7 +518,12 @@ class ChatOrchestrator:
             )
         )
         return LLMRequestConfig(
-            model=request.model_override or session_config.model or self._llm.default_model,
+            model=(
+                request.model_override
+                or mode.model_override
+                or session_config.model
+                or self._llm.default_model
+            ),
             enable_thinking=enable_thinking,
         )
 
