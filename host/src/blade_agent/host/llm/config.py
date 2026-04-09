@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from dataclasses import dataclass, field, replace
@@ -65,6 +66,105 @@ def detect_backend(base_url: str, api_key: str = "") -> str:
     except Exception as exc:
         logger.debug("Backend detection failed for %s: %s", base_url, exc)
     return ""
+
+
+_TOOL_CALL_CHECK_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "AskUserQuestion",
+            "description": "Ask the user a question.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "questions": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "question": {"type": "string"},
+                                "options": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "label": {"type": "string"},
+                                            "description": {"type": "string"},
+                                        },
+                                        "required": ["label", "description"],
+                                    },
+                                },
+                            },
+                            "required": ["question", "options"],
+                        },
+                    }
+                },
+                "required": ["questions"],
+            },
+        },
+    },
+]
+
+
+_tool_call_verified: dict[str, bool] = {}
+
+
+def verify_tool_call(base_url: str, model: str, api_key: str = "") -> bool:
+    """发送一次带 tools 的请求，验证模型返回的 tool call arguments 是合法 JSON。
+
+    结果按 (base_url, model) 缓存，同一进程内不会重复探测。
+    """
+    cache_key = f"{base_url}|{model}"
+    if cache_key in _tool_call_verified:
+        return _tool_call_verified[cache_key]
+
+    if not base_url or not model:
+        return True  # 无法检测，放行
+
+    headers: dict[str, str] = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    payload = json.dumps({
+        "model": model,
+        "messages": [{"role": "user", "content": "Use AskUserQuestion to ask which task: A, B, or C."}],
+        "tools": _TOOL_CALL_CHECK_TOOLS,
+        "tool_choice": {"type": "function", "function": {"name": "AskUserQuestion"}},
+        "temperature": 0,
+    })
+
+    url = f"{base_url.rstrip('/')}/chat/completions"
+    try:
+        response = httpx.post(
+            url,
+            content=payload,
+            headers=headers,
+            timeout=30,
+            verify=get_ssl_verify(),
+        )
+        response.raise_for_status()
+        data = response.json()
+        tool_calls = (data.get("choices") or [{}])[0].get("message", {}).get("tool_calls")
+        if not tool_calls:
+            logger.warning("Tool call verification: model did not return any tool calls")
+            _tool_call_verified[cache_key] = False
+            return False
+        for tc in tool_calls:
+            raw = tc.get("function", {}).get("arguments", "")
+            json.loads(raw)
+        _tool_call_verified[cache_key] = True
+        return True
+    except json.JSONDecodeError as exc:
+        logger.error(
+            "Tool call verification FAILED for model '%s': arguments are not valid JSON — %s",
+            model,
+            exc,
+        )
+        _tool_call_verified[cache_key] = False
+        return False
+    except Exception as exc:
+        logger.warning("Tool call verification skipped: %s", exc)
+        return True  # 网络问题等不阻塞启动
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,6 +262,13 @@ class EngineConfig(BaseSettings):
         backend = self.llm_backend or detect_backend(self.base_url, self.api_key)
         if backend:
             logger.info("LLM backend detected: %s", backend)
+        if not verify_tool_call(self.base_url, self.model, self.api_key):
+            logger.error(
+                "Model '%s' at '%s' produces invalid tool call JSON — "
+                "agent may malfunction at runtime",
+                self.model,
+                self.base_url,
+            )
         return LLMProfile(
             model=self.model,
             api_base=self.base_url,
