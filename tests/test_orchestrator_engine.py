@@ -187,7 +187,7 @@ async def test_engine_queues_and_finalizes_title_and_memory(
         return AgentLoopResult(output="assistant-output", turns_used=1)
 
     monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
-    monkeypatch.setattr(helpers_module, "should_extract", bool)
+    monkeypatch.setattr(helpers_module, "should_extract", lambda all_msgs, interaction=None: bool(all_msgs))
     monkeypatch.setattr(
         helpers_module,
         "detect_skill_from_messages",

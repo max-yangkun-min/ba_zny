@@ -614,3 +614,69 @@ def test_projection_builder_from_history_keeps_assistant_messages_as_distinct_tu
 
     assert [turn.turn_id for turn in turns] == ["a1", "a2"]
     assert [turn.blocks[0].content for turn in turns] == ["first", "second"]
+
+
+def test_projection_builder_stream_drops_stale_memory_refs_after_failed_run() -> None:
+    builder = ProjectionBuilder()
+
+    assert builder.on_event(
+        _event(
+            "memory:inject:done",
+            seconds=0,
+            payload={
+                "loop_name": "root",
+                "turn_id": "stale-turn",
+                "memory_refs": [{"id": 1, "content_preview": "旧经验", "skill_name": None}],
+            },
+        )
+    ) is None
+    assert builder.on_event(
+        _event("chat:end", seconds=1, payload={"loop_name": "root", "status": "failed"})
+    ) is None
+
+    start = builder.on_event(
+        _event("loop:turn", seconds=2, payload={"loop_name": "root", "turn_id": "fresh-turn"})
+    )
+    assert isinstance(start, TurnProjection)
+    assert start.turn_id == "fresh-turn"
+    assert start.memory_refs is None
+
+
+def test_projection_builder_from_history_drops_stale_memory_refs_after_failed_run() -> None:
+    history = _FakeHistoryStore(
+        [
+            {
+                "id": "u1",
+                "kind": "message",
+                "loop_name": "root",
+                "message": {"role": "user", "content": "第一次尝试"},
+            },
+            {
+                "id": "m1",
+                "kind": "memory_inject",
+                "loop_name": "root",
+                "data": {
+                    "turn_id": "failed-turn",
+                    "memory_refs": [{"id": 1, "content_preview": "旧经验", "skill_name": None}],
+                },
+            },
+            {
+                "id": "u2",
+                "kind": "message",
+                "loop_name": "root",
+                "message": {"role": "user", "content": "重新来"},
+            },
+            {
+                "id": "a2",
+                "kind": "message",
+                "loop_name": "root",
+                "message": {"role": "assistant", "content": "新的回复"},
+            },
+        ]
+    )
+
+    turns = ProjectionBuilder().from_history(history)
+    assistant_turns = [turn for turn in turns if turn.role == "assistant"]
+    assert len(assistant_turns) == 1
+    assert assistant_turns[0].turn_id == "a2"
+    assert assistant_turns[0].memory_refs is None

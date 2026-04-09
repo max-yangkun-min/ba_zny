@@ -228,10 +228,10 @@ class _RecordingMemoryStore:
     def __init__(self) -> None:
         self.increment_calls: list[list[int]] = []
 
-    def list_recent(self, *, user_id: str | None = None, skill_name: str | None = None, limit: int = 20) -> list[dict[str, Any]]:
+    def list_for_injection(self, *, user_id: str | None = None, skill_name: str | None = None, limit: int = 20) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         del skill_name, limit
         assert user_id == "user-1"
-        return [{"id": 9, "type": "feedback", "content": "memory"}]
+        return [], [{"id": 9, "type": "feedback", "content": "memory"}]
 
     def increment_hit_count(self, ids: list[int]) -> None:
         self.increment_calls.append(ids)
@@ -364,36 +364,45 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
     assert captured["max_turns"] == 7
     assert session_manager.mode_manager.get_mode_calls == ["branch-root"]
     assert session_manager._context_builder.calls == ["branch-root"]
-    assert session_manager._history_store.entries == [
+    history_entries = session_manager._history_store.entries
+    assert len(history_entries) == 3
+    assert history_entries[0] == {
+        "kind": "message",
+        "loop_name": "root",
+        "message": {"role": "user", "content": "hello"},
+    }
+    assert history_entries[1]["kind"] == "memory_inject"
+    assert history_entries[1]["loop_name"] == "root"
+    persisted_turn_id = history_entries[1]["data"]["turn_id"]
+    assert persisted_turn_id
+    assert history_entries[1]["data"]["memory_refs"] == [
+        {"id": 9, "content_preview": "memory", "skill_name": None},
+    ]
+    assert history_entries[2] == {
+        "kind": "message",
+        "loop_name": "root",
+        "message": {"role": "assistant", "content": "assistant-output"},
+    }
+    append_calls = session_manager._history_store.append_calls
+    assert len(append_calls) == 3
+    assert append_calls[0] == (
         {
             "kind": "message",
             "loop_name": "root",
             "message": {"role": "user", "content": "hello"},
         },
+        "branch-root",
+    )
+    assert append_calls[1][0]["kind"] == "memory_inject"
+    assert append_calls[1][1] == "1"  # branch_tip after user message
+    assert append_calls[2] == (
         {
             "kind": "message",
             "loop_name": "root",
             "message": {"role": "assistant", "content": "assistant-output"},
         },
-    ]
-    assert session_manager._history_store.append_calls == [
-        (
-            {
-                "kind": "message",
-                "loop_name": "root",
-                "message": {"role": "user", "content": "hello"},
-            },
-            "branch-root",
-        ),
-        (
-            {
-                "kind": "message",
-                "loop_name": "root",
-                "message": {"role": "assistant", "content": "assistant-output"},
-            },
-            "1",
-        ),
-    ]
+        "2",  # branch_tip after memory_inject
+    )
     assert prompt_builder.build_calls[0]["base_prompt"]
     assert prompt_builder.build_calls[0]["template"].id == TemplateId.DEFAULT
     assert prompt_builder.build_calls[0]["mode"].id == ModeId.EXECUTING
@@ -807,7 +816,14 @@ async def test_chat_orchestrator_emits_pause_tool_name_on_chat_end(
         ("session-1", SessionStatus.RUNNING),
         ("session-1", SessionStatus.WAITING_FOR_INPUT),
     ]
-    assert [event.type for event in handler.events] == ["chat:start", "chat:end"]
+    assert [event.type for event in handler.events] == ["memory:inject:done", "chat:start", "chat:end"]
+    inject_event = handler.events[0]
+    assert "turn_id" in inject_event.payload
+    assert "chat_run_id" in inject_event.payload
+    assert inject_event.payload["turn_id"] == session_manager._history_store.entries[1]["data"]["turn_id"]
+    assert inject_event.payload["memory_refs"] == [
+        {"id": 9, "content_preview": "memory", "skill_name": None},
+    ]
     assert handler.events[-1].payload == {
         "status": "paused",
         "duration_ms": handler.events[-1].payload["duration_ms"],
@@ -854,3 +870,4 @@ async def test_chat_orchestrator_stop_cancels_only_target_session(
         "session-1",
         SessionStatus.INTERRUPTED,
     )
+

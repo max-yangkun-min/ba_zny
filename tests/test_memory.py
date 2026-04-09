@@ -150,6 +150,18 @@ class TestShouldExtract:
         ]
         assert should_extract(messages) is True
 
+    def test_historical_signal_does_not_retrigger_on_clean_interaction(self):
+        all_messages = [
+            {"role": "user", "content": "帮我部署"},
+            {"role": "assistant", "content": "用 npm"},
+            {"role": "user", "content": "不对，改成 pnpm"},
+            {"role": "assistant", "content": "好的，改成 pnpm"},
+            {"role": "user", "content": "顺便看看日志"},
+            {"role": "assistant", "content": "日志已经整理好了"},
+        ]
+        interaction_messages = all_messages[-2:]
+        assert should_extract(all_messages, interaction_messages) is False
+
 
 # ---------------------------------------------------------------------------
 # format_for_injection

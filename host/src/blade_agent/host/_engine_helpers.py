@@ -20,7 +20,13 @@ from blade_agent.core.runtime.loop import agent_loop
 from blade_agent.core.runtime.types import LLMRequestConfig, ToolCallContext, ToolResult
 from blade_agent.core.tracing import build_trace_headers, extract_trace_context
 
-from .memory import _MULTI_SKILL, detect_skill_from_messages, should_extract
+from .memory import (
+    MemoryInjectionCoordinator,
+    MemoryStore,
+    _MULTI_SKILL,
+    detect_skill_from_messages,
+    should_extract,
+)
 from .orchestrator import load_tasks_from_plan_yaml
 from .orchestrator.prompt import DEFAULT_BASE_PROMPT
 from .sessions import TEMPLATES, TemplateId
@@ -149,6 +155,7 @@ async def spawn_fork_agent(
     llm: LLMClientProtocol,
     event_handler: EventHandler | None,
     tracing_provider: TracingProvider | None = None,
+    memory_store: MemoryStore | None = None,
 ) -> ToolResult:
     """Run a fork agent loop — extracted from Engine for file-size reasons."""
     if request.tool_registry is None:
@@ -171,11 +178,28 @@ async def spawn_fork_agent(
             skill_body = ""
         skill_layer = f"<skill-context>\n{skill_body}\n</skill-context>" if skill_body else None
 
+    # Inject memories for child agent via Coordinator
+    memories_text = ""
+    if memory_store is not None:
+        coordinator = MemoryInjectionCoordinator(memory_store)
+        mem_result = coordinator.inject(
+            user_id=session_info.user_id,
+            skill_name=request.skill_id or None,
+        )
+        memories_text = mem_result["text"]
+        if mem_result["injected"]:
+            logger.info(
+                "[Memory:注入] fork skill=%s 注入 %d 条记忆（技能 %d + 通用 %d）",
+                request.skill_id, len(mem_result["injected"]),
+                len(mem_result["skill_memories"]), len(mem_result["general_memories"]),
+            )
+
     prompt = prompt_builder.build_prompt(
         template=TEMPLATES[TemplateId(str(session_info.template_id))],
         mode=session_manager.mode_manager.get_spec(request.context.mode),
         base_prompt=DEFAULT_BASE_PROMPT,
         tools=request.tool_registry.list_tools(),
+        memory=memories_text,
     )
     system_prompt = prompt.system_prompt
     if skill_layer:
@@ -289,16 +313,19 @@ class EngineHelperMixin:
 
         if not self._config.enable_memory or self._memory_store is None:
             return
-        if not should_extract(interaction_messages_list):
+        # Full history for the >= 4 message gate; current interaction only
+        # for signal detection — avoids re-triggering extraction on every
+        # turn once a correction keyword appeared anywhere in the session.
+        all_messages = [
+            entry["message"]
+            for entry in history.entries()
+            if isinstance(entry, dict) and "message" in entry
+        ]
+        if not should_extract(all_messages, interaction_messages_list):
             return
 
         detected_skill = detect_skill_from_messages(interaction_messages_list)
         if detected_skill is None:
-            all_messages = [
-                entry["message"]
-                for entry in history.entries()
-                if isinstance(entry, dict) and "message" in entry
-            ]
             detected_skill = detect_skill_from_messages(all_messages)
             if detected_skill == _MULTI_SKILL:
                 detected_skill = None
@@ -307,7 +334,7 @@ class EngineHelperMixin:
 
         session = self.get_session(session_id)
         self._pending_memory_extractions[session_id] = {
-            "messages": interaction_messages_list,
+            "messages": all_messages,
             "user_id": session.user_id if session is not None else None,
             "skill_name": detected_skill,
             "trace_context": dict(trace_context or {}),

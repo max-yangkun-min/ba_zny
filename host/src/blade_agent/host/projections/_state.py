@@ -1,0 +1,142 @@
+"""Internal state types and helpers for the projection builder."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Callable
+
+from .types import ContentBlock, MemoryRef, ToolCallProjection, TurnProjection
+
+PAUSE_TOOL_NAMES = frozenset({"AskUserQuestion", "ExitPlanMode"})
+VISIBLE_HISTORY_KINDS = frozenset(
+    {
+        "message",
+        "mode_change",
+        "planning_enter",
+        "planning_exit",
+        "plan_status",
+        "planning_summary",
+        "compaction",
+        "ask_user_answer",
+        "memory_inject",
+    }
+)
+
+
+def tool_status_from_result(result_str: str) -> str:
+    if '"Cancelled by user"' in result_str:
+        return "cancelled"
+    try:
+        parsed = json.loads(result_str)
+    except json.JSONDecodeError:
+        return "done"
+    if isinstance(parsed, dict):
+        if parsed.get("error"):
+            return "error"
+        nested = parsed.get("result")
+        if isinstance(nested, dict) and nested.get("error"):
+            return "error"
+    return "done"
+
+
+def extract_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, dict) and item.get("type") == "text":
+                parts.append(str(item.get("text", "")))
+        return "".join(parts)
+    return str(content)
+
+
+def blocks_from_history_message(
+    message: dict[str, Any],
+    display_name_resolver: Callable[[str], str],
+) -> list[ContentBlock]:
+    """Build ContentBlock list from a persisted assistant message dict."""
+    raw_blocks = message.get("_blocks")
+    if isinstance(raw_blocks, list):
+        blocks: list[ContentBlock] = []
+        for raw in raw_blocks:
+            if not isinstance(raw, dict):
+                continue
+            block_type = raw.get("type")
+            if block_type == "thinking":
+                blocks.append(
+                    ContentBlock(type="thinking", content=raw.get("thinking", ""))
+                )
+            elif block_type == "text":
+                blocks.append(ContentBlock(type="text", content=raw.get("text", "")))
+            elif block_type == "tool_call":
+                tool_name = str(raw.get("name") or "")
+                blocks.append(
+                    ContentBlock(
+                        type="tool_use",
+                        content=raw.get("arguments", ""),
+                        tool_call_id=str(raw.get("id") or ""),
+                        tool_name=tool_name,
+                        display_name=display_name_resolver(tool_name),
+                    )
+                )
+        return blocks
+
+    blocks2: list[ContentBlock] = []
+    if reasoning := message.get("_reasoning"):
+        blocks2.append(ContentBlock(type="thinking", content=reasoning))
+    content = message.get("content")
+    if content not in (None, "", []):
+        blocks2.append(ContentBlock(type="text", content=content))
+    for tool_call in message.get("tool_calls", []) or []:
+        if not isinstance(tool_call, dict):
+            continue
+        function = tool_call.get("function") or {}
+        tool_name = str(function.get("name") or "")
+        blocks2.append(
+            ContentBlock(
+                type="tool_use",
+                content=str(function.get("arguments") or ""),
+                tool_call_id=str(tool_call.get("id") or ""),
+                tool_name=tool_name,
+                display_name=display_name_resolver(tool_name),
+            )
+        )
+    return blocks2
+
+
+@dataclass(slots=True)
+class TurnState:
+    turn_id: str
+    loop_id: str
+    role: str
+    model: str | None
+    started_at: datetime
+    blocks: list[ContentBlock] = field(default_factory=list)
+    tool_calls: list[ToolCallProjection] = field(default_factory=list)
+    usage: dict[str, Any] | None = None
+    memory_refs: list[MemoryRef] | None = None
+
+    def snapshot(self, *, sequence: int, status: str, finished_at: datetime | None = None) -> TurnProjection:
+        duration_ms = 0
+        if finished_at is not None:
+            duration_ms = max(
+                0,
+                int((finished_at - self.started_at).total_seconds() * 1000),
+            )
+        return TurnProjection(
+            id=self.turn_id,
+            sequence=sequence,
+            turn_id=self.turn_id,
+            loop_id=self.loop_id,
+            role=self.role,  # type: ignore[arg-type]
+            status=status,  # type: ignore[arg-type]
+            blocks=[block.model_copy(deep=True) for block in self.blocks],
+            tool_calls=[tool_call.model_copy(deep=True) for tool_call in self.tool_calls],
+            model=self.model,
+            usage=None if self.usage is None else dict(self.usage),
+            duration_ms=duration_ms,
+            memory_refs=self.memory_refs,
+        )

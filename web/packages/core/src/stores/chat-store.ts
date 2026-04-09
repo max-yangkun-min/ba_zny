@@ -166,6 +166,7 @@ function projectionToMessage(turn: TurnProjection): ChatMessage | null {
     loop_name: turn.loop_id,
     entry_id: turn.turn_id,
     status: turn.status,
+    ...(turn.memory_refs?.length ? { memory_refs: turn.memory_refs } : {}),
   }
 }
 

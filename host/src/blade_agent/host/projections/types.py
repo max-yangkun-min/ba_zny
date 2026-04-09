@@ -40,6 +40,12 @@ class ToolCallProjection(BaseModel):
     result: str | None = None
 
 
+class MemoryRef(BaseModel):
+    id: int
+    content_preview: str
+    skill_name: str | None = None
+
+
 class TurnProjection(BaseModel):
     id: str
     sequence: int
@@ -52,6 +58,7 @@ class TurnProjection(BaseModel):
     model: str | None = None
     usage: dict[str, Any] | None = None
     duration_ms: int = 0
+    memory_refs: list[MemoryRef] | None = None
 
 
 class PatchEnvelope(BaseModel):

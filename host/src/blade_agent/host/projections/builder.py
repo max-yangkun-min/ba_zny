@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-import json
-from dataclasses import dataclass, field
+import logging
 from datetime import datetime
 from typing import Any, Callable
 from uuid import uuid4
@@ -11,82 +10,16 @@ from uuid import uuid4
 from blade_agent.core.events import Event
 from blade_agent.core.protocols.history import HistoryStore
 
-from .types import ContentBlock, PatchEnvelope, ToolCallProjection, TurnProjection
-
-_PAUSE_TOOL_NAMES = frozenset({"AskUserQuestion", "ExitPlanMode"})
-_VISIBLE_HISTORY_KINDS = frozenset(
-    {
-        "message",
-        "mode_change",
-        "planning_enter",
-        "planning_exit",
-        "plan_status",
-        "planning_summary",
-        "compaction",
-        "ask_user_answer",
-    }
+from ._state import (
+    PAUSE_TOOL_NAMES as _PAUSE_TOOL_NAMES,
+    VISIBLE_HISTORY_KINDS as _VISIBLE_HISTORY_KINDS,
+    TurnState as _TurnState,
+    blocks_from_history_message as _blocks_from_history_message,
+    tool_status_from_result as _tool_status_from_result,
 )
+from .types import ContentBlock, MemoryRef, PatchEnvelope, ToolCallProjection, TurnProjection
 
-
-def _tool_status_from_result(result_str: str) -> str:
-    if '"Cancelled by user"' in result_str:
-        return "cancelled"
-    try:
-        parsed = json.loads(result_str)
-    except json.JSONDecodeError:
-        return "done"
-    if isinstance(parsed, dict):
-        if parsed.get("error"):
-            return "error"
-        nested = parsed.get("result")
-        if isinstance(nested, dict) and nested.get("error"):
-            return "error"
-    return "done"
-
-
-def _extract_text(content: Any) -> str:
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts: list[str] = []
-        for item in content:
-            if isinstance(item, dict) and item.get("type") == "text":
-                parts.append(str(item.get("text", "")))
-        return "".join(parts)
-    return str(content)
-
-
-@dataclass(slots=True)
-class _TurnState:
-    turn_id: str
-    loop_id: str
-    role: str
-    model: str | None
-    started_at: datetime
-    blocks: list[ContentBlock] = field(default_factory=list)
-    tool_calls: list[ToolCallProjection] = field(default_factory=list)
-    usage: dict[str, Any] | None = None
-
-    def snapshot(self, *, sequence: int, status: str, finished_at: datetime | None = None) -> TurnProjection:
-        duration_ms = 0
-        if finished_at is not None:
-            duration_ms = max(
-                0,
-                int((finished_at - self.started_at).total_seconds() * 1000),
-            )
-        return TurnProjection(
-            id=self.turn_id,
-            sequence=sequence,
-            turn_id=self.turn_id,
-            loop_id=self.loop_id,
-            role=self.role,  # type: ignore[arg-type]
-            status=status,  # type: ignore[arg-type]
-            blocks=[block.model_copy(deep=True) for block in self.blocks],
-            tool_calls=[tool_call.model_copy(deep=True) for tool_call in self.tool_calls],
-            model=self.model,
-            usage=None if self.usage is None else dict(self.usage),
-            duration_ms=duration_ms,
-        )
+logger = logging.getLogger(__name__)
 
 
 class ProjectionBuilder:
@@ -101,20 +34,57 @@ class ProjectionBuilder:
         self._last_turn_ids: dict[str, str] = {}
         self._display_name_resolver = display_name_resolver or (lambda name: name)
         self._synthetic_counter = 0
+        # Keyed by loop_id: (turn_id, refs) bind to the next assistant turn
+        # in the same loop. turn_id comes from the memory:inject:done event
+        # and overrides the synthetic turn_id so the turn is precisely
+        # addressable from the orchestrator's perspective.
+        self._pending_memory_inject: dict[str, tuple[str, list[MemoryRef]]] = {}
 
     def on_event(self, event: Event) -> PatchEnvelope | TurnProjection | None:
         event_type = event.type
         payload = event.payload
         loop_id = str(payload.get("loop_name") or "root")
 
+        if event_type == "memory:inject:done":
+            refs = payload.get("memory_refs")
+            turn_id = str(payload.get("turn_id") or "")
+            if isinstance(refs, list) and refs:
+                self._pending_memory_inject[loop_id] = (
+                    turn_id,
+                    [
+                        MemoryRef(
+                            id=int(r["id"]),
+                            content_preview=str(r.get("content_preview", "")),
+                            skill_name=r.get("skill_name"),
+                        )
+                        for r in refs
+                    ],
+                )
+            return None
+
+        if event_type == "memory:inject:none":
+            return None
+
         if event_type == "loop:turn":
             turn_id = str(payload.get("turn_id") or self._next_turn_id(f"turn:{loop_id}"))
+            # Bind memory refs to the first assistant turn in this loop;
+            # use the pre-generated turn_id from memory:inject:done so the
+            # turn is precisely addressable.
+            pending = self._pending_memory_inject.pop(loop_id, None)
+            if pending is not None:
+                inject_turn_id, refs = pending
+                if inject_turn_id:
+                    turn_id = inject_turn_id
+                memory_refs = refs
+            else:
+                memory_refs = None
             state = _TurnState(
                 turn_id=turn_id,
                 loop_id=loop_id,
                 role="assistant",
                 model=self._as_optional_str(payload.get("model")),
                 started_at=event.timestamp,
+                memory_refs=memory_refs,
             )
             self._active_turns[loop_id] = state
             self._last_turn_ids[loop_id] = turn_id
@@ -221,6 +191,9 @@ class ProjectionBuilder:
 
         state = self._active_turns.get(loop_id)
         if state is None:
+            if event_type == "chat:end":
+                self._pending_memory_inject.pop(loop_id, None)
+                return None
             if event_type == "agent:end":
                 return self._emit_system_notification(
                     loop_id,
@@ -295,6 +268,8 @@ class ProjectionBuilder:
             }.get(status)
             if final_status is None:
                 return None
+            if loop_id not in self._active_turns:
+                self._pending_memory_inject.pop(loop_id, None)
             return self._finalize(loop_id, final_status, event.timestamp)
 
         if event_type == "agent:end":
@@ -322,6 +297,7 @@ class ProjectionBuilder:
     ) -> list[TurnProjection]:
         projections: list[TurnProjection] = []
         last_assistant_by_loop: dict[str, TurnProjection] = {}
+        pending_memory_inject: dict[str, tuple[str, list[MemoryRef]]] = {}
         for entry in store.entries(branch_tip=branch_tip):
             kind = str(entry.get("kind") or "message")
             if kind not in _VISIBLE_HISTORY_KINDS:
@@ -376,6 +352,27 @@ class ProjectionBuilder:
                 )
                 continue
 
+            if kind == "memory_inject":
+                data = entry.get("data")
+                if isinstance(data, dict):
+                    refs_raw = data.get("memory_refs")
+                    if isinstance(refs_raw, list) and refs_raw:
+                        loop_id = str(entry.get("loop_name") or "root")
+                        inject_turn_id = str(data.get("turn_id") or "")
+                        pending_memory_inject[loop_id] = (
+                            inject_turn_id,
+                            [
+                                MemoryRef(
+                                    id=int(r["id"]),
+                                    content_preview=str(r.get("content_preview", "")),
+                                    skill_name=r.get("skill_name"),
+                                )
+                                for r in refs_raw
+                                if isinstance(r, dict) and "id" in r
+                            ],
+                        )
+                continue
+
             if kind == "ask_user_answer":
                 data = entry.get("data")
                 if not isinstance(data, dict):
@@ -413,6 +410,13 @@ class ProjectionBuilder:
 
             if role == "user":
                 last_assistant_by_loop.pop(loop_id, None)
+                # Drop stale memory refs from a previous failed run.
+                # memory_inject is persisted after the user message but
+                # before the assistant turn.  If the assistant turn never
+                # arrived (e.g. LLM error) and a new user message appears,
+                # the pending refs belong to the failed run and must not
+                # leak onto the next assistant turn.
+                pending_memory_inject.pop(loop_id, None)
                 projections.append(
                     TurnProjection(
                         id=entry_id,
@@ -432,17 +436,31 @@ class ProjectionBuilder:
                 )
                 continue
 
+            pending = pending_memory_inject.pop(loop_id, None)
+            if pending is not None:
+                inject_turn_id, refs = pending
+                if inject_turn_id:
+                    entry_id = inject_turn_id
+            else:
+                refs = None
             projection = self._projection_from_assistant_message(
                 entry_id=entry_id,
                 loop_id=loop_id,
                 message=message,
                 sequence=len(projections) + 1,
             )
+            if refs:
+                projection.memory_refs = refs
             projections.append(projection)
             last_assistant_by_loop[loop_id] = projection
 
         for index, projection in enumerate(projections, start=1):
             projection.sequence = index
+        if pending_memory_inject:
+            logger.debug(
+                "Dropping stale memory refs during history rebuild for loops: %s",
+                ", ".join(sorted(pending_memory_inject)),
+            )
         return projections
 
     def _projection_from_assistant_message(
@@ -484,53 +502,7 @@ class ProjectionBuilder:
         )
 
     def _blocks_from_history_message(self, message: dict[str, Any]) -> list[ContentBlock]:
-        raw_blocks = message.get("_blocks")
-        if isinstance(raw_blocks, list):
-            blocks: list[ContentBlock] = []
-            for raw in raw_blocks:
-                if not isinstance(raw, dict):
-                    continue
-                block_type = raw.get("type")
-                if block_type == "thinking":
-                    blocks.append(
-                        ContentBlock(type="thinking", content=raw.get("thinking", ""))
-                    )
-                elif block_type == "text":
-                    blocks.append(ContentBlock(type="text", content=raw.get("text", "")))
-                elif block_type == "tool_call":
-                    tool_name = str(raw.get("name") or "")
-                    blocks.append(
-                        ContentBlock(
-                            type="tool_use",
-                            content=raw.get("arguments", ""),
-                            tool_call_id=str(raw.get("id") or ""),
-                            tool_name=tool_name,
-                            display_name=self._display_name(tool_name),
-                        )
-                    )
-            return blocks
-
-        blocks: list[ContentBlock] = []
-        if reasoning := message.get("_reasoning"):
-            blocks.append(ContentBlock(type="thinking", content=reasoning))
-        content = message.get("content")
-        if content not in (None, "", []):
-            blocks.append(ContentBlock(type="text", content=content))
-        for tool_call in message.get("tool_calls", []) or []:
-            if not isinstance(tool_call, dict):
-                continue
-            function = tool_call.get("function") or {}
-            tool_name = str(function.get("name") or "")
-            blocks.append(
-                ContentBlock(
-                    type="tool_use",
-                    content=str(function.get("arguments") or ""),
-                    tool_call_id=str(tool_call.get("id") or ""),
-                    tool_name=tool_name,
-                    display_name=self._display_name(tool_name),
-                )
-            )
-        return blocks
+        return _blocks_from_history_message(message, self._display_name)
 
     def _attach_tool_result_to_projection(
         self,

@@ -16,6 +16,7 @@ from blade_agent.core.events import emit
 from blade_agent.core.protocols.execution import SkillRunner
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
 
+from ..memory import MemoryInjectionCoordinator, MemoryStore
 from ..skills import SkillMeta, SkillRegistry
 from .langchain import LangChainToolAdapter
 
@@ -48,12 +49,16 @@ class SkillToolProvider:
         *,
         runtime_resolver: RuntimeResolver | None = None,
         adapter_cls: type[LangChainToolAdapter] = LangChainToolAdapter,
+        memory_store: MemoryStore | None = None,
+        user_id_resolver: Callable[[str], str | None] | None = None,
     ) -> None:
         self._skill_registry = skill_registry
         self._skill_runner = skill_runner
         self._runtime_resolver = runtime_resolver
         self._adapter_cls = adapter_cls
         self._adapter_cache: dict[Path, LangChainToolAdapter] = {}
+        self._memory_store = memory_store
+        self._user_id_resolver = user_id_resolver
 
     def list_tools(self) -> list[ToolSpec]:
         return [
@@ -163,6 +168,11 @@ class SkillToolProvider:
             skill_tree = self._skill_registry.build_skill_tree(meta.skill_id)
             if skill_tree:
                 payload["skill_tree"] = skill_tree
+            self._attach_skill_memories(
+                payload, skill_id,
+                canonical_name=meta.skill_id,
+                session_id=context.session_id,
+            )
             return ToolResult(output=json.dumps(payload, ensure_ascii=False))
 
         if local_name == "ListSkillTools":
@@ -286,6 +296,37 @@ class SkillToolProvider:
         if meta is None:
             return None, None, False
         return meta, Path(meta.md_path).read_text(encoding="utf-8"), True
+
+    def _attach_skill_memories(
+        self,
+        payload: dict[str, Any],
+        skill_name: str,
+        *,
+        canonical_name: str = "",
+        session_id: str = "",
+    ) -> None:
+        """Attach skill-scoped memories to a GetSkillContent result."""
+        if self._memory_store is None:
+            return
+        user_id = (
+            self._user_id_resolver(session_id)
+            if self._user_id_resolver and session_id
+            else None
+        )
+        coordinator = MemoryInjectionCoordinator(self._memory_store)
+        # Try requested name first, without auto-incrementing hit_count
+        result = coordinator.inject(
+            user_id=user_id, skill_name=skill_name, update_hit_count=False,
+        )
+        # Fallback: try canonical name if different and no skill-specific memories
+        if not result["skill_memories"] and canonical_name and canonical_name != skill_name:
+            result = coordinator.inject(
+                user_id=user_id, skill_name=canonical_name, update_hit_count=False,
+            )
+        if result["text"]:
+            payload["workspace_memory"] = result["text"]
+            # Commit hit_count only once, for the final chosen result
+            coordinator.commit_hit_count(result)
 
     def _find_session_skill(self, skill_name: str, session_dir: Path) -> SkillMeta | None:
         for meta in self._skill_registry.get_session_skills(session_dir):

@@ -18,7 +18,7 @@ from blade_agent.core.runtime.types import LLMRequestConfig, ToolCallContext
 from blade_agent.core.tracing import TracingLLMClient, build_trace_headers
 
 from ..llm import OpenAICompatLLMClient
-from ..memory.store import MemoryStore, format_for_injection
+from ..memory import InjectionResult, MemoryInjectionCoordinator, MemoryStore, detect_latest_skill_for_injection
 from ..sessions import (
     ModeId,
     ModeManager,
@@ -211,16 +211,51 @@ class ChatOrchestrator:
         tool_specs = mode_registry.to_llm_schema()
         available_tools = mode_registry.list_tools()
 
-        prompt = self._build_prompt(
+        llm_history = context_builder.build_llm_context(branch_tip=request.branch_tip)
+
+        # Detect current skill from history for memory injection
+        current_skill: str | None = None
+        if self._memory_store is not None:
+            current_skill = detect_latest_skill_for_injection(llm_history)
+
+        prompt, injection_result = self._build_prompt(
             message=request.message,
             template=template,
             mode=mode,
             session_user_id=session_info.user_id,
             session_dir=session_dir,
             tools=available_tools,
+            current_skill=current_skill,
         )
         llm_config = self._build_llm_config(request, mode=mode)
         chat_run_id = str(uuid.uuid4())
+        first_turn_id = str(uuid.uuid4())
+
+        # Emit memory injection event per task-18 spec
+        if injection_result and injection_result["injected"]:
+            memory_refs = [
+                {
+                    "id": m["id"],
+                    "content_preview": m.get("content", "")[:80],
+                    "skill_name": m.get("skill_name"),
+                }
+                for m in injection_result["injected"]
+            ]
+            emit(
+                handler, "memory:inject:done",
+                session_id=request.session_id,
+                chat_run_id=chat_run_id,
+                turn_id=first_turn_id,
+                memory_refs=memory_refs,
+            )
+        else:
+            memory_refs = []
+            emit(
+                handler, "memory:inject:none",
+                session_id=request.session_id,
+                chat_run_id=chat_run_id,
+                turn_id=first_turn_id,
+            )
         tracing_headers: dict[str, str] | None = None
         if self._tracing_provider is not None:
             tracing_headers = build_trace_headers(request.session_id, chat_run_id, "root")
@@ -237,7 +272,6 @@ class ChatOrchestrator:
         interaction_messages: list[dict[str, Any]] = [
             {"role": "user", "content": request.message}
         ]
-        llm_history = context_builder.build_llm_context(branch_tip=request.branch_tip)
         current_branch_tip = (
             request.branch_tip
             if request.branch_tip is not None
@@ -251,6 +285,20 @@ class ChatOrchestrator:
             },
             branch_tip=current_branch_tip,
         )
+        # Persist memory injection for history rebuild (task 19)
+        if memory_refs:
+            current_branch_tip = history_store.append(
+                {
+                    "kind": "memory_inject",
+                    "loop_name": "root",
+                    "data": {
+                        "chat_run_id": chat_run_id,
+                        "turn_id": first_turn_id,
+                        "memory_refs": memory_refs,
+                    },
+                },
+                branch_tip=current_branch_tip,
+            )
         current_branch_tip_ref = [current_branch_tip]
         plan_progress_tracker: PlanProgressTracker | None = None
         plan_path = session_dir / "PLAN.yaml"
@@ -420,13 +468,16 @@ class ChatOrchestrator:
         session_user_id: str | None,
         session_dir: Any,
         tools: list[Any],
-    ) -> PromptBuildResult:
+        current_skill: str | None = None,
+    ) -> tuple[PromptBuildResult, InjectionResult | None]:
         memories_text = ""
+        injection_result: InjectionResult | None = None
         if self._memory_store is not None:
-            memories = self._memory_store.list_recent(user_id=session_user_id)
-            memories_text = format_for_injection(memories)
-            if memories:
-                self._memory_store.increment_hit_count([int(item["id"]) for item in memories])
+            coordinator = MemoryInjectionCoordinator(self._memory_store)
+            injection_result = coordinator.inject(
+                user_id=session_user_id, skill_name=current_skill,
+            )
+            memories_text = injection_result["text"]
 
         session_skills = (
             self._skill_registry.get_session_skills(session_dir)
@@ -439,7 +490,7 @@ class ChatOrchestrator:
             else []
         )
         remote_auto_search = [item for item in auto_search_results if not item.local]
-        return self._prompt_builder.build_prompt(
+        prompt = self._prompt_builder.build_prompt(
             template=template,
             mode=mode,
             base_prompt=DEFAULT_BASE_PROMPT,
@@ -448,6 +499,7 @@ class ChatOrchestrator:
             memory=memories_text,
             auto_search_skills=remote_auto_search,
         )
+        return prompt, injection_result
 
     def _build_llm_config(
         self,

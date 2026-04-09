@@ -20,6 +20,7 @@ from .routes import (
     auth,
     frontend_config,
     licenses,
+    memories,
     registry,
     sessions,
     skill_data,
@@ -138,6 +139,7 @@ def create_app(
     app.include_router(skill_data.router)
     app.include_router(sessions.router)
     app.include_router(skills.router)
+    app.include_router(memories.router)
     app.include_router(registry.router)
     app.include_router(licenses.router)
     app.include_router(swagger.router)

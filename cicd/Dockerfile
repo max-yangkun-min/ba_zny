@@ -117,7 +117,10 @@ ENV PATH="/app/.venv/bin:$PATH" \
 
 WORKDIR /app
 
-RUN apt-get update && \
+RUN sed -i 's/^Components: main$/Components: main contrib/' /etc/apt/sources.list.d/debian.sources && \
+    apt-get update && \
+    echo "ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula select true" \
+        | debconf-set-selections && \
     apt-get install -y --no-install-recommends \
         curl git pandoc \
         libgeos-dev libproj-dev \
@@ -125,8 +128,13 @@ RUN apt-get update && \
         default-mysql-client \
         postgresql-client \
         redis-tools \
-        sshpass && \
-    rm -rf /var/lib/apt/lists/*
+        sshpass \
+        # 字体（中文 + 西文）
+        fonts-wqy-microhei \
+        fonts-wqy-zenhei \
+        fonts-dejavu \
+        ttf-mscorefonts-installer \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY --from=python-final /app /app
 COPY --from=web-build /app/web/apps/web/dist /app/web/apps/web/dist
