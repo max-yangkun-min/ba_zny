@@ -24,6 +24,7 @@ const EmbedView = lazyNamed(() => import("./pages/EmbedView"), "EmbedView")
 const HomePage = lazyNamed(() => import("./pages/HomePage"), "HomePage")
 const LicenseView = lazyNamed(() => import("./pages/LicenseView"), "LicenseView")
 const LoginPage = lazyNamed(() => import("./pages/LoginPage"), "LoginPage")
+const OAuthCallbackPage = lazyNamed(() => import("./pages/OAuthCallbackPage"), "OAuthCallbackPage")
 const SkillsPage = lazyNamed(
   () => import("./components/studio/skills/SkillsPage"),
   "SkillsPage",
@@ -38,6 +39,7 @@ export function App() {
   return (
     <Suspense fallback={<AppLoading />}>
       <Switch>
+        <Route path="/auth/callback/:provider" component={OAuthCallbackPage} />
         <Route path="/plan-dev" component={PlanDevPage} />
         <Route path="/chat-dev" component={ChatDevPage} />
         <Route path="/studio/skill-editor/:id" component={SkillCreatorPage} />

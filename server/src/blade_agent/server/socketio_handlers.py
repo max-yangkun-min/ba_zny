@@ -26,15 +26,21 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
     @sio.event
     async def connect(sid: str, environ: dict, auth: dict | None = None) -> bool | None:
         """Authenticate on connect via JWT in auth dict."""
+        del environ
         if not auth or "token" not in auth:
             return False
         payload = verify_token(auth["token"])
         if not payload:
             return False
+        if payload.get("type") == "provider":
+            return False
+        username = payload.get("username")
+        if not isinstance(username, str) or not username:
+            return False
         await sio.save_session(
-            sid, {"user_id": payload["sub"], "username": payload["username"]}
+            sid, {"user_id": payload["sub"], "username": username}
         )
-        log.info("authenticated user=%s sid=%s", payload["username"], sid)
+        log.info("authenticated user=%s sid=%s", username, sid)
 
     @sio.event
     async def disconnect(sid: str) -> None:

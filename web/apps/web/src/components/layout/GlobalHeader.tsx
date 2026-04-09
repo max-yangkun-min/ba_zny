@@ -1,6 +1,6 @@
 import { useConfigStore } from "@/stores/config-store"
 import { useAuthStore, useSessionStore } from "@agent/core"
-import { Lightbulb, PenTool, Settings, X, Zap } from "lucide-react"
+import { Lightbulb, LogOut, PenTool, Settings, X, Zap } from "lucide-react"
 import { useEffect, useState } from "react"
 import { Link } from "wouter"
 
@@ -13,6 +13,7 @@ export function GlobalHeader() {
     activeSessionId ? (state.modes[activeSessionId] ?? "planning") : "planning",
   )
   const user = useAuthStore((state) => state.user)
+  const logout = useAuthStore((state) => state.logout)
   const backendUrl = useConfigStore((state) => state.backendUrl)
   const setBackendUrl = useConfigStore((state) => state.setBackendUrl)
   const configLoading = useConfigStore((state) => state.loading)
@@ -64,6 +65,14 @@ export function GlobalHeader() {
         </div>
 
         <div className="flex items-center gap-3 text-[12px] text-[hsl(var(--foreground))]">
+          {user?.avatar_url ? (
+            <img
+              src={user.avatar_url}
+              alt={user.username}
+              className="h-6 w-6 rounded-full object-cover"
+              referrerPolicy="no-referrer"
+            />
+          ) : null}
           <span className="font-mono text-[11px] text-[hsl(var(--foreground))]">
             {user?.username || "未登录"}
           </span>
@@ -74,6 +83,14 @@ export function GlobalHeader() {
             <PenTool size={12} />
             编辑技能
           </Link>
+          <button
+            type="button"
+            onClick={logout}
+            className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+          >
+            <LogOut size={12} />
+            退出
+          </button>
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}

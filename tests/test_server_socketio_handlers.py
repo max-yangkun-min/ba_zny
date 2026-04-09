@@ -72,6 +72,36 @@ class _FakeEngine:
 
 
 @pytest.mark.asyncio
+async def test_connect_rejects_provider_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+
+    saved_sessions: list[tuple[str, dict[str, str]]] = []
+
+    monkeypatch.setattr(
+        socketio_handlers,
+        "verify_token",
+        lambda token: {"sub": "user-1", "type": "provider"} if token == "provider-token" else None,
+    )
+
+    async def fake_save_session(sid: str, session_data: dict[str, str]) -> None:
+        saved_sessions.append((sid, session_data))
+
+    sio.save_session = fake_save_session  # type: ignore[method-assign]
+
+    connected = await sio.handlers["/"]["connect"](
+        "sid-provider",
+        {},
+        {"token": "provider-token"},
+    )
+
+    assert connected is False
+    assert saved_sessions == []
+
+
+@pytest.mark.asyncio
 async def test_chat_send_allows_executing_resume_with_askuser_answer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

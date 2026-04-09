@@ -2,6 +2,7 @@ import { sessionsApi, useAuthStore } from "@agent/core"
 import { useInfiniteQuery } from "@tanstack/react-query"
 import {
   Loader2,
+  LogOut,
   MessageCircle,
   MessageSquare,
   PanelLeftClose,
@@ -148,10 +149,27 @@ export function HomeSidebar() {
 
       <div className="rounded-lg bg-[#252525] px-3 py-2">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#A855F7] text-xs font-semibold text-white">
-            {userInitial}
-          </div>
-          <div className="min-w-0 truncate text-[13px] font-medium text-white">{username}</div>
+          {user?.avatar_url ? (
+            <img
+              src={user.avatar_url}
+              alt={username}
+              className="h-8 w-8 shrink-0 rounded-full object-cover"
+              referrerPolicy="no-referrer"
+            />
+          ) : (
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#A855F7] text-xs font-semibold text-white">
+              {userInitial}
+            </div>
+          )}
+          <div className="min-w-0 flex-1 truncate text-[13px] font-medium text-white">{username}</div>
+          <button
+            type="button"
+            onClick={() => useAuthStore.getState().logout()}
+            className="shrink-0 rounded-md p-1.5 text-[#71717A] transition-colors hover:bg-[#303030] hover:text-white"
+            title="退出登录"
+          >
+            <LogOut size={14} />
+          </button>
         </div>
       </div>
     </aside>

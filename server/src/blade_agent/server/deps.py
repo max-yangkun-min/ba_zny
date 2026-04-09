@@ -10,6 +10,7 @@ from fastapi import HTTPException, Request
 from blade_agent.host import Engine, EngineConfig
 
 from .auth import UserDB, verify_token
+from .oauth.consumer.providers import register_providers
 
 # -- Singletons (populated by app factory) --
 
@@ -25,6 +26,7 @@ def init_deps(workspace: Path, skills_path: Path) -> None:
     _engine = Engine(skills_path=skills_path, workspace_path=workspace, config=config)
     # Share the same SQLite connection as SessionIndex to avoid lock contention
     _user_db = UserDB(workspace / ".sessions.db", conn=_engine.session_manager.index._conn)
+    register_providers()
 
 
 def get_engine() -> Engine:
@@ -49,6 +51,9 @@ def get_current_user_id(request: Request) -> str:
     payload = verify_token(auth[7:])
     if not payload:
         raise HTTPException(401, "Invalid auth token")
+    # 拒绝 OAuth provider token 访问普通业务 API
+    if payload.get("type") == "provider":
+        raise HTTPException(401, "Provider tokens cannot access this endpoint")
     return payload["sub"]
 
 
@@ -69,4 +74,6 @@ def get_current_user_id_with_query_token(request: Request) -> str:
     payload = verify_token(token)
     if not payload:
         raise HTTPException(401, "Invalid auth token")
+    if payload.get("type") == "provider":
+        raise HTTPException(401, "Provider tokens cannot access this endpoint")
     return payload["sub"]

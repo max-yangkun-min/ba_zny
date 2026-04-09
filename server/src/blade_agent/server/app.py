@@ -13,9 +13,13 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.sessions import SessionMiddleware
 
+from .auth import JWT_SECRET
 from .deps import init_deps
 from .deps import get_engine
+from .oauth.consumer import routes as oauth_consumer
+from .oauth.provider import routes as oauth_provider
 from .routes import (
     auth,
     frontend_config,
@@ -133,8 +137,16 @@ def create_app(
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    app.add_middleware(
+        SessionMiddleware,
+        secret_key=JWT_SECRET,
+        https_only=False,
+        same_site="lax",
+    )
 
     # REST routes
+    app.include_router(oauth_consumer.router)
+    app.include_router(oauth_provider.router)
     app.include_router(auth.router)
     app.include_router(skill_data.router)
     app.include_router(sessions.router)

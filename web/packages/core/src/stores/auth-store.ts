@@ -7,6 +7,7 @@ import { useSessionStore } from "./session-store"
 interface User {
   id: string
   username: string
+  avatar_url: string | null
 }
 
 interface AuthState {
@@ -17,8 +18,18 @@ interface AuthState {
 
   login: (username: string, password: string) => Promise<void>
   register: (username: string, password: string) => Promise<void>
+  setToken: (token: string) => Promise<void>
   logout: () => void
   checkAuth: () => Promise<void>
+}
+
+function finishAuth(set: (partial: Partial<AuthState>) => void, payload: { token: string; user: User }) {
+  set({ token: payload.token, user: payload.user, loading: false, error: null })
+  agentSocket?.reconnect()
+  useSessionStore
+    .getState()
+    .fetchSessions()
+    .catch(() => {})
 }
 
 async function authAction(
@@ -30,12 +41,7 @@ async function authAction(
   set({ loading: true, error: null })
   try {
     const res = await apiFn(username, password)
-    set({ token: res.token, user: res.user, loading: false })
-    agentSocket?.reconnect()
-    useSessionStore
-      .getState()
-      .fetchSessions()
-      .catch(() => {})
+    finishAuth(set, res)
   } catch (e) {
     set({ loading: false, error: (e as Error).message })
     throw e
@@ -52,9 +58,21 @@ export const useAuthStore = create<AuthState>()(
 
       login: (username, password) => authAction(set, authApi.login, username, password),
       register: (username, password) => authAction(set, authApi.register, username, password),
+      setToken: async (token) => {
+        set({ token, loading: true, error: null })
+        try {
+          const user = await authApi.getMe()
+          finishAuth(set, { token, user })
+        } catch (e) {
+          set({ token: null, user: null, loading: false, error: (e as Error).message })
+          useSessionStore.getState().reset()
+          throw e
+        }
+      },
 
       logout: () => {
-        set({ token: null, user: null })
+        void authApi.logout().catch(() => {})
+        set({ token: null, user: null, error: null })
         useSessionStore.getState().reset()
       },
 
@@ -63,13 +81,13 @@ export const useAuthStore = create<AuthState>()(
         if (!token) return
         try {
           const user = await authApi.getMe()
-          set({ token, user })
+          set({ token, user, error: null })
           useSessionStore
             .getState()
             .fetchSessions()
             .catch(() => {})
         } catch {
-          set({ token: null, user: null })
+          set({ token: null, user: null, error: null })
           useSessionStore.getState().reset()
         }
       },

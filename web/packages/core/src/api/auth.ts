@@ -1,13 +1,20 @@
 import { apiFetch } from "./client"
 
-interface AuthResponse {
+export interface AuthResponse {
   token: string
-  user: { id: string; username: string }
+  user: { id: string; username: string; avatar_url: string | null }
 }
 
-interface UserInfo {
+export interface UserInfo {
   id: string
   username: string
+  avatar_url: string | null
+}
+
+export interface ProvidersResponse {
+  providers: string[]
+  password_enabled: boolean
+  authorize_base_url: string
 }
 
 export async function register(username: string, password: string): Promise<AuthResponse> {
@@ -24,6 +31,16 @@ export async function login(username: string, password: string): Promise<AuthRes
   })
 }
 
+export async function getProviders(): Promise<ProvidersResponse> {
+  return apiFetch("/api/auth/oauth/providers")
+}
+
 export async function getMe(): Promise<UserInfo> {
   return apiFetch("/api/auth/me")
+}
+
+export async function logout(): Promise<{ ok: boolean }> {
+  return apiFetch("/api/auth/logout", {
+    method: "POST",
+  })
 }
