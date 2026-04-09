@@ -5,17 +5,19 @@ import contextlib
 import re
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 import blade_agent.host._engine_helpers as helpers_module
 import blade_agent.host.engine as engine_module
-from blade_agent.core.runtime.types import AgentLoopResult
+from blade_agent.core.runtime.types import AgentLoopResult, ToolCallContext
 from blade_agent.core.tracing import TracingLLMClient
 from blade_agent.host.engine import Engine
 from blade_agent.host.llm import EngineConfig
-from blade_agent.host.orchestrator import ChatResult
+from blade_agent.host.orchestrator import ChatResult, PromptBuildResult
+from blade_agent.host.tool_host.fork import ForkRequest
 from blade_agent.host.skills import SkillRegistry
 
 from tests.test_orchestrator_chat import (
@@ -139,6 +141,71 @@ def test_engine_plan_trackers_are_scoped_per_session(tmp_path: Path) -> None:
 
     assert engine._get_plan_tracker(session_id_1) is None
     assert engine._get_plan_tracker(session_id_2) is tracker_2
+
+
+@pytest.mark.asyncio
+async def test_spawn_fork_agent_uses_request_max_turns_and_propagates_finish_reason(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
+        captured.update(kwargs)
+        return AgentLoopResult(
+            output="child summary",
+            turns_used=5,
+            finish_reason="max_turns",
+        )
+
+    monkeypatch.setattr(helpers_module, "agent_loop", fake_agent_loop)
+
+    session_info = SimpleNamespace(template_id="default")
+    session_manager = SimpleNamespace(
+        index=SimpleNamespace(get=lambda session_id: session_info if session_id == "session-1" else None),
+        get_session_config=lambda session_id: SimpleNamespace(model="session-model", enable_thinking=True),
+        context_builder=lambda session_id: SimpleNamespace(build_llm_context=lambda: []),
+        mode_manager=SimpleNamespace(
+            get_spec=lambda mode: SimpleNamespace(id=mode, title="执行模式", prompt="", tool_filter=None)
+        ),
+    )
+    prompt_builder = SimpleNamespace(
+        build_prompt=lambda **kwargs: PromptBuildResult(system_prompt="system prompt", user_message_injections=())
+    )
+    tool_registry = SimpleNamespace(
+        to_llm_schema=lambda: [],
+        call_tool=object(),
+        resolve_from_llm=lambda name: name,
+        list_tools=lambda: [],
+    )
+    request = ForkRequest(
+        description="子任务",
+        prompt="处理日志",
+        skill_id=None,
+        context=ToolCallContext(
+            session_id="session-1",
+            loop_name="root",
+            cwd=str(tmp_path),
+            mode="executing",
+            max_turns=9,
+        ),
+        tool_registry=tool_registry,
+        max_turns=9,
+    )
+
+    result = await helpers_module.spawn_fork_agent(
+        request=request,
+        session_manager=session_manager,
+        skill_registry=SimpleNamespace(get_body=lambda skill_id: ""),
+        prompt_builder=prompt_builder,
+        llm=_StubLLM(),
+        event_handler=None,
+    )
+
+    assert captured["max_turns"] == 9
+    assert captured["context"].max_turns == 9
+    assert result.output == "child summary"
+    assert result.metadata == {"finish_reason": "max_turns"}
 
 
 @pytest.mark.asyncio

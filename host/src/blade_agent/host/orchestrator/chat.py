@@ -103,6 +103,9 @@ def _build_mode_tool_registry(
     return registry.subset(exclude_tools=exclude or None)
 
 
+_MODE_MAX_TURNS_DEFAULT = int(ModeSpec.__dataclass_fields__["max_turns"].default)
+
+
 class ChatOrchestrator:
     """Coordinate chat execution across host services."""
 
@@ -117,6 +120,7 @@ class ChatOrchestrator:
         memory_store: MemoryStore | None = None,
         tool_approval: ToolApproval | None = None,
         default_enable_thinking: bool | None = None,
+        default_max_turns: int = 100,
         event_handler: EventHandler | None = None,
         plan_progress_profile: Any | None = None,
         background_task_drainer: Callable[[str], Callable[[], list[dict[str, Any]]] | None] | None = None,
@@ -132,6 +136,7 @@ class ChatOrchestrator:
         self._memory_store = memory_store
         self._tool_approval = tool_approval
         self._default_enable_thinking = default_enable_thinking
+        self._default_max_turns = default_max_turns
         self._event_handler = event_handler
         self._plan_progress_profile = plan_progress_profile
         self._background_task_drainer = background_task_drainer
@@ -146,6 +151,11 @@ class ChatOrchestrator:
 
     def set_event_handler(self, event_handler: EventHandler | None) -> None:
         self._event_handler = event_handler
+
+    def _resolve_max_turns(self, mode: ModeSpec) -> int:
+        if mode.max_turns == _MODE_MAX_TURNS_DEFAULT:
+            return self._default_max_turns
+        return mode.max_turns
 
     async def chat(
         self,
@@ -208,6 +218,7 @@ class ChatOrchestrator:
             mode.tool_filter,
             template.extra_tools,
         )
+        effective_max_turns = self._resolve_max_turns(mode)
         tool_specs = mode_registry.to_llm_schema()
         available_tools = mode_registry.list_tools()
 
@@ -371,6 +382,7 @@ class ChatOrchestrator:
                     session_id=request.session_id,
                     loop_name="root",
                     cwd=str(session_dir),
+                    max_turns=effective_max_turns,
                     trace_context=tracing_headers,
                     event_handler=handler,
                     mode=mode.id.value,
@@ -383,7 +395,7 @@ class ChatOrchestrator:
                     on_background_task_completed=self._on_bg_complete,
                 ),
                 pause_on_tools=set(mode.pause_on_tools) or None,
-                max_turns=mode.max_turns,
+                max_turns=effective_max_turns,
                 tool_approval=self._tool_approval,
                 event_handler=handler,
                 on_entry=_record_interaction_message,

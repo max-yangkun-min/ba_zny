@@ -217,6 +217,148 @@ def _error_result(message: str) -> ToolResult:
     )
 
 
+def _should_trigger_plan_review(text: str) -> bool:
+    """长文本（>200字符）且不以问号结尾 → 可能是任务完成总结。"""
+    stripped = text.strip()
+    return len(stripped) > 200 and not stripped.endswith("?") and not stripped.endswith("？")
+
+
+def _extract_message_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if not isinstance(item, dict) or item.get("type") != "text":
+                continue
+            text = item.get("text")
+            if isinstance(text, str) and text.strip():
+                parts.append(text.strip())
+        return "\n".join(parts).strip()
+    return ""
+
+
+def _sanitize_summary_text(text: str, *, max_len: int) -> str:
+    sanitized = text.replace("\r\n", "\n").replace("\r", "\n")
+    sanitized = re.sub(r"\s+", " ", sanitized).strip()
+    sanitized = sanitized.translate(
+        str.maketrans(
+            {
+                "`": "'",
+                "|": "¦",
+                "<": "＜",
+                ">": "＞",
+                "*": "＊",
+                "_": "＿",
+                "[": "［",
+                "]": "］",
+            }
+        )
+    )
+    if len(sanitized) > max_len:
+        return sanitized[: max_len - 3].rstrip() + "..."
+    return sanitized
+
+
+def _preview_summary_value(value: Any, *, max_len: int = 40, depth: int = 0) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return _sanitize_summary_text(value, max_len=max_len)
+    if isinstance(value, bool | int | float):
+        return str(value)
+    if isinstance(value, (bytes, bytearray)):
+        return f"<{type(value).__name__}:{len(value)} bytes>"
+    if isinstance(value, dict):
+        if not value:
+            return "{}"
+        if depth >= 1:
+            return "{...}"
+        parts: list[str] = []
+        for index, (key, item) in enumerate(value.items()):
+            if index >= 2:
+                parts.append("...")
+                break
+            key_text = _sanitize_summary_text(str(key), max_len=12)
+            value_text = _preview_summary_value(item, max_len=12, depth=depth + 1)
+            parts.append(f"{key_text}:{value_text}")
+        return _sanitize_summary_text("{" + ", ".join(parts) + "}", max_len=max_len)
+    if isinstance(value, (list, tuple, set)):
+        if not value:
+            return "[]"
+        if depth >= 1:
+            return "[...]"
+        parts: list[str] = []
+        iterator = iter(value)
+        for _ in range(2):
+            try:
+                item = next(iterator)
+            except StopIteration:
+                break
+            parts.append(_preview_summary_value(item, max_len=12, depth=depth + 1))
+        marker = object()
+        if next(iterator, marker) is not marker:
+            parts.append("...")
+        return _sanitize_summary_text("[" + ", ".join(parts) + "]", max_len=max_len)
+    return f"<{type(value).__name__}>"
+
+
+def _summarize_args(args: Any) -> str:
+    """截断工具参数生成摘要，避免序列化大文件内容。"""
+    if args in (None, ""):
+        return ""
+    if not isinstance(args, dict):
+        return _preview_summary_value(args, max_len=120)
+
+    parts = []
+    for key, value in args.items():
+        key_text = _sanitize_summary_text(str(key), max_len=24)
+        value_text = _preview_summary_value(value)
+        parts.append(f"{key_text}={value_text}")
+    result = ", ".join(parts)
+    return result[:117].rstrip() + "..." if len(result) > 120 else result
+
+
+def _schedule_plan_review_if_needed(
+    *,
+    plan_progress_tracker: Any | None,
+    conversation: list[Entry],
+    loop_name: str,
+    last_output: str,
+) -> None:
+    if plan_progress_tracker is None or not _should_trigger_plan_review(last_output):
+        return
+    plan_progress_tracker.schedule_update(
+        conversation=list(conversation),
+        loop_name=loop_name,
+        trigger_tool="text_output",
+    )
+
+
+def _build_max_turns_summary(
+    tool_call_log: list[tuple[int, str, str, str]], max_turns: int, last_output: str
+) -> str:
+    """max_turns 超限时生成工具调用摘要。"""
+    lines = [
+        f"⚠️ 因达到 {max_turns} 轮执行上限，智能体被中断。",
+        f"共记录 {len(tool_call_log)} 次工具调用。",
+    ]
+    if last_output.strip():
+        preview = _sanitize_summary_text(last_output, max_len=500)
+        lines.extend(["最后输出预览:", f"  {preview}"])
+    lines.append("工具调用记录:")
+    for idx, name, desc, args_text in tool_call_log:
+        safe_name = _sanitize_summary_text(name, max_len=80)
+        parts = []
+        if desc:
+            parts.append(_sanitize_summary_text(desc, max_len=60))
+        parts.append(safe_name)
+        if args_text:
+            parts.append(args_text)
+        lines.append(f"{idx}. {' - '.join(parts)}")
+    return "\n".join(lines)
+
+
 def _append_entry(
     history: list[Entry],
     entry: Entry,
@@ -303,7 +445,7 @@ async def agent_loop(
     resolve_tool_name: Callable[[str], str | None],
     context: ToolCallContext,
     pause_on_tools: set[str] | None = None,
-    max_turns: int = 30,
+    max_turns: int = 100,
     tool_approval: ToolApproval | None = None,
     hook_runner: HookRunner | None = None,
     event_handler: EventHandler | None = None,
@@ -340,6 +482,18 @@ async def agent_loop(
 
         turn_limit = max_turns
         turn_index = 0
+        tool_call_log: list[tuple[int, str, str, str]] = []
+        call_index = 0
+        final_output = ""
+
+        def schedule_text_output_review() -> None:
+            _schedule_plan_review_if_needed(
+                plan_progress_tracker=plan_progress_tracker,
+                conversation=conversation,
+                loop_name=context.loop_name,
+                last_output=last_output,
+            )
+
         while turn_index < turn_limit:
             turns_used = turn_index + 1
             if context.drain_background_tasks is not None:
@@ -412,9 +566,9 @@ async def agent_loop(
             )
             _append_entry(conversation, assistant_message, on_entry)
 
-            content = assistant_message.get("content")
-            if isinstance(content, str) and content:
-                last_output = content
+            content_text = _extract_message_text(assistant_message.get("content"))
+            if content_text:
+                last_output = content_text
 
             response_payload = {
                 key: value
@@ -440,6 +594,7 @@ async def agent_loop(
                 if hook_runner is not None and hook_ctx is not None:
                     stop_result = await hook_runner.check_stop(hook_ctx, last_output)
                     if stop_result.decision == "deny":
+                        schedule_text_output_review()
                         reminder = {"role": "user", "content": stop_result.reason}
                         _append_entry(conversation, reminder, on_entry)
                         turn_index += 1
@@ -449,9 +604,11 @@ async def agent_loop(
                     conversation=conversation,
                     on_entry=on_entry,
                 ):
+                    schedule_text_output_review()
                     turn_limit = max(turn_limit, turns_used + 5)
                     turn_index += 1
                     continue
+                final_output = last_output
                 return AgentLoopResult(output=last_output, turns_used=turns_used)
 
             for tool_call in tool_calls:
@@ -462,6 +619,23 @@ async def agent_loop(
                 parsed_arguments = _parse_arguments(
                     function.get("arguments"),
                     tool_name=resolved_tool_name or llm_tool_name,
+                )
+
+                call_index += 1
+                raw_args = (
+                    parsed_arguments
+                    if not isinstance(parsed_arguments, ToolResult)
+                    else function.get("arguments")
+                )
+                tool_desc = ""
+                if isinstance(raw_args, dict):
+                    tool_desc = str(
+                        raw_args.get("display_name")
+                        or raw_args.get("description")
+                        or ""
+                    ).strip()
+                tool_call_log.append(
+                    (call_index, resolved_tool_name or llm_tool_name, tool_desc, _summarize_args(raw_args))
                 )
 
                 tool_result: ToolResult
@@ -521,6 +695,7 @@ async def agent_loop(
                                 tool_name=resolved_tool_name,
                                 reason=approval_result.reason,
                             )
+                            final_output = last_output
                             return AgentLoopResult(
                                 output=last_output,
                                 turns_used=turns_used,
@@ -633,6 +808,7 @@ async def agent_loop(
                     and resolved_tool_name in pause_on_tools
                     and not tool_result.is_error
                 ):
+                    final_output = last_output
                     return AgentLoopResult(
                         output=last_output,
                         turns_used=turns_used,
@@ -645,11 +821,29 @@ async def agent_loop(
                     )
             turn_index += 1
 
+        final_output = _build_max_turns_summary(tool_call_log, turn_limit, last_output)
+        summary_message = {"role": "assistant", "content": final_output}
+        _append_entry(conversation, summary_message, on_entry)
+        # Emit events for projection pipeline: loop:turn → delta → response:done
+        emit(
+            handler, "loop:turn", context.session_id,
+            loop_name=context.loop_name, turn=turn_limit + 1,
+            model=llm_config.model if llm_config is not None else None,
+        )
+        emit(handler, "llm:content:delta", context.session_id, loop_name=context.loop_name, content=final_output)
+        emit(handler, "llm:content:done", context.session_id, loop_name=context.loop_name)
+        emit(
+            handler, "llm:response:done", context.session_id,
+            loop_name=context.loop_name, role="assistant", content=final_output,
+        )
         return AgentLoopResult(
-            output=last_output,
+            output=final_output,
             turns_used=turn_limit,
             finish_reason="max_turns",
         )
     finally:
         if plan_progress_tracker is not None and context.loop_name == "root":
-            await plan_progress_tracker.finalize(conversation=list(conversation))
+            await plan_progress_tracker.finalize(
+                conversation=list(conversation),
+                final_output=final_output or last_output,
+            )

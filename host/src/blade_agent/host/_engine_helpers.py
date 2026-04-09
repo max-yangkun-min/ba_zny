@@ -246,6 +246,7 @@ async def spawn_fork_agent(
                 session_id=session_id,
                 loop_name=loop_name,
                 cwd=request.context.cwd,
+                max_turns=request.max_turns,
                 trace_context=child_trace_context,
                 event_handler=handler,
                 mode=request.context.mode,
@@ -253,11 +254,15 @@ async def spawn_fork_agent(
                 drain_background_tasks=request.context.drain_background_tasks,
                 on_background_task_completed=request.context.on_background_task_completed,
             ),
+            max_turns=request.max_turns,
             event_handler=handler,
             plan_progress_tracker=request.plan_progress_tracker,
             tracing_provider=tracing_provider,
         )
-        return ToolResult(output=result.output)
+        metadata: dict[str, Any] | None = None
+        if result.finish_reason != "completed":
+            metadata = {"finish_reason": result.finish_reason}
+        return ToolResult(output=result.output, metadata=metadata)
     except Exception as exc:
         ok = False
         error = str(exc)

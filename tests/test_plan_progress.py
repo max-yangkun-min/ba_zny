@@ -599,16 +599,16 @@ async def test_finalize_receives_conversation(tmp_path: Path) -> None:
 
     tracker.schedule_update(queued_conversation, loop_name="root", trigger_tool="Write")
     await _wait_until(lambda: len(llm_calls) == 1)
-    await tracker.finalize(conversation=final_conversation)
+    await tracker.finalize(conversation=final_conversation, final_output="真正的最终输出")
 
     assert llm_calls[0] == queued_conversation
-    assert llm_calls[1] == [
-        *final_conversation,
-        {
-            "role": "user",
-            "content": "智能体已完成本轮对话。请做最终状态判断。",
-        },
-    ]
+    final_call = llm_calls[1]
+    # final_pass appends a review prompt after the conversation
+    assert final_call[:-1] == final_conversation
+    final_msg = final_call[-1]
+    assert final_msg["role"] == "user"
+    assert "智能体已完成本轮对话" in final_msg["content"]
+    assert "真正的最终输出" in final_msg["content"]
 
 
 @pytest.mark.asyncio

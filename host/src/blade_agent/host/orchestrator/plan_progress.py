@@ -69,6 +69,21 @@ class _UpdateRequest:
     trigger_tool: str
 
 
+def _extract_message_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if not isinstance(item, dict) or item.get("type") != "text":
+                continue
+            text = item.get("text")
+            if isinstance(text, str) and text.strip():
+                parts.append(text.strip())
+        return "\n".join(parts).strip()
+    return ""
+
+
 class PlanProgressTracker:
     """Track and persist plan step status updates from conversation snapshots."""
 
@@ -122,14 +137,19 @@ class PlanProgressTracker:
             )
         )
 
-    async def finalize(self, *, conversation: list[dict[str, Any]]) -> None:
+    async def finalize(
+        self,
+        *,
+        conversation: list[dict[str, Any]],
+        final_output: str = "",
+    ) -> None:
         if not self._closed:
             self._closed = True
             if self._worker_task is not None:
                 self._queue.put_nowait(None)
         if self._worker_task is not None:
             await self._worker_task
-        await self._final_pass(conversation)
+        await self._final_pass(conversation, final_output=final_output)
 
     async def _worker(self) -> None:
         marker = object()
@@ -203,7 +223,7 @@ class PlanProgressTracker:
             )
             self._emit_status_update(applied, latest_plan_data)
 
-    async def _final_pass(self, conversation: list[dict[str, Any]]) -> None:
+    async def _final_pass(self, conversation: list[dict[str, Any]], *, final_output: str = "") -> None:
         try:
             plan_data, plan_text = self._read_plan()
             if not isinstance(plan_data, dict):
@@ -214,11 +234,27 @@ class PlanProgressTracker:
                 is_sub_agent=False,
                 loop_name="root",
             )
+            last_assistant_text = _extract_message_text(final_output)[:2000]
+            if not last_assistant_text:
+                for msg in reversed(conversation):
+                    if msg.get("role") != "assistant":
+                        continue
+                    last_assistant_text = _extract_message_text(msg.get("content"))[:2000]
+                    if last_assistant_text:
+                        break
+
             final_conversation = [
                 *list(conversation),
                 {
                     "role": "user",
-                    "content": "智能体已完成本轮对话。请做最终状态判断。",
+                    "content": (
+                        "智能体已完成本轮对话。请逐一审查 PLAN.yaml 中每个 step 的状态：\n"
+                        "1. 对照 done_when 条件和对话内容，判断是否有 step 应从 running 变为 done\n"
+                        "2. 对照对话中的失败信息，判断是否有 step 应标记为 failed\n"
+                        "3. 特别关注最后几轮对话中完成的工作\n"
+                        "无变化则返回空数组。\n\n"
+                        f"智能体最终输出：\n{last_assistant_text}"
+                    ),
                 },
             ]
             updates_payload = await self._call_llm(

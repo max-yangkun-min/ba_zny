@@ -8,8 +8,9 @@ from typing import Any
 import pytest
 
 from blade_agent.core.events import Event
+from blade_agent.core.hooks import HookResult
 from blade_agent.core.protocols.tool_host import ApprovalDecision, ApprovalResult
-from blade_agent.core.runtime.loop import _parse_arguments, agent_loop
+from blade_agent.core.runtime.loop import _build_max_turns_summary, _parse_arguments, _summarize_args, agent_loop
 from blade_agent.core.runtime.types import LLMRequestConfig, ToolCallContext, ToolResult
 
 
@@ -108,9 +109,22 @@ class _PlanTracker:
     ) -> None:
         self.scheduled.append({"loop_name": loop_name, "trigger_tool": trigger_tool})
 
-    async def finalize(self, *, conversation: list[dict[str, Any]]) -> None:
+    async def finalize(self, *, conversation: list[dict[str, Any]], final_output: str = "") -> None:
+        del final_output
         self.finalized = True
         self.finalize_conversation = list(conversation)
+
+
+class _StopDenyOnceHookRunner:
+    def __init__(self, reason: str) -> None:
+        self._reason = reason
+        self.calls = 0
+
+    async def check_stop(self, _ctx: Any, _last_text: str) -> HookResult:
+        self.calls += 1
+        if self.calls == 1:
+            return HookResult(decision="deny", reason=self._reason)
+        return HookResult()
 
 
 class _RecordingTracingProvider:
@@ -203,6 +217,31 @@ def test_parse_arguments_keeps_invalid_mid_json_as_error() -> None:
     assert isinstance(result, ToolResult)
     assert result.is_error is True
     assert "Invalid arguments for tool 'Echo'" in result.output
+
+
+def test_summarize_args_handles_empty_non_dict_and_large_values() -> None:
+    assert _summarize_args({}) == ""
+    assert _summarize_args(["line1\nline2", "`value`", "|" * 200]).startswith("［")
+
+    summary = _summarize_args({"content": "x" * 500, "payload": {"nested": "y" * 200}})
+
+    assert len(summary) <= 120
+    assert "\n" not in summary
+    assert "`" not in summary
+    assert "|" not in summary
+
+
+def test_build_max_turns_summary_sanitizes_markdown_content() -> None:
+    summary = _build_max_turns_summary(
+        [(1, "Write`Tool", "写入文件", "path=PLAN.yaml, content='bad' ¦ stuff")],
+        3,
+        "final output with ```code``` and <b>tag</b>",
+    )
+
+    assert "```" not in summary
+    assert "<b>" not in summary
+    assert "Write`Tool" not in summary
+    assert "Write'Tool" in summary
 
 
 @pytest.mark.asyncio
@@ -578,7 +617,9 @@ async def test_agent_loop_stops_on_max_turns() -> None:
         max_turns=1,
     )
 
-    assert result.output == ""
+    assert "⚠️ 因达到 1 轮执行上限，智能体被中断。" in result.output
+    assert "共记录 1 次工具调用。" in result.output
+    assert "1. Echo - text=loop" in result.output
     assert result.turns_used == 1
     assert result.pause_tool is None
     assert result.finish_reason == "max_turns"

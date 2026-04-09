@@ -245,11 +245,13 @@ def _context(
     handler: CollectingHandler | None = None,
     *,
     mode: str = "executing",
+    max_turns: int | None = None,
 ) -> ToolCallContext:
     return ToolCallContext(
         session_id="s1",
         loop_name="root",
         cwd=str(tmp_path),
+        max_turns=max_turns,
         event_handler=handler,
         mode=mode,
     )
@@ -851,11 +853,12 @@ async def test_fork_tool_provider_passes_subset_registry() -> None:
     result = await fork_provider.call_tool(
         "Agent",
         {"description": "执行子任务", "prompt": "分析日志"},
-        context=_context(Path.cwd()),
+        context=_context(Path.cwd(), max_turns=12),
     )
 
     assert result.output == "child done"
     assert captured[0].description == "执行子任务"
+    assert captured[0].max_turns == 12
 
 
 @pytest.mark.asyncio

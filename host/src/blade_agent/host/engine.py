@@ -142,6 +142,7 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
             memory_store=self._memory_store,
             tool_approval=tool_approval,
             default_enable_thinking=profile.enable_thinking,
+            default_max_turns=config.max_turns,
             event_handler=event_handler,
             plan_progress_profile=config.fast_profile(),
             background_task_drainer=self._build_background_task_drainer(),

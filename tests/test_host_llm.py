@@ -239,3 +239,11 @@ def test_engine_config_does_not_inject_helicone_headers_into_profiles() -> None:
 
     assert profile.extra_headers == {}
     assert fast_profile.extra_headers == {}
+
+
+def test_engine_config_reads_agent_max_turns(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AGENT_MAX_TURNS", "42")
+
+    config = EngineConfig(model="openai/gpt-5")
+
+    assert config.max_turns == 42

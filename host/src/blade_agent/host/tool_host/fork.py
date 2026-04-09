@@ -20,6 +20,7 @@ class ForkRequest:
     context: ToolCallContext
     tool_registry: ToolRegistry | None
     plan_progress_tracker: Any | None = None
+    max_turns: int = 100
 
 
 SpawnAgentFn = Callable[[ForkRequest], Awaitable[ToolResult] | ToolResult | str]
@@ -103,6 +104,7 @@ class ForkToolProvider:
                 if self._get_plan_tracker is not None
                 else None
             ),
+            max_turns=context.max_turns if context.max_turns is not None else 100,
         )
         result = self._spawn_agent(request)
         if inspect.isawaitable(result):

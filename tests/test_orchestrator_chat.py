@@ -362,6 +362,7 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
     assert captured["context"].mode == "executing"
     assert captured["pause_on_tools"] == {"builtin:AskUserQuestion"}
     assert captured["max_turns"] == 7
+    assert captured["context"].max_turns == 7
     assert session_manager.mode_manager.get_mode_calls == ["branch-root"]
     assert session_manager._context_builder.calls == ["branch-root"]
     history_entries = session_manager._history_store.entries

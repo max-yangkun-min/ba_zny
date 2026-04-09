@@ -42,6 +42,7 @@ class ToolCallContext:
     session_id: str
     loop_name: str
     cwd: str
+    max_turns: int | None = None
     trace_context: dict[str, str] | None = None
     event_handler: EventHandler | None = None
     mode: str = "executing"
