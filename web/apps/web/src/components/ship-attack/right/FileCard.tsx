@@ -383,15 +383,18 @@ export function ImageGalleryCard({
     })),
   })
 
-  // Revoke blob URLs on unmount to prevent memory leaks
-  const urlsRef = useRef<Set<string>>(new Set())
-  for (const q of imageQueries) {
-    if (q.data) urlsRef.current.add(q.data)
+  // Revoke superseded blob URLs immediately, and all on unmount
+  const urlMapRef = useRef(new Map<number, string>())
+  for (let i = 0; i < imageQueries.length; i++) {
+    const url = imageQueries[i].data
+    const prev = urlMapRef.current.get(i)
+    if (prev && url && prev !== url) URL.revokeObjectURL(prev)
+    if (url) urlMapRef.current.set(i, url)
   }
   useEffect(() => {
-    const urls = urlsRef.current
+    const urls = urlMapRef.current
     return () => {
-      for (const url of urls) URL.revokeObjectURL(url)
+      for (const url of urls.values()) URL.revokeObjectURL(url)
     }
   }, [])
 

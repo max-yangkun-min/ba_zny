@@ -41,12 +41,14 @@ export function ImageLightbox({ open, onOpenChange, images, initialIndex = 0 }: 
     reset()
   }, [images.length, reset])
 
-  // Reset state when opening
+  // Reset state only on closed→open transition
+  const prevOpenRef = useRef(false)
   useEffect(() => {
-    if (open) {
+    if (open && !prevOpenRef.current) {
       setCurrentIndex(initialIndex)
       reset()
     }
+    prevOpenRef.current = open
   }, [open, initialIndex, reset])
 
   // Keyboard: ESC to close, arrow keys to navigate
