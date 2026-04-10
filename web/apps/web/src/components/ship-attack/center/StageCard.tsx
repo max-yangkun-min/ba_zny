@@ -1,7 +1,7 @@
 import { MarkdownContent, apiFetchText, getBaseUrl, useAuthStore } from "@agent/core"
 import { useQueries, useQuery } from "@tanstack/react-query"
 import { FileText, Layers } from "lucide-react"
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import type { TaskGroupStatus } from "../../task/task-hierarchy"
 import { getDisplayNameWithExt, getFileIcon, isFigureImage } from "../right/FileCard"
 import { ImageLightbox } from "../right/ImageLightbox"
@@ -50,10 +50,11 @@ export function StageCard({ step, stepIndex, sessionId }: StageCardProps) {
   const [previewFile, setPreviewFile] = useState<{ path: string; fileName: string } | null>(null)
   const [figLightboxOpen, setFigLightboxOpen] = useState(false)
 
-  // Pre-fetch figure blob URLs (same cache keys as right panel's ImageGalleryCard)
+  // Fetch figure blob URLs only when lightbox opens, with separate cache key to avoid
+  // interference with right panel's ImageGalleryCard which revokes URLs on unmount
   const imageQueries = useQueries({
     queries: figureFiles.map((file) => ({
-      queryKey: ["session-image", sessionId, file.path] as const,
+      queryKey: ["stage-image", sessionId, file.path] as const,
       queryFn: async ({ signal }: { signal: AbortSignal }) => {
         const apiPath = `/api/sessions/${sessionId}/files/${encodeURIComponent(file.path)}`
         const res = await fetch(`${getBaseUrl()}${apiPath}`, {
@@ -64,8 +65,18 @@ export function StageCard({ step, stepIndex, sessionId }: StageCardProps) {
         const blob = await res.blob()
         return URL.createObjectURL(blob)
       },
+      enabled: figLightboxOpen,
     })),
   })
+
+  // Revoke blob URLs on unmount to prevent memory leaks
+  const blobUrlsRef = useRef<string[]>([])
+  blobUrlsRef.current = imageQueries.map((q) => q.data).filter((url): url is string => !!url)
+  useEffect(() => {
+    return () => {
+      for (const url of blobUrlsRef.current) URL.revokeObjectURL(url)
+    }
+  }, [])
 
   const lightboxImages = imageQueries
     .map((q, i) => ({ src: q.data ?? "", alt: figureFiles[i]?.fileName ?? "" }))
