@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -63,6 +64,7 @@ from .tool_host import (
     FileToolProvider,
     ForkRequest,
     ForkToolProvider,
+    SearchToolProvider,
     SkillToolProvider,
     ToolRegistry,
 )
@@ -253,6 +255,9 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
 
     def get_session(self, session_id: str) -> SessionInfo | None:
         return self._session_manager.index.get(session_id)
+
+    def update_session_shared(self, session_id: str, shared: bool) -> None:
+        self._session_manager.index.update_shared(session_id, shared)
 
     def _resolve_session_user_id(self, session_id: str) -> str | None:
         info = self._session_manager.index.get(session_id)
@@ -786,6 +791,9 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
                 get_plan_tracker=self._get_plan_tracker,
             )
         )
+        brave_key = os.environ.get("BRAVE_SEARCH_API_KEY")
+        if brave_key:
+            self._tool_registry.register(SearchToolProvider(api_key=brave_key))
 
     def _create_sandbox_provider(
         self,

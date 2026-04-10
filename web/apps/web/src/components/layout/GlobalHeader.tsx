@@ -1,6 +1,6 @@
 import { useConfigStore } from "@/stores/config-store"
 import { useAuthStore, useSessionStore } from "@agent/core"
-import { Lightbulb, LogOut, PenTool, Settings, X, Zap } from "lucide-react"
+import { Check, Copy, Lightbulb, LogOut, PenTool, Settings, Share2, X, Zap } from "lucide-react"
 import { useEffect, useState } from "react"
 import { Link } from "wouter"
 
@@ -14,20 +14,28 @@ export function GlobalHeader() {
   )
   const user = useAuthStore((state) => state.user)
   const logout = useAuthStore((state) => state.logout)
+  const toggleSharing = useSessionStore((state) => state.toggleSharing)
   const backendUrl = useConfigStore((state) => state.backendUrl)
   const setBackendUrl = useConfigStore((state) => state.setBackendUrl)
   const configLoading = useConfigStore((state) => state.loading)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [backendUrlDraft, setBackendUrlDraft] = useState("")
   const [isSavingBackendUrl, setIsSavingBackendUrl] = useState(false)
+  const [copied, setCopied] = useState(false)
 
   const title = session?.intent?.trim() || "Blade"
+  const isShared = session?.shared ?? false
+  const isOwner = session?.viewer_role !== "viewer"
 
   useEffect(() => {
     if (settingsOpen) {
       setBackendUrlDraft(backendUrl)
     }
   }, [settingsOpen, backendUrl])
+
+  useEffect(() => {
+    setCopied(false)
+  }, [activeSessionId, isShared])
 
   const handleSaveBackendUrl = async () => {
     setIsSavingBackendUrl(true)
@@ -37,6 +45,14 @@ export function GlobalHeader() {
     } finally {
       setIsSavingBackendUrl(false)
     }
+  }
+
+  const handleCopyLink = () => {
+    if (!activeSessionId) return
+    const url = `${window.location.origin}/chat/${activeSessionId}`
+    void navigator.clipboard.writeText(url)
+    setCopied(true)
+    window.setTimeout(() => setCopied(false), 2000)
   }
 
   return (
@@ -62,6 +78,32 @@ export function GlobalHeader() {
           <div className="truncate font-mono text-[12px] text-[hsl(var(--muted-foreground))]">
             {title}
           </div>
+          {session && activeSessionId && isOwner && (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void toggleSharing(activeSessionId)}
+                className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] transition-colors ${
+                  isShared
+                    ? "text-emerald-400 hover:bg-emerald-500/10"
+                    : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+                }`}
+              >
+                <Share2 size={12} />
+                {isShared ? "已分享" : "分享"}
+              </button>
+              {isShared && (
+                <button
+                  type="button"
+                  onClick={handleCopyLink}
+                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+                  title="复制分享链接"
+                >
+                  {copied ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="flex items-center gap-3 text-[12px] text-[hsl(var(--foreground))]">

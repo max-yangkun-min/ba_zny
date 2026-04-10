@@ -45,12 +45,15 @@ class SessionInfo:
     plan_summary: str | None = None
     user_id: str | None = None
     template_id: str = TemplateId.DEFAULT
+    shared: bool = False
 
 
 class SessionIndex:
     """SQLite session index stored at ``workspace/.sessions.db``."""
 
-    _SELECT_COLUMNS = "id, intent, status, created_at, updated_at, plan_summary, user_id, template_id"
+    _SELECT_COLUMNS = (
+        "id, intent, status, created_at, updated_at, plan_summary, user_id, template_id, shared"
+    )
 
     def __init__(self, workspace: Path) -> None:
         self._workspace = workspace
@@ -85,6 +88,7 @@ class SessionIndex:
         self._ensure_column("user_id", "TEXT")
         self._ensure_column("template_id", "TEXT")
         self._ensure_column("entry_type", "TEXT")
+        self._ensure_column("shared", "INTEGER NOT NULL DEFAULT 0")
         self._migrate_entry_type_to_template_id()
         self._backfill_entry_type_from_template_id()
         self._conn.commit()
@@ -272,6 +276,14 @@ class SessionIndex:
             ).fetchall()
         return [self._row_to_info(row) for row in rows]
 
+    def update_shared(self, session_id: str, shared: bool) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE sessions SET shared=?, updated_at=? WHERE id=?",
+                (int(shared), _now().isoformat(), session_id),
+            )
+            self._conn.commit()
+
     def delete(self, session_id: str) -> bool:
         with self._lock:
             cursor = self._conn.execute("DELETE FROM sessions WHERE id=?", (session_id,))
@@ -283,7 +295,7 @@ class SessionIndex:
 
     @staticmethod
     def _row_to_info(row: tuple[object, ...]) -> SessionInfo:
-        sid, intent, status, created, updated, summary, uid, template_id = row
+        sid, intent, status, created, updated, summary, uid, template_id, shared = row
         return SessionInfo(
             id=str(sid),
             intent=str(intent),
@@ -293,4 +305,5 @@ class SessionIndex:
             plan_summary=None if summary is None else str(summary),
             user_id=None if uid is None else str(uid),
             template_id=coerce_template_id(template_id).value,
+            shared=bool(shared) if shared is not None else False,
         )

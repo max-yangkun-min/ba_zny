@@ -72,6 +72,8 @@ async def test_engine_assembles_services_and_delegates_chat(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+
     async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
         kwargs["on_entry"]({"role": "assistant", "content": "assistant"})
         return AgentLoopResult(output="engine-output", turns_used=1)
@@ -335,7 +337,12 @@ async def test_engine_queues_and_finalizes_title_and_memory(
     assert memories[0]["skill_name"] == "skill/demo"
 
 
-def test_engine_registers_tool_providers_by_capability(tmp_path: Path) -> None:
+def test_engine_registers_tool_providers_by_capability(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+
     engine = Engine(
         tmp_path / "skills",
         tmp_path / "workspace",

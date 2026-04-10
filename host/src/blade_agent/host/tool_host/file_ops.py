@@ -343,7 +343,7 @@ class FileToolProvider:
             ToolSpec(
                 name="Grep",
                 display_name="搜索文本",
-                description="在工作区内搜索匹配文本。",
+                description="在工作区内搜索匹配文本。默认忽略隐藏文件和目录（以 . 开头）。",
                 parameters={
                     "type": "object",
                     "properties": {
@@ -562,7 +562,8 @@ class FileToolProvider:
             pattern = str(arguments.get("pattern", "")).strip()
             if not pattern:
                 return _json_error("pattern 参数必填")
-            path = _resolve_path(str(arguments.get("path") or "."), context.cwd)
+            raw_path = str(arguments.get("path") or ".")
+            path = _resolve_path(raw_path, context.cwd)
             include = arguments.get("include")
             include_value = None if include in (None, "") else str(include)
             try:
@@ -580,6 +581,8 @@ class FileToolProvider:
                 }
                 for match in matches
             ]
-            return ToolResult(output=json.dumps(payload, ensure_ascii=False))
+            display_path = raw_path if raw_path != "." else "工作区根目录"
+            result_text = f"搜索路径: {display_path}\n{json.dumps(payload, ensure_ascii=False)}"
+            return ToolResult(output=result_text)
 
         return _json_error(f"未知工具: {tool_name}")

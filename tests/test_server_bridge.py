@@ -5,7 +5,7 @@ import asyncio
 import pytest
 
 from blade_agent.core.events import Event
-from blade_agent.server.bridge import SocketBridge
+from blade_agent.server.bridge import SocketBridge, shared_viewer_room
 
 
 class _FakeSocketServer:
@@ -70,3 +70,60 @@ async def test_socket_bridge_forwards_background_control_events(event_type: str)
         and room == "session-1"
         for emitted_event, payload, room in sio.emitted
     )
+
+
+@pytest.mark.asyncio
+async def test_socket_bridge_keeps_owner_only_events_out_of_shared_viewer_room() -> None:
+    sio = _FakeSocketServer()
+    bridge = SocketBridge(
+        sio,
+        "session-1",
+        is_session_shared=lambda session_id: session_id == "session-1",
+    )
+
+    bridge.on_event(
+        Event(
+            type="artifact:created",
+            session_id="session-1",
+            payload={"file_path": "/tmp/demo.txt", "title": "demo.txt"},
+        )
+    )
+    await asyncio.sleep(0)
+
+    assert sio.emitted == [
+        (
+            "artifact:created",
+            {
+                "file_path": "/tmp/demo.txt",
+                "title": "demo.txt",
+                "session_id": "session-1",
+            },
+            "session-1",
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_socket_bridge_forwards_safe_control_events_to_shared_viewer_room() -> None:
+    sio = _FakeSocketServer()
+    bridge = SocketBridge(
+        sio,
+        "session-1",
+        is_session_shared=lambda session_id: session_id == "session-1",
+    )
+
+    bridge.on_event(
+        Event(
+            type="chat:end",
+            session_id="session-1",
+            payload={"status": "completed"},
+        )
+    )
+    await asyncio.sleep(0)
+
+    assert ("chat:end", {"status": "completed", "session_id": "session-1"}, "session-1") in sio.emitted
+    assert (
+        "chat:end",
+        {"status": "completed", "session_id": "session-1"},
+        shared_viewer_room("session-1"),
+    ) in sio.emitted

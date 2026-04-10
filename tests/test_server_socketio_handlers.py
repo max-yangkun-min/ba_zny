@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 import socketio
 
+from blade_agent.server.bridge import shared_viewer_room
 from blade_agent.server import socketio_handlers
 
 
@@ -16,6 +17,7 @@ class _FakeEngine:
         self.call_order: list[str] = []
         self._session = SimpleNamespace(
             user_id="user-1",
+            shared=False,
             status=SimpleNamespace(value="waiting_for_input"),
             intent="intent",
         )
@@ -216,3 +218,114 @@ async def test_chat_send_exits_planning_before_plain_executing_switch(
     assert engine.switch_mode_calls == [("session01", "executing")]
     assert engine.call_order[:2] == ["switch:executing", "chat"]
     assert not any(event == "system:error" for event, _ in emitted)
+
+
+@pytest.mark.asyncio
+async def test_subscribe_allows_shared_viewer_access(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+
+    engine = _FakeEngine()
+    engine._session.shared = True
+    entered_rooms: list[tuple[str, str]] = []
+    emitted: list[tuple[str, dict[str, object]]] = []
+
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
+
+    async def fake_get_session(sid: str) -> dict[str, str]:
+        assert sid == "sid-viewer"
+        return {"user_id": "user-2"}
+
+    async def fake_enter_room(sid: str, room: str) -> None:
+        entered_rooms.append((sid, room))
+
+    async def fake_emit(
+        event: str,
+        data: dict[str, object],
+        to: str | None = None,
+        room: str | None = None,
+    ) -> None:
+        del to, room
+        emitted.append((event, data))
+
+    sio.get_session = fake_get_session  # type: ignore[method-assign]
+    sio.enter_room = fake_enter_room  # type: ignore[method-assign]
+    sio.emit = fake_emit  # type: ignore[method-assign]
+
+    await sio.handlers["/"]["session:subscribe"](
+        "sid-viewer",
+        {"session_id": "session01"},
+    )
+
+    assert entered_rooms == [("sid-viewer", shared_viewer_room("session01"))]
+    assert emitted == []
+
+
+@pytest.mark.asyncio
+async def test_unsubscribe_leaves_owner_and_shared_rooms() -> None:
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+
+    left_rooms: list[tuple[str, str]] = []
+
+    async def fake_leave_room(sid: str, room: str) -> None:
+        left_rooms.append((sid, room))
+
+    sio.leave_room = fake_leave_room  # type: ignore[method-assign]
+
+    await sio.handlers["/"]["session:unsubscribe"](
+        "sid-viewer",
+        {"session_id": "session01"},
+    )
+
+    assert left_rooms == [
+        ("sid-viewer", "session01"),
+        ("sid-viewer", shared_viewer_room("session01")),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_chat_send_rejects_shared_viewer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+
+    engine = _FakeEngine()
+    engine._session.shared = True
+    background_sessions: dict[str, object] = {}
+    emitted: list[tuple[str, dict[str, object]]] = []
+
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        socketio_handlers,
+        "get_background_sessions",
+        lambda: background_sessions,
+    )
+
+    async def fake_get_session(sid: str) -> dict[str, str]:
+        assert sid == "sid-viewer"
+        return {"user_id": "user-2"}
+
+    async def fake_emit(
+        event: str,
+        data: dict[str, object],
+        to: str | None = None,
+        room: str | None = None,
+    ) -> None:
+        del room
+        emitted.append((event, data))
+        assert to == "sid-viewer"
+
+    sio.get_session = fake_get_session  # type: ignore[method-assign]
+    sio.emit = fake_emit  # type: ignore[method-assign]
+
+    await sio.handlers["/"]["chat:send"](
+        "sid-viewer",
+        {"session_id": "session01", "message": "viewer blocked"},
+    )
+
+    assert emitted == [("system:error", {"message": "Access denied for session"})]
+    assert background_sessions == {}

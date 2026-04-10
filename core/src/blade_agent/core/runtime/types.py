@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 
 Entry: TypeAlias = dict[str, Any]
 
-BUILTIN_PROVIDERS = frozenset({"bash", "file_ops", "skill", "builtin", "fork"})
+BUILTIN_PROVIDERS = frozenset({"bash", "file_ops", "skill", "builtin", "fork", "search"})
 
 
 @dataclass(frozen=True, slots=True)

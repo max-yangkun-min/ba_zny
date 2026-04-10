@@ -8,6 +8,7 @@ export function LeftPanel() {
   const { activeSession } = useSession()
   const logout = useAuthStore((s) => s.logout)
   const [historyOpen, setHistoryOpen] = useState(false)
+  const isViewer = activeSession?.viewer_role === "viewer"
 
   return (
     <div className="flex h-full flex-col bg-[hsl(var(--card))]">
@@ -17,20 +18,26 @@ export function LeftPanel() {
         </div>
         <SessionDropdown />
       </div>
-      <WorkspaceFilesPanel
-        key={activeSession?.id ?? "workspace-empty"}
-        sessionId={activeSession?.id ?? null}
-        className="min-h-0 flex-1 px-3 py-3"
-        treeContainerClassName="min-h-0 flex-1 overflow-y-auto"
-      />
-      {historyOpen && activeSession && (
+      {!isViewer ? (
+        <WorkspaceFilesPanel
+          key={activeSession?.id ?? "workspace-empty"}
+          sessionId={activeSession?.id ?? null}
+          className="min-h-0 flex-1 px-3 py-3"
+          treeContainerClassName="min-h-0 flex-1 overflow-y-auto"
+        />
+      ) : (
+        <div className="flex min-h-0 flex-1 items-center justify-center px-3 py-3 text-center text-xs text-[hsl(var(--muted-foreground))]">
+          分享会话不提供工作区访问
+        </div>
+      )}
+      {historyOpen && activeSession && !isViewer && (
         <div className="border-t px-3 py-3">
           <SessionDetail session={activeSession} />
         </div>
       )}
       <div className="border-t px-3 py-3">
         <div className="flex items-center justify-between">
-          {activeSession ? (
+          {activeSession && !isViewer ? (
             <SessionDetailTrigger onClick={() => setHistoryOpen((v) => !v)} />
           ) : (
             <span />

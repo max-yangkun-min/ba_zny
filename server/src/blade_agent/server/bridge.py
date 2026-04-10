@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 
 import socketio
 
 from blade_agent.core.events import Event, EventHandler
-from blade_agent.host.projections import PatchEnvelope, ProjectionBuilder
+from blade_agent.host.projections import PatchEnvelope, ProjectionBuilder, TurnProjection
 
 _FORWARDED_CONTROL_EVENTS = frozenset(
     {
@@ -24,6 +25,27 @@ _FORWARDED_CONTROL_EVENTS = frozenset(
         "task:synced",
     }
 )
+_VIEWER_CONTROL_EVENTS = frozenset({"chat:start", "chat:end", "session:rewind"})
+_VIEWER_PROJECTION_EVENTS = frozenset(
+    {
+        "memory:inject:done",
+        "memory:inject:none",
+        "loop:turn",
+        "mode:change",
+        "plan:status:update",
+        "llm:thinking:delta",
+        "llm:content:delta",
+        "llm:tool_call:created",
+        "llm:response:done",
+        "tool:result:done",
+        "tool:approval:required",
+        "chat:end",
+    }
+)
+
+
+def shared_viewer_room(session_id: str) -> str:
+    return f"{session_id}:shared"
 
 
 class SocketBridge(EventHandler):
@@ -35,10 +57,14 @@ class SocketBridge(EventHandler):
         session_id: str,
         *,
         projection_builder: ProjectionBuilder | None = None,
+        viewer_projection_builder: ProjectionBuilder | None = None,
+        is_session_shared: Callable[[str], bool] | None = None,
     ) -> None:
         self.sio = sio
         self.session_id = session_id
         self._projection_builder = projection_builder or ProjectionBuilder()
+        self._viewer_projection_builder = viewer_projection_builder or ProjectionBuilder()
+        self._is_session_shared = is_session_shared or (lambda _session_id: False)
 
     def on_event(self, event: Event) -> None:
         if event.type in _FORWARDED_CONTROL_EVENTS:
@@ -48,16 +74,46 @@ class SocketBridge(EventHandler):
                 else dict(event.payload)
             )
             asyncio.create_task(self.sio.emit(event.type, payload, room=self.session_id))
+            if event.type in _VIEWER_CONTROL_EVENTS and self._is_session_shared(self.session_id):
+                asyncio.create_task(
+                    self.sio.emit(
+                        event.type,
+                        payload,
+                        room=shared_viewer_room(self.session_id),
+                    )
+                )
 
         projection = self._projection_builder.on_event(event)
         if projection is None:
-            return
+            viewer_projection = None
+        else:
+            self._emit_projection(projection, event, room=self.session_id)
+            viewer_projection = None
+
+        if event.type in _VIEWER_PROJECTION_EVENTS:
+            viewer_projection = self._viewer_projection_builder.on_event(event)
+
+        if viewer_projection is not None and self._is_session_shared(self.session_id):
+            self._emit_projection(
+                viewer_projection,
+                event,
+                room=shared_viewer_room(self.session_id),
+            )
+
+    def _emit_projection(
+        self,
+        projection: PatchEnvelope | TurnProjection,
+        event: Event,
+        *,
+        room: str,
+    ) -> None:
         if isinstance(projection, PatchEnvelope):
             payload = projection.model_dump(mode="json")
             payload["session_id"] = event.session_id or self.session_id
-            asyncio.create_task(self.sio.emit("turn:patch", payload, room=self.session_id))
+            asyncio.create_task(self.sio.emit("turn:patch", payload, room=room))
             return
+
         payload = projection.model_dump(mode="json")
         payload["session_id"] = event.session_id or self.session_id
         channel = "turn:start" if projection.status == "streaming" else "turn:end"
-        asyncio.create_task(self.sio.emit(channel, payload, room=self.session_id))
+        asyncio.create_task(self.sio.emit(channel, payload, room=room))

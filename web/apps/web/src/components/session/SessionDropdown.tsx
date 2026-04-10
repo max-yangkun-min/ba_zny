@@ -200,12 +200,14 @@ function SessionItem({
   onClick,
   onDelete,
 }: {
-  session: { id: string; status: string; intent?: string }
+  session: { id: string; status: string; intent?: string; viewer_role?: "owner" | "viewer" }
   active: boolean
   deleting: boolean
   onClick: () => void
   onDelete: (e: React.MouseEvent) => void
 }) {
+  const isViewer = session.viewer_role === "viewer"
+
   return (
     <div
       role="menuitem"
@@ -239,7 +241,7 @@ function SessionItem({
 
       {deleting ? (
         <Loader2 size={14} className="shrink-0 animate-spin text-[hsl(var(--muted-foreground))]" />
-      ) : (
+      ) : !isViewer ? (
         <button
           type="button"
           onClick={onDelete}
@@ -248,7 +250,7 @@ function SessionItem({
         >
           <Trash2 size={13} />
         </button>
-      )}
+      ) : null}
     </div>
   )
 }

@@ -48,17 +48,24 @@ if hasattr(os, "O_NOFOLLOW"):
     DIRECTORY_OPEN_FLAGS |= os.O_NOFOLLOW
 
 
-def _session_to_dict(session: SessionInfo) -> dict[str, Any]:
-    return {
+def _session_to_dict(
+    session: SessionInfo, viewer_user_id: str | None = None
+) -> dict[str, Any]:
+    is_owner = viewer_user_id is None or session.user_id == viewer_user_id
+    d = {
         "id": session.id,
         "intent": session.intent,
         "status": session.status.value,
         "created_at": session.created_at,
         "updated_at": session.updated_at,
         "plan_summary": session.plan_summary,
-        "user_id": session.user_id,
+        "user_id": session.user_id if is_owner else None,
         "template_id": session.template_id,
+        "shared": session.shared,
     }
+    if viewer_user_id is not None:
+        d["viewer_role"] = "owner" if is_owner else "viewer"
+    return d
 
 
 def _safe_unlink_file(path: Path) -> None:
@@ -335,14 +342,29 @@ class RenameFileRequest(BaseModel):
     new_name: str
 
 
-def _get_owned_session(engine, session_id: str, user_id: str):
+def _get_session_or_404(engine, session_id: str):
     session = engine.get_session(session_id)
     if not session:
         raise HTTPException(404, "Session not found")
-    session_user_id = getattr(session, "user_id", None)
-    if session_user_id != user_id:
+    return session
+
+
+def _get_owned_session(engine, session_id: str, user_id: str):
+    session = _get_session_or_404(engine, session_id)
+    if getattr(session, "user_id", None) != user_id:
         raise HTTPException(403, "Access denied")
     return session
+
+
+def _get_readable_session(engine, session_id: str, user_id: str):
+    session = _get_session_or_404(engine, session_id)
+    if session.user_id == user_id or session.shared:
+        return session
+    raise HTTPException(403, "Access denied")
+
+
+class SharingRequest(BaseModel):
+    shared: bool
 
 
 @router.get("")
@@ -364,7 +386,7 @@ def list_sessions(
         offset=offset,
     )
     return {
-        "items": [_session_to_dict(session) for session in sessions],
+        "items": [_session_to_dict(session, user_id) for session in sessions],
         "total": total,
         "limit": limit,
         "offset": offset,
@@ -393,8 +415,8 @@ def create_session(
 @router.get("/{session_id}")
 def get_session(session_id: str, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
-    session = _get_owned_session(engine, session_id, user_id)
-    return _session_to_dict(session)
+    session = _get_readable_session(engine, session_id, user_id)
+    return _session_to_dict(session, user_id)
 
 
 @router.delete("/{session_id}")
@@ -411,7 +433,7 @@ async def delete_session(session_id: str, user_id: str = Depends(get_current_use
 @router.get("/{session_id}/messages")
 def get_session_messages(session_id: str, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
-    _get_owned_session(engine, session_id, user_id)
+    _get_readable_session(engine, session_id, user_id)
     return engine.get_messages(session_id)
 
 
@@ -458,40 +480,40 @@ async def switch_branch(
 @router.get("/{session_id}/tasks")
 def get_tasks(session_id: str, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
-    _get_owned_session(engine, session_id, user_id)
+    _get_readable_session(engine, session_id, user_id)
     return engine.get_tasks(session_id)
+
+
+@router.patch("/{session_id}/sharing")
+def update_sharing(
+    session_id: str,
+    body: SharingRequest,
+    user_id: str = Depends(get_current_user_id),
+):
+    engine = get_engine()
+    _get_owned_session(engine, session_id, user_id)
+    engine.update_session_shared(session_id, body.shared)
+    return {"shared": body.shared}
 
 
 @router.get("/{session_id}/background-tasks")
 def list_background_tasks(session_id: str, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
-    session = engine.get_session(session_id)
-    if not session:
-        raise HTTPException(404, "Session not found")
-    if session.user_id != user_id:
-        raise HTTPException(403, "Access denied")
+    _get_owned_session(engine, session_id, user_id)
     return engine.list_background_tasks(session_id)
 
 
 @router.get("/{session_id}/skill-stats")
 def get_skill_stats(session_id: str, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
-    session = engine.get_session(session_id)
-    if not session:
-        raise HTTPException(404, "Session not found")
-    if session.user_id != user_id:
-        raise HTTPException(403, "Access denied")
+    _get_owned_session(engine, session_id, user_id)
     return engine.get_skill_stats(session_id)
 
 
 @router.get("/{session_id}/skills")
 def list_session_skills(session_id: str, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
-    session = engine.get_session(session_id)
-    if not session:
-        raise HTTPException(404, "Session not found")
-    if session.user_id != user_id:
-        raise HTTPException(403, "Access denied")
+    _get_owned_session(engine, session_id, user_id)
     return engine.list_session_skills(session_id)
 
 

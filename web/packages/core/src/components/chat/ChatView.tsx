@@ -1,3 +1,4 @@
+import { Eye } from "lucide-react"
 import { useCallback, type ReactNode } from "react"
 import { useChat } from "../../hooks/use-chat"
 import type { MessageContent } from "../../schemas/message"
@@ -30,6 +31,7 @@ export function ChatView({
     [sessionId],
   )
   const sessionStatus = session?.status
+  const isViewer = session?.viewer_role === "viewer"
   const onConfirmPlan = useCallback(
     (action: "execute" | "revise", text?: string) => {
       if (action === "execute") {
@@ -43,26 +45,37 @@ export function ChatView({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      {isViewer && (
+        <div className="flex items-center justify-center gap-2 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] py-2 text-xs text-[hsl(var(--muted-foreground))]">
+          <Eye size={14} />
+          你正在查看分享的会话（只读）
+        </div>
+      )}
       <MessageList
         key={sessionId}
         sessionId={sessionId}
         messages={messages}
-        onAnswer={(msg, toolCallId, answerData) =>
-          send(msg, mode, { tool_call_id: toolCallId, ...answerData })
+        onAnswer={
+          isViewer
+            ? undefined
+            : (msg, toolCallId, answerData) =>
+                send(msg, mode, { tool_call_id: toolCallId, ...answerData })
         }
         sessionStatus={sessionStatus}
-        onConfirmPlan={onConfirmPlan}
+        onConfirmPlan={isViewer ? undefined : onConfirmPlan}
       />
-      <SkillStatusBar sessionId={sessionId} />
-      <ChatInput
-        onSend={(msg) => send(msg, mode)}
-        onStop={stop}
-        isStreaming={isStreaming}
-        mode={mode}
-        onToggleMode={toggleMode}
-        renderAttachments={renderAttachments}
-        onBeforeSend={onBeforeSend}
-      />
+      {!isViewer && <SkillStatusBar sessionId={sessionId} />}
+      {!isViewer && (
+        <ChatInput
+          onSend={(msg) => send(msg, mode)}
+          onStop={stop}
+          isStreaming={isStreaming}
+          mode={mode}
+          onToggleMode={toggleMode}
+          renderAttachments={renderAttachments}
+          onBeforeSend={onBeforeSend}
+        />
+      )}
     </div>
   )
 }

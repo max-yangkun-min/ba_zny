@@ -88,6 +88,17 @@ export async function getSession(sessionId: string): Promise<SessionInfo> {
   return apiFetch(`/api/sessions/${sessionId}`)
 }
 
+export async function updateSharing(
+  sessionId: string,
+  shared: boolean,
+): Promise<{ shared: boolean }> {
+  return apiFetch(`/api/sessions/${sessionId}/sharing`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ shared }),
+  })
+}
+
 export async function getSessionTasks(sessionId: string): Promise<Task[]> {
   return apiFetch(`/api/sessions/${sessionId}/tasks`)
 }

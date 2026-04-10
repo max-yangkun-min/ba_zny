@@ -11,7 +11,7 @@ import socketio
 
 from blade_agent.host.sessions import ModeId
 from blade_agent.server.auth import verify_token
-from blade_agent.server.bridge import SocketBridge
+from blade_agent.server.bridge import SocketBridge, shared_viewer_room
 from blade_agent.server.deps import get_background_sessions, get_engine
 from blade_agent.host import ProjectionBuilder
 
@@ -46,43 +46,54 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
     async def disconnect(sid: str) -> None:
         pass  # background sessions keep running
 
-    async def _require_session_owner(sid: str, session_id: str) -> bool:
+    async def _resolve_session_access_level(sid: str, session_id: str) -> str | None:
         if not isinstance(session_id, str) or not _SESSION_ID_RE.fullmatch(session_id):
-            return False
+            return None
 
         socket_session = await sio.get_session(sid)
         if not isinstance(socket_session, dict):
-            return False
+            return None
         user_id = socket_session.get("user_id")
         if not isinstance(user_id, str):
-            return False
+            return None
 
         engine = get_engine()
         session = engine.get_session(session_id)
         if not session:
-            return False
-        if session.user_id and session.user_id != user_id:
-            return False
-        return True
+            return None
+        if session.user_id in (None, user_id):
+            return "owner"
+        if session.shared:
+            return "viewer"
+        return None
+
+    async def _require_session_access(sid: str, session_id: str) -> bool:
+        return await _resolve_session_access_level(sid, session_id) is not None
+
+    async def _require_session_owner(sid: str, session_id: str) -> bool:
+        return await _resolve_session_access_level(sid, session_id) == "owner"
 
     @sio.on("session:subscribe")  # type: ignore[misc]
     async def subscribe(sid: str, data: dict[str, Any]) -> None:
         session_id = data.get("session_id", "")
         if not isinstance(session_id, str) or not session_id:
             return
-        if not await _require_session_owner(sid, session_id):
+        access_level = await _resolve_session_access_level(sid, session_id)
+        if access_level is None:
             await sio.emit(
                 "system:error", {"message": "Access denied for session"}, to=sid
             )
             return
 
-        await sio.enter_room(sid, session_id)
+        room = session_id if access_level == "owner" else shared_viewer_room(session_id)
+        await sio.enter_room(sid, room)
 
     @sio.on("session:unsubscribe")  # type: ignore[misc]
     async def unsubscribe(sid: str, data: dict[str, Any]) -> None:
         session_id = data.get("session_id", "")
         if isinstance(session_id, str) and session_id:
             await sio.leave_room(sid, session_id)
+            await sio.leave_room(sid, shared_viewer_room(session_id))
 
     @sio.on("chat:send")  # type: ignore[misc]
     async def chat_send(sid: str, data: dict[str, Any]) -> None:
@@ -95,7 +106,9 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 "system:error", {"message": "Missing session_id or message"}, to=sid
             )
             return
-        if not isinstance(session_id, str) or not await _require_session_owner(sid, session_id):
+        if not isinstance(session_id, str) or not await _require_session_owner(
+            sid, session_id
+        ):
             await sio.emit("system:error", {"message": "Access denied for session"}, to=sid)
             return
 
@@ -124,6 +137,10 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             sio,
             session_id,
             projection_builder=ProjectionBuilder(engine.display_name_for_tool),
+            viewer_projection_builder=ProjectionBuilder(engine.display_name_for_tool),
+            is_session_shared=lambda sid: bool(
+                (shared_session := engine.get_session(sid)) and shared_session.shared
+            ),
         )
 
         async def _run() -> None:
@@ -148,11 +165,15 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                     {"message": str(e), "session_id": session_id},
                     room=session_id,
                 )
-                await sio.emit(
-                    "chat:end",
-                    {"session_id": session_id, "status": "failed"},
-                    room=session_id,
-                )
+                chat_end_payload = {"session_id": session_id, "status": "failed"}
+                await sio.emit("chat:end", chat_end_payload, room=session_id)
+                current_session = engine.get_session(session_id)
+                if current_session is not None and current_session.shared:
+                    await sio.emit(
+                        "chat:end",
+                        chat_end_payload,
+                        room=shared_viewer_room(session_id),
+                    )
             finally:
                 bg.pop(session_id, None)
                 try:
@@ -173,7 +194,9 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
     @sio.on("chat:stop")  # type: ignore[misc]
     async def chat_stop(sid: str, data: dict) -> None:
         session_id = data.get("session_id", "")
-        if not isinstance(session_id, str) or not await _require_session_owner(sid, session_id):
+        if not isinstance(session_id, str) or not await _require_session_owner(
+            sid, session_id
+        ):
             await sio.emit("system:error", {"message": "Access denied for session"}, to=sid)
             return
         bg = get_background_sessions()

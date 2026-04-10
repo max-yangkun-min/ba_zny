@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import os
 import re
+import shutil
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping
@@ -288,15 +290,14 @@ class Sandbox:
         except ValueError:
             return str(path)
 
-    async def grep(
+    async def _grep_python(
         self,
         pattern: str,
-        path: str = ".",
         *,
         fixed_string: bool = True,
+        include_hidden: bool = False,
+        resolved: Path,
     ) -> list[GrepMatch]:
-        resolved = self.resolve_path(path)
-
         def _grep() -> list[GrepMatch]:
             matcher = None if fixed_string else re.compile(pattern)
             matches: list[GrepMatch] = []
@@ -304,10 +305,15 @@ class Sandbox:
             if resolved.is_file():
                 files = [resolved]
             elif resolved.is_dir():
-                files = sorted(
-                    (candidate for candidate in resolved.rglob("*") if candidate.is_file()),
-                    key=lambda candidate: self._display_path(candidate),
-                )
+                files: list[Path] = []
+                for candidate in resolved.rglob("*"):
+                    if candidate.is_file():
+                        if not include_hidden:
+                            rel = candidate.relative_to(resolved)
+                            if any(part.startswith(".") for part in rel.parts):
+                                continue
+                        files.append(candidate)
+                files.sort(key=self._display_path)
             else:
                 raise FileNotFoundError(f"搜索路径不存在: {resolved}")
 
@@ -342,6 +348,84 @@ class Sandbox:
             return matches
 
         return await asyncio.to_thread(_grep)
+
+    async def _grep_ripgrep(
+        self,
+        pattern: str,
+        resolved: Path,
+        *,
+        include_hidden: bool = False,
+    ) -> list[GrepMatch]:
+        cmd = ["rg", "--json", "--fixed-strings", "--no-ignore", "-e", pattern, "--", str(resolved)]
+        if not include_hidden:
+            cmd.extend(["--glob", "!.*"])
+        else:
+            cmd.append("--hidden")
+
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await proc.communicate()
+        if proc.returncode not in (0, 1):
+            detail = stderr.decode("utf-8", errors="replace").strip() or f"ripgrep failed: {proc.returncode}"
+            raise RuntimeError(detail)
+
+        matches: list[GrepMatch] = []
+        for line in stdout.decode("utf-8", errors="replace").splitlines():
+            if not line.strip():
+                continue
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if entry.get("type") != "match":
+                continue
+            data = entry.get("data", {})
+            path_obj = data.get("path", {})
+            file_path = path_obj.get("text", "")
+            try:
+                rel_path = str(Path(file_path).relative_to(self.root))
+            except ValueError:
+                rel_path = file_path
+
+            for submatch_line in data.get("lines", {}).get("text", "").rstrip("\r\n").split("\n"):
+                matches.append(
+                    GrepMatch(
+                        path=rel_path,
+                        line_number=data.get("line_number", 0),
+                        line=submatch_line.rstrip("\r\n"),
+                    )
+                )
+        return matches
+
+    async def grep(
+        self,
+        pattern: str,
+        path: str = ".",
+        *,
+        fixed_string: bool = True,
+    ) -> list[GrepMatch]:
+        resolved = self.resolve_path(path)
+        if not resolved.exists():
+            raise FileNotFoundError(resolved)
+
+        try:
+            rel = resolved.relative_to(self.root)
+            include_hidden = any(part.startswith(".") for part in rel.parts)
+        except ValueError:
+            include_hidden = False
+
+        if fixed_string and shutil.which("rg"):
+            return await self._grep_ripgrep(pattern, resolved, include_hidden=include_hidden)
+
+        return await self._grep_python(
+            pattern,
+            fixed_string=fixed_string,
+            include_hidden=include_hidden,
+            resolved=resolved,
+        )
 
     async def glob(self, pattern: str, path: str = ".") -> list[str]:
         resolved = self.resolve_path(path)

@@ -166,6 +166,32 @@ def test_session_index_list_supports_pagination_and_count(tmp_path: Path):
     assert [session.id for session in sessions] == ["session-2", "session-1"]
 
 
+def test_session_index_persists_shared_flag(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    index = SessionIndex(workspace)
+
+    created = index.create("session-1", "intent 1", user_id="user-1", template_id=TemplateId.DEFAULT)
+    assert created.shared is False
+
+    stored = index.get("session-1")
+    assert stored is not None
+    assert stored.shared is False
+
+    index.update_shared("session-1", True)
+    shared = index.get("session-1")
+    assert shared is not None
+    assert shared.shared is True
+
+    row = index._conn.execute("SELECT shared FROM sessions WHERE id=?", ("session-1",)).fetchone()
+    assert row == (1,)
+
+    index.update_shared("session-1", False)
+    unshared = index.get("session-1")
+    assert unshared is not None
+    assert unshared.shared is False
+
+
 def test_engine_create_session_initializes_skill_data_for_skill_editor_template(
     tmp_path: Path,
 ):

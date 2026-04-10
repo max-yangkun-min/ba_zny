@@ -572,6 +572,153 @@ async def test_server_session_routes_require_owner(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_server_shared_session_routes_allow_read_only_viewer(tmp_path: Path) -> None:
+    async with _run_server(tmp_path) as base_url:
+        owner_token = await _register_user(base_url, username="shared-owner")
+        viewer_token = await _register_user(base_url, username="shared-viewer")
+        session_id = await _create_session(base_url, owner_token, intent="shared-session")
+
+        async with httpx.AsyncClient(
+            base_url=base_url,
+            headers={"Authorization": f"Bearer {owner_token}"},
+            timeout=10,
+            trust_env=False,
+        ) as owner_client:
+            share_response = await owner_client.patch(
+                f"/api/sessions/{session_id}/sharing",
+                json={"shared": True},
+            )
+            owner_session_response = await owner_client.get(f"/api/sessions/{session_id}")
+            owner_list_response = await owner_client.get("/api/sessions")
+
+        async with httpx.AsyncClient(
+            base_url=base_url,
+            headers={"Authorization": f"Bearer {viewer_token}"},
+            timeout=10,
+            trust_env=False,
+        ) as viewer_client:
+            viewer_session_response = await viewer_client.get(f"/api/sessions/{session_id}")
+            viewer_messages_response = await viewer_client.get(f"/api/sessions/{session_id}/messages")
+            viewer_tasks_response = await viewer_client.get(f"/api/sessions/{session_id}/tasks")
+            viewer_share_response = await viewer_client.patch(
+                f"/api/sessions/{session_id}/sharing",
+                json={"shared": False},
+            )
+            viewer_delete_response = await viewer_client.delete(f"/api/sessions/{session_id}")
+
+        assert share_response.status_code == 200
+        assert share_response.json() == {"shared": True}
+        assert owner_session_response.status_code == 200
+        assert owner_session_response.json()["viewer_role"] == "owner"
+        assert owner_session_response.json()["shared"] is True
+        assert owner_list_response.status_code == 200
+        assert owner_list_response.json()["items"][0]["viewer_role"] == "owner"
+        assert owner_list_response.json()["items"][0]["shared"] is True
+
+        assert viewer_session_response.status_code == 200
+        assert viewer_session_response.json()["viewer_role"] == "viewer"
+        assert viewer_session_response.json()["shared"] is True
+        assert viewer_session_response.json()["user_id"] is None
+        assert viewer_messages_response.status_code == 200
+        assert isinstance(viewer_messages_response.json(), list)
+        assert viewer_tasks_response.status_code == 200
+        assert viewer_share_response.status_code == 403
+        assert viewer_delete_response.status_code == 403
+
+        async with httpx.AsyncClient(
+            base_url=base_url,
+            headers={"Authorization": f"Bearer {owner_token}"},
+            timeout=10,
+            trust_env=False,
+        ) as owner_client:
+            unshare_response = await owner_client.patch(
+                f"/api/sessions/{session_id}/sharing",
+                json={"shared": False},
+            )
+
+        async with httpx.AsyncClient(
+            base_url=base_url,
+            headers={"Authorization": f"Bearer {viewer_token}"},
+            timeout=10,
+            trust_env=False,
+        ) as viewer_client:
+            private_session_response = await viewer_client.get(f"/api/sessions/{session_id}")
+            private_messages_response = await viewer_client.get(f"/api/sessions/{session_id}/messages")
+            private_tasks_response = await viewer_client.get(f"/api/sessions/{session_id}/tasks")
+
+        assert unshare_response.status_code == 200
+        assert unshare_response.json() == {"shared": False}
+        assert private_session_response.status_code == 403
+        assert private_messages_response.status_code == 403
+        assert private_tasks_response.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_server_shared_session_socket_allows_viewer_subscribe_but_blocks_chat(
+    tmp_path: Path,
+) -> None:
+    async with _run_server(tmp_path) as base_url:
+        owner_token = await _register_user(base_url, username="socket-owner")
+        viewer_token = await _register_user(base_url, username="socket-viewer")
+        session_id = await _create_session(base_url, owner_token, intent="shared-socket")
+
+        async with httpx.AsyncClient(
+            base_url=base_url,
+            headers={"Authorization": f"Bearer {owner_token}"},
+            timeout=10,
+            trust_env=False,
+        ) as owner_client:
+            share_response = await owner_client.patch(
+                f"/api/sessions/{session_id}/sharing",
+                json={"shared": True},
+            )
+        assert share_response.status_code == 200
+
+        owner_sio = socketio.AsyncClient()
+        viewer_sio = socketio.AsyncClient()
+        viewer_collector = _SocketCollector()
+        owner_collector = _SocketCollector()
+        viewer_collector.bind(viewer_sio)
+        owner_collector.bind(owner_sio)
+
+        await viewer_sio.connect(base_url, auth={"token": viewer_token}, socketio_path="/socket.io")
+        await owner_sio.connect(base_url, auth={"token": owner_token}, socketio_path="/socket.io")
+        try:
+            await viewer_sio.emit("session:subscribe", {"session_id": session_id})
+            await owner_sio.emit("chat:send", {"session_id": session_id, "message": "say hello"})
+
+            viewer_start = await viewer_collector.wait_for(
+                "turn:start",
+                predicate=lambda payload: payload.get("session_id") == session_id,
+            )
+            viewer_end = await viewer_collector.wait_for(
+                "turn:end",
+                predicate=lambda payload: payload.get("session_id") == session_id,
+            )
+            viewer_chat_end = await viewer_collector.wait_for(
+                "chat:end",
+                predicate=lambda payload: payload.get("session_id") == session_id
+                and payload.get("status") == "completed",
+            )
+
+            assert viewer_start["session_id"] == session_id
+            assert viewer_end["session_id"] == session_id
+            assert viewer_chat_end["status"] == "completed"
+
+            await viewer_sio.emit("chat:send", {"session_id": session_id, "message": "viewer blocked"})
+            error = await viewer_collector.wait_for(
+                "system:error",
+                predicate=lambda payload: payload.get("message") == "Access denied for session",
+            )
+
+            assert error["message"] == "Access denied for session"
+            assert owner_collector.events["system:error"] == []
+        finally:
+            await owner_sio.disconnect()
+            await viewer_sio.disconnect()
+
+
+@pytest.mark.asyncio
 async def test_server_socket_askuser_resume_e2e(tmp_path: Path) -> None:
     async with _run_server(tmp_path) as base_url:
         token = await _register_user(base_url, username="askuser-e2e")

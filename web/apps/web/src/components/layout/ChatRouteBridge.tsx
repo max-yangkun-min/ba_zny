@@ -1,4 +1,4 @@
-import { useSessionStore } from "@agent/core"
+import { sessionsApi, useSessionStore } from "@agent/core"
 import { useEffect, useState } from "react"
 import { useLocation } from "wouter"
 import { AppShell } from "./AppShell"
@@ -31,14 +31,25 @@ export function ChatRouteBridge({ sessionId }: ChatRouteBridgeProps) {
       if (!hasSession) {
         try {
           await sessionStore.fetchSessions()
+          hasSession = useSessionStore.getState().sessions.some((session) => session.id === sessionId)
         } catch {
-          if (!cancelled) {
-            navigate("/chat", { replace: true })
-          }
-          return
+          // 列表加载失败，继续尝试直接获取
         }
 
-        hasSession = useSessionStore.getState().sessions.some((session) => session.id === sessionId)
+        if (!hasSession) {
+          try {
+            const sharedSession = await sessionsApi.getSession(sessionId)
+            if (sharedSession && !cancelled) {
+              useSessionStore.getState().registerCreatedSession(sharedSession)
+              hasSession = true
+            }
+          } catch {
+            if (!cancelled) {
+              navigate("/chat", { replace: true })
+            }
+            return
+          }
+        }
       }
 
       if (!hasSession || cancelled) {

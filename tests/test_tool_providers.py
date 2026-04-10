@@ -424,7 +424,9 @@ async def test_file_tool_provider_formats_read_and_edits_with_checksum(tmp_path:
         "workspace_changed": True,
     }
     assert json.loads(ls_result.output)[0]["name"] == "src"
-    assert json.loads(grep_result.output)[0]["path"] == "app.py"
+    grep_lines = grep_result.output.splitlines()
+    assert grep_lines[0] == "搜索路径: 工作区根目录"
+    assert json.loads(grep_lines[1])[0]["path"] == "app.py"
 
 
 @pytest.mark.asyncio
