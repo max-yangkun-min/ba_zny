@@ -2,13 +2,22 @@
 
 from __future__ import annotations
 
+import json
 import mimetypes
-from pathlib import Path
+import os
+import re
+import shutil
+import stat
+import tempfile
+import zipfile
+from collections.abc import Callable
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel
+from starlette.background import BackgroundTask
 
 from blade_agent.host.sessions import SessionInfo, TemplateId
 from blade_agent.server.deps import (
@@ -28,6 +37,15 @@ EXCEL_MIME_TYPES = {
     "application/vnd.ms-excel.sheet.macroEnabled.12",
     "application/vnd.ms-excel.sheet.binary.macroEnabled.12",
 }
+FILENAME_SUFFIX_PATTERN = re.compile(r"^(?P<base>.+?)_(?P<index>\d+)$")
+MAX_PATH_SUFFIX_ATTEMPTS = 10_000
+MAX_DOWNLOAD_DIR_FILES = 10_000
+MAX_DOWNLOAD_DIR_SIZE = 512 * 1024 * 1024
+DIRECTORY_OPEN_FLAGS = os.O_RDONLY
+if hasattr(os, "O_DIRECTORY"):
+    DIRECTORY_OPEN_FLAGS |= os.O_DIRECTORY
+if hasattr(os, "O_NOFOLLOW"):
+    DIRECTORY_OPEN_FLAGS |= os.O_NOFOLLOW
 
 
 def _session_to_dict(session: SessionInfo) -> dict[str, Any]:
@@ -46,10 +64,253 @@ def _session_to_dict(session: SessionInfo) -> dict[str, Any]:
 def _safe_unlink_file(path: Path) -> None:
     """Safely remove a file that may have been partially written."""
     try:
-        if path.is_file():
+        if path.exists() or path.is_symlink():
             path.unlink()
     except Exception:
         return
+
+
+def _path_exists(path: Path) -> bool:
+    return path.exists() or path.is_symlink()
+
+
+def _normalize_upload_relative_path(raw_path: str) -> tuple[str, Path] | None:
+    normalized = raw_path.replace("\\", "/").strip()
+    if not normalized:
+        return None
+
+    candidate = PurePosixPath(normalized)
+    if candidate.is_absolute() or PureWindowsPath(normalized).is_absolute():
+        return None
+
+    safe_parts = [part for part in candidate.parts if part not in {"", "."}]
+    if not safe_parts or any(part == ".." for part in safe_parts):
+        return None
+
+    display_path = "/".join(safe_parts)
+    return display_path, Path(*safe_parts)
+
+
+def _split_filename(filename: str) -> tuple[str, str]:
+    path = Path(filename)
+    suffix = "".join(path.suffixes)
+    if not suffix:
+        return filename, ""
+    stem = filename[: -len(suffix)]
+    return stem or filename, suffix
+
+
+def _find_available_path(
+    path_factory: Callable[[int], Path],
+    *,
+    start_index: int,
+) -> Path:
+    for index in range(start_index, start_index + MAX_PATH_SUFFIX_ATTEMPTS):
+        candidate = path_factory(index)
+        if not _path_exists(candidate):
+            return candidate
+    raise HTTPException(409, "Too many conflicting files")
+
+
+def _deduplicate_filename(target_dir: Path, filename: str) -> Path:
+    candidate = target_dir / filename
+    if not _path_exists(candidate):
+        return candidate
+
+    stem, suffix = _split_filename(filename)
+    match = FILENAME_SUFFIX_PATTERN.match(stem)
+    if match:
+        base = match.group("base")
+        next_index = int(match.group("index")) + 1
+    else:
+        base = stem
+        next_index = 1
+
+    return _find_available_path(
+        lambda index: target_dir / f"{base}_{index}{suffix}",
+        start_index=next_index,
+    )
+
+
+def _build_copy_path(source: Path) -> Path:
+    stem, suffix = _split_filename(source.name)
+    return _find_available_path(
+        lambda index: source.with_name(
+            f"{stem}_copy{'' if index == 1 else f'_{index}'}{suffix}"
+        ),
+        start_index=1,
+    )
+
+
+def _resolve_sandbox_path(
+    sandbox: Path,
+    relative_path: str,
+    *,
+    follow_leaf: bool = True,
+) -> Path:
+    candidate = Path(relative_path)
+    if follow_leaf:
+        resolved = (sandbox / candidate).resolve()
+    elif candidate in {Path("."), Path("")}:
+        resolved = sandbox
+    else:
+        parent = (sandbox / candidate.parent).resolve()
+        try:
+            parent.relative_to(sandbox)
+        except ValueError as exc:
+            raise HTTPException(403, "Access denied") from exc
+        resolved = parent / candidate.name
+    try:
+        resolved.relative_to(sandbox)
+    except ValueError as exc:
+        raise HTTPException(403, "Access denied") from exc
+    return resolved
+
+
+def _require_session_sandbox(session_id: str, user_id: str) -> Path:
+    engine = get_engine()
+    _get_owned_session(engine, session_id, user_id)
+    return engine.get_session_sandbox(session_id).resolve()
+
+
+def _to_sandbox_path(sandbox: Path, path: Path) -> str:
+    return path.relative_to(sandbox).as_posix()
+
+
+def _validate_new_name(new_name: str) -> str:
+    normalized = new_name.strip()
+    if (
+        not normalized
+        or normalized in {".", ".."}
+        or "/" in normalized
+        or "\\" in normalized
+        or ".." in normalized
+    ):
+        raise HTTPException(400, "Invalid new name")
+    return normalized
+
+
+def _delete_tree_entry(parent_fd: int, name: str) -> None:
+    for _attempt in range(3):
+        try:
+            entry_stat = os.lstat(name, dir_fd=parent_fd)
+        except FileNotFoundError:
+            return
+
+        if stat.S_ISDIR(entry_stat.st_mode):
+            try:
+                child_fd = os.open(name, DIRECTORY_OPEN_FLAGS, dir_fd=parent_fd)
+            except FileNotFoundError:
+                return
+            except OSError:
+                continue
+            try:
+                for child_name in os.listdir(child_fd):
+                    _delete_tree_entry(child_fd, child_name)
+            finally:
+                os.close(child_fd)
+            try:
+                os.rmdir(name, dir_fd=parent_fd)
+                return
+            except FileNotFoundError:
+                return
+            except OSError:
+                continue
+
+        try:
+            os.unlink(name, dir_fd=parent_fd)
+            return
+        except FileNotFoundError:
+            return
+        except IsADirectoryError:
+            continue
+        except OSError:
+            continue
+
+    raise HTTPException(409, f"Failed to delete path: {name}")
+
+
+def _safe_delete_tree(path: Path) -> None:
+    try:
+        root_fd = os.open(path, DIRECTORY_OPEN_FLAGS)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, "File not found") from exc
+    except NotADirectoryError as exc:
+        raise HTTPException(400, "File is not a directory") from exc
+    try:
+        for child_name in os.listdir(root_fd):
+            _delete_tree_entry(root_fd, child_name)
+    finally:
+        os.close(root_fd)
+    path.rmdir()
+
+
+def _collect_directory_files(root: Path) -> list[tuple[Path, Path]]:
+    files: list[tuple[Path, Path]] = []
+    pending: list[tuple[Path, Path]] = [(root, Path())]
+    total_files = 0
+    total_size = 0
+
+    while pending:
+        current_dir, relative_dir = pending.pop()
+        try:
+            with os.scandir(current_dir) as iterator:
+                entries = sorted(iterator, key=lambda entry: entry.name)
+        except OSError as exc:
+            raise HTTPException(500, "Failed to scan directory") from exc
+
+        for entry in entries:
+            relative_path = relative_dir / entry.name
+            if entry.is_symlink():
+                raise HTTPException(400, "Symbolic links are not supported")
+            if entry.is_dir(follow_symlinks=False):
+                pending.append((Path(entry.path), relative_path))
+                continue
+            if not entry.is_file(follow_symlinks=False):
+                raise HTTPException(400, "Unsupported file type")
+
+            try:
+                entry_stat = entry.stat(follow_symlinks=False)
+            except OSError as exc:
+                raise HTTPException(500, "Failed to read file metadata") from exc
+
+            total_files += 1
+            total_size += entry_stat.st_size
+            if total_files > MAX_DOWNLOAD_DIR_FILES or total_size > MAX_DOWNLOAD_DIR_SIZE:
+                raise HTTPException(413, "Directory is too large to download")
+
+            files.append((Path(entry.path), relative_path))
+
+    return files
+
+
+def _safe_copy_tree(source: Path, target: Path) -> None:
+    target.mkdir(parents=True, exist_ok=False)
+    try:
+        with os.scandir(source) as iterator:
+            entries = sorted(iterator, key=lambda entry: entry.name)
+    except OSError as exc:
+        _safe_delete_tree(target)
+        raise HTTPException(500, "Failed to scan directory") from exc
+
+    try:
+        for entry in entries:
+            source_path = Path(entry.path)
+            target_path = target / entry.name
+            if entry.is_symlink():
+                raise HTTPException(400, "Symbolic links are not supported")
+            if entry.is_dir(follow_symlinks=False):
+                _safe_copy_tree(source_path, target_path)
+                continue
+            if not entry.is_file(follow_symlinks=False):
+                raise HTTPException(400, "Unsupported file type")
+            shutil.copy2(source_path, target_path)
+    except HTTPException:
+        _safe_delete_tree(target)
+        raise
+    except Exception as exc:
+        _safe_delete_tree(target)
+        raise HTTPException(500, "Failed to copy file") from exc
 
 
 class CreateSessionRequest(BaseModel):
@@ -68,6 +329,10 @@ class CheckoutRequest(BaseModel):
 
 class BgTaskOutputRequest(BaseModel):
     tail: int = 100
+
+
+class RenameFileRequest(BaseModel):
+    new_name: str
 
 
 def _get_owned_session(engine, session_id: str, user_id: str):
@@ -272,18 +537,8 @@ def list_dir(
     session_id: str, dir_path: str, user_id: str = Depends(get_current_user_id)
 ):
     """List files in a directory under a session's sandbox."""
-    engine = get_engine()
-    session = engine.get_session(session_id)
-    if not session:
-        raise HTTPException(404, "Session not found")
-    if session.user_id != user_id:
-        raise HTTPException(403, "Access denied")
-    sandbox = engine.get_session_sandbox(session_id).resolve()
-    resolved = (sandbox / dir_path).resolve()
-    try:
-        resolved.relative_to(sandbox)
-    except ValueError:
-        raise HTTPException(403, "Access denied")
+    sandbox = _require_session_sandbox(session_id, user_id)
+    resolved = _resolve_sandbox_path(sandbox, dir_path)
     if not resolved.exists() or not resolved.is_dir():
         return []
     entries = []
@@ -293,8 +548,8 @@ def list_dir(
         entries.append(
             {
                 "name": child.name,
-                "path": str(child.relative_to(sandbox)),
-                "is_dir": child.is_dir(),
+                "path": _to_sandbox_path(sandbox, child),
+                "is_dir": child.is_dir() and not child.is_symlink(),
             }
         )
     return entries
@@ -305,26 +560,31 @@ async def upload_files(
     session_id: str,
     dir_path: str,
     files: list[UploadFile] | None = File(default=None),
+    paths: str | None = Form(default=None),
     user_id: str = Depends(get_current_user_id_with_query_token),
 ):  # type: ignore[return]
     """Upload files to a directory under a session's sandbox."""
     if not files:
         raise HTTPException(400, "No files uploaded")
 
-    engine = get_engine()
-    session = engine.get_session(session_id)
-    if not session:
-        raise HTTPException(404, "Session not found")
-    if session.user_id != user_id:
-        raise HTTPException(403, "Access denied")
+    upload_paths: list[str] | None = None
+    if paths is not None:
+        try:
+            parsed_paths = json.loads(paths)
+        except json.JSONDecodeError as exc:
+            raise HTTPException(400, "Invalid paths payload") from exc
+        if not isinstance(parsed_paths, list) or any(
+            not isinstance(path, str) for path in parsed_paths
+        ):
+            raise HTTPException(400, "Invalid paths payload")
+        if len(parsed_paths) != len(files):
+            raise HTTPException(400, "Paths count does not match files count")
+        upload_paths = parsed_paths
 
-    sandbox = engine.get_session_sandbox(session_id)
-    target_dir = (sandbox / dir_path).resolve()
-    # Prevent path traversal outside sandbox
-    try:
-        target_dir.relative_to(sandbox.resolve())
-    except ValueError:
-        raise HTTPException(403, "Access denied")
+    sandbox = _require_session_sandbox(session_id, user_id)
+    target_dir = _resolve_sandbox_path(sandbox, dir_path, follow_leaf=False)
+    if target_dir.is_symlink():
+        raise HTTPException(400, "Symbolic links are not supported")
 
     if target_dir.exists() and not target_dir.is_dir():
         raise HTTPException(400, "Upload path is not a directory")
@@ -336,20 +596,57 @@ async def upload_files(
     failed: list[str] = []
     has_oversized_file = False
 
-    for upload in files:
+    for index, upload in enumerate(files):
         filename = upload.filename or ""
-        filename = Path(filename).name
-        if not filename or filename in {".", ".."}:
+        raw_relative_path = upload_paths[index] if upload_paths is not None else None
+        target_relative_path: Path
+        target_name: str
+
+        if raw_relative_path:
+            normalized = _normalize_upload_relative_path(raw_relative_path)
+            if normalized is None:
+                failed.append(raw_relative_path)
+                await upload.close()
+                continue
+            target_name, target_relative_path = normalized
+        else:
+            filename = Path(filename).name
+            if not filename or filename in {".", ".."}:
+                failed.append("unknown")
+                await upload.close()
+                continue
+            target_name = filename
+            target_relative_path = Path(filename)
+
+        if not target_name:
             failed.append("unknown")
             await upload.close()
             continue
 
-        target_file = (target_dir / filename).resolve()
+        target_file = _resolve_sandbox_path(
+            sandbox,
+            str(Path(dir_path) / target_relative_path),
+            follow_leaf=False,
+        )
+        target_name_for_response = target_name
+        if target_file.is_symlink():
+            failed.append(target_name)
+            await upload.close()
+            continue
+        if _path_exists(target_file):
+            target_file = _deduplicate_filename(target_file.parent, target_file.name).resolve()
+            target_name_for_response = _to_sandbox_path(target_dir, target_file)
         # Prevent symlink escape outside sandbox
         try:
-            target_file.relative_to(sandbox.resolve())
+            target_file.relative_to(sandbox)
         except ValueError:
-            failed.append(filename)
+            failed.append(target_name)
+            await upload.close()
+            continue
+        try:
+            target_file.parent.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            failed.append(target_name)
             await upload.close()
             continue
         # Write to a temp file first to avoid destroying existing files on failure
@@ -359,9 +656,9 @@ async def upload_files(
             tmp_file.unlink()
         # Validate tmp_file resolves within sandbox
         try:
-            tmp_file.resolve().relative_to(sandbox.resolve())
+            tmp_file.resolve().relative_to(sandbox)
         except ValueError:
-            failed.append(filename)
+            failed.append(target_name)
             await upload.close()
             continue
         size = 0
@@ -381,15 +678,15 @@ async def upload_files(
                 if too_large:
                     has_oversized_file = True
                     _safe_unlink_file(tmp_file)
-                    failed.append(filename)
+                    failed.append(target_name)
                     while await upload.read(1024 * 1024):
                         pass
                 else:
                     tmp_file.replace(target_file)
-                    uploaded.append(filename)
+                    uploaded.append(target_name_for_response)
         except Exception:
             _safe_unlink_file(tmp_file)
-            failed.append(filename)
+            failed.append(target_name)
         finally:
             await upload.close()
 
@@ -402,6 +699,116 @@ async def upload_files(
     return {"uploaded": uploaded, "failed": failed}
 
 
+@router.delete("/{session_id}/files/{file_path:path}")
+def delete_file_or_dir(
+    session_id: str,
+    file_path: str,
+    user_id: str = Depends(get_current_user_id),
+):
+    sandbox = _require_session_sandbox(session_id, user_id)
+    resolved = _resolve_sandbox_path(sandbox, file_path, follow_leaf=False)
+    if resolved == sandbox:
+        raise HTTPException(400, "Cannot delete sandbox root")
+    if not _path_exists(resolved):
+        raise HTTPException(404, "File not found")
+    if resolved.is_symlink() or not resolved.is_dir():
+        resolved.unlink()
+        return {"deleted": True}
+    _safe_delete_tree(resolved)
+    return {"deleted": True}
+
+
+def _reject_symlink_path(path: Path) -> None:
+    if path.is_symlink():
+        raise HTTPException(400, "Symbolic links are not supported")
+
+
+@router.post("/{session_id}/files/{file_path:path}/rename")
+def rename_file(
+    session_id: str,
+    file_path: str,
+    body: RenameFileRequest,
+    user_id: str = Depends(get_current_user_id),
+):
+    sandbox = _require_session_sandbox(session_id, user_id)
+    resolved = _resolve_sandbox_path(sandbox, file_path, follow_leaf=False)
+    if resolved == sandbox:
+        raise HTTPException(400, "Cannot rename sandbox root")
+    if not _path_exists(resolved):
+        raise HTTPException(404, "File not found")
+    _reject_symlink_path(resolved)
+
+    new_name = _validate_new_name(body.new_name)
+    target = _resolve_sandbox_path(
+        sandbox,
+        _to_sandbox_path(sandbox, resolved.with_name(new_name)),
+        follow_leaf=False,
+    )
+    if _path_exists(target):
+        raise HTTPException(409, "Target already exists")
+
+    resolved.rename(target)
+    return {"path": _to_sandbox_path(sandbox, target)}
+
+
+@router.post("/{session_id}/files/{file_path:path}/copy")
+def copy_file(
+    session_id: str,
+    file_path: str,
+    user_id: str = Depends(get_current_user_id),
+):
+    sandbox = _require_session_sandbox(session_id, user_id)
+    resolved = _resolve_sandbox_path(sandbox, file_path, follow_leaf=False)
+    if not _path_exists(resolved):
+        raise HTTPException(404, "File not found")
+    _reject_symlink_path(resolved)
+
+    target = _build_copy_path(resolved)
+    if resolved.is_dir():
+        _safe_copy_tree(resolved, target)
+    else:
+        shutil.copy2(resolved, target, follow_symlinks=False)
+    return {"path": _to_sandbox_path(sandbox, target)}
+
+
+@router.get("/{session_id}/download-dir/{dir_path:path}")
+def download_dir(
+    session_id: str,
+    dir_path: str,
+    user_id: str = Depends(get_current_user_id_with_query_token),
+):
+    """Download a directory as a zip archive."""
+    sandbox = _require_session_sandbox(session_id, user_id)
+    resolved = _resolve_sandbox_path(sandbox, dir_path, follow_leaf=False)
+    if not _path_exists(resolved) or not resolved.is_dir():
+        raise HTTPException(404, "Directory not found")
+    _reject_symlink_path(resolved)
+
+    archive_entries = _collect_directory_files(resolved)
+    tmp_zip = tempfile.NamedTemporaryFile(
+        prefix="blade-agent-session-",
+        suffix=".zip",
+        delete=False,
+    )
+    tmp_zip_path = Path(tmp_zip.name)
+    tmp_zip.close()
+
+    try:
+        with zipfile.ZipFile(tmp_zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            for source_path, relative_path in archive_entries:
+                zf.write(source_path, relative_path.as_posix())
+    except Exception:
+        _safe_unlink_file(tmp_zip_path)
+        raise
+
+    return FileResponse(
+        tmp_zip_path,
+        media_type="application/zip",
+        filename=f"{resolved.name}.zip",
+        background=BackgroundTask(_safe_unlink_file, tmp_zip_path),
+    )
+
+
 @router.get("/{session_id}/files/{file_path:path}")
 def read_file(
     session_id: str,
@@ -409,19 +816,8 @@ def read_file(
     user_id: str = Depends(get_current_user_id_with_query_token),
 ):
     """Read a file from a session's sandbox directory."""
-    engine = get_engine()
-    session = engine.get_session(session_id)
-    if not session:
-        raise HTTPException(404, "Session not found")
-    if session.user_id != user_id:
-        raise HTTPException(403, "Access denied")
-    sandbox = engine.get_session_sandbox(session_id)
-    resolved = (sandbox / file_path).resolve()
-    # Prevent path traversal outside sandbox
-    try:
-        resolved.relative_to(sandbox.resolve())
-    except ValueError:
-        raise HTTPException(403, "Access denied")
+    sandbox = _require_session_sandbox(session_id, user_id)
+    resolved = _resolve_sandbox_path(sandbox, file_path)
     if not resolved.exists() or resolved.is_dir():
         raise HTTPException(404, "File not found")
     # Serve binary files (images, PDF, Excel) as FileResponse
@@ -459,19 +855,8 @@ def write_file(
     user_id: str = Depends(get_current_user_id_with_query_token),
 ):
     """Write content to a file in a session's sandbox directory."""
-    engine = get_engine()
-    session = engine.get_session(session_id)
-    if not session:
-        raise HTTPException(404, "Session not found")
-    if session.user_id != user_id:
-        raise HTTPException(403, "Access denied")
-    sandbox = engine.get_session_sandbox(session_id)
-    resolved = (sandbox / file_path).resolve()
-    # Prevent path traversal outside sandbox
-    try:
-        resolved.relative_to(sandbox.resolve())
-    except ValueError:
-        raise HTTPException(403, "Access denied")
+    sandbox = _require_session_sandbox(session_id, user_id)
+    resolved = _resolve_sandbox_path(sandbox, file_path)
 
     # Create parent directories if needed
     resolved.parent.mkdir(parents=True, exist_ok=True)
@@ -481,4 +866,4 @@ def write_file(
         resolved.write_text(content, encoding="utf-8")
         return {"success": True}
     except Exception as e:
-        raise HTTPException(500, f"Failed to write file: {e}")
+        raise HTTPException(500, f"Failed to write file: {e}") from e

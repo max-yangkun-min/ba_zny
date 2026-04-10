@@ -11,6 +11,7 @@ import {
   FileCode2,
   FileText,
   Film,
+  FolderUp,
   Lightbulb,
   Loader2,
   Music,
@@ -121,15 +122,6 @@ function getEditorText(editor: TiptapEditor | null) {
   return editor?.getText({ blockSeparator: "\n" }) ?? ""
 }
 
-function formatFileSize(size: number) {
-  if (size < 1024) {
-    return `${size} B`
-  }
-  if (size < 1024 * 1024) {
-    return `${(size / 1024).toFixed(size >= 100 * 1024 ? 0 : 1)} KB`
-  }
-  return `${(size / (1024 * 1024)).toFixed(size >= 10 * 1024 * 1024 ? 0 : 1)} MB`
-}
 
 function getFileCardIcon(attachment: ComposerAttachment) {
   const lowerName = attachment.name.toLowerCase()
@@ -161,6 +153,9 @@ function readFileAsDataUrl(file: File) {
   })
 }
 
+function getUploadFileName(file: File) {
+  return file.webkitRelativePath || file.name || "未命名文件"
+}
 
 function isMessageContentEmpty(content: MessageContent) {
   if (typeof content === "string") {
@@ -392,6 +387,7 @@ export function ChatInput({
   const [isEditorFocused, setIsEditorFocused] = useState(false)
   const queryClient = useQueryClient()
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const folderInputRef = useRef<HTMLInputElement>(null)
   const editorRef = useRef<TiptapEditor | null>(null)
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const rewindDraft = useSessionStore((state) =>
@@ -422,11 +418,12 @@ export function ChatInput({
 
     const imageAttachmentsPromise = Promise.all(
       imageFiles.map(async (file): Promise<ImageComposerAttachment> => {
-        const id = `${file.name}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2)}`
+        const uploadName = getUploadFileName(file)
+        const id = `${uploadName}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2)}`
         return {
           id,
           kind: "image",
-          name: file.name || "未命名文件",
+          name: uploadName,
           data: await readFileAsDataUrl(file),
           size: file.size,
           mimeType: file.type,
@@ -439,7 +436,8 @@ export function ChatInput({
     if (!sessionId && nonImageFiles.length > 0) {
       const fallbackAttachments = await Promise.all(
         nonImageFiles.map(async (file): Promise<FileComposerAttachment> => {
-          const id = `${file.name}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2)}`
+          const uploadName = getUploadFileName(file)
+          const id = `${uploadName}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2)}`
           let textContent: string | null = null
           if (isTextFile(file)) {
             try {
@@ -451,7 +449,7 @@ export function ChatInput({
           return {
             id,
             kind: "file",
-            name: file.name || "未命名文件",
+            name: uploadName,
             size: file.size,
             mimeType: file.type,
             status: "uploaded",
@@ -467,11 +465,12 @@ export function ChatInput({
     }
 
     const pendingFileAttachments: FileComposerAttachment[] = nonImageFiles.map((file) => {
-      const id = `${file.name}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2)}`
+      const uploadName = getUploadFileName(file)
+      const id = `${uploadName}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2)}`
       return {
         id,
         kind: "file",
-        name: file.name || "未命名文件",
+        name: uploadName,
         size: file.size,
         mimeType: file.type,
         status: "pending",
@@ -723,7 +722,7 @@ export function ChatInput({
             return false
           }
 
-          if (event.key === "Enter" && !event.shiftKey) {
+          if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
             event.preventDefault()
             void state.handleSubmit()
             return true
@@ -794,16 +793,28 @@ export function ChatInput({
       )
       try {
         const result = await uploadFiles(activeSessionId, ".", pendingFiles.map((a) => a.file!))
-        const uploadedSet = new Set(result.uploaded)
+        const failedCounts = new Map<string, number>()
+        for (const failedName of result.failed) {
+          failedCounts.set(failedName, (failedCounts.get(failedName) ?? 0) + 1)
+        }
+        const uploadedQueue = [...result.uploaded]
         setComposerAttachments((prev) => {
           updatedAttachments = prev.map((a) => {
             if (a.kind !== "file" || a.status !== "uploading") return a
-            if (uploadedSet.has(a.name)) return { ...a, status: "uploaded" as const, uploadedPath: a.name }
-            return { ...a, status: "failed" as const }
+            const failedCount = failedCounts.get(a.name) ?? 0
+            if (failedCount > 0) {
+              failedCounts.set(a.name, failedCount - 1)
+              return { ...a, status: "failed" as const }
+            }
+            const uploadedPath = uploadedQueue.shift()
+            if (!uploadedPath) {
+              return { ...a, status: "failed" as const }
+            }
+            return { ...a, status: "uploaded" as const, uploadedPath }
           })
           return updatedAttachments
         })
-        if (uploadedSet.size > 0) {
+        if (result.uploaded.length > 0) {
           void queryClient.invalidateQueries({ queryKey: ["file-tree", activeSessionId] })
         }
       } catch {
@@ -937,6 +948,20 @@ export function ChatInput({
                   }}
                   className="hidden"
                 />
+                <input
+                  ref={folderInputRef}
+                  type="file"
+                  multiple
+                  onChange={(event) => {
+                    if (event.target.files) {
+                      void appendFiles(event.target.files)
+                      event.target.value = ""
+                    }
+                  }}
+                  className="hidden"
+                  // biome-ignore lint/suspicious/noExplicitAny: webkitdirectory is a non-standard HTML attribute
+                  {...({ webkitdirectory: "" } as any)}
+                />
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
@@ -945,6 +970,15 @@ export function ChatInput({
                 >
                   <Paperclip size={12} />
                   <span>文件</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => folderInputRef.current?.click()}
+                  title="添加文件夹"
+                  className="flex h-7 items-center gap-1 rounded-lg border border-[hsl(var(--border))] px-2 text-[10px] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))]"
+                >
+                  <FolderUp size={12} />
+                  <span>文件夹</span>
                 </button>
                 <button
                   type="button"

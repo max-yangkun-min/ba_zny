@@ -2,7 +2,7 @@ import type { BackgroundTask } from "../schemas/background"
 import type { TurnProjection } from "../schemas/projection"
 import type { SessionInfo, TemplateId } from "../schemas/session"
 import type { Task } from "../schemas/task"
-import { apiFetch, getBaseUrl } from "./client"
+import { apiFetch, getAuthedUrl, getBaseUrl } from "./client"
 import { useAuthStore } from "../stores/auth-store"
 
 export interface CheckpointNode {
@@ -177,8 +177,15 @@ export async function uploadFiles(
   files: FileList | File[],
 ): Promise<{ uploaded: string[]; failed: string[] }> {
   const formData = new FormData()
-  for (const file of Array.from(files)) {
+  const nextFiles = Array.from(files)
+  for (const file of nextFiles) {
     formData.append("files", file)
+  }
+  if (nextFiles.some((file) => Boolean(file.webkitRelativePath))) {
+    formData.append(
+      "paths",
+      JSON.stringify(nextFiles.map((file) => file.webkitRelativePath || file.name)),
+    )
   }
 
   const token = useAuthStore.getState().token
@@ -214,4 +221,31 @@ export async function uploadFiles(
   }
 
   return response.json()
+}
+
+export async function deleteFile(sessionId: string, filePath: string): Promise<void> {
+  await apiFetch(`/api/sessions/${sessionId}/files/${encodeURIComponent(filePath)}`, {
+    method: "DELETE",
+  })
+}
+
+export async function renameFile(
+  sessionId: string,
+  filePath: string,
+  newName: string,
+): Promise<{ path: string }> {
+  return apiFetch(`/api/sessions/${sessionId}/files/${encodeURIComponent(filePath)}/rename`, {
+    method: "POST",
+    body: JSON.stringify({ new_name: newName }),
+  })
+}
+
+export async function copyFile(sessionId: string, filePath: string): Promise<{ path: string }> {
+  return apiFetch(`/api/sessions/${sessionId}/files/${encodeURIComponent(filePath)}/copy`, {
+    method: "POST",
+  })
+}
+
+export function getDownloadDirUrl(sessionId: string, dirPath: string): string {
+  return getAuthedUrl(`/api/sessions/${sessionId}/download-dir/${encodeURIComponent(dirPath)}`)
 }

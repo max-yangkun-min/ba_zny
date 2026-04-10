@@ -1,5 +1,6 @@
 import {
   apiFetchText,
+  cn,
   getAuthedUrl,
   sessionsApi,
   useChatStore,
@@ -8,34 +9,51 @@ import {
 } from "@agent/core"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
+  ChevronRight,
+  Copy,
+  Download,
   FileCode2,
   FileIcon,
   FileImage,
-  Download,
   FileText,
+  Folder,
   FolderOpen,
   Loader2,
+  Pencil,
+  Trash2,
 } from "lucide-react"
 import type { ReactNode } from "react"
 import { useEffect, useEffectEvent, useRef, useState } from "react"
-import {
-  FileTree as AIFileTree,
-  FileTreeFile,
-  FileTreeActions,
-  FileTreeFolder,
-  FileTreeIcon,
-  FileTreeName,
-} from "../ai-elements/file-tree"
-import { openFileInPreview } from "../preview/open-file"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { useEditorStore } from "@/stores/editor-store"
+import { FileTree as AIFileTree, FileTreeActions, FileTreeIcon, FileTreeName } from "../ai-elements/file-tree"
+import { openFileInPreview } from "../preview/open-file"
 
 type FileEntry = Awaited<ReturnType<typeof sessionsApi.listDir>>[number]
 
 const ROOT_PATH = "."
+const TREE_ROW_CLASS =
+  "group flex w-full items-center gap-1 rounded px-2 py-1 text-left transition-colors hover:bg-muted/50"
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "bmp"])
 const CODE_EXTS = new Set([
-  "ts", "tsx", "js", "jsx", "py", "go", "rs", "java", "c", "cpp", "h",
-  "css", "json", "yaml", "yml", "toml", "sh", "sql",
+  "ts",
+  "tsx",
+  "js",
+  "jsx",
+  "py",
+  "go",
+  "rs",
+  "java",
+  "c",
+  "cpp",
+  "h",
+  "css",
+  "json",
+  "yaml",
+  "yml",
+  "toml",
+  "sh",
+  "sql",
 ])
 
 interface FileTreeProps {
@@ -59,6 +77,11 @@ export function FileTree({
   const queryClient = useQueryClient()
   const prevStreamingRef = useRef(isStreaming)
 
+  const applyExpandedDirs = useEffectEvent((dirs: Set<string>) => {
+    setExpandedDirs(dirs)
+    onExpandedDirsChange?.(dirs)
+  })
+
   useEffect(() => {
     if (prevStreamingRef.current && !isStreaming && sessionId) {
       queryClient.invalidateQueries({ queryKey: ["file-tree", sessionId] })
@@ -66,19 +89,59 @@ export function FileTree({
     prevStreamingRef.current = isStreaming
   }, [isStreaming, sessionId, queryClient])
 
-  // Sync initial expanded dirs to parent on mount (covers session-switch remount via key)
   const onExpandedDirsChangeStable = useEffectEvent((dirs: Set<string>) => {
     onExpandedDirsChange?.(dirs)
   })
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: mount-only effect, intentionally empty deps
   useEffect(() => {
     onExpandedDirsChangeStable(expandedDirs)
   }, [])
 
   const handleExpandedChange = (dirs: Set<string>) => {
-    setExpandedDirs(dirs)
-    onExpandedDirsChange?.(dirs)
+    applyExpandedDirs(dirs)
   }
+
+  const toggleExpandedDir = (path: string) => {
+    const next = new Set(expandedDirs)
+    if (next.has(path)) {
+      next.delete(path)
+    } else {
+      next.add(path)
+    }
+    handleExpandedChange(next)
+  }
+
+  const handleTreePathChange = useEffectEvent((previousPath: string, nextPath?: string) => {
+    setSelectedPath((current) => {
+      if (!current) {
+        return current
+      }
+      if (current === previousPath || current.startsWith(`${previousPath}/`)) {
+        if (!nextPath) {
+          return undefined
+        }
+        return current === previousPath
+          ? nextPath
+          : `${nextPath}${current.slice(previousPath.length)}`
+      }
+      return current
+    })
+
+    const nextExpanded = new Set<string>()
+    for (const path of expandedDirs) {
+      if (path === previousPath || path.startsWith(`${previousPath}/`)) {
+        if (nextPath) {
+          nextExpanded.add(
+            path === previousPath ? nextPath : `${nextPath}${path.slice(previousPath.length)}`,
+          )
+        }
+        continue
+      }
+      nextExpanded.add(path)
+    }
+    handleExpandedChange(nextExpanded)
+  })
 
   const {
     data: rootEntries,
@@ -98,9 +161,7 @@ export function FileTree({
     setSelectedPath(path)
     try {
       if (enableEditor) {
-        // Open in editor
         const { openFile, setFileLoading, syncFileContent } = useEditorStore.getState()
-        // Create file entry with loading state
         openFile(sessionId, path, "", true)
         try {
           const content = await apiFetchText(
@@ -114,7 +175,6 @@ export function FileTree({
           setFileLoading(sessionId, path, false)
         }
       } else {
-        // Open in preview
         await openFileInPreview(sessionId, path, name, pushArtifact, () => {
           return checkActiveSession ? useSessionStore.getState().activeSessionId === currentSessionId : true
         })
@@ -167,18 +227,26 @@ export function FileTree({
           <FolderNode
             key={entry.path}
             entry={entry}
-            sessionId={sessionId}
+            expandedDirs={expandedDirs}
             isStreaming={isStreaming}
-            openingFilePath={openingFilePath}
             onOpenFile={handleOpenFile}
+            onSelectPath={handleSelect}
+            onToggleDir={toggleExpandedDir}
+            onTreePathChange={handleTreePathChange}
+            openingFilePath={openingFilePath}
+            selectedPath={selectedPath}
+            sessionId={sessionId}
           />
         ) : (
           <FileNode
             key={entry.path}
             entry={entry}
-            openingFilePath={openingFilePath}
-            sessionId={sessionId}
             onOpenFile={handleOpenFile}
+            onSelectPath={handleSelect}
+            onTreePathChange={handleTreePathChange}
+            openingFilePath={openingFilePath}
+            selectedPath={selectedPath}
+            sessionId={sessionId}
           />
         ),
       )}
@@ -188,97 +256,432 @@ export function FileTree({
 
 function FolderNode({
   entry,
-  sessionId,
+  expandedDirs,
   isStreaming,
   openingFilePath,
   onOpenFile,
+  onSelectPath,
+  onToggleDir,
+  onTreePathChange,
+  selectedPath,
+  sessionId,
 }: {
   entry: FileEntry
-  sessionId: string
+  expandedDirs: Set<string>
   isStreaming: boolean
   openingFilePath: string | null
   onOpenFile: (path: string, name: string) => Promise<void>
+  onSelectPath: (path: string) => void
+  onToggleDir: (path: string) => void
+  onTreePathChange: (previousPath: string, nextPath?: string) => void
+  selectedPath?: string
+  sessionId: string
 }) {
+  const queryClient = useQueryClient()
+  const isExpanded = expandedDirs.has(entry.path)
+  const isSelected = selectedPath === entry.path
+  const renameInputRef = useRef<HTMLInputElement>(null)
+  const [isRenaming, setIsRenaming] = useState(false)
+  const [renamingValue, setRenamingValue] = useState(entry.name)
+  const [activeAction, setActiveAction] = useState<"copy" | "delete" | "rename" | null>(null)
+
+  const downloadUrl = sessionsApi.getDownloadDirUrl(sessionId, entry.path)
+
+  useEffect(() => {
+    if (!isRenaming) setRenamingValue(entry.name)
+  }, [entry.name, isRenaming])
+
+  useEffect(() => {
+    if (!isRenaming) return
+    renameInputRef.current?.focus()
+    renameInputRef.current?.select()
+  }, [isRenaming])
+
+  const finishRename = useEffectEvent(async () => {
+    const nextName = renamingValue.trim()
+    if (!nextName || nextName === entry.name) {
+      setIsRenaming(false)
+      setRenamingValue(entry.name)
+      return
+    }
+    setActiveAction("rename")
+    try {
+      const result = await sessionsApi.renameFile(sessionId, entry.path, nextName)
+      onTreePathChange(entry.path, result.path)
+      setIsRenaming(false)
+      await queryClient.invalidateQueries({ queryKey: ["file-tree", sessionId] })
+    } catch (error) {
+      alert(getErrorMessage(error, "重命名失败"))
+      renameInputRef.current?.focus()
+      renameInputRef.current?.select()
+    } finally {
+      setActiveAction(null)
+    }
+  })
+
+  const cancelRename = () => {
+    setIsRenaming(false)
+    setRenamingValue(entry.name)
+  }
+
+  const handleCopy = async () => {
+    setActiveAction("copy")
+    try {
+      await sessionsApi.copyFile(sessionId, entry.path)
+      await queryClient.invalidateQueries({ queryKey: ["file-tree", sessionId] })
+    } catch (error) {
+      alert(getErrorMessage(error, "复制目录失败"))
+    } finally {
+      setActiveAction(null)
+    }
+  }
+
+  const handleDelete = async () => {
+    if (!window.confirm(`确认删除目录"${entry.name}"吗？`)) {
+      return
+    }
+    setActiveAction("delete")
+    try {
+      await sessionsApi.deleteFile(sessionId, entry.path)
+      onTreePathChange(entry.path)
+      await queryClient.invalidateQueries({ queryKey: ["file-tree", sessionId] })
+    } catch (error) {
+      alert(getErrorMessage(error, "删除目录失败"))
+    } finally {
+      setActiveAction(null)
+    }
+  }
+
   return (
-    <FileTreeFolder path={entry.path} name={entry.name}>
-      <LazyDirChildren
-        sessionId={sessionId}
-        dirPath={entry.path}
-        isStreaming={isStreaming}
-        openingFilePath={openingFilePath}
-        onOpenFile={onOpenFile}
-      />
-    </FileTreeFolder>
+    <Collapsible open={isExpanded} onOpenChange={() => onToggleDir(entry.path)}>
+      <div>
+        <div className={cn(TREE_ROW_CLASS, isSelected && "bg-muted")}>
+          <CollapsibleTrigger asChild>
+            <button
+              type="button"
+              className="flex shrink-0 cursor-pointer items-center rounded border-none bg-transparent p-0"
+              title={isExpanded ? "收起目录" : "展开目录"}
+            >
+              <ChevronRight
+                className={cn(
+                  "size-4 shrink-0 text-[hsl(var(--muted-foreground))] transition-transform",
+                  isExpanded && "rotate-90",
+                )}
+              />
+            </button>
+          </CollapsibleTrigger>
+          {isRenaming ? (
+            <>
+              <FileTreeIcon>
+                <Folder className="size-4 text-[hsl(var(--primary))]" />
+              </FileTreeIcon>
+              <input
+                ref={renameInputRef}
+                value={renamingValue}
+                className="h-6 min-w-0 flex-1 rounded border border-[hsl(var(--border))] bg-background px-2 text-xs outline-none ring-offset-background focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))]"
+                disabled={activeAction === "rename"}
+                onBlur={() => void finishRename()}
+                onChange={(event) => setRenamingValue(event.target.value)}
+                onClick={(event) => event.stopPropagation()}
+                onKeyDown={(event) => {
+                  event.stopPropagation()
+                  if (event.key === "Enter") {
+                    event.preventDefault()
+                    void finishRename()
+                  } else if (event.key === "Escape") {
+                    event.preventDefault()
+                    cancelRename()
+                  }
+                }}
+              />
+            </>
+          ) : (
+            <button
+              type="button"
+              className="flex min-w-0 flex-1 cursor-pointer items-center gap-1 border-none bg-transparent p-0 text-left"
+              onClick={() => {
+                onToggleDir(entry.path)
+                onSelectPath(entry.path)
+              }}
+            >
+              <FileTreeIcon>
+                {isExpanded ? (
+                  <FolderOpen className="size-4 text-[hsl(var(--primary))]" />
+                ) : (
+                  <Folder className="size-4 text-[hsl(var(--primary))]" />
+                )}
+              </FileTreeIcon>
+              <FileTreeName className="min-w-0 flex-1">{entry.name}</FileTreeName>
+            </button>
+          )}
+          <FileTreeActions className="ml-auto hidden shrink-0 group-hover:flex">
+            <TreeActionButton
+              onClick={() => {
+                const anchor = document.createElement("a")
+                anchor.href = downloadUrl
+                anchor.download = `${entry.name}.zip`
+                anchor.click()
+              }}
+              title="下载目录"
+            >
+              <Download size={12} />
+            </TreeActionButton>
+            <TreeActionButton
+              disabled={activeAction !== null}
+              onClick={() => {
+                onSelectPath(entry.path)
+                setRenamingValue(entry.name)
+                setIsRenaming(true)
+              }}
+              title="重命名"
+            >
+              {activeAction === "rename" ? <Loader2 size={12} className="animate-spin" /> : <Pencil size={12} />}
+            </TreeActionButton>
+            <TreeActionButton
+              disabled={activeAction !== null}
+              onClick={() => void handleCopy()}
+              title="复制目录"
+            >
+              {activeAction === "copy" ? <Loader2 size={12} className="animate-spin" /> : <Copy size={12} />}
+            </TreeActionButton>
+            <TreeActionButton
+              disabled={activeAction !== null}
+              onClick={() => void handleDelete()}
+              title="删除目录"
+            >
+              {activeAction === "delete" ? <Loader2 size={12} className="animate-spin" /> : <Trash2 size={12} />}
+            </TreeActionButton>
+          </FileTreeActions>
+        </div>
+        <CollapsibleContent>
+          <div className="ml-4 border-l pl-2">
+            <LazyDirChildren
+              dirPath={entry.path}
+              expandedDirs={expandedDirs}
+              isStreaming={isStreaming}
+              onOpenFile={onOpenFile}
+              onSelectPath={onSelectPath}
+              onToggleDir={onToggleDir}
+              onTreePathChange={onTreePathChange}
+              openingFilePath={openingFilePath}
+              selectedPath={selectedPath}
+              sessionId={sessionId}
+            />
+          </div>
+        </CollapsibleContent>
+      </div>
+    </Collapsible>
   )
 }
 
 function FileNode({
   entry,
-  sessionId,
-  openingFilePath,
   onOpenFile,
+  onSelectPath,
+  onTreePathChange,
+  openingFilePath,
+  selectedPath,
+  sessionId,
 }: {
   entry: FileEntry
-  sessionId: string
-  openingFilePath: string | null
   onOpenFile: (path: string, name: string) => Promise<void>
+  onSelectPath: (path: string) => void
+  onTreePathChange: (previousPath: string, nextPath?: string) => void
+  openingFilePath: string | null
+  selectedPath?: string
+  sessionId: string
 }) {
-  const isOpening = openingFilePath === entry.path
-
   const downloadUrl = getAuthedUrl(`/api/sessions/${sessionId}/files/${encodeURIComponent(entry.path)}`)
+  const isOpening = openingFilePath === entry.path
+  const isSelected = selectedPath === entry.path
+  const queryClient = useQueryClient()
+  const renameInputRef = useRef<HTMLInputElement>(null)
+  const [isRenaming, setIsRenaming] = useState(false)
+  const [renamingValue, setRenamingValue] = useState(entry.name)
+  const [activeAction, setActiveAction] = useState<"copy" | "delete" | "rename" | null>(null)
+
+  useEffect(() => {
+    if (!isRenaming) {
+      setRenamingValue(entry.name)
+    }
+  }, [entry.name, isRenaming])
+
+  useEffect(() => {
+    if (!isRenaming) {
+      return
+    }
+    renameInputRef.current?.focus()
+    renameInputRef.current?.select()
+  }, [isRenaming])
+
+  const finishRename = useEffectEvent(async () => {
+    const nextName = renamingValue.trim()
+    if (!nextName || nextName === entry.name) {
+      setIsRenaming(false)
+      setRenamingValue(entry.name)
+      return
+    }
+
+    setActiveAction("rename")
+    try {
+      const result = await sessionsApi.renameFile(sessionId, entry.path, nextName)
+      onTreePathChange(entry.path, result.path)
+      setIsRenaming(false)
+      await queryClient.invalidateQueries({ queryKey: ["file-tree", sessionId] })
+    } catch (error) {
+      alert(getErrorMessage(error, "重命名失败"))
+      renameInputRef.current?.focus()
+      renameInputRef.current?.select()
+    } finally {
+      setActiveAction(null)
+    }
+  })
+
+  const cancelRename = () => {
+    setIsRenaming(false)
+    setRenamingValue(entry.name)
+  }
+
+  const handleCopy = async () => {
+    setActiveAction("copy")
+    try {
+      await sessionsApi.copyFile(sessionId, entry.path)
+      await queryClient.invalidateQueries({ queryKey: ["file-tree", sessionId] })
+    } catch (error) {
+      alert(getErrorMessage(error, "复制文件失败"))
+    } finally {
+      setActiveAction(null)
+    }
+  }
+
+  const handleDelete = async () => {
+    if (!window.confirm(`确认删除"${entry.name}"吗？`)) {
+      return
+    }
+    setActiveAction("delete")
+    try {
+      await sessionsApi.deleteFile(sessionId, entry.path)
+      onTreePathChange(entry.path)
+      await queryClient.invalidateQueries({ queryKey: ["file-tree", sessionId] })
+    } catch (error) {
+      alert(getErrorMessage(error, "删除文件失败"))
+    } finally {
+      setActiveAction(null)
+    }
+  }
 
   return (
-    <FileTreeFile
-      path={entry.path}
-      name={entry.name}
-      className="group"
-      onClick={() => void onOpenFile(entry.path, entry.name)}
-      onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault()
-          void onOpenFile(entry.path, entry.name)
-        }
-      }}
-      >
-      {/* Spacer for alignment with folder chevrons */}
+    <div className={cn(TREE_ROW_CLASS, isSelected && "bg-muted")}>
       <span className="size-4 shrink-0" />
       <FileTreeIcon>{getFileIcon(entry.name)}</FileTreeIcon>
-      <FileTreeName>{entry.name}</FileTreeName>
+      {isRenaming ? (
+        <input
+          ref={renameInputRef}
+          value={renamingValue}
+          className="h-6 min-w-0 flex-1 rounded border border-[hsl(var(--border))] bg-background px-2 text-xs outline-none ring-offset-background focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))]"
+          disabled={activeAction === "rename"}
+          onBlur={() => void finishRename()}
+          onChange={(event) => setRenamingValue(event.target.value)}
+          onClick={(event) => event.stopPropagation()}
+          onKeyDown={(event) => {
+            event.stopPropagation()
+            if (event.key === "Enter") {
+              event.preventDefault()
+              void finishRename()
+            } else if (event.key === "Escape") {
+              event.preventDefault()
+              cancelRename()
+            }
+          }}
+        />
+      ) : (
+        <button
+          type="button"
+          className="flex min-w-0 flex-1 cursor-pointer items-center border-none bg-transparent p-0 text-left"
+          onClick={() => {
+            onSelectPath(entry.path)
+            void onOpenFile(entry.path, entry.name)
+          }}
+        >
+          <FileTreeName className="min-w-0 flex-1">{entry.name}</FileTreeName>
+        </button>
+      )}
       {isOpening ? (
         <Loader2 size={12} className="ml-auto shrink-0 animate-spin text-[hsl(var(--muted-foreground))]" />
       ) : (
-        <FileTreeActions className="ml-auto shrink-0 opacity-0 transition-opacity group-hover:opacity-100">
-          {/* biome-ignore lint/a11y/useKeyWithClickEvents: download action inside FileTreeActions which handles event propagation */}
-          <span
-            onClick={(e) => {
-              e.stopPropagation()
-              const a = document.createElement("a")
-              a.href = downloadUrl
-              a.download = entry.name
-              a.click()
+        <FileTreeActions className="ml-auto hidden shrink-0 group-hover:flex">
+          <TreeActionButton
+            onClick={() => {
+              const anchor = document.createElement("a")
+              anchor.href = downloadUrl
+              anchor.download = entry.name
+              anchor.click()
             }}
-            className="flex cursor-pointer items-center rounded p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted-foreground))/10] hover:text-[hsl(var(--foreground))]"
+            title="下载文件"
           >
             <Download size={12} />
-          </span>
+          </TreeActionButton>
+          <TreeActionButton
+            disabled={activeAction !== null}
+            onClick={() => {
+              onSelectPath(entry.path)
+              setRenamingValue(entry.name)
+              setIsRenaming(true)
+            }}
+            title="重命名"
+          >
+            {activeAction === "rename" ? (
+              <Loader2 size={12} className="animate-spin" />
+            ) : (
+              <Pencil size={12} />
+            )}
+          </TreeActionButton>
+          <TreeActionButton
+            disabled={activeAction !== null}
+            onClick={() => void handleCopy()}
+            title="复制文件"
+          >
+            {activeAction === "copy" ? <Loader2 size={12} className="animate-spin" /> : <Copy size={12} />}
+          </TreeActionButton>
+          <TreeActionButton
+            disabled={activeAction !== null}
+            onClick={() => void handleDelete()}
+            title="删除文件"
+          >
+            {activeAction === "delete" ? (
+              <Loader2 size={12} className="animate-spin" />
+            ) : (
+              <Trash2 size={12} />
+            )}
+          </TreeActionButton>
         </FileTreeActions>
       )}
-    </FileTreeFile>
+    </div>
   )
 }
 
 function LazyDirChildren({
-  sessionId,
   dirPath,
+  expandedDirs,
   isStreaming,
-  openingFilePath,
   onOpenFile,
+  onSelectPath,
+  onToggleDir,
+  onTreePathChange,
+  openingFilePath,
+  selectedPath,
+  sessionId,
 }: {
-  sessionId: string
   dirPath: string
+  expandedDirs: Set<string>
   isStreaming: boolean
-  openingFilePath: string | null
   onOpenFile: (path: string, name: string) => Promise<void>
+  onSelectPath: (path: string) => void
+  onToggleDir: (path: string) => void
+  onTreePathChange: (previousPath: string, nextPath?: string) => void
+  openingFilePath: string | null
+  selectedPath?: string
+  sessionId: string
 }) {
   const {
     data: entries,
@@ -306,9 +709,7 @@ function LazyDirChildren({
     )
   }
   if (!entries || entries.length === 0) {
-    return (
-      <div className="px-2 py-1 text-xs text-[hsl(var(--muted-foreground))]">空目录</div>
-    )
+    return <div className="px-2 py-1 text-xs text-[hsl(var(--muted-foreground))]">空目录</div>
   }
 
   return (
@@ -318,22 +719,54 @@ function LazyDirChildren({
           <FolderNode
             key={child.path}
             entry={child}
-            sessionId={sessionId}
+            expandedDirs={expandedDirs}
             isStreaming={isStreaming}
-            openingFilePath={openingFilePath}
             onOpenFile={onOpenFile}
+            onSelectPath={onSelectPath}
+            onToggleDir={onToggleDir}
+            onTreePathChange={onTreePathChange}
+            openingFilePath={openingFilePath}
+            selectedPath={selectedPath}
+            sessionId={sessionId}
           />
         ) : (
           <FileNode
             key={child.path}
             entry={child}
-            openingFilePath={openingFilePath}
-            sessionId={sessionId}
             onOpenFile={onOpenFile}
+            onSelectPath={onSelectPath}
+            onTreePathChange={onTreePathChange}
+            openingFilePath={openingFilePath}
+            selectedPath={selectedPath}
+            sessionId={sessionId}
           />
         ),
       )}
     </>
+  )
+}
+
+function TreeActionButton({
+  children,
+  disabled = false,
+  onClick,
+  title,
+}: {
+  children: ReactNode
+  disabled?: boolean
+  onClick: () => void
+  title: string
+}) {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onClick}
+      title={title}
+      className="flex items-center rounded p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted-foreground))/10] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
+    >
+      {children}
+    </button>
   )
 }
 
@@ -355,6 +788,15 @@ function getFileIcon(fileName: string): ReactNode {
   const ext = fileName.split(".").pop()?.toLowerCase() ?? ""
   if (IMAGE_EXTS.has(ext)) return <FileImage className="size-4 text-[hsl(var(--primary))]" />
   if (CODE_EXTS.has(ext)) return <FileCode2 className="size-4 text-[hsl(var(--primary))]" />
-  if (ext === "md" || ext === "markdown") return <FileText className="size-4 text-[hsl(var(--primary))]" />
+  if (ext === "md" || ext === "markdown") {
+    return <FileText className="size-4 text-[hsl(var(--primary))]" />
+  }
   return <FileIcon className="size-4 text-[hsl(var(--muted-foreground))]" />
+}
+
+function getErrorMessage(error: unknown, fallback: string): string {
+  if (error instanceof Error && error.message) {
+    return error.message
+  }
+  return fallback
 }

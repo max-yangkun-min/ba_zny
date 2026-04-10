@@ -1,0 +1,278 @@
+from __future__ import annotations
+
+import io
+import json
+import os
+import zipfile
+from pathlib import Path
+
+import jwt
+import pytest
+from fastapi.testclient import TestClient
+
+from blade_agent.server.app import create_app
+from blade_agent.server.auth import JWT_ALGORITHM, JWT_SECRET
+from blade_agent.server.deps import get_engine
+from blade_agent.server.routes import sessions as session_routes
+from blade_agent.server.routes.sessions import _deduplicate_filename, _normalize_upload_relative_path
+
+
+def _make_token(user_id: str = "u1", username: str = "tester") -> str:
+    return jwt.encode(
+        {"sub": user_id, "username": username},
+        JWT_SECRET,
+        algorithm=JWT_ALGORITHM,
+    )
+
+
+def _auth(user_id: str = "u1") -> dict[str, str]:
+    return {"Authorization": f"Bearer {_make_token(user_id)}"}
+
+
+def _make_client(tmp_path: Path) -> TestClient:
+    workspace = tmp_path / "workspace"
+    skills = tmp_path / "skills"
+    workspace.mkdir(exist_ok=True)
+    skills.mkdir(exist_ok=True)
+    app = create_app(workspace=workspace, skills_path=skills)
+    return TestClient(app)
+
+
+def _create_session(user_id: str = "u1") -> tuple[str, Path]:
+    engine = get_engine()
+    session_id = engine.create_session("file-route-test", user_id=user_id)
+    sandbox = engine.get_session_sandbox(session_id)
+    return session_id, sandbox
+
+
+def test_deduplicate_filename_supports_numeric_suffixes_and_multi_suffix(tmp_path: Path) -> None:
+    (tmp_path / "README.md").write_text("base", encoding="utf-8")
+    (tmp_path / "README_1.md").write_text("dup", encoding="utf-8")
+    (tmp_path / "document.tar.gz").write_text("archive", encoding="utf-8")
+
+    assert _deduplicate_filename(tmp_path, "README.md").name == "README_2.md"
+    assert _deduplicate_filename(tmp_path, "README_1.md").name == "README_2.md"
+    assert _deduplicate_filename(tmp_path, "document.tar.gz").name == "document_1.tar.gz"
+
+
+def test_deduplicate_filename_has_attempt_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(session_routes, "MAX_PATH_SUFFIX_ATTEMPTS", 1)
+    (tmp_path / "report.txt").write_text("base", encoding="utf-8")
+    (tmp_path / "report_1.txt").write_text("conflict", encoding="utf-8")
+
+    with pytest.raises(session_routes.HTTPException) as exc_info:
+        _deduplicate_filename(tmp_path, "report.txt")
+
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail == "Too many conflicting files"
+
+
+def test_normalize_upload_relative_path_rejects_traversal_and_absolute_paths() -> None:
+    assert _normalize_upload_relative_path("folder\\nested\\file.txt") == (
+        "folder/nested/file.txt",
+        Path("folder") / "nested" / "file.txt",
+    )
+    assert _normalize_upload_relative_path("../escape.txt") is None
+    assert _normalize_upload_relative_path("folder/../escape.txt") is None
+    assert _normalize_upload_relative_path("/absolute/file.txt") is None
+    assert _normalize_upload_relative_path("C:/absolute/file.txt") is None
+
+
+def test_upload_deduplicates_existing_filename_and_returns_actual_name(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    session_id, sandbox = _create_session()
+    (sandbox / "note.txt").write_text("original", encoding="utf-8")
+
+    response = client.post(
+        f"/api/sessions/{session_id}/upload/.",
+        headers=_auth(),
+        files=[("files", ("note.txt", b"new content", "text/plain"))],
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"uploaded": ["note_1.txt"], "failed": []}
+    assert (sandbox / "note.txt").read_text(encoding="utf-8") == "original"
+    assert (sandbox / "note_1.txt").read_text(encoding="utf-8") == "new content"
+
+
+def test_upload_folder_paths_preserve_relative_paths_and_reject_traversal(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    session_id, sandbox = _create_session()
+
+    response = client.post(
+        f"/api/sessions/{session_id}/upload/docs",
+        headers=_auth(),
+        data={"paths": json.dumps(["team/report.txt", "../escape.txt"])},
+        files=[
+            ("files", ("report.txt", b"quarterly report", "text/plain")),
+            ("files", ("escape.txt", b"nope", "text/plain")),
+        ],
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"uploaded": ["team/report.txt"], "failed": ["../escape.txt"]}
+    assert (sandbox / "docs" / "team" / "report.txt").read_text(encoding="utf-8") == "quarterly report"
+    assert not (sandbox / "escape.txt").exists()
+
+
+def test_copy_rename_and_delete_file_routes(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    session_id, sandbox = _create_session()
+    source = sandbox / "report.txt"
+    source.write_text("report body", encoding="utf-8")
+    empty_dir = sandbox / "empty-dir"
+    empty_dir.mkdir()
+
+    copy_response = client.post(
+        f"/api/sessions/{session_id}/files/report.txt/copy",
+        headers=_auth(),
+    )
+    assert copy_response.status_code == 200
+    assert copy_response.json() == {"path": "report_copy.txt"}
+    assert (sandbox / "report_copy.txt").read_text(encoding="utf-8") == "report body"
+
+    rename_response = client.post(
+        f"/api/sessions/{session_id}/files/report.txt/rename",
+        headers=_auth(),
+        json={"new_name": "report-final.txt"},
+    )
+    assert rename_response.status_code == 200
+    assert rename_response.json() == {"path": "report-final.txt"}
+    assert not source.exists()
+    assert (sandbox / "report-final.txt").read_text(encoding="utf-8") == "report body"
+
+    delete_file_response = client.delete(
+        f"/api/sessions/{session_id}/files/report_copy.txt",
+        headers=_auth(),
+    )
+    assert delete_file_response.status_code == 200
+    assert not (sandbox / "report_copy.txt").exists()
+
+    delete_dir_response = client.delete(
+        f"/api/sessions/{session_id}/files/empty-dir",
+        headers=_auth(),
+    )
+    assert delete_dir_response.status_code == 200
+    assert not empty_dir.exists()
+
+
+def test_delete_non_empty_directory_succeeds(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    session_id, sandbox = _create_session()
+    target_dir = sandbox / "docs"
+    target_dir.mkdir()
+    (target_dir / "readme.md").write_text("hi", encoding="utf-8")
+
+    response = client.delete(
+        f"/api/sessions/{session_id}/files/docs",
+        headers=_auth(),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["deleted"] is True
+    assert not target_dir.exists()
+
+
+def test_delete_symlink_only_removes_link_not_target(tmp_path: Path) -> None:
+    if not hasattr(os, "symlink"):
+        pytest.skip("symlink not supported on this platform")
+
+    client = _make_client(tmp_path)
+    session_id, sandbox = _create_session()
+    outside_dir = tmp_path / "outside"
+    outside_dir.mkdir()
+    (outside_dir / "keep.txt").write_text("keep", encoding="utf-8")
+    os.symlink(outside_dir, sandbox / "linked-dir", target_is_directory=True)
+
+    response = client.delete(
+        f"/api/sessions/{session_id}/files/linked-dir",
+        headers=_auth(),
+    )
+
+    assert response.status_code == 200
+    assert not (sandbox / "linked-dir").exists()
+    assert (outside_dir / "keep.txt").read_text(encoding="utf-8") == "keep"
+
+
+def test_copy_rejects_symbolic_link_source(tmp_path: Path) -> None:
+    if not hasattr(os, "symlink"):
+        pytest.skip("symlink not supported on this platform")
+
+    client = _make_client(tmp_path)
+    session_id, sandbox = _create_session()
+    outside_file = tmp_path / "outside.txt"
+    outside_file.write_text("outside", encoding="utf-8")
+    os.symlink(outside_file, sandbox / "linked.txt")
+
+    response = client.post(
+        f"/api/sessions/{session_id}/files/linked.txt/copy",
+        headers=_auth(),
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Symbolic links are not supported"
+    assert not (sandbox / "linked_copy.txt").exists()
+
+
+def test_download_dir_returns_zip_archive(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    session_id, sandbox = _create_session()
+    target_dir = sandbox / "docs"
+    (target_dir / "nested").mkdir(parents=True)
+    (target_dir / "readme.md").write_text("# hello", encoding="utf-8")
+    (target_dir / "nested" / "notes.txt").write_text("notes", encoding="utf-8")
+
+    response = client.get(
+        f"/api/sessions/{session_id}/download-dir/docs",
+        headers=_auth(),
+    )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/zip"
+    archive = zipfile.ZipFile(io.BytesIO(response.content))
+    assert sorted(archive.namelist()) == ["nested/notes.txt", "readme.md"]
+    assert archive.read("nested/notes.txt").decode("utf-8") == "notes"
+
+
+def test_download_dir_rejects_symbolic_links(tmp_path: Path) -> None:
+    if not hasattr(os, "symlink"):
+        pytest.skip("symlink not supported on this platform")
+
+    client = _make_client(tmp_path)
+    session_id, sandbox = _create_session()
+    target_dir = sandbox / "docs"
+    target_dir.mkdir()
+    outside_file = tmp_path / "outside.txt"
+    outside_file.write_text("outside", encoding="utf-8")
+    os.symlink(outside_file, target_dir / "linked.txt")
+
+    response = client.get(
+        f"/api/sessions/{session_id}/download-dir/docs",
+        headers=_auth(),
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Symbolic links are not supported"
+
+
+def test_rename_validates_name_and_conflicts(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    session_id, sandbox = _create_session()
+    (sandbox / "a.txt").write_text("a", encoding="utf-8")
+    (sandbox / "b.txt").write_text("b", encoding="utf-8")
+
+    invalid_response = client.post(
+        f"/api/sessions/{session_id}/files/a.txt/rename",
+        headers=_auth(),
+        json={"new_name": "../oops.txt"},
+    )
+    assert invalid_response.status_code == 400
+    assert invalid_response.json()["detail"] == "Invalid new name"
+
+    conflict_response = client.post(
+        f"/api/sessions/{session_id}/files/a.txt/rename",
+        headers=_auth(),
+        json={"new_name": "b.txt"},
+    )
+    assert conflict_response.status_code == 409
+    assert conflict_response.json()["detail"] == "Target already exists"
