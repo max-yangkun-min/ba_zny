@@ -236,11 +236,7 @@ jobs:
               raw_log=$(git log --pretty=format:"• %s" "${current_tag}" --no-merges -20)
             fi
 
-            changelog_escaped=$(printf '%s\n%s' "$changelog_title" "$raw_log" | python3 -c "
-import sys, json
-text = sys.stdin.read().rstrip('\n')
-print(json.dumps(text)[1:-1])
-")
+            changelog_escaped=$(printf '%s\n%s' "$changelog_title" "$raw_log" | python3 -c "import sys,json;print(json.dumps(sys.stdin.read().rstrip('\n'))[1:-1])")
             changelog_json=",{\"tag\":\"hr\"},{\"tag\":\"div\",\"text\":{\"tag\":\"lark_md\",\"content\":\"${changelog_escaped}\"}}"
           fi
 
