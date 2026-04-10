@@ -1,7 +1,14 @@
 #!/bin/bash
-# PreToolUse hook: 阻止 Claude 直接修改源代码文件
-# 允许：docs/specs/ 目录下的文档、*.md 文件、tasks.md/requirements.md/design.md 等
+# PreToolUse hook: 阻止 Claude 直接修改源代码文件（小改动模式除外）
+# 允许：docs/specs/ 目录下的文档、小改动模式下的所有文件
 # 阻止：所有其他文件的 Write/Edit 操作
+
+SKILL_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+# 小改动模式：允许 Claude 直接编辑所有文件
+if [ -f "$SKILL_DIR/.small-mode" ]; then
+  exit 0
+fi
 
 FILE_PATH=$(cat | jq -r '.tool_input.file_path // empty')
 
