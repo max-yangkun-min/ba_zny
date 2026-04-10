@@ -69,12 +69,19 @@ export function StageCard({ step, stepIndex, sessionId }: StageCardProps) {
     })),
   })
 
-  // Revoke blob URLs on unmount to prevent memory leaks
-  const blobUrlsRef = useRef<string[]>([])
-  blobUrlsRef.current = imageQueries.map((q) => q.data).filter((url): url is string => !!url)
+  // Revoke superseded and orphaned blob URLs to prevent memory leaks
+  const urlMapRef = useRef(new Map<string, string>())
+  for (let i = 0; i < imageQueries.length; i++) {
+    const url = imageQueries[i].data
+    const key = figureFiles[i]?.path ?? String(i)
+    const prev = urlMapRef.current.get(key)
+    if (prev && url && prev !== url) URL.revokeObjectURL(prev)
+    if (url) urlMapRef.current.set(key, url)
+  }
   useEffect(() => {
+    const urls = urlMapRef.current
     return () => {
-      for (const url of blobUrlsRef.current) URL.revokeObjectURL(url)
+      for (const url of urls.values()) URL.revokeObjectURL(url)
     }
   }, [])
 
