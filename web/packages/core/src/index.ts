@@ -29,16 +29,29 @@ export {
 export { useChat } from "./hooks/use-chat"
 export { useBackgroundTasks } from "./hooks/use-background-tasks"
 export { useCheckSkillFile } from "./hooks/use-check-skill-file"
+export { useGlobalSkillStats } from "./hooks/use-global-skill-stats"
 export { useSession } from "./hooks/use-session"
 export { useSkills } from "./hooks/use-skills"
 export { useAgents, useDataSources, useKnowledgeBases, useToolProviders } from "./hooks/use-registry"
 // Utilities
 export { cn } from "./lib/utils"
-export { buildMessageContent, groupMessagesByLoop, getTextContent } from "./lib/chat"
+export {
+  buildMessageContent,
+  getTextContent,
+  groupMessagesByLoop,
+  transformSlashCommand,
+} from "./lib/chat"
 export { normalizeCodeLanguage, useHighlightedCodeHtml } from "./lib/code-highlight"
 export { MarkdownContent } from "./components/markdown/MarkdownContent"
 export { CardCodeBlock } from "./components/card/CardCodeBlock"
 export { ChatInput, ChatView, MessageList, SkillStatusBar } from "./components/chat"
+export { SkillCompletionMenu } from "./components/chat/SkillCompletionMenu"
+export type { SkillCompletionMenuRef } from "./components/chat/SkillCompletionMenu"
+export {
+  SkillMention,
+  skillMentionSuggestionKey,
+} from "./components/chat/extensions/skill-mention"
+export type { SkillSuggestionItem } from "./components/chat/extensions/skill-mention"
 export type { BackgroundTask } from "./schemas/background"
 export type {
   ChatEnd,

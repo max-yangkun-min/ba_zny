@@ -1,4 +1,4 @@
-import type { MessageContent } from "@agent/core"
+import { type MessageContent, useGlobalSkillStats } from "@agent/core"
 import { useState } from "react"
 import { GreetingHeader } from "./GreetingHeader"
 import { HomeInput } from "./HomeInput"
@@ -10,11 +10,31 @@ interface HomeContentProps {
 
 export function HomeContent({ onSendMessage }: HomeContentProps) {
   const [draft, setDraft] = useState("")
+  const { data: stats, loading, error } = useGlobalSkillStats()
+
+  const skillStoreStatus = loading
+    ? {
+        dotClass: "bg-[hsl(var(--muted-foreground))]",
+        text: "技能商店连接中...",
+      }
+    : error || !stats.remote_connected
+      ? {
+          dotClass: "bg-[hsl(var(--muted-foreground))]",
+          text: "技能商店不可用",
+        }
+      : {
+          dotClass: "bg-emerald-500",
+          text: `技能商店 ${stats.remote_skill_count} 个可用`,
+        }
 
   return (
     <div className="flex w-full max-w-[680px] flex-col gap-10">
       <GreetingHeader />
       <HomeInput value={draft} onValueChange={setDraft} onSend={onSendMessage} />
+      <div className="flex items-center justify-center gap-1.5 text-[11px] text-[#71717A]">
+        <span className={`inline-block h-1.5 w-1.5 rounded-full ${skillStoreStatus.dotClass}`} />
+        <span className="font-mono">{skillStoreStatus.text}</span>
+      </div>
       <QuickScenarioCards onSelectScenario={setDraft} />
     </div>
   )

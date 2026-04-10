@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from blade_agent.server.deps import get_current_user_id, get_engine
 
 router = APIRouter(prefix="/api/skills", tags=["skills"])
+skill_store_router = APIRouter(prefix="/api/skill-store", tags=["skills"])
 
 
 @router.get("")
@@ -25,6 +26,16 @@ def search_skills(
     engine = get_engine()
     results = engine.search_skills(q, top_k=limit)
     return {"results": results}
+
+
+@skill_store_router.get("/stats")
+def get_global_skill_stats(user_id: str = Depends(get_current_user_id)):
+    engine = get_engine()
+    remote_connected, remote_skill_count = engine._skill_registry.check_remote()
+    return {
+        "remote_connected": remote_connected,
+        "remote_skill_count": remote_skill_count,
+    }
 
 
 @router.get("/{skill_id:path}")

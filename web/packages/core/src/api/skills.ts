@@ -1,6 +1,11 @@
 import type { SkillDetail, SkillSearchResult, SkillStats, SkillSummary } from "../schemas/skill"
 import { apiFetch } from "./client"
 
+export interface GlobalSkillStats {
+  remote_connected: boolean
+  remote_skill_count: number
+}
+
 export async function listSkills(init?: RequestInit): Promise<SkillSummary[]> {
   return apiFetch("/api/skills", init)
 }
@@ -27,6 +32,10 @@ export async function searchSkills(
 
 export async function getSkillStats(sessionId: string, init?: RequestInit): Promise<SkillStats> {
   return apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/skill-stats`, init)
+}
+
+export async function getGlobalSkillStats(init?: RequestInit): Promise<GlobalSkillStats> {
+  return apiFetch("/api/skill-store/stats", init)
 }
 
 export async function getSkill(skillName: string, init?: RequestInit): Promise<SkillDetail> {
