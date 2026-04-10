@@ -1,13 +1,13 @@
-import { sessionsApi, useAuthStore } from "@agent/core"
+import { sessionsApi, useAuthStore, useUiStore } from "@agent/core"
 import { useInfiniteQuery } from "@tanstack/react-query"
 import {
   Loader2,
   LogOut,
   MessageCircle,
   MessageSquare,
-  PanelLeftClose,
+  Moon,
+  Sun,
   WandSparkles,
-  Zap,
 } from "lucide-react"
 import { useEffect, useState } from "react"
 import { useInView } from "react-intersection-observer"
@@ -22,6 +22,8 @@ function getSessionLabel(intent: string | null | undefined, sessionId: string) {
 
 export function HomeSidebar() {
   const user = useAuthStore((state) => state.user)
+  const theme = useUiStore((state) => state.theme)
+  const setTheme = useUiStore((state) => state.setTheme)
   const [location, navigate] = useLocation()
   const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null)
   const { ref: loadMoreRef, inView } = useInView({
@@ -57,25 +59,29 @@ export function HomeSidebar() {
   const sessions = data?.pages.flatMap((page) => page.items) ?? []
 
   return (
-    <aside className="flex h-full w-[240px] shrink-0 flex-col border-r border-[#1F1F1F] bg-[#1A1A1A] px-4 py-5">
+    <aside className="flex h-full w-[240px] shrink-0 flex-col border-r border-sidebar-border bg-sidebar-bg px-4 py-5">
       <div className="flex items-center justify-between pb-4">
-        <Link href="/chat" className="flex items-center gap-2.5 text-white">
-          <Zap size={22} className="text-[#A855F7]" aria-hidden="true" />
-          <span className="text-lg font-semibold tracking-tight">Blade</span>
+        <Link href="/chat" className="flex items-center gap-2.5">
+          <img src={theme === "dark" ? "/images/logo-dark.png" : "/images/logo.png"} alt="Blade AI" className="h-7" />
         </Link>
-        <span className="text-[#71717A]" aria-hidden="true">
-          <PanelLeftClose size={18} />
-        </span>
+        <button
+          type="button"
+          onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+          className="rounded-md p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
+          title={theme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
+        >
+          {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
+        </button>
       </div>
 
-      <nav className="border-t border-[#1F1F1F] pt-3">
+      <nav className="border-t border-sidebar-border pt-3">
         <div className="space-y-0.5">
           <Link
             href="/chat"
             className={`flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm transition-colors ${
               location === "/chat"
-                ? "bg-[#252525] text-white"
-                : "text-[#A1A1AA] hover:bg-[#202020] hover:text-white"
+                ? "bg-sidebar-item-active text-[hsl(var(--foreground))]"
+                : "text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
             }`}
             aria-current={location === "/chat" ? "page" : undefined}
           >
@@ -87,8 +93,8 @@ export function HomeSidebar() {
             href="/studio/skill-editor"
             className={`flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm transition-colors ${
               location === "/studio/skill-editor"
-                ? "bg-[#252525] text-white"
-                : "text-[#A1A1AA] hover:bg-[#202020] hover:text-white"
+                ? "bg-sidebar-item-active text-[hsl(var(--foreground))]"
+                : "text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
             }`}
             aria-current={location === "/studio/skill-editor" ? "page" : undefined}
           >
@@ -99,7 +105,7 @@ export function HomeSidebar() {
       </nav>
 
       <section className="flex min-h-0 flex-1 flex-col pt-6">
-        <div className="px-1 text-[12px] font-semibold tracking-[0.04em] text-[#71717A]">历史记录</div>
+        <div className="px-1 text-[12px] font-semibold tracking-[0.04em] text-[hsl(var(--muted-foreground))]">历史记录</div>
 
         <div ref={setScrollRoot} className="mt-2 min-h-0 flex-1 overflow-y-auto pr-1">
           {isPending ? (
@@ -110,13 +116,13 @@ export function HomeSidebar() {
                   className="flex items-center gap-2 rounded-md px-2 py-2 animate-pulse"
                   aria-hidden="true"
                 >
-                  <div className="h-4 w-4 shrink-0 rounded-full bg-[#252525]" />
-                  <div className="h-3 flex-1 rounded bg-[#252525]" />
+                  <div className="h-4 w-4 shrink-0 rounded-full bg-sidebar-item-active" />
+                  <div className="h-3 flex-1 rounded bg-sidebar-item-active" />
                 </div>
               ))}
             </div>
           ) : isError ? (
-            <div className="px-2 py-2 text-[13px] text-[#71717A]">历史记录加载失败</div>
+            <div className="px-2 py-2 text-[13px] text-[hsl(var(--muted-foreground))]">历史记录加载失败</div>
           ) : sessions.length > 0 ? (
             <div className="space-y-1">
               {sessions.map((session) => {
@@ -126,28 +132,28 @@ export function HomeSidebar() {
                   key={session.id}
                   type="button"
                   onClick={() => void navigate(`/chat/${session.id}`)}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-[#A1A1AA] transition-colors hover:bg-[#202020] hover:text-white"
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-[hsl(var(--muted-foreground))] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
                   title={label}
                 >
-                  <MessageCircle size={14} className="shrink-0 text-[#71717A]" aria-hidden="true" />
+                  <MessageCircle size={14} className="shrink-0 text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
                   <span className="min-w-0 truncate text-[13px]">{label}</span>
                 </button>
               )
               })}
               {hasNextPage ? <div ref={loadMoreRef} className="h-1" aria-hidden="true" /> : null}
               {isFetchingNextPage ? (
-                <div className="flex items-center justify-center py-3 text-[#71717A]">
+                <div className="flex items-center justify-center py-3 text-[hsl(var(--muted-foreground))]">
                   <Loader2 size={14} className="animate-spin" />
                 </div>
               ) : null}
             </div>
           ) : (
-            <div className="px-2 py-2 text-[13px] text-[#71717A]">暂无历史会话</div>
+            <div className="px-2 py-2 text-[13px] text-[hsl(var(--muted-foreground))]">暂无历史会话</div>
           )}
         </div>
       </section>
 
-      <div className="rounded-lg bg-[#252525] px-3 py-2">
+      <div className="rounded-lg bg-sidebar-item-active px-3 py-2">
         <div className="flex items-center gap-2.5">
           {user?.avatar_url ? (
             <img
@@ -157,15 +163,15 @@ export function HomeSidebar() {
               referrerPolicy="no-referrer"
             />
           ) : (
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#A855F7] text-xs font-semibold text-white">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-semibold text-primary-foreground">
               {userInitial}
             </div>
           )}
-          <div className="min-w-0 flex-1 truncate text-[13px] font-medium text-white">{username}</div>
+          <div className="min-w-0 flex-1 truncate text-[13px] font-medium text-[hsl(var(--foreground))]">{username}</div>
           <button
             type="button"
             onClick={() => useAuthStore.getState().logout()}
-            className="shrink-0 rounded-md p-1.5 text-[#71717A] transition-colors hover:bg-[#303030] hover:text-white"
+            className="shrink-0 rounded-md p-1.5 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
             title="退出登录"
           >
             <LogOut size={14} />

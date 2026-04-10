@@ -33,7 +33,7 @@ export function SkillStatusBar({ sessionId }: { sessionId: string }) {
   return (
     <div className="bg-[hsl(var(--background))] px-5 pt-2">
       <div className="mx-auto max-w-3xl">
-        <div className="flex flex-wrap items-center gap-2 text-[10px] text-[#4B5563]">
+        <div className="flex flex-wrap items-center gap-2 text-[10px] text-[hsl(var(--muted-foreground))]">
           {items.map((item, index) => (
             <div key={item.key} className="flex items-center gap-2">
               {index > 0 && <span className="text-[hsl(var(--border))]">·</span>}

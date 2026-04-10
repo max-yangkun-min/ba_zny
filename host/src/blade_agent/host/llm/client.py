@@ -287,6 +287,16 @@ class OpenAICompatLLMClient(LLMClientProtocol):
                 "LLM returned empty content and no tool_calls. model=%s",
                 profile.model,
             )
+            for msg in prepared_messages[-2:]:
+                logger.warning(
+                    "  recent message: role=%s content=%s",
+                    msg.get("role"),
+                    (str(msg.get("content", ""))[:200] or "(empty)"),
+                )
+            raise RuntimeError(
+                f"模型 {profile.model} 返回了空响应（无文本内容也无工具调用），"
+                "请稍后重试或检查当前对话是否触发了模型的安全过滤。"
+            )
 
         message = ChatCompletionMessage(role="assistant", content=full_content or None)
         result: dict[str, Any] = message.model_dump(exclude_none=True)

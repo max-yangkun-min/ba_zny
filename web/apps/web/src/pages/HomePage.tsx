@@ -33,9 +33,9 @@ export function HomePage() {
   }
 
   return (
-    <div className="flex h-screen w-full overflow-hidden bg-[#0A0A0A] text-white">
+    <div className="flex h-screen w-full overflow-hidden bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
       <HomeSidebar />
-      <main className="flex min-w-0 flex-1 items-center justify-center bg-[#0A0A0A] px-6 py-10">
+      <main className="flex min-w-0 flex-1 items-center justify-center bg-[hsl(var(--background))] px-6 py-10">
         <HomeContent onSendMessage={handleSend} />
       </main>
     </div>

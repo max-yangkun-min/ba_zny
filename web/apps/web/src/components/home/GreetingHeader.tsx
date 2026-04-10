@@ -20,8 +20,8 @@ export function GreetingHeader() {
     <header className="flex w-full flex-col items-center gap-4 text-center">
       <Zap size={48} className="text-[#A855F7]" aria-hidden="true" />
       <div className="space-y-3">
-        <h1 className="text-[28px] font-semibold tracking-tight text-white">{greetingMessage}</h1>
-        <p className="text-sm text-[#71717A]">选择下方场景快速开始，或直接描述你的需求</p>
+        <h1 className="text-[28px] font-semibold tracking-tight text-[hsl(var(--foreground))]">{greetingMessage}</h1>
+        <p className="text-sm text-[hsl(var(--muted-foreground))]">选择下方场景快速开始，或直接描述你的需求</p>
       </div>
     </header>
   )

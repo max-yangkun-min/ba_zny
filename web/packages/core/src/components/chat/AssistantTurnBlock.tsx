@@ -270,7 +270,7 @@ function ToolSummaryRow({
       onClick={onToggle}
       className={cn(
         "flex w-full flex-wrap items-center gap-2 px-4 py-2 text-left text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-white/3",
-        "border-l-emerald-500",
+        "border-l-[hsl(var(--primary))]",
         indentClass,
       )}
     >
@@ -283,7 +283,7 @@ function ToolSummaryRow({
             "inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-[10px]",
             tag.tone === "blue"
               ? "border-blue-500/30 bg-blue-500/10 text-blue-200"
-              : "border-emerald-500/25 bg-emerald-500/10 text-emerald-200",
+              : "border-[hsl(var(--primary)/0.25)] bg-[hsl(var(--primary)/0.1)] text-[hsl(var(--primary))]",
           )}
         >
           {tag.label}

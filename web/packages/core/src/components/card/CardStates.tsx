@@ -5,14 +5,14 @@ interface CardStateProps {
 
 export function CardLoadingState({ content }: CardStateProps) {
   return (
-    <div className="my-4 rounded-md border border-emerald-500/20 bg-emerald-500/5 p-4">
+    <div className="my-4 rounded-md border border-[hsl(var(--primary)/0.2)] bg-[hsl(var(--primary)/0.05)] p-4">
       <div className="mb-2 flex items-center gap-2">
-        <div className="h-4 w-4 animate-spin rounded-full border-2 border-emerald-400 border-t-transparent" />
-        <p className="text-sm text-emerald-400">正在加载卡片数据...</p>
+        <div className="h-4 w-4 animate-spin rounded-full border-2 border-[hsl(var(--primary))] border-t-transparent" />
+        <p className="text-sm text-[hsl(var(--primary))]">正在加载卡片数据...</p>
       </div>
       <details className="mt-2">
-        <summary className="cursor-pointer text-xs text-emerald-400/70">查看接收中的数据</summary>
-        <pre className="mt-1 whitespace-pre-wrap rounded bg-emerald-500/10 p-2 font-mono text-xs text-emerald-400/80">
+        <summary className="cursor-pointer text-xs text-[hsl(var(--primary)/0.7)]">查看接收中的数据</summary>
+        <pre className="mt-1 whitespace-pre-wrap rounded bg-[hsl(var(--primary)/0.1)] p-2 font-mono text-xs text-[hsl(var(--primary)/0.8)]">
           {content}
         </pre>
       </details>

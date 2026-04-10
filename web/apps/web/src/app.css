@@ -27,10 +27,96 @@
   --sidebar: 222 20% 8%;
   --sidebar-foreground: 210 18% 88%;
 
+  --sidebar-bg: 222 20% 8%;
+  --sidebar-border: 222 12% 14%;
+  --sidebar-item-hover: 222 16% 13%;
+  --sidebar-item-active: 222 16% 15%;
+
   /* Message bubble colors */
   --user-msg-bg: 38 22% 12%;
   --user-msg-fg: 38 65% 80%;
   --user-msg-border: 38 30% 19%;
+
+  /* Header */
+  --header-bg: 0 0% 0%;
+}
+
+[data-theme="light"] {
+  --background: 0 0% 100%;
+  --foreground: 0 0% 27%;
+  --card: 0 0% 100%;
+  --card-foreground: 0 0% 27%;
+  --primary: 223 100% 54%;
+  --primary-foreground: 0 0% 100%;
+  --secondary: 220 100% 96%;
+  --secondary-foreground: 220 40% 30%;
+  --muted: 220 40% 95%;
+  --muted-foreground: 0 0% 50%;
+  --accent: 220 100% 92%;
+  --accent-foreground: 0 0% 27%;
+  --destructive: 0 100% 50%;
+  --destructive-foreground: 0 0% 100%;
+  --border: 220 20% 90%;
+  --input: 220 20% 96%;
+  --ring: 223 100% 54%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 0 0% 27%;
+  --sidebar: 220 20% 97%;
+  --sidebar-foreground: 0 0% 27%;
+  --sidebar-bg: 220 20% 97%;
+  --sidebar-border: 220 20% 90%;
+  --sidebar-item-hover: 220 20% 93%;
+  --sidebar-item-active: 220 20% 90%;
+  --user-msg-bg: 220 20% 94%;
+  --user-msg-fg: 220 30% 30%;
+  --user-msg-border: 220 15% 85%;
+  --header-bg: 0 0% 100%;
+}
+
+[data-theme="light"] * {
+  scrollbar-color: hsl(220 8% 72% / 0.6) hsl(220 14% 92% / 0.3);
+}
+
+[data-theme="light"] ::-webkit-scrollbar-track {
+  background: hsl(220 14% 92% / 0.3);
+}
+
+[data-theme="light"] ::-webkit-scrollbar-thumb {
+  background: hsl(220 8% 72% / 0.6);
+}
+
+[data-theme="light"] ::-webkit-scrollbar-thumb:hover {
+  background: hsl(220 8% 58% / 0.8);
+}
+
+[data-theme="light"] .prose-invert {
+  --tw-prose-body: hsl(var(--foreground));
+  --tw-prose-headings: hsl(var(--foreground));
+  --tw-prose-links: hsl(var(--primary));
+  --tw-prose-bold: hsl(var(--foreground));
+  --tw-prose-code: hsl(var(--primary));
+  --tw-prose-pre-bg: hsl(var(--muted));
+  --tw-prose-pre-code: hsl(var(--foreground));
+  --tw-prose-quotes: hsl(var(--muted-foreground));
+  --tw-prose-counters: hsl(var(--muted-foreground));
+  --tw-prose-bullets: hsl(var(--muted-foreground));
+}
+
+[data-theme="light"] .prose pre {
+  background: hsl(var(--muted));
+}
+
+[data-theme="light"] .prose code {
+  color: hsl(var(--primary));
+}
+
+/* light mode: override hardcoded dark backgrounds */
+[data-theme="light"] .bg-\[\#0D0D12\] {
+  background-color: hsl(220 20% 96%);
+}
+
+[data-theme="light"] .bg-black\/30 {
+  background-color: hsl(220 14% 92%);
 }
 
 .studio {
@@ -65,6 +151,11 @@
   --color-ring: hsl(var(--ring));
   --color-sidebar: hsl(var(--sidebar));
   --color-sidebar-foreground: hsl(var(--sidebar-foreground));
+  --color-sidebar-bg: hsl(var(--sidebar-bg));
+  --color-sidebar-border: hsl(var(--sidebar-border));
+  --color-sidebar-item-hover: hsl(var(--sidebar-item-hover));
+  --color-sidebar-item-active: hsl(var(--sidebar-item-active));
+  --color-header-bg: hsl(var(--header-bg));
   --radius-sm: calc(var(--radius) - 0.125rem);
   --radius-md: var(--radius);
   --radius-lg: calc(var(--radius) + 0.125rem);

@@ -59,7 +59,7 @@ function CodeBlockPre({ children, node: _node, ...props }: PreProps) {
             className={cn(
               "flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition-colors",
               copied
-                ? "text-emerald-400"
+                ? "text-[hsl(var(--primary))]"
                 : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))]",
             )}
           >

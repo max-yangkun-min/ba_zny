@@ -72,7 +72,7 @@ export function PlanSummaryCard({
                   className={cn(
                     "rounded-full px-2.5 py-1",
                     summaryState.kind === "complete" &&
-                      "bg-emerald-500/12 text-emerald-300 dark:text-emerald-200",
+                      "bg-[hsl(var(--primary)/0.12)] text-[hsl(var(--primary))]",
                     summaryState.kind === "failed" &&
                       "bg-[hsl(var(--destructive)/0.12)] text-[hsl(var(--destructive))]",
                     summaryState.kind === "interrupted" && "bg-orange-500/12 text-orange-300",

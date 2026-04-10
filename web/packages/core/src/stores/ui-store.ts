@@ -1,5 +1,34 @@
 import { create } from "zustand"
 
+type ThemeValue = "light" | "dark" | "system"
+
+const isBrowser = typeof window !== "undefined" && typeof document !== "undefined"
+
+function resolveEffectiveTheme(theme: ThemeValue): "light" | "dark" {
+  if (theme !== "system") return theme
+  return isBrowser && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"
+}
+
+function applyTheme(theme: ThemeValue) {
+  if (!isBrowser) return
+  const effective = resolveEffectiveTheme(theme)
+  document.documentElement.setAttribute("data-theme", effective)
+}
+
+// Initialize theme from localStorage before store creation
+const storedTheme = isBrowser
+  ? (localStorage.getItem("blade-theme") as ThemeValue | null) ?? "dark"
+  : "dark"
+applyTheme(storedTheme)
+
+// Listen for system preference changes
+if (isBrowser) {
+  window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+    const current = useUiStore?.getState?.()?.theme
+    if (current === "system") applyTheme("system")
+  })
+}
+
 export interface PreviewTarget {
   type: "file" | "markdown" | "image" | "url" | "html" | "diff" | "pdf" | "docx" | "card" | "excel"
   content: string
@@ -22,7 +51,7 @@ interface UiState {
   artifacts: PreviewTarget[]
   /** Index of the active tab (-1 if none) */
   activeArtifactIndex: number
-  theme: "light" | "dark" | "system"
+  theme: ThemeValue
 
   setLeftPanelSize: (size: number) => void
   setRightPanelSize: (size: number) => void
@@ -40,7 +69,7 @@ interface UiState {
   clearArtifacts: () => void
   /** Legacy single-target setter for backwards compat */
   setPreviewTarget: (target: PreviewTarget | null) => void
-  setTheme: (theme: "light" | "dark" | "system") => void
+  setTheme: (theme: ThemeValue) => void
 }
 
 export const useUiStore = create<UiState>()((set) => ({
@@ -51,7 +80,7 @@ export const useUiStore = create<UiState>()((set) => ({
   activeRightTab: "situation",
   artifacts: [],
   activeArtifactIndex: -1,
-  theme: "system",
+  theme: storedTheme,
 
   setLeftPanelSize: (size) => set({ leftPanelSize: size }),
   setRightPanelSize: (size) => set({ rightPanelSize: size }),
@@ -115,5 +144,9 @@ export const useUiStore = create<UiState>()((set) => ({
       }
     }),
 
-  setTheme: (theme: "light" | "dark" | "system") => set({ theme }),
+  setTheme: (theme: ThemeValue) => {
+    localStorage.setItem("blade-theme", theme)
+    applyTheme(theme)
+    set({ theme })
+  },
 }))

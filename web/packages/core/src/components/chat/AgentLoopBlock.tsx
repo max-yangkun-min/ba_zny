@@ -188,7 +188,7 @@ export function AgentLoopBlock({ toolCall, sessionId }: Props) {
                 completedToolLabels.map((label, i) => (
                   <span
                     key={`${i}-${label}`}
-                    className="inline-flex items-center rounded-md border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-[10px] text-emerald-200"
+                    className="inline-flex items-center rounded-md border border-[hsl(var(--primary)/0.25)] bg-[hsl(var(--primary)/0.1)] px-2 py-0.5 text-[10px] text-[hsl(var(--primary))]"
                   >
                     {label}
                   </span>
@@ -344,9 +344,9 @@ function getLoopCardStyles(status: LoopStatus) {
   }
 
   return {
-    borderClass: "border-l-emerald-500",
-    headerClass: "bg-emerald-500/5",
-    iconClass: "text-emerald-500",
+    borderClass: "border-l-[hsl(var(--primary))]",
+    headerClass: "bg-[hsl(var(--primary)/0.05)]",
+    iconClass: "text-[hsl(var(--primary))]",
   }
 }
 

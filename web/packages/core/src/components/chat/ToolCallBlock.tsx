@@ -122,7 +122,7 @@ export function ToolCallBlock({
         ? "border-l-amber-400"
         : tone === "blue"
           ? "border-l-blue-500"
-          : "border-l-emerald-500"
+          : "border-l-[hsl(var(--primary))]"
 
   const statusIcon =
     toolCall.status === "pending" ? (
@@ -140,7 +140,7 @@ export function ToolCallBlock({
         ? "text-amber-300"
         : tone === "blue"
           ? "text-blue-300"
-          : "text-emerald-300"
+          : "text-[hsl(var(--primary))]"
 
   return (
     <div className={cn(indentClass, "text-xs")}>
@@ -172,11 +172,11 @@ export function ToolCallBlock({
         )}
       </div>
       {expanded && (
-        <div className="ml-4 mt-1 rounded-xl bg-[#0D0D12] px-3 py-3">
+        <div className="ml-4 mt-1 rounded-xl bg-[hsl(var(--card))] px-3 py-3">
           <div className="mb-1 text-[10px] uppercase tracking-wider text-[hsl(var(--muted-foreground))]">
             参数
           </div>
-          <pre className="overflow-x-auto whitespace-pre-wrap rounded-md bg-black/30 p-2 font-mono text-[11px] text-[hsl(var(--foreground))]">
+          <pre className="overflow-x-auto whitespace-pre-wrap rounded-md bg-[hsl(var(--muted))] p-2 font-mono text-[11px] text-[hsl(var(--foreground))]">
             {formatArgs(toolCall.arguments)}
           </pre>
           {toolCall.result != null && (
@@ -189,7 +189,7 @@ export function ToolCallBlock({
                   "max-h-[400px] overflow-auto whitespace-pre-wrap rounded-md p-2 font-mono text-[11px]",
                   toolCall.status === "error"
                     ? "bg-[hsl(var(--destructive)/0.05)] text-[hsl(var(--destructive))]"
-                    : "bg-black/30 text-[hsl(var(--foreground))]",
+                    : "bg-[hsl(var(--muted))] text-[hsl(var(--foreground))]",
                 )}
               >
                 {toolCall.result}

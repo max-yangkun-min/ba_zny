@@ -27,10 +27,10 @@ export function TextAttachmentPills({ attachments }: TextAttachmentPillsProps) {
         return (
           <div
             key={att.name}
-            className="flex shrink-0 items-center gap-1.5 rounded-full border border-emerald-500/20 bg-emerald-950/40 px-2.5 py-1 text-[11px] text-emerald-200/80"
+            className="flex shrink-0 items-center gap-1.5 rounded-full border border-[hsl(var(--primary)/0.2)] bg-[hsl(var(--primary)/0.08)] px-2.5 py-1 text-[11px] text-[hsl(var(--primary)/0.8)]"
             title={att.name}
           >
-            <Icon size={12} className="shrink-0 text-emerald-400/60" />
+            <Icon size={12} className="shrink-0 text-[hsl(var(--primary)/0.6)]" />
             <span className="max-w-40 truncate">{att.name}</span>
           </div>
         )

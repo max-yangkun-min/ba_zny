@@ -36,7 +36,7 @@ function TabBar({
   setTab: (tab: ActiveRightTab) => void
 }) {
   return (
-    <div className="flex border-b border-[hsl(var(--border))] bg-black/40 px-3">
+    <div className="flex border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3">
       {tabs.map(([id, label]) => (
         <button
           key={id}
@@ -49,7 +49,7 @@ function TabBar({
           }`}
         >
           {label}
-          {tab === id && <span className="absolute inset-x-2 bottom-0 h-px bg-emerald-400" />}
+          {tab === id && <span className="absolute inset-x-2 bottom-0 h-px bg-[hsl(var(--primary))]" />}
         </button>
       ))}
     </div>

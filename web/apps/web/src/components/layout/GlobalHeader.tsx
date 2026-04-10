@@ -1,6 +1,6 @@
 import { useConfigStore } from "@/stores/config-store"
-import { useAuthStore, useSessionStore } from "@agent/core"
-import { Check, Copy, Lightbulb, LogOut, PenTool, Settings, Share2, X, Zap } from "lucide-react"
+import { useAuthStore, useSessionStore, useUiStore } from "@agent/core"
+import { Check, Copy, Lightbulb, LogOut, Moon, PenTool, Settings, Share2, Sun, X } from "lucide-react"
 import { useEffect, useState } from "react"
 import { Link } from "wouter"
 
@@ -21,6 +21,8 @@ export function GlobalHeader() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [backendUrlDraft, setBackendUrlDraft] = useState("")
   const [isSavingBackendUrl, setIsSavingBackendUrl] = useState(false)
+  const theme = useUiStore((state) => state.theme)
+  const setTheme = useUiStore((state) => state.setTheme)
   const [copied, setCopied] = useState(false)
 
   const title = session?.intent?.trim() || "Blade"
@@ -57,14 +59,13 @@ export function GlobalHeader() {
 
   return (
     <>
-      <header className="flex h-11 items-center justify-between border-b border-[hsl(var(--border))] bg-black px-5">
+      <header className="flex h-11 items-center justify-between border-b border-[hsl(var(--border))] bg-header-bg px-5">
         <div className="flex items-center gap-2.5">
           <Link
             href="/chat"
-            className="flex items-center gap-2 text-[hsl(var(--foreground))] transition-opacity hover:opacity-80"
+            className="flex items-center gap-1.5 transition-opacity hover:opacity-80"
           >
-            <Zap size={15} className="text-emerald-400" fill="currentColor" aria-hidden="true" />
-            <span className="font-mono text-sm font-semibold tracking-tight">Blade</span>
+            <img src={theme === "dark" ? "/images/logo-dark.png" : "/images/logo.png"} alt="Blade AI" className="h-6" />
           </Link>
         </div>
 
@@ -118,6 +119,14 @@ export function GlobalHeader() {
           <span className="font-mono text-[11px] text-[hsl(var(--foreground))]">
             {user?.username || "未登录"}
           </span>
+          <button
+            type="button"
+            onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+            className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+            title={theme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
+          >
+            {theme === "dark" ? <Sun size={12} /> : <Moon size={12} />}
+          </button>
           <Link
             href="/studio/skills"
             className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
@@ -220,7 +229,7 @@ export function GlobalHeader() {
                 type="button"
                 onClick={() => void handleSaveBackendUrl()}
                 disabled={configLoading || isSavingBackendUrl}
-                className="rounded-md bg-emerald-500 px-3 py-1.5 text-xs font-medium text-black transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
+                className="rounded-md bg-[hsl(var(--primary))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--primary-foreground))] transition-colors hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 保存
               </button>

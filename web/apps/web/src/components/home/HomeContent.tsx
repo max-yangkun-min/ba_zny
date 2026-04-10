@@ -31,7 +31,7 @@ export function HomeContent({ onSendMessage }: HomeContentProps) {
     <div className="flex w-full max-w-[680px] flex-col gap-10">
       <GreetingHeader />
       <HomeInput value={draft} onValueChange={setDraft} onSend={onSendMessage} />
-      <div className="flex items-center justify-center gap-1.5 text-[11px] text-[#71717A]">
+      <div className="flex items-center justify-center gap-1.5 text-[11px] text-[hsl(var(--muted-foreground))]">
         <span className={`inline-block h-1.5 w-1.5 rounded-full ${skillStoreStatus.dotClass}`} />
         <span className="font-mono">{skillStoreStatus.text}</span>
       </div>

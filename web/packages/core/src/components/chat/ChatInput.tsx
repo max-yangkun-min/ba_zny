@@ -871,11 +871,11 @@ export function ChatInput({
               dragging
                 ? isPlanning
                   ? "border-amber-400/60"
-                  : "border-emerald-400/60"
+                  : "border-[hsl(var(--primary)/0.6)]"
                 : isEditorFocused
                   ? isPlanning
                     ? "border-amber-400/60"
-                    : "border-emerald-400/60"
+                    : "border-[hsl(var(--primary)/0.6)]"
                   : isPlanning
                     ? "border-amber-400/30"
                     : "border-[hsl(var(--border))]"
@@ -899,7 +899,7 @@ export function ChatInput({
                           type="button"
                           onClick={() => removeAttachment(attachment.id)}
                           aria-label={`移除 ${attachment.name || "图片"}`}
-                          className="absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-black/70 text-white"
+                          className="absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-[hsl(var(--background)/0.85)] text-[hsl(var(--foreground))]"
                         >
                           <X size={12} />
                         </button>
@@ -1015,9 +1015,7 @@ export function ChatInput({
                     (!input.trim() && !hasValidAttachments && !hasRenderedAttachments)
                   }
                   aria-label="发送消息"
-                  className={`flex h-7 w-7 items-center justify-center rounded-lg text-black transition-opacity hover:opacity-80 disabled:opacity-25 ${
-                    isPlanning ? "bg-amber-400" : "bg-emerald-400"
-                  }`}
+                  className="flex h-7 w-7 items-center justify-center rounded-lg bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-80 disabled:opacity-25"
                 >
                   <Send size={13} />
                 </button>

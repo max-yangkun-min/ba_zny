@@ -113,8 +113,8 @@ interface EditorJSON {
 
 function ShortcutHint({ trigger, label }: { trigger: string; label: string }) {
   return (
-    <div className="flex items-center gap-1 text-[11px] text-[#71717A]">
-      <span className="rounded-[4px] bg-[#252525] px-1.5 py-0.5 leading-none text-[#71717A]">
+    <div className="flex items-center gap-1 text-[11px] text-[hsl(var(--muted-foreground))]">
+      <span className="rounded-[4px] bg-[hsl(var(--accent))] px-1.5 py-0.5 leading-none text-[hsl(var(--muted-foreground))]">
         {trigger}
       </span>
       <span>{label}</span>
@@ -421,7 +421,7 @@ export function HomeInput({ onSend, value, onValueChange }: HomeInputProps) {
       attributes: {
         "aria-label": "输入任务",
         class:
-          "min-h-[22px] max-h-[160px] w-full overflow-y-auto text-[15px] leading-[1.45] text-white outline-none [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_p.is-editor-empty:first-child::before]:pointer-events-none [&_p.is-editor-empty:first-child::before]:float-left [&_p.is-editor-empty:first-child::before]:h-0 [&_p.is-editor-empty:first-child::before]:content-[attr(data-placeholder)] [&_p.is-editor-empty:first-child::before]:text-[#71717A] [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-purple-500/20 [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-purple-300 [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap",
+          "min-h-[22px] max-h-[160px] w-full overflow-y-auto text-[15px] leading-[1.45] text-[hsl(var(--foreground))] outline-none [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_p.is-editor-empty:first-child::before]:pointer-events-none [&_p.is-editor-empty:first-child::before]:float-left [&_p.is-editor-empty:first-child::before]:h-0 [&_p.is-editor-empty:first-child::before]:content-[attr(data-placeholder)] [&_p.is-editor-empty:first-child::before]:text-[hsl(var(--muted-foreground))] [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-purple-500/20 [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-purple-300 [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap",
       },
       handleDOMEvents: {
         keydown: (_view, event) => {
@@ -501,16 +501,16 @@ export function HomeInput({ onSend, value, onValueChange }: HomeInputProps) {
 
   return (
     <div className="flex w-full flex-col gap-3">
-      <div className="flex w-full flex-col gap-2.5 rounded-[20px] border border-[#2A2A2A] bg-[#1A1A1A] px-[18px] py-[14px]">
+      <div className="flex w-full flex-col gap-2.5 rounded-[20px] border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-[18px] py-[14px]">
         {attachments.length > 0 && (
-          <div className="flex flex-wrap gap-2 border-b border-[#2A2A2A] pb-3">
+          <div className="flex flex-wrap gap-2 border-b border-[hsl(var(--border))] pb-3">
             {attachments.map((attachment) => (
               <div
                 key={attachment.id}
-                className="flex max-w-full items-center gap-2 rounded-full border border-[#2A2A2A] bg-[#202020] px-3 py-1.5 text-xs text-[#D4D4D8]"
+                className="flex max-w-full items-center gap-2 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--accent))] px-3 py-1.5 text-xs text-[hsl(var(--foreground))]"
               >
                 <span className="truncate">{attachment.name}</span>
-                <span className="shrink-0 text-[#71717A]">{formatFileSize(attachment.size)}</span>
+                <span className="shrink-0 text-[hsl(var(--muted-foreground))]">{formatFileSize(attachment.size)}</span>
                 <button
                   type="button"
                   onClick={() =>
@@ -518,7 +518,7 @@ export function HomeInput({ onSend, value, onValueChange }: HomeInputProps) {
                       current.filter((item) => item.id !== attachment.id),
                     )
                   }
-                  className="flex h-4 w-4 items-center justify-center rounded-full text-[#71717A] transition-colors hover:bg-[#2A2A2A] hover:text-white"
+                  className="flex h-4 w-4 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
                   aria-label={`移除 ${attachment.name}`}
                 >
                   <X size={12} aria-hidden="true" />
@@ -551,7 +551,7 @@ export function HomeInput({ onSend, value, onValueChange }: HomeInputProps) {
               type="button"
               onClick={() => fileInputRef.current?.click()}
               disabled={isSubmitting}
-              className="flex items-center justify-center gap-1 rounded-lg p-1.5 text-[#71717A] transition-colors hover:bg-[#202020] hover:text-[#A1A1AA]"
+              className="flex items-center justify-center gap-1 rounded-lg p-1.5 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--muted-foreground))]"
             >
               <Paperclip size={18} aria-hidden="true" />
               <span className="text-xs">附件</span>
@@ -564,8 +564,8 @@ export function HomeInput({ onSend, value, onValueChange }: HomeInputProps) {
               disabled={isSubmitting}
               className={`flex items-center gap-1.5 rounded-lg px-2.5 py-[5px] text-xs font-medium transition-colors ${
                 isPlanningMode
-                  ? "bg-[#2D2D2D] text-white"
-                  : "bg-[#252525] text-[#A1A1AA] hover:bg-[#2C2C2C]"
+                  ? "bg-[hsl(var(--accent))] text-[hsl(var(--foreground))]"
+                  : "bg-[hsl(var(--accent))] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))]"
               }`}
             >
               <Lightbulb size={14} className="text-[#F97316]" aria-hidden="true" />
@@ -574,7 +574,7 @@ export function HomeInput({ onSend, value, onValueChange }: HomeInputProps) {
           </div>
 
           <div className="flex items-center gap-2">
-            <div className="flex items-center gap-1 rounded-lg px-2.5 py-[5px] text-[#71717A]">
+            <div className="flex items-center gap-1 rounded-lg px-2.5 py-[5px] text-[hsl(var(--muted-foreground))]">
               <Sparkles size={14} aria-hidden="true" />
               <span className="text-xs">MiniMax</span>
             </div>
@@ -583,7 +583,7 @@ export function HomeInput({ onSend, value, onValueChange }: HomeInputProps) {
               type="button"
               onClick={() => void handleSend()}
               disabled={(!draft.trim() && attachments.length === 0) || isSubmitting}
-              className="flex h-[34px] w-[34px] items-center justify-center rounded-full bg-[#A855F7] text-[#0A0A0A] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              className="flex h-[34px] w-[34px] items-center justify-center rounded-full bg-[#A855F7] text-[hsl(var(--background))] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <ArrowUp size={18} aria-hidden="true" />
             </button>
