@@ -204,6 +204,10 @@ jobs:
     runs-on: ubuntu-latest
     if: always()
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - name: Send Feishu notification
         shell: bash
         env:
@@ -217,6 +221,28 @@ jobs:
           run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           trigger_time="$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S')"
           commit_sha="${GITHUB_SHA:0:7}"
+
+          # 生成 release 变更列表
+          changelog_json=""
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            current_tag="${GITHUB_REF_NAME}"
+            prev_tag=$(git tag --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+' | grep -Fxv "${current_tag}" | head -1)
+
+            if [ -n "$prev_tag" ]; then
+              changelog_title="📋 **更新内容** (${prev_tag} → ${current_tag})"
+              raw_log=$(git log --pretty=format:"• %s" "${prev_tag}..${current_tag}" --no-merges | head -30)
+            else
+              changelog_title="📋 **更新内容**"
+              raw_log=$(git log --pretty=format:"• %s" "${current_tag}" --no-merges -20)
+            fi
+
+            changelog_escaped=$(printf '%s\n%s' "$changelog_title" "$raw_log" | python3 -c "
+import sys, json
+text = sys.stdin.read().rstrip('\n')
+print(json.dumps(text)[1:-1])
+")
+            changelog_json=",{\"tag\":\"hr\"},{\"tag\":\"div\",\"text\":{\"tag\":\"lark_md\",\"content\":\"${changelog_escaped}\"}}"
+          fi
 
           # 综合判断：release 需要 build + mirror 都成功
           if [ "${BUILD_STATUS}" = "success" ] && { [ "${is_release}" != "true" ] || [ "${MIRROR_STATUS}" = "success" ]; }; then
@@ -236,15 +262,15 @@ jobs:
           # 根据构建类型设置镜像信息和安全提示
           if [ "$is_release" = "true" ]; then
             if [ "${MIRROR_STATUS}" = "success" ]; then
-              image_info="**镜像：**${aliyun_image}:${tag}\n**备用 GHCR：**${ghcr_image}:${tag}"
+              image_info="🐳 <font color='green'>**${aliyun_image}:${tag}**</font>\n备用 GHCR：${ghcr_image}:${tag}"
               run_image="${aliyun_image}:${tag}"
             else
-              image_info="**镜像：**${ghcr_image}:${tag}\n⚠️ 阿里云推送失败，请使用 GHCR 镜像"
+              image_info="🐳 <font color='green'>**${ghcr_image}:${tag}**</font>\n⚠️ 阿里云推送失败，请使用 GHCR 镜像"
               run_image="${ghcr_image}:${tag}"
             fi
             security_note="🔒 Release 构建，core/host 代码已加密。"
           else
-            image_info="**镜像：**${ghcr_image}:${tag}"
+            image_info="🐳 <font color='green'>**${ghcr_image}:${tag}**</font>"
             run_image="${ghcr_image}:${tag}"
             security_note="⚠️ 开发构建，镜像内部代码未加密，请注意保密，切勿用于外部交付。"
           fi
@@ -278,7 +304,7 @@ jobs:
                     "tag": "lark_md",
                     "content": "${image_info}"
                   }
-                },
+                }${changelog_json},
                 {
                   "tag": "div",
                   "text": {
