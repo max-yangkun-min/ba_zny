@@ -309,7 +309,7 @@ class Sandbox:
                     key=lambda candidate: self._display_path(candidate),
                 )
             else:
-                raise FileNotFoundError(resolved)
+                raise FileNotFoundError(f"搜索路径不存在: {resolved}")
 
             for file_path in files:
                 if self._is_binary_file(file_path):
@@ -348,7 +348,7 @@ class Sandbox:
 
         def _glob() -> list[str]:
             if not resolved.exists():
-                raise FileNotFoundError(resolved)
+                raise FileNotFoundError(f"路径不存在: {resolved}")
             return sorted(self._display_path(match) for match in resolved.glob(pattern))
 
         return await asyncio.to_thread(_glob)

@@ -137,18 +137,27 @@ def _format_plan_parse_feedback(content: str) -> str:
 
 def _validate_planning_write_path(file_path: str, cwd: str) -> tuple[Path | None, str | None]:
     basename = Path(file_path).name
+    workspace_root = Path(cwd).resolve()
     if basename not in _PLANNING_WRITE_ALLOWLIST:
         allowlist = ", ".join(sorted(_PLANNING_WRITE_ALLOWLIST))
-        return None, f"规划模式下只能写入 {allowlist}。不允许写入: {file_path}"
+        return None, (
+            f"规划模式下只能写入 {allowlist}，不允许写入: {file_path}。"
+            f"请使用路径: {workspace_root / 'PLAN.yaml'}"
+        )
 
-    workspace_root = Path(cwd).resolve()
     resolved_path = Path(_resolve_path(file_path, cwd)).resolve()
     try:
         resolved_path.relative_to(workspace_root)
     except ValueError:
-        return None, f"规划模式下不允许写入工作区外的文件: {file_path}"
+        return None, (
+            f"规划模式下不允许写入工作区外的文件: {file_path}。"
+            f"可写路径: {workspace_root / 'PLAN.yaml'}"
+        )
     if resolved_path.parent != workspace_root:
-        return None, f"PLAN.yaml 必须位于工作区根目录，不允许写入: {file_path}"
+        return None, (
+            f"PLAN.yaml 必须位于工作区根目录，不允许写入: {file_path}。"
+            f"请使用路径: {workspace_root / 'PLAN.yaml'}"
+        )
     return resolved_path, None
 
 

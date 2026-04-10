@@ -195,7 +195,7 @@ class LocalSandboxProvider:
 
         def _read() -> str:
             if not resolved.exists():
-                raise FileNotFoundError(resolved)
+                raise FileNotFoundError(f"文件不存在: {resolved}")
             with resolved.open("r", encoding="utf-8", errors="replace", newline=None) as handle:
                 return handle.read()
 
@@ -218,7 +218,7 @@ class LocalSandboxProvider:
 
         def _ls() -> list[LsEntry]:
             if not resolved.exists():
-                raise FileNotFoundError(resolved)
+                raise FileNotFoundError(f"目录不存在: {resolved}")
             entries: list[LsEntry] = []
             with os.scandir(resolved) as scanner:
                 for entry in scanner:
