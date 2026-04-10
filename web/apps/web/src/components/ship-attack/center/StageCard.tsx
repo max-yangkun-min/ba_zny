@@ -70,22 +70,32 @@ export function StageCard({ step, stepIndex, sessionId }: StageCardProps) {
     })),
   })
 
-  // Revoke superseded and orphaned blob URLs to prevent memory leaks
+  // Revoke superseded blob URLs in an effect (not during render) to avoid
+  // revoking URLs during interrupted concurrent renders.
+  // We snapshot current query results into a ref so the effect body is stable.
   const urlMapRef = useRef(new Map<string, string>())
-  for (let i = 0; i < imageQueries.length; i++) {
-    const url = imageQueries[i].data
-    const key = figureFiles[i]?.path ?? String(i)
-    const prev = urlMapRef.current.get(key)
-    if (prev && url && prev !== url) URL.revokeObjectURL(prev)
-    if (url) urlMapRef.current.set(key, url)
-  }
+  const latestUrlsRef = useRef<{ key: string; url: string | undefined }[]>([])
+  latestUrlsRef.current = imageQueries.map((q, i) => ({
+    key: figureFiles[i]?.path ?? String(i),
+    url: q.data,
+  }))
+  const queryDataKey = imageQueries.map((q) => q.data ?? "").join("|")
+  // biome-ignore lint/correctness/useExhaustiveDependencies: queryDataKey is the intentional trigger for URL revocation
+  useEffect(() => {
+    for (const { key, url } of latestUrlsRef.current) {
+      const prev = urlMapRef.current.get(key)
+      if (prev && url && prev !== url) URL.revokeObjectURL(prev)
+      if (url) urlMapRef.current.set(key, url)
+    }
+  }, [queryDataKey])
+
+  // Cleanup on unmount: revoke all URLs and remove query cache entries
   const figurePathsRef = useRef(figureFiles.map((f) => f.path))
   figurePathsRef.current = figureFiles.map((f) => f.path)
   useEffect(() => {
     const urls = urlMapRef.current
     return () => {
       for (const url of urls.values()) URL.revokeObjectURL(url)
-      // Remove revoked entries from query cache so stale URLs are not reused
       for (const path of figurePathsRef.current) {
         queryClient.removeQueries({ queryKey: ["stage-image", sessionId, path] })
       }

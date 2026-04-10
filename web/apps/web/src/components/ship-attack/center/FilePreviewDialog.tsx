@@ -7,6 +7,7 @@ import { getDisplayName } from "../right/FileCard"
 
 const MD_EXTS = new Set(["md", "markdown"])
 const JSON_EXTS = new Set(["json", "jsonl"])
+const BINARY_EXTS = new Set(["pdf", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "zip", "tar", "gz"])
 
 function getExt(fileName: string): string {
   return fileName.split(".").pop()?.toLowerCase() ?? ""
@@ -20,6 +21,7 @@ interface FilePreviewDialogProps {
 
 export function FilePreviewDialog({ file, sessionId, onClose }: FilePreviewDialogProps) {
   const ext = getExt(file.fileName)
+  const isBinary = BINARY_EXTS.has(ext)
   const fileUrl = getAuthedUrl(
     `/api/sessions/${sessionId}/files/${encodeURIComponent(file.path)}`,
   )
@@ -39,10 +41,12 @@ export function FilePreviewDialog({ file, sessionId, onClose }: FilePreviewDialo
     window.open(fileUrl, "_blank")
   }
 
+  // Only fetch text content for text-based files
   const { data: content, isLoading } = useQuery({
     queryKey: ["session-file", sessionId, file.path],
     queryFn: ({ signal }) =>
       apiFetchText(`/api/sessions/${sessionId}/files/${encodeURIComponent(file.path)}`, { signal }),
+    enabled: !isBinary,
   })
 
   useEffect(() => {
@@ -62,6 +66,32 @@ export function FilePreviewDialog({ file, sessionId, onClose }: FilePreviewDialo
   }, [])
 
   const renderContent = () => {
+    if (isBinary) {
+      return (
+        <div className="flex flex-col items-center gap-4 py-8 text-center">
+          <span className="text-sm text-[hsl(var(--muted-foreground))]">
+            该文件为二进制格式，无法直接预览
+          </span>
+          <div className="flex gap-3">
+            <button
+              type="button"
+              onClick={() => void handleDownload()}
+              className="rounded-lg bg-[hsl(var(--primary))] px-4 py-2 text-sm text-[hsl(var(--primary-foreground))] transition-colors hover:opacity-90"
+            >
+              下载文件
+            </button>
+            <button
+              type="button"
+              onClick={handleOpenInNewTab}
+              className="rounded-lg border border-[hsl(var(--border))] px-4 py-2 text-sm text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))]"
+            >
+              新标签页打开
+            </button>
+          </div>
+        </div>
+      )
+    }
+
     if (isLoading) {
       return <span className="text-sm text-[hsl(var(--muted-foreground))]">加载中...</span>
     }
