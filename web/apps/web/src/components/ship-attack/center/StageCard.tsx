@@ -1,5 +1,5 @@
 import { MarkdownContent, apiFetchText, getBaseUrl, useAuthStore } from "@agent/core"
-import { useQueries, useQuery } from "@tanstack/react-query"
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { FileText, Layers } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import type { TaskGroupStatus } from "../../task/task-hierarchy"
@@ -40,6 +40,7 @@ interface StageCardProps {
 }
 
 export function StageCard({ step, stepIndex, sessionId }: StageCardProps) {
+  const queryClient = useQueryClient()
   const selectStep = useShipAttackStore((s) => s.selectStep)
   const statusCfg = STATUS_LABELS[step.status]
   const summaryFile = step.files.find((f) => f.fileName === "summary.md")
@@ -78,12 +79,18 @@ export function StageCard({ step, stepIndex, sessionId }: StageCardProps) {
     if (prev && url && prev !== url) URL.revokeObjectURL(prev)
     if (url) urlMapRef.current.set(key, url)
   }
+  const figurePathsRef = useRef(figureFiles.map((f) => f.path))
+  figurePathsRef.current = figureFiles.map((f) => f.path)
   useEffect(() => {
     const urls = urlMapRef.current
     return () => {
       for (const url of urls.values()) URL.revokeObjectURL(url)
+      // Remove revoked entries from query cache so stale URLs are not reused
+      for (const path of figurePathsRef.current) {
+        queryClient.removeQueries({ queryKey: ["stage-image", sessionId, path] })
+      }
     }
-  }, [])
+  }, [queryClient, sessionId])
 
   const lightboxImages = imageQueries
     .map((q, i) => ({ src: q.data ?? "", alt: figureFiles[i]?.fileName ?? "" }))

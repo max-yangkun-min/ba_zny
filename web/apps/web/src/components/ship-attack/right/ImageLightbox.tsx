@@ -164,8 +164,12 @@ export function ImageLightbox({ open, onOpenChange, images, initialIndex = 0 }: 
   return createPortal(
     // biome-ignore lint/a11y/useKeyWithClickEvents: ESC handler is registered via useEffect
     <div className="fixed inset-0 z-50 bg-black/80" onClick={handleAreaClick}>
-      {/* Top-right actions */}
-      <div className="absolute right-4 top-4 z-10 flex items-center gap-1.5">
+      {/* Top-right actions — stopPropagation prevents handleAreaClick from closing the lightbox */}
+      {/* biome-ignore lint/a11y/useKeyWithClickEvents: only used to stop event propagation */}
+      <div
+        className="absolute right-4 top-4 z-10 flex items-center gap-1.5"
+        onClick={(e) => e.stopPropagation()}
+      >
         <button
           type="button"
           onClick={handleDownload}
