@@ -46,6 +46,14 @@ def _resolve_cwd(value: Any, context: ToolCallContext) -> str:
     return str((Path(context.cwd) / candidate).resolve())
 
 
+def _cwd_differs(resolved_cwd: str, context_cwd: str) -> bool:
+    """Return True when the resolved cwd differs from the session workspace root."""
+    try:
+        return Path(resolved_cwd).resolve() != Path(context_cwd).resolve()
+    except (OSError, ValueError):
+        return resolved_cwd != context_cwd
+
+
 def _coerce_description(value: Any) -> str:
     description = str(value or "").strip()
     if not description:
@@ -159,18 +167,21 @@ class BashToolProvider:
             except Exception as exc:
                 logger.exception("Failed to execute foreground command: %s", command)
                 return _json_error(str(exc))
+            payload: dict[str, Any] = {
+                "command": command,
+                "cwd": cwd,
+                "exit_code": result.exit_code,
+                "output": result.output,
+                "truncated": result.truncated,
+                "timed_out": result.timed_out,
+            }
+            if _cwd_differs(cwd, context.cwd):
+                payload["cwd_reset"] = context.cwd
+                payload["cwd_reset_note"] = (
+                    f"工作目录已恢复为 {context.cwd}"
+                )
             return ToolResult(
-                output=json.dumps(
-                    {
-                        "command": command,
-                        "cwd": cwd,
-                        "exit_code": result.exit_code,
-                        "output": result.output,
-                        "truncated": result.truncated,
-                        "timed_out": result.timed_out,
-                    },
-                    ensure_ascii=False,
-                ),
+                output=json.dumps(payload, ensure_ascii=False),
                 is_error=bool(result.timed_out or (result.exit_code not in (0, None))),
                 metadata={"exit_code": result.exit_code},
             )
@@ -226,16 +237,19 @@ class BashToolProvider:
                 command=command,
                 description=description,
             )
+            bg_payload: dict[str, Any] = {
+                "task_id": task_id,
+                "command": command,
+                "cwd": cwd,
+                "description": description,
+            }
+            if _cwd_differs(cwd, context.cwd):
+                bg_payload["cwd_reset"] = context.cwd
+                bg_payload["cwd_reset_note"] = (
+                    f"工作目录已恢复为 {context.cwd}"
+                )
             return ToolResult(
-                output=json.dumps(
-                    {
-                        "task_id": task_id,
-                        "command": command,
-                        "cwd": cwd,
-                        "description": description,
-                    },
-                    ensure_ascii=False,
-                ),
+                output=json.dumps(bg_payload, ensure_ascii=False),
                 metadata={"task_id": task_id},
             )
 
