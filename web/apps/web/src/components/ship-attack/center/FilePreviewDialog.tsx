@@ -7,6 +7,7 @@ import { getDisplayName } from "../right/FileCard"
 
 const MD_EXTS = new Set(["md", "markdown"])
 const JSON_EXTS = new Set(["json", "jsonl"])
+const IMG_EXTS = new Set(["png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "bmp"])
 const BINARY_EXTS = new Set(["pdf", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "zip", "tar", "gz"])
 
 function getExt(fileName: string): string {
@@ -21,7 +22,8 @@ interface FilePreviewDialogProps {
 
 export function FilePreviewDialog({ file, sessionId, onClose }: FilePreviewDialogProps) {
   const ext = getExt(file.fileName)
-  const isBinary = BINARY_EXTS.has(ext)
+  const isImage = IMG_EXTS.has(ext)
+  const isBinary = BINARY_EXTS.has(ext) || isImage
   const fileUrl = getAuthedUrl(
     `/api/sessions/${sessionId}/files/${encodeURIComponent(file.path)}`,
   )
@@ -66,6 +68,10 @@ export function FilePreviewDialog({ file, sessionId, onClose }: FilePreviewDialo
   }, [])
 
   const renderContent = () => {
+    if (isImage) {
+      return <img src={fileUrl} alt={file.fileName} className="max-w-full rounded-lg object-contain" />
+    }
+
     if (isBinary) {
       return (
         <div className="flex flex-col items-center gap-4 py-8 text-center">
