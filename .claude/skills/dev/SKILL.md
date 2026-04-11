@@ -20,7 +20,7 @@ Claude 作为产品架构师，Codex 作为独立工程师。根据变更规模�
 
 ## 工具规范
 
-- **Codex MCP**：`mcp__codex__codex`（新任务）/ `mcp__codex__codex-reply`（同会话追加）。prompt 末尾追加：`只输出代码、diff 或测试结果。不要解释、不要总结、不要废话。` sandbox: `danger-full-access`，approval-policy: `never`
+- **Codex MCP**：`mcp__codex__codex`（新任务）/ `mcp__codex__codex-reply`（同会话追加）。sandbox: `danger-full-access`，approval-policy: `never`
 - **Pencil MCP**：涉及 UI 时，在 Codex prompt 中指定 `.pen` 文件路径和节点 ID
 - **降级**：Codex 不可用时 Claude 自行完成
 - **文件持久化**：每阶段产出先 Write 写入文件。文档路径：`docs/specs/YYMMDD-{feature-name}/`
@@ -73,7 +73,21 @@ Claude 做轻量文档，Codex 编码。⛔ Claude 不直接改源代码。
 
 ### 3. Codex 编码
 
-拆 1-2 个任务，逐任务调 Codex。prompt 引用 requirements.md + design.md。每任务完成后验证 + 原子 commit。
+拆 1-2 个任务，逐任务调 Codex。每任务完成后验证 + 原子 commit。
+
+**Codex prompt 模板（目标导向，不要在 prompt 里重复 design.md 的细节）：**
+
+```
+读取以下文档，然后完成任务：{任务描述}
+- docs/specs/{date}-{feature}/requirements.md
+- docs/specs/{date}-{feature}/design.md
+
+自行阅读相关源文件，按照 design.md 的架构意图实现。完成后运行验证命令。
+
+只输出代码、diff 或测试结果。不要解释、不要总结、不要废话。
+```
+
+**禁止**在 prompt 里重复 design.md 中的实现细节（函数签名、变量名、代码骨架等）。Codex 会自己读文档。
 
 ### 4. 验证 + PR
 
@@ -94,7 +108,7 @@ EARS 方法论。**关键决策编号 D-01, D-02...**，写在「关键决策」
 
 ### 2. 技术设计 + Codex 验证
 
-Claude 写 design.md → Codex 审查 → 结论写 review.md → 整合更新 design.md
+Claude 写 design.md → Codex 审查（发现问题直接修复，结论写 review.md）→ 整合更新 design.md
 
 ### 3. 任务拆分 + Codex 编码
 
@@ -103,18 +117,33 @@ Claude 写 design.md → Codex 审查 → 结论写 review.md → 整合更新 d
 ```markdown
 - [ ] 1. 任务名
   - **文件**: 涉及文件
-  - **做什么**: 说明
+  - **做什么**: 说明（目标，不是步骤）
   - **完成标准**: 可验证
   - **关联决策**: D-xx
 ```
 
-逐任务调 Codex（prompt 引用 requirements.md + design.md + tasks.md）。每任务：验证 → 原子 commit → 报告。
+逐任务调 Codex。每任务：验证 → 原子 commit → 报告。
+
+**Codex prompt 模板（目标导向，不要在 prompt 里重复 design.md 的细节）：**
+
+```
+读取以下文档后完成 tasks.md 中的任务 {N}：
+- docs/specs/{date}-{feature}/requirements.md
+- docs/specs/{date}-{feature}/design.md
+- docs/specs/{date}-{feature}/tasks.md
+
+自行阅读相关源文件，按照 design.md 的架构意图实现。完成后运行验证命令。
+
+只输出代码、diff 或测试结果。不要解释、不要总结、不要废话。
+```
+
+**禁止**在 prompt 里重复 design.md 中的实现细节（函数签名、变量名、代码骨架等）。Codex 会自己读文档和源文件，实现细节由它自主决策。
 
 自主决策不打断用户：小问题直接修，大变更保守记录，不阻塞的问题 `gh issue create`。
 
 ### 4. Review + 验证
 
-- Codex 硬审（bug / 安全 / 性能）→ review.md
+- Codex 硬审（bug / 安全 / 性能）→ 发现问题直接修复（每个问题单独 commit），结论写 review.md
 - 自动化验证（lint / build / typecheck / 测试）
 - Claude Review（可读性、风格、过度工程、需求覆盖）
 - 端到端测试（有 browser 工具自己做）
