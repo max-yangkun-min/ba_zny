@@ -1,5 +1,6 @@
 import { useConfigStore } from "@/stores/config-store"
 import { useEditorStore } from "@/stores/editor-store"
+import * as Sentry from "@sentry/react"
 import {
   initSocket,
   setBaseUrl,
@@ -58,8 +59,29 @@ function waitForConfig(): Promise<void> {
   })
 }
 
+async function initSentry(baseUrl: string) {
+  try {
+    const res = await fetch(`${baseUrl.replace(/\/$/, "")}/api/config`)
+    if (res.ok) {
+      const { sentryDsn } = (await res.json()) as { sentryDsn: string }
+      if (sentryDsn) {
+        Sentry.init({
+          dsn: sentryDsn,
+          integrations: [Sentry.browserTracingIntegration()],
+          tracesSampleRate: 0.1,
+        })
+      }
+    }
+  } catch {
+    // Sentry 初始化失败不影响主流程
+  }
+}
+
 waitForConfig()
-  .then(() => useAuthStore.getState().checkAuth())
+  .then(() => {
+    void initSentry(currentBackendUrl)
+    return useAuthStore.getState().checkAuth()
+  })
   .finally(() => {
     initSocket(currentBackendUrl)
     useConfigStore.subscribe((state) => {

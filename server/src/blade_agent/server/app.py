@@ -16,12 +16,12 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
 from .auth import JWT_SECRET
-from .deps import init_deps
-from .deps import get_engine
+from .deps import get_engine, init_deps
 from .oauth.consumer import routes as oauth_consumer
 from .oauth.provider import routes as oauth_provider
 from .routes import (
     auth,
+    config,
     frontend_config,
     licenses,
     memories,
@@ -34,6 +34,17 @@ from .routes import (
 from .socketio_handlers import register_handlers
 
 logger = logging.getLogger(__name__)
+
+if _sentry_dsn := os.environ.get("SENTRY_DSN"):
+    import sentry_sdk
+    from sentry_sdk.integrations.fastapi import FastApiIntegration
+    from sentry_sdk.integrations.starlette import StarletteIntegration
+
+    sentry_sdk.init(
+        dsn=_sentry_dsn,
+        integrations=[StarletteIntegration(), FastApiIntegration()],
+        traces_sample_rate=0.1,
+    )
 
 _SPA_EXCLUDED_PREFIXES = {"api", "frontend_config", "static"}
 
@@ -147,6 +158,7 @@ def create_app(
     # REST routes
     app.include_router(oauth_consumer.router)
     app.include_router(oauth_provider.router)
+    app.include_router(config.router)
     app.include_router(auth.router)
     app.include_router(skill_data.router)
     app.include_router(sessions.router)

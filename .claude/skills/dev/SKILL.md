@@ -11,7 +11,7 @@ hooks:
   Stop:
     - hooks:
         - type: command
-          command: "rm -f ${CLAUDE_SKILL_DIR}/.small-mode; echo '⚠️ 结束前检查：1) 自动化测试全部通过？2) 页面级验证完成？3) docs/specs/ 与代码一致？'"
+          command: "rm -f \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.small-mode\"; echo '⚠️ 结束前检查：1) 自动化测试全部通过？2) 页面级验证完成？3) docs/specs/ 与代码一致？'"
 ---
 
 # Dev — Claude + Codex 对抗性协作工作流
@@ -40,8 +40,8 @@ Claude 作为产品架构师，Codex 作为独立工程师。根据变更规模�
 模块 = core / host / server / web / tui
 
 确认后执行：
-- 小改动：`Bash: touch .claude/skills/dev/.small-mode`（解除源代码编辑限制）
-- 中/大改动：`Bash: rm -f .claude/skills/dev/.small-mode`
+- 小改动：`Bash: touch .small-mode`（写到项目根目录，解除源代码编辑限制，结束时自动清理）
+- 中/大改动：`Bash: rm -f .small-mode`
 
 ```
 --- 阶段 0 完成：需求已对齐，规模 = {大/中/小} ---
