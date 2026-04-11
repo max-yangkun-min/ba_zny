@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 from typing import Any
+
+import jwt
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from blade_agent.server.deps import get_current_user_id, get_engine
+from blade_agent.server.deps import get_current_user_id, get_engine, get_user_db
 
 from .sessions import _get_owned_session, _session_to_dict
 
@@ -444,10 +447,31 @@ async def skill_publish(
         f"{SKILL_REGISTRY_URL.rstrip('/')}/api/skills"
         f"/{body.org}/{skill_name}/versions/{body.version}"
     )
+
+    # Build service token for Skill Registry auth
+    upload_headers: dict[str, str] = {}
+    service_secret = os.environ.get("SKILL_REGISTRY_SERVICE_SECRET", "")
+    if service_secret:
+        from datetime import datetime, timedelta, timezone
+
+        user = get_user_db().get_by_id(user_id)
+        username = user.username if user else user_id
+        service_token = jwt.encode(
+            {
+                "sub": username,
+                "type": "blade-agent-service",
+                "exp": datetime.now(timezone.utc) + timedelta(minutes=5),
+            },
+            service_secret,
+            algorithm="HS256",
+        )
+        upload_headers["Authorization"] = f"Bearer {service_token}"
+
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(60)) as client:
             resp = await client.post(
                 upload_url,
+                headers=upload_headers,
                 files={"file": (f"{skill_name}.zip", buf, "application/zip")},
                 data={"changelog": ""},
                 params={"overwrite": "true"},
