@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, Minus, Plus, RotateCcw, X } from "lucide-react"
+import { ChevronLeft, ChevronRight, Download, ExternalLink, Minus, Plus, RotateCcw, X } from "lucide-react"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 
@@ -120,7 +120,43 @@ export function ImageLightbox({ open, onOpenChange, images, initialIndex = 0 }: 
     [close],
   )
 
-  if (!open || images.length === 0) return null
+  const handleDownload = useCallback(() => {
+    const img = images[currentIndex] ?? images[0]
+    if (!img?.src) return
+    const a = document.createElement("a")
+    a.href = img.src
+    a.download = img.alt || "image.png"
+    a.click()
+  }, [images, currentIndex])
+
+  const handleOpenInNewTab = useCallback(() => {
+    const img = images[currentIndex] ?? images[0]
+    if (!img?.src) return
+    window.open(img.src, "_blank")
+  }, [images, currentIndex])
+
+  if (!open) return null
+
+  // Show loading state when open but images not yet ready
+  if (images.length === 0) {
+    return createPortal(
+      // biome-ignore lint/a11y/useKeyWithClickEvents: ESC handler is registered via useEffect
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center bg-black/80"
+        onClick={close}
+      >
+        <button
+          type="button"
+          onClick={close}
+          className="absolute right-4 top-4 z-10 rounded-full bg-black/50 p-2 text-white/80 transition-colors hover:bg-black/70 hover:text-white"
+        >
+          <X size={20} />
+        </button>
+        <span className="text-sm text-white/60">加载中...</span>
+      </div>,
+      document.body,
+    )
+  }
 
   const current = images[currentIndex] ?? images[0]
   const showNav = images.length > 1
@@ -128,14 +164,36 @@ export function ImageLightbox({ open, onOpenChange, images, initialIndex = 0 }: 
   return createPortal(
     // biome-ignore lint/a11y/useKeyWithClickEvents: ESC handler is registered via useEffect
     <div className="fixed inset-0 z-50 bg-black/80" onClick={handleAreaClick}>
-      {/* Close button */}
-      <button
-        type="button"
-        onClick={close}
-        className="absolute right-4 top-4 z-10 rounded-full bg-black/50 p-2 text-white/80 transition-colors hover:bg-black/70 hover:text-white"
+      {/* Top-right actions — stopPropagation prevents handleAreaClick from closing the lightbox */}
+      {/* biome-ignore lint/a11y/useKeyWithClickEvents: only used to stop event propagation */}
+      <div
+        className="absolute right-4 top-4 z-10 flex items-center gap-1.5"
+        onClick={(e) => e.stopPropagation()}
       >
-        <X size={20} />
-      </button>
+        <button
+          type="button"
+          onClick={handleDownload}
+          title="下载图片"
+          className="rounded-full bg-black/50 p-2 text-white/80 transition-colors hover:bg-black/70 hover:text-white"
+        >
+          <Download size={18} />
+        </button>
+        <button
+          type="button"
+          onClick={handleOpenInNewTab}
+          title="新标签页打开"
+          className="rounded-full bg-black/50 p-2 text-white/80 transition-colors hover:bg-black/70 hover:text-white"
+        >
+          <ExternalLink size={18} />
+        </button>
+        <button
+          type="button"
+          onClick={close}
+          className="rounded-full bg-black/50 p-2 text-white/80 transition-colors hover:bg-black/70 hover:text-white"
+        >
+          <X size={20} />
+        </button>
+      </div>
 
       {/* Prev arrow */}
       {showNav && currentIndex > 0 && (

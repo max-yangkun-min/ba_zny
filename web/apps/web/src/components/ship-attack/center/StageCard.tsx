@@ -1,9 +1,12 @@
-import { MarkdownContent, apiFetchText } from "@agent/core"
-import { useQuery } from "@tanstack/react-query"
+import { MarkdownContent, apiFetchText, getBaseUrl, useAuthStore } from "@agent/core"
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { FileText, Layers } from "lucide-react"
+import { useEffect, useRef, useState } from "react"
 import type { TaskGroupStatus } from "../../task/task-hierarchy"
 import { getDisplayNameWithExt, getFileIcon, isFigureImage } from "../right/FileCard"
-import type { StepInfo } from "../store"
+import { ImageLightbox } from "../right/ImageLightbox"
+import { type StepInfo, useShipAttackStore } from "../store"
+import { FilePreviewDialog } from "./FilePreviewDialog"
 
 const STATUS_LABELS: Record<TaskGroupStatus, { label: string; className: string }> = {
   done: { label: "已完成", className: "bg-emerald-100 text-emerald-700" },
@@ -32,15 +35,86 @@ function ExplanationContent({ file, sessionId }: { file: { path: string }; sessi
 
 interface StageCardProps {
   step: StepInfo
+  stepIndex: number
   sessionId: string
 }
 
-export function StageCard({ step, sessionId }: StageCardProps) {
+export function StageCard({ step, stepIndex, sessionId }: StageCardProps) {
+  const queryClient = useQueryClient()
+  const selectStep = useShipAttackStore((s) => s.selectStep)
   const statusCfg = STATUS_LABELS[step.status]
   const summaryFile = step.files.find((f) => f.fileName === "summary.md")
   const otherFiles = step.files.filter((f) => f.fileName !== "summary.md")
   const figureFiles = otherFiles.filter((f) => isFigureImage(f.fileName))
   const nonFigureFiles = otherFiles.filter((f) => !isFigureImage(f.fileName))
+
+  const [previewFile, setPreviewFile] = useState<{ path: string; fileName: string } | null>(null)
+  const [figLightboxOpen, setFigLightboxOpen] = useState(false)
+
+  // Fetch figure blob URLs only when lightbox opens, with separate cache key to avoid
+  // interference with right panel's ImageGalleryCard which revokes URLs on unmount
+  const imageQueries = useQueries({
+    queries: figureFiles.map((file) => ({
+      queryKey: ["stage-image", sessionId, file.path] as const,
+      queryFn: async ({ signal }: { signal: AbortSignal }) => {
+        const apiPath = `/api/sessions/${sessionId}/files/${encodeURIComponent(file.path)}`
+        const res = await fetch(`${getBaseUrl()}${apiPath}`, {
+          signal,
+          headers: { Authorization: `Bearer ${useAuthStore.getState().token ?? ""}` },
+        })
+        if (!res.ok) throw new Error("Failed to fetch image")
+        const blob = await res.blob()
+        return URL.createObjectURL(blob)
+      },
+      enabled: figLightboxOpen,
+    })),
+  })
+
+  // Revoke superseded blob URLs in an effect (not during render) to avoid
+  // revoking URLs during interrupted concurrent renders.
+  // We snapshot current query results into a ref so the effect body is stable.
+  const urlMapRef = useRef(new Map<string, string>())
+  const latestUrlsRef = useRef<{ key: string; url: string | undefined }[]>([])
+  latestUrlsRef.current = imageQueries.map((q, i) => ({
+    key: figureFiles[i]?.path ?? String(i),
+    url: q.data,
+  }))
+  const queryDataKey = imageQueries.map((q) => q.data ?? "").join("|")
+  // biome-ignore lint/correctness/useExhaustiveDependencies: queryDataKey is the intentional trigger for URL revocation
+  useEffect(() => {
+    for (const { key, url } of latestUrlsRef.current) {
+      const prev = urlMapRef.current.get(key)
+      if (prev && url && prev !== url) URL.revokeObjectURL(prev)
+      if (url) urlMapRef.current.set(key, url)
+    }
+  }, [queryDataKey])
+
+  // Cleanup on unmount: revoke all URLs and remove query cache entries
+  const figurePathsRef = useRef(figureFiles.map((f) => f.path))
+  figurePathsRef.current = figureFiles.map((f) => f.path)
+  useEffect(() => {
+    const urls = urlMapRef.current
+    return () => {
+      for (const url of urls.values()) URL.revokeObjectURL(url)
+      for (const path of figurePathsRef.current) {
+        queryClient.removeQueries({ queryKey: ["stage-image", sessionId, path] })
+      }
+    }
+  }, [queryClient, sessionId])
+
+  const lightboxImages = imageQueries
+    .map((q, i) => ({ src: q.data ?? "", alt: figureFiles[i]?.fileName ?? "" }))
+    .filter((img) => img.src !== "")
+
+  const handleFigureClick = () => {
+    selectStep(stepIndex)
+    setFigLightboxOpen(true)
+  }
+
+  const handleFileClick = (file: { path: string; fileName: string }) => {
+    selectStep(stepIndex)
+    setPreviewFile(file)
+  }
 
   return (
     <div className="overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
@@ -83,25 +157,47 @@ export function StageCard({ step, sessionId }: StageCardProps) {
         ) : (
           <div className="flex flex-col gap-1">
             {figureFiles.length > 0 && (
-              <div className="flex items-center gap-2 rounded-md px-2 py-1 text-xs text-[hsl(var(--foreground))]">
+              <button
+                type="button"
+                onClick={handleFigureClick}
+                className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent)/0.5)]"
+              >
                 <span className="text-[hsl(var(--primary))]">{getFileIcon(figureFiles[0].fileName)}</span>
                 <span className="truncate">
                   分析图.png{figureFiles.length > 1 ? ` (${figureFiles.length}张)` : ""}
                 </span>
-              </div>
+              </button>
             )}
             {nonFigureFiles.map((file) => (
-              <div
+              <button
+                type="button"
                 key={file.path}
-                className="flex items-center gap-2 rounded-md px-2 py-1 text-xs text-[hsl(var(--foreground))]"
+                onClick={() => handleFileClick(file)}
+                className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent)/0.5)]"
               >
                 <span className="text-[hsl(var(--primary))]">{getFileIcon(file.fileName)}</span>
                 <span className="truncate">{getDisplayNameWithExt(file.fileName)}</span>
-              </div>
+              </button>
             ))}
           </div>
         )}
       </div>
+
+      {/* Figure image lightbox */}
+      <ImageLightbox
+        open={figLightboxOpen}
+        onOpenChange={setFigLightboxOpen}
+        images={lightboxImages}
+      />
+
+      {/* Non-image file preview */}
+      {previewFile && (
+        <FilePreviewDialog
+          file={previewFile}
+          sessionId={sessionId}
+          onClose={() => setPreviewFile(null)}
+        />
+      )}
     </div>
   )
 }

@@ -118,7 +118,7 @@ function StageSummaryView({ sessionId }: { sessionId: string }) {
                 : "border-l-[3px] border-transparent"
             }`}
           >
-            <StageCard step={step} sessionId={sessionId} />
+            <StageCard step={step} stepIndex={idx} sessionId={sessionId} />
           </div>
         ))}
       </div>
