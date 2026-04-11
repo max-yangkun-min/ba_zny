@@ -34,7 +34,7 @@ export { useSession } from "./hooks/use-session"
 export { useSkills } from "./hooks/use-skills"
 export { useAgents, useDataSources, useKnowledgeBases, useToolProviders } from "./hooks/use-registry"
 // Utilities
-export { cn } from "./lib/utils"
+export { cn, copyToClipboard } from "./lib/utils"
 export {
   buildMessageContent,
   getTextContent,

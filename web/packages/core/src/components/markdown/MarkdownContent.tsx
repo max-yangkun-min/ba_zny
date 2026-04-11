@@ -1,7 +1,7 @@
 import { Check, Copy, Download } from "lucide-react"
 import { type ComponentProps, type ComponentPropsWithRef, useEffect, useRef, useState } from "react"
 import { type ExtraProps, Streamdown } from "streamdown"
-import { cn } from "../../lib/utils"
+import { cn, copyToClipboard } from "../../lib/utils"
 import { CardCodeBlock } from "../card/CardCodeBlock"
 
 type StreamdownProps = ComponentProps<typeof Streamdown>
@@ -28,9 +28,11 @@ function CodeBlockPre({ children, node: _node, ...props }: PreProps) {
   const getRawCode = () => preRef.current?.querySelector("code")?.textContent ?? ""
 
   const handleCopy = async () => {
-    await navigator.clipboard.writeText(getRawCode())
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
+    const ok = await copyToClipboard(getRawCode())
+    if (ok) {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    }
   }
 
   const handleDownload = () => {

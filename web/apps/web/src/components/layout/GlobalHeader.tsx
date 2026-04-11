@@ -1,5 +1,5 @@
 import { useConfigStore } from "@/stores/config-store"
-import { useAuthStore, useSessionStore, useUiStore } from "@agent/core"
+import { useAuthStore, useSessionStore, useUiStore, copyToClipboard } from "@agent/core"
 import { Check, Copy, Lightbulb, LogOut, Moon, PenTool, Settings, Share2, Sun, X } from "lucide-react"
 import { useEffect, useState } from "react"
 import { Link } from "wouter"
@@ -49,12 +49,14 @@ export function GlobalHeader() {
     }
   }
 
-  const handleCopyLink = () => {
+  const handleCopyLink = async () => {
     if (!activeSessionId) return
     const url = `${window.location.origin}/chat/${activeSessionId}`
-    void navigator.clipboard.writeText(url)
-    setCopied(true)
-    window.setTimeout(() => setCopied(false), 2000)
+    const ok = await copyToClipboard(url)
+    if (ok) {
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 2000)
+    }
   }
 
   return (

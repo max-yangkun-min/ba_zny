@@ -1,6 +1,6 @@
 import { Check, Copy } from "lucide-react"
 import { useState } from "react"
-import { cn } from "../../lib/utils"
+import { cn, copyToClipboard } from "../../lib/utils"
 
 interface Props {
   content: string
@@ -11,9 +11,11 @@ export function MessageActions({ content, className }: Props) {
   const [copied, setCopied] = useState(false)
 
   const handleCopy = async () => {
-    await navigator.clipboard.writeText(content)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
+    const ok = await copyToClipboard(content)
+    if (ok) {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    }
   }
 
   return (
