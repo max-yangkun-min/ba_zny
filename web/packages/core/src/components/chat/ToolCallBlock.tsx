@@ -1,5 +1,5 @@
-import { Check, ChevronRight, Loader2, X } from "lucide-react"
-import { useState } from "react"
+import { Check, ChevronRight, Eye, Loader2, X } from "lucide-react"
+import { useEffect, useRef, useState } from "react"
 import { apiFetchText, getAuthedUrl } from "../../api/client"
 import { cn } from "../../lib/utils"
 import type { ToolCallInfo } from "../../schemas/message"
@@ -16,6 +16,7 @@ import {
   getToolStatusLabel,
   getToolTone,
 } from "./display-utils"
+import { ResourceHtmlIframe } from "./ResourceHtmlIframe"
 
 function FilePathLink({ filePath, sessionId }: { filePath: string; sessionId?: string }) {
   const activeSessionId = useSessionStore((s) => s.activeSessionId)
@@ -92,6 +93,23 @@ export function ToolCallBlock({
   const [expanded, setExpanded] = useState(toolCall.status === "error")
   const activeSessionId = useSessionStore((s) => s.activeSessionId)
   const resolvedSessionId = providedSessionId ?? activeSessionId ?? undefined
+  const pushArtifact = useUiStore((s) => s.pushArtifact)
+  const resourceHtml = extractResourceHtml(toolCall.result)
+  const pushedKeyRef = useRef<string | null>(null)
+
+  // Auto-push to preview panel for "preview" location (in effect to avoid render-phase side effect)
+  const previewKey = resourceHtml?.location === "preview" ? `resource-html-${toolCall.id}` : null
+  useEffect(() => {
+    if (previewKey && resourceHtml && pushedKeyRef.current !== previewKey) {
+      pushedKeyRef.current = previewKey
+      pushArtifact({
+        type: "resource-html",
+        content: resourceHtml.html,
+        title: toolCall.display_name ?? toolCall.name,
+        key: previewKey,
+      })
+    }
+  }, [previewKey, resourceHtml, pushArtifact, toolCall.display_name, toolCall.name])
 
   // Special rendering for AskUserQuestion
   if (toolCall.name === "AskUserQuestion" && toolCall.result) {
@@ -165,12 +183,36 @@ export function ToolCallBlock({
           </span>
           <span className="truncate font-medium text-[hsl(var(--foreground))]">{displayName}</span>
         </button>
+        {resourceHtml?.location === "preview" && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation()
+              pushArtifact({
+                type: "resource-html",
+                content: resourceHtml.html,
+                title: toolCall.display_name ?? toolCall.name,
+                key: `resource-html-${toolCall.id}`,
+              })
+            }}
+            className="shrink-0 flex items-center gap-1 text-[10px] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))] transition-colors"
+            title="在预览面板中打开"
+          >
+            <Eye size={11} />
+            <span>预览</span>
+          </button>
+        )}
         {filePath && (
           <span className="min-w-0 shrink-0 text-[hsl(var(--muted-foreground))]">
             <FilePathLink filePath={filePath} sessionId={resolvedSessionId} />
           </span>
         )}
       </div>
+      {resourceHtml?.location === "inline" && (
+        <div className="mt-1 ml-4">
+          <ResourceHtmlIframe html={resourceHtml.html} sessionId={resolvedSessionId ?? ""} />
+        </div>
+      )}
       {expanded && (
         <div className="ml-4 mt-1 rounded-xl bg-[hsl(var(--card))] px-3 py-3">
           <div className="mb-1 text-[10px] uppercase tracking-wider text-[hsl(var(--muted-foreground))]">
@@ -207,5 +249,24 @@ function formatArgs(args: string): string {
     return JSON.stringify(JSON.parse(args), null, 2)
   } catch {
     return args
+  }
+}
+
+interface ResourceHtmlMeta {
+  html: string
+  location: "inline" | "preview"
+}
+
+/** Extract _meta.ui.resourceHTML from a JSON tool result. */
+function extractResourceHtml(result: string | null | undefined): ResourceHtmlMeta | null {
+  if (!result) return null
+  try {
+    const parsed = JSON.parse(result)
+    const html = parsed?._meta?.ui?.resourceHTML
+    if (typeof html !== "string" || !html) return null
+    const location = parsed?._meta?.ui?.config?.location === "inline" ? "inline" : "preview"
+    return { html, location }
+  } catch {
+    return null
   }
 }

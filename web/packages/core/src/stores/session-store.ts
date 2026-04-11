@@ -8,9 +8,16 @@ import { useTaskStore } from "./task-store"
 
 export type SessionMode = ModeId
 const DEFAULT_SESSION_MODE: SessionMode = "executing"
+const DEFAULT_PENDING_CONTEXT_LABEL = "补充说明"
 
 type QueryClientLike = {
   invalidateQueries: (options: { queryKey: readonly unknown[] }) => Promise<unknown>
+}
+
+export interface PendingContext {
+  id: string
+  label: string
+  content: string
 }
 
 interface SessionState {
@@ -20,6 +27,7 @@ interface SessionState {
   modes: Record<string, SessionMode>
   rewindDrafts: Record<string, string>
   draftAppends: Record<string, string>
+  pendingContexts: Record<string, PendingContext[]>
   /** Session IDs that were just created and haven't had their first history load yet */
   _freshSessions: Set<string>
 
@@ -35,6 +43,9 @@ interface SessionState {
   setRewindDraft: (sessionId: string, text: string | null) => void
   appendDraftText: (sessionId: string, text: string) => void
   clearDraftAppend: (sessionId: string) => void
+  addPendingContext: (sessionId: string, ctx: { label?: string; content: string }) => void
+  removePendingContext: (sessionId: string, contextId: string) => void
+  clearPendingContexts: (sessionId: string) => void
   setMode: (sessionId: string, mode: SessionMode) => void
   togglePlanningMode: (sessionId: string) => void
   toggleSharing: (sessionId: string) => Promise<void>
@@ -72,6 +83,7 @@ function pruneSessionState(state: SessionState, sessionId: string) {
   const { [sessionId]: _mode, ...modes } = state.modes
   const { [sessionId]: _rewindDraft, ...rewindDrafts } = state.rewindDrafts
   const { [sessionId]: _draftAppend, ...draftAppends } = state.draftAppends
+  const { [sessionId]: _pendingContexts, ...pendingContexts } = state.pendingContexts
 
   return {
     sessions: state.sessions.filter((session) => session.id !== sessionId),
@@ -79,6 +91,7 @@ function pruneSessionState(state: SessionState, sessionId: string) {
     modes,
     rewindDrafts,
     draftAppends,
+    pendingContexts,
     _freshSessions: nextFresh,
   }
 }
@@ -210,6 +223,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   modes: {},
   rewindDrafts: {},
   draftAppends: {},
+  pendingContexts: {},
   _freshSessions: new Set(),
 
   fetchSessions: async () => {
@@ -245,6 +259,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
         modes: currentState.modes,
         rewindDrafts: currentState.rewindDrafts,
         draftAppends: currentState.draftAppends,
+        pendingContexts: currentState.pendingContexts,
         _freshSessions: currentState._freshSessions,
       }
       for (const sessionId of removedSessionIds) {
@@ -259,6 +274,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
               modes: nextState.modes ?? currentState.modes,
               rewindDrafts: nextState.rewindDrafts ?? currentState.rewindDrafts,
               draftAppends: nextState.draftAppends ?? currentState.draftAppends,
+              pendingContexts: nextState.pendingContexts ?? currentState.pendingContexts,
               _freshSessions: nextState._freshSessions ?? currentState._freshSessions,
             },
             sessionId,
@@ -437,6 +453,54 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
     })
   },
 
+  addPendingContext: (sessionId, ctx) => {
+    const content = ctx.content.trim()
+    if (!content) {
+      return
+    }
+
+    const label = ctx.label?.trim() || DEFAULT_PENDING_CONTEXT_LABEL
+    set((state) => ({
+      pendingContexts: {
+        ...state.pendingContexts,
+        [sessionId]: [
+          ...(state.pendingContexts[sessionId] ?? []),
+          {
+            id: crypto.randomUUID(),
+            label,
+            content,
+          },
+        ],
+      },
+    }))
+  },
+
+  removePendingContext: (sessionId, contextId) => {
+    set((state) => {
+      const nextContexts = (state.pendingContexts[sessionId] ?? []).filter(
+        (context) => context.id !== contextId,
+      )
+      if (nextContexts.length === 0) {
+        const { [sessionId]: _, ...rest } = state.pendingContexts
+        return { pendingContexts: rest }
+      }
+
+      return {
+        pendingContexts: {
+          ...state.pendingContexts,
+          [sessionId]: nextContexts,
+        },
+      }
+    })
+  },
+
+  clearPendingContexts: (sessionId) => {
+    set((state) => {
+      const { [sessionId]: _, ...rest } = state.pendingContexts
+      return { pendingContexts: rest }
+    })
+  },
+
   setMode: (sessionId, mode) => {
     set((state) => ({ modes: { ...state.modes, [sessionId]: mode } }))
   },
@@ -467,6 +531,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       modes: {},
       rewindDrafts: {},
       draftAppends: {},
+      pendingContexts: {},
       _freshSessions: new Set(),
     })
     invalidateHomeSidebarSessions()

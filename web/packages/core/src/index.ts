@@ -41,6 +41,8 @@ export {
   groupMessagesByLoop,
   transformSlashCommand,
 } from "./lib/chat"
+export { resourceBridgeDispatch } from "./lib/resource-bridge"
+export type { ResourceBridgeAction, ResourceBridgePayload } from "./lib/resource-bridge"
 export { normalizeCodeLanguage, useHighlightedCodeHtml } from "./lib/code-highlight"
 export { MarkdownContent } from "./components/markdown/MarkdownContent"
 export { CardCodeBlock } from "./components/card/CardCodeBlock"

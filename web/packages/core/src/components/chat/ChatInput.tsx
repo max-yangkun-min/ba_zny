@@ -26,8 +26,8 @@ import { createRoot } from "react-dom/client"
 import { uploadFiles } from "../../api/sessions"
 import { listSessionSkills, searchSkills } from "../../api/skills"
 import { buildMessageContent, transformSlashCommand } from "../../lib/chat"
-import type { MessageContent } from "../../schemas/message"
-import type { SessionMode } from "../../stores/session-store"
+import type { MessageContent, MessageContentPart } from "../../schemas/message"
+import type { PendingContext, SessionMode } from "../../stores/session-store"
 import { useSessionStore } from "../../stores/session-store"
 import {
   FileCompletionMenu,
@@ -89,6 +89,8 @@ type FileComposerAttachment = {
 }
 
 type ComposerAttachment = ImageComposerAttachment | FileComposerAttachment
+
+const EMPTY_PENDING_CONTEXTS: PendingContext[] = []
 
 const FILE_SIZE_LIMIT_BYTES = 20 * 1024 * 1024
 
@@ -174,6 +176,7 @@ function isImageAttachment(
 function buildSubmitPayload(
   text: string,
   attachments: ComposerAttachment[],
+  pendingContexts: PendingContext[],
   onBeforeSend?: (content: MessageContent) => MessageContent,
 ) {
   // 过滤掉上传失败的文件附件
@@ -181,7 +184,19 @@ function buildSubmitPayload(
     (a) => a.kind !== "file" || a.status !== "failed",
   )
   const payload = buildMessageContent(text, validAttachments)
-  return onBeforeSend ? onBeforeSend(payload) : payload
+  const pendingContextParts: MessageContentPart[] = pendingContexts.map((context) => ({
+    type: "text" as const,
+    text: `[上下文: ${context.label}]\n${context.content}`,
+  }))
+  const contentWithContexts =
+    pendingContextParts.length === 0
+      ? payload
+      : typeof payload === "string"
+        ? payload.trim()
+          ? [{ type: "text" as const, text: payload }, ...pendingContextParts]
+          : pendingContextParts
+        : [...payload, ...pendingContextParts]
+  return onBeforeSend ? onBeforeSend(contentWithContexts) : contentWithContexts
 }
 
 function ComposerFilePill({
@@ -215,6 +230,32 @@ function ComposerFilePill({
         onClick={() => onRemove(attachment.id)}
         aria-label={`移除 ${attachment.name}`}
         className="ml-0.5 inline-flex shrink-0 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition hover:text-rose-400"
+      >
+        <X size={10} />
+      </button>
+    </div>
+  )
+}
+
+function PendingContextPill({
+  context,
+  onRemove,
+}: {
+  context: PendingContext
+  onRemove: (id: string) => void
+}) {
+  return (
+    <div
+      className="flex shrink-0 items-center gap-1.5 rounded-full border border-cyan-500/25 bg-cyan-500/8 px-2.5 py-1 text-[11px] text-cyan-200"
+      title={context.content}
+    >
+      <FileText size={12} className="shrink-0 text-cyan-300" />
+      <span className="max-w-40 truncate">{context.label}</span>
+      <button
+        type="button"
+        onClick={() => onRemove(context.id)}
+        aria-label={`移除 ${context.label}`}
+        className="ml-0.5 inline-flex shrink-0 items-center justify-center rounded-full text-cyan-300/80 transition hover:text-cyan-100"
       >
         <X size={10} />
       </button>
@@ -396,8 +437,13 @@ export function ChatInput({
   const draftAppend = useSessionStore((state) =>
     activeSessionId ? state.draftAppends[activeSessionId] : undefined,
   )
+  const pendingContexts = useSessionStore((state) =>
+    activeSessionId ? state.pendingContexts[activeSessionId] ?? EMPTY_PENDING_CONTEXTS : EMPTY_PENDING_CONTEXTS,
+  )
   const setRewindDraft = useSessionStore((state) => state.setRewindDraft)
   const clearDraftAppend = useSessionStore((state) => state.clearDraftAppend)
+  const removePendingContext = useSessionStore((state) => state.removePendingContext)
+  const clearPendingContexts = useSessionStore((state) => state.clearPendingContexts)
   const getSessionId = useEffectEvent(() => activeSessionId)
 
   const appendFiles = async (files: FileList | File[]) => {
@@ -825,11 +871,14 @@ export function ChatInput({
       }
     }
 
-    const nextPayload = buildSubmitPayload(text, updatedAttachments, onBeforeSend)
+    const nextPayload = buildSubmitPayload(text, updatedAttachments, pendingContexts, onBeforeSend)
     if (isMessageContentEmpty(nextPayload)) {
       return
     }
     onSend(nextPayload)
+    if (activeSessionId) {
+      clearPendingContexts(activeSessionId)
+    }
     resetComposer()
   }
 
@@ -849,6 +898,13 @@ export function ChatInput({
   const hasValidAttachments = composerAttachments.some(
     (a) => a.kind === "image" || (a.kind === "file" && a.status !== "failed"),
   )
+  const hasPendingContexts = pendingContexts.length > 0
+  const removePendingContextPill = (contextId: string) => {
+    if (!activeSessionId) {
+      return
+    }
+    removePendingContext(activeSessionId, contextId)
+  }
 
   return (
     <div className="bg-[hsl(var(--background))] px-5 py-3">
@@ -881,8 +937,19 @@ export function ChatInput({
                     : "border-[hsl(var(--border))]"
             }`}
           >
-            {composerAttachments.length > 0 && (
+            {(composerAttachments.length > 0 || hasPendingContexts) && (
               <div className="flex max-h-40 flex-col gap-2 overflow-y-auto border-b border-[hsl(var(--border))] px-3 py-2">
+                {pendingContexts.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {pendingContexts.map((context) => (
+                      <PendingContextPill
+                        key={context.id}
+                        context={context}
+                        onRemove={removePendingContextPill}
+                      />
+                    ))}
+                  </div>
+                )}
                 {imageAttachments.length > 0 && (
                   <div className="grid grid-cols-3 gap-2">
                     {imageAttachments.map((attachment) => (
@@ -1012,7 +1079,7 @@ export function ChatInput({
                   onClick={handleSubmit}
                   disabled={
                     hasUploadingFiles ||
-                    (!input.trim() && !hasValidAttachments && !hasRenderedAttachments)
+                    (!input.trim() && !hasValidAttachments && !hasRenderedAttachments && !hasPendingContexts)
                   }
                   aria-label="发送消息"
                   className="flex h-7 w-7 items-center justify-center rounded-lg bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-80 disabled:opacity-25"

@@ -23,6 +23,7 @@ const ImagePreview = lazyNamed(() => import("./ImagePreview"), "ImagePreview")
 const ExcelPreview = lazyNamed(() => import("./ExcelPreview"), "ExcelPreview")
 const MarkdownPreview = lazyNamed(() => import("./MarkdownPreview"), "MarkdownPreview")
 const PdfPreview = lazyNamed(() => import("./PdfPreview"), "PdfPreview")
+const ResourceHtmlPreview = lazyNamed(() => import("./ResourceHtmlPreview"), "ResourceHtmlPreview")
 
 function PreviewContent({ target }: { target: PreviewTarget }) {
   const content = (() => {
@@ -37,6 +38,8 @@ function PreviewContent({ target }: { target: PreviewTarget }) {
         return <IframePreview url={target.content} />
       case "html":
         return <HtmlPreview content={target.content} />
+      case "resource-html":
+        return <ResourceHtmlPreview content={target.content} />
       case "pdf":
         return <PdfPreview url={target.content} title={target.title} />
       case "docx":
