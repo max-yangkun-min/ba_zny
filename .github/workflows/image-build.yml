@@ -150,6 +150,8 @@ jobs:
           tags: ${{ steps.prep.outputs.ghcr_image }}:${{ steps.prep.outputs.tag }}
           build-args: |
             ENCRYPT=${{ steps.prep.outputs.is_release }}
+          cache-from: type=registry,ref=${{ steps.prep.outputs.ghcr_image }}:buildcache
+          cache-to: type=registry,ref=${{ steps.prep.outputs.ghcr_image }}:buildcache,mode=max
 
   # Release 时，用 GitHub 默认 runner 将镜像从 GHCR 搬运到阿里云 ACR
   mirror-to-aliyun:
