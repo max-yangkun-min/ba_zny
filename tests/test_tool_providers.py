@@ -90,6 +90,8 @@ class FakeFileSystem:
         self.read_calls: list[tuple[str, int, int | None]] = []
         self.write_calls: list[tuple[str, str]] = []
         self.edit_calls: list[tuple[str, str, str]] = []
+        self.list_calls: list[str] = []
+        self.grep_calls: list[tuple[str, str, str | None]] = []
         self._edited = False
         self._reads = {
             "notes.txt": ReadResult("alpha\nbeta\n", "sum-1", 2),
@@ -119,6 +121,7 @@ class FakeFileSystem:
         return EditResult(path=f"/tmp/{Path(path).name}")
 
     async def list_directory(self, path: str = ".") -> list[LsEntry]:
+        self.list_calls.append(path)
         return [LsEntry(name="src", is_dir=True, size=0), LsEntry(name="app.py", is_dir=False, size=12)]
 
     async def grep(
@@ -128,7 +131,7 @@ class FakeFileSystem:
         path: str = ".",
         include: str | None = None,
     ) -> list[GrepMatch]:
-        del pattern, path, include
+        self.grep_calls.append((pattern, path, include))
         return [GrepMatch(path="app.py", line_number=3, line="print('x')")]
 
 
@@ -454,7 +457,7 @@ async def test_file_tool_provider_write_emits_artifact_created_except_plan_yaml(
     )
 
     assert result.metadata == {
-        "path": str(tmp_path / "written.txt"),
+        "path": str((tmp_path / "written.txt").resolve()),
         "chars_written": 5,
         "workspace_changed": True,
     }

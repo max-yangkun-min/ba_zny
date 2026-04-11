@@ -82,17 +82,10 @@ class Sandbox:
             resolved.relative_to(self.root)
             return resolved
         except ValueError:
-            pass
-
-        if resolved.exists():
-            resolved.relative_to(self.root)
-            return resolved
-
-        anchor = Path(raw.anchor)
-        relative = raw.relative_to(anchor) if raw.anchor else raw
-        rebound = (self.root / relative).resolve(strict=False)
-        rebound.relative_to(self.root)
-        return rebound
+            raise ValueError(
+                f"路径 '{path}' 不在沙盒根目录 '{self.root}' 内，"
+                "请使用相对路径"
+            ) from None
 
     def normalize_path(self, path: str) -> str:
         """将用户输入路径规范化为沙盒内相对路径，给 provider 使用。"""
@@ -356,11 +349,12 @@ class Sandbox:
         *,
         include_hidden: bool = False,
     ) -> list[GrepMatch]:
-        cmd = ["rg", "--json", "--fixed-strings", "--no-ignore", "-e", pattern, "--", str(resolved)]
+        cmd = ["rg", "--json", "--fixed-strings", "--no-ignore"]
         if not include_hidden:
             cmd.extend(["--glob", "!.*"])
         else:
             cmd.append("--hidden")
+        cmd.extend(["-e", pattern, "--", str(resolved)])
 
         proc = await asyncio.create_subprocess_exec(
             *cmd,

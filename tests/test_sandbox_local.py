@@ -426,14 +426,12 @@ def test_resolve_absolute_existing_path_outside_root_raises_value_error(tmp_path
         outside_dir.rmdir()
 
 
-def test_resolve_absolute_missing_path_outside_root_rebounds_into_root(tmp_path: Path):
+def test_resolve_absolute_missing_path_outside_root_raises(tmp_path: Path):
     sandbox = _sandbox(tmp_path)
     outside_missing = (tmp_path.parent / "outside-missing" / "ghost.txt").resolve()
 
-    resolved = sandbox.resolve_path(str(outside_missing))
-
-    expected = (tmp_path / Path(*outside_missing.parts[1:])).resolve()
-    assert resolved == expected
+    with pytest.raises(ValueError, match="不在沙盒根目录"):
+        sandbox.resolve_path(str(outside_missing))
 
 
 def test_resolve_parent_escape_raises_value_error(tmp_path: Path):

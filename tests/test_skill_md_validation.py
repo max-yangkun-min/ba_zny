@@ -198,4 +198,4 @@ async def test_rolls_back_invalid_skill_md_edit(tmp_path: Path) -> None:
     assert result.is_error is True
     assert "已回滚本次编辑" in json.loads(result.output)["error"]
     assert file_system.content == original
-    assert file_system.write_calls == [(str(tmp_path / "skill_data" / "SKILL.md"), original)]
+    assert file_system.write_calls == [(str((tmp_path / "skill_data" / "SKILL.md").resolve()), original)]

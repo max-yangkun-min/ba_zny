@@ -10,10 +10,10 @@ from blade_agent.host.sandbox import LocalSandboxProvider, Sandbox
 from blade_agent.host.skills import ToolLoader
 
 
-def test_resolve_path_unix_absolute(tmp_path: Path):
+def test_resolve_path_unix_absolute_outside_root_raises(tmp_path: Path):
     sandbox = Sandbox(LocalSandboxProvider(tmp_path / "sandbox"))
-    resolved = sandbox.resolve_path("/etc/foo")
-    assert resolved == sandbox.root / "etc" / "foo"
+    with pytest.raises(ValueError, match="不在沙盒根目录"):
+        sandbox.resolve_path("/etc/foo")
 
 
 def test_resolve_path_relative(tmp_path: Path):

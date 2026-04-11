@@ -421,15 +421,13 @@ class FileToolProvider:
                 skill_feedback, error = _validate_skill_md(content)
                 if error is not None:
                     return _json_error(error)
-            resolved_path = str(resolved)
-            if context.mode == "planning":
-                resolved_path = str(Path(resolved_path).resolve())
             try:
                 with activation_scope(self._file_system, context.session_id):
-                    result = await self._file_system.write_file(resolved_path, content)
+                    result = await self._file_system.write_file(str(resolved), content)
             except Exception as exc:
                 return _json_error(str(exc))
-            actual_path = Path(result.path).resolve()
+            _rpath = Path(result.path)
+            actual_path = (_rpath if _rpath.is_absolute() else Path(context.cwd) / _rpath).resolve()
             if actual_path.name != "PLAN.yaml":
                 content_type = _infer_content_type(actual_path)
                 emit(
@@ -442,7 +440,7 @@ class FileToolProvider:
                     content="" if _is_binary_artifact(actual_path, content_type) else content,
                 )
             output = f"已写入 {result.chars_written} 字符到 {result.path}"
-            if context.mode == "planning" and Path(resolved_path).name == "PLAN.yaml":
+            if context.mode == "planning" and resolved.name == "PLAN.yaml":
                 output = f"{output}\n\n{_format_plan_parse_feedback(content)}"
             elif skill_feedback is not None:
                 output = f"{output}\n\n{skill_feedback}"
@@ -546,7 +544,8 @@ class FileToolProvider:
             )
 
         if local_name == "Ls":
-            path = _resolve_path(str(arguments.get("path") or "."), context.cwd)
+            raw_path = str(arguments.get("path") or ".")
+            path = _resolve_path(raw_path, context.cwd)
             try:
                 with activation_scope(self._file_system, context.session_id):
                     entries = await self._file_system.list_directory(path)
