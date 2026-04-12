@@ -512,6 +512,7 @@ class ChatOrchestrator:
             skills=session_skills,
             memory=memories_text,
             auto_search_skills=remote_auto_search,
+            cwd=str(session_dir),
         )
         return prompt, injection_result
 

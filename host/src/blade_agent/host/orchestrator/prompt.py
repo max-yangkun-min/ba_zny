@@ -67,6 +67,7 @@ class PromptBuilder:
         memory: str | None = None,
         today: date | None = None,
         auto_search_skills: Sequence[SkillMeta] = (),
+        cwd: str | None = None,
     ) -> PromptBuildResult:
         system_prompt = self._join_parts(
             base_prompt,
@@ -74,6 +75,7 @@ class PromptBuilder:
             mode.prompt,
             self._build_skills_prompt(skills),
             memory,
+            self._build_cwd_info(cwd),
             self._build_date_reminder(today),
         )
         user_message_injections = tuple(
@@ -160,6 +162,22 @@ class PromptBuilder:
     @staticmethod
     def build_skills_prompt(skills: Sequence[SkillMeta]) -> str:
         return PromptBuilder._build_skills_prompt(skills)
+
+    @staticmethod
+    def _build_cwd_info(cwd: str | None) -> str:
+        if not cwd:
+            return ""
+        return (
+            f"<workspace-info>\n"
+            f"当前工作目录: {cwd}\n"
+            f"文件操作工具（Read、Write、Edit、Ls、Grep 等）的路径参数请使用相对路径（如 `.`、`./subdir`），"
+            f"或以 `{cwd}` 开头的绝对路径。\n"
+            f"</workspace-info>"
+        )
+
+    @staticmethod
+    def build_cwd_info(cwd: str | None) -> str:
+        return PromptBuilder._build_cwd_info(cwd)
 
     @staticmethod
     def _build_date_reminder(today: date | None = None) -> str:
