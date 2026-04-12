@@ -177,6 +177,7 @@ class LLMProfile:
     provider_order: list[str] = field(default_factory=list)
     enable_thinking: bool = True
     backend: str = ""
+    context_window: int = 0
 
     def with_request(self, config: LLMRequestConfig | None = None) -> LLMProfile:
         if config is None:
@@ -252,6 +253,11 @@ class EngineConfig(BaseSettings):
         default=False,
         validation_alias=AliasChoices("ENABLE_MEMORY", "enable_memory"),
     )
+    context_window: int = Field(
+        default=0,
+        description="Context window size in tokens. 0 = auto-detect from model name.",
+        validation_alias=AliasChoices("CONTEXT_WINDOW", "context_window"),
+    )
 
     def create_profile(self) -> LLMProfile:
         provider_list = [
@@ -278,6 +284,7 @@ class EngineConfig(BaseSettings):
             provider_order=provider_list,
             enable_thinking=self.enable_thinking,
             backend=backend,
+            context_window=self.context_window,
         )
 
     def fast_profile(self) -> LLMProfile:
@@ -296,4 +303,5 @@ class EngineConfig(BaseSettings):
             provider_order=list(base_profile.provider_order),
             enable_thinking=False,
             backend=backend,
+            context_window=self.context_window,
         )

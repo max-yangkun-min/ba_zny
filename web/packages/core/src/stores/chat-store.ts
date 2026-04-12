@@ -151,6 +151,7 @@ function projectionToMessage(turn: TurnProjection): ChatMessage | null {
             toolCall.status === "cancelled"
               ? toolCall.status
               : "pending",
+          ...(typeof toolCall.duration_ms === "number" ? { duration_ms: toolCall.duration_ms } : {}),
         }))
       : undefined
 
@@ -166,6 +167,8 @@ function projectionToMessage(turn: TurnProjection): ChatMessage | null {
     loop_name: turn.loop_id,
     entry_id: turn.turn_id,
     status: turn.status,
+    ...(typeof turn.duration_ms === "number" ? { duration_ms: turn.duration_ms } : {}),
+    ...(turn.started_at ? { timestamp: turn.started_at } : {}),
     ...(turn.memory_refs?.length ? { memory_refs: turn.memory_refs } : {}),
   }
 }

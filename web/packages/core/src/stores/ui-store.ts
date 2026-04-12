@@ -30,7 +30,7 @@ if (isBrowser) {
 }
 
 export interface PreviewTarget {
-  type: "file" | "markdown" | "image" | "url" | "html" | "resource-html" | "diff" | "pdf" | "docx" | "card" | "excel"
+  type: "file" | "markdown" | "image" | "url" | "html" | "diff" | "pdf" | "docx" | "card" | "excel"
   content: string
   title?: string
   /** Stable identity key for tab deduplication (e.g. file_path). Falls back to title. */

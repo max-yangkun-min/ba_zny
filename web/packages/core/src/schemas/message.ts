@@ -26,6 +26,7 @@ export interface ToolCallInfo {
   arguments: string
   result?: string | null
   status?: "pending" | "done" | "error" | "cancelled"
+  duration_ms?: number | null
 }
 
 /** Derive tool status from the result content string. */
@@ -62,6 +63,7 @@ export interface ChatMessage {
   reasoning?: string
   tool_calls?: ToolCallInfo[]
   status?: "streaming" | "completed" | "paused" | "failed" | "interrupted"
+  duration_ms?: number
   timestamp?: string
   entry_id?: string
   parent_id?: string | null

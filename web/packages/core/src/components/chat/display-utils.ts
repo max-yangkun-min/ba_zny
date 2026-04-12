@@ -1,21 +1,28 @@
 import type { ChatMessage, ToolCallInfo } from "../../schemas/message"
 
 const TOOL_NAME_ALIASES: Record<string, string> = {
-  Bash: "Bash",
-  BgBash: "BgBash",
-  Read: "Read",
-  Write: "Write",
-  Edit: "Edit",
-  Ls: "Ls",
-  Grep: "Grep",
-  Agent: "Agent",
-  Artifact: "Artifact",
-  AskUserQuestion: "AskUserQuestion",
-  ExitPlanMode: "ExitPlanMode",
-  search_skills: "SearchSkills",
+  agent: "Agent",
+  artifact: "Artifact",
+  ask_user_question: "AskUserQuestion",
+  bash: "Bash",
+  bg_bash: "BgBash",
+  edit: "Edit",
+  exit_plan_mode: "ExitPlanMode",
+  file_edit: "Edit",
+  file_read: "Read",
+  file_write: "Write",
+  finish_task: "FinishTask",
   get_skill_content: "GetSkillContent",
+  glob: "Glob",
+  grep: "Grep",
   list_skill_tools: "ListSkillTools",
+  ls: "Ls",
+  read: "Read",
   run_skill_tool: "RunSkillTool",
+  search_skills: "SearchSkills",
+  web_fetch: "WebFetch",
+  web_search: "WebSearch",
+  write: "Write",
 }
 
 /** System tool Chinese display labels */
@@ -26,7 +33,10 @@ const TOOL_DISPLAY_LABELS: Record<string, string> = {
   Write: "写入文件",
   Edit: "编辑文件",
   Ls: "列出目录",
+  Glob: "匹配文件",
   Grep: "搜索文本",
+  WebSearch: "搜索网页",
+  WebFetch: "整理网页内容",
   Agent: "派生子智能体",
   Artifact: "创建产物",
   AskUserQuestion: "向用户提问",
@@ -48,7 +58,10 @@ const TOOL_SUMMARY_TEMPLATES: Record<string, (n: number) => string> = {
   Write: (n) => `写入 ${n} 个文件`,
   Edit: (n) => `编辑 ${n} 个文件`,
   Ls: (n) => `查看 ${n} 个目录`,
+  Glob: (n) => `匹配 ${n} 组文件`,
   Grep: (n) => `搜索 ${n} 次文本`,
+  WebSearch: (n) => `搜索 ${n} 次网页`,
+  WebFetch: (n) => `整理 ${n} 次网页`,
   SearchSkills: (n) => `搜索 ${n} 次技能`,
   GetSkillContent: (n) => `读取 ${n} 个技能`,
   ListSkillTools: (n) => `查看 ${n} 个工具列表`,
@@ -125,30 +138,30 @@ function getCommandDescription(args: Record<string, unknown> | null): string {
   return getStringArgValue(args, "description")
 }
 
-function findFileLikeValue(value: unknown, depth = 0): string | null {
+function findFileLikeValue(value: unknown, depth = 0, allowPlainString = false): string | null {
   if (depth > 3) return null
   if (typeof value === "string") {
     const trimmed = value.trim()
     if (!trimmed) return null
-    if (trimmed.includes("/") || /\.[a-z0-9]{1,8}$/i.test(trimmed)) {
+    if (allowPlainString || trimmed.includes("/") || /\.[a-z0-9]{1,8}$/i.test(trimmed)) {
       return trimmed
     }
     return null
   }
   if (Array.isArray(value)) {
     for (const item of value) {
-      const found = findFileLikeValue(item, depth + 1)
+      const found = findFileLikeValue(item, depth + 1, allowPlainString)
       if (found) return found
     }
     return null
   }
   if (isPlainObject(value)) {
     for (const key of PRIORITY_FILE_KEYS) {
-      const direct = findFileLikeValue(value[key], depth + 1)
+      const direct = findFileLikeValue(value[key], depth + 1, true)
       if (direct) return direct
     }
     for (const nested of Object.values(value)) {
-      const found = findFileLikeValue(nested, depth + 1)
+      const found = findFileLikeValue(nested, depth + 1, allowPlainString)
       if (found) return found
     }
   }
@@ -156,7 +169,18 @@ function findFileLikeValue(value: unknown, depth = 0): string | null {
 }
 
 export function formatToolName(name: string): string {
-  return TOOL_NAME_ALIASES[name] ?? name
+  const trimmed = name.trim()
+  if (!trimmed) return name
+
+  const stripped =
+    trimmed.split(":").pop()?.split("/").pop()?.split(".").pop()?.trim() || trimmed
+  const normalized = stripped
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/[^a-zA-Z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .toLowerCase()
+
+  return TOOL_NAME_ALIASES[normalized] ?? stripped
 }
 
 /**
@@ -181,6 +205,23 @@ export function getToolDisplayLabel(toolCall: ToolCallInfo): string {
     case "BgBash": {
       const description = getCommandDescription(args)
       return description ? `后台执行：${description}` : "后台执行命令"
+    }
+    case "Ls": {
+      const path = args && typeof args.path === "string" ? args.path : ""
+      return path ? `${baseLabel}「${path}」` : baseLabel
+    }
+    case "Glob": {
+      const pattern = args && typeof args.pattern === "string" ? args.pattern : ""
+      return pattern ? `${baseLabel}「${pattern}」` : baseLabel
+    }
+    case "Grep": {
+      const pattern = args && typeof args.pattern === "string" ? args.pattern : ""
+      return pattern ? `${baseLabel}「${pattern}」` : baseLabel
+    }
+    case "WebSearch":
+    case "WebFetch": {
+      const query = args && typeof args.query === "string" ? args.query : ""
+      return query ? `${baseLabel}「${query}」` : baseLabel
     }
     case "GetSkillContent": {
       const skillName =
@@ -237,7 +278,7 @@ export function extractToolFilePath(toolCall: ToolCallInfo): string | null {
   const formattedName = formatToolName(toolCall.name)
   const argsValue = safeParseJson(toolCall.arguments)
 
-  if (formattedName === "Write" || formattedName === "Edit") {
+  if (formattedName === "Read" || formattedName === "Write" || formattedName === "Edit") {
     return findFileLikeValue(argsValue)
   }
   return null

@@ -4,6 +4,7 @@ import { useChat } from "../../hooks/use-chat"
 import type { MessageContent } from "../../schemas/message"
 import { useSessionStore } from "../../stores/session-store"
 import { ChatInput } from "./ChatInput"
+import { ConnectionBanner } from "./ConnectionBanner"
 import { MessageList } from "./MessageList"
 import { SkillStatusBar } from "./SkillStatusBar"
 
@@ -25,7 +26,7 @@ export function ChatView({
     stop,
   } = useChat(sessionId)
   const session = useSessionStore((s) => s.sessions.find((ss) => ss.id === sessionId))
-  const mode = useSessionStore((s) => s.modes[sessionId] ?? "planning")
+  const mode = useSessionStore((s) => s.modes[sessionId] ?? "executing")
   const toggleMode = useCallback(
     () => useSessionStore.getState().togglePlanningMode(sessionId),
     [sessionId],
@@ -51,6 +52,7 @@ export function ChatView({
           你正在查看分享的会话（只读）
         </div>
       )}
+      <ConnectionBanner />
       <MessageList
         key={sessionId}
         sessionId={sessionId}

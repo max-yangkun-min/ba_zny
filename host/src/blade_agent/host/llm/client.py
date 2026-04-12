@@ -113,6 +113,7 @@ def _prepare_messages_for_request(
         converted.pop("_reasoning", None)
         converted.pop("_reasoning_details", None)
         converted.pop("_blocks", None)
+        converted.pop("_duration_ms", None)
         if converted.get("content") is None:
             converted["content"] = ""
         if converted.get("role") == "tool" and not isinstance(

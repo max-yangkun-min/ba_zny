@@ -121,6 +121,7 @@ class ChatOrchestrator:
         tool_approval: ToolApproval | None = None,
         default_enable_thinking: bool | None = None,
         default_max_turns: int = 100,
+        context_window: int = 0,
         event_handler: EventHandler | None = None,
         plan_progress_profile: Any | None = None,
         background_task_drainer: Callable[[str], Callable[[], list[dict[str, Any]]] | None] | None = None,
@@ -137,6 +138,7 @@ class ChatOrchestrator:
         self._tool_approval = tool_approval
         self._default_enable_thinking = default_enable_thinking
         self._default_max_turns = default_max_turns
+        self._context_window = context_window
         self._event_handler = event_handler
         self._plan_progress_profile = plan_progress_profile
         self._background_task_drainer = background_task_drainer
@@ -537,6 +539,7 @@ class ChatOrchestrator:
                 or self._llm.default_model
             ),
             enable_thinking=enable_thinking,
+            context_window=self._context_window,
         )
 
     @staticmethod

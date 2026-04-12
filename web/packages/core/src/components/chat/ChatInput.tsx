@@ -25,9 +25,11 @@ import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "rea
 import { createRoot } from "react-dom/client"
 import { uploadFiles } from "../../api/sessions"
 import { listSessionSkills, searchSkills } from "../../api/skills"
+import { useInputHistory } from "../../hooks/use-input-history"
 import { buildMessageContent, transformSlashCommand } from "../../lib/chat"
-import type { MessageContent, MessageContentPart } from "../../schemas/message"
-import type { PendingContext, SessionMode } from "../../stores/session-store"
+import type { MessageContent } from "../../schemas/message"
+import { useConnectionStore } from "../../stores/connection-store"
+import type { SessionMode } from "../../stores/session-store"
 import { useSessionStore } from "../../stores/session-store"
 import {
   FileCompletionMenu,
@@ -90,8 +92,6 @@ type FileComposerAttachment = {
 
 type ComposerAttachment = ImageComposerAttachment | FileComposerAttachment
 
-const EMPTY_PENDING_CONTEXTS: PendingContext[] = []
-
 const FILE_SIZE_LIMIT_BYTES = 20 * 1024 * 1024
 
 const TEXT_MIME_PREFIXES = ["text/", "application/json", "application/xml"]
@@ -124,6 +124,30 @@ function getEditorText(editor: TiptapEditor | null) {
   return editor?.getText({ blockSeparator: "\n" }) ?? ""
 }
 
+function buildPlainTextDocument(text: string): EditorJSON {
+  return {
+    type: "doc",
+    content: text.split("\n").map((line) => ({
+      type: "paragraph",
+      content: line ? [{ type: "text", text: line }] : [],
+    })),
+  }
+}
+
+function replaceEditorText(editor: TiptapEditor | null, text: string) {
+  if (!editor) {
+    return
+  }
+
+  if (!text) {
+    editor.commands.clearContent()
+    editor.commands.focus("end")
+    return
+  }
+
+  editor.commands.setContent(buildPlainTextDocument(text))
+  editor.commands.focus("end")
+}
 
 function getFileCardIcon(attachment: ComposerAttachment) {
   const lowerName = attachment.name.toLowerCase()
@@ -176,27 +200,13 @@ function isImageAttachment(
 function buildSubmitPayload(
   text: string,
   attachments: ComposerAttachment[],
-  pendingContexts: PendingContext[],
   onBeforeSend?: (content: MessageContent) => MessageContent,
 ) {
-  // 过滤掉上传失败的文件附件
   const validAttachments = attachments.filter(
     (a) => a.kind !== "file" || a.status !== "failed",
   )
   const payload = buildMessageContent(text, validAttachments)
-  const pendingContextParts: MessageContentPart[] = pendingContexts.map((context) => ({
-    type: "text" as const,
-    text: `[上下文: ${context.label}]\n${context.content}`,
-  }))
-  const contentWithContexts =
-    pendingContextParts.length === 0
-      ? payload
-      : typeof payload === "string"
-        ? payload.trim()
-          ? [{ type: "text" as const, text: payload }, ...pendingContextParts]
-          : pendingContextParts
-        : [...payload, ...pendingContextParts]
-  return onBeforeSend ? onBeforeSend(contentWithContexts) : contentWithContexts
+  return onBeforeSend ? onBeforeSend(payload) : payload
 }
 
 function ComposerFilePill({
@@ -230,32 +240,6 @@ function ComposerFilePill({
         onClick={() => onRemove(attachment.id)}
         aria-label={`移除 ${attachment.name}`}
         className="ml-0.5 inline-flex shrink-0 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition hover:text-rose-400"
-      >
-        <X size={10} />
-      </button>
-    </div>
-  )
-}
-
-function PendingContextPill({
-  context,
-  onRemove,
-}: {
-  context: PendingContext
-  onRemove: (id: string) => void
-}) {
-  return (
-    <div
-      className="flex shrink-0 items-center gap-1.5 rounded-full border border-cyan-500/25 bg-cyan-500/8 px-2.5 py-1 text-[11px] text-cyan-200"
-      title={context.content}
-    >
-      <FileText size={12} className="shrink-0 text-cyan-300" />
-      <span className="max-w-40 truncate">{context.label}</span>
-      <button
-        type="button"
-        onClick={() => onRemove(context.id)}
-        aria-label={`移除 ${context.label}`}
-        className="ml-0.5 inline-flex shrink-0 items-center justify-center rounded-full text-cyan-300/80 transition hover:text-cyan-100"
       >
         <X size={10} />
       </button>
@@ -434,16 +418,9 @@ export function ChatInput({
   const rewindDraft = useSessionStore((state) =>
     activeSessionId ? state.rewindDrafts[activeSessionId] : undefined,
   )
-  const draftAppend = useSessionStore((state) =>
-    activeSessionId ? state.draftAppends[activeSessionId] : undefined,
-  )
-  const pendingContexts = useSessionStore((state) =>
-    activeSessionId ? state.pendingContexts[activeSessionId] ?? EMPTY_PENDING_CONTEXTS : EMPTY_PENDING_CONTEXTS,
-  )
   const setRewindDraft = useSessionStore((state) => state.setRewindDraft)
-  const clearDraftAppend = useSessionStore((state) => state.clearDraftAppend)
-  const removePendingContext = useSessionStore((state) => state.removePendingContext)
-  const clearPendingContexts = useSessionStore((state) => state.clearPendingContexts)
+  const connectionStatus = useConnectionStore((state) => state.status)
+  const inputHistory = useInputHistory(activeSessionId)
   const getSessionId = useEffectEvent(() => activeSessionId)
 
   const appendFiles = async (files: FileList | File[]) => {
@@ -535,10 +512,11 @@ export function ChatInput({
   const stableHandleSubmit = useEffectEvent(() => handleSubmit())
 
   const getEditorState = useEffectEvent(() => ({
-    isStreaming,
-    composerAttachments,
-    onSend,
-    onBeforeSend,
+    input,
+    connectionStatus,
+    navigateUp: inputHistory.navigateUp,
+    navigateDown: inputHistory.navigateDown,
+    isNavigatingHistory: inputHistory.isNavigating,
     handleSubmit: stableHandleSubmit,
   }))
 
@@ -768,8 +746,33 @@ export function ChatInput({
             return false
           }
 
+          if (!event.isComposing && event.key === "ArrowUp" && (state.input.trim().length === 0 || state.isNavigatingHistory)) {
+            const previousEntry = state.navigateUp(state.input)
+            if (!previousEntry) {
+              return false
+            }
+
+            event.preventDefault()
+            replaceEditorText(editorRef.current, previousEntry)
+            return true
+          }
+
+          if (!event.isComposing && event.key === "ArrowDown") {
+            const nextEntry = state.navigateDown()
+            if (nextEntry == null) {
+              return false
+            }
+
+            event.preventDefault()
+            replaceEditorText(editorRef.current, nextEntry)
+            return true
+          }
+
           if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
             event.preventDefault()
+            if (state.connectionStatus !== "connected") {
+              return true
+            }
             void state.handleSubmit()
             return true
           }
@@ -801,18 +804,8 @@ export function ChatInput({
     setRewindDraft(activeSessionId, null)
   }, [activeSessionId, editor, rewindDraft, setRewindDraft])
 
-  useEffect(() => {
-    if (!editor || !activeSessionId || !draftAppend) {
-      return
-    }
-
-    editor.commands.focus("end")
-    editor.commands.insertContent({ type: "text", text: draftAppend })
-    clearDraftAppend(activeSessionId)
-  }, [activeSessionId, clearDraftAppend, draftAppend, editor])
-
   const handleSubmit = async () => {
-    if (isStreaming) {
+    if (isStreaming || connectionStatus !== "connected") {
       return
     }
     if (
@@ -871,13 +864,13 @@ export function ChatInput({
       }
     }
 
-    const nextPayload = buildSubmitPayload(text, updatedAttachments, pendingContexts, onBeforeSend)
+    const nextPayload = buildSubmitPayload(text, updatedAttachments, onBeforeSend)
     if (isMessageContentEmpty(nextPayload)) {
       return
     }
     onSend(nextPayload)
-    if (activeSessionId) {
-      clearPendingContexts(activeSessionId)
+    if (text.trim()) {
+      inputHistory.addEntry(text)
     }
     resetComposer()
   }
@@ -887,7 +880,7 @@ export function ChatInput({
   }
 
   const isPlanning = mode === "planning"
-  const placeholder = isPlanning ? "规划进行中... 可输入补充需求或等待完成" : "输入消息..."
+  const placeholder = isPlanning ? "规划进行中… 可输入补充需求或等待完成" : "输入消息…"
   const attachments = renderAttachments?.() ?? null
   const hasRenderedAttachments = attachments !== null
   const imageAttachments = composerAttachments.filter(isImageAttachment)
@@ -898,13 +891,10 @@ export function ChatInput({
   const hasValidAttachments = composerAttachments.some(
     (a) => a.kind === "image" || (a.kind === "file" && a.status !== "failed"),
   )
-  const hasPendingContexts = pendingContexts.length > 0
-  const removePendingContextPill = (contextId: string) => {
-    if (!activeSessionId) {
-      return
-    }
-    removePendingContext(activeSessionId, contextId)
-  }
+  const isSendDisabled =
+    connectionStatus !== "connected" ||
+    hasUploadingFiles ||
+    (!input.trim() && !hasValidAttachments && !hasRenderedAttachments)
 
   return (
     <div className="bg-[hsl(var(--background))] px-5 py-3">
@@ -937,19 +927,8 @@ export function ChatInput({
                     : "border-[hsl(var(--border))]"
             }`}
           >
-            {(composerAttachments.length > 0 || hasPendingContexts) && (
+            {composerAttachments.length > 0 && (
               <div className="flex max-h-40 flex-col gap-2 overflow-y-auto border-b border-[hsl(var(--border))] px-3 py-2">
-                {pendingContexts.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {pendingContexts.map((context) => (
-                      <PendingContextPill
-                        key={context.id}
-                        context={context}
-                        onRemove={removePendingContextPill}
-                      />
-                    ))}
-                  </div>
-                )}
                 {imageAttachments.length > 0 && (
                   <div className="grid grid-cols-3 gap-2">
                     {imageAttachments.map((attachment) => (
@@ -1033,7 +1012,7 @@ export function ChatInput({
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
                   title="添加文件"
-                  className="flex h-7 items-center gap-1 rounded-lg border border-[hsl(var(--border))] px-2 text-[10px] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))]"
+                  className="flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[hsl(var(--border))] px-2 text-[10px] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))]"
                 >
                   <Paperclip size={12} />
                   <span>文件</span>
@@ -1042,7 +1021,7 @@ export function ChatInput({
                   type="button"
                   onClick={() => folderInputRef.current?.click()}
                   title="添加文件夹"
-                  className="flex h-7 items-center gap-1 rounded-lg border border-[hsl(var(--border))] px-2 text-[10px] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))]"
+                  className="flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[hsl(var(--border))] px-2 text-[10px] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))]"
                 >
                   <FolderUp size={12} />
                   <span>文件夹</span>
@@ -1051,7 +1030,7 @@ export function ChatInput({
                   type="button"
                   onClick={onToggleMode}
                   disabled={isStreaming}
-                  className={`flex h-7 items-center gap-1 rounded-lg border px-2 text-[10px] transition-colors ${
+                  className={`flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 text-[10px] transition-colors ${
                     isPlanning
                       ? "border-amber-500/45 bg-amber-500 text-black"
                       : "border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:border-amber-500/35 hover:text-[hsl(var(--foreground))]"
@@ -1077,10 +1056,7 @@ export function ChatInput({
                 <button
                   type="button"
                   onClick={handleSubmit}
-                  disabled={
-                    hasUploadingFiles ||
-                    (!input.trim() && !hasValidAttachments && !hasRenderedAttachments && !hasPendingContexts)
-                  }
+                  disabled={isSendDisabled}
                   aria-label="发送消息"
                   className="flex h-7 w-7 items-center justify-center rounded-lg bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-80 disabled:opacity-25"
                 >

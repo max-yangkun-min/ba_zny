@@ -171,6 +171,7 @@ export function SteppedMessageView({
                     {group.root &&
                       (group.root.role === "assistant" ? (
                         <AssistantTurnBlock
+                          turnKey={group.root.entry_id ?? `ship-attack-${gIdx}`}
                           sessionId={sessionId ?? "ship-attack"}
                           messages={[group.root]}
                           isStreaming={group.root.status === "streaming"}
@@ -281,6 +282,7 @@ function LoopGroup({
               <div key={message.entry_id ?? `${loopName}-${message.timestamp}`}>
                 {message.role === "assistant" ? (
                   <AssistantTurnBlock
+                    turnKey={message.entry_id ?? `${loopName}-${idx}`}
                     sessionId={sessionId ?? loopName}
                     messages={[message]}
                     isStreaming={isStreaming && idx === messages.length - 1}

@@ -1,4 +1,5 @@
-import { sessionsApi, useAuthStore, useUiStore } from "@agent/core"
+import { cn } from "@/lib/utils"
+import { type SessionInfo, sessionsApi, useAuthStore, useUiStore } from "@agent/core"
 import { useInfiniteQuery } from "@tanstack/react-query"
 import {
   Loader2,
@@ -6,12 +7,22 @@ import {
   MessageCircle,
   MessageSquare,
   Moon,
+  Search,
   Sun,
   WandSparkles,
 } from "lucide-react"
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { useInView } from "react-intersection-observer"
 import { Link, useLocation } from "wouter"
+import {
+  SESSION_GROUP_LABELS,
+  SESSION_GROUPS,
+  formatRelativeTime,
+  getSessionGroup,
+  getSessionTimestamp,
+  getStatusMeta,
+  type SessionGroupKey,
+} from "../session/session-utils"
 
 const SESSION_PAGE_SIZE = 20
 
@@ -26,6 +37,7 @@ export function HomeSidebar() {
   const setTheme = useUiStore((state) => state.setTheme)
   const [location, navigate] = useLocation()
   const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null)
+  const [searchQuery, setSearchQuery] = useState("")
   const { ref: loadMoreRef, inView } = useInView({
     root: scrollRoot,
     rootMargin: "120px 0px",
@@ -57,12 +69,44 @@ export function HomeSidebar() {
   const username = user?.username?.trim() || "未登录"
   const userInitial = username.charAt(0).toUpperCase() || "?"
   const sessions = data?.pages.flatMap((page) => page.items) ?? []
+  const groupedSessions = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase()
+    const sortedSessions = [...sessions].sort((left, right) => {
+      return getSessionTimestamp(right) - getSessionTimestamp(left)
+    })
+    const filteredSessions = query
+      ? sortedSessions.filter((session) => (session.intent ?? "").toLowerCase().includes(query))
+      : sortedSessions
+
+    const now = new Date()
+    const buckets: Record<SessionGroupKey, SessionInfo[]> = {
+      today: [],
+      yesterday: [],
+      week: [],
+      older: [],
+    }
+
+    for (const session of filteredSessions) {
+      buckets[getSessionGroup(getSessionTimestamp(session), now)].push(session)
+    }
+
+    return SESSION_GROUPS.map((key) => ({
+      key,
+      label: SESSION_GROUP_LABELS[key],
+      sessions: buckets[key],
+    })).filter((group) => group.sessions.length > 0)
+  }, [searchQuery, sessions])
+  const visibleSessionCount = groupedSessions.reduce((sum, group) => sum + group.sessions.length, 0)
 
   return (
     <aside className="flex h-full w-[240px] shrink-0 flex-col border-r border-sidebar-border bg-sidebar-bg px-4 py-5">
       <div className="flex items-center justify-between pb-4">
         <Link href="/chat" className="flex items-center gap-2.5">
-          <img src={theme === "dark" ? "/images/logo-dark.png" : "/images/logo.png"} alt="Blade AI" className="h-7" />
+          <img
+            src={theme === "dark" ? "/images/logo-dark.png" : "/images/logo.png"}
+            alt="Blade AI"
+            className="h-7"
+          />
         </Link>
         <button
           type="button"
@@ -105,7 +149,25 @@ export function HomeSidebar() {
       </nav>
 
       <section className="flex min-h-0 flex-1 flex-col pt-6">
-        <div className="px-1 text-[12px] font-semibold tracking-[0.04em] text-[hsl(var(--muted-foreground))]">历史记录</div>
+        <div className="px-1 text-[12px] font-semibold tracking-[0.04em] text-[hsl(var(--muted-foreground))]">
+          历史记录
+        </div>
+        <div className="mt-2 px-1">
+          <label className="flex items-center gap-2 rounded-lg border border-sidebar-border bg-sidebar-item-active px-2.5 py-2 text-[13px] text-[hsl(var(--muted-foreground))] transition-colors focus-within:border-[hsl(var(--ring))] focus-within:text-[hsl(var(--foreground))]">
+            <span className="sr-only">搜索历史记录</span>
+            <Search size={14} aria-hidden="true" />
+            <input
+              type="search"
+              aria-label="搜索历史记录"
+              autoComplete="off"
+              spellCheck={false}
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              placeholder="搜索对话主题…"
+              className="w-full bg-transparent outline-none placeholder:text-[hsl(var(--muted-foreground))]"
+            />
+          </label>
+        </div>
 
         <div ref={setScrollRoot} className="mt-2 min-h-0 flex-1 overflow-y-auto pr-1">
           {isPending ? (
@@ -124,22 +186,60 @@ export function HomeSidebar() {
           ) : isError ? (
             <div className="px-2 py-2 text-[13px] text-[hsl(var(--muted-foreground))]">历史记录加载失败</div>
           ) : sessions.length > 0 ? (
-            <div className="space-y-1">
-              {sessions.map((session) => {
-              const label = getSessionLabel(session.intent, session.id)
-              return (
-                <button
-                  key={session.id}
-                  type="button"
-                  onClick={() => void navigate(`/chat/${session.id}`)}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-[hsl(var(--muted-foreground))] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
-                  title={label}
-                >
-                  <MessageCircle size={14} className="shrink-0 text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
-                  <span className="min-w-0 truncate text-[13px]">{label}</span>
-                </button>
-              )
-              })}
+            <div className="space-y-3">
+              {visibleSessionCount === 0 ? (
+                <div className="px-2 py-2 text-[13px] text-[hsl(var(--muted-foreground))]">
+                  没有匹配的对话
+                </div>
+              ) : (
+                groupedSessions.map((group) => (
+                  <div key={group.key}>
+                    <div className="px-2 pb-1 text-[10px] font-medium uppercase tracking-[0.12em] text-[hsl(var(--muted-foreground))]">
+                      {group.label}
+                    </div>
+                    <div className="space-y-1">
+                      {group.sessions.map((session) => {
+                        const label = getSessionLabel(session.intent, session.id)
+                        const statusMeta = getStatusMeta(session.status)
+                        const relativeTime = formatRelativeTime(getSessionTimestamp(session))
+
+                        return (
+                          <button
+                            key={session.id}
+                            type="button"
+                            onClick={() => void navigate(`/chat/${session.id}`)}
+                            className={cn(
+                              "flex w-full flex-col rounded-lg px-2 py-2 text-left transition-colors",
+                              "text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
+                              location === `/chat/${session.id}` &&
+                                "bg-sidebar-item-active text-[hsl(var(--foreground))]",
+                            )}
+                            title={`${label} · ${statusMeta.label} · ${relativeTime}`}
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              <MessageCircle
+                                size={14}
+                                className="shrink-0 text-[hsl(var(--muted-foreground))]"
+                                aria-hidden="true"
+                              />
+                              <span className="min-w-0 flex-1 truncate text-[13px] text-[hsl(var(--foreground))]">
+                                {label}
+                              </span>
+                            </div>
+                            <div className="mt-1 flex items-center gap-1.5 pl-5 text-[11px] text-[hsl(var(--muted-foreground))]">
+                              <span
+                                className={cn("inline-block h-1.5 w-1.5 rounded-full", statusMeta.dotClass)}
+                                aria-hidden="true"
+                              />
+                              <span>{relativeTime}</span>
+                            </div>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                ))
+              )}
               {hasNextPage ? <div ref={loadMoreRef} className="h-1" aria-hidden="true" /> : null}
               {isFetchingNextPage ? (
                 <div className="flex items-center justify-center py-3 text-[hsl(var(--muted-foreground))]">

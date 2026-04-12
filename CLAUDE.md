@@ -105,6 +105,7 @@ web  (React 19 + Vite, pnpm monorepo)
 - Web 端: Biome (line width 100, double quotes, no semicolons), Vite dev server 代理后端
 - `SessionTemplate` ID 和 `ModeSpec` ID 使用 `StrEnum`
 - **React 前端禁止滥用 `useEffect` 和 `useRef`**：除非万不得已（DOM 测量、第三方库集成、定时器 cleanup 等），否则不要使用。优先使用成熟的包（如 TanStack Query 替代 fetch+useEffect、`use-stick-to-bottom` 替代自动滚动、`react-intersection-observer` 替代 IntersectionObserver），次优选择是参考 GitHub 高星项目的实现。派生状态用 `useMemo` 内联计算，数据获取用 `useQuery`，状态管理用 Zustand。需要在回调中读取最新 props/state 时，用 `useEffectEvent` 替代 `useRef` + 手动赋值的模式
+- **Zustand selector 禁止在组件中返回新对象/数组**：`useStore((s) => ({ a: s.a, b: s.b }))` 每次渲染创建新引用 → 无限重渲染。必须拆成多个原子 selector `useStore((s) => s.a)` + `useStore((s) => s.b)`，或使用 `useShallow` wrapper
 - `/plan-dev` 页面是 Plan UI 的独立开发调试页面，不要删除，方便未来迭代和 debug
 - **流式/历史一致性**: WebSocket 流式输出与 REST 历史加载必须产生相同的事件序列和渲染结果（唯一例外：流式时 LLM token 逐字到达，历史加载时合并为完整消息）。新增前端事件路径时，必须同时验证流式和历史两个通道
 - `mode_change` 事件格式固定为 `{kind: "mode_change", data: {from: "...", to: "..."}}`

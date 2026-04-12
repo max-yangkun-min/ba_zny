@@ -1,0 +1,286 @@
+import { ExternalLink, FileText, Folder, Globe2 } from "lucide-react"
+import { cn } from "../../../lib/utils"
+import { formatToolName } from "../display-utils"
+import type { ToolRendererProps } from "./registry"
+import {
+  extractErrorMessage,
+  formatBytes,
+  getStringValue,
+  isPlainObject,
+  parseJsonValue,
+} from "./shared"
+
+interface DirectoryItem {
+  isDir: boolean
+  name: string
+  size: number | null
+}
+
+interface GrepMatch {
+  line: string
+  lineNumber: number | null
+  path: string
+}
+
+interface SearchResultItem {
+  description: string | null
+  title: string | null
+  url: string | null
+}
+
+function toRecordArray(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value) ? value.filter(isPlainObject) : []
+}
+
+function parseDirectoryItems(result?: string | null): DirectoryItem[] {
+  const value = parseJsonValue(result)
+
+  if (!Array.isArray(value)) {
+    return []
+  }
+
+  return value
+    .map((item) => {
+      if (typeof item === "string") {
+        return {
+          isDir: item.endsWith("/"),
+          name: item,
+          size: null,
+        }
+      }
+
+      if (!isPlainObject(item)) {
+        return null
+      }
+
+      return {
+        isDir: item.is_dir === true,
+        name: typeof item.name === "string" ? item.name : "未命名",
+        size: typeof item.size === "number" ? item.size : null,
+      }
+    })
+    .filter((item): item is DirectoryItem => Boolean(item))
+}
+
+function parseGrepResult(result?: string | null): {
+  matches: GrepMatch[]
+  searchPath: string | null
+} {
+  if (!result?.trim()) {
+    return { matches: [], searchPath: null }
+  }
+
+  const [header, ...rest] = result.split("\n")
+  const searchPath = header.startsWith("搜索路径:") ? header.replace("搜索路径:", "").trim() : null
+  const matches = toRecordArray(parseJsonValue(rest.join("\n"))).map((item) => ({
+    line: typeof item.line === "string" ? item.line : "",
+    lineNumber: typeof item.line_number === "number" ? item.line_number : null,
+    path: typeof item.path === "string" ? item.path : "未知路径",
+  }))
+
+  return { matches, searchPath }
+}
+
+function parseWebResults(result?: string | null): SearchResultItem[] {
+  return toRecordArray(parseJsonValue(result)).map((item) => ({
+    description: typeof item.description === "string" ? item.description : null,
+    title: typeof item.title === "string" ? item.title : null,
+    url: typeof item.url === "string" ? item.url : null,
+  }))
+}
+
+function parseWebFetchResult(result?: string | null): {
+  results: SearchResultItem[]
+  summary: string | null
+} {
+  const value = parseJsonValue(result)
+  if (!isPlainObject(value)) {
+    return { results: [], summary: null }
+  }
+
+  return {
+    results: toRecordArray(value.results).map((item) => ({
+      description: typeof item.description === "string" ? item.description : null,
+      title: typeof item.title === "string" ? item.title : null,
+      url: typeof item.url === "string" ? item.url : null,
+    })),
+    summary: typeof value.summary === "string" && value.summary.trim() ? value.summary.trim() : null,
+  }
+}
+
+function renderEmptyState(label: string) {
+  return (
+    <div className="rounded-lg border border-dashed border-[hsl(var(--border))] bg-[hsl(var(--muted))]/20 px-3 py-4 text-[11px] text-[hsl(var(--muted-foreground))]">
+      {label}
+    </div>
+  )
+}
+
+export function SearchRenderer({ toolCall }: ToolRendererProps) {
+  const normalizedName = formatToolName(toolCall.name)
+  const argsValue = parseJsonValue(toolCall.arguments)
+  const args = isPlainObject(argsValue) ? argsValue : null
+  const errorMessage = extractErrorMessage(toolCall.result)
+
+  if (errorMessage) {
+    return (
+      <div className="rounded-lg border border-red-500/30 bg-red-500/8 px-3 py-2 text-[11px] text-red-300">
+        {errorMessage}
+      </div>
+    )
+  }
+
+  if (normalizedName === "Ls" || normalizedName === "Glob") {
+    const items = parseDirectoryItems(toolCall.result)
+    const path = getStringValue(args, "path")
+
+    return (
+      <div className="space-y-3">
+        {path ? (
+          <div className="text-[11px] text-[hsl(var(--muted-foreground))]">目录：{path}</div>
+        ) : null}
+        {items.length > 0 ? (
+          <div className="grid gap-2">
+            {items.map((item) => (
+              <div
+                key={`${item.name}-${item.size}-${item.isDir}`}
+                className="flex items-center justify-between gap-3 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/20 px-3 py-2"
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  {item.isDir ? (
+                    <Folder size={14} className="shrink-0 text-blue-300" />
+                  ) : (
+                    <FileText size={14} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
+                  )}
+                  <span className="truncate font-mono text-[11px] text-[hsl(var(--foreground))]">
+                    {item.name}
+                  </span>
+                </div>
+                <span className="shrink-0 text-[10px] text-[hsl(var(--muted-foreground))]">
+                  {item.isDir ? "目录" : formatBytes(item.size) ?? "文件"}
+                </span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          renderEmptyState("没有可展示的文件结果。")
+        )}
+      </div>
+    )
+  }
+
+  if (normalizedName === "Grep") {
+    const { matches, searchPath } = parseGrepResult(toolCall.result)
+    const pattern = getStringValue(args, "pattern")
+
+    return (
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center gap-2 text-[11px] text-[hsl(var(--muted-foreground))]">
+          {pattern ? (
+            <span className="rounded-full bg-[hsl(var(--muted))] px-2 py-0.5 font-mono">
+              {pattern}
+            </span>
+          ) : null}
+          {searchPath ? <span>范围：{searchPath}</span> : null}
+        </div>
+        {matches.length > 0 ? (
+          <div className="grid gap-2">
+            {matches.map((match) => (
+              <div
+                key={`${match.path}-${match.lineNumber}-${match.line}`}
+                className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/20 px-3 py-2"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <span className="truncate font-mono text-[11px] text-[hsl(var(--foreground))]">
+                    {match.path}
+                  </span>
+                  {match.lineNumber !== null ? (
+                    <span className="shrink-0 text-[10px] text-[hsl(var(--muted-foreground))]">
+                      第 {match.lineNumber} 行
+                    </span>
+                  ) : null}
+                </div>
+                <pre className="mt-2 overflow-x-auto whitespace-pre-wrap font-mono text-[11px] text-[hsl(var(--muted-foreground))]">
+                  <code>{match.line}</code>
+                </pre>
+              </div>
+            ))}
+          </div>
+        ) : (
+          renderEmptyState("没有找到匹配结果。")
+        )}
+      </div>
+    )
+  }
+
+  const { results, summary } =
+    normalizedName === "WebFetch"
+      ? parseWebFetchResult(toolCall.result)
+      : { results: parseWebResults(toolCall.result), summary: null }
+  const query = getStringValue(args, "query")
+
+  return (
+    <div className="space-y-3">
+      {query ? (
+        <div className="text-[11px] text-[hsl(var(--muted-foreground))]">查询：{query}</div>
+      ) : null}
+
+      {summary ? (
+        <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/20 px-3 py-3">
+          <div className="mb-2 text-[10px] uppercase tracking-[0.16em] text-[hsl(var(--muted-foreground))]">
+            摘要
+          </div>
+          <p className="whitespace-pre-wrap text-[11px] leading-5 text-[hsl(var(--foreground))]">
+            {summary}
+          </p>
+        </div>
+      ) : null}
+
+      {results.length > 0 ? (
+        <div className="grid gap-2">
+          {results.map((item, index) => (
+            <a
+              key={`${item.url ?? item.title ?? "result"}-${index}`}
+              href={item.url ?? undefined}
+              target="_blank"
+              rel="noreferrer"
+              className={cn(
+                "rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/20 px-3 py-3 transition-colors",
+                item.url && "hover:border-[hsl(var(--ring))] hover:bg-[hsl(var(--muted))]/35",
+              )}
+            >
+              <div className="flex items-start gap-3">
+                <Globe2 size={15} className="mt-0.5 shrink-0 text-blue-300" />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-start justify-between gap-3">
+                    <span className="line-clamp-2 text-[11px] font-medium text-[hsl(var(--foreground))]">
+                      {item.title ?? item.url ?? "未命名结果"}
+                    </span>
+                    {item.url ? (
+                      <ExternalLink
+                        size={12}
+                        className="mt-0.5 shrink-0 text-[hsl(var(--muted-foreground))]"
+                      />
+                    ) : null}
+                  </div>
+                  {item.url ? (
+                    <div className="mt-1 truncate font-mono text-[10px] text-[hsl(var(--muted-foreground))]">
+                      {item.url}
+                    </div>
+                  ) : null}
+                  {item.description ? (
+                    <p className="mt-2 line-clamp-3 text-[11px] leading-5 text-[hsl(var(--muted-foreground))]">
+                      {item.description}
+                    </p>
+                  ) : null}
+                </div>
+              </div>
+            </a>
+          ))}
+        </div>
+      ) : (
+        renderEmptyState("没有可展示的搜索结果。")
+      )}
+    </div>
+  )
+}

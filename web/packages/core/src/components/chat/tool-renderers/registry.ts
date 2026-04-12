@@ -1,0 +1,31 @@
+import type { ComponentType } from "react"
+import type { ToolCallInfo } from "../../../schemas/message"
+import { formatToolName } from "../display-utils"
+import { BashRenderer } from "./BashRenderer"
+import { FileEditRenderer } from "./FileEditRenderer"
+import { FileReadRenderer } from "./FileReadRenderer"
+import { SearchRenderer } from "./SearchRenderer"
+
+export interface ToolRendererProps {
+  toolCall: ToolCallInfo
+  sessionId?: string
+}
+
+type ToolRenderer = ComponentType<ToolRendererProps>
+
+const RENDERERS = new Map<string, ToolRenderer>([
+  ["Bash", BashRenderer],
+  ["BgBash", BashRenderer],
+  ["Edit", FileEditRenderer],
+  ["Grep", SearchRenderer],
+  ["Glob", SearchRenderer],
+  ["Ls", SearchRenderer],
+  ["Read", FileReadRenderer],
+  ["WebFetch", SearchRenderer],
+  ["WebSearch", SearchRenderer],
+  ["Write", FileEditRenderer],
+])
+
+export function getRenderer(toolName: string): ToolRenderer | null {
+  return RENDERERS.get(formatToolName(toolName)) ?? null
+}

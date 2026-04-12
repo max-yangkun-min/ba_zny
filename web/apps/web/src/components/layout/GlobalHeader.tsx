@@ -1,8 +1,46 @@
 import { useConfigStore } from "@/stores/config-store"
-import { useAuthStore, useSessionStore, useUiStore, copyToClipboard } from "@agent/core"
+import {
+  useAuthStore,
+  useConnectionStore,
+  useSessionStore,
+  useUiStore,
+  copyToClipboard,
+} from "@agent/core"
 import { Check, Copy, Lightbulb, LogOut, Moon, PenTool, Settings, Share2, Sun, X } from "lucide-react"
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
+import { toast } from "sonner"
 import { Link } from "wouter"
+
+function getConnectionMeta(
+  status: "connecting" | "connected" | "disconnected",
+  reconnectAttempt: number,
+  hasEverConnected: boolean,
+) {
+  if (status === "connected") {
+    return {
+      dotClass: "bg-emerald-400",
+      label: "已连接",
+      pillClass:
+        "border-emerald-500/25 bg-emerald-500/10 text-emerald-300",
+    }
+  }
+
+  if (status === "connecting") {
+    return {
+      dotClass: "bg-amber-400 animate-pulse",
+      label:
+        reconnectAttempt > 0 ? `重连中 ${reconnectAttempt}` : "连接中",
+      pillClass:
+        "border-amber-500/25 bg-amber-500/10 text-amber-300",
+    }
+  }
+
+  return {
+    dotClass: "bg-rose-400",
+    label: hasEverConnected ? "已断开" : "未连接",
+    pillClass: "border-rose-500/25 bg-rose-500/10 text-rose-300",
+  }
+}
 
 export function GlobalHeader() {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
@@ -10,7 +48,7 @@ export function GlobalHeader() {
     state.sessions.find((item) => item.id === activeSessionId),
   )
   const mode = useSessionStore((state) =>
-    activeSessionId ? (state.modes[activeSessionId] ?? "planning") : "planning",
+    activeSessionId ? (state.modes[activeSessionId] ?? "executing") : "executing",
   )
   const user = useAuthStore((state) => state.user)
   const logout = useAuthStore((state) => state.logout)
@@ -24,10 +62,24 @@ export function GlobalHeader() {
   const theme = useUiStore((state) => state.theme)
   const setTheme = useUiStore((state) => state.setTheme)
   const [copied, setCopied] = useState(false)
+  const [handledReconnectAt, setHandledReconnectAt] = useState<number | null>(null)
+  const copyResetTimerRef = useRef<number | null>(null)
+  const previousShareScopeRef = useRef<string | null>(null)
+  const connectionStatus = useConnectionStore((state) => state.status)
+  const reconnectAttempt = useConnectionStore((state) => state.reconnectAttempt)
+  const hasEverConnected = useConnectionStore((state) => state.hasEverConnected)
+  const lastConnectedAt = useConnectionStore((state) => state.lastConnectedAt)
+  const lastDisconnectedAt = useConnectionStore((state) => state.lastDisconnectedAt)
 
   const title = session?.intent?.trim() || "Blade"
   const isShared = session?.shared ?? false
   const isOwner = session?.viewer_role !== "viewer"
+  const shareScope = `${activeSessionId ?? ""}:${isShared ? "shared" : "private"}`
+  const connectionMeta = getConnectionMeta(
+    connectionStatus,
+    reconnectAttempt,
+    hasEverConnected,
+  )
 
   useEffect(() => {
     if (settingsOpen) {
@@ -36,8 +88,40 @@ export function GlobalHeader() {
   }, [settingsOpen, backendUrl])
 
   useEffect(() => {
+    if (previousShareScopeRef.current === shareScope) {
+      return
+    }
+    previousShareScopeRef.current = shareScope
     setCopied(false)
-  }, [activeSessionId, isShared])
+  }, [shareScope])
+
+  useEffect(() => {
+    return () => {
+      if (copyResetTimerRef.current != null) {
+        window.clearTimeout(copyResetTimerRef.current)
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    if (
+      connectionStatus !== "connected" ||
+      lastConnectedAt == null ||
+      lastDisconnectedAt == null ||
+      lastConnectedAt <= lastDisconnectedAt ||
+      lastConnectedAt === handledReconnectAt
+    ) {
+      return
+    }
+
+    toast.success("连接已恢复")
+    setHandledReconnectAt(lastConnectedAt)
+  }, [
+    lastConnectedAt,
+    lastDisconnectedAt,
+    connectionStatus,
+    handledReconnectAt,
+  ])
 
   const handleSaveBackendUrl = async () => {
     setIsSavingBackendUrl(true)
@@ -55,7 +139,13 @@ export function GlobalHeader() {
     const ok = await copyToClipboard(url)
     if (ok) {
       setCopied(true)
-      window.setTimeout(() => setCopied(false), 2000)
+      if (copyResetTimerRef.current != null) {
+        window.clearTimeout(copyResetTimerRef.current)
+      }
+      copyResetTimerRef.current = window.setTimeout(() => {
+        setCopied(false)
+        copyResetTimerRef.current = null
+      }, 2000)
     }
   }
 
@@ -110,6 +200,13 @@ export function GlobalHeader() {
         </div>
 
         <div className="flex items-center gap-3 text-[12px] text-[hsl(var(--foreground))]">
+          <div
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-1 font-mono text-[10px] ${connectionMeta.pillClass}`}
+            title={connectionMeta.label}
+          >
+            <span className={`inline-block h-1.5 w-1.5 rounded-full ${connectionMeta.dotClass}`} />
+            <span className="hidden sm:inline">{connectionMeta.label}</span>
+          </div>
           {user?.avatar_url ? (
             <img
               src={user.avatar_url}
@@ -196,6 +293,9 @@ export function GlobalHeader() {
                 </label>
                 <input
                   id="backend-url-input"
+                  type="url"
+                  autoComplete="off"
+                  spellCheck={false}
                   value={backendUrlDraft}
                   onChange={(event) => setBackendUrlDraft(event.target.value)}
                   onKeyDown={(event) => {
@@ -210,7 +310,7 @@ export function GlobalHeader() {
                   }}
                   placeholder="http://localhost:8927"
                   disabled={configLoading || isSavingBackendUrl}
-                  className="w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2 text-sm text-[hsl(var(--foreground))] outline-none transition-colors focus:border-[hsl(var(--ring))]"
+                  className="w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2 text-sm text-[hsl(var(--foreground))] outline-none transition-colors focus:border-[hsl(var(--ring))] focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))] focus-visible:ring-offset-2 focus-visible:ring-offset-[hsl(var(--background))]"
                 />
                 <div className="text-xs text-[hsl(var(--muted-foreground))]">
                   留空时使用当前站点地址

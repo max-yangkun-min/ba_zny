@@ -6,6 +6,7 @@ import { useAuthStore } from "../stores/auth-store"
 import { useBackgroundStore } from "../stores/background-store"
 import { useCardStateStore } from "../stores/card-state-store"
 import { useChatStore } from "../stores/chat-store"
+import { useConnectionStore } from "../stores/connection-store"
 import { useRuntimeStore } from "../stores/runtime-store"
 import { setOnSessionChange, useSessionStore } from "../stores/session-store"
 import { useTaskStore } from "../stores/task-store"
@@ -171,6 +172,7 @@ class AgentSocket {
       },
     })
     this._bindStoreHandlers()
+    this._bindConnectionHandlers()
     // Wire session changes to socket subscriptions
     setOnSessionChange((sessionId) => {
       if (sessionId) {
@@ -181,21 +183,11 @@ class AgentSocket {
     })
     // Only connect if token is available
     if (useAuthStore.getState().token) {
+      useConnectionStore.getState().markConnecting()
       this.socket.connect()
+    } else {
+      useConnectionStore.getState().markDisconnected()
     }
-
-    // Debug connection status; re-subscribe active session on reconnect
-    this.socket.on("connect", () => {
-      console.log("[agent-socket] connected, id:", this.socket.id)
-      const sessionId = this.subscribedSession
-      if (sessionId) {
-        useSessionStore.getState().setActiveSession(sessionId)
-      }
-    })
-    this.socket.on("connect_error", (err) =>
-      console.error("[agent-socket] connect_error:", err.message),
-    )
-    this.socket.on("disconnect", (reason) => console.log("[agent-socket] disconnected:", reason))
   }
 
   private _resolveSessionId(data?: { session_id?: string | null }): string | null {
@@ -429,6 +421,33 @@ class AgentSocket {
     })
   }
 
+  private _bindConnectionHandlers() {
+    this.socket.on("connect", () => {
+      useConnectionStore.getState().markConnected()
+      console.log("[agent-socket] connected, id:", this.socket.id)
+      const sessionId = this.subscribedSession
+      if (sessionId) {
+        useSessionStore.getState().setActiveSession(sessionId)
+      }
+    })
+
+    this.socket.on("connect_error", (err) => {
+      useConnectionStore.getState().markDisconnected()
+      console.error("[agent-socket] connect_error:", err.message)
+    })
+
+    this.socket.on("disconnect", (reason) => {
+      useConnectionStore.getState().markDisconnected()
+      console.log("[agent-socket] disconnected:", reason)
+    })
+
+    this.socket.io.on("reconnect_attempt", (attempt) => {
+      useConnectionStore
+        .getState()
+        .markConnecting(typeof attempt === "number" ? attempt : 0)
+    })
+  }
+
   private _applyProjectionSideEffects(sessionId: string, turn: TurnProjection) {
     for (const block of turn.blocks) {
       if (block.type !== "system_notification" || !isRecord(block.content)) {
@@ -547,16 +566,19 @@ class AgentSocket {
 
   reconnect() {
     this.socket.disconnect()
+    useConnectionStore.getState().markConnecting()
     this.socket.connect()
   }
 
   disconnect() {
     this.socket.disconnect()
+    useConnectionStore.getState().markDisconnected()
   }
 
   destroy() {
     this.socket.removeAllListeners()
     this.socket.disconnect()
+    useConnectionStore.getState().markDisconnected()
   }
 
   // biome-ignore lint/suspicious/noExplicitAny: socket.io listeners are event-specific and forwarded transparently.

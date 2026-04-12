@@ -78,12 +78,15 @@ class ProjectionBuilder:
                 memory_refs = refs
             else:
                 memory_refs = None
+            raw_cw = payload.get("context_window")
+            context_window = int(raw_cw) if isinstance(raw_cw, (int, float)) and raw_cw > 0 else 0
             state = _TurnState(
                 turn_id=turn_id,
                 loop_id=loop_id,
                 role="assistant",
                 model=self._as_optional_str(payload.get("model")),
                 started_at=event.timestamp,
+                context_window=context_window,
                 memory_refs=memory_refs,
             )
             self._active_turns[loop_id] = state
@@ -242,7 +245,13 @@ class ProjectionBuilder:
             tool_call_id = str(payload.get("tool_call_id") or "")
             content = str(payload.get("content", ""))
             status = _tool_status_from_result(content)
-            self._apply_tool_result(state, tool_call_id, content, status)
+            raw_duration = payload.get("duration_ms")
+            tool_duration_ms = (
+                round(raw_duration)
+                if isinstance(raw_duration, (int, float)) and raw_duration >= 0
+                else None
+            )
+            self._apply_tool_result(state, tool_call_id, content, status, tool_duration_ms)
             if self._should_finalize_after_tool_results(state):
                 return self._finalize(loop_id, "completed", event.timestamp)
             return self._sync_patch(state)
@@ -405,7 +414,9 @@ class ProjectionBuilder:
                     continue
                 tool_call_id = str(message.get("tool_call_id") or "")
                 result = str(message.get("content", ""))
-                self._attach_tool_result_to_projection(projection, tool_call_id, result)
+                raw_dur = message.get("_duration_ms")
+                tool_dur = int(raw_dur) if isinstance(raw_dur, (int, float)) and raw_dur >= 0 else None
+                self._attach_tool_result_to_projection(projection, tool_call_id, result, tool_dur)
                 continue
 
             if role == "user":
@@ -509,14 +520,16 @@ class ProjectionBuilder:
         projection: TurnProjection,
         tool_call_id: str,
         result: str,
+        duration_ms: int | None = None,
     ) -> None:
         status = _tool_status_from_result(result)
         for index, tool_call in enumerate(projection.tool_calls):
             if tool_call.id != tool_call_id:
                 continue
-            projection.tool_calls[index] = tool_call.model_copy(
-                update={"status": status, "result": result}
-            )
+            update: dict[str, Any] = {"status": status, "result": result}
+            if duration_ms is not None:
+                update["duration_ms"] = duration_ms
+            projection.tool_calls[index] = tool_call.model_copy(update=update)
             break
         tool_name = ""
         display_name = ""
@@ -556,15 +569,17 @@ class ProjectionBuilder:
         tool_call_id: str,
         result: str,
         status: str,
+        duration_ms: int | None = None,
     ) -> None:
         tool_name = ""
         display_name = ""
         for index, tool_call in enumerate(state.tool_calls):
             if tool_call.id != tool_call_id:
                 continue
-            state.tool_calls[index] = tool_call.model_copy(
-                update={"status": status, "result": result}
-            )
+            update: dict[str, Any] = {"status": status, "result": result}
+            if duration_ms is not None:
+                update["duration_ms"] = duration_ms
+            state.tool_calls[index] = tool_call.model_copy(update=update)
             tool_name = tool_call.tool_name
             display_name = tool_call.display_name
             break

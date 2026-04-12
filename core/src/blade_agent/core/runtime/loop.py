@@ -509,6 +509,7 @@ async def agent_loop(
                 loop_name=context.loop_name,
                 turn=turns_used,
                 model=llm_config.model if llm_config is not None else None,
+                context_window=llm_config.context_window if llm_config is not None else 0,
             )
 
             def _on_delta(delta: Any) -> None:
@@ -765,11 +766,13 @@ async def agent_loop(
                                 )
                             except Exception:
                                 pass
-                tool_message = {
+                tool_message: dict[str, Any] = {
                     "role": "tool",
                     "tool_call_id": tool_call_id,
                     "content": tool_result.output,
                 }
+                if tool_duration_ms is not None:
+                    tool_message["_duration_ms"] = round(tool_duration_ms)
                 _append_entry(conversation, tool_message, on_entry)
                 if (
                     plan_progress_tracker is not None
@@ -829,6 +832,7 @@ async def agent_loop(
             handler, "loop:turn", context.session_id,
             loop_name=context.loop_name, turn=turn_limit + 1,
             model=llm_config.model if llm_config is not None else None,
+            context_window=llm_config.context_window if llm_config is not None else 0,
         )
         emit(handler, "llm:content:delta", context.session_id, loop_name=context.loop_name, content=final_output)
         emit(handler, "llm:content:done", context.session_id, loop_name=context.loop_name)

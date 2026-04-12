@@ -1,10 +1,11 @@
 import { BookOpen, ChevronRight } from "lucide-react"
-import { useCallback, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { getSocket } from "../../api/socket"
 import { getFileParts, getImageParts } from "../../lib/chat"
 import { cn } from "../../lib/utils"
 import { MEMORIES_ROUTE } from "../../routes"
 import type { ChatMessage, MemoryRefInfo } from "../../schemas/message"
+import { useCardState } from "../../hooks/use-card-state"
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "../ai-elements/reasoning"
 import { CardContext, type CardContextValue } from "../card/CardContext"
 import { MarkdownContent } from "../markdown/MarkdownContent"
@@ -17,12 +18,13 @@ import {
   countSuccessfulToolCalls,
   formatToolName,
   formatToolCallCount,
-  getCollapsedTurnSegments,
+  getLastTextSegment,
   isSuccessfulToolCall,
   summarizeToolCalls,
 } from "./display-utils"
 
 interface Props {
+  turnKey: string
   sessionId: string
   messages: ChatMessage[]
   isStreaming?: boolean
@@ -35,6 +37,7 @@ interface Props {
 }
 
 export function AssistantTurnBlock({
+  turnKey,
   sessionId,
   messages,
   isStreaming = false,
@@ -49,19 +52,26 @@ export function AssistantTurnBlock({
   const hasErrorTool = allToolCalls.some(
     (toolCall) => toolCall.status === "error" || toolCall.status === "cancelled",
   )
-  const hasQuestionTool = allToolCalls.some((toolCall) => toolCall.name === "AskUserQuestion")
-  const autoExpanded =
+  const hasQuestionTool = allToolCalls.some(
+    (toolCall) => formatToolName(toolCall.name) === "AskUserQuestion",
+  )
+  const initialExpanded =
     forceExpanded ||
     hasErrorTool ||
     hasQuestionTool ||
+    isStreaming ||
     (isLastTurn && sessionStatus === "waiting_for_input") ||
     isLastTurn
-  const [manualExpanded, setManualExpanded] = useState<boolean | null>(null)
-  const expanded = manualExpanded ?? autoExpanded
-  const { anchorIndex, summaryMessages, visibleMessages } = getCollapsedTurnSegments(messages)
-  const summaryToolCalls = summaryMessages
-    .flatMap((message) => message.tool_calls ?? [])
-    .filter(isSuccessfulToolCall)
+  const [storedExpanded, setStoredExpanded] = useCardState(
+    `turn-expanded:${turnKey}`,
+    initialExpanded,
+  )
+  const [hasStoredPreference, setHasStoredPreference] = useCardState(
+    `turn-expanded-pref:${turnKey}`,
+    false,
+  )
+  const expanded = isStreaming ? true : storedExpanded
+  const summaryToolCalls = allToolCalls.filter(isSuccessfulToolCall)
   const summaryDisplayToolCalls = useMemo(
     () =>
       summaryToolCalls.filter((toolCall) => {
@@ -70,20 +80,57 @@ export function AssistantTurnBlock({
       }),
     [summaryToolCalls],
   )
-  const summaryAgentToolCalls = useMemo(() => {
-    if (expanded) return []
-
-    return summaryMessages
-      .flatMap((message) => message.tool_calls ?? [])
-      .filter((toolCall) => toolCall.name === "Agent")
-  }, [expanded, summaryMessages])
   const summaryTags = summarizeToolCalls(summaryDisplayToolCalls)
-  const hasSummaryRow = summaryDisplayToolCalls.length > 0
-  const hiddenByAnchor = anchorIndex > 0
-  const messagesToRender = expanded ? messages : visibleMessages
+  const summaryDurationMs = useMemo(() => {
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const message = messages[index]
+      if (typeof message?.duration_ms === "number" && message.duration_ms > 0) {
+        return message.duration_ms
+      }
+    }
+    return null
+  }, [messages])
+  const summaryText = useMemo(() => {
+    const text = getLastTextSegment(messages).replace(/\s+/g, " ").trim()
+    if (!text) return ""
+    return text.length > 72 ? `${text.slice(0, 72)}…` : text
+  }, [messages])
   const hasInterruptedState = messages.some((message) => message.status === "interrupted")
+  const countLabel =
+    summaryDisplayToolCalls.length > 0
+      ? formatToolCallCount(countSuccessfulToolCalls(summaryDisplayToolCalls))
+      : "未调用工具"
 
   const memoryRefs = messages[0]?.memory_refs
+
+  useEffect(() => {
+    if (isStreaming || hasStoredPreference || storedExpanded === initialExpanded) {
+      return
+    }
+    setStoredExpanded(initialExpanded)
+  }, [hasStoredPreference, initialExpanded, isStreaming, setStoredExpanded, storedExpanded])
+
+  const toggleExpanded = useCallback(() => {
+    if (isStreaming) {
+      return
+    }
+    setHasStoredPreference(true)
+    setStoredExpanded((value) => !value)
+  }, [isStreaming, setHasStoredPreference, setStoredExpanded])
+
+  if (!expanded) {
+    return (
+      <TurnSummaryRow
+        countLabel={countLabel}
+        durationMs={summaryDurationMs}
+        interrupted={hasInterruptedState}
+        summary={summaryText}
+        tags={summaryTags}
+        level={level}
+        onToggle={toggleExpanded}
+      />
+    )
+  }
 
   return (
     <div className={cn("flex flex-col gap-3", level === 2 && "gap-2.5")}>
@@ -95,49 +142,27 @@ export function AssistantTurnBlock({
           已中断
         </div>
       )}
-      {!expanded && hasSummaryRow && (
-        <ToolSummaryRow
-          count={countSuccessfulToolCalls(summaryDisplayToolCalls)}
-          tags={summaryTags}
-          level={level}
-          onToggle={() => setManualExpanded(true)}
-        />
-      )}
-
-      {!expanded &&
-        summaryAgentToolCalls.map((toolCall, i) => (
-          <AgentLoopBlock key={`${i}-${toolCall.id}`} toolCall={toolCall} sessionId={sessionId} />
-        ))}
-
-      {hiddenByAnchor && (!hasSummaryRow || expanded) && (
-        <DetailToggleButton
-          expanded={expanded}
-          level={level}
-          onToggle={() => setManualExpanded(!expanded)}
-        />
-      )}
-
-      {messagesToRender.map((message, index) => (
+      {messages.map((message, index) => (
         <div
           key={message.entry_id ?? `${message.timestamp ?? "assistant"}-${index}`}
           className="flex flex-col gap-3"
         >
           {message.reasoning && (
-            <Reasoning isStreaming={isStreaming && index === messagesToRender.length - 1}>
+            <Reasoning isStreaming={isStreaming && index === messages.length - 1}>
               <ReasoningTrigger />
               <ReasoningContent>{message.reasoning}</ReasoningContent>
             </Reasoning>
           )}
           <AssistantMessageContent
             message={message}
-            isStreaming={isStreaming && index === messagesToRender.length - 1}
+            isStreaming={isStreaming && index === messages.length - 1}
             sessionId={sessionId}
           />
 
           {message.tool_calls && message.tool_calls.length > 0 && (
             <div className="flex flex-col gap-2">
               {message.tool_calls.map((toolCall) =>
-                toolCall.name === "Agent" ? (
+                formatToolName(toolCall.name) === "Agent" ? (
                   <AgentLoopBlock key={toolCall.id} toolCall={toolCall} sessionId={sessionId} />
                 ) : (
                   <ToolCallBlock
@@ -156,6 +181,10 @@ export function AssistantTurnBlock({
           )}
         </div>
       ))}
+
+      {!isStreaming && (
+        <DetailToggleButton expanded={expanded} level={level} onToggle={toggleExpanded} />
+      )}
     </div>
   )
 }
@@ -202,7 +231,6 @@ function AssistantMessageContent({
       {text ? (
         <AssistantText
           text={text}
-          isStreaming={isStreaming}
           sessionId={sessionId}
           messageId={message.entry_id}
         />
@@ -216,12 +244,10 @@ function AssistantMessageContent({
 
 function AssistantText({
   text,
-  isStreaming,
   sessionId,
   messageId,
 }: {
   text: string
-  isStreaming: boolean
   sessionId: string
   messageId?: string
 }) {
@@ -251,13 +277,41 @@ function AssistantText({
   )
 }
 
-function ToolSummaryRow({
-  count,
+function formatDuration(durationMs: number) {
+  const totalSeconds = Math.floor(durationMs / 1000)
+
+  if (totalSeconds < 1) {
+    return `${durationMs} ms`
+  }
+  if (totalSeconds < 60) {
+    return `${totalSeconds} 秒`
+  }
+
+  const minutes = Math.floor(totalSeconds / 60)
+  const seconds = totalSeconds % 60
+
+  if (minutes < 60) {
+    return seconds > 0 ? `${minutes} 分 ${seconds} 秒` : `${minutes} 分`
+  }
+
+  const hours = Math.floor(minutes / 60)
+  const remainingMinutes = minutes % 60
+  return remainingMinutes > 0 ? `${hours} 小时 ${remainingMinutes} 分` : `${hours} 小时`
+}
+
+function TurnSummaryRow({
+  countLabel,
+  durationMs,
+  interrupted,
+  summary,
   tags,
   level,
   onToggle,
 }: {
-  count: number
+  countLabel: string
+  durationMs: number | null
+  interrupted: boolean
+  summary: string
   tags: ToolSummaryTag[]
   level: 1 | 2
   onToggle: () => void
@@ -275,7 +329,17 @@ function ToolSummaryRow({
       )}
     >
       <ChevronRight size={11} className="transition-transform" />
-      <span className="font-mono">{formatToolCallCount(count)}</span>
+      <span className="font-mono">{countLabel}</span>
+      {durationMs != null ? (
+        <span className="rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2 py-0.5 font-mono text-[10px] text-[hsl(var(--foreground))]">
+          {formatDuration(durationMs)}
+        </span>
+      ) : null}
+      {interrupted ? (
+        <span className="rounded-md border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 font-mono text-[10px] text-amber-200">
+          已中断
+        </span>
+      ) : null}
       {tags.map((tag) => (
         <span
           key={tag.key}
@@ -289,6 +353,9 @@ function ToolSummaryRow({
           {tag.label}
         </span>
       ))}
+      {summary ? (
+        <span className="min-w-0 flex-1 truncate text-[hsl(var(--foreground))]">{summary}</span>
+      ) : null}
     </button>
   )
 }

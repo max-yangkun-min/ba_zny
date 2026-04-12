@@ -38,6 +38,7 @@ class ToolCallProjection(BaseModel):
     arguments: str = ""
     status: str = "pending"
     result: str | None = None
+    duration_ms: int | None = None
 
 
 class MemoryRef(BaseModel):
@@ -58,6 +59,8 @@ class TurnProjection(BaseModel):
     model: str | None = None
     usage: dict[str, Any] | None = None
     duration_ms: int = 0
+    started_at: str | None = None
+    context_window: int = 0
     memory_refs: list[MemoryRef] | None = None
 
 

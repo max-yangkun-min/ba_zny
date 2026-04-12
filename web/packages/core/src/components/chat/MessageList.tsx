@@ -1,23 +1,42 @@
 import { ChevronDown, Lightbulb, MessageSquare } from "lucide-react"
-import { useMemo } from "react"
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+  useState,
+} from "react"
 import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom"
-import { isHiddenInternalMessage } from "../../lib/chat"
+import { contentPreview, isHiddenInternalMessage } from "../../lib/chat"
 import type { ChatMessage } from "../../schemas/message"
 import { useChatStore } from "../../stores/chat-store"
 import { PlanSummaryCard } from "../plan/PlanSummaryCard"
 import { extractLatestPlanMessages } from "../plan/extract-plan-messages"
 import type { AskUserAnswerData } from "./AskUserQuestionBlock"
 import { AssistantTurnBlock } from "./AssistantTurnBlock"
+import { StickyStatusBar } from "./StickyStatusBar"
+import { TurnNavRail, type TurnNavItem } from "./TurnNavRail"
 import {
   ErrorMessageBlock,
   UserMessageBubble,
   isErrorMessage,
   isUserMessage,
 } from "./UserMessageBubble"
+import { formatToolName } from "./display-utils"
+
+type AssistantTurnRenderBlock = {
+  type: "assistant_turn"
+  messages: ChatMessage[]
+  key: string
+  anchorId: string
+  isStreaming: boolean
+  railTitle: string
+}
 
 type RenderBlock =
   | { type: "message"; message: ChatMessage; key: string }
-  | { type: "assistant_turn"; messages: ChatMessage[]; key: string; isStreaming: boolean }
+  | AssistantTurnRenderBlock
   | { type: "planning_divider"; kind: "planning_enter" | "planning_exit"; key: string }
 
 function parseModeChange(message: ChatMessage): { from: string; to: string } | null {
@@ -43,6 +62,47 @@ function getPlanningDividerKind(message: ChatMessage): "planning_enter" | "plann
   }
   if (modeChange?.from === "planning") {
     return "planning_exit"
+  }
+  return null
+}
+
+function getMessagePreview(message: ChatMessage) {
+  return contentPreview(message.content, 42)
+}
+
+function getAssistantTurnPreview(messages: ChatMessage[]) {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const preview = getMessagePreview(messages[index])
+    if (preview) {
+      return preview
+    }
+  }
+  return "本轮回复"
+}
+
+function getMessageMeasureSignature(message: ChatMessage) {
+  const contentSize =
+    typeof message.content === "string"
+      ? message.content.length
+      : message.content.reduce((size, part) => size + JSON.stringify(part).length, 0)
+
+  return [
+    message.entry_id ?? message.timestamp ?? message.role,
+    message.status ?? "",
+    message.reasoning?.length ?? 0,
+    message.tool_calls?.length ?? 0,
+    contentSize,
+  ].join(":")
+}
+
+function findScrollContainer(start: HTMLElement | null) {
+  let current = start
+  while (current) {
+    const overflowY = getComputedStyle(current).overflowY
+    if (overflowY === "auto" || overflowY === "scroll") {
+      return current
+    }
+    current = current.parentElement
   }
   return null
 }
@@ -77,21 +137,28 @@ export function MessageList({
 
     const blocks: RenderBlock[] = []
     let assistantBuffer: ChatMessage[] = []
+    let assistantTurnCount = 0
+    let lastUserPreview = ""
 
     const flushAssistant = () => {
       if (assistantBuffer.length === 0) return
+
+      assistantTurnCount += 1
       const last = assistantBuffer[assistantBuffer.length - 1]
+      const isStreaming = assistantBuffer.some((message) => message.status === "streaming")
+
       blocks.push({
         type: "assistant_turn",
         messages: assistantBuffer,
         key: last.entry_id ?? `assistant-${blocks.length}`,
-        isStreaming: assistantBuffer.some((message) => message.status === "streaming"),
+        anchorId: `chat-turn-${assistantTurnCount}`,
+        isStreaming,
+        railTitle: lastUserPreview || getAssistantTurnPreview(assistantBuffer),
       })
       assistantBuffer = []
     }
 
     for (const message of visible) {
-      // Planning dividers: keep the visual separator lines, but let messages flow normally
       const dividerKind = getPlanningDividerKind(message)
       if (dividerKind) {
         flushAssistant()
@@ -109,6 +176,9 @@ export function MessageList({
       }
 
       flushAssistant()
+      if (isUserMessage(message)) {
+        lastUserPreview = getMessagePreview(message)
+      }
       blocks.push({
         type: "message",
         message,
@@ -131,96 +201,271 @@ export function MessageList({
     [renderBlocks],
   )
 
-  const lastTurnKey = useMemo(() => {
-    for (let i = renderBlocks.length - 1; i >= 0; i--) {
-      const block = renderBlocks[i]
-      if (block.type === "assistant_turn") return block.key
+  const lastTurnId = useMemo(() => {
+    for (let index = renderBlocks.length - 1; index >= 0; index -= 1) {
+      const block = renderBlocks[index]
+      if (block.type === "assistant_turn") return block.anchorId
       if (block.type === "message" && isUserMessage(block.message)) return null
     }
     return null
   }, [renderBlocks])
 
+  const turnNavItems = useMemo<TurnNavItem[]>(
+    () =>
+      renderBlocks
+        .filter((block): block is AssistantTurnRenderBlock => block.type === "assistant_turn")
+        .map((block) => ({
+          id: block.anchorId,
+          title: block.railTitle,
+        })),
+    [renderBlocks],
+  )
+
+  const stickyTurn = useMemo(
+    () =>
+      renderBlocks.find(
+        (block): block is AssistantTurnRenderBlock =>
+          block.type === "assistant_turn" &&
+          block.anchorId === lastTurnId &&
+          block.isStreaming,
+      ) ?? null,
+    [lastTurnId, renderBlocks],
+  )
+
+  const containerRef = useRef<HTMLDivElement>(null)
+  const scrollContainerRef = useRef<HTMLElement | null>(null)
+  const frameRef = useRef<number | null>(null)
+  const [activeTurnId, setActiveTurnId] = useState<string | null>(lastTurnId)
+
+  const layoutSignature = useMemo(
+    () => messages.map((m) => getMessageMeasureSignature(m)).join("|"),
+    [messages],
+  )
+
+  const measureActiveTurn = useEffectEvent(() => {
+    const container = scrollContainerRef.current
+    const root = containerRef.current
+    if (!container || !root) {
+      setActiveTurnId(lastTurnId)
+      return
+    }
+    const turnElements = Array.from(root.querySelectorAll<HTMLElement>("[data-turn-id]"))
+    if (turnElements.length === 0) {
+      setActiveTurnId(lastTurnId)
+      return
+    }
+    const containerRect = container.getBoundingClientRect()
+    const targetY = containerRect.top + containerRect.height * 0.15
+    let bestId = lastTurnId
+    let bestDistance = Number.POSITIVE_INFINITY
+    for (const el of turnElements) {
+      const rect = el.getBoundingClientRect()
+      if (rect.bottom < containerRect.top || rect.top > containerRect.bottom) continue
+      const turnId = el.dataset.turnId
+      if (!turnId) continue
+      const distance = Math.abs(rect.top - targetY)
+      if (distance < bestDistance) {
+        bestDistance = distance
+        bestId = turnId
+      }
+    }
+    setActiveTurnId(bestId)
+  })
+
+  const scheduleMeasure = useEffectEvent(() => {
+    if (frameRef.current != null) return
+    frameRef.current = window.requestAnimationFrame(() => {
+      frameRef.current = null
+      measureActiveTurn()
+    })
+  })
+
+  useEffect(() => {
+    scrollContainerRef.current = findScrollContainer(containerRef.current)
+    const sc = scrollContainerRef.current
+    if (!sc) return
+    sc.addEventListener("scroll", scheduleMeasure, { passive: true })
+    window.addEventListener("resize", scheduleMeasure)
+    scheduleMeasure()
+    return () => {
+      sc.removeEventListener("scroll", scheduleMeasure)
+      window.removeEventListener("resize", scheduleMeasure)
+      if (frameRef.current != null) {
+        window.cancelAnimationFrame(frameRef.current)
+        frameRef.current = null
+      }
+    }
+  }, [scheduleMeasure])
+
+  useEffect(() => {
+    scheduleMeasure()
+  }, [lastTurnId, layoutSignature, scheduleMeasure])
+
+  const handleSelectTurn = useCallback((turnId: string) => {
+    document.getElementById(turnId)?.scrollIntoView({ behavior: "smooth", block: "start" })
+  }, [])
+
   return (
-    <StickToBottom className="relative min-h-0 flex-1 overflow-y-hidden" resize="smooth">
-      <StickToBottom.Content className="px-5 py-6">
-        <div className="mx-auto flex max-w-3xl flex-col gap-8">
-          {renderBlocks.length === 0 ? (
-            <div className="flex flex-col items-center justify-center gap-3 py-24 text-[hsl(var(--muted-foreground))]">
-              <MessageSquare size={40} strokeWidth={1.5} />
-              <span className="text-base font-medium">开始对话</span>
-              <span className="text-sm opacity-60">在下方输入消息开始聊天</span>
-            </div>
-          ) : (
-            renderBlocks.map((block, blockIndex) => {
-              if (block.type === "message") {
-                return (
-                  <div key={block.key} className="msg-animate">
-                    {isUserMessage(block.message) ? (
-                      <UserMessageBubble message={block.message} />
-                    ) : isErrorMessage(block.message) ? (
-                      <ErrorMessageBlock message={block.message} />
-                    ) : null}
-                  </div>
-                )
-              }
+    <div ref={containerRef} className="relative min-h-0 flex-1">
+      {turnNavItems.length > 1 ? (
+        <TurnNavRail
+          items={turnNavItems}
+          activeTurnId={activeTurnId ?? lastTurnId}
+          onSelectTurn={handleSelectTurn}
+        />
+      ) : null}
+      <StickToBottom className="h-full overflow-y-hidden" resize="smooth">
+        <StickToBottom.Content className="px-5 py-6">
+          <MessageListContent
+            askAnswers={askAnswers}
+            hasInterruptedTurn={hasInterruptedTurn}
+            lastTurnId={lastTurnId}
+            messages={messages}
+            onAnswer={onAnswer}
+            onConfirmPlan={onConfirmPlan}
+            renderBlocks={renderBlocks}
+            sessionId={sessionId}
+            sessionStatus={sessionStatus}
+            stickyTurn={stickyTurn}
+          />
+        </StickToBottom.Content>
+        <ScrollToBottomButton />
+      </StickToBottom>
+    </div>
+  )
+}
 
-              if (block.type === "assistant_turn") {
-                const nextBlock = renderBlocks[blockIndex + 1]
-                const hasExitPlan = block.messages.some((m) =>
-                  m.tool_calls?.some(
-                    (tc) => tc.name === "ExitPlanMode" && tc.status !== "error" && tc.status !== "cancelled",
-                  ),
-                )
-                const isFollowedByPlanningExit =
-                  nextBlock?.type === "planning_divider" &&
-                  nextBlock.kind === "planning_exit"
-                const showPlanCard =
-                  (hasExitPlan || isFollowedByPlanningExit) &&
-                  onConfirmPlan &&
-                  sessionStatus === "waiting_for_input"
-                return (
-                  <div key={block.key} className="msg-animate flex flex-col gap-4">
-                    <AssistantTurnBlock
-                      sessionId={sessionId}
-                      messages={block.messages}
-                      isStreaming={block.isStreaming}
-                      isLastTurn={block.key === lastTurnKey}
-                      askAnswers={askAnswers}
-                      onAnswer={onAnswer}
+function MessageListContent({
+  askAnswers,
+  hasInterruptedTurn,
+  lastTurnId,
+  messages,
+  onAnswer,
+  onConfirmPlan,
+  renderBlocks,
+  sessionId,
+  sessionStatus,
+  stickyTurn,
+}: {
+  askAnswers?: Record<string, AskUserAnswerData>
+  hasInterruptedTurn: boolean
+  lastTurnId: string | null
+  messages: ChatMessage[]
+  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
+  onConfirmPlan?: (action: "execute" | "revise", text?: string) => void
+  renderBlocks: RenderBlock[]
+  sessionId: string
+  sessionStatus?: string
+  stickyTurn: AssistantTurnRenderBlock | null
+}) {
+  const { scrollToBottom } = useStickToBottomContext()
+
+  const handleJumpToLatest = useCallback(() => {
+    if (lastTurnId) {
+      document.getElementById(lastTurnId)?.scrollIntoView({ behavior: "smooth", block: "end" })
+      return
+    }
+    scrollToBottom()
+  }, [lastTurnId, scrollToBottom])
+
+  return (
+    <div className="mx-auto max-w-3xl">
+      <div className="min-w-0 flex flex-col gap-8">
+        {stickyTurn ? (
+          <StickyStatusBar
+            sessionId={sessionId}
+            messages={stickyTurn.messages}
+            isLastTurn={stickyTurn.anchorId === lastTurnId}
+            isStreaming={stickyTurn.isStreaming}
+            onJumpToLatest={handleJumpToLatest}
+          />
+        ) : null}
+
+        {renderBlocks.length === 0 ? (
+          <div className="flex flex-col items-center justify-center gap-3 py-24 text-[hsl(var(--muted-foreground))]">
+            <MessageSquare size={40} strokeWidth={1.5} />
+            <span className="text-base font-medium">开始对话</span>
+            <span className="text-sm opacity-60">在下方输入消息开始聊天</span>
+          </div>
+        ) : (
+          renderBlocks.map((block, blockIndex) => {
+            if (block.type === "message") {
+              return (
+                <div key={block.key} className="msg-animate">
+                  {isUserMessage(block.message) ? (
+                    <UserMessageBubble message={block.message} />
+                  ) : isErrorMessage(block.message) ? (
+                    <ErrorMessageBlock message={block.message} />
+                  ) : null}
+                </div>
+              )
+            }
+
+            if (block.type === "assistant_turn") {
+              const nextBlock = renderBlocks[blockIndex + 1]
+              const hasExitPlan = block.messages.some((message) =>
+                message.tool_calls?.some(
+                  (toolCall) =>
+                    formatToolName(toolCall.name) === "ExitPlanMode" &&
+                    toolCall.status !== "error" &&
+                    toolCall.status !== "cancelled",
+                ),
+              )
+              const isFollowedByPlanningExit =
+                nextBlock?.type === "planning_divider" && nextBlock.kind === "planning_exit"
+              const showPlanCard =
+                (hasExitPlan || isFollowedByPlanningExit) &&
+                onConfirmPlan &&
+                sessionStatus === "waiting_for_input"
+
+              return (
+                <div
+                  key={block.key}
+                  id={block.anchorId}
+                  data-turn-id={block.anchorId}
+                  className="msg-animate flex scroll-mt-6 flex-col gap-4"
+                >
+                  <AssistantTurnBlock
+                    turnKey={block.key}
+                    sessionId={sessionId}
+                    messages={block.messages}
+                    isStreaming={block.isStreaming}
+                    isLastTurn={block.anchorId === lastTurnId}
+                    askAnswers={askAnswers}
+                    onAnswer={onAnswer}
+                    sessionStatus={sessionStatus}
+                  />
+                  {showPlanCard ? (
+                    <PlanSummaryCard
+                      messages={extractLatestPlanMessages(messages)}
                       sessionStatus={sessionStatus}
+                      onConfirmPlan={onConfirmPlan}
                     />
-                    {showPlanCard && (
-                      <PlanSummaryCard
-                        messages={extractLatestPlanMessages(messages)}
-                        sessionStatus={sessionStatus}
-                        onConfirmPlan={onConfirmPlan}
-                      />
-                    )}
-                  </div>
-                )
-              }
+                  ) : null}
+                </div>
+              )
+            }
 
-              // block.type === "planning_divider"
-              return <PlanningDivider key={block.key} kind={block.kind} />
-            })
-          )}
-          {sessionStatus === "interrupted" && !hasInterruptedTurn && (
-            <div className="flex">
-              <div className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[10px] font-medium uppercase tracking-[0.12em] text-amber-300">
-                已中断
-              </div>
+            return <PlanningDivider key={block.key} kind={block.kind} />
+          })
+        )}
+
+        {sessionStatus === "interrupted" && !hasInterruptedTurn ? (
+          <div className="flex">
+            <div className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[10px] font-medium uppercase tracking-[0.12em] text-amber-300">
+              已中断
             </div>
-          )}
-        </div>
-      </StickToBottom.Content>
-      <ScrollToBottomButton />
-    </StickToBottom>
+          </div>
+        ) : null}
+      </div>
+    </div>
   )
 }
 
 function ScrollToBottomButton() {
   const { isAtBottom, scrollToBottom } = useStickToBottomContext()
   if (isAtBottom) return null
+
   return (
     <button
       type="button"
@@ -235,6 +480,7 @@ function ScrollToBottomButton() {
 
 function PlanningDivider({ kind }: { kind: "planning_enter" | "planning_exit" }) {
   const isEnter = kind === "planning_enter"
+
   return (
     <div className="flex items-center gap-3 py-1">
       <div className="h-px flex-1 bg-gradient-to-r from-transparent via-amber-400/40 to-transparent" />

@@ -23,6 +23,7 @@ export interface ToolCallProjection {
   arguments: string
   status: "pending" | "done" | "error" | "cancelled" | string
   result?: string | null
+  duration_ms?: number | null
 }
 
 export interface MemoryRef {
@@ -43,6 +44,8 @@ export interface TurnProjection {
   model?: string | null
   usage?: Record<string, unknown> | null
   duration_ms?: number
+  started_at?: string | null
+  context_window?: number
   memory_refs?: MemoryRef[] | null
 }
 

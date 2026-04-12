@@ -8,6 +8,7 @@ import {
   type MessageContent,
   type SkillCompletionMenuRef,
   type SkillSuggestionItem,
+  useInputHistory,
 } from "@agent/core"
 import Placeholder from "@tiptap/extension-placeholder"
 import { EditorContent, type Editor as TiptapEditor, useEditor } from "@tiptap/react"
@@ -18,7 +19,7 @@ import {
   exitSuggestion,
 } from "@tiptap/suggestion"
 import { ArrowUp, Lightbulb, Paperclip, Sparkles, X } from "lucide-react"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
 
 interface HomeInputProps {
@@ -179,6 +180,31 @@ function getEditorText(editor: TiptapEditor | null) {
   return editor?.getText({ blockSeparator: "\n" }) ?? ""
 }
 
+function buildPlainTextDocument(text: string): EditorJSON {
+  return {
+    type: "doc",
+    content: text.split("\n").map((line) => ({
+      type: "paragraph",
+      content: line ? [{ type: "text", text: line }] : [],
+    })),
+  }
+}
+
+function replaceEditorText(editor: TiptapEditor | null, text: string) {
+  if (!editor) {
+    return
+  }
+
+  if (!text) {
+    editor.commands.clearContent()
+    editor.commands.focus("end")
+    return
+  }
+
+  editor.commands.setContent(buildPlainTextDocument(text))
+  editor.commands.focus("end")
+}
+
 function serializeEditorContent(node: EditorJSON | null | undefined): string {
   if (!node) return ""
   if (node.type === "text") return node.text ?? ""
@@ -259,6 +285,7 @@ export function HomeInput({ onSend, value, onValueChange }: HomeInputProps) {
   const editorRef = useRef<TiptapEditor | null>(null)
   const isControlled = value !== undefined
   const draft = value ?? uncontrolledValue
+  const inputHistory = useInputHistory("home")
 
   const syncValue = (nextValue: string) => {
     if (!isControlled) {
@@ -302,6 +329,16 @@ export function HomeInput({ onSend, value, onValueChange }: HomeInputProps) {
 
     setAttachments((current) => [...current, ...nextAttachments])
   }
+
+  const stableHandleSend = useEffectEvent(() => handleSend())
+
+  const getEditorState = useEffectEvent(() => ({
+    draft,
+    navigateUp: inputHistory.navigateUp,
+    navigateDown: inputHistory.navigateDown,
+    isNavigatingHistory: inputHistory.isNavigating,
+    handleSend: stableHandleSend,
+  }))
 
   const editor = useEditor({
     immediatelyRender: false,
@@ -425,6 +462,7 @@ export function HomeInput({ onSend, value, onValueChange }: HomeInputProps) {
       },
       handleDOMEvents: {
         keydown: (_view, event) => {
+          const state = getEditorState()
           const skillMentionState = editorRef.current
             ? (skillMentionSuggestionKey.getState(editorRef.current.view.state) as
                 | { active?: boolean }
@@ -435,9 +473,31 @@ export function HomeInput({ onSend, value, onValueChange }: HomeInputProps) {
             return false
           }
 
+          if (!isKeyboardComposing(event) && event.key === "ArrowUp" && (state.draft.trim().length === 0 || state.isNavigatingHistory)) {
+            const previousEntry = state.navigateUp(state.draft)
+            if (!previousEntry) {
+              return false
+            }
+
+            event.preventDefault()
+            replaceEditorText(editorRef.current, previousEntry)
+            return true
+          }
+
+          if (!isKeyboardComposing(event) && event.key === "ArrowDown") {
+            const nextEntry = state.navigateDown()
+            if (nextEntry == null) {
+              return false
+            }
+
+            event.preventDefault()
+            replaceEditorText(editorRef.current, nextEntry)
+            return true
+          }
+
           if (event.key === "Enter" && !event.shiftKey && !isKeyboardComposing(event)) {
             event.preventDefault()
-            void handleSend()
+            void state.handleSend()
             return true
           }
 
@@ -489,6 +549,9 @@ export function HomeInput({ onSend, value, onValueChange }: HomeInputProps) {
     setIsSubmitting(true)
     try {
       await onSend(message, isPlanningMode)
+      if (text) {
+        inputHistory.addEntry(text)
+      }
       editorRef.current?.commands.clearContent()
       syncValue("")
       setAttachments([])

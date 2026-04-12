@@ -114,6 +114,7 @@ class TurnState:
     role: str
     model: str | None
     started_at: datetime
+    context_window: int = 0
     blocks: list[ContentBlock] = field(default_factory=list)
     tool_calls: list[ToolCallProjection] = field(default_factory=list)
     usage: dict[str, Any] | None = None
@@ -138,5 +139,7 @@ class TurnState:
             model=self.model,
             usage=None if self.usage is None else dict(self.usage),
             duration_ms=duration_ms,
+            started_at=self.started_at.isoformat(),
+            context_window=self.context_window,
             memory_refs=self.memory_refs,
         )
