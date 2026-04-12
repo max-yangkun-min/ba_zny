@@ -257,8 +257,9 @@ jobs:
             color="red"
           fi
 
-          # 根据构建类型设置镜像信息、启动说明和安全提示
+          # 根据构建类型设置镜像信息、启动说明、安全提示和按钮
           launch_json=""
+          action_json=""
           if [ "$is_release" = "true" ]; then
             if [ "${MIRROR_STATUS}" = "success" ]; then
               image_info="🐳 <font color='green'>**${aliyun_image}:${tag}**</font>\n备用 GHCR：${ghcr_image}:${tag}"
@@ -267,12 +268,21 @@ jobs:
               image_info="🐳 <font color='green'>**${ghcr_image}:${tag}**</font>\n⚠️ 阿里云推送失败，请使用 GHCR 镜像"
               run_image="${ghcr_image}:${tag}"
             fi
-            launch_content="**如何启动：**\n\`\`\`\ndocker run --rm --platform linux/amd64 -p 8927:8927 \\\\\n  -e API_KEY=*** \\\\\n  -e BASE_URL=******** \\\\\n  -e MODEL_ID=minimax/minimax-m2.5 \\\\\n  -e SKILL_REGISTRY_URL=http://host.docker.internal:8765 \\\\\n  ${run_image}\n\`\`\`"
+            launch_content="**如何启动：**\n\`\`\`\ndocker run --rm --platform linux/amd64 -p 8927:8927 \\\\
+  -e API_KEY=*** \\\\
+  -e BASE_URL=******** \\\\
+  -e MODEL_ID=minimax/minimax-m2.5 \\\\
+  -e SKILL_REGISTRY_URL=http://host.docker.internal:8765 \\\\
+  ${run_image}\n\`\`\`"
             launch_escaped=$(printf '%s' "$launch_content" | python3 -c "import sys,json;print(json.dumps(sys.stdin.read())[1:-1])")
             launch_json=",{\"tag\":\"div\",\"text\":{\"tag\":\"lark_md\",\"content\":\"${launch_escaped}\"}}"
+            action_json=",{\"tag\":\"action\",\"actions\":[{\"tag\":\"button\",\"text\":{\"tag\":\"plain_text\",\"content\":\"查看部署文档\"},\"url\":\"https://da8nsjf46u4.feishu.cn/wiki/NprxwwkGciAc9mknlMGczSxcn7f\",\"type\":\"primary\"}]}"
             security_note="🔒 Release 构建，core/host 代码已加密。"
           else
             image_info="🐳 <font color='green'>**${ghcr_image}:${tag}**</font>"
+            if [ "${BUILD_STATUS}" = "failure" ] || [ "${BUILD_STATUS}" = "error" ]; then
+              action_json=",{\"tag\":\"action\",\"actions\":[{\"tag\":\"button\",\"text\":{\"tag\":\"plain_text\",\"content\":\"查看详情\"},\"url\":\"${run_url}\",\"type\":\"primary\"}]}"
+            fi
             security_note="⚠️ 开发构建，镜像内部代码未加密，请注意保密，切勿用于外部交付。"
           fi
 
@@ -314,18 +324,7 @@ jobs:
                       "content": "${security_note}"
                     }
                   ]
-                },
-                {
-                  "tag": "action",
-                  "actions": [
-                    {
-                      "tag": "button",
-                      "text": { "tag": "plain_text", "content": "查看详情" },
-                      "url": "${run_url}",
-                      "type": "primary"
-                    }
-                  ]
-                }
+                }${action_json}
               ]
             }
           }
