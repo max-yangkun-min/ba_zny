@@ -257,7 +257,8 @@ jobs:
             color="red"
           fi
 
-          # 根据构建类型设置镜像信息和安全提示
+          # 根据构建类型设置镜像信息、启动说明和安全提示
+          launch_json=""
           if [ "$is_release" = "true" ]; then
             if [ "${MIRROR_STATUS}" = "success" ]; then
               image_info="🐳 <font color='green'>**${aliyun_image}:${tag}**</font>\n备用 GHCR：${ghcr_image}:${tag}"
@@ -266,10 +267,12 @@ jobs:
               image_info="🐳 <font color='green'>**${ghcr_image}:${tag}**</font>\n⚠️ 阿里云推送失败，请使用 GHCR 镜像"
               run_image="${ghcr_image}:${tag}"
             fi
+            launch_content="**如何启动：**\n\`\`\`\ndocker run --rm --platform linux/amd64 -p 8927:8927 \\\\\n  -e API_KEY=*** \\\\\n  -e BASE_URL=******** \\\\\n  -e MODEL_ID=minimax/minimax-m2.5 \\\\\n  -e SKILL_REGISTRY_URL=http://host.docker.internal:8765 \\\\\n  ${run_image}\n\`\`\`"
+            launch_escaped=$(printf '%s' "$launch_content" | python3 -c "import sys,json;print(json.dumps(sys.stdin.read())[1:-1])")
+            launch_json=",{\"tag\":\"div\",\"text\":{\"tag\":\"lark_md\",\"content\":\"${launch_escaped}\"}}"
             security_note="🔒 Release 构建，core/host 代码已加密。"
           else
             image_info="🐳 <font color='green'>**${ghcr_image}:${tag}**</font>"
-            run_image="${ghcr_image}:${tag}"
             security_note="⚠️ 开发构建，镜像内部代码未加密，请注意保密，切勿用于外部交付。"
           fi
 
@@ -302,14 +305,7 @@ jobs:
                     "tag": "lark_md",
                     "content": "${image_info}"
                   }
-                }${changelog_json},
-                {
-                  "tag": "div",
-                  "text": {
-                    "tag": "lark_md",
-                    "content": "**最简启动命令：**\n\`\`\`\ndocker run --rm --platform linux/amd64 -p 8927:8927 \\\\\n  -e API_KEY=sk-******* \\\\\n  -e BASE_URL=******** \\\\\n  -e MODEL_ID=minimax/minimax-m2.5 \\\\\n  -e SKILL_REGISTRY_URL=http://host.docker.internal:8765 \\\\\n  ${run_image}\n\`\`\`"
-                  }
-                },
+                }${changelog_json}${launch_json},
                 {
                   "tag": "note",
                   "elements": [
