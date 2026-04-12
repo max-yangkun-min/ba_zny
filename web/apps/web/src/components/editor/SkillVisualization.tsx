@@ -1,4 +1,5 @@
 import { apiFetchText } from "@agent/core"
+import { mermaid } from "@streamdown/mermaid"
 import { useQuery } from "@tanstack/react-query"
 import {
   AlertTriangle,
@@ -15,6 +16,7 @@ import {
   Info,
   ChevronRight,
 } from "lucide-react"
+import { Streamdown } from "streamdown"
 
 interface SkillVisualizationProps {
   sessionId: string
@@ -67,6 +69,7 @@ interface SkillSection {
   title: string
   content: string[]
   subsections: SubSection[]
+  rawContent: string
 }
 
 // Section category types
@@ -201,6 +204,7 @@ function parseSkillMarkdown(rawContent: string): {
       title: m.title,
       content: mainContent,
       subsections,
+      rawContent: sectionContent,
     })
   })
 
@@ -313,9 +317,20 @@ function ContentLines({ lines, category }: { lines: string[]; category: SectionC
   )
 }
 
+const streamdownMermaidPlugins = { mermaid }
+
 // Render section content based on its type
 function SectionContent({ section, category }: { section: SkillSection; category: SectionCategory }) {
-  const { content, subsections } = section
+  const { content, subsections, rawContent } = section
+
+  // If section contains a real fenced mermaid code block (```mermaid at line start), render with Streamdown
+  if (/^```mermaid\s*$/m.test(rawContent)) {
+    return (
+      <div className="text-xs [&_svg]:max-w-full [&_svg]:h-auto">
+        <Streamdown plugins={streamdownMermaidPlugins}>{rawContent}</Streamdown>
+      </div>
+    )
+  }
 
   // If has subsections, handle specially based on category
   if (subsections.length > 0) {
