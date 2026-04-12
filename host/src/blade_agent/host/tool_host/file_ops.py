@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import mimetypes
 import re
 from pathlib import Path
@@ -14,7 +15,11 @@ from blade_agent.core.events import emit
 from blade_agent.core.protocols.execution import FileSystem
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
 
+from ._document_readers import detect_document_kind, read_document
 from ._util import activation_scope
+
+
+logger = logging.getLogger(__name__)
 
 
 _READ_DEFAULT_LIMIT = 2000
@@ -92,6 +97,60 @@ def _resolve_path(path: str, cwd: str) -> str:
     return str(Path(cwd) / candidate)
 
 
+def _resolve_document_path(path: str, cwd: str, file_system: FileSystem) -> Path:
+    resolved = Path(_resolve_path(path, cwd)).resolve()
+
+    workspace_root = getattr(file_system, "workspace_root", None)
+    if workspace_root is None:
+        sandbox = getattr(file_system, "sandbox", None)
+        workspace_root = getattr(sandbox, "root", None) if sandbox is not None else None
+
+    if workspace_root is not None:
+        root = Path(workspace_root).resolve()
+        try:
+            resolved.relative_to(root)
+        except ValueError as exc:
+            raise ValueError(f"path '{path}' must stay within workspace_root") from exc
+
+    return resolved
+
+
+def _format_read_output(
+    content: str,
+    *,
+    start_line: int,
+    total_lines: int,
+    limit: int,
+    checksum: str | None = None,
+) -> ToolResult:
+    output = _format_lines_with_numbers(content.splitlines(), start_line=start_line)
+    end = min(total_lines, start_line - 1 + limit)
+    note = ""
+    if end < total_lines:
+        note = (
+            f"\n\n（文件共 {total_lines} 行，已显示第 {start_line}-{end} 行。"
+            "使用 offset 和 limit 参数读取其余部分。）"
+        )
+    if checksum:
+        return ToolResult(
+            output=f"{output}{note}\n\n[checksum: {checksum}]",
+            metadata={"checksum": checksum, "total_lines": total_lines},
+        )
+    final_output = f"{output}{note}" if output or note else "（未提取到文本内容）"
+    return ToolResult(output=final_output, metadata={"total_lines": total_lines})
+
+
+def _log_document_read_strategy(document_path: Path, metadata: dict[str, Any]) -> None:
+    parser = str(metadata.get("parser") or "").strip() or "unknown"
+    document_kind = str(metadata.get("document_kind") or "").strip() or "unknown"
+    logger.info(
+        "document reader used: path=%s parser=%s document_kind=%s",
+        document_path,
+        parser,
+        document_kind,
+    )
+
+
 def _count_plan_steps(items: list[Any]) -> int:
     count = 0
     for item in items:
@@ -114,17 +173,17 @@ def _format_plan_parse_feedback(content: str) -> str:
     try:
         data = yaml.safe_load(content)
     except yaml.YAMLError as exc:
-        return f"⚠ PLAN.yaml YAML 语法错误：{exc}"
+        return f"PLAN.yaml YAML 语法错误: {exc}"
 
     errors = validate_plan_yaml(data)
     if errors:
-        return "⚠ PLAN.yaml 校验失败：\n- " + "\n- ".join(errors)
+        return "PLAN.yaml 校验失败:\n- " + "\n- ".join(errors)
 
     assert isinstance(data, dict)
     steps = _extract_execution_steps(data)
     if not steps:
         return (
-            "⚠ 未能从 PLAN.yaml 中解析出任何步骤。请检查格式：\n"
+            "未能从 PLAN.yaml 中解析出任何步骤。请检查格式：\n"
             "- 顶层必须包含 title / objective\n"
             "- 顶层必须包含非空 steps\n"
             "- 非叶子节点必须包含非空 skill"
@@ -275,18 +334,20 @@ class FileToolProvider:
             ToolSpec(
                 name="Read",
                 display_name="读取文件",
-                description="读取文本文件内容，返回带行号的文本和 checksum。",
+                description=(
+                    "读取文件内容。支持文本文件、PDF、Word（.docx/.doc）和 Excel（.xlsx/.xls/.xlsb）。"
+                    "输出中的行号和 checksum 由工具自动添加，非原始文件内容。"
+                    "文档类型为只读，不可通过 Edit 修改。"
+                ),
                 parameters={
                     "type": "object",
                     "properties": {
                         "file_path": {"type": "string", "description": "文件路径"},
-                        "offset": {
-                            "type": "integer",
-                            "description": "起始行号（从 1 开始）",
-                        },
-                        "limit": {
-                            "type": "integer",
-                            "description": "读取行数，默认 2000",
+                        "offset": {"type": "integer", "description": "起始行号，从 1 开始"},
+                        "limit": {"type": "integer", "description": "读取行数，默认 2000"},
+                        "pages": {
+                            "type": "string",
+                            "description": 'PDF 页码范围，例如 "1-3"、"2,4,6-8"',
                         },
                     },
                     "required": ["file_path"],
@@ -313,14 +374,8 @@ class FileToolProvider:
                     "type": "object",
                     "properties": {
                         "file_path": {"type": "string", "description": "文件路径"},
-                        "old_string": {
-                            "type": "string",
-                            "description": "要替换的原始内容",
-                        },
-                        "new_string": {
-                            "type": "string",
-                            "description": "替换后的内容",
-                        },
+                        "old_string": {"type": "string", "description": "要替换的原始内容"},
+                        "new_string": {"type": "string", "description": "替换后的内容"},
                         "expected_checksum": {
                             "type": "string",
                             "description": "Read 返回的 checksum",
@@ -372,29 +427,57 @@ class FileToolProvider:
             file_path = str(arguments.get("file_path", "")).strip()
             if not file_path:
                 return _json_error("file_path 参数必填")
-            resolved_path = _resolve_path(file_path, context.cwd)
             offset = int(arguments.get("offset") or 1)
             limit_raw = arguments.get("limit")
             limit = _READ_DEFAULT_LIMIT if limit_raw is None else max(1, int(limit_raw))
+            pages = str(arguments.get("pages", "")).strip() or None
             start = max(offset - 1, 0)
+
+            try:
+                document_path = _resolve_document_path(file_path, context.cwd, self._file_system)
+            except Exception as exc:
+                return _json_error(str(exc))
+
+            if detect_document_kind(document_path):
+                if not document_path.exists():
+                    return _json_error(f"文件未找到: {document_path}")
+                try:
+                    content, metadata = read_document(document_path, pages=pages)
+                except Exception as exc:
+                    return _json_error(str(exc))
+                document_lines = content.splitlines()
+                sliced = "\n".join(document_lines[start:start + limit])
+                result = _format_read_output(
+                    sliced,
+                    start_line=start + 1,
+                    total_lines=len(document_lines),
+                    limit=limit,
+                )
+                _log_document_read_strategy(document_path, metadata)
+                result.metadata = {
+                    **(result.metadata or {}),
+                    **metadata,
+                    "path": str(document_path),
+                    "readonly": True,
+                }
+                return result
+
+            resolved_path = _resolve_path(file_path, context.cwd)
             try:
                 with activation_scope(self._file_system, context.session_id):
                     result = await self._file_system.read_file(
-                        resolved_path, offset=start, limit=limit,
+                        resolved_path,
+                        offset=start,
+                        limit=limit,
                     )
             except Exception as exc:
                 return _json_error(str(exc))
-            output = _format_lines_with_numbers(result.content.splitlines(), start_line=start + 1)
-            end = min(result.total_lines, start + limit)
-            note = ""
-            if end < result.total_lines:
-                note = (
-                    f"\n\n（文件共 {result.total_lines} 行，已显示第 {start + 1}-{end} 行。"
-                    "使用 offset 和 limit 参数读取其余部分。）"
-                )
-            return ToolResult(
-                output=f"{output}{note}\n\n[checksum: {result.checksum}]",
-                metadata={"checksum": result.checksum, "total_lines": result.total_lines},
+            return _format_read_output(
+                result.content,
+                start_line=start + 1,
+                total_lines=result.total_lines,
+                limit=limit,
+                checksum=result.checksum,
             )
 
         if local_name == "Write":
@@ -472,9 +555,7 @@ class FileToolProvider:
             except Exception as exc:
                 return _json_error(str(exc))
             if current.checksum != expected_checksum:
-                return _json_error(
-                    "文件自上次读取后已被修改，请重新调用 Read 获取最新 checksum。"
-                )
+                return _json_error("文件自上次读取后已被修改，请重新调用 Read 获取最新 checksum。")
 
             normalized = current.content.replace("\r\n", "\n")
             old_normalized = old_string.replace("\r\n", "\n")
@@ -487,7 +568,9 @@ class FileToolProvider:
             try:
                 with activation_scope(self._file_system, context.session_id):
                     result = await self._file_system.edit_file(
-                        str(resolved_path), old_string, new_string,
+                        str(resolved_path),
+                        old_string,
+                        new_string,
                     )
                     updated = await self._file_system.read_file(str(resolved_path))
             except Exception as exc:
@@ -568,7 +651,9 @@ class FileToolProvider:
             try:
                 with activation_scope(self._file_system, context.session_id):
                     matches = await self._file_system.grep(
-                        pattern, path=path, include=include_value,
+                        pattern,
+                        path=path,
+                        include=include_value,
                     )
             except Exception as exc:
                 return _json_error(str(exc))

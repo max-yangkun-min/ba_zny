@@ -81,6 +81,8 @@ def test_prompt_builder_tool_guidance_uses_llm_visible_tool_names() -> None:
     assert "`mcp:github:search_issues`" in guidance
     assert "file_ops:Read" not in guidance
     assert "builtin:AskUserQuestion" not in guidance
+    assert "优先使用 `Read`" in guidance
+    assert "PDF、Word、Excel" in guidance
 
 
 def test_planning_mode_constraint_references_read_file() -> None:

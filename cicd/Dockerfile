@@ -124,6 +124,8 @@ RUN sed -i 's/^Components: main$/Components: main contrib/' /etc/apt/sources.lis
     apt-get install -y --no-install-recommends \
         curl git pandoc \
         libgeos-dev libproj-dev \
+        # .doc 文件文本提取
+        antiword \
         # 数据源 CLI 客户端
         default-mysql-client \
         postgresql-client \

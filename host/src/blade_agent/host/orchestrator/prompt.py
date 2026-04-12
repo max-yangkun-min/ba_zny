@@ -99,6 +99,7 @@ class PromptBuilder:
     def _build_tool_guidance(tools: Sequence[ToolSpec | dict[str, Any]]) -> str:
         if not tools:
             return ""
+        llm_visible_names: set[str] = set()
         lines = [
             "<tool-guidance>",
             "- 只在真正需要信息或执行动作时调用工具",
@@ -112,11 +113,20 @@ class PromptBuilder:
                 name = str(tool.get("name", ""))
                 description = str(tool.get("description", ""))
             llm_name = PromptBuilder._llm_visible_tool_name(name)
+            llm_visible_names.add(llm_name)
             escaped_name = escape(llm_name, quote=True)
             if description:
                 lines.append(f"- `{escaped_name}`: {escape(description, quote=False)}")
             else:
                 lines.append(f"- `{escaped_name}`")
+        if "Read" in llm_visible_names:
+            lines.extend(
+                [
+                    "- 查看文件内容时，优先使用 `Read` 而非 `Bash`。",
+                    "- PDF、Word、Excel 文件直接用 `Read` 读取，不要生成临时脚本来解析。",
+                    "- 仅在 `Read` 无法处理该格式、或需要对读取结果做自定义计算时，才回退到 `Bash`。",
+                ]
+            )
         lines.append("</tool-guidance>")
         return "\n".join(lines)
 

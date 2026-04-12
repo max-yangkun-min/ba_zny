@@ -15,6 +15,8 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
+from blade_agent.host.tool_host._document_reader_config import describe_document_reader_config
+
 from .auth import JWT_SECRET
 from .deps import get_engine, init_deps
 from .oauth.consumer import routes as oauth_consumer
@@ -63,6 +65,50 @@ def _resolve_repo_relative_path(configured: str | None, *, default_relative: str
     return (repo_root / default_relative).resolve()
 
 
+def _resolve_server_log_path() -> Path:
+    return _resolve_repo_relative_path(
+        os.environ.get("SERVER_LOG_PATH"),
+        default_relative="logs/server.log",
+    )
+
+
+def _logger_has_file_handler(target_logger: logging.Logger, log_path: Path) -> bool:
+    resolved = log_path.resolve()
+    for handler in target_logger.handlers:
+        base_filename = getattr(handler, "baseFilename", None)
+        if base_filename and Path(base_filename).resolve() == resolved:
+            return True
+    return False
+
+
+def _configure_server_file_logging(log_path: Path | None = None) -> Path:
+    resolved_log_path = (log_path or _resolve_server_log_path()).resolve()
+    resolved_log_path.parent.mkdir(parents=True, exist_ok=True)
+
+    formatter = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+
+    root_logger = logging.getLogger()
+    if root_logger.level > logging.INFO:
+        root_logger.setLevel(logging.INFO)
+
+    if not _logger_has_file_handler(root_logger, resolved_log_path):
+        file_handler = logging.FileHandler(resolved_log_path, encoding="utf-8")
+        file_handler.setLevel(logging.INFO)
+        file_handler.setFormatter(formatter)
+        root_logger.addHandler(file_handler)
+
+    for logger_name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+        target_logger = logging.getLogger(logger_name)
+        if not _logger_has_file_handler(target_logger, resolved_log_path):
+            file_handler = logging.FileHandler(resolved_log_path, encoding="utf-8")
+            file_handler.setLevel(logging.INFO)
+            file_handler.setFormatter(formatter)
+            target_logger.addHandler(file_handler)
+
+    logger.info("server file logging enabled: %s", resolved_log_path)
+    return resolved_log_path
+
+
 def _resolve_frontend_dist_dir() -> Path:
     configured = os.environ.get("FRONTEND_DIST_DIR")
     if configured:
@@ -108,6 +154,9 @@ def create_app(
     skills_path: Path | None = None,
 ) -> FastAPI:
     """Create and configure the FastAPI + Socket.IO application."""
+    _configure_server_file_logging()
+    logger.info("document reader config: %s", describe_document_reader_config())
+
     if workspace is None:
         workspace = _resolve_repo_relative_path(
             os.environ.get("WORKSPACE_PATH"),

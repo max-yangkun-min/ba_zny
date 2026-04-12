@@ -18,6 +18,8 @@ RUN sed -i 's/^Components: main$/Components: main contrib/' /etc/apt/sources.lis
         npm \
         procps \
         wget \
+        # .doc 文件文本提取
+        antiword \
         # 字体（中文 + 西文）
         fonts-wqy-microhei \
         fonts-wqy-zenhei \

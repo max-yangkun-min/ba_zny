@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import asyncio
 import json
@@ -28,6 +28,7 @@ from blade_agent.host.tool_host import (
     SkillToolProvider,
     ToolRegistry,
 )
+
 
 class FakeCommandRunner:
     def __init__(self) -> None:
