@@ -170,6 +170,8 @@ class OpenAICompatLLMClient(LLMClientProtocol):
                 provider_order=list(profile.provider_order),
                 enable_thinking=profile.enable_thinking,
                 backend="",
+                context_window=profile.context_window,
+                supports_vision=profile.supports_vision,
             )
         return profile
 
@@ -180,7 +182,12 @@ class OpenAICompatLLMClient(LLMClientProtocol):
         config: LLMRequestConfig | None = None,
     ) -> list[dict[str, Any]]:
         profile = self._resolve_profile(config)
-        compat = resolve_compat(profile.model, profile.api_base, profile.backend)
+        compat = resolve_compat(
+            profile.model,
+            profile.api_base,
+            profile.backend,
+            supports_vision_override=profile.supports_vision,
+        )
         return _prepare_messages_for_request(messages, compat)
 
     async def complete(
@@ -194,7 +201,12 @@ class OpenAICompatLLMClient(LLMClientProtocol):
         on_tool_call_created: Callable[[Any], None] | None = None,
     ) -> dict[str, Any]:
         profile = self._resolve_profile(config)
-        compat = resolve_compat(profile.model, profile.api_base, profile.backend)
+        compat = resolve_compat(
+            profile.model,
+            profile.api_base,
+            profile.backend,
+            supports_vision_override=profile.supports_vision,
+        )
         prepared_messages = _prepare_messages_for_request(messages, compat)
         kwargs, request_options = _build_request_kwargs(
             profile,

@@ -22,11 +22,11 @@ export function TextAttachmentPills({ attachments }: TextAttachmentPillsProps) {
 
   return (
     <div className="flex flex-wrap gap-1.5">
-      {attachments.map((att) => {
+      {attachments.map((att, index) => {
         const Icon = getFileIcon(att.name)
         return (
           <div
-            key={att.name}
+            key={`${att.uploadedPath ?? att.name}:${att.name}:${index}`}
             className="flex shrink-0 items-center gap-1.5 rounded-full border border-[hsl(var(--primary)/0.2)] bg-[hsl(var(--primary)/0.08)] px-2.5 py-1 text-[11px] text-[hsl(var(--primary)/0.8)]"
             title={att.name}
           >

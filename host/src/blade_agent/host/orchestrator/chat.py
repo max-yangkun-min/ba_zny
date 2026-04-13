@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import mimetypes
+import re
 import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from blade_agent.core.events import EventHandler, emit
@@ -35,6 +39,19 @@ from ..tool_host import ToolRegistry
 from .plan_progress import PlanProgressTracker
 from .prompt import DEFAULT_BASE_PROMPT, PromptBuildResult, PromptBuilder
 
+_IMAGE_ATTACHMENT_RE = re.compile(
+    r"\[附件:\s*([^\]]+)\](?:\s*已上传到工作区路径:\s*([^\r\n]+))?"
+)
+_IMAGE_ATTACHMENT_EXTENSIONS = {
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".webp",
+    ".bmp",
+}
+_IMAGE_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024
+
 
 def _persist_runtime_entry(
     history_store: Any,
@@ -52,6 +69,70 @@ def _persist_runtime_entry(
     )
     current_branch_tip_ref[0] = entry_id
     return entry_id
+
+
+def _build_image_attachment_parts(
+    text: str,
+    session_dir: Path,
+    seen_paths: set[str],
+) -> list[dict[str, Any]]:
+    image_parts: list[dict[str, Any]] = []
+    session_root = session_dir.resolve()
+    for match in _IMAGE_ATTACHMENT_RE.finditer(text):
+        relative_path = (match.group(2) or match.group(1) or "").strip()
+        if not relative_path or relative_path in seen_paths:
+            continue
+        if Path(relative_path).suffix.lower() not in _IMAGE_ATTACHMENT_EXTENSIONS:
+            continue
+        candidate = Path(relative_path)
+        if candidate.is_absolute() or any(part == ".." for part in candidate.parts):
+            continue
+        try:
+            resolved = (session_root / candidate).resolve()
+            resolved.relative_to(session_root)
+            if resolved.stat().st_size > _IMAGE_ATTACHMENT_MAX_BYTES:
+                continue
+            payload = resolved.read_bytes()
+        except (OSError, ValueError):
+            continue
+
+        mime_type, _ = mimetypes.guess_type(relative_path)
+        if not mime_type or not mime_type.startswith("image/"):
+            mime_type = "image/png"
+        encoded = base64.b64encode(payload).decode("ascii")
+        image_parts.append(
+            {
+                "type": "image_url",
+                "image_url": {"url": f"data:{mime_type};base64,{encoded}"},
+            }
+        )
+        seen_paths.add(relative_path)
+    return image_parts
+
+
+def _inject_image_attachments(message: Any, session_dir: Path) -> Any:
+    if isinstance(message, str):
+        image_parts = _build_image_attachment_parts(message, session_dir, set())
+        if not image_parts:
+            return message
+        return [{"type": "text", "text": message}, *image_parts]
+
+    if isinstance(message, list):
+        seen_paths: set[str] = set()
+        image_parts: list[dict[str, Any]] = []
+        for part in message:
+            if not isinstance(part, dict) or part.get("type") != "text":
+                continue
+            text = part.get("text")
+            if isinstance(text, str):
+                image_parts.extend(
+                    _build_image_attachment_parts(text, session_dir, seen_paths)
+                )
+        if not image_parts:
+            return message
+        return [*message, *image_parts]
+
+    return message
 
 
 @dataclass(frozen=True, slots=True)
@@ -275,10 +356,11 @@ class ChatOrchestrator:
             existing_headers = dict(llm_config.extra_headers or {})
             existing_headers.update(tracing_headers)
             llm_config = llm_config.with_extra_headers(existing_headers)
+        runtime_message = _inject_image_attachments(request.message, session_dir)
         runtime_user_message = {
             "role": "user",
             "content": self._inject_user_message(
-                request.message,
+                runtime_message,
                 prompt.user_message_injections,
             ),
         }

@@ -178,6 +178,7 @@ class LLMProfile:
     enable_thinking: bool = True
     backend: str = ""
     context_window: int = 0
+    supports_vision: bool | None = None
 
     def with_request(self, config: LLMRequestConfig | None = None) -> LLMProfile:
         if config is None:
@@ -258,6 +259,11 @@ class EngineConfig(BaseSettings):
         description="Context window size in tokens. 0 = auto-detect from model name.",
         validation_alias=AliasChoices("CONTEXT_WINDOW", "context_window"),
     )
+    supports_vision: bool | None = Field(
+        default=None,
+        description="Override image input support. None = auto-detect from model name.",
+        validation_alias=AliasChoices("SUPPORTS_VISION", "supports_vision"),
+    )
 
     def create_profile(self) -> LLMProfile:
         provider_list = [
@@ -285,6 +291,7 @@ class EngineConfig(BaseSettings):
             enable_thinking=self.enable_thinking,
             backend=backend,
             context_window=self.context_window,
+            supports_vision=self.supports_vision,
         )
 
     def fast_profile(self) -> LLMProfile:
@@ -304,4 +311,5 @@ class EngineConfig(BaseSettings):
             enable_thinking=False,
             backend=backend,
             context_window=self.context_window,
+            supports_vision=self.supports_vision,
         )

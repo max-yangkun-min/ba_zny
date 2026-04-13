@@ -27,17 +27,13 @@ export function HomePage() {
 
     try {
       const sessionId = await createSession(intent)
-      const fileAttachments = attachments.filter(
-        (attachment): attachment is Extract<HomeAttachment, { kind: "file" }> =>
-          attachment.kind === "file",
-      )
       let uploadedFilePaths = new Map<string, string>()
 
-      if (fileAttachments.length > 0) {
+      if (attachments.length > 0) {
         const result = await uploadFiles(
           sessionId,
           ".",
-          fileAttachments.map((attachment) => attachment.file),
+          attachments.map((attachment) => attachment.file),
         )
         const failedCounts = new Map<string, number>()
         for (const failedName of result.failed) {
@@ -45,7 +41,7 @@ export function HomePage() {
         }
         const uploadedQueue = [...result.uploaded]
         uploadedFilePaths = new Map(
-          fileAttachments.flatMap((attachment) => {
+          attachments.flatMap((attachment) => {
             const failedCount = failedCounts.get(attachment.name) ?? 0
             if (failedCount > 0) {
               failedCounts.set(attachment.name, failedCount - 1)
@@ -59,15 +55,12 @@ export function HomePage() {
 
       const message = buildMessageContent(
         text,
-        attachments.map((attachment) =>
-          attachment.kind === "image"
-            ? attachment
-            : {
-                kind: "file" as const,
-                name: attachment.name,
-                uploadedPath: uploadedFilePaths.get(attachment.id),
-              },
-        ),
+        attachments.map((attachment) => ({
+          kind: "file" as const,
+          name: attachment.name,
+          mimeType: attachment.mimeType,
+          uploadedPath: uploadedFilePaths.get(attachment.id),
+        })),
       )
       updateSessionIntent(sessionId, intent)
       setMode(sessionId, mode)

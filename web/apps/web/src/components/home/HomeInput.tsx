@@ -32,15 +32,6 @@ interface HomeInputProps {
 
 const FILE_SIZE_LIMIT_BYTES = 20 * 1024 * 1024
 
-type ImageAttachment = {
-  id: string
-  kind: "image"
-  name: string
-  data: string
-  size: number
-  mimeType: string
-}
-
 type FileAttachment = {
   id: string
   kind: "file"
@@ -50,7 +41,7 @@ type FileAttachment = {
   file: File
 }
 
-export type HomeAttachment = ImageAttachment | FileAttachment
+export type HomeAttachment = FileAttachment
 
 interface EditorJSON {
   type?: string
@@ -78,15 +69,6 @@ function formatFileSize(size: number) {
     return `${(size / 1024).toFixed(size >= 100 * 1024 ? 0 : 1)} KB`
   }
   return `${(size / (1024 * 1024)).toFixed(size >= 10 * 1024 * 1024 ? 0 : 1)} MB`
-}
-
-function readFileAsDataUrl(file: File) {
-  return new Promise<string>((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(String(reader.result ?? ""))
-    reader.onerror = () => reject(reader.error)
-    reader.readAsDataURL(file)
-  })
 }
 
 function getUploadFileName(file: File) {
@@ -217,22 +199,10 @@ export function HomeInput({ onSend, value, onValueChange }: HomeInputProps) {
       return
     }
 
-    const nextAttachments = await Promise.all(
-      nextFiles.map(async (file): Promise<HomeAttachment> => {
+    const nextAttachments = nextFiles.map(
+      (file): HomeAttachment => {
         const name = getUploadFileName(file)
         const id = `${name}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2)}`
-
-        if (file.type.startsWith("image/")) {
-          return {
-            id,
-            kind: "image",
-            name,
-            data: await readFileAsDataUrl(file),
-            size: file.size,
-            mimeType: file.type,
-          }
-        }
-
         return {
           id,
           kind: "file",
@@ -241,7 +211,7 @@ export function HomeInput({ onSend, value, onValueChange }: HomeInputProps) {
           mimeType: file.type,
           file,
         }
-      }),
+      },
     )
 
     setAttachments((current) => [...current, ...nextAttachments])

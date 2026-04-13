@@ -44,24 +44,22 @@ export function isHiddenInternalMessage(message: Pick<ChatMessage, "role" | "con
 
 export function buildMessageContent(
   text: string,
-  attachments: Array<
-    | { kind: "image"; data: string; name: string }
-    | { kind: "file"; name: string; uploadedPath?: string; textContent?: string | null }
-  >,
+  attachments: Array<{
+    kind: "file"
+    name: string
+    uploadedPath?: string
+    textContent?: string | null
+    mimeType?: string
+  }>,
 ): MessageContent {
   if (attachments.length === 0) return text
-  const parts: MessageContentPart[] = []
-  const fileTextParts: MessageContentPart[] = []
+  const textSegments: string[] = []
+
+  if (text.trim()) {
+    textSegments.push(text)
+  }
 
   for (const attachment of attachments) {
-    if (attachment.kind === "image") {
-      parts.push({
-        type: "image_url" as const,
-        image_url: { url: attachment.data },
-      })
-      continue
-    }
-
     let fileText: string
     if (attachment.uploadedPath) {
       fileText = `[附件: ${attachment.name}] 已上传到工作区路径: ${attachment.uploadedPath}`
@@ -75,20 +73,10 @@ export function buildMessageContent(
     } else {
       fileText = `[附件: ${attachment.name}]`
     }
-    fileTextParts.push({ type: "text" as const, text: fileText })
+    textSegments.push(fileText)
   }
 
-  if (text.trim()) {
-    parts.push({ type: "text" as const, text })
-  }
-
-  parts.push(...fileTextParts)
-
-  if (parts.length === 1 && parts[0]?.type === "text") {
-    return parts[0].text
-  }
-
-  return parts
+  return textSegments.join("\n\n")
 }
 
 export function contentPreview(content: MessageContent, maxLen = 80): string {
@@ -107,10 +95,11 @@ export function transformSlashCommand(skillName: string, rawInput: string): stri
     : `请使用 ${skillName} skill 完成任务`
 }
 
-const ATTACHMENT_TAG_RE = /\[附件:\s*([^\]]+)\](?:\s*已上传到工作区路径:\s*.+)?/g
+const ATTACHMENT_TAG_RE = /\[附件:\s*([^\]]+)\](?:[ \t]*已上传到工作区路径:[ \t]*([^\r\n]+))?/g
 
 export interface ParsedTextAttachment {
   name: string
+  uploadedPath?: string
 }
 
 /**
@@ -125,7 +114,10 @@ export function extractTextAttachments(content: MessageContent): {
   if (typeof content === "string") {
     const attachments: ParsedTextAttachment[] = []
     for (const match of content.matchAll(ATTACHMENT_TAG_RE)) {
-      attachments.push({ name: match[1].trim() })
+      attachments.push({
+        name: match[1].trim(),
+        uploadedPath: match[2]?.trim() || undefined,
+      })
     }
     return { cleanText: content.replace(ATTACHMENT_TAG_RE, "").trim(), attachments }
   }
@@ -137,7 +129,10 @@ export function extractTextAttachments(content: MessageContent): {
     if (part.type !== "text") continue
     let hasAttachment = false
     for (const match of part.text.matchAll(ATTACHMENT_TAG_RE)) {
-      attachments.push({ name: match[1].trim() })
+      attachments.push({
+        name: match[1].trim(),
+        uploadedPath: match[2]?.trim() || undefined,
+      })
       hasAttachment = true
     }
     if (hasAttachment) {

@@ -23,6 +23,7 @@ import {
 import { useQueryClient } from "@tanstack/react-query"
 import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react"
 import { createRoot } from "react-dom/client"
+import { getAuthedUrl } from "../../api/client"
 import { uploadFiles } from "../../api/sessions"
 import { listSessionSkills, searchSkills } from "../../api/skills"
 import { useInputHistory } from "../../hooks/use-input-history"
@@ -77,16 +78,6 @@ interface EditorJSON {
   content?: EditorJSON[]
 }
 
-type ImageComposerAttachment = {
-  id: string
-  kind: "image"
-  name: string
-  data: string
-  size: number
-  mimeType: string
-  file: File
-}
-
 type FileComposerAttachment = {
   id: string
   kind: "file"
@@ -99,7 +90,7 @@ type FileComposerAttachment = {
   textContent?: string | null
 }
 
-type ComposerAttachment = ImageComposerAttachment | FileComposerAttachment
+type ComposerAttachment = FileComposerAttachment
 
 const FILE_SIZE_LIMIT_BYTES = 20 * 1024 * 1024
 
@@ -132,7 +123,7 @@ function replaceEditorText(editor: TiptapEditor | null, text: string) {
   editor.commands.focus("end")
 }
 
-function getFileCardIcon(attachment: ComposerAttachment) {
+function getFileCardIcon(attachment: FileComposerAttachment) {
   const lowerName = attachment.name.toLowerCase()
 
   if (attachment.mimeType.startsWith("audio/")) {
@@ -153,17 +144,21 @@ function getFileCardIcon(attachment: ComposerAttachment) {
   return File
 }
 
-function readFileAsDataUrl(file: File) {
-  return new Promise<string>((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(String(reader.result ?? ""))
-    reader.onerror = () => reject(reader.error)
-    reader.readAsDataURL(file)
-  })
-}
-
 function getUploadFileName(file: File) {
   return file.webkitRelativePath || file.name || "未命名文件"
+}
+
+function getImagePreviewUrl(
+  attachment: FileComposerAttachment,
+  sessionId: string | null,
+  localImageUrls: Record<string, string>,
+): string | undefined {
+  if (attachment.status === "uploaded" && sessionId && attachment.uploadedPath) {
+    return getAuthedUrl(
+      `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(attachment.uploadedPath)}`,
+    )
+  }
+  return localImageUrls[attachment.id]
 }
 
 function isMessageContentEmpty(content: MessageContent) {
@@ -176,8 +171,8 @@ function isMessageContentEmpty(content: MessageContent) {
 
 function isImageAttachment(
   attachment: ComposerAttachment,
-): attachment is ImageComposerAttachment {
-  return attachment.kind === "image"
+): attachment is FileComposerAttachment {
+  return attachment.kind === "file" && attachment.mimeType.startsWith("image/")
 }
 
 function buildSubmitPayload(
@@ -185,9 +180,7 @@ function buildSubmitPayload(
   attachments: ComposerAttachment[],
   onBeforeSend?: (content: MessageContent) => MessageContent,
 ) {
-  const validAttachments = attachments.filter(
-    (a) => a.kind !== "file" || a.status !== "failed",
-  )
+  const validAttachments = attachments.filter((attachment) => attachment.status !== "failed")
   const payload = buildMessageContent(text, validAttachments)
   return onBeforeSend ? onBeforeSend(payload) : payload
 }
@@ -398,6 +391,7 @@ export function ChatInput({
   const fileInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
   const editorRef = useRef<TiptapEditor | null>(null)
+  const localImageUrlsRef = useRef(new Map<string, string>())
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const rewindDraft = useSessionStore((state) =>
     activeSessionId ? state.rewindDrafts[activeSessionId] : undefined,
@@ -406,6 +400,7 @@ export function ChatInput({
   const connectionStatus = useConnectionStore((state) => state.status)
   const inputHistory = useInputHistory(activeSessionId)
   const getSessionId = useEffectEvent(() => activeSessionId)
+  const [localImageUrls, setLocalImageUrls] = useState<Record<string, string>>({})
 
   const appendFiles = async (files: FileList | File[]) => {
     const nextFiles = Array.from(files).filter((file) => file.size <= FILE_SIZE_LIMIT_BYTES)
@@ -413,35 +408,10 @@ export function ChatInput({
       return
     }
 
-    const imageFiles: File[] = []
-    const nonImageFiles: File[] = []
-    for (const file of nextFiles) {
-      if (file.type.startsWith("image/")) {
-        imageFiles.push(file)
-      } else {
-        nonImageFiles.push(file)
-      }
-    }
-
-    const imageAttachmentsPromise = Promise.all(
-      imageFiles.map(async (file): Promise<ImageComposerAttachment> => {
-        const uploadName = getUploadFileName(file)
-        const id = `${uploadName}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2)}`
-        return {
-          id,
-          kind: "image",
-          name: uploadName,
-          data: await readFileAsDataUrl(file),
-          size: file.size,
-          mimeType: file.type,
-          file,
-        }
-      }),
-    )
     // Files are always staged as `pending` with the raw File handle; upload happens
     // at submit time so that no-active-session hosts (e.g. ship-attack left panel)
     // can create the session via `ensureSession` and still upload to workdir.
-    const pendingFileAttachments: FileComposerAttachment[] = nonImageFiles.map((file) => {
+    const pendingFileAttachments: FileComposerAttachment[] = nextFiles.map((file) => {
       const uploadName = getUploadFileName(file)
       const id = `${uploadName}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2)}`
       return {
@@ -454,10 +424,9 @@ export function ChatInput({
         file,
       }
     })
-    const imageAttachments = await imageAttachmentsPromise
 
-    if (imageAttachments.length > 0 || pendingFileAttachments.length > 0) {
-      setComposerAttachments((prev) => [...prev, ...imageAttachments, ...pendingFileAttachments])
+    if (pendingFileAttachments.length > 0) {
+      setComposerAttachments((prev) => [...prev, ...pendingFileAttachments])
     }
   }
 
@@ -760,6 +729,44 @@ export function ChatInput({
 
   const submittingRef = useRef(false)
 
+  useEffect(() => {
+    let changed = false
+    const nextLocalIds = new Set<string>()
+
+    for (const attachment of composerAttachments) {
+      if (!isImageAttachment(attachment) || !attachment.file || attachment.status === "uploaded") {
+        continue
+      }
+      nextLocalIds.add(attachment.id)
+      if (!localImageUrlsRef.current.has(attachment.id)) {
+        localImageUrlsRef.current.set(attachment.id, URL.createObjectURL(attachment.file))
+        changed = true
+      }
+    }
+
+    for (const [attachmentId, url] of localImageUrlsRef.current) {
+      if (nextLocalIds.has(attachmentId)) {
+        continue
+      }
+      URL.revokeObjectURL(url)
+      localImageUrlsRef.current.delete(attachmentId)
+      changed = true
+    }
+
+    if (changed) {
+      setLocalImageUrls(Object.fromEntries(localImageUrlsRef.current))
+    }
+  }, [composerAttachments])
+
+  useEffect(() => {
+    return () => {
+      for (const url of localImageUrlsRef.current.values()) {
+        URL.revokeObjectURL(url)
+      }
+      localImageUrlsRef.current.clear()
+    }
+  }, [])
+
   const handleSubmit = async () => {
     if (isStreaming || connectionStatus !== "connected") {
       return
@@ -781,23 +788,12 @@ export function ChatInput({
       const skillName = findLeadingSkillMention(json)
       const text = skillName ? transformSlashCommand(skillName, rawText) : rawText
 
-      // Upload pending attachments before sending. Both non-image files and
-      // images get uploaded to session_dir so the agent can reference them by
-      // path; images additionally stay embedded as base64 in the message so the
-      // LLM vision path still works.
       const pendingFiles = composerAttachments.filter(
         (a): a is FileComposerAttachment => a.kind === "file" && a.status === "pending" && !!a.file,
       )
-      const pendingImages = composerAttachments.filter(
-        (a): a is ImageComposerAttachment => a.kind === "image",
-      )
       let updatedAttachments = composerAttachments
-      // When we upload anything, we must pin the downstream send to the same
-      // session. Otherwise the user can switch sessions mid-upload and the
-      // message lands in a session that never saw the files.
       let uploadTargetSessionId: string | undefined
-      const needsUpload = pendingFiles.length > 0 || pendingImages.length > 0
-      if (needsUpload) {
+      if (pendingFiles.length > 0) {
         let uploadSessionId = activeSessionId
         if (!uploadSessionId && ensureSession) {
           try {
@@ -864,23 +860,6 @@ export function ChatInput({
               return
             }
           }
-
-          if (pendingImages.length > 0) {
-            try {
-              const imgResult = await uploadFiles(
-                uploadSessionId,
-                ".",
-                pendingImages.map((a) => a.file),
-              )
-              if (imgResult.uploaded.length > 0) {
-                void queryClient.invalidateQueries({ queryKey: ["file-tree", uploadSessionId] })
-              }
-            } catch {
-              // Image upload failure is non-fatal: the message still carries
-              // the base64 image_url so the LLM can see it. The user sees the
-              // image thumbnail; just the session_dir copy is missing.
-            }
-          }
         }
       }
 
@@ -908,12 +887,12 @@ export function ChatInput({
   const hasRenderedAttachments = attachments !== null
   const imageAttachments = composerAttachments.filter(isImageAttachment)
   const fileAttachments = composerAttachments.filter(
-    (attachment): attachment is FileComposerAttachment => attachment.kind === "file",
+    (attachment): attachment is FileComposerAttachment => !isImageAttachment(attachment),
   )
-  const hasUploadingFiles = fileAttachments.some((attachment) => attachment.status === "uploading")
-  const hasValidAttachments = composerAttachments.some(
-    (a) => a.kind === "image" || (a.kind === "file" && a.status !== "failed"),
+  const hasUploadingFiles = composerAttachments.some(
+    (attachment) => attachment.status === "uploading",
   )
+  const hasValidAttachments = composerAttachments.some((attachment) => attachment.status !== "failed")
   const isSendDisabled =
     connectionStatus !== "connected" ||
     hasUploadingFiles ||
@@ -960,7 +939,7 @@ export function ChatInput({
                         className="relative overflow-hidden rounded-xl border border-[hsl(var(--border))]"
                       >
                         <img
-                          src={attachment.data}
+                          src={getImagePreviewUrl(attachment, activeSessionId, localImageUrls)}
                           alt={attachment.name || "图片预览"}
                           className="h-24 w-full object-cover"
                         />

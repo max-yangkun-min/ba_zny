@@ -93,7 +93,13 @@ SGLANG_QWEN_COMPAT = OpenAICompat(
 )
 
 
-def resolve_compat(model: str, api_base: str = "", backend: str = "") -> OpenAICompat:
+def resolve_compat(
+    model: str,
+    api_base: str = "",
+    backend: str = "",
+    *,
+    supports_vision_override: bool | None = None,
+) -> OpenAICompat:
     model_lower = model.lower()
     api_base_lower = api_base.lower()
 
@@ -114,7 +120,11 @@ def resolve_compat(model: str, api_base: str = "", backend: str = "") -> OpenAIC
         elif model_lower.startswith("minimax/"):
             compat = MINIMAX_M2_COMPAT
 
-    supports_image = _supports_images(model_lower, compat)
+    supports_image = (
+        supports_vision_override
+        if supports_vision_override is not None
+        else _supports_images(model_lower, compat)
+    )
     return replace(
         compat,
         supports_image_input=supports_image,
