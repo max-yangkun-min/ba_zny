@@ -84,6 +84,7 @@ type ImageComposerAttachment = {
   data: string
   size: number
   mimeType: string
+  file: File
 }
 
 type FileComposerAttachment = {
@@ -433,6 +434,7 @@ export function ChatInput({
           data: await readFileAsDataUrl(file),
           size: file.size,
           mimeType: file.type,
+          file,
         }
       }),
     )
@@ -779,13 +781,20 @@ export function ChatInput({
       const skillName = findLeadingSkillMention(json)
       const text = skillName ? transformSlashCommand(skillName, rawText) : rawText
 
-      // Upload pending files before sending
+      // Upload pending attachments before sending. Both non-image files and
+      // images get uploaded to session_dir so the agent can reference them by
+      // path; images additionally stay embedded as base64 in the message so the
+      // LLM vision path still works.
       const pendingFiles = composerAttachments.filter(
         (a): a is FileComposerAttachment => a.kind === "file" && a.status === "pending" && !!a.file,
       )
+      const pendingImages = composerAttachments.filter(
+        (a): a is ImageComposerAttachment => a.kind === "image",
+      )
       let updatedAttachments = composerAttachments
       let ensuredSessionId: string | undefined
-      if (pendingFiles.length > 0) {
+      const needsUpload = pendingFiles.length > 0 || pendingImages.length > 0
+      if (needsUpload) {
         let uploadSessionId = activeSessionId
         if (!uploadSessionId && ensureSession) {
           try {
@@ -803,52 +812,71 @@ export function ChatInput({
           }
         }
         if (uploadSessionId) {
-          setComposerAttachments((prev) =>
-            prev.map((a) =>
-              a.kind === "file" && a.status === "pending"
-                ? { ...a, status: "uploading" as const }
-                : a,
-            ),
-          )
-          try {
-            const result = await uploadFiles(
-              uploadSessionId,
-              ".",
-              pendingFiles.map((a) => a.file!),
-            )
-            const failedCounts = new Map<string, number>()
-            for (const failedName of result.failed) {
-              failedCounts.set(failedName, (failedCounts.get(failedName) ?? 0) + 1)
-            }
-            const uploadedQueue = [...result.uploaded]
-            setComposerAttachments((prev) => {
-              updatedAttachments = prev.map((a) => {
-                if (a.kind !== "file" || a.status !== "uploading") return a
-                const failedCount = failedCounts.get(a.name) ?? 0
-                if (failedCount > 0) {
-                  failedCounts.set(a.name, failedCount - 1)
-                  return { ...a, status: "failed" as const }
-                }
-                const uploadedPath = uploadedQueue.shift()
-                if (!uploadedPath) {
-                  return { ...a, status: "failed" as const }
-                }
-                return { ...a, status: "uploaded" as const, uploadedPath }
-              })
-              return updatedAttachments
-            })
-            if (result.uploaded.length > 0) {
-              void queryClient.invalidateQueries({ queryKey: ["file-tree", uploadSessionId] })
-            }
-          } catch {
+          if (pendingFiles.length > 0) {
             setComposerAttachments((prev) =>
               prev.map((a) =>
-                a.kind === "file" && a.status === "uploading"
-                  ? { ...a, status: "failed" as const }
+                a.kind === "file" && a.status === "pending"
+                  ? { ...a, status: "uploading" as const }
                   : a,
               ),
             )
-            return
+            try {
+              const result = await uploadFiles(
+                uploadSessionId,
+                ".",
+                pendingFiles.map((a) => a.file!),
+              )
+              const failedCounts = new Map<string, number>()
+              for (const failedName of result.failed) {
+                failedCounts.set(failedName, (failedCounts.get(failedName) ?? 0) + 1)
+              }
+              const uploadedQueue = [...result.uploaded]
+              setComposerAttachments((prev) => {
+                updatedAttachments = prev.map((a) => {
+                  if (a.kind !== "file" || a.status !== "uploading") return a
+                  const failedCount = failedCounts.get(a.name) ?? 0
+                  if (failedCount > 0) {
+                    failedCounts.set(a.name, failedCount - 1)
+                    return { ...a, status: "failed" as const }
+                  }
+                  const uploadedPath = uploadedQueue.shift()
+                  if (!uploadedPath) {
+                    return { ...a, status: "failed" as const }
+                  }
+                  return { ...a, status: "uploaded" as const, uploadedPath }
+                })
+                return updatedAttachments
+              })
+              if (result.uploaded.length > 0) {
+                void queryClient.invalidateQueries({ queryKey: ["file-tree", uploadSessionId] })
+              }
+            } catch {
+              setComposerAttachments((prev) =>
+                prev.map((a) =>
+                  a.kind === "file" && a.status === "uploading"
+                    ? { ...a, status: "failed" as const }
+                    : a,
+                ),
+              )
+              return
+            }
+          }
+
+          if (pendingImages.length > 0) {
+            try {
+              const imgResult = await uploadFiles(
+                uploadSessionId,
+                ".",
+                pendingImages.map((a) => a.file),
+              )
+              if (imgResult.uploaded.length > 0) {
+                void queryClient.invalidateQueries({ queryKey: ["file-tree", uploadSessionId] })
+              }
+            } catch {
+              // Image upload failure is non-fatal: the message still carries
+              // the base64 image_url so the LLM can see it. The user sees the
+              // image thumbnail; just the session_dir copy is missing.
+            }
           }
         }
       }
