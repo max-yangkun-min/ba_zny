@@ -53,13 +53,21 @@ import {
 } from "./extensions/skill-mention"
 
 interface Props {
-  onSend: (message: MessageContent) => void
+  onSend: (message: MessageContent, targetSessionId?: string) => void
   onStop: () => void
   isStreaming: boolean
   mode?: SessionMode
   onToggleMode?: () => void
   renderAttachments?: () => ReactNode
   onBeforeSend?: (content: MessageContent) => MessageContent
+  /**
+   * Creates (or returns) a session to upload pending attachments into when
+   * the composer has files but no active session yet. The returned id is
+   * used for the upload, and is also passed back to `onSend` so the send
+   * path reaches exactly the session the files landed in — independent of
+   * whatever the global activeSessionId is at that moment.
+   */
+  ensureSession?: (draftText: string) => Promise<string>
 }
 
 interface EditorJSON {
@@ -76,6 +84,7 @@ type ImageComposerAttachment = {
   data: string
   size: number
   mimeType: string
+  file: File
 }
 
 type FileComposerAttachment = {
@@ -93,32 +102,6 @@ type FileComposerAttachment = {
 type ComposerAttachment = ImageComposerAttachment | FileComposerAttachment
 
 const FILE_SIZE_LIMIT_BYTES = 20 * 1024 * 1024
-
-const TEXT_MIME_PREFIXES = ["text/", "application/json", "application/xml"]
-const TEXT_EXTENSIONS = new Set([
-  "c", "cc", "conf", "cpp", "css", "csv", "env", "go", "h", "hpp", "html", "htm",
-  "ini", "java", "js", "json", "jsx", "kt", "less", "log", "lua", "map", "md", "mdx",
-  "mjs", "py", "rb", "rs", "sass", "scss", "sh", "sql", "svg", "toml", "ts", "tsx",
-  "txt", "xml", "yaml", "yml", "zsh",
-])
-
-const TEXT_FILE_NAMES = new Set([
-  ".env", ".env.example", ".env.local", ".gitignore", ".npmrc",
-  "dockerfile", "makefile", "readme", "readme.md",
-])
-
-function isTextFile(file: File) {
-  const mime = file.type.toLowerCase()
-  if (TEXT_MIME_PREFIXES.some((p) => mime.startsWith(p)) || mime.endsWith("+json") || mime.endsWith("+xml")) {
-    return true
-  }
-  const lowerName = file.name.trim().toLowerCase()
-  if (TEXT_FILE_NAMES.has(lowerName)) {
-    return true
-  }
-  const ext = lowerName.split(".").pop()
-  return Boolean(ext && TEXT_EXTENSIONS.has(ext))
-}
 
 function getEditorText(editor: TiptapEditor | null) {
   return editor?.getText({ blockSeparator: "\n" }) ?? ""
@@ -405,6 +388,7 @@ export function ChatInput({
   onToggleMode,
   renderAttachments,
   onBeforeSend,
+  ensureSession,
 }: Props) {
   const [input, setInput] = useState("")
   const [composerAttachments, setComposerAttachments] = useState<ComposerAttachment[]>([])
@@ -450,43 +434,13 @@ export function ChatInput({
           data: await readFileAsDataUrl(file),
           size: file.size,
           mimeType: file.type,
+          file,
         }
       }),
     )
-    const sessionId = getSessionId()
-
-    // 没有 session 时无法上传，回退到读取文件文本嵌入消息
-    if (!sessionId && nonImageFiles.length > 0) {
-      const fallbackAttachments = await Promise.all(
-        nonImageFiles.map(async (file): Promise<FileComposerAttachment> => {
-          const uploadName = getUploadFileName(file)
-          const id = `${uploadName}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2)}`
-          let textContent: string | null = null
-          if (isTextFile(file)) {
-            try {
-              textContent = await file.text()
-            } catch {
-              // 读取失败，textContent 保持 null
-            }
-          }
-          return {
-            id,
-            kind: "file",
-            name: uploadName,
-            size: file.size,
-            mimeType: file.type,
-            status: "uploaded",
-            textContent,
-          }
-        }),
-      )
-      const imageAttachments = await imageAttachmentsPromise
-      if (imageAttachments.length > 0 || fallbackAttachments.length > 0) {
-        setComposerAttachments((prev) => [...prev, ...imageAttachments, ...fallbackAttachments])
-      }
-      return
-    }
-
+    // Files are always staged as `pending` with the raw File handle; upload happens
+    // at submit time so that no-active-session hosts (e.g. ship-attack left panel)
+    // can create the session via `ensureSession` and still upload to workdir.
     const pendingFileAttachments: FileComposerAttachment[] = nonImageFiles.map((file) => {
       const uploadName = getUploadFileName(file)
       const id = `${uploadName}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2)}`
@@ -804,8 +758,13 @@ export function ChatInput({
     setRewindDraft(activeSessionId, null)
   }, [activeSessionId, editor, rewindDraft, setRewindDraft])
 
+  const submittingRef = useRef(false)
+
   const handleSubmit = async () => {
     if (isStreaming || connectionStatus !== "connected") {
+      return
+    }
+    if (submittingRef.current) {
       return
     }
     if (
@@ -815,64 +774,128 @@ export function ChatInput({
     ) {
       return
     }
+    submittingRef.current = true
+    try {
+      const json = editor?.getJSON()
+      const rawText = serializeEditorContent(json)
+      const skillName = findLeadingSkillMention(json)
+      const text = skillName ? transformSlashCommand(skillName, rawText) : rawText
 
-    const json = editor?.getJSON()
-    const rawText = serializeEditorContent(json)
-    const skillName = findLeadingSkillMention(json)
-    const text = skillName ? transformSlashCommand(skillName, rawText) : rawText
-
-    // Upload pending files before sending
-    const pendingFiles = composerAttachments.filter(
-      (a): a is FileComposerAttachment => a.kind === "file" && a.status === "pending" && !!a.file,
-    )
-    let updatedAttachments = composerAttachments
-    if (pendingFiles.length > 0 && activeSessionId) {
-      setComposerAttachments((prev) =>
-        prev.map((a) => (a.kind === "file" && a.status === "pending" ? { ...a, status: "uploading" as const } : a)),
+      // Upload pending attachments before sending. Both non-image files and
+      // images get uploaded to session_dir so the agent can reference them by
+      // path; images additionally stay embedded as base64 in the message so the
+      // LLM vision path still works.
+      const pendingFiles = composerAttachments.filter(
+        (a): a is FileComposerAttachment => a.kind === "file" && a.status === "pending" && !!a.file,
       )
-      try {
-        const result = await uploadFiles(activeSessionId, ".", pendingFiles.map((a) => a.file!))
-        const failedCounts = new Map<string, number>()
-        for (const failedName of result.failed) {
-          failedCounts.set(failedName, (failedCounts.get(failedName) ?? 0) + 1)
+      const pendingImages = composerAttachments.filter(
+        (a): a is ImageComposerAttachment => a.kind === "image",
+      )
+      let updatedAttachments = composerAttachments
+      // When we upload anything, we must pin the downstream send to the same
+      // session. Otherwise the user can switch sessions mid-upload and the
+      // message lands in a session that never saw the files.
+      let uploadTargetSessionId: string | undefined
+      const needsUpload = pendingFiles.length > 0 || pendingImages.length > 0
+      if (needsUpload) {
+        let uploadSessionId = activeSessionId
+        if (!uploadSessionId && ensureSession) {
+          try {
+            uploadSessionId = await ensureSession(text || "新会话")
+          } catch {
+            setComposerAttachments((prev) =>
+              prev.map((a) =>
+                a.kind === "file" && a.status === "pending"
+                  ? { ...a, status: "failed" as const }
+                  : a,
+              ),
+            )
+            return
+          }
         }
-        const uploadedQueue = [...result.uploaded]
-        setComposerAttachments((prev) => {
-          updatedAttachments = prev.map((a) => {
-            if (a.kind !== "file" || a.status !== "uploading") return a
-            const failedCount = failedCounts.get(a.name) ?? 0
-            if (failedCount > 0) {
-              failedCounts.set(a.name, failedCount - 1)
-              return { ...a, status: "failed" as const }
+        if (uploadSessionId) {
+          uploadTargetSessionId = uploadSessionId
+          if (pendingFiles.length > 0) {
+            setComposerAttachments((prev) =>
+              prev.map((a) =>
+                a.kind === "file" && a.status === "pending"
+                  ? { ...a, status: "uploading" as const }
+                  : a,
+              ),
+            )
+            try {
+              const result = await uploadFiles(
+                uploadSessionId,
+                ".",
+                pendingFiles.map((a) => a.file!),
+              )
+              const failedCounts = new Map<string, number>()
+              for (const failedName of result.failed) {
+                failedCounts.set(failedName, (failedCounts.get(failedName) ?? 0) + 1)
+              }
+              const uploadedQueue = [...result.uploaded]
+              setComposerAttachments((prev) => {
+                updatedAttachments = prev.map((a) => {
+                  if (a.kind !== "file" || a.status !== "uploading") return a
+                  const failedCount = failedCounts.get(a.name) ?? 0
+                  if (failedCount > 0) {
+                    failedCounts.set(a.name, failedCount - 1)
+                    return { ...a, status: "failed" as const }
+                  }
+                  const uploadedPath = uploadedQueue.shift()
+                  if (!uploadedPath) {
+                    return { ...a, status: "failed" as const }
+                  }
+                  return { ...a, status: "uploaded" as const, uploadedPath }
+                })
+                return updatedAttachments
+              })
+              if (result.uploaded.length > 0) {
+                void queryClient.invalidateQueries({ queryKey: ["file-tree", uploadSessionId] })
+              }
+            } catch {
+              setComposerAttachments((prev) =>
+                prev.map((a) =>
+                  a.kind === "file" && a.status === "uploading"
+                    ? { ...a, status: "failed" as const }
+                    : a,
+                ),
+              )
+              return
             }
-            const uploadedPath = uploadedQueue.shift()
-            if (!uploadedPath) {
-              return { ...a, status: "failed" as const }
+          }
+
+          if (pendingImages.length > 0) {
+            try {
+              const imgResult = await uploadFiles(
+                uploadSessionId,
+                ".",
+                pendingImages.map((a) => a.file),
+              )
+              if (imgResult.uploaded.length > 0) {
+                void queryClient.invalidateQueries({ queryKey: ["file-tree", uploadSessionId] })
+              }
+            } catch {
+              // Image upload failure is non-fatal: the message still carries
+              // the base64 image_url so the LLM can see it. The user sees the
+              // image thumbnail; just the session_dir copy is missing.
             }
-            return { ...a, status: "uploaded" as const, uploadedPath }
-          })
-          return updatedAttachments
-        })
-        if (result.uploaded.length > 0) {
-          void queryClient.invalidateQueries({ queryKey: ["file-tree", activeSessionId] })
+          }
         }
-      } catch {
-        setComposerAttachments((prev) =>
-          prev.map((a) => (a.kind === "file" && a.status === "uploading" ? { ...a, status: "failed" as const } : a)),
-        )
+      }
+
+      const nextPayload = buildSubmitPayload(text, updatedAttachments, onBeforeSend)
+      if (isMessageContentEmpty(nextPayload)) {
         return
       }
+      onSend(nextPayload, uploadTargetSessionId)
+      if (text.trim()) {
+        inputHistory.addEntry(text)
+      }
+      resetComposer()
+    } finally {
+      submittingRef.current = false
     }
-
-    const nextPayload = buildSubmitPayload(text, updatedAttachments, onBeforeSend)
-    if (isMessageContentEmpty(nextPayload)) {
-      return
-    }
-    onSend(nextPayload)
-    if (text.trim()) {
-      inputHistory.addEntry(text)
-    }
-    resetComposer()
   }
 
   const removeAttachment = (id: string) => {

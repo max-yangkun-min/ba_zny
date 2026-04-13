@@ -13,31 +13,150 @@ import {
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
 import { ImageLightbox } from "./ImageLightbox"
 
-const FILE_DISPLAY_NAME: Record<string, string> = {
-  "explanation.md": "战术分析",
-  "summary.md": "阶段总结",
-  "mechanism.md": "战法机理",
-  "data.json": "核心数据",
+const BASE_DISPLAY_NAME: Record<string, string> = {
+  summary: "阶段总结",
+  mechanism: "战法机理",
+  data: "核心数据",
+  figure: "分析图",
+  explanation: "战术分析",
+}
+
+const FIGURE_RE = /^figure[_-]?(\d*)\.png$/i
+const EXPLANATION_RE = /^explanation[_-]?(\d*)\.md$/i
+const NUMBERED_STEM_RE = /^([a-zA-Z]+)[_-]?(\d*)$/
+
+type FileLike = { path: string; fileName: string }
+
+/** 提取 figure 序号：figure.png → 0，figure1.png → 1，figure_02.png → 2；不是 figure 返回 null */
+export function getFigureIndex(fileName: string): number | null {
+  const m = fileName.match(FIGURE_RE)
+  if (!m) return null
+  return m[1] === "" ? 0 : Number.parseInt(m[1], 10)
+}
+
+/** 提取 explanation 序号：explanation.md → 0，explanation1.md → 1；不是 explanation 返回 null */
+export function getExplanationIndex(fileName: string): number | null {
+  const m = fileName.match(EXPLANATION_RE)
+  if (!m) return null
+  return m[1] === "" ? 0 : Number.parseInt(m[1], 10)
+}
+
+export function isFigureImage(fileName: string): boolean {
+  return getFigureIndex(fileName) != null
+}
+
+export function isExplanation(fileName: string): boolean {
+  return getExplanationIndex(fileName) != null
+}
+
+function lookupBase(stem: string): string | null {
+  if (BASE_DISPLAY_NAME[stem]) return BASE_DISPLAY_NAME[stem]
+  const m = stem.match(NUMBERED_STEM_RE)
+  if (m && BASE_DISPLAY_NAME[m[1]]) {
+    return m[2] === "" ? BASE_DISPLAY_NAME[m[1]] : `${BASE_DISPLAY_NAME[m[1]]} ${m[2]}`
+  }
+  return null
 }
 
 export function getDisplayName(fileName: string): string {
-  if (FILE_DISPLAY_NAME[fileName]) return FILE_DISPLAY_NAME[fileName]
-  if (/^figure.*\.png$/i.test(fileName)) return "分析图"
-  return fileName
+  const dotIdx = fileName.lastIndexOf(".")
+  const stem = dotIdx >= 0 ? fileName.slice(0, dotIdx) : fileName
+  return lookupBase(stem) ?? fileName
 }
 
 /** 带后缀的显示名，用于关键输出列表 */
 export function getDisplayNameWithExt(fileName: string): string {
   const dotIdx = fileName.lastIndexOf(".")
-  const ext = dotIdx >= 0 ? fileName.slice(dotIdx) : ""
-  const base = FILE_DISPLAY_NAME[fileName]
-  if (base) return `${base}${ext}`
-  if (/^figure.*\.png$/i.test(fileName)) return `分析图${ext}`
-  return fileName
+  if (dotIdx < 0) return fileName
+  const stem = fileName.slice(0, dotIdx)
+  const ext = fileName.slice(dotIdx)
+  const base = lookupBase(stem)
+  return base ? `${base}${ext}` : fileName
 }
 
-export function isFigureImage(fileName: string): boolean {
-  return /^figure.*\.png$/i.test(fileName)
+export interface FigurePair {
+  index: number
+  figure: FileLike
+  explanation: FileLike | null
+}
+
+export interface PairedFiles {
+  pairs: FigurePair[]
+  unpaired: FileLike[]
+  others: FileLike[]
+}
+
+/**
+ * 配对策略：
+ * 1. 按 figure/explanation 序号匹配；
+ * 2. 剩余按文件名排序后按位置兜底配对；
+ * 3. 仍然剩余的放入 unpaired。
+ */
+export function pairFigureExplanation(files: FileLike[]): PairedFiles {
+  const figures: FileLike[] = []
+  const explanations: FileLike[] = []
+  const others: FileLike[] = []
+
+  for (const f of files) {
+    if (isFigureImage(f.fileName)) figures.push(f)
+    else if (isExplanation(f.fileName)) explanations.push(f)
+    else others.push(f)
+  }
+
+  // Sort by figure/explanation numeric index so "figure2" sorts before "figure10".
+  // Falls back to localeCompare for files that lack the expected prefix.
+  const byIndex = (getIdx: (n: string) => number | null) => (a: FileLike, b: FileLike) => {
+    const ai = getIdx(a.fileName)
+    const bi = getIdx(b.fileName)
+    if (ai != null && bi != null && ai !== bi) return ai - bi
+    return a.fileName.localeCompare(b.fileName)
+  }
+  figures.sort(byIndex(getFigureIndex))
+  explanations.sort(byIndex(getExplanationIndex))
+
+  const pairs: FigurePair[] = []
+  const usedExplanations = new Set<string>()
+  const leftoverFigures: FileLike[] = []
+
+  // Pass 1: match by index
+  for (const fig of figures) {
+    const idx = getFigureIndex(fig.fileName) ?? 0
+    const match = explanations.find(
+      (e) => !usedExplanations.has(e.path) && getExplanationIndex(e.fileName) === idx,
+    )
+    if (match) {
+      usedExplanations.add(match.path)
+      pairs.push({ index: idx, figure: fig, explanation: match })
+    } else {
+      leftoverFigures.push(fig)
+    }
+  }
+
+  // Pass 2: positional fallback for leftovers
+  const leftoverExplanations = explanations.filter((e) => !usedExplanations.has(e.path))
+  const fallbackCount = Math.min(leftoverFigures.length, leftoverExplanations.length)
+  for (let i = 0; i < fallbackCount; i++) {
+    const fig = leftoverFigures[i]
+    const expl = leftoverExplanations[i]
+    usedExplanations.add(expl.path)
+    pairs.push({
+      index: getFigureIndex(fig.fileName) ?? 0,
+      figure: fig,
+      explanation: expl,
+    })
+  }
+
+  const unpaired: FileLike[] = [
+    ...leftoverFigures.slice(fallbackCount),
+    ...leftoverExplanations.slice(fallbackCount),
+  ]
+
+  pairs.sort((a, b) => {
+    if (a.index !== b.index) return a.index - b.index
+    return a.figure.fileName.localeCompare(b.figure.fileName)
+  })
+
+  return { pairs, unpaired, others }
 }
 
 const COLLAPSED_HEIGHT = 200
@@ -355,27 +474,28 @@ function GenericFileCard({
   )
 }
 
-export function ImageGalleryCard({
-  files,
+export function FigurePairCarousel({
+  pairs,
   sessionId,
-}: { files: { path: string; fileName: string }[]; sessionId: string }) {
+}: { pairs: FigurePair[]; sessionId: string }) {
   const [currentIndex, setCurrentIndex] = useState(0)
   const [lightboxOpen, setLightboxOpen] = useState(false)
   const [frozenLightbox, setFrozenLightbox] = useState<{
     images: { src: string; alt: string }[]
     initialIndex: number
   }>({ images: [], initialIndex: 0 })
+  const { contentRef, expanded, setExpanded, needsCollapse } = useCollapsible()
 
-  // Reset index when files change to avoid out-of-bounds access
+  // biome-ignore lint/correctness/useExhaustiveDependencies: pairs.length change is the intentional trigger to reset the carousel to the first pair
   useEffect(() => {
     setCurrentIndex(0)
-  }, [files.length])
+  }, [pairs.length])
 
   const imageQueries = useQueries({
-    queries: files.map((file) => ({
-      queryKey: ["session-image", sessionId, file.path] as const,
+    queries: pairs.map((p) => ({
+      queryKey: ["session-image", sessionId, p.figure.path] as const,
       queryFn: async ({ signal }: { signal: AbortSignal }) => {
-        const apiPath = `/api/sessions/${sessionId}/files/${encodeURIComponent(file.path)}`
+        const apiPath = `/api/sessions/${sessionId}/files/${encodeURIComponent(p.figure.path)}`
         const res = await fetch(`${getBaseUrl()}${apiPath}`, {
           signal,
           headers: { Authorization: `Bearer ${useAuthStore.getState().token ?? ""}` },
@@ -387,11 +507,10 @@ export function ImageGalleryCard({
     })),
   })
 
-  // Revoke superseded blob URLs immediately, and all on unmount
   const urlMapRef = useRef(new Map<string, string>())
   for (let i = 0; i < imageQueries.length; i++) {
     const url = imageQueries[i].data
-    const key = files[i]?.path ?? String(i)
+    const key = pairs[i]?.figure.path ?? String(i)
     const prev = urlMapRef.current.get(key)
     if (prev && url && prev !== url) URL.revokeObjectURL(prev)
     if (url) urlMapRef.current.set(key, url)
@@ -403,22 +522,62 @@ export function ImageGalleryCard({
     }
   }, [])
 
-  const safeIndex = Math.min(currentIndex, Math.max(0, files.length - 1))
+  const safeIndex = Math.min(currentIndex, Math.max(0, pairs.length - 1))
+  const currentPair = pairs[safeIndex]
   const currentBlobUrl = imageQueries[safeIndex]?.data
 
-  // Keep placeholders so indices stay aligned with files order
+  const explanationPath = currentPair?.explanation?.path
+  const explanationQuery = useQuery({
+    queryKey: ["session-file", sessionId, explanationPath ?? ""],
+    queryFn: ({ signal }) =>
+      apiFetchText(`/api/sessions/${sessionId}/files/${encodeURIComponent(explanationPath!)}`, {
+        signal,
+      }),
+    enabled: !!explanationPath,
+  })
+
+  if (pairs.length === 0 || !currentPair) return null
+
   const lightboxImages = imageQueries.map((q, i) => ({
     src: q.data ?? "",
-    alt: files[i].fileName,
+    alt: pairs[i].figure.fileName,
     loaded: !!q.data,
   }))
 
-  const displayLabel = files.length > 1 ? `分析图 (${files.length}张)` : "分析图"
+  const cardLabel = pairs.length > 1 ? `分析图 + 战术分析 (${pairs.length} 组)` : "分析图 + 战术分析"
+
+  const gotoIndex = (next: number) => {
+    setCurrentIndex(next)
+    setExpanded(false)
+  }
 
   return (
-    <CardWrapper fileName={displayLabel} icon={<FileImage size={14} />}>
-      <div className="p-2">
-        {/* Image display area */}
+    <CardWrapper fileName={cardLabel} icon={<FileImage size={14} />}>
+      <div className="p-3">
+        {pairs.length > 1 && (
+          <div className="mb-3 flex items-center justify-center gap-3 border-b border-[hsl(var(--border))] pb-3">
+            <button
+              type="button"
+              onClick={() => gotoIndex(Math.max(0, safeIndex - 1))}
+              disabled={safeIndex === 0}
+              className="rounded-full p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:opacity-30"
+            >
+              <ChevronLeft size={16} />
+            </button>
+            <span className="text-xs text-[hsl(var(--muted-foreground))]">
+              {safeIndex + 1} / {pairs.length}
+            </span>
+            <button
+              type="button"
+              onClick={() => gotoIndex(Math.min(pairs.length - 1, safeIndex + 1))}
+              disabled={safeIndex === pairs.length - 1}
+              className="rounded-full p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:opacity-30"
+            >
+              <ChevronRight size={16} />
+            </button>
+          </div>
+        )}
+
         {currentBlobUrl ? (
           <button
             type="button"
@@ -435,38 +594,63 @@ export function ImageGalleryCard({
           >
             <img
               src={currentBlobUrl}
-              alt={files[safeIndex].fileName}
+              alt={currentPair.figure.fileName}
               className="w-full rounded-lg object-contain"
             />
           </button>
+        ) : imageQueries[safeIndex]?.isError ? (
+          <span className="text-xs text-[hsl(var(--muted-foreground))]">图片加载失败</span>
         ) : (
           <span className="text-xs text-[hsl(var(--muted-foreground))]">加载中...</span>
         )}
 
-        {/* Navigation controls - always visible when multiple images */}
-        {files.length > 1 && (
-          <div className="mt-2 flex items-center justify-center gap-3">
-            <button
-              type="button"
-              onClick={() => setCurrentIndex((i) => Math.max(0, i - 1))}
-              disabled={safeIndex === 0}
-              className="rounded-full p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:opacity-30"
-            >
-              <ChevronLeft size={16} />
-            </button>
-            <span className="text-xs text-[hsl(var(--muted-foreground))]">
-              {safeIndex + 1} / {files.length}
-            </span>
-            <button
-              type="button"
-              onClick={() => setCurrentIndex((i) => Math.min(files.length - 1, i + 1))}
-              disabled={safeIndex === files.length - 1}
-              className="rounded-full p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:opacity-30"
-            >
-              <ChevronRight size={16} />
-            </button>
-          </div>
-        )}
+        <div className="mt-2 text-center text-xs font-medium text-[hsl(var(--foreground))]">
+          {getDisplayNameWithExt(currentPair.figure.fileName)}
+        </div>
+
+        <div className="mt-3 border-t border-[hsl(var(--border))] pt-3">
+          {currentPair.explanation ? (
+            <>
+              <h5 className="mb-2 text-xs font-semibold text-[hsl(var(--muted-foreground))]">
+                {getDisplayNameWithExt(currentPair.explanation.fileName)}
+              </h5>
+              <div className="relative">
+                <div
+                  ref={contentRef}
+                  className="overflow-hidden transition-[max-height] duration-300"
+                  style={!expanded ? { maxHeight: COLLAPSED_HEIGHT } : undefined}
+                >
+                  {explanationQuery.isError ? (
+                    <span className="text-xs text-[hsl(var(--muted-foreground))]">
+                      无法加载战术分析
+                    </span>
+                  ) : explanationQuery.data == null ? (
+                    <span className="text-xs text-[hsl(var(--muted-foreground))]">加载中...</span>
+                  ) : (
+                    <MarkdownContent className="prose prose-sm prose-invert max-w-none">
+                      {explanationQuery.data}
+                    </MarkdownContent>
+                  )}
+                </div>
+                {needsCollapse && !expanded && (
+                  <div className="pointer-events-none absolute right-0 bottom-0 left-0 h-16 bg-gradient-to-t from-[hsl(var(--card))] to-transparent" />
+                )}
+              </div>
+              {needsCollapse && (
+                <button
+                  type="button"
+                  onClick={() => setExpanded(!expanded)}
+                  className="mt-1 flex w-full items-center justify-center gap-1 py-1.5 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
+                >
+                  {expanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                  {expanded ? "收起" : "展开全部"}
+                </button>
+              )}
+            </>
+          ) : (
+            <span className="text-xs text-[hsl(var(--muted-foreground))]">暂无对应战术分析</span>
+          )}
+        </div>
 
         <ImageLightbox
           open={lightboxOpen}

@@ -2,7 +2,7 @@ import { useSessionStore } from "@agent/core"
 import { Eye, FileText, FolderOpen, MousePointerClick } from "lucide-react"
 import type { TaskGroupStatus } from "../../task/task-hierarchy"
 import { useShipAttackStore } from "../store"
-import { FileCard, ImageGalleryCard, isFigureImage, sortFiles } from "./FileCard"
+import { FigurePairCarousel, FileCard, pairFigureExplanation, sortFiles } from "./FileCard"
 
 const STATUS_LABELS: Record<TaskGroupStatus, { label: string; className: string }> = {
   done: { label: "已完成", className: "bg-emerald-100 text-emerald-700" },
@@ -19,9 +19,10 @@ export function RightPanel() {
   const hasStep = selectedStepIndex != null && steps[selectedStepIndex]
   const step = hasStep ? steps[selectedStepIndex] : null
   const statusCfg = step ? STATUS_LABELS[step.status] : null
-  const allSorted = step ? sortFiles(step.files.filter((f) => f.fileName !== "summary.md")) : []
-  const figureFiles = allSorted.filter((f) => isFigureImage(f.fileName))
-  const otherFiles = allSorted.filter((f) => !isFigureImage(f.fileName))
+  const visibleFiles = step ? step.files.filter((f) => f.fileName !== "summary.md") : []
+  const { pairs, unpaired, others } = pairFigureExplanation(visibleFiles)
+  const standaloneFiles = sortFiles([...unpaired, ...others])
+  const hasContent = pairs.length > 0 || standaloneFiles.length > 0
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
@@ -84,17 +85,21 @@ export function RightPanel() {
 
           {/* File cards */}
           <div className="flex-1 overflow-y-auto p-4">
-            {allSorted.length === 0 ? (
+            {!hasContent ? (
               <div className="flex flex-col items-center justify-center py-16 text-[hsl(var(--muted-foreground))]">
                 <FileText size={24} className="mb-2 opacity-40" />
                 <span className="text-xs">该步骤暂无文件产出</span>
               </div>
             ) : (
               <div className="flex flex-col gap-3">
-                {figureFiles.length > 0 && (
-                  <ImageGalleryCard files={figureFiles} sessionId={sessionId} />
+                {pairs.length > 0 && (
+                  <FigurePairCarousel
+                    key={`${sessionId}:${step.stepNumber}`}
+                    pairs={pairs}
+                    sessionId={sessionId}
+                  />
                 )}
-                {otherFiles.map((file) => (
+                {standaloneFiles.map((file) => (
                   <FileCard key={file.path} file={file} sessionId={sessionId} />
                 ))}
               </div>
