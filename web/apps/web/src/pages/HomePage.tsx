@@ -1,7 +1,8 @@
-import { getSocket, getTextContent, type MessageContent, useSessionStore } from "@agent/core"
+import { buildMessageContent, getSocket, uploadFiles, useSessionStore } from "@agent/core"
 import { useEffect } from "react"
 import { useLocation } from "wouter"
 import { HomeContent } from "../components/home/HomeContent"
+import type { HomeAttachment } from "../components/home/HomeInput"
 import { HomeSidebar } from "../components/home/HomeSidebar"
 
 export function HomePage() {
@@ -15,13 +16,59 @@ export function HomePage() {
     clearActiveSession()
   }, [clearActiveSession])
 
-  const handleSend = async (message: MessageContent, isPlanningMode: boolean) => {
-    const rawIntent = getTextContent(message).trim() || "新会话"
+  const handleSend = async (
+    text: string,
+    attachments: HomeAttachment[],
+    isPlanningMode: boolean,
+  ) => {
+    const rawIntent = text.trim() || "新会话"
     const intent = Array.from(rawIntent).slice(0, 20).join("")
     const mode = isPlanningMode ? "planning" : "executing"
 
     try {
       const sessionId = await createSession(intent)
+      const fileAttachments = attachments.filter(
+        (attachment): attachment is Extract<HomeAttachment, { kind: "file" }> =>
+          attachment.kind === "file",
+      )
+      let uploadedFilePaths = new Map<string, string>()
+
+      if (fileAttachments.length > 0) {
+        const result = await uploadFiles(
+          sessionId,
+          ".",
+          fileAttachments.map((attachment) => attachment.file),
+        )
+        const failedCounts = new Map<string, number>()
+        for (const failedName of result.failed) {
+          failedCounts.set(failedName, (failedCounts.get(failedName) ?? 0) + 1)
+        }
+        const uploadedQueue = [...result.uploaded]
+        uploadedFilePaths = new Map(
+          fileAttachments.flatMap((attachment) => {
+            const failedCount = failedCounts.get(attachment.name) ?? 0
+            if (failedCount > 0) {
+              failedCounts.set(attachment.name, failedCount - 1)
+              return []
+            }
+            const uploadedPath = uploadedQueue.shift()
+            return uploadedPath ? [[attachment.id, uploadedPath] as const] : []
+          }),
+        )
+      }
+
+      const message = buildMessageContent(
+        text,
+        attachments.map((attachment) =>
+          attachment.kind === "image"
+            ? attachment
+            : {
+                kind: "file" as const,
+                name: attachment.name,
+                uploadedPath: uploadedFilePaths.get(attachment.id),
+              },
+        ),
+      )
       updateSessionIntent(sessionId, intent)
       setMode(sessionId, mode)
       getSocket().send(sessionId, message, mode)
