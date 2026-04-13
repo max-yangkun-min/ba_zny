@@ -792,14 +792,16 @@ export function ChatInput({
         (a): a is ImageComposerAttachment => a.kind === "image",
       )
       let updatedAttachments = composerAttachments
-      let ensuredSessionId: string | undefined
+      // When we upload anything, we must pin the downstream send to the same
+      // session. Otherwise the user can switch sessions mid-upload and the
+      // message lands in a session that never saw the files.
+      let uploadTargetSessionId: string | undefined
       const needsUpload = pendingFiles.length > 0 || pendingImages.length > 0
       if (needsUpload) {
         let uploadSessionId = activeSessionId
         if (!uploadSessionId && ensureSession) {
           try {
             uploadSessionId = await ensureSession(text || "新会话")
-            ensuredSessionId = uploadSessionId
           } catch {
             setComposerAttachments((prev) =>
               prev.map((a) =>
@@ -812,6 +814,7 @@ export function ChatInput({
           }
         }
         if (uploadSessionId) {
+          uploadTargetSessionId = uploadSessionId
           if (pendingFiles.length > 0) {
             setComposerAttachments((prev) =>
               prev.map((a) =>
@@ -885,7 +888,7 @@ export function ChatInput({
       if (isMessageContentEmpty(nextPayload)) {
         return
       }
-      onSend(nextPayload, ensuredSessionId)
+      onSend(nextPayload, uploadTargetSessionId)
       if (text.trim()) {
         inputHistory.addEntry(text)
       }
