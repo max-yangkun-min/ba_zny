@@ -56,34 +56,48 @@ export function LeftPanel() {
   const latestEvent = events[events.length - 1]
 
   const handleSend = useCallback(
-    async (message: MessageContent) => {
-      let targetId = sessionId
+    async (message: MessageContent, targetSessionIdHint?: string) => {
+      // Prefer the session id ChatInput just uploaded attachments into. Fall back
+      // to the store's activeSessionId (which may have been updated elsewhere),
+      // and only create a brand-new session as a last resort (text-only path
+      // where nothing has been ensured yet).
+      let targetId =
+        targetSessionIdHint ?? useSessionStore.getState().activeSessionId ?? null
       if (!targetId) {
         setCreating(true)
         try {
           const text = typeof message === "string" ? message : "新对话"
           targetId = await createSession(text)
-          // Sync pre-session local mode so UI stays consistent with the sent mode
           useSessionStore.getState().setMode(targetId, localMode)
         } catch (error) {
-          const message = error instanceof Error ? error.message : String(error)
-          alert(`创建对话失败: ${message}`)
+          const reason = error instanceof Error ? error.message : String(error)
+          alert(`创建对话失败: ${reason}`)
           setCreating(false)
           return
         } finally {
           setCreating(false)
         }
       }
-      if (targetId) {
-        if (targetId === sessionId) {
-          send(message, mode)
-        } else {
-          const { getSocket } = await import("@agent/core")
-          getSocket().send(targetId, message, mode)
-        }
+      if (targetId === sessionId) {
+        send(message, mode)
+      } else {
+        const { getSocket } = await import("@agent/core")
+        getSocket().send(targetId, message, mode)
       }
     },
     [sessionId, createSession, send, mode, localMode],
+  )
+
+  const ensureSessionForUpload = useCallback(
+    async (draftText: string) => {
+      const existing = useSessionStore.getState().activeSessionId
+      if (existing) return existing
+      const intent = draftText.trim() || "新对话"
+      const created = await createSession(intent)
+      useSessionStore.getState().setMode(created, localMode)
+      return created
+    },
+    [createSession, localMode],
   )
 
   return (
@@ -170,6 +184,7 @@ export function LeftPanel() {
           isStreaming={isStreaming || creating}
           mode={mode}
           onToggleMode={toggleMode}
+          ensureSession={ensureSessionForUpload}
         />
       </div>
     </div>
