@@ -34,31 +34,27 @@ export function HomePage() {
       let uploadedFilePaths = new Map<string, string>()
 
       if (fileAttachments.length > 0) {
-        try {
-          const result = await uploadFiles(
-            sessionId,
-            ".",
-            fileAttachments.map((attachment) => attachment.file),
-          )
-          const failedCounts = new Map<string, number>()
-          for (const failedName of result.failed) {
-            failedCounts.set(failedName, (failedCounts.get(failedName) ?? 0) + 1)
-          }
-          const uploadedQueue = [...result.uploaded]
-          uploadedFilePaths = new Map(
-            fileAttachments.flatMap((attachment) => {
-              const failedCount = failedCounts.get(attachment.name) ?? 0
-              if (failedCount > 0) {
-                failedCounts.set(attachment.name, failedCount - 1)
-                return []
-              }
-              const uploadedPath = uploadedQueue.shift()
-              return uploadedPath ? [[attachment.id, uploadedPath] as const] : []
-            }),
-          )
-        } catch (error) {
-          console.error("[home] failed to upload attachments", error)
+        const result = await uploadFiles(
+          sessionId,
+          ".",
+          fileAttachments.map((attachment) => attachment.file),
+        )
+        const failedCounts = new Map<string, number>()
+        for (const failedName of result.failed) {
+          failedCounts.set(failedName, (failedCounts.get(failedName) ?? 0) + 1)
         }
+        const uploadedQueue = [...result.uploaded]
+        uploadedFilePaths = new Map(
+          fileAttachments.flatMap((attachment) => {
+            const failedCount = failedCounts.get(attachment.name) ?? 0
+            if (failedCount > 0) {
+              failedCounts.set(attachment.name, failedCount - 1)
+              return []
+            }
+            const uploadedPath = uploadedQueue.shift()
+            return uploadedPath ? [[attachment.id, uploadedPath] as const] : []
+          }),
+        )
       }
 
       const message = buildMessageContent(
