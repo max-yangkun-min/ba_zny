@@ -1,11 +1,15 @@
-import { type MessageContent, useGlobalSkillStats } from "@agent/core"
+import { useGlobalSkillStats } from "@agent/core"
 import { useState } from "react"
 import { GreetingHeader } from "./GreetingHeader"
-import { HomeInput } from "./HomeInput"
+import { HomeInput, type HomeAttachment } from "./HomeInput"
 import { QuickScenarioCards } from "./QuickScenarioCards"
 
 interface HomeContentProps {
-  onSendMessage: (message: MessageContent, isPlanningMode: boolean) => Promise<void> | void
+  onSendMessage: (
+    text: string,
+    attachments: HomeAttachment[],
+    isPlanningMode: boolean,
+  ) => Promise<void> | void
 }
 
 export function HomeContent({ onSendMessage }: HomeContentProps) {

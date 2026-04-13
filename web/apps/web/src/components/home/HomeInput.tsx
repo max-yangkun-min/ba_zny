@@ -1,11 +1,9 @@
 import {
-  buildMessageContent,
   SkillCompletionMenu,
   SkillMention,
   skillMentionSuggestionKey,
   skillsApi,
   transformSlashCommand,
-  type MessageContent,
   type SkillCompletionMenuRef,
   type SkillSuggestionItem,
   useInputHistory,
@@ -23,67 +21,16 @@ import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
 
 interface HomeInputProps {
-  onSend: (message: MessageContent, isPlanningMode: boolean) => Promise<void> | void
+  onSend: (
+    text: string,
+    attachments: HomeAttachment[],
+    isPlanningMode: boolean,
+  ) => Promise<void> | void
   value?: string
   onValueChange?: (text: string) => void
 }
 
 const FILE_SIZE_LIMIT_BYTES = 20 * 1024 * 1024
-const TEXT_FILE_EXTENSIONS = new Set([
-  "c",
-  "cc",
-  "conf",
-  "cpp",
-  "css",
-  "csv",
-  "env",
-  "go",
-  "h",
-  "hpp",
-  "html",
-  "htm",
-  "ini",
-  "java",
-  "js",
-  "json",
-  "jsx",
-  "kt",
-  "less",
-  "log",
-  "lua",
-  "map",
-  "markdown",
-  "md",
-  "mdx",
-  "mjs",
-  "py",
-  "rb",
-  "rs",
-  "sass",
-  "scss",
-  "sh",
-  "sql",
-  "svg",
-  "toml",
-  "ts",
-  "tsx",
-  "txt",
-  "xml",
-  "yaml",
-  "yml",
-  "zsh",
-])
-const TEXT_FILE_NAMES = new Set([
-  ".env",
-  ".env.example",
-  ".env.local",
-  ".gitignore",
-  ".npmrc",
-  "dockerfile",
-  "makefile",
-  "readme",
-  "readme.md",
-])
 
 type ImageAttachment = {
   id: string
@@ -100,10 +47,10 @@ type FileAttachment = {
   name: string
   size: number
   mimeType: string
-  textContent: string | null
+  file: File
 }
 
-type HomeAttachment = ImageAttachment | FileAttachment
+export type HomeAttachment = ImageAttachment | FileAttachment
 
 interface EditorJSON {
   type?: string
@@ -142,38 +89,8 @@ function readFileAsDataUrl(file: File) {
   })
 }
 
-function isTextAttachmentFile(file: File) {
-  const mimeType = file.type.toLowerCase()
-  if (
-    mimeType.startsWith("text/") ||
-    mimeType === "application/json" ||
-    mimeType === "application/xml" ||
-    mimeType.endsWith("+json") ||
-    mimeType.endsWith("+xml") ||
-    mimeType === "image/svg+xml"
-  ) {
-    return true
-  }
-
-  const lowerName = file.name.trim().toLowerCase()
-  if (TEXT_FILE_NAMES.has(lowerName)) {
-    return true
-  }
-
-  const extension = lowerName.split(".").pop()
-  return Boolean(extension && TEXT_FILE_EXTENSIONS.has(extension))
-}
-
-async function readTextAttachmentContent(file: File) {
-  if (!isTextAttachmentFile(file)) {
-    return null
-  }
-
-  try {
-    return await file.text()
-  } catch {
-    return null
-  }
+function getUploadFileName(file: File) {
+  return file.webkitRelativePath || file.name || "未命名文件"
 }
 
 function getEditorText(editor: TiptapEditor | null) {
@@ -302,8 +219,8 @@ export function HomeInput({ onSend, value, onValueChange }: HomeInputProps) {
 
     const nextAttachments = await Promise.all(
       nextFiles.map(async (file): Promise<HomeAttachment> => {
-        const id = `${file.name}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2)}`
-        const name = file.name || "未命名文件"
+        const name = getUploadFileName(file)
+        const id = `${name}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2)}`
 
         if (file.type.startsWith("image/")) {
           return {
@@ -322,7 +239,7 @@ export function HomeInput({ onSend, value, onValueChange }: HomeInputProps) {
           name,
           size: file.size,
           mimeType: file.type,
-          textContent: await readTextAttachmentContent(file),
+          file,
         }
       }),
     )
@@ -545,10 +462,9 @@ export function HomeInput({ onSend, value, onValueChange }: HomeInputProps) {
       return
     }
 
-    const message = buildMessageContent(text, attachments)
     setIsSubmitting(true)
     try {
-      await onSend(message, isPlanningMode)
+      await onSend(text, attachments, isPlanningMode)
       if (text) {
         inputHistory.addEntry(text)
       }
