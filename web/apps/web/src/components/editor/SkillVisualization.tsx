@@ -1,5 +1,4 @@
 import { apiFetchText } from "@agent/core"
-import { mermaid } from "@streamdown/mermaid"
 import { useQuery } from "@tanstack/react-query"
 import {
   AlertTriangle,
@@ -16,7 +15,7 @@ import {
   Info,
   ChevronRight,
 } from "lucide-react"
-import { Streamdown } from "streamdown"
+import { MermaidDiagram } from "./MermaidDiagram"
 
 interface SkillVisualizationProps {
   sessionId: string
@@ -317,17 +316,22 @@ function ContentLines({ lines, category }: { lines: string[]; category: SectionC
   )
 }
 
-const streamdownMermaidPlugins = { mermaid }
-
 // Render section content based on its type
 function SectionContent({ section, category }: { section: SkillSection; category: SectionCategory }) {
   const { content, subsections, rawContent } = section
 
-  // If section contains a real fenced mermaid code block (```mermaid at line start), render with Streamdown
+  // If section contains a fenced mermaid code block, render diagram alongside surrounding text
   if (/^```mermaid\s*$/m.test(rawContent)) {
+    const parts = rawContent.split(/```mermaid\s*\n([\s\S]*?)```/)
     return (
-      <div className="text-xs [&_svg]:max-w-full [&_svg]:h-auto">
-        <Streamdown plugins={streamdownMermaidPlugins}>{rawContent}</Streamdown>
+      <div className="space-y-2">
+        {parts.map((part, i) =>
+          i % 2 === 1 ? (
+            <MermaidDiagram key={i} code={part.trim()} />
+          ) : part.trim() ? (
+            <ContentLines key={i} lines={part.trim().split("\n")} category={category} />
+          ) : null,
+        )}
       </div>
     )
   }
@@ -584,11 +588,12 @@ export function SkillVisualization({ sessionId, hideResources = false }: SkillVi
               const category = categorizeSection(section.title)
               const style = getCategoryStyle(category)
               const Icon = style.icon
+              const hasMermaid = /```mermaid\s*\n/.test(section.rawContent)
 
               return (
                 <div
                   key={index}
-                  className={`nowheel rounded-lg border ${style.borderColor} bg-[hsl(var(--card))] p-4 max-h-60 overflow-y-auto`}
+                  className={`nowheel rounded-lg border ${style.borderColor} bg-[hsl(var(--card))] p-4 ${hasMermaid ? "" : "max-h-60 overflow-y-auto"}`}
                 >
                   <h3 className={`mb-3 flex items-center gap-2 text-sm font-medium ${style.color}`}>
                     <Icon size={14} />

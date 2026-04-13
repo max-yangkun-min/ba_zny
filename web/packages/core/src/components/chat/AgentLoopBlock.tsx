@@ -79,8 +79,6 @@ export function AgentLoopBlock({ toolCall, sessionId }: Props) {
               ? "error"
               : "done"))
   const cardStyles = getLoopCardStyles(status)
-  const summaryText = completedToolLabels.join(" · ") || "暂无工具调用"
-
   return (
     <div
       className={cn(

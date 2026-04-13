@@ -297,6 +297,7 @@ export function MessageList({
     }
   }, [scheduleMeasure])
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: lastTurnId and layoutSignature are intentional triggers to re-measure
   useEffect(() => {
     scheduleMeasure()
   }, [lastTurnId, layoutSignature, scheduleMeasure])

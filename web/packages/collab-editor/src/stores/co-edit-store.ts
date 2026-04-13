@@ -18,10 +18,6 @@ function withNextDiffs(
   return rest
 }
 
-function getFileName(filePath: string) {
-  return filePath.split("/").pop() || filePath
-}
-
 export function serializeQuotesForAgent(quotes: QuotePayload[]) {
   if (quotes.length === 0) {
     return ""

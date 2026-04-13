@@ -2,11 +2,6 @@ import { Archive, File, FileCode2, FileText, Film, Music } from "lucide-react"
 import type { FileContentPart } from "../../schemas/message"
 import { cn } from "../../lib/utils"
 
-function getFileExtension(fileName: string) {
-  const extension = fileName.split(".").pop()
-  return extension && extension !== fileName ? extension.toUpperCase() : "FILE"
-}
-
 function getFileIcon(fileName: string) {
   const lowerName = fileName.toLowerCase()
 
