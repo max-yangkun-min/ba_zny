@@ -66,7 +66,7 @@ ARG ENCRYPT=false
 RUN if [ "$ENCRYPT" = "true" ]; then \
     pip install pyarmor-cli -q && \
     SITE_PKG=$(.venv/bin/python -c "import site; print(site.getsitepackages()[0])") && \
-    pyarmor gen -r core/src/blade_agent/core host/src/blade_agent/host && \
+    pyarmor gen -r --exclude '**/langchain_runner.py' core/src/blade_agent/core host/src/blade_agent/host && \
     cp -rf dist/core/* core/src/blade_agent/core/ && \
     cp -rf dist/host/* host/src/blade_agent/host/ && \
     cp -r dist/pyarmor_runtime_*/ "${SITE_PKG}/" && \
