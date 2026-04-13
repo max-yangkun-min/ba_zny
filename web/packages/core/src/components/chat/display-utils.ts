@@ -2,7 +2,6 @@ import type { ChatMessage, ToolCallInfo } from "../../schemas/message"
 
 const TOOL_NAME_ALIASES: Record<string, string> = {
   agent: "Agent",
-  artifact: "Artifact",
   ask_user_question: "AskUserQuestion",
   bash: "Bash",
   bg_bash: "BgBash",
@@ -38,7 +37,6 @@ const TOOL_DISPLAY_LABELS: Record<string, string> = {
   WebSearch: "搜索网页",
   WebFetch: "整理网页内容",
   Agent: "派生子智能体",
-  Artifact: "创建产物",
   AskUserQuestion: "向用户提问",
   SearchSkills: "搜索技能",
   GetSkillContent: "读取技能",

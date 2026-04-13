@@ -4,6 +4,7 @@ import { apiFetchText, getAuthedUrl } from "@agent/core"
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "bmp"])
 const DOCX_EXTS = new Set(["docx", "doc"])
 const EXCEL_EXTS = new Set(["xlsx", "xls", "xlsm", "xlsb"])
+const CSV_EXTS = new Set(["csv"])
 const MARKDOWN_EXTS = new Set(["md", "markdown"])
 const HTML_EXTS = new Set(["html", "htm"])
 
@@ -49,6 +50,8 @@ export async function openFileInPreview(
     )
     const type: PreviewTarget["type"] = MARKDOWN_EXTS.has(ext)
       ? "markdown"
+      : CSV_EXTS.has(ext)
+        ? "csv"
       : HTML_EXTS.has(ext)
         ? "html"
         : "file"

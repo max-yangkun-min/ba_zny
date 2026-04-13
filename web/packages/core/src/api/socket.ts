@@ -152,6 +152,9 @@ function resolveArtifactType(contentType: string): PreviewTarget["type"] {
   ) {
     return "excel"
   }
+  if (normalized === "csv" || normalized === "text/csv") {
+    return "csv"
+  }
   if (normalized === "image" || normalized.startsWith("image/")) {
     return "image"
   }

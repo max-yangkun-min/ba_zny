@@ -635,10 +635,11 @@ async def test_skill_tool_provider_resolves_session_skill_from_subdir(tmp_path: 
 
 
 @pytest.mark.asyncio
-async def test_builtin_tool_provider_emits_artifact_and_reads_plan(tmp_path: Path) -> None:
+async def test_builtin_tool_provider_excludes_artifact_and_reads_plan(tmp_path: Path) -> None:
     handler = CollectingHandler()
     provider = BuiltinToolProvider()
     (tmp_path / "PLAN.yaml").write_text("title: demo\n", encoding="utf-8")
+    tool_names = [tool.name for tool in provider.list_tools()]
 
     ask_result = await provider.call_tool(
         "AskUserQuestion",
@@ -655,17 +656,16 @@ async def test_builtin_tool_provider_emits_artifact_and_reads_plan(tmp_path: Pat
         },
         context=_context(tmp_path, handler),
     )
-    artifact_result = await provider.call_tool(
-        "Artifact",
-        {"file_path": "notes.md", "content": "# demo", "content_type": "text/markdown"},
-        context=_context(tmp_path, handler),
-    )
     exit_result = await provider.call_tool("ExitPlanMode", {}, context=_context(tmp_path, handler))
 
+    assert tool_names == [
+        "AskUserQuestion",
+        "ExitPlanMode",
+        "ListSessions",
+        "GetSessionHistory",
+    ]
     assert json.loads(ask_result.output)["questions"][0]["question"] == "继续吗？"
-    assert json.loads(artifact_result.output)["title"] == "notes.md"
-    assert handler.events[0].type == "artifact:created"
-    assert handler.events[0].payload["file_path"] == "notes.md"
+    assert handler.events == []
     assert json.loads(exit_result.output)["plan"] == "title: demo\n"
 
 

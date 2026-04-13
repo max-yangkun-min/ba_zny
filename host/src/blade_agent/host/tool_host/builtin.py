@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 from typing import Any
 
-from blade_agent.core.events import emit
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
 
 from ..sessions import SessionManager
@@ -127,26 +126,6 @@ class BuiltinToolProvider:
                 },
             ),
             ToolSpec(
-                name="Artifact",
-                display_name="创建产物",
-                description="创建或更新前端可预览的产物。",
-                parameters={
-                    "type": "object",
-                    "properties": {
-                        "file_path": {"type": "string", "description": "文件路径"},
-                        "title": {"type": "string", "description": "展示标题"},
-                        "content_type": {"type": "string", "description": "内容类型"},
-                        "content": {"type": "string", "description": "产物内容"},
-                        "action": {
-                            "type": "string",
-                            "description": "created 或 updated",
-                            "default": "created",
-                        },
-                    },
-                    "required": ["file_path", "content"],
-                },
-            ),
-            ToolSpec(
                 name="ExitPlanMode",
                 display_name="退出规划模式",
                 description="提交 PLAN.yaml 并等待用户确认。",
@@ -217,38 +196,6 @@ class BuiltinToolProvider:
             if len(questions) > 4:
                 return _json_error("questions 最多支持 4 个")
             return ToolResult(output=json.dumps({"questions": questions}, ensure_ascii=False))
-
-        if local_name == "Artifact":
-            file_path = str(arguments.get("file_path", "")).strip()
-            content = arguments.get("content")
-            if not file_path:
-                return _json_error("file_path 参数必填")
-            if not isinstance(content, str):
-                return _json_error("content 必须是字符串")
-            action = str(arguments.get("action") or "created")
-            if action not in {"created", "updated"}:
-                return _json_error("action 必须是 created 或 updated")
-            resolved_path = Path(file_path)
-            if not resolved_path.is_absolute():
-                resolved_path = Path(context.cwd) / resolved_path
-            session_dir = Path(context.cwd).resolve()
-            try:
-                normalized_path = str(resolved_path.resolve().relative_to(session_dir))
-            except ValueError:
-                normalized_path = str(resolved_path.resolve())
-            payload = {
-                "file_path": normalized_path,
-                "title": str(arguments.get("title") or Path(file_path).name),
-                "content_type": str(arguments.get("content_type") or "text/plain"),
-                "content": content,
-            }
-            emit(
-                context.event_handler,
-                f"artifact:{action}",
-                context.session_id,
-                **payload,
-            )
-            return ToolResult(output=json.dumps(payload, ensure_ascii=False), metadata=payload)
 
         if local_name == "ExitPlanMode":
             plan_path = Path(context.cwd) / "PLAN.yaml"
