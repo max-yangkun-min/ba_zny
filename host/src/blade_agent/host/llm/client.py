@@ -294,6 +294,18 @@ class OpenAICompatLLMClient(LLMClientProtocol):
                             if tool_call_delta.function.arguments:
                                 acc["arguments"] += tool_call_delta.function.arguments
 
+        if finish_reason is None:
+            logger.warning(
+                "LLM stream ended without finish_reason. model=%s content_len=%d tool_calls=%d",
+                profile.model,
+                sum(len(part) for part in content_parts),
+                len(tool_calls_acc),
+            )
+            raise RuntimeError(
+                f"模型 {profile.model} 流式响应未正常结束（未收到 finish_reason），"
+                "可能是服务端断流或网关超时，请重试。"
+            )
+
         full_content = "".join(content_parts)
         if not full_content and not tool_calls_acc:
             logger.warning(

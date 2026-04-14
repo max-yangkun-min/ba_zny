@@ -227,6 +227,34 @@ async def test_complete_uses_per_request_config_without_cross_session_leak(
     assert client_headers[1]["default_headers"] == {"X-Base": "1"}
 
 
+@pytest.mark.asyncio
+async def test_complete_raises_when_stream_ends_without_finish_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    create_calls: list[dict[str, Any]] = []
+    client_headers: list[dict[str, Any]] = []
+    _install_fake_openai(
+        monkeypatch,
+        [
+            _fake_chunk(content="<think>我需要先读取这两个"),
+        ],
+        create_calls,
+        client_headers,
+    )
+    _install_fake_async_client(monkeypatch)
+
+    client = OpenAICompatLLMClient(
+        LLMProfile(
+            model="minimax/minimax-m2.5",
+            api_base="https://api.minimax.chat/v1",
+            api_key="k",
+        )
+    )
+
+    with pytest.raises(RuntimeError, match="finish_reason"):
+        await client.complete([{"role": "user", "content": "hi"}])
+
+
 def test_engine_config_does_not_inject_helicone_headers_into_profiles() -> None:
     config = EngineConfig(
         model="openai/gpt-5",
