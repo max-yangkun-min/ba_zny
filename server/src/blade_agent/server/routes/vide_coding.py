@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import logging
-import re
-import subprocess
 import time
 import zipfile
 from functools import cache
 from pathlib import Path
 from typing import Any
 
+from docker.client import DockerClient as _DockerSDKClient
+from docker.errors import DockerException, ImageNotFound
+from docker.models.containers import Container as _Container
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
+from python_on_whales import DockerClient
+from python_on_whales.exceptions import DockerException as ComposeException
 
 from blade_agent.host.sessions import TemplateId
 from blade_agent.host.vibe_coding import VibeCodingConfig, VibeCodingSettings
@@ -75,95 +78,61 @@ def _require_owned_vibe_session(session_id: str, user_id: str) -> Path:
 
 
 def _run_compose(session_dir: Path, *args: str, timeout: int = 60) -> dict[str, Any]:
-    cmd = ["docker-compose", "-f", _COMPOSE_FILE, *args]
-    print(f"[vibe-coding] run: {' '.join(cmd)} (cwd={session_dir})")
+    compose_file = session_dir / _COMPOSE_FILE
+    compose_client = DockerClient(compose_files=[str(compose_file)])
     t0 = time.monotonic()
     try:
-        result = subprocess.run(
-            cmd,
-            cwd=session_dir,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
+        if args and args[0] == "up":
+            compose_client.compose.up(detach="-d" in args)
+        elif args and args[0] == "down":
+            compose_client.compose.down()
+        else:
+            raise HTTPException(500, f"Unsupported compose command: {args[0] if args else '(none)'}")
         elapsed = time.monotonic() - t0
-        print(f"docker-compose {' '.join(args)} finished in {elapsed:.2f}s (rc={result.returncode})")
-        logger.info(
-            "docker-compose %s finished in %.2fs (rc=%d)",
-            " ".join(args),
-            elapsed,
-            result.returncode,
-        )
-        return {
-            "returncode": result.returncode,
-            "stdout": result.stdout.strip(),
-            "stderr": result.stderr.strip(),
-            "elapsed": round(elapsed, 3),
-        }
-    except subprocess.TimeoutExpired:
+        logger.info("compose %s finished in %.2fs", " ".join(args), elapsed)
+        return {"returncode": 0, "stdout": "", "stderr": "", "elapsed": round(elapsed, 3)}
+    except ComposeException as exc:
         elapsed = time.monotonic() - t0
-        logger.warning("docker-compose %s timed out after %.2fs", " ".join(args), elapsed)
-        raise HTTPException(504, "Docker compose command timed out")
-    except FileNotFoundError:
-        raise HTTPException(500, "docker-compose not found")
-
-
-# 匹配 docker ports 字符串，例如 "0.0.0.0:21000->5173/tcp, :::21000->5173/tcp"
-_PORT_PATTERN = re.compile(r":(\d+)->(\d+)/")
-
-
-def _parse_ports(ports_str: str) -> list[dict[str, int]]:
-    """从 docker ps --format '{{.Ports}}' 输出中解析端口映射，去重。"""
-    seen: set[tuple[int, int]] = set()
-    result = []
-    for host_str, container_str in _PORT_PATTERN.findall(ports_str):
-        pair = (int(host_str), int(container_str))
-        if pair not in seen:
-            seen.add(pair)
-            result.append({"host_port": pair[0], "container_port": pair[1]})
-    return result
+        logger.warning("compose %s failed after %.2fs: %s", " ".join(args), elapsed, exc)
+        raise HTTPException(500, str(exc))
 
 
 def _container_running(container_name: str) -> tuple[bool, list[dict[str, int]]]:
     """检查某个容器是否运行中，返回 (running, ports)。"""
     try:
-        # 用 {{.Names}}\t{{.Ports}} 分两列输出，Names 非空即运行中
-        result = subprocess.run(
-            [
-                "docker",
-                "ps",
-                "--filter",
-                f"name={container_name}",
-                "--format",
-                "{{.Names}}\t{{.Ports}}",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
-        output = result.stdout.strip()
-        print(f"[vibe-coding] docker ps filter=name={container_name!r} rc={result.returncode} output={output!r}")
-        if result.returncode != 0 or not output:
+        client = _DockerSDKClient.from_env()
+        raw = client.containers.list(filters={"name": container_name})
+        containers: list[_Container] = list(raw)  # type: ignore[assignment]
+        # docker name filter 是子串匹配，确保容器名包含目标名称
+        matched = [c for c in containers if container_name in (c.name or "")]
+        if not matched:
             return False, []
-        # 每行一个容器，取所有 Ports 列合并解析
-        ports_str = " ".join(line.split("\t", 1)[1] for line in output.splitlines() if "\t" in line)
-        return True, _parse_ports(ports_str)
-    except subprocess.TimeoutExpired:
-        raise HTTPException(504, "docker ps timed out")
-    except FileNotFoundError:
-        raise HTTPException(500, "docker not found")
+        seen: set[tuple[int, int]] = set()
+        ports: list[dict[str, int]] = []
+        for container in matched:
+            for port_proto, bindings in (container.ports or {}).items():
+                if not bindings:
+                    continue
+                container_port = int(port_proto.split("/")[0])
+                for binding in bindings:
+                    host_port = int(binding["HostPort"])
+                    pair = (host_port, container_port)
+                    if pair not in seen:
+                        seen.add(pair)
+                        ports.append({"host_port": host_port, "container_port": container_port})
+        return True, ports
+    except DockerException as exc:
+        raise HTTPException(500, f"Docker error: {exc}")
 
 
 def _image_exists(image: str) -> bool:
     """检查本地是否存在指定 docker 镜像。"""
     try:
-        result = subprocess.run(
-            ["docker", "image", "inspect", image],
-            capture_output=True,
-            timeout=10,
-        )
-        return result.returncode == 0
-    except (subprocess.TimeoutExpired, FileNotFoundError):
+        _DockerSDKClient.from_env().images.get(image)
+        return True
+    except ImageNotFound:
+        return False
+    except DockerException:
         return False
 
 
