@@ -115,6 +115,37 @@ def test_upload_folder_paths_preserve_relative_paths_and_reject_traversal(tmp_pa
     assert not (sandbox / "escape.txt").exists()
 
 
+def test_ls_allows_shared_viewer_access(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    session_id, sandbox = _create_session(user_id="owner-a")
+    (sandbox / "shared.txt").write_text("shared", encoding="utf-8")
+    get_engine().update_session_shared(session_id, True)
+
+    response = client.get(
+        f"/api/sessions/{session_id}/ls/.",
+        headers=_auth("owner-b"),
+    )
+
+    assert response.status_code == 200
+    assert response.json() == [
+        {"name": "shared.txt", "path": "shared.txt", "is_dir": False}
+    ]
+
+
+def test_ls_rejects_private_viewer_access(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    session_id, sandbox = _create_session(user_id="owner-a")
+    (sandbox / "private.txt").write_text("private", encoding="utf-8")
+
+    response = client.get(
+        f"/api/sessions/{session_id}/ls/.",
+        headers=_auth("owner-b"),
+    )
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Access denied"
+
+
 def test_copy_rename_and_delete_file_routes(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     session_id, sandbox = _create_session()

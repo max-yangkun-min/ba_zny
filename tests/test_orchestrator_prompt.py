@@ -62,6 +62,12 @@ def test_prompt_builder_tool_guidance_uses_llm_visible_tool_names() -> None:
                 parameters={},
             ),
             ToolSpec(
+                name="file_ops:Write",
+                display_name="写入文件",
+                description="写入文件内容",
+                parameters={},
+            ),
+            ToolSpec(
                 name="builtin:AskUserQuestion",
                 display_name="向用户提问",
                 description="向用户提出问题",
@@ -83,6 +89,9 @@ def test_prompt_builder_tool_guidance_uses_llm_visible_tool_names() -> None:
     assert "builtin:AskUserQuestion" not in guidance
     assert "优先使用 `Read`" in guidance
     assert "PDF、Word、Excel" in guidance
+    assert "严禁用 `Write`" in guidance
+    assert ".docx" in guidance
+    assert "仅支持写入纯文本格式" in guidance
 
 
 def test_planning_mode_constraint_references_read_file() -> None:

@@ -176,7 +176,7 @@ def _resolve_sandbox_path(
 
 def _require_session_sandbox(session_id: str, user_id: str) -> Path:
     engine = get_engine()
-    _get_owned_session(engine, session_id, user_id)
+    _get_readable_session(engine, session_id, user_id)
     return engine.get_session_sandbox(session_id).resolve()
 
 

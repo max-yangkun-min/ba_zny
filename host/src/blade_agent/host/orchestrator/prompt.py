@@ -130,6 +130,14 @@ class PromptBuilder:
                     "- 仅在 `Read` 无法处理该格式、或需要对读取结果做自定义计算时，才回退到 `Bash`。",
                 ]
             )
+        if "Write" in llm_visible_names:
+            lines.extend(
+                [
+                    "- `Write` 仅支持写入纯文本格式（如 .md、.txt、.yaml、.json、.csv、.py 等），写入的内容会按字节原样保存。",
+                    "- 严禁用 `Write` 生成 .docx、.pdf、.xlsx、.pptx、.doc、.xls、.ppt 等二进制格式——把纯文本写入这些扩展名只会生成后缀伪造的假文件，绝不要向用户声称这是 Word/PDF/Excel 文档。",
+                    "- 用户要求输出 Word/PDF/Excel 时，请生成 .md 文件并在回复中说明当前只能提供 Markdown 版本。",
+                ]
+            )
         lines.append("</tool-guidance>")
         return "\n".join(lines)
 

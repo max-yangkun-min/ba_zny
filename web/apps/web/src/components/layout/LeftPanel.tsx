@@ -18,18 +18,12 @@ export function LeftPanel() {
         </div>
         <SessionDropdown />
       </div>
-      {!isViewer ? (
-        <WorkspaceFilesPanel
-          key={activeSession?.id ?? "workspace-empty"}
-          sessionId={activeSession?.id ?? null}
-          className="min-h-0 flex-1 px-3 py-3"
-          treeContainerClassName="min-h-0 flex-1 overflow-y-auto"
-        />
-      ) : (
-        <div className="flex min-h-0 flex-1 items-center justify-center px-3 py-3 text-center text-xs text-[hsl(var(--muted-foreground))]">
-          分享会话不提供工作区访问
-        </div>
-      )}
+      <WorkspaceFilesPanel
+        key={activeSession?.id ?? "workspace-empty"}
+        sessionId={activeSession?.id ?? null}
+        className="min-h-0 flex-1 px-3 py-3"
+        treeContainerClassName="min-h-0 flex-1 overflow-y-auto"
+      />
       {historyOpen && activeSession && !isViewer && (
         <div className="border-t px-3 py-3">
           <SessionDetail session={activeSession} />
