@@ -304,6 +304,7 @@ function ChildText({ text, isStreaming }: { text: string; isStreaming: boolean }
   return (
     <div className="pl-8 text-[12px] leading-6 text-[hsl(var(--foreground))]">
       <MarkdownContent
+        mode="streaming"
         className="prose prose-sm prose-invert max-w-none [&_li>p]:inline [&_p]:mb-2 [&_p:last-child]:mb-0"
         controls={{ code: true }}
       >

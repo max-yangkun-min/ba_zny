@@ -82,10 +82,11 @@ function CodeBlockPre({ children, node: _node, ...props }: PreProps) {
   )
 }
 
-export function MarkdownContent({ allowedTags, components, ...props }: StreamdownProps) {
+export function MarkdownContent({ allowedTags, components, mode, ...props }: StreamdownProps) {
   return (
     <Streamdown
       {...props}
+      mode={mode ?? "static"}
       allowedTags={{
         ...(allowedTags ?? {}),
         ...HIDDEN_SYSTEM_REMINDER_TAGS,

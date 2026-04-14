@@ -267,6 +267,7 @@ function AssistantText({
     <div className="text-[15px] leading-8 text-[hsl(var(--foreground))]">
       <CardContext.Provider value={cardCtx}>
         <MarkdownContent
+          mode="streaming"
           className="prose prose-sm prose-invert max-w-none [&_li>p]:inline [&_p]:mb-3 [&_p:last-child]:mb-0"
           controls={{ code: true }}
         >
