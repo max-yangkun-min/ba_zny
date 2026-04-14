@@ -596,6 +596,12 @@ class AgentSocket {
     return this
   }
 
+  // biome-ignore lint/suspicious/noExplicitAny: generic emit for custom events.
+  emit(event: string, data?: any) {
+    this.socket.emit(event, data)
+    return this
+  }
+
   getSubscribedSession() {
     return this.subscribedSession
   }
