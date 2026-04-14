@@ -627,7 +627,10 @@ export function FigurePairCarousel({
                   ) : explanationQuery.data == null ? (
                     <span className="text-xs text-[hsl(var(--muted-foreground))]">加载中...</span>
                   ) : (
-                    <MarkdownContent className="prose prose-sm prose-invert max-w-none">
+                    <MarkdownContent
+                      key={explanationPath}
+                      className="prose prose-sm prose-invert max-w-none"
+                    >
                       {explanationQuery.data}
                     </MarkdownContent>
                   )}
