@@ -66,3 +66,7 @@ export async function stopVibeCodingService(
 export async function deleteVibeCodingSession(sessionId: string): Promise<{ ok: boolean }> {
   return apiFetch(`/api/vibe-coding/sessions/${sessionId}`, { method: "DELETE" })
 }
+
+export async function probeVibeCodingService(sessionId: string): Promise<{ reachable: boolean }> {
+  return apiFetch(`/api/vibe-coding/sessions/${sessionId}/probe`)
+}
