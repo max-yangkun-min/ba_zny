@@ -8,6 +8,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./api/licenses": "./src/api/licenses.ts",
+    "./api/vibe-coding": "./src/api/vibe-coding.ts",
     "./chat": "./src/components/chat/index.ts",
     "./plan": "./src/components/plan/index.ts",
     "./cards/register": "./src/components/card/register.ts"
