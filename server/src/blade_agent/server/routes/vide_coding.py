@@ -32,7 +32,7 @@ _COMPOSE_FILE = ".vibe_coding.docker-compose.yaml"
 _DOCKER_COMPOSE_TEMPLATE = """\
 services:
   svc-{session_id}:
-    image: registry.cn-beijing.aliyuncs.com/bladeai/vibe_coding_sandbox:{coding_template}
+    image: {sandbox_image}:{coding_template}
     volumes:
       - {volume_prefix}/vibe_coding_workspace:/vibe_coding_workspace
     working_dir: /vibe_coding_workspace
@@ -232,6 +232,7 @@ def create_vibe_coding_session(
         coding_template=body.coding_template,
         test_port=config.test_port,
         volume_prefix=volume_prefix,
+        sandbox_image=_settings().sandbox_image,
     )
     compose_path = session_dir / ".vibe_coding.docker-compose.yaml"
     compose_path.write_text(compose_content, encoding="utf-8")
@@ -275,7 +276,7 @@ def start_session_service(session_id: str, user_id: str = Depends(get_current_us
     session_dir = _require_owned_vibe_session(session_id, user_id)
     store = get_vibe_coding_store()
     config = store.get(session_id)
-    image = f"vibe_coding_sandbox:{config.coding_template}"  # type: ignore[union-attr]
+    image = f"{_settings().sandbox_image}:{config.coding_template}"  # type: ignore[union-attr]
     if not _image_exists(image):
         raise HTTPException(500, f"测试沙盒 {image} 不存在")
     result = _run_compose(session_dir, "up", "-d")

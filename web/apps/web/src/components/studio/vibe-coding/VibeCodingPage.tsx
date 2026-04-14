@@ -207,7 +207,7 @@ function SessionCard({ item, onToggle, toggling, onDelete, deleting }: SessionCa
           running={item.running}
           toggling={toggling}
           onToggle={() => onToggle(item.session_id, item.running)}
-          visitUrl={`http://localhost:${item.test_port}`}
+          visitUrl={`http://${window.location.hostname}:${item.test_port}`}
         />
         <ServiceRow
           label="部署"
