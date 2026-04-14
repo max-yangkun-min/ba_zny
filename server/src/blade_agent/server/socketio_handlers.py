@@ -10,9 +10,9 @@ from typing import Any
 import socketio
 
 from blade_agent.host.sessions import ModeId
-from blade_agent.server.auth import verify_token
+from blade_agent.server.auth import resolve_authenticated_user
 from blade_agent.server.bridge import SocketBridge, shared_viewer_room
-from blade_agent.server.deps import get_background_sessions, get_engine
+from blade_agent.server.deps import get_background_sessions, get_engine, get_user_db
 from blade_agent.host import ProjectionBuilder
 
 log = logging.getLogger(__name__)
@@ -25,22 +25,23 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
     @sio.event
     async def connect(sid: str, environ: dict, auth: dict | None = None) -> bool | None:
-        """Authenticate on connect via JWT in auth dict."""
+        """Authenticate on connect via local JWT or Casdoor token in auth dict."""
         del environ
         if not auth or "token" not in auth:
             return False
-        payload = verify_token(auth["token"])
-        if not payload:
+        token = auth["token"]
+        if not isinstance(token, str) or not token.strip():
             return False
-        if payload.get("type") == "provider":
-            return False
-        username = payload.get("username")
-        if not isinstance(username, str) or not username:
+        auth_user = await asyncio.to_thread(
+            resolve_authenticated_user, token, get_user_db()
+        )
+        if auth_user is None:
             return False
         await sio.save_session(
-            sid, {"user_id": payload["sub"], "username": username}
+            sid,
+            {"user_id": auth_user.user_id, "username": auth_user.username},
         )
-        log.info("authenticated user=%s sid=%s", username, sid)
+        log.info("authenticated user=%s sid=%s", auth_user.username, sid)
 
     @sio.event
     async def disconnect(sid: str) -> None:

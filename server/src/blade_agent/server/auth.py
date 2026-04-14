@@ -1,22 +1,91 @@
-"""User authentication: JWT + bcrypt + SQLite."""
+"""User authentication: local JWT + Casdoor OIDC + SQLite."""
 
 from __future__ import annotations
 
+import json
 import os
 import secrets
 import sqlite3
+import threading
+import time
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any, Literal
 
 import bcrypt
+import httpx
 import jwt
+from jwt.algorithms import RSAAlgorithm
 from pydantic import BaseModel
 
 from .oauth.models import OAuthUserInfo
 
 JWT_SECRET = os.environ.get("JWT_SECRET", "agent-dev-secret-change-me-32bytes")
 JWT_ALGORITHM = "HS256"
+
+_CASDOOR_VERIFIER_LOCK = threading.Lock()
+_casdoor_token_verifier: CasdoorTokenVerifier | None = None
+_casdoor_token_verifier_signature: tuple[str, ...] | None = None
+
+
+def _is_password_auth_disabled() -> bool:
+    return os.environ.get("DISABLE_PASSWORD_AUTH", "").strip().lower() == "true"
+
+
+def _casdoor_login_config() -> dict[str, str]:
+    return {
+        "CASDOOR_ISSUER_URL": os.environ.get("CASDOOR_ISSUER_URL", "").strip(),
+        "CASDOOR_CLIENT_ID": os.environ.get("CASDOOR_CLIENT_ID", "").strip(),
+        "CASDOOR_CLIENT_SECRET": os.environ.get("CASDOOR_CLIENT_SECRET", "").strip(),
+        "CASDOOR_RESOURCE_AUDIENCE": os.environ.get("CASDOOR_RESOURCE_AUDIENCE", "").strip(),
+    }
+
+
+def _casdoor_verifier_config() -> dict[str, str]:
+    return {
+        "CASDOOR_ISSUER_URL": os.environ.get("CASDOOR_ISSUER_URL", "").strip(),
+        "CASDOOR_RESOURCE_AUDIENCE": os.environ.get("CASDOOR_RESOURCE_AUDIENCE", "").strip(),
+    }
+
+
+def _casdoor_cache_ttl_seconds() -> int:
+    raw = os.environ.get("CASDOOR_JWKS_CACHE_TTL_SECONDS", "300").strip() or "300"
+    try:
+        ttl = int(raw)
+    except ValueError as exc:
+        raise ValueError("CASDOOR_JWKS_CACHE_TTL_SECONDS must be an integer") from exc
+    if ttl <= 0:
+        raise ValueError("CASDOOR_JWKS_CACHE_TTL_SECONDS must be positive")
+    return ttl
+
+
+def casdoor_login_enabled() -> bool:
+    return all(_casdoor_login_config().values())
+
+
+def casdoor_token_verification_enabled() -> bool:
+    return all(_casdoor_verifier_config().values())
+
+
+def validate_casdoor_configuration() -> None:
+    config = _casdoor_login_config()
+    provided_keys = [key for key, value in config.items() if value]
+    missing_keys = [key for key, value in config.items() if not value]
+
+    if provided_keys and missing_keys:
+        missing = ", ".join(missing_keys)
+        raise ValueError(f"Incomplete Casdoor configuration: missing {missing}")
+
+    _casdoor_cache_ttl_seconds()
+
+    if _is_password_auth_disabled() and missing_keys:
+        missing = ", ".join(missing_keys)
+        raise ValueError(
+            "Casdoor configuration is required when DISABLE_PASSWORD_AUTH=true: "
+            f"missing {missing}"
+        )
 
 
 class User(BaseModel):
@@ -97,8 +166,8 @@ class UserDB:
                 (user_id, username, pw_hash, now),
             )
             self._conn.commit()
-        except sqlite3.IntegrityError:
-            raise ValueError(f"Username '{username}' already exists")
+        except sqlite3.IntegrityError as exc:
+            raise ValueError(f"Username '{username}' already exists") from exc
         return User(
             id=user_id,
             username=username,
@@ -127,7 +196,8 @@ class UserDB:
 
     def get_by_id(self, user_id: str) -> User | None:
         row = self._conn.execute(
-            "SELECT id, username, avatar_url, created_at FROM users WHERE id = ?", (user_id,)
+            "SELECT id, username, avatar_url, created_at FROM users WHERE id = ?",
+            (user_id,),
         ).fetchone()
         if not row:
             return None
@@ -138,8 +208,14 @@ class UserDB:
             created_at=datetime.fromisoformat(row[3]),
         )
 
-    def create_oauth_user(self, username: str, avatar_url: str | None = None) -> User:
-        user_id = uuid.uuid4().hex[:12]
+    def create_oauth_user(
+        self,
+        username: str,
+        avatar_url: str | None = None,
+        *,
+        user_id: str | None = None,
+    ) -> User:
+        resolved_user_id = user_id or uuid.uuid4().hex[:12]
         now = datetime.now(timezone.utc).isoformat()
         try:
             self._conn.execute(
@@ -147,13 +223,13 @@ class UserDB:
                 INSERT INTO users (id, username, password_hash, avatar_url, created_at)
                 VALUES (?, ?, ?, ?, ?)
                 """,
-                (user_id, username, "", avatar_url, now),
+                (resolved_user_id, username, "", avatar_url, now),
             )
             self._conn.commit()
-        except sqlite3.IntegrityError:
-            raise ValueError(f"Username '{username}' already exists")
+        except sqlite3.IntegrityError as exc:
+            raise ValueError(f"Username '{username}' already exists") from exc
         return User(
-            id=user_id,
+            id=resolved_user_id,
             username=username,
             avatar_url=avatar_url,
             created_at=datetime.fromisoformat(now),
@@ -169,40 +245,53 @@ class UserDB:
             (provider, info.provider_user_id),
         ).fetchone()
         if row:
-            existing_user_id: str = row[0]
-            self.link_oauth(existing_user_id, provider, info)
-            self.update_avatar(existing_user_id, info.avatar_url)
+            existing_user_id = str(row[0])
             user = self.get_by_id(existing_user_id)
             if user is None:
-                raise ValueError(f"User '{existing_user_id}' not found for OAuth account")
-            return user
+                user = self.create_oauth_user(
+                    self.ensure_unique_username(info.username),
+                    info.avatar_url,
+                    user_id=existing_user_id,
+                )
+            self.link_oauth(existing_user_id, provider, info)
+            synced = self.sync_user_profile(
+                existing_user_id,
+                username=info.username,
+                avatar_url=info.avatar_url,
+            )
+            return synced or user
 
-        user_id: str | None = None
-        if info.union_id:
-            row = self._conn.execute(
-                """
-                SELECT user_id
-                FROM oauth_accounts
-                WHERE union_id = ?
-                ORDER BY id ASC
-                LIMIT 1
-                """,
-                (info.union_id,),
-            ).fetchone()
-            if row:
-                user_id = row[0]
+        preferred_user_id: str | None = None
+        if provider == "casdoor" and self.get_by_id(info.provider_user_id) is None:
+            preferred_user_id = info.provider_user_id
 
-        if user_id is None:
-            username = self.ensure_unique_username(info.username)
-            user = self.create_oauth_user(username, info.avatar_url)
-            user_id = user.id
-        resolved_user_id: str = user_id
-        self.link_oauth(resolved_user_id, provider, info)
-        self.update_avatar(resolved_user_id, info.avatar_url)
-        user = self.get_by_id(resolved_user_id)
-        if user is None:
-            raise ValueError(f"User '{user_id}' not found after OAuth login")
-        return user
+        user = self.create_oauth_user(
+            self.ensure_unique_username(info.username),
+            info.avatar_url,
+            user_id=preferred_user_id,
+        )
+        self.link_oauth(user.id, provider, info)
+        synced = self.sync_user_profile(
+            user.id,
+            username=info.username,
+            avatar_url=info.avatar_url,
+        )
+        return synced or user
+
+    def ensure_casdoor_user(
+        self,
+        casdoor_sub: str,
+        username: str,
+        avatar_url: str | None = None,
+    ) -> User:
+        return self.find_or_create_oauth_user(
+            "casdoor",
+            OAuthUserInfo(
+                provider_user_id=casdoor_sub,
+                username=username,
+                avatar_url=avatar_url,
+            ),
+        )
 
     def link_oauth(self, user_id: str, provider: str, info: OAuthUserInfo) -> None:
         existing = self._conn.execute(
@@ -217,12 +306,14 @@ class UserDB:
             self._conn.execute(
                 """
                 UPDATE oauth_accounts
-                SET union_id = ?,
+                SET user_id = ?,
+                    union_id = ?,
                     provider_username = ?,
                     avatar_url = ?
                 WHERE provider = ? AND provider_user_id = ?
                 """,
                 (
+                    user_id,
                     info.union_id,
                     info.username,
                     info.avatar_url,
@@ -266,21 +357,74 @@ class UserDB:
         )
         self._conn.commit()
 
-    def ensure_unique_username(self, base_name: str) -> str:
-        candidate = base_name.strip() or "user"
-        if not self._conn.execute(
-            "SELECT 1 FROM users WHERE username = ?",
-            (candidate,),
-        ).fetchone():
+    def ensure_unique_username(
+        self,
+        base_name: str,
+        *,
+        exclude_user_id: str | None = None,
+    ) -> str:
+        base = base_name.strip() or "user"
+        candidate = base
+        if not self._username_exists(candidate, exclude_user_id=exclude_user_id):
             return candidate
 
         while True:
-            candidate = f"{base_name.strip() or 'user'}_{secrets.token_hex(2)}"
-            if not self._conn.execute(
-                "SELECT 1 FROM users WHERE username = ?",
-                (candidate,),
-            ).fetchone():
+            candidate = f"{base}_{secrets.token_hex(2)}"
+            if not self._username_exists(candidate, exclude_user_id=exclude_user_id):
                 return candidate
+
+    def sync_user_profile(
+        self,
+        user_id: str,
+        *,
+        username: str | None = None,
+        avatar_url: str | None = None,
+    ) -> User | None:
+        current = self.get_by_id(user_id)
+        if current is None:
+            return None
+
+        next_username = current.username
+        if username is not None and username.strip():
+            desired = username.strip()
+            already_using_desired_base = current.username == desired or current.username.startswith(
+                f"{desired}_"
+            )
+            if not already_using_desired_base:
+                next_username = self.ensure_unique_username(
+                    desired,
+                    exclude_user_id=user_id,
+                )
+
+        next_avatar = avatar_url if avatar_url is not None else current.avatar_url
+
+        if next_username == current.username and next_avatar == current.avatar_url:
+            return current
+
+        self._conn.execute(
+            "UPDATE users SET username = ?, avatar_url = ? WHERE id = ?",
+            (next_username, next_avatar, user_id),
+        )
+        self._conn.commit()
+        return self.get_by_id(user_id)
+
+    def _username_exists(
+        self,
+        username: str,
+        *,
+        exclude_user_id: str | None = None,
+    ) -> bool:
+        if exclude_user_id is None:
+            row = self._conn.execute(
+                "SELECT 1 FROM users WHERE username = ?",
+                (username,),
+            ).fetchone()
+        else:
+            row = self._conn.execute(
+                "SELECT 1 FROM users WHERE username = ? AND id != ?",
+                (username, exclude_user_id),
+            ).fetchone()
+        return row is not None
 
 
 def create_token(user: User) -> str:
@@ -291,8 +435,242 @@ def create_token(user: User) -> str:
     )
 
 
-def verify_token(token: str) -> dict | None:
+def verify_token(token: str) -> dict[str, Any] | None:
     try:
-        return jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
     except jwt.InvalidTokenError:
         return None
+    return payload if isinstance(payload, dict) else None
+
+
+@dataclass(frozen=True)
+class AuthenticatedUser:
+    user_id: str
+    username: str
+    avatar_url: str | None
+    auth_type: Literal["local", "casdoor"]
+    token: str
+    claims: dict[str, Any]
+
+
+class CasdoorTokenVerifier:
+    """Verifies Casdoor JWTs via OIDC discovery and cached JWKS."""
+
+    def __init__(
+        self,
+        *,
+        issuer_url: str,
+        audience: str,
+        cache_ttl_seconds: int = 300,
+        timeout_seconds: float = 5.0,
+    ) -> None:
+        self._issuer_url = issuer_url.rstrip("/")
+        self._audience = audience
+        self._cache_ttl_seconds = cache_ttl_seconds
+        self._timeout_seconds = timeout_seconds
+        self._lock = threading.Lock()
+        self._discovery: dict[str, Any] | None = None
+        self._discovery_expires_at = 0.0
+        self._jwks: dict[str, Any] | None = None
+        self._jwks_expires_at = 0.0
+
+    def verify(self, token: str) -> dict[str, Any] | None:
+        try:
+            return self._verify(token)
+        except (jwt.PyJWTError, httpx.HTTPError, ValueError):
+            return None
+
+    def _verify(self, token: str) -> dict[str, Any] | None:
+        header = jwt.get_unverified_header(token)
+        if header.get("alg") != "RS256":
+            return None
+
+        kid = header.get("kid")
+        if not isinstance(kid, str) or not kid:
+            return None
+
+        key = self._get_signing_key(kid)
+        if key is None:
+            key = self._get_signing_key(kid, force_refresh=True)
+        if key is None:
+            return None
+
+        payload = jwt.decode(
+            token,
+            key,  # type: ignore[arg-type]  # RSAAlgorithm.from_jwk returns AllowedRSAKeys
+            algorithms=["RS256"],
+            issuer=self._get_discovery()["issuer"],
+            audience=self._audience,
+            options={"require": ["exp", "nbf", "iss", "sub", "aud"]},
+        )
+        return payload if isinstance(payload, dict) else None
+
+    def _get_signing_key(self, kid: str, *, force_refresh: bool = False):
+        jwks = self._get_jwks(force_refresh=force_refresh)
+        for jwk in jwks.get("keys", []):
+            if not isinstance(jwk, dict):
+                continue
+            if jwk.get("kid") != kid:
+                continue
+            return RSAAlgorithm.from_jwk(json.dumps(jwk))
+        return None
+
+    def _get_discovery(self, *, force_refresh: bool = False) -> dict[str, Any]:
+        now = time.monotonic()
+        with self._lock:
+            if (
+                not force_refresh
+                and self._discovery is not None
+                and now < self._discovery_expires_at
+            ):
+                return self._discovery
+
+            discovery = self._fetch_json(
+                f"{self._issuer_url}/.well-known/openid-configuration"
+            )
+            issuer = discovery.get("issuer")
+            jwks_uri = discovery.get("jwks_uri")
+            if not isinstance(issuer, str) or not issuer:
+                raise ValueError("Casdoor discovery response missing issuer")
+            if not isinstance(jwks_uri, str) or not jwks_uri:
+                raise ValueError("Casdoor discovery response missing jwks_uri")
+
+            self._discovery = discovery
+            self._discovery_expires_at = time.monotonic() + self._cache_ttl_seconds
+            return discovery
+
+    def _get_jwks(self, *, force_refresh: bool = False) -> dict[str, Any]:
+        now = time.monotonic()
+        with self._lock:
+            if not force_refresh and self._jwks is not None and now < self._jwks_expires_at:
+                return self._jwks
+
+            discovery = self._discovery
+            if (
+                discovery is None
+                or force_refresh
+                or now >= self._discovery_expires_at
+            ):
+                discovery = self._fetch_json(
+                    f"{self._issuer_url}/.well-known/openid-configuration"
+                )
+                issuer = discovery.get("issuer")
+                jwks_uri = discovery.get("jwks_uri")
+                if not isinstance(issuer, str) or not issuer:
+                    raise ValueError("Casdoor discovery response missing issuer")
+                if not isinstance(jwks_uri, str) or not jwks_uri:
+                    raise ValueError("Casdoor discovery response missing jwks_uri")
+                self._discovery = discovery
+                self._discovery_expires_at = time.monotonic() + self._cache_ttl_seconds
+
+            jwks_uri = str(discovery["jwks_uri"])
+            jwks = self._fetch_json(jwks_uri)
+            keys = jwks.get("keys")
+            if not isinstance(keys, list):
+                raise ValueError("Casdoor JWKS response missing keys")
+
+            self._jwks = jwks
+            self._jwks_expires_at = time.monotonic() + self._cache_ttl_seconds
+            return jwks
+
+    def _fetch_json(self, url: str) -> dict[str, Any]:
+        with httpx.Client(timeout=self._timeout_seconds, follow_redirects=True) as client:
+            response = client.get(url)
+            response.raise_for_status()
+            data = response.json()
+        if not isinstance(data, dict):
+            raise ValueError(f"Expected JSON object from {url}")
+        return data
+
+
+def get_casdoor_token_verifier() -> CasdoorTokenVerifier | None:
+    global _casdoor_token_verifier
+    global _casdoor_token_verifier_signature
+
+    if not casdoor_token_verification_enabled():
+        return None
+
+    signature = (
+        os.environ.get("CASDOOR_ISSUER_URL", "").strip(),
+        os.environ.get("CASDOOR_RESOURCE_AUDIENCE", "").strip(),
+        str(_casdoor_cache_ttl_seconds()),
+    )
+
+    with _CASDOOR_VERIFIER_LOCK:
+        if _casdoor_token_verifier is None or _casdoor_token_verifier_signature != signature:
+            _casdoor_token_verifier = CasdoorTokenVerifier(
+                issuer_url=signature[0],
+                audience=signature[1],
+                cache_ttl_seconds=int(signature[2]),
+            )
+            _casdoor_token_verifier_signature = signature
+        return _casdoor_token_verifier
+
+
+def _claims_username(claims: dict[str, Any]) -> str:
+    for key in ("preferred_username", "name", "email", "sub"):
+        value = claims.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return "user"
+
+
+def _claims_avatar_url(claims: dict[str, Any]) -> str | None:
+    for key in ("picture", "avatar_url"):
+        value = claims.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def ensure_casdoor_user(
+    user_db: UserDB,
+    casdoor_sub: str,
+    username: str,
+    avatar_url: str | None = None,
+) -> User:
+    return user_db.ensure_casdoor_user(casdoor_sub, username, avatar_url)
+
+
+def resolve_authenticated_user(token: str, user_db: UserDB) -> AuthenticatedUser | None:
+    payload = verify_token(token)
+    if payload is not None and payload.get("type") != "provider":
+        user_id = payload.get("sub")
+        if isinstance(user_id, str) and user_id:
+            user = user_db.get_by_id(user_id)
+            if user is not None:
+                return AuthenticatedUser(
+                    user_id=user.id,
+                    username=user.username,
+                    avatar_url=user.avatar_url,
+                    auth_type="local",
+                    token=token,
+                    claims=payload,
+                )
+
+    verifier = get_casdoor_token_verifier()
+    if verifier is None:
+        return None
+
+    claims = verifier.verify(token)
+    if claims is None:
+        return None
+
+    casdoor_sub = claims.get("sub")
+    if not isinstance(casdoor_sub, str) or not casdoor_sub:
+        return None
+
+    user = ensure_casdoor_user(
+        user_db,
+        casdoor_sub,
+        _claims_username(claims),
+        _claims_avatar_url(claims),
+    )
+    return AuthenticatedUser(
+        user_id=user.id,
+        username=user.username,
+        avatar_url=user.avatar_url,
+        auth_type="casdoor",
+        token=token,
+        claims=claims,
+    )

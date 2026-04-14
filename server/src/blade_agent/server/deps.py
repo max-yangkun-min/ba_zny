@@ -9,7 +9,7 @@ from fastapi import HTTPException, Request
 
 from blade_agent.host import Engine, EngineConfig
 
-from .auth import UserDB, verify_token
+from .auth import AuthenticatedUser, UserDB, resolve_authenticated_user
 from .oauth.consumer.providers import register_providers
 
 # -- Singletons (populated by app factory) --
@@ -43,18 +43,38 @@ def get_background_sessions() -> dict[str, asyncio.Task]:
     return _background_sessions
 
 
-def get_current_user_id(request: Request) -> str:
-    """Extract user_id from JWT in Authorization header."""
+def _extract_token(request: Request, *, allow_query_token: bool = False) -> str | None:
     auth = request.headers.get("Authorization", "")
-    if not auth.startswith("Bearer "):
+    if auth.startswith("Bearer "):
+        token = auth[7:].strip()
+        return token or None
+    if allow_query_token:
+        token = request.query_params.get("token", "").strip()
+        return token or None
+    return None
+
+
+def _resolve_request_auth(
+    request: Request,
+    *,
+    allow_query_token: bool = False,
+) -> AuthenticatedUser:
+    token = _extract_token(request, allow_query_token=allow_query_token)
+    if token is None:
         raise HTTPException(401, "Missing auth token")
-    payload = verify_token(auth[7:])
-    if not payload:
+    auth_user = resolve_authenticated_user(token, get_user_db())
+    if auth_user is None:
         raise HTTPException(401, "Invalid auth token")
-    # 拒绝 OAuth provider token 访问普通业务 API
-    if payload.get("type") == "provider":
-        raise HTTPException(401, "Provider tokens cannot access this endpoint")
-    return payload["sub"]
+    return auth_user
+
+
+def get_current_auth(request: Request) -> AuthenticatedUser:
+    return _resolve_request_auth(request)
+
+
+def get_current_user_id(request: Request) -> str:
+    """Extract user_id from a local JWT or Casdoor JWT."""
+    return get_current_auth(request).user_id
 
 
 def get_current_user_id_with_query_token(request: Request) -> str:
@@ -64,16 +84,4 @@ def get_current_user_id_with_query_token(request: Request) -> str:
     loads resources via ``<img src>`` or ``<iframe src>`` and cannot attach
     ``Authorization`` headers.
     """
-    auth = request.headers.get("Authorization", "")
-    if auth.startswith("Bearer "):
-        token = auth[7:]
-    else:
-        token = request.query_params.get("token", "")
-    if not token:
-        raise HTTPException(401, "Missing auth token")
-    payload = verify_token(token)
-    if not payload:
-        raise HTTPException(401, "Invalid auth token")
-    if payload.get("type") == "provider":
-        raise HTTPException(401, "Provider tokens cannot access this endpoint")
-    return payload["sub"]
+    return _resolve_request_auth(request, allow_query_token=True).user_id

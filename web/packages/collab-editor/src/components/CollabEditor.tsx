@@ -281,6 +281,7 @@ export function CollabEditor({
     [content, onChange],
   )
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset mode when file changes
   useEffect(() => {
     setMode("preview")
   }, [filePath])

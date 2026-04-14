@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 import socketio
 
+from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.bridge import shared_viewer_room
 from blade_agent.server import socketio_handlers
 
@@ -82,10 +83,11 @@ async def test_connect_rejects_provider_token(
 
     saved_sessions: list[tuple[str, dict[str, str]]] = []
 
+    monkeypatch.setattr(socketio_handlers, "get_user_db", lambda: object())
     monkeypatch.setattr(
         socketio_handlers,
-        "verify_token",
-        lambda token: {"sub": "user-1", "type": "provider"} if token == "provider-token" else None,
+        "resolve_authenticated_user",
+        lambda token, user_db: None,
     )
 
     async def fake_save_session(sid: str, session_data: dict[str, str]) -> None:
@@ -160,6 +162,51 @@ async def test_chat_send_allows_executing_resume_with_askuser_answer(
     assert engine.switch_mode_calls == [("session01", "executing")]
     assert engine.call_order[:2] == ["switch:executing", "chat"]
     assert not any(event == "system:error" for event, _ in emitted)
+
+
+@pytest.mark.asyncio
+async def test_connect_accepts_casdoor_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+
+    saved_sessions: list[tuple[str, dict[str, str]]] = []
+
+    monkeypatch.setattr(socketio_handlers, "get_user_db", lambda: object())
+    monkeypatch.setattr(
+        socketio_handlers,
+        "resolve_authenticated_user",
+        lambda token, user_db: AuthenticatedUser(
+            user_id="casdoor-user-1",
+            username="alice",
+            avatar_url="https://example.com/avatar.png",
+            auth_type="casdoor",
+            token=token,
+            claims={"sub": "casdoor-user-1"},
+        )
+        if token == "casdoor-token"
+        else None,
+    )
+
+    async def fake_save_session(sid: str, session_data: dict[str, str]) -> None:
+        saved_sessions.append((sid, session_data))
+
+    sio.save_session = fake_save_session  # type: ignore[method-assign]
+
+    connected = await sio.handlers["/"]["connect"](
+        "sid-casdoor",
+        {},
+        {"token": "casdoor-token"},
+    )
+
+    assert connected is None
+    assert saved_sessions == [
+        (
+            "sid-casdoor",
+            {"user_id": "casdoor-user-1", "username": "alice"},
+        )
+    ]
 
 
 @pytest.mark.asyncio

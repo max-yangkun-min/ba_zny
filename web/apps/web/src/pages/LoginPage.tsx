@@ -4,7 +4,7 @@ import { Settings, Zap } from "lucide-react"
 import { useEffect, useState } from "react"
 
 const OAUTH_PROVIDER_LABELS: Record<string, string> = {
-  feishu: "飞书登录",
+  casdoor: "统一登录",
 }
 
 function getProviderLabel(provider: string) {

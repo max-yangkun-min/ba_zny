@@ -165,14 +165,6 @@ function agentEnd(delay: number, loopName: string, ok: boolean): MockEvent {
   return { delay, type: "agent_end", loopName, ok }
 }
 
-function error(delay: number, message: string): MockEvent {
-  return { delay, type: "error", message }
-}
-
-function interrupted(delay: number): MockEvent {
-  return { delay, type: "mark_interrupted" }
-}
-
 // ─── 规划 → 执行 完整流程 ─────────────────────────────────
 
 function planEnter(delay: number): MockEvent {

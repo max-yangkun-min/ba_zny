@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react"
 import { useRoute } from "wouter"
 
 const OAUTH_PROVIDER_NAMES: Record<string, string> = {
-  feishu: "飞书",
+  casdoor: "统一登录",
 }
 
 function getProviderName(provider: string) {

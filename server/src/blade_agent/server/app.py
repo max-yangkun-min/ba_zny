@@ -17,10 +17,9 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from blade_agent.host.tool_host._document_reader_config import describe_document_reader_config
 
-from .auth import JWT_SECRET
+from .auth import JWT_SECRET, validate_casdoor_configuration
 from .deps import get_engine, init_deps
 from .oauth.consumer import routes as oauth_consumer
-from .oauth.provider import routes as oauth_provider
 from .routes import (
     auth,
     config,
@@ -168,6 +167,8 @@ def create_app(
             default_relative="agent_env/skills",
         )
 
+    validate_casdoor_configuration()
+
     # Initialize shared deps
     init_deps(workspace, skills_path)
 
@@ -206,7 +207,6 @@ def create_app(
 
     # REST routes
     app.include_router(oauth_consumer.router)
-    app.include_router(oauth_provider.router)
     app.include_router(config.router)
     app.include_router(auth.router)
     app.include_router(skill_data.router)

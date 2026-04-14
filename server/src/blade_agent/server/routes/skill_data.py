@@ -3,16 +3,14 @@
 from __future__ import annotations
 
 import logging
-import os
 import shutil
 from typing import Any
 
-import jwt
-
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from blade_agent.server.deps import get_current_user_id, get_engine, get_user_db
+from blade_agent.server.auth import AuthenticatedUser
+from blade_agent.server.deps import get_current_auth, get_current_user_id, get_engine
 
 from .sessions import _get_owned_session, _session_to_dict
 
@@ -402,7 +400,8 @@ class SkillPublishRequest(BaseModel):
 async def skill_publish(
     session_id: str,
     body: SkillPublishRequest,
-    user_id: str = Depends(get_current_user_id),
+    request: Request,
+    auth_user: AuthenticatedUser = Depends(get_current_auth),
 ) -> dict:
     import io
     import zipfile
@@ -412,7 +411,7 @@ async def skill_publish(
     from blade_agent.host.skills import SKILL_REGISTRY_URL, parse_skill_markdown
 
     engine = get_engine()
-    _get_owned_session(engine, session_id, user_id)
+    _get_owned_session(engine, session_id, auth_user.user_id)
     sandbox = engine.get_session_sandbox(session_id).resolve()
     skill_data = sandbox / "skill_data"
     if not skill_data.exists() or not skill_data.is_dir():
@@ -447,31 +446,17 @@ async def skill_publish(
         f"{SKILL_REGISTRY_URL.rstrip('/')}/api/skills"
         f"/{body.org}/{skill_name}/versions/{body.version}"
     )
-
-    # Build service token for Skill Registry auth
-    upload_headers: dict[str, str] = {}
-    service_secret = os.environ.get("SKILL_REGISTRY_SERVICE_SECRET", "")
-    if service_secret:
-        from datetime import datetime, timedelta, timezone
-
-        user = get_user_db().get_by_id(user_id)
-        username = user.username if user else user_id
-        service_token = jwt.encode(
-            {
-                "sub": username,
-                "type": "blade-agent-service",
-                "exp": datetime.now(timezone.utc) + timedelta(minutes=5),
-            },
-            service_secret,
-            algorithm="HS256",
-        )
-        upload_headers["Authorization"] = f"Bearer {service_token}"
-
+    auth_header = request.headers.get("Authorization", "").strip()
+    request_headers: dict[str, str] | None = None
+    if auth_user.auth_type == "casdoor":
+        request_headers = {
+            "Authorization": auth_header or f"Bearer {auth_user.token}",
+        }
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(60)) as client:
             resp = await client.post(
                 upload_url,
-                headers=upload_headers,
+                headers=request_headers,
                 files={"file": (f"{skill_name}.zip", buf, "application/zip")},
                 data={"changelog": ""},
                 params={"overwrite": "true"},
@@ -479,6 +464,11 @@ async def skill_publish(
             resp.raise_for_status()
             upload_result = resp.json()
     except httpx.HTTPStatusError as exc:
+        if auth_user.auth_type != "casdoor" and exc.response.status_code in {401, 403}:
+            raise HTTPException(
+                409,
+                "Skill publish requires Casdoor login when registry auth is enabled",
+            ) from exc
         detail = exc.response.text or "Upload failed"
         raise HTTPException(exc.response.status_code, detail) from exc
     except Exception as exc:
