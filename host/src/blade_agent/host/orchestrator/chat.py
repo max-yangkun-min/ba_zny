@@ -209,6 +209,7 @@ class ChatOrchestrator:
         on_bg_complete: Callable[[str, dict[str, Any]], None] | None = None,
         set_plan_tracker: Callable[[str, Any | None], None] | None = None,
         tracing_provider: TracingProvider | None = None,
+        sandbox_enabled: bool = False,
     ) -> None:
         self._llm = llm
         self._session_manager = session_manager
@@ -226,6 +227,7 @@ class ChatOrchestrator:
         self._on_bg_complete = on_bg_complete
         self._set_plan_tracker = set_plan_tracker
         self._tracing_provider = tracing_provider
+        self._sandbox_enabled = sandbox_enabled
         self._running_tasks: dict[str, asyncio.Task[ChatResult]] = {}
 
     @property
@@ -586,6 +588,7 @@ class ChatOrchestrator:
             else []
         )
         remote_auto_search = [item for item in auto_search_results if not item.local]
+        cwd_display = "/workspace" if self._sandbox_enabled else str(session_dir)
         prompt = self._prompt_builder.build_prompt(
             template=template,
             mode=mode,
@@ -594,7 +597,8 @@ class ChatOrchestrator:
             skills=session_skills,
             memory=memories_text,
             auto_search_skills=remote_auto_search,
-            cwd=str(session_dir),
+            cwd=cwd_display,
+            sandbox_enabled=self._sandbox_enabled,
         )
         return prompt, injection_result
 

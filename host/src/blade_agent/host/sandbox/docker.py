@@ -15,7 +15,14 @@ from typing import TYPE_CHECKING, Any, Mapping
 
 from blade_agent.core.protocols.execution import ExecuteResult, LsEntry
 
-from .docker_utils import close_docker_stream, shell_quote, unwrap_exec_id
+from .docker_utils import (
+    HOST_GATEWAY_ALIAS,
+    PROXY_ENV_KEYS,
+    close_docker_stream,
+    rewrite_loopback_proxy,
+    shell_quote,
+    unwrap_exec_id,
+)
 from .local import LocalSandboxProvider
 from .protocol import SandboxExecChunk
 
@@ -50,7 +57,7 @@ HEARTBEAT_FILE = "/tmp/.blade_last_active"
 class SandboxConfig:
     """Docker 沙盒配置。"""
 
-    image_prefix: str = "blade-sandbox"
+    image: str = "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:default-latest"
     session_cleanup_timeout_sec: int = 1800
     orphan_grace_period_sec: int = 300
     env_passthrough_prefixes: list[str] = field(default_factory=lambda: [
@@ -90,7 +97,7 @@ class DockerSandboxProvider:
         self,
         root: Path,
         *,
-        image_prefix: str = "blade-sandbox",
+        image: str = "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:default-latest",
         event_handler: EventHandler | None = None,
         session_id: str = "",
         skills_root: Path | None = None,
@@ -99,12 +106,12 @@ class DockerSandboxProvider:
     ) -> None:
         self._root = root.resolve()
         self._root.mkdir(parents=True, exist_ok=True)
-        self._image_prefix = image_prefix
+        self._image = image
         self.event_handler = event_handler
         self._session_id = session_id or f"session-{uuid.uuid4().hex[:12]}"
         self._skills_root = skills_root
         self._max_output_bytes = max_output_bytes
-        self._config = config or SandboxConfig(image_prefix=image_prefix)
+        self._config = config or SandboxConfig(image=image)
         self._id = f"docker-{uuid.uuid4().hex[:12]}"
 
         # 文件 I/O 委托
@@ -316,7 +323,7 @@ class DockerSandboxProvider:
                 self._session_id,
                 container_id=container.short_id,
                 sandbox_type=sandbox_type,
-                image=f"{self._image_prefix}:{sandbox_type}",
+                image=self._image,
             )
             return container
 
@@ -327,7 +334,7 @@ class DockerSandboxProvider:
         import docker.errors
 
         client = self._get_client()
-        image = f"{self._image_prefix}:{sandbox_type}"
+        image = self._image
 
         # 路径安全检查
         workspace_str = self._safe_resolve(self._root, "workspace")
@@ -356,6 +363,7 @@ class DockerSandboxProvider:
                 },
                 command="sleep infinity",
                 network_mode="bridge",
+                extra_hosts={HOST_GATEWAY_ALIAS: "host-gateway"},
             )
         except docker.errors.ImageNotFound:
             raise SandboxCreateError(
@@ -431,14 +439,19 @@ class DockerSandboxProvider:
             return True
 
     def _collect_env(self) -> dict[str, str]:
-        """收集允许透传到容器的环境变量。"""
+        """收集允许透传到容器的环境变量。
+
+        代理 URL 如果指向宿主 loopback（127.0.0.1/localhost），会被改写为
+        host.docker.internal，使容器内请求能真正命中宿主的代理服务。
+        """
         env: dict[str, str] = {"HOME": CONTAINER_HOME}
         prefixes = self._config.env_passthrough_prefixes
         if not prefixes:
             return env
         for key, value in os.environ.items():
-            if any(key.startswith(p) for p in prefixes):
-                env[key] = value
+            if not any(key.startswith(p) for p in prefixes):
+                continue
+            env[key] = rewrite_loopback_proxy(value) if key in PROXY_ENV_KEYS else value
         return env
 
     @staticmethod
@@ -883,4 +896,3 @@ async def _read_last_active(
 
     # 4. 超过保护窗口或 stopped 容器按 label 老化
     return label_ts if label_ts is not None else 0.0
-

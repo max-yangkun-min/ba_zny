@@ -165,7 +165,7 @@ def _context(session_id: str, cwd: Path) -> ToolCallContext:
 @pytest.mark.asyncio
 async def test_real_full_lifecycle_with_multiple_sandbox_types(tmp_path: Path) -> None:
     client = _docker_client()
-    _require_images(client, "blade-sandbox:default", "blade-sandbox:python-data")
+    _require_images(client, "blade-sandbox:default")
 
     session_id = f"risk-life-{uuid.uuid4().hex[:8]}"
     workspace = tmp_path / "workspace" / session_id
@@ -174,7 +174,7 @@ async def test_real_full_lifecycle_with_multiple_sandbox_types(tmp_path: Path) -
     skills_root.mkdir()
     provider = DockerSandboxProvider(
         root=workspace,
-        image_prefix="blade-sandbox",
+        image="blade-sandbox:default",
         session_id=session_id,
         skills_root=skills_root,
     )
@@ -218,7 +218,7 @@ async def test_real_full_lifecycle_with_multiple_sandbox_types(tmp_path: Path) -
 @pytest.mark.asyncio
 async def test_real_pyproject_install_uses_requested_sandbox_type_only(tmp_path: Path) -> None:
     client = _docker_client()
-    _require_images(client, "blade-sandbox:default", "blade-sandbox:python-data")
+    _require_images(client, "blade-sandbox:default")
 
     session_id = f"risk-pyproj-{uuid.uuid4().hex[:8]}"
     workspace = tmp_path / "workspace" / session_id
@@ -232,7 +232,7 @@ async def test_real_pyproject_install_uses_requested_sandbox_type_only(tmp_path:
 
     provider = DockerSandboxProvider(
         root=workspace,
-        image_prefix="blade-sandbox",
+        image="blade-sandbox:default",
         session_id=session_id,
         skills_root=skills_root,
     )
@@ -275,7 +275,7 @@ async def test_real_deps_cache_key_isolation_for_same_container(tmp_path: Path) 
 
     provider = DockerSandboxProvider(
         root=workspace,
-        image_prefix="blade-sandbox",
+        image="blade-sandbox:default",
         session_id=session_id,
         skills_root=skills_root,
     )
@@ -387,7 +387,7 @@ def test_server_startup_reaps_expired_orphans(tmp_path: Path, monkeypatch: pytes
         assert _session_containers(client, session_id)
 
         monkeypatch.setenv("SANDBOX_ENABLED", "true")
-        monkeypatch.setenv("SANDBOX_IMAGE_PREFIX", "blade-sandbox")
+        monkeypatch.setenv("SANDBOX_IMAGE", "blade-sandbox:default")
 
         with TestClient(create_app(workspace=workspace, skills_path=skills_root)):
             pass
@@ -404,7 +404,7 @@ def test_server_startup_reaps_expired_orphans(tmp_path: Path, monkeypatch: pytes
 @pytest.mark.asyncio
 async def test_real_full_chain_run_skill_tool_uses_python_data_container(tmp_path: Path) -> None:
     client = _docker_client()
-    _require_images(client, "blade-sandbox:default", "blade-sandbox:python-data")
+    _require_images(client, "blade-sandbox:default")
 
     session_id = f"risk-skill-{uuid.uuid4().hex[:8]}"
     workspace = tmp_path / "workspace" / session_id
@@ -436,7 +436,7 @@ async def test_real_full_chain_run_skill_tool_uses_python_data_container(tmp_pat
 
     provider = DockerSandboxProvider(
         root=workspace,
-        image_prefix="blade-sandbox",
+        image="blade-sandbox:default",
         session_id=session_id,
         skills_root=skills_root,
     )
@@ -497,7 +497,7 @@ async def test_real_full_chain_run_skill_tool_installs_requirements_txt(tmp_path
 
     provider = DockerSandboxProvider(
         root=workspace,
-        image_prefix="blade-sandbox",
+        image="blade-sandbox:default",
         session_id=session_id,
         skills_root=skills_root,
     )
@@ -557,7 +557,7 @@ async def test_real_session_dir_injected_as_workspace(tmp_path: Path) -> None:
 
     provider = DockerSandboxProvider(
         root=workspace,
-        image_prefix="blade-sandbox",
+        image="blade-sandbox:default",
         session_id=session_id,
         skills_root=skills_root,
     )
@@ -601,7 +601,7 @@ async def test_real_engine_delete_session_async_removes_containers(tmp_path: Pat
         EngineConfig(
             model="test-model",
             sandbox_enabled=True,
-            sandbox_image_prefix="blade-sandbox",
+            sandbox_image="blade-sandbox:default",
         ),
         llm_client=_StubLLM(),
     )

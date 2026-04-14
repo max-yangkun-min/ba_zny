@@ -62,7 +62,9 @@ export function GlobalHeader() {
   const theme = useUiStore((state) => state.theme)
   const setTheme = useUiStore((state) => state.setTheme)
   const [copied, setCopied] = useState(false)
-  const [handledReconnectAt, setHandledReconnectAt] = useState<number | null>(null)
+  const [handledReconnectAt, setHandledReconnectAt] = useState<number | null>(
+    () => useConnectionStore.getState().lastConnectedAt,
+  )
   const copyResetTimerRef = useRef<number | null>(null)
   const previousShareScopeRef = useRef<string | null>(null)
   const connectionStatus = useConnectionStore((state) => state.status)

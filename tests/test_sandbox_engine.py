@@ -140,3 +140,12 @@ def test_delete_session_sync_delegates_to_async_cleanup(tmp_path: Path) -> None:
 
     assert deleted is True
     mock_delete_async.assert_called_once_with(session_id)
+
+
+def test_engine_config_reads_sandbox_image_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    image = "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:default-42"
+    monkeypatch.setenv("SANDBOX_IMAGE", image)
+
+    config = EngineConfig(model="test-model")
+
+    assert config.sandbox_image == image

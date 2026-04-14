@@ -100,3 +100,19 @@ def test_skill_editor_guidance_mentions_session_tools() -> None:
 
     assert "ListSessions" in guidance
     assert "GetSessionHistory" in guidance
+
+
+def test_build_cwd_info_without_sandbox_uses_host_path() -> None:
+    info = PromptBuilder.build_cwd_info("/host/workspace/s1")
+
+    assert "当前工作目录: /host/workspace/s1" in info
+    assert "pwd" not in info
+    assert "Docker 沙盒" not in info
+
+
+def test_build_cwd_info_with_sandbox_uses_container_path() -> None:
+    info = PromptBuilder.build_cwd_info("/workspace", sandbox_enabled=True)
+
+    assert "当前工作目录: /workspace" in info
+    assert "`pwd` 会返回 `/workspace`" in info
+    assert "Docker 沙盒" in info

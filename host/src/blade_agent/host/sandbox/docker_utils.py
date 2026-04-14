@@ -5,8 +5,48 @@ from __future__ import annotations
 import logging
 import shlex
 from typing import Any
+from urllib.parse import urlparse, urlunparse
 
 logger = logging.getLogger(__name__)
+
+HOST_GATEWAY_ALIAS = "host.docker.internal"
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+PROXY_ENV_KEYS = {
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+    "http_proxy", "https_proxy", "all_proxy",
+}
+
+
+def rewrite_loopback_proxy(value: str) -> str:
+    """把 proxy URL 里的 loopback host 改写为 host.docker.internal。
+
+    宿主的代理（如 Clash）监听在 127.0.0.1:xxxx，容器内的 127.0.0.1 指向容器自己，
+    会 connection refused。Docker 提供 host.docker.internal 指向宿主网关。
+    """
+    if not value:
+        return value
+    # urlparse 不会抛，但访问 .hostname / .port / .username / .password 在 netloc
+    # 含非数字端口（如未展开的 ${PORT} 模板）时会 raise ValueError。整个解析过程
+    # 统一兜底：任何异常都当作"不可改写"，保留原值，避免拖垮容器启动。
+    try:
+        parsed = urlparse(value)
+        hostname = parsed.hostname
+        if hostname not in _LOOPBACK_HOSTS:
+            return value
+        port = parsed.port
+        username = parsed.username
+        password = parsed.password
+    except ValueError:
+        return value
+    netloc = HOST_GATEWAY_ALIAS
+    if port is not None:
+        netloc = f"{HOST_GATEWAY_ALIAS}:{port}"
+    if username or password:
+        auth = username or ""
+        if password:
+            auth = f"{auth}:{password}"
+        netloc = f"{auth}@{netloc}"
+    return urlunparse(parsed._replace(netloc=netloc))
 
 
 def close_docker_stream(output_gen: Any) -> None:

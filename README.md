@@ -82,42 +82,38 @@ docker run --rm \
 ## 沙盒镜像
 
 当 `SANDBOX_ENABLED=true` 时，`DockerSandboxProvider` 会按
-`{SANDBOX_IMAGE_PREFIX}:{sandbox_type}` 查找镜像。默认前缀是 `blade-sandbox`，
-因此会使用这类镜像：
+`SANDBOX_IMAGE` 直接使用完整镜像名（含 tag）。`sandbox_type` 仅用于容器池分组，
+不再参与镜像名拼接。默认示例：
 
-- `blade-sandbox:default`
-- `blade-sandbox:python-data`
+- `registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:default-latest`
 
-仓库内置了对应的镜像目录：
+仓库内置的沙盒镜像目录：
 
 - `docker/sandbox-images/default`
-- `docker/sandbox-images/python-data`
 
 本地构建：
 
 ```bash
-# 构建全部沙盒镜像
+# 构建全部沙盒镜像目录
 ./scripts/build_sandbox_images.sh
 
 # 只构建指定镜像
 ./scripts/build_sandbox_images.sh default
-./scripts/build_sandbox_images.sh python-data
 
-# 覆盖镜像前缀
-IMAGE_PREFIX=my-sandbox ./scripts/build_sandbox_images.sh
+# 覆盖输出镜像名（含 tag）
+SANDBOX_IMAGE=my-sandbox:dev ./scripts/build_sandbox_images.sh default
 ```
 
 快速验证：
 
 ```bash
 docker run --rm blade-sandbox:default bash -lc 'echo ok'
-docker run --rm blade-sandbox:python-data python3 -c 'import numpy; print(numpy.__name__)'
+docker run --rm blade-sandbox:default python3 -c 'import numpy; print(numpy.__name__)'
 ```
 
 说明：
 
-- `default`：基础 Bash / Python skill 执行环境
-- `python-data`：预装数据分析常用 Python 包
+- `default`：统一的 Bash / Python / 数据分析执行环境
 
 ## 开发
 
@@ -183,6 +179,6 @@ git config core.hooksPath .githooks
 | `WORKSPACE_PATH` | Session 工作区目录 |
 | `SKILLS_PATH` | 额外技能目录 |
 | `SANDBOX_ENABLED` | 是否启用 Docker 沙盒 |
-| `SANDBOX_IMAGE_PREFIX` | 沙盒镜像前缀，默认 `blade-sandbox` |
+| `SANDBOX_IMAGE` | 完整沙盒镜像名（含 tag） |
 | `FRONTEND_DIST_DIR` | 前端构建产物目录 |
 | `FRONTEND_CONFIG_DIR` | 前端配置持久化目录 |

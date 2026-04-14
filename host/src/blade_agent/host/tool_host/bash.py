@@ -38,10 +38,22 @@ def _coerce_env(value: Any) -> Mapping[str, str] | None:
     return {str(key): str(item) for key, item in value.items()}
 
 
-def _resolve_cwd(value: Any, context: ToolCallContext) -> str:
+_SANDBOX_WORKSPACE_PREFIX = "/workspace"
+
+
+def _resolve_cwd(value: Any, context: ToolCallContext, *, sandbox_enabled: bool = False) -> str:
     raw = str(value or context.cwd or ".")
     candidate = Path(raw)
     if candidate.is_absolute():
+        # 仅在沙盒启用时才做前缀映射：LLM 可能把上一轮结果里的 /workspace/xxx 原样
+        # 回传作为 cwd 入参。非沙盒模式下宿主真以 /workspace 为根时保持原样，
+        # 避免误改写为 {session}/workspace/... 的错误路径。
+        if sandbox_enabled:
+            try:
+                rel = candidate.relative_to(_SANDBOX_WORKSPACE_PREFIX)
+            except ValueError:
+                return str(candidate)
+            return str((Path(context.cwd) / rel).resolve())
         return str(candidate)
     return str((Path(context.cwd) / candidate).resolve())
 
@@ -69,9 +81,26 @@ class BashToolProvider:
         command_runner: CommandRunner,
         *,
         on_bg_complete: Callable[[str, dict[str, Any]], None] | None = None,
+        sandbox_enabled: bool = False,
+        sandbox_workspace_path: str = "/workspace",
     ) -> None:
         self._command_runner = command_runner
         self._on_bg_complete = on_bg_complete
+        self._sandbox_enabled = sandbox_enabled
+        self._sandbox_workspace_path = sandbox_workspace_path.rstrip("/") or "/"
+
+    def _display_cwd(self, resolved_cwd: str, session_root: str) -> str:
+        """沙盒启用时，把宿主路径映射为容器内的 /workspace[/rel]，便于 UI 和 LLM 看。"""
+        if not self._sandbox_enabled:
+            return resolved_cwd
+        try:
+            rel = Path(resolved_cwd).resolve().relative_to(Path(session_root).resolve())
+        except (ValueError, OSError):
+            return resolved_cwd
+        rel_str = rel.as_posix()
+        if rel_str in ("", "."):
+            return self._sandbox_workspace_path
+        return f"{self._sandbox_workspace_path}/{rel_str}"
 
     def list_tools(self) -> list[ToolSpec]:
         return [
@@ -149,7 +178,7 @@ class BashToolProvider:
             except ValueError as exc:
                 return _json_error(str(exc))
 
-        cwd = _resolve_cwd(arguments.get("cwd"), context)
+        cwd = _resolve_cwd(arguments.get("cwd"), context, sandbox_enabled=self._sandbox_enabled)
         try:
             env = _coerce_env(arguments.get("env"))
         except TypeError as exc:
@@ -167,18 +196,20 @@ class BashToolProvider:
             except Exception as exc:
                 logger.exception("Failed to execute foreground command: %s", command)
                 return _json_error(str(exc))
+            display_cwd = self._display_cwd(cwd, context.cwd)
+            display_root = self._display_cwd(context.cwd, context.cwd)
             payload: dict[str, Any] = {
                 "command": command,
-                "cwd": cwd,
+                "cwd": display_cwd,
                 "exit_code": result.exit_code,
                 "output": result.output,
                 "truncated": result.truncated,
                 "timed_out": result.timed_out,
             }
             if _cwd_differs(cwd, context.cwd):
-                payload["cwd_reset"] = context.cwd
+                payload["cwd_reset"] = display_root
                 payload["cwd_reset_note"] = (
-                    f"工作目录已恢复为 {context.cwd}"
+                    f"工作目录已恢复为 {display_root}"
                 )
             return ToolResult(
                 output=json.dumps(payload, ensure_ascii=False),
@@ -237,16 +268,18 @@ class BashToolProvider:
                 command=command,
                 description=description,
             )
+            display_cwd = self._display_cwd(cwd, context.cwd)
+            display_root = self._display_cwd(context.cwd, context.cwd)
             bg_payload: dict[str, Any] = {
                 "task_id": task_id,
                 "command": command,
-                "cwd": cwd,
+                "cwd": display_cwd,
                 "description": description,
             }
             if _cwd_differs(cwd, context.cwd):
-                bg_payload["cwd_reset"] = context.cwd
+                bg_payload["cwd_reset"] = display_root
                 bg_payload["cwd_reset_note"] = (
-                    f"工作目录已恢复为 {context.cwd}"
+                    f"工作目录已恢复为 {display_root}"
                 )
             return ToolResult(
                 output=json.dumps(bg_payload, ensure_ascii=False),

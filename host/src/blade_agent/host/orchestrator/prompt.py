@@ -68,6 +68,7 @@ class PromptBuilder:
         today: date | None = None,
         auto_search_skills: Sequence[SkillMeta] = (),
         cwd: str | None = None,
+        sandbox_enabled: bool = False,
     ) -> PromptBuildResult:
         system_prompt = self._join_parts(
             base_prompt,
@@ -75,7 +76,7 @@ class PromptBuilder:
             mode.prompt,
             self._build_skills_prompt(skills),
             memory,
-            self._build_cwd_info(cwd),
+            self._build_cwd_info(cwd, sandbox_enabled=sandbox_enabled),
             self._build_date_reminder(today),
         )
         user_message_injections = tuple(
@@ -164,9 +165,18 @@ class PromptBuilder:
         return PromptBuilder._build_skills_prompt(skills)
 
     @staticmethod
-    def _build_cwd_info(cwd: str | None) -> str:
+    def _build_cwd_info(cwd: str | None, *, sandbox_enabled: bool = False) -> str:
         if not cwd:
             return ""
+        if sandbox_enabled:
+            return (
+                f"<workspace-info>\n"
+                f"当前工作目录: {cwd}\n"
+                f"Bash 命令在 Docker 沙盒内执行，`pwd` 会返回 `{cwd}`，这是正常现象。\n"
+                f"文件操作工具（Read、Write、Edit、Ls、Grep 等）的路径参数请使用相对路径"
+                f"（如 `.`、`./subdir`），或以 `{cwd}` 开头的绝对路径。\n"
+                f"</workspace-info>"
+            )
         return (
             f"<workspace-info>\n"
             f"当前工作目录: {cwd}\n"
@@ -176,8 +186,8 @@ class PromptBuilder:
         )
 
     @staticmethod
-    def build_cwd_info(cwd: str | None) -> str:
-        return PromptBuilder._build_cwd_info(cwd)
+    def build_cwd_info(cwd: str | None, *, sandbox_enabled: bool = False) -> str:
+        return PromptBuilder._build_cwd_info(cwd, sandbox_enabled=sandbox_enabled)
 
     @staticmethod
     def _build_date_reminder(today: date | None = None) -> str:

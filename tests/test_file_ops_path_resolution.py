@@ -99,3 +99,57 @@ async def test_file_tool_provider_resolves_relative_paths_from_context_cwd(tmp_p
     assert file_system.edit_calls == [(edited_path, "two", "three")]
     assert file_system.list_calls == [nested_path]
     assert file_system.grep_calls == [("print", nested_path, None)]
+
+
+@pytest.mark.asyncio
+async def test_file_tool_provider_rewrites_sandbox_workspace_absolute_paths(
+    tmp_path: Path,
+) -> None:
+    """沙盒启用时 LLM 用 /workspace/xxx 绝对路径，应映射到宿主 session_dir。"""
+    file_system = _FakeFileSystem()
+    provider = FileToolProvider(file_system, sandbox_enabled=True)
+    session_dir = tmp_path / "session-1"
+    session_dir.mkdir()
+
+    await provider.call_tool(
+        "Read",
+        {"file_path": "/workspace/notes.txt"},
+        context=_context(session_dir),
+    )
+    await provider.call_tool(
+        "Write",
+        {"file_path": "/workspace/sub/out.txt", "content": "hi"},
+        context=_context(session_dir),
+    )
+    await provider.call_tool(
+        "Ls",
+        {"path": "/workspace"},
+        context=_context(session_dir),
+    )
+
+    expected_read = str((session_dir / "notes.txt").resolve())
+    expected_write = str((session_dir / "sub" / "out.txt").resolve())
+    expected_ls = str(session_dir.resolve())
+
+    assert file_system.read_calls == [(expected_read, 0, 2000)]
+    assert file_system.write_calls == [(expected_write, "hi")]
+    assert file_system.list_calls == [expected_ls]
+
+
+@pytest.mark.asyncio
+async def test_file_tool_provider_keeps_absolute_paths_when_sandbox_disabled(
+    tmp_path: Path,
+) -> None:
+    """非沙盒模式下 /workspace/xxx 应保持原样，避免在真以 /workspace 为根时误改写。"""
+    file_system = _FakeFileSystem()
+    provider = FileToolProvider(file_system)  # sandbox_enabled 默认 False
+    session_dir = tmp_path / "session-1"
+    session_dir.mkdir()
+
+    await provider.call_tool(
+        "Ls",
+        {"path": "/workspace/sub"},
+        context=_context(session_dir),
+    )
+
+    assert file_system.list_calls == ["/workspace/sub"]

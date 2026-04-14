@@ -246,9 +246,9 @@ class EngineConfig(BaseSettings):
         default=False,
         validation_alias=AliasChoices("SANDBOX_ENABLED", "sandbox_enabled"),
     )
-    sandbox_image_prefix: str = Field(
-        default="blade-sandbox",
-        validation_alias=AliasChoices("SANDBOX_IMAGE_PREFIX", "sandbox_image_prefix"),
+    sandbox_image: str = Field(
+        default="registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:default-latest",
+        validation_alias=AliasChoices("SANDBOX_IMAGE", "sandbox_image"),
     )
     enable_memory: bool = Field(
         default=False,

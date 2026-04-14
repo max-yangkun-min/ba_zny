@@ -1,0 +1,114 @@
+"""沙盒启用时 Bash 工具的 cwd 映射测试。"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from blade_agent.core.protocols.execution import ExecuteResult
+from blade_agent.core.runtime.types import ToolCallContext
+from blade_agent.host.tool_host import BashToolProvider
+
+
+class _FakeCommandRunner:
+    def __init__(self) -> None:
+        self.bg_calls: list[tuple[str, str, str | None, str]] = []
+
+    async def run_command(
+        self,
+        command: str,
+        *,
+        cwd: str = ".",
+        timeout: float = 120,
+        env: dict[str, str] | None = None,
+    ) -> ExecuteResult:
+        del command, cwd, timeout, env
+        return ExecuteResult(output="ok", exit_code=0)
+
+    def run_command_stream(self, *args: Any, **kwargs: Any):  # pragma: no cover
+        raise NotImplementedError
+
+    async def run_background(
+        self,
+        command: str,
+        *,
+        cwd: str = ".",
+        task_id: str | None = None,
+        description: str = "",
+        on_complete=None,
+    ) -> str:
+        self.bg_calls.append((command, cwd, task_id, description))
+        if on_complete is not None:
+            asyncio.get_running_loop().call_soon(
+                on_complete,
+                {
+                    "id": task_id or "bg-1",
+                    "task_id": task_id or "bg-1",
+                    "command": command,
+                    "description": description,
+                    "status": "done",
+                    "exit_code": 0,
+                    "elapsed_seconds": 0.1,
+                    "output_preview": ["done"],
+                },
+            )
+        return task_id or "bg-1"
+
+    @property
+    def workspace_root(self) -> Path:
+        return Path.cwd()
+
+
+def _context(cwd: Path) -> ToolCallContext:
+    return ToolCallContext(session_id="s1", loop_name="root", cwd=str(cwd))
+
+
+@pytest.mark.asyncio
+async def test_bash_tool_provider_rewrites_cwd_for_sandbox_display(tmp_path: Path) -> None:
+    runner = _FakeCommandRunner()
+    provider = BashToolProvider(runner, sandbox_enabled=True)
+
+    (tmp_path / "sub").mkdir()
+
+    foreground = await provider.call_tool(
+        "Bash",
+        {"command": "pwd", "cwd": "sub", "description": "看 sub"},
+        context=_context(tmp_path),
+    )
+    background = await provider.call_tool(
+        "BgBash",
+        {"command": "sleep 1", "cwd": "sub", "description": "bg sub"},
+        context=_context(tmp_path),
+    )
+
+    fg_payload = json.loads(foreground.output)
+    bg_payload = json.loads(background.output)
+    assert fg_payload["cwd"] == "/workspace/sub"
+    assert fg_payload["cwd_reset"] == "/workspace"
+    assert fg_payload["cwd_reset_note"] == "工作目录已恢复为 /workspace"
+    assert bg_payload["cwd"] == "/workspace/sub"
+    assert bg_payload["cwd_reset"] == "/workspace"
+
+
+@pytest.mark.asyncio
+async def test_bash_tool_provider_accepts_sandbox_absolute_cwd_input(tmp_path: Path) -> None:
+    """LLM 把上一轮结果里的 /workspace/xxx 当作入参回传，应能正常解析到宿主路径。"""
+    runner = _FakeCommandRunner()
+    provider = BashToolProvider(runner, sandbox_enabled=True)
+
+    (tmp_path / "sub").mkdir()
+
+    result = await provider.call_tool(
+        "Bash",
+        {"command": "pwd", "cwd": "/workspace/sub", "description": "看 sub"},
+        context=_context(tmp_path),
+    )
+
+    payload = json.loads(result.output)
+    assert payload["cwd"] == "/workspace/sub"
+    # 未报越界错误即说明入参被正确映射到宿主 session_dir
+    assert payload["exit_code"] == 0

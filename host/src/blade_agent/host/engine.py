@@ -152,6 +152,7 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
             on_bg_complete=self._on_background_task_completed,
             set_plan_tracker=self.set_plan_tracker,
             tracing_provider=tracing_provider,
+            sandbox_enabled=config.sandbox_enabled,
         )
         self._projection_builder_factory = lambda: ProjectionBuilder(self.display_name_for_tool)
 
@@ -644,7 +645,7 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
     async def reap_sandbox_orphans(self) -> None:
         if not self._config.sandbox_enabled:
             return
-        cfg = SandboxConfig(image_prefix=self._config.sandbox_image_prefix)
+        cfg = SandboxConfig(image=self._config.sandbox_image)
         try:
             await DockerSandboxProvider.reap_orphans(
                 timeout_sec=cfg.session_cleanup_timeout_sec,
@@ -769,10 +770,16 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
         self._tool_registry.register(BuiltinToolProvider(self._session_manager))
         if isinstance(runtime, CommandRunner):
             self._tool_registry.register(
-                BashToolProvider(runtime, on_bg_complete=self._on_background_task_completed)
+                BashToolProvider(
+                    runtime,
+                    on_bg_complete=self._on_background_task_completed,
+                    sandbox_enabled=self._config.sandbox_enabled,
+                )
             )
         if isinstance(runtime, FileSystem):
-            self._tool_registry.register(FileToolProvider(runtime))
+            self._tool_registry.register(
+                FileToolProvider(runtime, sandbox_enabled=self._config.sandbox_enabled),
+            )
         if isinstance(runtime, SkillRunner):
             sandbox_resolver = None
             if hasattr(runtime, "runtime_for_session"):
@@ -806,11 +813,11 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
             return None
         return DockerSandboxProvider(
             root or self._workspace,
-            image_prefix=self._config.sandbox_image_prefix,
+            image=self._config.sandbox_image,
             event_handler=self._event_handler,
             session_id=session_id,
             skills_root=self._skills_path,
-            config=SandboxConfig(image_prefix=self._config.sandbox_image_prefix),
+            config=SandboxConfig(image=self._config.sandbox_image),
         )
 
     async def _spawn_fork_agent(self, request: ForkRequest) -> ToolResult:
