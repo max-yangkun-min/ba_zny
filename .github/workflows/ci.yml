@@ -61,13 +61,13 @@ jobs:
         run: |
           MAX_LINES=900
           FAILED=0
-          for f in $(find core/src/ host/src/ server/src/ tui/src/ tests/ -name "*.py"); do
+          while IFS= read -r -d '' f; do
             LINES=$(wc -l < "$f")
             if [ "$LINES" -gt "$MAX_LINES" ]; then
               echo "::error file=$f::$f has $LINES lines (max $MAX_LINES)"
               FAILED=1
             fi
-          done
+          done < <(find core/src/ host/src/ server/src/ tui/src/ tests/ -name "*.py" -print0)
           if [ "$FAILED" -eq 1 ]; then
             echo "::error::Some Python files exceed the $MAX_LINES line limit"
             exit 1

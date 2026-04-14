@@ -1,0 +1,55 @@
+name: casdoor-image
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "casdoor/**"
+      - "docker/casdoor/**"
+      - "docker-compose.casdoor.yml"
+      - ".github/workflows/casdoor-image.yml"
+      - ".github/workflows/_docker-build-publish.yml"
+  pull_request:
+    paths:
+      - "casdoor/**"
+      - "docker/casdoor/**"
+      - "docker-compose.casdoor.yml"
+      - ".github/workflows/casdoor-image.yml"
+      - ".github/workflows/_docker-build-publish.yml"
+  workflow_dispatch:
+    inputs:
+      reason:
+        description: "说明本次手动构建原因（可选）"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: casdoor-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: github.event_name != 'workflow_dispatch' || github.ref_name == 'main'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/_docker-build-publish.yml
+    with:
+      runner: ubuntu-latest
+      context: .
+      file: docker/casdoor/Dockerfile
+      registry: registry.cn-beijing.aliyuncs.com
+      tags: |
+        registry.cn-beijing.aliyuncs.com/bladeai/blade-casdoor:casdoor-${{ github.run_number }}
+        registry.cn-beijing.aliyuncs.com/bladeai/blade-casdoor:latest
+      platforms: linux/amd64,linux/arm64
+      push: ${{ github.event_name != 'pull_request' && github.ref_name == 'main' }}
+      cache_from: type=registry,ref=registry.cn-beijing.aliyuncs.com/bladeai/blade-casdoor:buildcache
+      cache_to: ${{ github.event_name != 'pull_request' && github.ref_name == 'main' && 'type=registry,ref=registry.cn-beijing.aliyuncs.com/bladeai/blade-casdoor:buildcache,mode=max' || '' }}
+    secrets:
+      registry_username: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
+      registry_password: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}

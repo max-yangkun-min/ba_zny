@@ -15,7 +15,7 @@ has_successful_release() {
 
   output="$(
     gh run list \
-      --workflow image-build.yml \
+      --workflow app-image-release.yml \
       --branch "${tag}" \
       --event push \
       --status success \

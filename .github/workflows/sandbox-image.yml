@@ -1,0 +1,94 @@
+name: sandbox-image
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "docker/sandbox-images/**"
+      - ".github/workflows/sandbox-image.yml"
+      - ".github/workflows/_docker-build-publish.yml"
+  pull_request:
+    paths:
+      - "docker/sandbox-images/**"
+      - ".github/workflows/sandbox-image.yml"
+      - ".github/workflows/_docker-build-publish.yml"
+  workflow_dispatch:
+    inputs:
+      type:
+        description: "指定要构建的 sandbox 类型，all 表示全部"
+        required: false
+        default: "all"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sandbox-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    outputs:
+      types: ${{ steps.list.outputs.types }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate dispatch branch
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          if [ "${GITHUB_REF_NAME}" != "main" ]; then
+            echo "::error::sandbox-image only supports manual rebuilds from main."
+            exit 1
+          fi
+
+      - name: Discover sandbox image directories
+        id: list
+        shell: bash
+        env:
+          REQUESTED_TYPE: ${{ github.event.inputs.type || 'all' }}
+        run: |
+          if [ "${REQUESTED_TYPE}" != "all" ]; then
+            if [ ! -f "docker/sandbox-images/${REQUESTED_TYPE}/Dockerfile" ]; then
+              echo "::error::Unknown sandbox image type: ${REQUESTED_TYPE}"
+              exit 1
+            fi
+            types="$(printf '%s\n' "${REQUESTED_TYPE}" | jq -R . | jq -sc .)"
+          else
+            while IFS= read -r dir; do
+              basename "$dir"
+            done < <(
+              find docker/sandbox-images -mindepth 1 -maxdepth 1 -type d -exec test -f '{}/Dockerfile' ';' -print
+            ) | jq -R . | jq -sc . > /tmp/sandbox-types.json
+            types="$(cat /tmp/sandbox-types.json)"
+          fi
+
+          echo "types=${types}" >> "${GITHUB_OUTPUT}"
+
+  build:
+    needs: discover
+    strategy:
+      fail-fast: false
+      matrix:
+        type: ${{ fromJson(needs.discover.outputs.types) }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/_docker-build-publish.yml
+    with:
+      runner: ubuntu-latest
+      context: docker/sandbox-images/${{ matrix.type }}
+      file: docker/sandbox-images/${{ matrix.type }}/Dockerfile
+      registry: registry.cn-beijing.aliyuncs.com
+      tags: |
+        registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:${{ matrix.type }}-${{ github.run_number }}
+        registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:${{ matrix.type }}-latest
+      platforms: linux/amd64,linux/arm64
+      push: ${{ github.event_name != 'pull_request' && github.ref_name == 'main' }}
+      cache_from: type=registry,ref=registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:${{ matrix.type }}-buildcache
+      cache_to: ${{ github.event_name != 'pull_request' && github.ref_name == 'main' && format('type=registry,ref=registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:{0}-buildcache,mode=max', matrix.type) || '' }}
+    secrets:
+      registry_username: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
+      registry_password: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}

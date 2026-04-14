@@ -1,0 +1,213 @@
+name: app-image-release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: app-image-release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE_NAME: blade-agent
+  ALIYUN_REGISTRY: registry.cn-beijing.aliyuncs.com
+  ALIYUN_NAMESPACE: bladeai
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      ghcr_image: ${{ steps.meta.outputs.ghcr_image }}
+      aliyun_image: ${{ steps.meta.outputs.aliyun_image }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      latest_tag: ${{ steps.meta.outputs.latest_tag }}
+      sha_tag: ${{ steps.meta.outputs.sha_tag }}
+    steps:
+      - name: Prepare image metadata
+        id: meta
+        shell: bash
+        run: |
+          owner="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          ghcr_image="ghcr.io/${owner}/${IMAGE_NAME}"
+          aliyun_image="${ALIYUN_REGISTRY}/${ALIYUN_NAMESPACE}/${IMAGE_NAME}"
+          {
+            echo "ghcr_image=${ghcr_image}"
+            echo "aliyun_image=${aliyun_image}"
+            echo "release_tag=${GITHUB_REF_NAME}"
+            echo "latest_tag=latest"
+            echo "sha_tag=sha-${GITHUB_SHA:0:7}"
+          } >> "${GITHUB_OUTPUT}"
+
+  build-ghcr:
+    needs: prepare
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/_docker-build-publish.yml
+    with:
+      runner: blacksmith-4vcpu-ubuntu-2404
+      context: .
+      file: cicd/Dockerfile
+      registry: ghcr.io
+      registry_username: ${{ github.actor }}
+      tags: |
+        ${{ needs.prepare.outputs.ghcr_image }}:${{ needs.prepare.outputs.release_tag }}
+        ${{ needs.prepare.outputs.ghcr_image }}:${{ needs.prepare.outputs.latest_tag }}
+        ${{ needs.prepare.outputs.ghcr_image }}:${{ needs.prepare.outputs.sha_tag }}
+      platforms: linux/amd64,linux/arm64
+      push: true
+      build_args: |
+        ENCRYPT=true
+      cache_from: type=registry,ref=${{ needs.prepare.outputs.ghcr_image }}:release-buildcache
+      cache_to: type=registry,ref=${{ needs.prepare.outputs.ghcr_image }}:release-buildcache,mode=max
+    secrets:
+      registry_password: ${{ secrets.GITHUB_TOKEN }}
+
+  mirror-to-aliyun:
+    needs:
+      - prepare
+      - build-ghcr
+    runs-on: ubuntu-latest
+    steps:
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Login to Aliyun ACR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.ALIYUN_REGISTRY }}
+          username: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
+          password: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
+
+      - name: Mirror image to Aliyun
+        shell: bash
+        env:
+          GHCR_IMAGE: ${{ needs.prepare.outputs.ghcr_image }}
+          ALIYUN_IMAGE: ${{ needs.prepare.outputs.aliyun_image }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          LATEST_TAG: ${{ needs.prepare.outputs.latest_tag }}
+          SHA_TAG: ${{ needs.prepare.outputs.sha_tag }}
+        run: |
+          if ! command -v skopeo >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y skopeo
+          fi
+
+          for tag in "${RELEASE_TAG}" "${LATEST_TAG}" "${SHA_TAG}"; do
+            skopeo copy --all \
+              "docker://${GHCR_IMAGE}:${tag}" \
+              "docker://${ALIYUN_IMAGE}:${tag}"
+          done
+
+  notify:
+    needs:
+      - prepare
+      - build-ghcr
+      - mirror-to-aliyun
+    runs-on: ubuntu-latest
+    if: always()
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Send Feishu notification
+        shell: bash
+        env:
+          FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
+          BUILD_STATUS: ${{ needs.build-ghcr.result }}
+          MIRROR_STATUS: ${{ needs.mirror-to-aliyun.result }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_IMAGE: ${{ needs.prepare.outputs.ghcr_image }}
+          ALIYUN_IMAGE: ${{ needs.prepare.outputs.aliyun_image }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+        run: |
+          if [ -z "${FEISHU_WEBHOOK}" ]; then
+            echo "FEISHU_WEBHOOK is empty, skip notification."
+            exit 0
+          fi
+
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          trigger_time="$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S')"
+          commit_sha="${GITHUB_SHA:0:7}"
+          raw_changelog="$(bash cicd/release_changelog.sh "${GITHUB_REF_NAME}")"
+          changelog_escaped="$(printf '%s' "${raw_changelog}" | python3 -c "import json,sys; print(json.dumps(sys.stdin.read().rstrip('\n'))[1:-1])")"
+
+          if [ "${BUILD_STATUS}" = "success" ] && [ "${MIRROR_STATUS}" = "success" ]; then
+            status_text="✅ 发布成功"
+            color="green"
+          elif [ "${BUILD_STATUS}" = "cancelled" ] || [ "${MIRROR_STATUS}" = "cancelled" ]; then
+            status_text="⚠️ 发布取消"
+            color="yellow"
+          elif [ "${BUILD_STATUS}" = "success" ] && [ "${MIRROR_STATUS}" = "failure" ]; then
+            status_text="⚠️ GHCR 发布成功，阿里云同步失败"
+            color="yellow"
+          else
+            status_text="❌ 发布失败"
+            color="red"
+          fi
+
+          curl -sfS -X POST "${FEISHU_WEBHOOK}" \
+            -H "Content-Type: application/json" \
+            -d @- <<BODY
+          {
+            "msg_type": "interactive",
+            "card": {
+              "header": {
+                "title": {
+                  "tag": "plain_text",
+                  "content": "【持续交付】${IMAGE_NAME} ${status_text}"
+                },
+                "template": "${color}"
+              },
+              "elements": [
+                {
+                  "tag": "div",
+                  "fields": [
+                    { "is_short": true, "text": { "tag": "lark_md", "content": "**版本：**${GITHUB_REF_NAME}" } },
+                    { "is_short": true, "text": { "tag": "lark_md", "content": "**提交：**${commit_sha}" } },
+                    { "is_short": true, "text": { "tag": "lark_md", "content": "**触发人：**${GITHUB_ACTOR}" } },
+                    { "is_short": true, "text": { "tag": "lark_md", "content": "**触发时间：**${trigger_time}" } }
+                  ]
+                },
+                {
+                  "tag": "div",
+                  "text": {
+                    "tag": "lark_md",
+                    "content": "🐳 **阿里云镜像**：${ALIYUN_IMAGE}:${RELEASE_TAG}\n备用 GHCR：${GHCR_IMAGE}:${RELEASE_TAG}"
+                  }
+                },
+                {
+                  "tag": "div",
+                  "text": {
+                    "tag": "lark_md",
+                    "content": "${changelog_escaped}"
+                  }
+                },
+                {
+                  "tag": "action",
+                  "actions": [
+                    {
+                      "tag": "button",
+                      "text": { "tag": "plain_text", "content": "查看流水线" },
+                      "url": "${run_url}",
+                      "type": "primary"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+          BODY
