@@ -49,6 +49,7 @@ COPY tui/pyproject.toml tui/pyproject.toml
 RUN --mount=type=cache,id=blade-agent-uv-cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-install-workspace
 
+COPY coding_templates ./coding_templates
 COPY core ./core
 COPY host ./host
 COPY server ./server
@@ -141,6 +142,7 @@ RUN sed -i 's/^Components: main$/Components: main contrib/' /etc/apt/sources.lis
 COPY --from=python-final /app /app
 COPY --from=web-build /app/web/apps/web/dist /app/web/apps/web/dist
 COPY --from=third-party-build /third-party/.venv /app/third-party/.venv
+COPY --from=docker:27-cli /usr/local/bin/docker /usr/local/bin/docker
 
 # 将 third-party venv 的 site-packages 链入主 venv，使 skill 依赖（sympy 等）全局可用
 RUN MAIN_SP=$(.venv/bin/python -c "import site; print(site.getsitepackages()[0])") && \
