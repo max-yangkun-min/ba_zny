@@ -12,16 +12,6 @@ import { Code2, ExternalLink, Loader2, Plus, Square, Trash2, Triangle } from "lu
 import { useState } from "react"
 import { toast } from "sonner"
 
-function formatDateTime(value: string) {
-  return new Intl.DateTimeFormat("zh-CN", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(new Date(value))
-}
-
 const CODING_TEMPLATES: { id: string; label: string }[] = [
   { id: "basic-app", label: "基本应用" },
 ]
@@ -56,18 +46,19 @@ function CreateModal({ onClose, onCreated }: CreateModalProps) {
         <h2 className="mb-4 text-base font-semibold text-[hsl(var(--foreground))]">新建 Vibe Coding 项目</h2>
         <form onSubmit={handleSubmit} className="flex flex-col gap-4">
           <div className="flex flex-col gap-1.5">
-            <label className="text-sm text-[hsl(var(--muted-foreground))]">项目名称</label>
+            <label htmlFor="project-name" className="text-sm text-[hsl(var(--muted-foreground))]">项目名称</label>
             <input
+              id="project-name"
               className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-3 py-2 text-sm text-[hsl(var(--foreground))] outline-none focus:ring-1 focus:ring-[hsl(var(--ring))]"
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="我的项目"
-              autoFocus
             />
           </div>
           <div className="flex flex-col gap-1.5">
-            <label className="text-sm text-[hsl(var(--muted-foreground))]">编码模版</label>
+            <label htmlFor="coding-template" className="text-sm text-[hsl(var(--muted-foreground))]">编码模版</label>
             <select
+              id="coding-template"
               className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-3 py-2 text-sm text-[hsl(var(--foreground))] outline-none focus:ring-1 focus:ring-[hsl(var(--ring))]"
               value={template}
               onChange={(e) => setTemplate(e.target.value)}

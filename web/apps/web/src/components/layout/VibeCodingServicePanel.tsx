@@ -217,7 +217,8 @@ function LogPanel({ sessionId, onClose }: LogPanelProps) {
     }
   }, [sessionId])
 
-  // 自动滚动到底部
+  // 自动滚动到底部（lines 变化时触发）
+  // biome-ignore lint/correctness/useExhaustiveDependencies: lines change is the trigger for scrolling
   useEffect(() => {
     const el = logRef.current
     if (el) el.scrollTop = el.scrollHeight
@@ -256,7 +257,6 @@ function LogPanel({ sessionId, onClose }: LogPanelProps) {
           <span className="text-[hsl(var(--muted-foreground))]">等待日志输出...</span>
         ) : (
           lines.map((line, i) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: log lines are append-only
             <div key={i} className="whitespace-pre-wrap break-all">
               {line}
             </div>
