@@ -31,6 +31,7 @@ from .routes import (
     skill_data,
     skills,
     swagger,
+    vide_coding,
 )
 from .socketio_handlers import register_handlers
 
@@ -218,6 +219,7 @@ def create_app(
     app.include_router(licenses.router)
     app.include_router(swagger.router)
     app.include_router(frontend_config.router)
+    app.include_router(vide_coding.router)
 
     app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 

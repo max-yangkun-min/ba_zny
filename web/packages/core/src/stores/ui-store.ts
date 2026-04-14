@@ -50,7 +50,7 @@ export interface PreviewTarget {
   oldContent?: string
 }
 
-export type ActiveRightTab = "situation" | "preview" | "skill-test"
+export type ActiveRightTab = "situation" | "preview" | "skill-test" | "vibe-service" | "vibe-preview"
 
 interface UiState {
   leftPanelSize: number

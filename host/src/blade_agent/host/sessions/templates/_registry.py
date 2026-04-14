@@ -5,6 +5,7 @@ from __future__ import annotations
 from ._types import SessionTemplate, TemplateId
 from .default import DEFAULT_TEMPLATE
 from .skill_editor import SKILL_EDITOR_TEMPLATE
+from .vibe_coding import VIBE_CODING_TEMPLATE
 
 LEGACY_ENTRY_TYPE_TO_TEMPLATE_ID: dict[str, TemplateId] = {
     "chat:default": TemplateId.DEFAULT,
@@ -31,6 +32,7 @@ _DEPRECATED_TO_CANONICAL: dict[str, TemplateId] = {
 _REGISTERED_TEMPLATES: tuple[SessionTemplate, ...] = (
     DEFAULT_TEMPLATE,
     SKILL_EDITOR_TEMPLATE,
+    VIBE_CODING_TEMPLATE,
 )
 
 TEMPLATES: dict[TemplateId, SessionTemplate] = {

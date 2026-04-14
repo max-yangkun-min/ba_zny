@@ -8,6 +8,7 @@ export type SessionStatus = typeof SessionStatus.infer
 export type TemplateId =
   | "default"
   | "skill_editor"
+  | "vibe_coding"
 
 export type SkillEditorTemplateId = "skill_editor"
 

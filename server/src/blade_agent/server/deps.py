@@ -8,6 +8,7 @@ from pathlib import Path
 from fastapi import HTTPException, Request
 
 from blade_agent.host import Engine, EngineConfig
+from blade_agent.host.vibe_coding import VibeCodingConfigStore
 
 from .auth import AuthenticatedUser, UserDB, resolve_authenticated_user
 from .oauth.consumer.providers import register_providers
@@ -16,16 +17,19 @@ from .oauth.consumer.providers import register_providers
 
 _engine: Engine | None = None
 _user_db: UserDB | None = None
+_vibe_coding_store: VibeCodingConfigStore | None = None
 _background_sessions: dict[str, asyncio.Task] = {}
 
 
 def init_deps(workspace: Path, skills_path: Path) -> None:
     """Initialize singletons. Called once by the app factory."""
-    global _engine, _user_db
+    global _engine, _user_db, _vibe_coding_store
     config = EngineConfig()
     _engine = Engine(skills_path=skills_path, workspace_path=workspace, config=config)
     # Share the same SQLite connection as SessionIndex to avoid lock contention
-    _user_db = UserDB(workspace / ".sessions.db", conn=_engine.session_manager.index._conn)
+    shared_conn = _engine.session_manager.index._conn
+    _user_db = UserDB(workspace / ".sessions.db", conn=shared_conn)
+    _vibe_coding_store = VibeCodingConfigStore(workspace / ".sessions.db", conn=shared_conn)
     register_providers()
 
 
@@ -37,6 +41,11 @@ def get_engine() -> Engine:
 def get_user_db() -> UserDB:
     assert _user_db is not None, "UserDB not initialized"
     return _user_db
+
+
+def get_vibe_coding_store() -> VibeCodingConfigStore:
+    assert _vibe_coding_store is not None, "VibeCodingConfigStore not initialized"
+    return _vibe_coding_store
 
 
 def get_background_sessions() -> dict[str, asyncio.Task]:

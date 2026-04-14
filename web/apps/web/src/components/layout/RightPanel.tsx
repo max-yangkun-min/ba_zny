@@ -25,6 +25,14 @@ function lazyNamed<TName extends string>(
 const PlanVisualization = lazyNamed(() => import("@agent/core/plan"), "PlanVisualization")
 const PreviewPanel = lazyNamed(() => import("../preview/PreviewPanel"), "PreviewPanel")
 const SkillTestPanel = lazyNamed(() => import("./SkillTestPanel"), "SkillTestPanel")
+const VibeCodingServicePanel = lazyNamed(
+  () => import("./VibeCodingServicePanel"),
+  "VibeCodingServicePanel",
+)
+const VibeCodingPreviewPanel = lazyNamed(
+  () => import("./VibeCodingPreviewPanel"),
+  "VibeCodingPreviewPanel",
+)
 
 function TabBar({
   tabs,
@@ -58,6 +66,11 @@ function TabBar({
 
 export function RightPanel() {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
+  const templateId = useSessionStore(
+    (state) => state.sessions.find((s) => s.id === activeSessionId)?.template_id,
+  )
+  const isVibeCoding = templateId === "vibe_coding"
+
   const tab = useUiStore((state) => state.activeRightTab)
   const setTab = useUiStore((state) => state.setActiveRightTab)
   const artifacts = useUiStore((state) => state.artifacts)
@@ -86,13 +99,19 @@ export function RightPanel() {
     if (hasPlan) result.push(["situation", "规划"])
     result.push(["preview", "预览"])
     if (hasSkillTest) result.push(["skill-test", "测试 SKILL"])
+    if (isVibeCoding) {
+      result.push(["vibe-service", "服务管理"])
+      result.push(["vibe-preview", "测试预览"])
+    }
     return result
-  }, [hasPlan, hasSkillTest])
+  }, [hasPlan, hasSkillTest, isVibeCoding])
 
-  // If current tab is "situation" but no plan, fall back to "preview"
-  // If current tab is "skill-test" but no skill test file, fall back to "preview"
-  const effectiveTab =
-    tab === "situation" && !hasPlan ? "preview" : tab === "skill-test" && !hasSkillTest ? "preview" : tab
+  // Fall back to "preview" if current tab is no longer valid
+  const effectiveTab = useMemo(() => {
+    const validTabs = tabs.map(([id]) => id)
+    if (validTabs.includes(tab)) return tab
+    return "preview" as ActiveRightTab
+  }, [tab, tabs])
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-[hsl(var(--background))]">
@@ -105,6 +124,14 @@ export function RightPanel() {
         ) : effectiveTab === "skill-test" ? (
           <Suspense fallback={<PanelLoading label="加载测试面板中..." />}>
             <SkillTestPanel />
+          </Suspense>
+        ) : effectiveTab === "vibe-service" && activeSessionId ? (
+          <Suspense fallback={<PanelLoading label="加载服务管理中..." />}>
+            <VibeCodingServicePanel sessionId={activeSessionId} />
+          </Suspense>
+        ) : effectiveTab === "vibe-preview" && activeSessionId ? (
+          <Suspense fallback={<PanelLoading label="加载测试预览中..." />}>
+            <VibeCodingPreviewPanel sessionId={activeSessionId} />
           </Suspense>
         ) : activeSessionId ? (
           <PlanPanel sessionId={activeSessionId} />

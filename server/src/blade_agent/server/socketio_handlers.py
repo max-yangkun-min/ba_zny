@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from pathlib import Path
 from typing import Any
 
 import socketio
@@ -12,12 +13,23 @@ import socketio
 from blade_agent.host.sessions import ModeId
 from blade_agent.server.auth import resolve_authenticated_user
 from blade_agent.server.bridge import SocketBridge, shared_viewer_room
-from blade_agent.server.deps import get_background_sessions, get_engine, get_user_db
+from blade_agent.server.deps import get_background_sessions, get_engine, get_user_db, get_vibe_coding_store
 from blade_agent.host import ProjectionBuilder
 
 log = logging.getLogger(__name__)
 
 _SESSION_ID_RE = re.compile(r"^[a-z0-9-]{8,64}$")
+
+# sid -> asyncio.Task for running log streams
+_log_tasks: dict[str, asyncio.Task] = {}
+
+_COMPOSE_FILE = ".vibe_coding.docker-compose.yaml"
+
+
+def _stop_log_task(sid: str) -> None:
+    task = _log_tasks.pop(sid, None)
+    if task and not task.done():
+        task.cancel()
 
 
 def register_handlers(sio: socketio.AsyncServer) -> None:
@@ -32,9 +44,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         token = auth["token"]
         if not isinstance(token, str) or not token.strip():
             return False
-        auth_user = await asyncio.to_thread(
-            resolve_authenticated_user, token, get_user_db()
-        )
+        auth_user = await asyncio.to_thread(resolve_authenticated_user, token, get_user_db())
         if auth_user is None:
             return False
         await sio.save_session(
@@ -45,7 +55,8 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
     @sio.event
     async def disconnect(sid: str) -> None:
-        pass  # background sessions keep running
+        # Clean up any running log stream for this connection
+        _stop_log_task(sid)
 
     async def _resolve_session_access_level(sid: str, session_id: str) -> str | None:
         if not isinstance(session_id, str) or not _SESSION_ID_RE.fullmatch(session_id):
@@ -81,9 +92,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             return
         access_level = await _resolve_session_access_level(sid, session_id)
         if access_level is None:
-            await sio.emit(
-                "system:error", {"message": "Access denied for session"}, to=sid
-            )
+            await sio.emit("system:error", {"message": "Access denied for session"}, to=sid)
             return
 
         room = session_id if access_level == "owner" else shared_viewer_room(session_id)
@@ -103,13 +112,9 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         askuser_answer = data.get("askuser_answer")
         mode = data.get("mode")  # optional: "planning" | "executing"
         if not session_id or message in ("", None, []):
-            await sio.emit(
-                "system:error", {"message": "Missing session_id or message"}, to=sid
-            )
+            await sio.emit("system:error", {"message": "Missing session_id or message"}, to=sid)
             return
-        if not isinstance(session_id, str) or not await _require_session_owner(
-            sid, session_id
-        ):
+        if not isinstance(session_id, str) or not await _require_session_owner(sid, session_id):
             await sio.emit("system:error", {"message": "Access denied for session"}, to=sid)
             return
 
@@ -139,9 +144,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             session_id,
             projection_builder=ProjectionBuilder(engine.display_name_for_tool),
             viewer_projection_builder=ProjectionBuilder(engine.display_name_for_tool),
-            is_session_shared=lambda sid: bool(
-                (shared_session := engine.get_session(sid)) and shared_session.shared
-            ),
+            is_session_shared=lambda sid: bool((shared_session := engine.get_session(sid)) and shared_session.shared),
         )
 
         async def _run() -> None:
@@ -195,9 +198,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
     @sio.on("chat:stop")  # type: ignore[misc]
     async def chat_stop(sid: str, data: dict) -> None:
         session_id = data.get("session_id", "")
-        if not isinstance(session_id, str) or not await _require_session_owner(
-            sid, session_id
-        ):
+        if not isinstance(session_id, str) or not await _require_session_owner(sid, session_id):
             await sio.emit("system:error", {"message": "Access denied for session"}, to=sid)
             return
         bg = get_background_sessions()
@@ -205,3 +206,70 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         if task and not task.done():
             engine = get_engine()
             engine.stop(session_id)
+
+    @sio.on("vibe:logs:start")  # type: ignore[misc]
+    async def vibe_logs_start(sid: str, data: dict[str, Any]) -> None:
+        session_id = data.get("session_id", "")
+        if not await _require_session_owner(sid, session_id):
+            await sio.emit("system:error", {"message": "Access denied for session"}, to=sid)
+            return
+
+        store = get_vibe_coding_store()
+        if store.get(session_id) is None:
+            await sio.emit("system:error", {"message": "Not a vibe coding session"}, to=sid)
+            return
+
+        engine = get_engine()
+        session_dir: Path = engine.get_session_sandbox(session_id)
+
+        # Stop any existing log stream for this connection
+        _stop_log_task(sid)
+
+        async def _stream() -> None:
+            cmd = [
+                "docker-compose",
+                "-f",
+                _COMPOSE_FILE,
+                "logs",
+                "-f",
+                "--no-color",
+                "--tail",
+                "200",
+            ]
+            print(cmd, session_dir)
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    *cmd,
+                    cwd=session_dir,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.STDOUT,
+                )
+                assert proc.stdout is not None
+                while True:
+                    line = await proc.stdout.readline()
+                    if not line:
+                        break
+                    await sio.emit(
+                        "vibe:logs:line",
+                        {"session_id": session_id, "line": line.decode("utf-8", errors="replace")},
+                        to=sid,
+                    )
+            except asyncio.CancelledError:
+                pass
+            except Exception as exc:
+                log.warning("vibe log stream error sid=%s: %s", sid, exc)
+            finally:
+                try:
+                    proc.terminate()  # type: ignore[possibly-undefined]
+                    await asyncio.wait_for(proc.wait(), timeout=5)  # type: ignore[possibly-undefined]
+                except Exception:
+                    pass
+                _log_tasks.pop(sid, None)
+                await sio.emit("vibe:logs:end", {"session_id": session_id}, to=sid)
+
+        task = asyncio.create_task(_stream())
+        _log_tasks[sid] = task
+
+    @sio.on("vibe:logs:stop")  # type: ignore[misc]
+    async def vibe_logs_stop(sid: str, data: dict[str, Any]) -> None:
+        _stop_log_task(sid)

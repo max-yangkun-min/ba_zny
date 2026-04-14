@@ -2,6 +2,7 @@ import { cn } from "@/lib/utils"
 import { type SessionInfo, sessionsApi, useAuthStore, useUiStore } from "@agent/core"
 import { useInfiniteQuery } from "@tanstack/react-query"
 import {
+  Factory,
   Loader2,
   LogOut,
   MessageCircle,
@@ -144,6 +145,19 @@ export function HomeSidebar() {
           >
             <WandSparkles size={18} aria-hidden="true" />
             <span>创建技能</span>
+          </Link>
+
+          <Link
+            href="/studio/vibe-coding"
+            className={`flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm transition-colors ${
+              location === "/studio/vibe-coding"
+                ? "bg-sidebar-item-active text-[hsl(var(--foreground))]"
+                : "text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
+            }`}
+            aria-current={location === "/studio/vibe-coding" ? "page" : undefined}
+          >
+            <Factory size={18} aria-hidden="true" />
+            <span>软件工厂</span>
           </Link>
         </div>
       </nav>

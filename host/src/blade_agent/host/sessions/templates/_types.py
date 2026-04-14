@@ -17,6 +17,7 @@ class TemplateId(StrEnum):
     SKILL_EDITOR_IMPORT_DOCUMENT = "skill_editor_import_document"
     SKILL_EDITOR_EXTRACT_HISTORY = "skill_editor_extract_history"
     SKILL_EDITOR_CREATE_SCRATCH = "skill_editor_create_scratch"
+    VIBE_CODING = "vibe_coding"
 
 
 @dataclass(frozen=True, slots=True)
