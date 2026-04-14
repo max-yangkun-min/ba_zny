@@ -61,9 +61,6 @@ on:
 jobs:
   build:
     runs-on: ${{ inputs.runner }}
-    permissions:
-      contents: read
-      packages: write
     outputs:
       digest: ${{ steps.build.outputs.digest }}
       metadata: ${{ steps.build.outputs.metadata }}

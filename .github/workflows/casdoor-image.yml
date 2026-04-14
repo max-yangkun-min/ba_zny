@@ -48,8 +48,91 @@ jobs:
         registry.cn-beijing.aliyuncs.com/bladeai/blade-casdoor:latest
       platforms: linux/amd64,linux/arm64
       push: ${{ github.event_name != 'pull_request' && github.ref_name == 'main' }}
-      cache_from: type=registry,ref=registry.cn-beijing.aliyuncs.com/bladeai/blade-casdoor:buildcache
+      cache_from: ${{ github.event_name != 'pull_request' && github.ref_name == 'main' && 'type=registry,ref=registry.cn-beijing.aliyuncs.com/bladeai/blade-casdoor:buildcache' || '' }}
       cache_to: ${{ github.event_name != 'pull_request' && github.ref_name == 'main' && 'type=registry,ref=registry.cn-beijing.aliyuncs.com/bladeai/blade-casdoor:buildcache,mode=max' || '' }}
     secrets:
       registry_username: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
       registry_password: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
+
+  notify:
+    needs: build
+    if: always() && github.event_name != 'pull_request' && github.ref_name == 'main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Send Feishu notification
+        shell: bash
+        env:
+          FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
+          BUILD_STATUS: ${{ needs.build.result }}
+          IMAGE: registry.cn-beijing.aliyuncs.com/bladeai/blade-casdoor
+          VERSION_TAG: casdoor-${{ github.run_number }}
+          LATEST_TAG: latest
+        run: |
+          if [ -z "${FEISHU_WEBHOOK}" ]; then
+            echo "FEISHU_WEBHOOK is empty, skip notification."
+            exit 0
+          fi
+
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          trigger_time="$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S')"
+          commit_sha="${GITHUB_SHA:0:7}"
+
+          if [ "${BUILD_STATUS}" = "success" ]; then
+            status_text="✅ 构建并推送成功"
+            color="green"
+          elif [ "${BUILD_STATUS}" = "cancelled" ]; then
+            status_text="⚠️ 构建取消"
+            color="yellow"
+          else
+            status_text="❌ 构建或推送失败"
+            color="red"
+          fi
+
+          curl -sfS -X POST "${FEISHU_WEBHOOK}" \
+            -H "Content-Type: application/json" \
+            -d @- <<BODY
+          {
+            "msg_type": "interactive",
+            "card": {
+              "header": {
+                "title": {
+                  "tag": "plain_text",
+                  "content": "【持续交付】blade-casdoor ${status_text}"
+                },
+                "template": "${color}"
+              },
+              "elements": [
+                {
+                  "tag": "div",
+                  "fields": [
+                    { "is_short": true, "text": { "tag": "lark_md", "content": "**提交：**${commit_sha}" } },
+                    { "is_short": true, "text": { "tag": "lark_md", "content": "**触发人：**${GITHUB_ACTOR}" } },
+                    { "is_short": true, "text": { "tag": "lark_md", "content": "**平台：**linux/amd64, linux/arm64" } },
+                    { "is_short": true, "text": { "tag": "lark_md", "content": "**触发时间：**${trigger_time}" } }
+                  ]
+                },
+                {
+                  "tag": "div",
+                  "text": {
+                    "tag": "lark_md",
+                    "content": "🐳 **阿里云镜像**：${IMAGE}:${VERSION_TAG}\n稳定标签：${IMAGE}:${LATEST_TAG}"
+                  }
+                },
+                {
+                  "tag": "action",
+                  "actions": [
+                    {
+                      "tag": "button",
+                      "text": { "tag": "plain_text", "content": "查看流水线" },
+                      "url": "${run_url}",
+                      "type": "primary"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+          BODY

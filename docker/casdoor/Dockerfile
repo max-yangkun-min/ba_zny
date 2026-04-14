@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 
-ARG CASDOOR_BASE_IMAGE=ghcr.io/blade-hq/casdoor-offline@sha256:08645a9e2fde6a82c6110e6c7067699380fb6de2e04f7074e8dcef02f150bc82
+ARG CASDOOR_BASE_IMAGE=docker.io/casbin/casdoor@sha256:5d099466bb07c528edeefb064153fff8debf54ee0e055f71da5590edfa046d7e
 
 FROM ${CASDOOR_BASE_IMAGE}
 
@@ -10,7 +10,7 @@ LABEL org.opencontainers.image.title="blade-casdoor" \
 
 # 说明：
 # 1. casdoor/brand/index.html 中引用的 bundle 文件名与基础镜像强绑定；
-# 2. 升级基础镜像时，需要先从新镜像重新生成 brand/index.html，再更新上面的 digest。
+# 2. 升级基础镜像时，需要先确认新镜像里的前端 bundle 名，再重新生成 brand/index.html 并更新上面的 digest。
 COPY casdoor/brand /web/build/brand
 COPY casdoor/brand/index.html /web/build/index.html
 COPY casdoor/brand/img/casdoor-logo_1185x256.png /web/build/img/casdoor-logo_1185x256.png
