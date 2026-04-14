@@ -1,7 +1,8 @@
-import { BarChart3, FileSearch, FileText, Plus, Search } from "lucide-react"
+import { BarChart3, Code2, FileSearch, FileText, Plus, Search } from "lucide-react"
 
 interface QuickScenarioCardsProps {
   onSelectScenario: (prompt: string) => void
+  onSelectAppDev: () => void
 }
 
 const SCENARIOS = [
@@ -42,7 +43,7 @@ const SCENARIOS = [
   },
 ] as const
 
-export function QuickScenarioCards({ onSelectScenario }: QuickScenarioCardsProps) {
+export function QuickScenarioCards({ onSelectScenario, onSelectAppDev }: QuickScenarioCardsProps) {
   return (
     <div className="flex w-full flex-wrap items-center justify-center gap-2.5">
       {SCENARIOS.map(({ icon: Icon, iconColor, label, labelColor, prompt }) => (
@@ -58,6 +59,14 @@ export function QuickScenarioCards({ onSelectScenario }: QuickScenarioCardsProps
           </span>
         </button>
       ))}
+      <button
+        type="button"
+        onClick={onSelectAppDev}
+        className="flex items-center gap-2 rounded-[20px] border border-[hsl(var(--border))] px-4 py-2 transition-colors hover:bg-[hsl(var(--accent))]"
+      >
+        <Code2 size={16} color="#06B6D4" aria-hidden="true" />
+        <span className="text-[13px] font-medium text-[hsl(var(--muted-foreground))]">应用开发</span>
+      </button>
     </div>
   )
 }

@@ -16,7 +16,7 @@ import {
   type SuggestionProps,
   exitSuggestion,
 } from "@tiptap/suggestion"
-import { ArrowUp, Lightbulb, Paperclip, Sparkles, X } from "lucide-react"
+import { ArrowUp, Code2, Lightbulb, Paperclip, Sparkles, X } from "lucide-react"
 import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
 
@@ -25,9 +25,12 @@ interface HomeInputProps {
     text: string,
     attachments: HomeAttachment[],
     isPlanningMode: boolean,
+    isAppDevMode: boolean,
   ) => Promise<void> | void
   value?: string
   onValueChange?: (text: string) => void
+  isAppDevMode?: boolean
+  onClearAppDevMode?: () => void
 }
 
 const FILE_SIZE_LIMIT_BYTES = 20 * 1024 * 1024
@@ -175,7 +178,7 @@ function isKeyboardComposing(event: KeyboardEvent) {
   return event.isComposing || (event as KeyboardEvent & { keyCode?: number }).keyCode === 229
 }
 
-export function HomeInput({ onSend, value, onValueChange }: HomeInputProps) {
+export function HomeInput({ onSend, value, onValueChange, isAppDevMode = false, onClearAppDevMode }: HomeInputProps) {
   const [uncontrolledValue, setUncontrolledValue] = useState("")
   const [attachments, setAttachments] = useState<HomeAttachment[]>([])
   const [isPlanningMode, setIsPlanningMode] = useState(false)
@@ -434,7 +437,7 @@ export function HomeInput({ onSend, value, onValueChange }: HomeInputProps) {
 
     setIsSubmitting(true)
     try {
-      await onSend(text, attachments, isPlanningMode)
+      await onSend(text, attachments, isPlanningMode, isAppDevMode)
       if (text) {
         inputHistory.addEntry(text)
       }
@@ -520,6 +523,21 @@ export function HomeInput({ onSend, value, onValueChange }: HomeInputProps) {
               <Lightbulb size={14} className="text-[#F97316]" aria-hidden="true" />
               <span>规划模式</span>
             </button>
+
+            {isAppDevMode && (
+              <div className="flex items-center gap-1 rounded-lg bg-[#06B6D4]/10 px-2.5 py-[5px] text-xs font-medium text-[#06B6D4]">
+                <Code2 size={13} aria-hidden="true" />
+                <span>应用开发</span>
+                <button
+                  type="button"
+                  onClick={onClearAppDevMode}
+                  className="ml-0.5 rounded transition-colors hover:text-[#0891b2]"
+                  aria-label="取消应用开发模式"
+                >
+                  <X size={11} />
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="flex items-center gap-2">

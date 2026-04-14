@@ -1,4 +1,5 @@
 import { buildMessageContent, getSocket, uploadFiles, useSessionStore } from "@agent/core"
+import { createVibeCodingSession } from "@agent/core/api/vibe-coding"
 import { useEffect } from "react"
 import { useLocation } from "wouter"
 import { HomeContent } from "../components/home/HomeContent"
@@ -8,6 +9,7 @@ import { HomeSidebar } from "../components/home/HomeSidebar"
 export function HomePage() {
   const clearActiveSession = useSessionStore((state) => state.clearActiveSession)
   const createSession = useSessionStore((state) => state.createSession)
+  const registerCreatedSession = useSessionStore((state) => state.registerCreatedSession)
   const updateSessionIntent = useSessionStore((state) => state.updateSessionIntent)
   const setMode = useSessionStore((state) => state.setMode)
   const [, navigate] = useLocation()
@@ -20,13 +22,27 @@ export function HomePage() {
     text: string,
     attachments: HomeAttachment[],
     isPlanningMode: boolean,
+    isAppDevMode: boolean,
   ) => {
     const rawIntent = text.trim() || "新会话"
     const intent = Array.from(rawIntent).slice(0, 20).join("")
     const mode = isPlanningMode ? "planning" : "executing"
 
     try {
-      const sessionId = await createSession(intent)
+      let sessionId: string
+
+      if (isAppDevMode) {
+        const result = await createVibeCodingSession({ name: intent, coding_template: "basic-app" })
+        sessionId = result.session_id
+        const now = new Date().toISOString()
+        registerCreatedSession(
+          { id: sessionId, intent, status: "created", created_at: now, updated_at: now, template_id: "vibe_coding" },
+          mode,
+        )
+      } else {
+        sessionId = await createSession(intent)
+      }
+
       let uploadedFilePaths = new Map<string, string>()
 
       if (attachments.length > 0) {
@@ -53,8 +69,9 @@ export function HomePage() {
         )
       }
 
+      const finalText = isAppDevMode ? `基于当前项目开发应用：${text}` : text
       const message = buildMessageContent(
-        text,
+        finalText,
         attachments.map((attachment) => ({
           kind: "file" as const,
           name: attachment.name,
