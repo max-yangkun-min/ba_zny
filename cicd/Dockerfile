@@ -143,6 +143,7 @@ COPY --from=python-final /app /app
 COPY --from=web-build /app/web/apps/web/dist /app/web/apps/web/dist
 COPY --from=third-party-build /third-party/.venv /app/third-party/.venv
 COPY --from=docker:27-cli /usr/local/bin/docker /usr/local/bin/docker
+COPY --from=docker:27-cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
 
 # 将 third-party venv 的 site-packages 链入主 venv，使 skill 依赖（sympy 等）全局可用
 RUN MAIN_SP=$(.venv/bin/python -c "import site; print(site.getsitepackages()[0])") && \

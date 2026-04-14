@@ -224,11 +224,14 @@ def create_vibe_coding_session(
     except RuntimeError as exc:
         raise HTTPException(503, str(exc)) from exc
 
+    volume_prefix = "."
+    if _settings().volume_prefix != ".":
+        volume_prefix = _settings().volume_prefix + "/" + session_id
     compose_content = _DOCKER_COMPOSE_TEMPLATE.format(
         session_id=session_id,
         coding_template=body.coding_template,
         test_port=config.test_port,
-        volume_prefix=_settings().volume_prefix,
+        volume_prefix=volume_prefix,
     )
     compose_path = session_dir / ".vibe_coding.docker-compose.yaml"
     compose_path.write_text(compose_content, encoding="utf-8")
