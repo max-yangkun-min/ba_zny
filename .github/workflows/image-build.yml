@@ -205,6 +205,9 @@ jobs:
       - mirror-to-aliyun
     runs-on: ubuntu-latest
     if: always()
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -215,6 +218,7 @@ jobs:
         env:
           BUILD_STATUS: ${{ needs.build-and-publish.result }}
           MIRROR_STATUS: ${{ needs.mirror-to-aliyun.result }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ghcr_image="${{ needs.build-and-publish.outputs.ghcr_image }}"
           aliyun_image="${{ needs.build-and-publish.outputs.aliyun_image }}"
@@ -227,18 +231,8 @@ jobs:
           # 生成 release 变更列表
           changelog_json=""
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-            current_tag="${GITHUB_REF_NAME}"
-            prev_tag=$(git tag --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+' | grep -Fxv "${current_tag}" | head -1)
-
-            if [ -n "$prev_tag" ]; then
-              changelog_title="📋 **更新内容** (${prev_tag} → ${current_tag})"
-              raw_log=$(git log --pretty=format:"• %s" "${prev_tag}..${current_tag}" --no-merges | head -30)
-            else
-              changelog_title="📋 **更新内容**"
-              raw_log=$(git log --pretty=format:"• %s" "${current_tag}" --no-merges -20)
-            fi
-
-            changelog_escaped=$(printf '%s\n%s' "$changelog_title" "$raw_log" | python3 -c "import sys,json;print(json.dumps(sys.stdin.read().rstrip('\n'))[1:-1])")
+            raw_changelog=$(bash cicd/release_changelog.sh "${GITHUB_REF_NAME}")
+            changelog_escaped=$(printf '%s' "$raw_changelog" | python3 -c "import sys,json;print(json.dumps(sys.stdin.read().rstrip('\n'))[1:-1])")
             changelog_json=",{\"tag\":\"hr\"},{\"tag\":\"div\",\"text\":{\"tag\":\"lark_md\",\"content\":\"${changelog_escaped}\"}}"
           fi
 
