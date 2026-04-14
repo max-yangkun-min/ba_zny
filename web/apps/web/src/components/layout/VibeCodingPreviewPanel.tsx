@@ -1,4 +1,4 @@
-import { getVibeCodingSessionStatus } from "@agent/core/api/vibe-coding"
+import { getVibeCodingSessionStatus, probeVibeCodingService } from "@agent/core/api/vibe-coding"
 import { useQuery } from "@tanstack/react-query"
 import {
   ExternalLink,
@@ -42,7 +42,7 @@ export function VibeCodingPreviewPanel({ sessionId }: VibeCodingPreviewPanelProp
   }
 
   const baseUrl = `http://${window.location.hostname}:${port}`
-  return <PreviewBrowser baseUrl={baseUrl} />
+  return <PreviewBrowser sessionId={sessionId} baseUrl={baseUrl} />
 }
 
 // ── 未就绪占位 ────────────────────────────────────────────────
@@ -65,7 +65,7 @@ function NotReady({ reason }: { reason: string }) {
 
 type Viewport = "desktop" | "mobile"
 
-function PreviewBrowser({ baseUrl }: { baseUrl: string }) {
+function PreviewBrowser({ sessionId, baseUrl }: { sessionId: string; baseUrl: string }) {
   const [viewport, setViewport] = useState<Viewport>("desktop")
   const [iframeUrl, setIframeUrl] = useState(baseUrl)
   // 地址栏只显示 path 部分，不含 origin
@@ -74,20 +74,14 @@ function PreviewBrowser({ baseUrl }: { baseUrl: string }) {
   const [fullscreen, setFullscreen] = useState(false)
   const iframeRef = useRef<HTMLIFrameElement>(null)
 
-  // Probe reachability
-  const { data: reachable, isLoading: probing } = useQuery({
-    queryKey: ["vibe-coding-probe", baseUrl],
-    queryFn: async () => {
-      try {
-        const res = await fetch(baseUrl, { method: "HEAD", signal: AbortSignal.timeout(3000) })
-        return res.ok || res.status < 500
-      } catch {
-        return false
-      }
-    },
+  // 服务端代理探测，避免浏览器 CORS 限制
+  const { data: probeResult, isLoading: probing } = useQuery({
+    queryKey: ["vibe-coding-probe", sessionId],
+    queryFn: () => probeVibeCodingService(sessionId),
     refetchInterval: 5_000,
     retry: false,
   })
+  const reachable = probeResult?.reachable
 
   function navigate(path: string) {
     const normalizedPath = path.trim().startsWith("/") ? path.trim() : `/${path.trim()}`

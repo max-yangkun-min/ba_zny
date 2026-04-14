@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+import urllib.request
 import zipfile
 from functools import cache
 from pathlib import Path
@@ -290,6 +291,26 @@ def stop_session_service(session_id: str, user_id: str = Depends(get_current_use
     if result["returncode"] != 0:
         raise HTTPException(500, result["stderr"] or "docker-compose down failed")
     return {"ok": True, "details": result["stdout"]}
+
+
+# -- 预览服务可达性探测（服务端代理，避免浏览器 CORS 限制）--
+
+
+@router.get("/sessions/{session_id}/probe")
+def probe_session_service(session_id: str, user_id: str = Depends(get_current_user_id)):
+    session_dir = _require_owned_vibe_session(session_id, user_id)  # noqa: F841
+    store = get_vibe_coding_store()
+    config = store.get(session_id)
+    if config is None or not config.test_port:
+        return {"reachable": False}
+    url = f"http://127.0.0.1:{config.test_port}/"
+    try:
+        req = urllib.request.Request(url, method="HEAD")
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            reachable = resp.status < 500
+    except Exception:
+        reachable = False
+    return {"reachable": reachable}
 
 
 # -- 删除 session --
