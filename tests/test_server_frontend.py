@@ -28,7 +28,10 @@ def test_frontend_config_crud_persists(tmp_path: Path, monkeypatch) -> None:
     missing = client.get("/frontend_config/settings.json")
     assert missing.status_code == 404
 
-    payload = {"backendUrl": "https://api.example.com"}
+    payload = {
+        "backendUrl": "https://api.example.com",
+        "browserUrl": "https://example.com/dashboard",
+    }
     created = client.put("/frontend_config/settings.json", content=json.dumps(payload))
     assert created.status_code == 201
 

@@ -1,4 +1,3 @@
-import { useConfigStore } from "@/stores/config-store"
 import {
   useAuthStore,
   useConnectionStore,
@@ -6,10 +5,11 @@ import {
   useUiStore,
   copyToClipboard,
 } from "@agent/core"
-import { Check, Copy, Lightbulb, LogOut, Moon, PenTool, Settings, Share2, Sun, X } from "lucide-react"
+import { Check, Copy, Lightbulb, LogOut, PenTool, Share2 } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
 import { Link } from "wouter"
+import { HeaderActions } from "./HeaderActions"
 
 function getConnectionMeta(
   status: "connecting" | "connected" | "disconnected",
@@ -53,14 +53,7 @@ export function GlobalHeader() {
   const user = useAuthStore((state) => state.user)
   const logout = useAuthStore((state) => state.logout)
   const toggleSharing = useSessionStore((state) => state.toggleSharing)
-  const backendUrl = useConfigStore((state) => state.backendUrl)
-  const setBackendUrl = useConfigStore((state) => state.setBackendUrl)
-  const configLoading = useConfigStore((state) => state.loading)
-  const [settingsOpen, setSettingsOpen] = useState(false)
-  const [backendUrlDraft, setBackendUrlDraft] = useState("")
-  const [isSavingBackendUrl, setIsSavingBackendUrl] = useState(false)
   const theme = useUiStore((state) => state.theme)
-  const setTheme = useUiStore((state) => state.setTheme)
   const [copied, setCopied] = useState(false)
   const [handledReconnectAt, setHandledReconnectAt] = useState<number | null>(
     () => useConnectionStore.getState().lastConnectedAt,
@@ -82,12 +75,6 @@ export function GlobalHeader() {
     reconnectAttempt,
     hasEverConnected,
   )
-
-  useEffect(() => {
-    if (settingsOpen) {
-      setBackendUrlDraft(backendUrl)
-    }
-  }, [settingsOpen, backendUrl])
 
   useEffect(() => {
     if (previousShareScopeRef.current === shareScope) {
@@ -124,16 +111,6 @@ export function GlobalHeader() {
     connectionStatus,
     handledReconnectAt,
   ])
-
-  const handleSaveBackendUrl = async () => {
-    setIsSavingBackendUrl(true)
-    try {
-      await setBackendUrl(backendUrlDraft.trim())
-      setSettingsOpen(false)
-    } finally {
-      setIsSavingBackendUrl(false)
-    }
-  }
 
   const handleCopyLink = async () => {
     if (!activeSessionId) return
@@ -220,14 +197,7 @@ export function GlobalHeader() {
           <span className="font-mono text-[11px] text-[hsl(var(--foreground))]">
             {user?.username || "未登录"}
           </span>
-          <button
-            type="button"
-            onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
-            className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-            title={theme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
-          >
-            {theme === "dark" ? <Sun size={12} /> : <Moon size={12} />}
-          </button>
+          <HeaderActions />
           <Link
             href="/studio/skills"
             className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
@@ -243,104 +213,8 @@ export function GlobalHeader() {
             <LogOut size={12} />
             退出
           </button>
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-          >
-            <Settings size={12} />
-            设置
-          </button>
         </div>
       </header>
-
-      {settingsOpen && (
-        // biome-ignore lint/a11y/useKeyWithClickEvents: backdrop overlay, not interactive
-        <div
-          className="fixed inset-0 z-50 flex items-start justify-end bg-black/40 p-4"
-          onClick={() => {
-            if (!isSavingBackendUrl) {
-              setSettingsOpen(false)
-            }
-          }}
-        >
-          {/* biome-ignore lint/a11y/useKeyWithClickEvents: stop propagation on modal container */}
-          <div
-            className="mt-10 w-full max-w-sm rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-2xl"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-4 py-3">
-              <div>
-                <div className="font-mono text-sm font-semibold text-[hsl(var(--foreground))]">
-                  配置
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSettingsOpen(false)}
-                className="rounded-md p-1.5 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-                aria-label="关闭设置弹窗"
-              >
-                <X size={14} />
-              </button>
-            </div>
-
-            <div className="space-y-3 px-4 py-4">
-              <div className="space-y-2">
-                <label
-                  htmlFor="backend-url-input"
-                  className="block text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]"
-                >
-                  后端 URL
-                </label>
-                <input
-                  id="backend-url-input"
-                  type="url"
-                  autoComplete="off"
-                  spellCheck={false}
-                  value={backendUrlDraft}
-                  onChange={(event) => setBackendUrlDraft(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") {
-                      event.preventDefault()
-                      void handleSaveBackendUrl()
-                    }
-                    if (event.key === "Escape" && !isSavingBackendUrl) {
-                      event.preventDefault()
-                      setSettingsOpen(false)
-                    }
-                  }}
-                  placeholder="http://localhost:8927"
-                  disabled={configLoading || isSavingBackendUrl}
-                  className="w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2 text-sm text-[hsl(var(--foreground))] outline-none transition-colors focus:border-[hsl(var(--ring))] focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))] focus-visible:ring-offset-2 focus-visible:ring-offset-[hsl(var(--background))]"
-                />
-                <div className="text-xs text-[hsl(var(--muted-foreground))]">
-                  留空时使用当前站点地址
-                </div>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 border-t border-[hsl(var(--border))] px-4 py-3">
-              <button
-                type="button"
-                onClick={() => setSettingsOpen(false)}
-                disabled={isSavingBackendUrl}
-                className="rounded-md px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleSaveBackendUrl()}
-                disabled={configLoading || isSavingBackendUrl}
-                className="rounded-md bg-[hsl(var(--primary))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--primary-foreground))] transition-colors hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                保存
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </>
   )
 }

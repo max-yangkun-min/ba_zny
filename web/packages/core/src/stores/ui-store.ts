@@ -52,6 +52,11 @@ export interface PreviewTarget {
 
 export type ActiveRightTab = "situation" | "preview" | "skill-test" | "vibe-service" | "vibe-preview"
 
+interface UpsertArtifactOptions {
+  reveal?: boolean
+  activate?: boolean
+}
+
 interface UiState {
   leftPanelSize: number
   rightPanelSize: number
@@ -70,17 +75,67 @@ interface UiState {
   toggleLeftPanel: () => void
   toggleRightPanel: () => void
   setActiveRightTab: (tab: ActiveRightTab) => void
-  /** Add or update an artifact tab (matched by title). Opens the panel automatically. */
+  /** Add or update an artifact tab (matched by key/title). Opens the panel automatically. */
   pushArtifact: (target: PreviewTarget) => void
+  /** Add or update an artifact tab with optional reveal/activate control. */
+  upsertArtifact: (target: PreviewTarget, options?: UpsertArtifactOptions) => void
   /** Switch to a tab by index */
   setActiveArtifact: (index: number) => void
   /** Close a tab by index */
   closeArtifact: (index: number) => void
+  /** Close a tab by stable key if it exists. */
+  removeArtifactByKey: (key: string) => void
   /** Close all tabs and collapse panel */
   clearArtifacts: () => void
   /** Legacy single-target setter for backwards compat */
   setPreviewTarget: (target: PreviewTarget | null) => void
   setTheme: (theme: ThemeValue) => void
+}
+
+function removeArtifactAtIndex(state: UiState, index: number) {
+  const next = state.artifacts.filter((_: PreviewTarget, i: number) => i !== index)
+  let nextActive = state.activeArtifactIndex
+
+  if (next.length === 0) {
+    return { artifacts: [], activeArtifactIndex: -1, rightPanelCollapsed: true }
+  }
+
+  if (index < nextActive) {
+    nextActive -= 1
+  } else if (index === nextActive) {
+    nextActive = Math.min(index, next.length - 1)
+  }
+
+  return { artifacts: next, activeArtifactIndex: nextActive }
+}
+
+function upsertArtifactState(state: UiState, target: PreviewTarget, options?: UpsertArtifactOptions) {
+  const reveal = options?.reveal ?? true
+  const activate = options?.activate ?? true
+  const targetKey = target.key ?? target.title
+  const applyUiState = (partial: {
+    artifacts: PreviewTarget[]
+    activeArtifactIndex?: number
+  }) => ({
+    ...partial,
+    ...(reveal ? { rightPanelCollapsed: false, activeRightTab: "preview" as const } : {}),
+  })
+
+  const existing = state.artifacts.findIndex((artifact) => targetKey && (artifact.key ?? artifact.title) === targetKey)
+  if (existing >= 0) {
+    const updated = [...state.artifacts]
+    updated[existing] = target
+    return applyUiState({
+      artifacts: updated,
+      activeArtifactIndex: activate ? existing : state.activeArtifactIndex,
+    })
+  }
+
+  const next = [...state.artifacts, target]
+  return applyUiState({
+    artifacts: next,
+    activeArtifactIndex: activate ? next.length - 1 : state.activeArtifactIndex >= 0 ? state.activeArtifactIndex : 0,
+  })
 }
 
 export const useUiStore = create<UiState>()((set) => ({
@@ -100,43 +155,19 @@ export const useUiStore = create<UiState>()((set) => ({
   toggleRightPanel: () => set((s) => ({ rightPanelCollapsed: !s.rightPanelCollapsed })),
   setActiveRightTab: (tab) => set({ activeRightTab: tab }),
 
-  pushArtifact: (target) =>
-    set((s) => {
-      const targetKey = target.key ?? target.title
-      const existing = s.artifacts.findIndex((a) => targetKey && (a.key ?? a.title) === targetKey)
-      if (existing >= 0) {
-        // Update existing tab
-        const updated = [...s.artifacts]
-        updated[existing] = target
-        return {
-          artifacts: updated,
-          activeArtifactIndex: existing,
-          rightPanelCollapsed: false,
-          activeRightTab: "preview",
-        }
-      }
-      const next = [...s.artifacts, target]
-      return {
-        artifacts: next,
-        activeArtifactIndex: next.length - 1,
-        rightPanelCollapsed: false,
-        activeRightTab: "preview",
-      }
-    }),
+  pushArtifact: (target) => set((state) => upsertArtifactState(state, target)),
+
+  upsertArtifact: (target, options) => set((state) => upsertArtifactState(state, target, options)),
 
   setActiveArtifact: (index) => set({ activeArtifactIndex: index }),
 
-  closeArtifact: (index) =>
-    set((s) => {
-      const next = s.artifacts.filter((_: PreviewTarget, i: number) => i !== index)
-      let nextActive = s.activeArtifactIndex
-      if (next.length === 0) {
-        return { artifacts: [], activeArtifactIndex: -1, rightPanelCollapsed: true }
-      }
-      if (index <= nextActive) {
-        nextActive = Math.max(0, nextActive - 1)
-      }
-      return { artifacts: next, activeArtifactIndex: nextActive }
+  closeArtifact: (index) => set((state) => removeArtifactAtIndex(state, index)),
+
+  removeArtifactByKey: (key) =>
+    set((state) => {
+      const index = state.artifacts.findIndex((artifact) => (artifact.key ?? artifact.title) === key)
+      if (index < 0) return state
+      return removeArtifactAtIndex(state, index)
     }),
 
   clearArtifacts: () => set({ artifacts: [], activeArtifactIndex: -1 }),

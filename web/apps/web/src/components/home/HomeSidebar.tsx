@@ -7,9 +7,7 @@ import {
   LogOut,
   MessageCircle,
   MessageSquare,
-  Moon,
   Search,
-  Sun,
   WandSparkles,
 } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
@@ -35,7 +33,6 @@ function getSessionLabel(intent: string | null | undefined, sessionId: string) {
 export function HomeSidebar() {
   const user = useAuthStore((state) => state.user)
   const theme = useUiStore((state) => state.theme)
-  const setTheme = useUiStore((state) => state.setTheme)
   const [location, navigate] = useLocation()
   const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null)
   const [searchQuery, setSearchQuery] = useState("")
@@ -101,7 +98,7 @@ export function HomeSidebar() {
 
   return (
     <aside className="flex h-full w-[240px] shrink-0 flex-col border-r border-sidebar-border bg-sidebar-bg px-4 py-5">
-      <div className="flex items-center justify-between pb-4">
+      <div className="flex items-center pb-4">
         <Link href="/chat" className="flex items-center gap-2.5">
           <img
             src={theme === "dark" ? "/images/logo-dark.png" : "/images/logo.png"}
@@ -109,14 +106,6 @@ export function HomeSidebar() {
             className="h-7"
           />
         </Link>
-        <button
-          type="button"
-          onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
-          className="rounded-md p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
-          title={theme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
-        >
-          {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
-        </button>
       </div>
 
       <nav className="border-t border-sidebar-border pt-3">
@@ -281,7 +270,9 @@ export function HomeSidebar() {
               {userInitial}
             </div>
           )}
-          <div className="min-w-0 flex-1 truncate text-[13px] font-medium text-[hsl(var(--foreground))]">{username}</div>
+          <div className="min-w-0 flex-1 truncate text-[13px] font-medium text-[hsl(var(--foreground))]">
+            {username}
+          </div>
           <button
             type="button"
             onClick={() => useAuthStore.getState().logout()}
@@ -292,6 +283,7 @@ export function HomeSidebar() {
           </button>
         </div>
       </div>
+
     </aside>
   )
 }
