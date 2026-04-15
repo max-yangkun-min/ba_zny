@@ -1,0 +1,38 @@
+name: macmini-dockerhub-pull-benchmark
+
+on:
+  workflow_dispatch:
+
+jobs:
+  benchmark:
+    runs-on:
+      - self-hosted
+      - macOS
+      - ARM64
+      - mac-mini-builder
+    steps:
+      - name: Docker version
+        shell: bash
+        run: docker version
+
+      - name: Benchmark Docker Hub pulls
+        shell: bash
+        run: |
+          set -euo pipefail
+          IMAGES=("python:3.12-slim" "node:22-bookworm-slim")
+
+          for image in "${IMAGES[@]}"; do
+            echo "=== IMAGE ${image} ==="
+            docker image rm -f "${image}" >/dev/null 2>&1 || true
+            start=$(python3 -c 'import time; print(time.time())')
+            docker pull "${image}"
+            end=$(python3 -c 'import time; print(time.time())')
+            elapsed=$(python3 - <<INNER
+start=float("${start}")
+end=float("${end}")
+print(f"{end-start:.2f}")
+INNER
+)
+            echo "PULL_SECONDS ${image} ${elapsed}"
+            docker image inspect "${image}" --format 'IMAGE_ID {{.Id}} SIZE {{.Size}}'
+          done
