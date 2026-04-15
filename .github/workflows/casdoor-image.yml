@@ -75,7 +75,5 @@ jobs:
         ${{ needs.prepare.outputs.ghcr_image }}:${{ needs.prepare.outputs.latest_tag }}
       platforms: linux/amd64,linux/arm64
       push: ${{ github.event_name != 'pull_request' && github.ref_name == 'main' }}
-      cache_from: ${{ github.event_name == 'pull_request' && 'type=gha,scope=casdoor-image' || (github.ref_name == 'main' && format('type=registry,ref={0}:buildcache', needs.prepare.outputs.ghcr_image) || '') }}
-      cache_to: ${{ github.event_name == 'pull_request' && 'type=gha,scope=casdoor-image,mode=max' || (github.ref_name == 'main' && format('type=registry,ref={0}:buildcache,mode=max', needs.prepare.outputs.ghcr_image) || '') }}
     secrets:
       registry_password: ${{ secrets.GITHUB_TOKEN }}
