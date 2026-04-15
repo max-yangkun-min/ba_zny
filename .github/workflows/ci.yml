@@ -108,3 +108,30 @@ jobs:
       - name: TypeScript type check
         working-directory: web
         run: pnpm typecheck
+
+  ci:
+    name: ci
+    needs:
+      - changes
+      - validate-python
+      - validate-web
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enforce required CI gate
+        shell: bash
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          PYTHON_RESULT: ${{ needs.validate-python.result }}
+          WEB_RESULT: ${{ needs.validate-web.result }}
+        run: |
+          set -euo pipefail
+
+          for result in "${CHANGES_RESULT}" "${PYTHON_RESULT}" "${WEB_RESULT}"; do
+            if [ "${result}" = "failure" ] || [ "${result}" = "cancelled" ]; then
+              echo "CI gate failed because one dependency ended with ${result}."
+              exit 1
+            fi
+          done
+
+          echo "CI gate passed."
