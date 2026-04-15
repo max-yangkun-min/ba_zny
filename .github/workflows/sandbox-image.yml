@@ -7,14 +7,10 @@ on:
     paths:
       - "docker/sandbox-images/**"
       - ".github/workflows/sandbox-image.yml"
-      - ".github/workflows/_docker-build-publish.yml"
-      - ".github/workflows/_docker-mirror.yml"
   pull_request:
     paths:
       - "docker/sandbox-images/**"
       - ".github/workflows/sandbox-image.yml"
-      - ".github/workflows/_docker-build-publish.yml"
-      - ".github/workflows/_docker-mirror.yml"
   workflow_dispatch:
     inputs:
       type:
@@ -86,7 +82,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-    uses: ./.github/workflows/_docker-build-publish.yml
+    uses: blade-hq/.github/.github/workflows/docker-build-publish.yml@main
     with:
       runner: blacksmith-4vcpu-ubuntu-2404
       context: docker/sandbox-images/${{ matrix.type }}
@@ -102,127 +98,3 @@ jobs:
       cache_to: ${{ github.event_name == 'pull_request' && format('type=gha,scope=sandbox-{0},mode=max', matrix.type) || (github.ref_name == 'main' && format('type=registry,ref=ghcr.io/{0}/blade-sandbox:{1}-buildcache,mode=max', needs.discover.outputs.ghcr_owner, matrix.type) || '') }}
     secrets:
       registry_password: ${{ secrets.GITHUB_TOKEN }}
-
-  mirror-to-aliyun:
-    needs:
-      - discover
-      - build-ghcr
-    if: always() && github.event_name != 'pull_request' && github.ref_name == 'main'
-    strategy:
-      fail-fast: false
-      matrix:
-        type: ${{ fromJson(needs.discover.outputs.types) }}
-    permissions:
-      contents: read
-      packages: read
-    uses: ./.github/workflows/_docker-mirror.yml
-    with:
-      source_registry: ghcr.io
-      source_registry_username: ${{ github.actor }}
-      source_image: ghcr.io/${{ needs.discover.outputs.ghcr_owner }}/blade-sandbox
-      probe_tag: ${{ matrix.type }}-${{ github.run_number }}
-      target_registry: registry.cn-beijing.aliyuncs.com
-      target_image: registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox
-      tags: |
-        ${{ matrix.type }}-${{ github.run_number }}
-        ${{ matrix.type }}-latest
-    secrets:
-      source_registry_password: ${{ secrets.GITHUB_TOKEN }}
-      target_registry_username: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
-      target_registry_password: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
-
-  notify:
-    needs:
-      - discover
-      - build-ghcr
-      - mirror-to-aliyun
-    if: always() && github.event_name != 'pull_request' && github.ref_name == 'main'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - name: Send Feishu notification
-        shell: bash
-        env:
-          FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
-          BUILD_STATUS: ${{ needs.build-ghcr.result }}
-          MIRROR_STATUS: ${{ needs.mirror-to-aliyun.result }}
-          TYPES_JSON: ${{ needs.discover.outputs.types }}
-        run: |
-          if [ -z "${FEISHU_WEBHOOK}" ]; then
-            echo "FEISHU_WEBHOOK is empty, skip notification."
-            exit 0
-          fi
-
-          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-          trigger_time="$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S')"
-          commit_sha="${GITHUB_SHA:0:7}"
-          image_lines="$(
-            printf '%s' "${TYPES_JSON}" \
-              | jq -r --arg run_number "${GITHUB_RUN_NUMBER}" '
-                .[] |
-                "• `registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:" + . + "-" + $run_number + "`\n• `registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:" + . + "-latest`"
-              '
-          )"
-          image_lines_escaped="$(printf '%s' "${image_lines}" | python3 -c "import json,sys; print(json.dumps(sys.stdin.read().rstrip('\n'))[1:-1])")"
-
-          if [ "${BUILD_STATUS}" = "success" ] && [ "${MIRROR_STATUS}" = "success" ]; then
-            status_text="✅ 构建并推送成功"
-            color="green"
-          elif [ "${BUILD_STATUS}" = "cancelled" ] || [ "${MIRROR_STATUS}" = "cancelled" ]; then
-            status_text="⚠️ 构建取消"
-            color="yellow"
-          elif [ "${BUILD_STATUS}" = "success" ] && [ "${MIRROR_STATUS}" = "failure" ]; then
-            status_text="⚠️ GHCR 构建成功，阿里云同步失败"
-            color="yellow"
-          else
-            status_text="❌ 构建或推送失败"
-            color="red"
-          fi
-
-          curl -sfS -X POST "${FEISHU_WEBHOOK}" \
-            -H "Content-Type: application/json" \
-            -d @- <<BODY
-          {
-            "msg_type": "interactive",
-            "card": {
-              "header": {
-                "title": {
-                  "tag": "plain_text",
-                  "content": "【持续交付】blade-sandbox ${status_text}"
-                },
-                "template": "${color}"
-              },
-              "elements": [
-                {
-                  "tag": "div",
-                  "fields": [
-                    { "is_short": true, "text": { "tag": "lark_md", "content": "**提交：**${commit_sha}" } },
-                    { "is_short": true, "text": { "tag": "lark_md", "content": "**触发人：**${GITHUB_ACTOR}" } },
-                    { "is_short": true, "text": { "tag": "lark_md", "content": "**平台：**linux/amd64, linux/arm64" } },
-                    { "is_short": true, "text": { "tag": "lark_md", "content": "**触发时间：**${trigger_time}" } }
-                  ]
-                },
-                {
-                  "tag": "div",
-                  "text": {
-                    "tag": "lark_md",
-                    "content": "🐳 **阿里云镜像**\\n${image_lines_escaped}"
-                  }
-                },
-                {
-                  "tag": "action",
-                  "actions": [
-                    {
-                      "tag": "button",
-                      "text": { "tag": "plain_text", "content": "查看流水线" },
-                      "url": "${run_url}",
-                      "type": "primary"
-                    }
-                  ]
-                }
-              ]
-            }
-          }
-          BODY

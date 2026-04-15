@@ -37,15 +37,12 @@ concurrency:
 
 env:
   IMAGE_NAME: blade-casdoor
-  ALIYUN_REGISTRY: registry.cn-beijing.aliyuncs.com
-  ALIYUN_NAMESPACE: bladeai
 
 jobs:
   prepare:
-    runs-on: blade-agent
+    runs-on: ubuntu-latest
     outputs:
       ghcr_image: ${{ steps.meta.outputs.ghcr_image }}
-      aliyun_image: ${{ steps.meta.outputs.aliyun_image }}
       version_tag: ${{ steps.meta.outputs.version_tag }}
       latest_tag: ${{ steps.meta.outputs.latest_tag }}
     steps:
@@ -56,7 +53,6 @@ jobs:
           owner="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
           {
             echo "ghcr_image=ghcr.io/${owner}/${IMAGE_NAME}"
-            echo "aliyun_image=${ALIYUN_REGISTRY}/${ALIYUN_NAMESPACE}/${IMAGE_NAME}"
             echo "version_tag=casdoor-${GITHUB_RUN_NUMBER}"
             echo "latest_tag=latest"
           } >> "${GITHUB_OUTPUT}"
@@ -67,9 +63,9 @@ jobs:
     permissions:
       contents: read
       packages: write
-    uses: ./.github/workflows/_docker-build-publish.yml
+    uses: blade-hq/.github/.github/workflows/docker-build-publish.yml@main
     with:
-      runner: blade-agent
+      runner: blacksmith-4vcpu-ubuntu-2404
       context: .
       file: docker/casdoor/Dockerfile
       registry: ghcr.io
@@ -83,118 +79,3 @@ jobs:
       cache_to: ${{ github.event_name == 'pull_request' && 'type=gha,scope=casdoor-image,mode=max' || (github.ref_name == 'main' && format('type=registry,ref={0}:buildcache,mode=max', needs.prepare.outputs.ghcr_image) || '') }}
     secrets:
       registry_password: ${{ secrets.GITHUB_TOKEN }}
-
-  mirror-to-aliyun:
-    needs:
-      - prepare
-      - build-ghcr
-    if: github.event_name != 'pull_request' && github.ref_name == 'main'
-    permissions:
-      contents: read
-      packages: read
-    uses: ./.github/workflows/_docker-mirror.yml
-    with:
-      runner: blade-agent
-      source_registry: ghcr.io
-      source_registry_username: ${{ github.actor }}
-      source_image: ${{ needs.prepare.outputs.ghcr_image }}
-      target_registry: registry.cn-beijing.aliyuncs.com
-      target_image: ${{ needs.prepare.outputs.aliyun_image }}
-      tags: |
-        ${{ needs.prepare.outputs.version_tag }}
-        ${{ needs.prepare.outputs.latest_tag }}
-    secrets:
-      source_registry_password: ${{ secrets.GITHUB_TOKEN }}
-      target_registry_username: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
-      target_registry_password: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
-
-  notify:
-    needs:
-      - prepare
-      - build-ghcr
-      - mirror-to-aliyun
-    if: always() && github.event_name != 'pull_request' && github.ref_name == 'main'
-    runs-on: blade-agent
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - name: Send Feishu notification
-        shell: bash
-        env:
-          FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
-          BUILD_STATUS: ${{ needs.build-ghcr.result }}
-          MIRROR_STATUS: ${{ needs.mirror-to-aliyun.result }}
-          IMAGE: ${{ needs.prepare.outputs.aliyun_image }}
-          GHCR_IMAGE: ${{ needs.prepare.outputs.ghcr_image }}
-          VERSION_TAG: ${{ needs.prepare.outputs.version_tag }}
-          LATEST_TAG: ${{ needs.prepare.outputs.latest_tag }}
-        run: |
-          if [ -z "${FEISHU_WEBHOOK}" ]; then
-            echo "FEISHU_WEBHOOK is empty, skip notification."
-            exit 0
-          fi
-
-          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-          trigger_time="$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S')"
-          commit_sha="${GITHUB_SHA:0:7}"
-
-          if [ "${BUILD_STATUS}" = "success" ] && [ "${MIRROR_STATUS}" = "success" ]; then
-            status_text="✅ 构建并推送成功"
-            color="green"
-          elif [ "${BUILD_STATUS}" = "cancelled" ] || [ "${MIRROR_STATUS}" = "cancelled" ]; then
-            status_text="⚠️ 构建取消"
-            color="yellow"
-          elif [ "${BUILD_STATUS}" = "success" ] && [ "${MIRROR_STATUS}" = "failure" ]; then
-            status_text="⚠️ GHCR 构建成功，阿里云同步失败"
-            color="yellow"
-          else
-            status_text="❌ 构建或推送失败"
-            color="red"
-          fi
-
-          curl -sfS -X POST "${FEISHU_WEBHOOK}" \
-            -H "Content-Type: application/json" \
-            -d @- <<BODY
-          {
-            "msg_type": "interactive",
-            "card": {
-              "header": {
-                "title": {
-                  "tag": "plain_text",
-                  "content": "【持续交付】blade-casdoor ${status_text}"
-                },
-                "template": "${color}"
-              },
-              "elements": [
-                {
-                  "tag": "div",
-                  "fields": [
-                    { "is_short": true, "text": { "tag": "lark_md", "content": "**提交：**${commit_sha}" } },
-                    { "is_short": true, "text": { "tag": "lark_md", "content": "**触发人：**${GITHUB_ACTOR}" } },
-                    { "is_short": true, "text": { "tag": "lark_md", "content": "**平台：**linux/amd64, linux/arm64" } },
-                    { "is_short": true, "text": { "tag": "lark_md", "content": "**触发时间：**${trigger_time}" } }
-                  ]
-                },
-                {
-                  "tag": "div",
-                  "text": {
-                    "tag": "lark_md",
-                    "content": "🐳 **阿里云镜像**：${IMAGE}:${VERSION_TAG}\n稳定标签：${IMAGE}:${LATEST_TAG}\n备用 GHCR：${GHCR_IMAGE}:${VERSION_TAG}"
-                  }
-                },
-                {
-                  "tag": "action",
-                  "actions": [
-                    {
-                      "tag": "button",
-                      "text": { "tag": "plain_text", "content": "查看流水线" },
-                      "url": "${run_url}",
-                      "type": "primary"
-                    }
-                  ]
-                }
-              ]
-            }
-          }
-          BODY
