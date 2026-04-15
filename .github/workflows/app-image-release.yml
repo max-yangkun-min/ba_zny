@@ -72,41 +72,24 @@ jobs:
     needs:
       - prepare
       - build-ghcr
-    runs-on: ubuntu-latest
-    steps:
-      - name: Login to GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Login to Aliyun ACR
-        uses: docker/login-action@v3
-        with:
-          registry: ${{ env.ALIYUN_REGISTRY }}
-          username: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
-          password: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
-
-      - name: Mirror image to Aliyun
-        shell: bash
-        env:
-          GHCR_IMAGE: ${{ needs.prepare.outputs.ghcr_image }}
-          ALIYUN_IMAGE: ${{ needs.prepare.outputs.aliyun_image }}
-          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
-          LATEST_TAG: ${{ needs.prepare.outputs.latest_tag }}
-          SHA_TAG: ${{ needs.prepare.outputs.sha_tag }}
-        run: |
-          if ! command -v skopeo >/dev/null 2>&1; then
-            sudo apt-get update
-            sudo apt-get install -y skopeo
-          fi
-
-          for tag in "${RELEASE_TAG}" "${LATEST_TAG}" "${SHA_TAG}"; do
-            skopeo copy --all \
-              "docker://${GHCR_IMAGE}:${tag}" \
-              "docker://${ALIYUN_IMAGE}:${tag}"
-          done
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/_docker-mirror.yml
+    with:
+      source_registry: ghcr.io
+      source_registry_username: ${{ github.actor }}
+      source_image: ${{ needs.prepare.outputs.ghcr_image }}
+      target_registry: registry.cn-beijing.aliyuncs.com
+      target_image: ${{ needs.prepare.outputs.aliyun_image }}
+      tags: |
+        ${{ needs.prepare.outputs.release_tag }}
+        ${{ needs.prepare.outputs.latest_tag }}
+        ${{ needs.prepare.outputs.sha_tag }}
+    secrets:
+      source_registry_password: ${{ secrets.GITHUB_TOKEN }}
+      target_registry_username: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
+      target_registry_password: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
 
   notify:
     needs:

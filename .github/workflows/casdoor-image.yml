@@ -10,6 +10,7 @@ on:
       - "docker-compose.casdoor.yml"
       - ".github/workflows/casdoor-image.yml"
       - ".github/workflows/_docker-build-publish.yml"
+      - ".github/workflows/_docker-mirror.yml"
   pull_request:
     paths:
       - "casdoor/**"
@@ -17,6 +18,7 @@ on:
       - "docker-compose.casdoor.yml"
       - ".github/workflows/casdoor-image.yml"
       - ".github/workflows/_docker-build-publish.yml"
+      - ".github/workflows/_docker-mirror.yml"
   workflow_dispatch:
     inputs:
       reason:
@@ -27,35 +29,89 @@ on:
 
 permissions:
   contents: read
+  packages: write
 
 concurrency:
   group: casdoor-image-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  IMAGE_NAME: blade-casdoor
+  ALIYUN_REGISTRY: registry.cn-beijing.aliyuncs.com
+  ALIYUN_NAMESPACE: bladeai
+
 jobs:
-  build:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      ghcr_image: ${{ steps.meta.outputs.ghcr_image }}
+      aliyun_image: ${{ steps.meta.outputs.aliyun_image }}
+      version_tag: ${{ steps.meta.outputs.version_tag }}
+      latest_tag: ${{ steps.meta.outputs.latest_tag }}
+    steps:
+      - name: Prepare image metadata
+        id: meta
+        shell: bash
+        run: |
+          owner="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          {
+            echo "ghcr_image=ghcr.io/${owner}/${IMAGE_NAME}"
+            echo "aliyun_image=${ALIYUN_REGISTRY}/${ALIYUN_NAMESPACE}/${IMAGE_NAME}"
+            echo "version_tag=casdoor-${GITHUB_RUN_NUMBER}"
+            echo "latest_tag=latest"
+          } >> "${GITHUB_OUTPUT}"
+
+  build-ghcr:
+    needs: prepare
     if: github.event_name != 'workflow_dispatch' || github.ref_name == 'main'
     permissions:
       contents: read
+      packages: write
     uses: ./.github/workflows/_docker-build-publish.yml
     with:
-      runner: ubuntu-latest
+      runner: blacksmith-4vcpu-ubuntu-2404
       context: .
       file: docker/casdoor/Dockerfile
-      registry: registry.cn-beijing.aliyuncs.com
+      registry: ghcr.io
+      registry_username: ${{ github.actor }}
       tags: |
-        registry.cn-beijing.aliyuncs.com/bladeai/blade-casdoor:casdoor-${{ github.run_number }}
-        registry.cn-beijing.aliyuncs.com/bladeai/blade-casdoor:latest
+        ${{ needs.prepare.outputs.ghcr_image }}:${{ needs.prepare.outputs.version_tag }}
+        ${{ needs.prepare.outputs.ghcr_image }}:${{ needs.prepare.outputs.latest_tag }}
       platforms: linux/amd64,linux/arm64
       push: ${{ github.event_name != 'pull_request' && github.ref_name == 'main' }}
-      cache_from: ${{ github.event_name != 'pull_request' && github.ref_name == 'main' && 'type=registry,ref=registry.cn-beijing.aliyuncs.com/bladeai/blade-casdoor:buildcache' || '' }}
-      cache_to: ${{ github.event_name != 'pull_request' && github.ref_name == 'main' && 'type=registry,ref=registry.cn-beijing.aliyuncs.com/bladeai/blade-casdoor:buildcache,mode=max' || '' }}
+      cache_from: ${{ github.event_name == 'pull_request' && 'type=gha,scope=casdoor-image' || (github.ref_name == 'main' && format('type=registry,ref={0}:buildcache', needs.prepare.outputs.ghcr_image) || '') }}
+      cache_to: ${{ github.event_name == 'pull_request' && 'type=gha,scope=casdoor-image,mode=max' || (github.ref_name == 'main' && format('type=registry,ref={0}:buildcache,mode=max', needs.prepare.outputs.ghcr_image) || '') }}
     secrets:
-      registry_username: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
-      registry_password: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
+      registry_password: ${{ secrets.GITHUB_TOKEN }}
+
+  mirror-to-aliyun:
+    needs:
+      - prepare
+      - build-ghcr
+    if: github.event_name != 'pull_request' && github.ref_name == 'main'
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/_docker-mirror.yml
+    with:
+      source_registry: ghcr.io
+      source_registry_username: ${{ github.actor }}
+      source_image: ${{ needs.prepare.outputs.ghcr_image }}
+      target_registry: registry.cn-beijing.aliyuncs.com
+      target_image: ${{ needs.prepare.outputs.aliyun_image }}
+      tags: |
+        ${{ needs.prepare.outputs.version_tag }}
+        ${{ needs.prepare.outputs.latest_tag }}
+    secrets:
+      source_registry_password: ${{ secrets.GITHUB_TOKEN }}
+      target_registry_username: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
+      target_registry_password: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
 
   notify:
-    needs: build
+    needs:
+      - prepare
+      - build-ghcr
+      - mirror-to-aliyun
     if: always() && github.event_name != 'pull_request' && github.ref_name == 'main'
     runs-on: ubuntu-latest
     permissions:
@@ -66,10 +122,12 @@ jobs:
         shell: bash
         env:
           FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
-          BUILD_STATUS: ${{ needs.build.result }}
-          IMAGE: registry.cn-beijing.aliyuncs.com/bladeai/blade-casdoor
-          VERSION_TAG: casdoor-${{ github.run_number }}
-          LATEST_TAG: latest
+          BUILD_STATUS: ${{ needs.build-ghcr.result }}
+          MIRROR_STATUS: ${{ needs.mirror-to-aliyun.result }}
+          IMAGE: ${{ needs.prepare.outputs.aliyun_image }}
+          GHCR_IMAGE: ${{ needs.prepare.outputs.ghcr_image }}
+          VERSION_TAG: ${{ needs.prepare.outputs.version_tag }}
+          LATEST_TAG: ${{ needs.prepare.outputs.latest_tag }}
         run: |
           if [ -z "${FEISHU_WEBHOOK}" ]; then
             echo "FEISHU_WEBHOOK is empty, skip notification."
@@ -80,11 +138,14 @@ jobs:
           trigger_time="$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S')"
           commit_sha="${GITHUB_SHA:0:7}"
 
-          if [ "${BUILD_STATUS}" = "success" ]; then
+          if [ "${BUILD_STATUS}" = "success" ] && [ "${MIRROR_STATUS}" = "success" ]; then
             status_text="✅ 构建并推送成功"
             color="green"
-          elif [ "${BUILD_STATUS}" = "cancelled" ]; then
+          elif [ "${BUILD_STATUS}" = "cancelled" ] || [ "${MIRROR_STATUS}" = "cancelled" ]; then
             status_text="⚠️ 构建取消"
+            color="yellow"
+          elif [ "${BUILD_STATUS}" = "success" ] && [ "${MIRROR_STATUS}" = "failure" ]; then
+            status_text="⚠️ GHCR 构建成功，阿里云同步失败"
             color="yellow"
           else
             status_text="❌ 构建或推送失败"
@@ -118,7 +179,7 @@ jobs:
                   "tag": "div",
                   "text": {
                     "tag": "lark_md",
-                    "content": "🐳 **阿里云镜像**：${IMAGE}:${VERSION_TAG}\n稳定标签：${IMAGE}:${LATEST_TAG}"
+                    "content": "🐳 **阿里云镜像**：${IMAGE}:${VERSION_TAG}\n稳定标签：${IMAGE}:${LATEST_TAG}\n备用 GHCR：${GHCR_IMAGE}:${VERSION_TAG}"
                   }
                 },
                 {

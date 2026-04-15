@@ -8,11 +8,13 @@ on:
       - "docker/sandbox-images/**"
       - ".github/workflows/sandbox-image.yml"
       - ".github/workflows/_docker-build-publish.yml"
+      - ".github/workflows/_docker-mirror.yml"
   pull_request:
     paths:
       - "docker/sandbox-images/**"
       - ".github/workflows/sandbox-image.yml"
       - ".github/workflows/_docker-build-publish.yml"
+      - ".github/workflows/_docker-mirror.yml"
   workflow_dispatch:
     inputs:
       type:
@@ -23,16 +25,17 @@ on:
 
 permissions:
   contents: read
+  packages: write
 
 concurrency:
   group: sandbox-image-${{ github.ref }}
   cancel-in-progress: true
-
 jobs:
   discover:
     runs-on: ubuntu-latest
     outputs:
       types: ${{ steps.list.outputs.types }}
+      ghcr_owner: ${{ steps.meta.outputs.ghcr_owner }}
     steps:
       - uses: actions/checkout@v4
 
@@ -44,6 +47,12 @@ jobs:
             echo "::error::sandbox-image only supports manual rebuilds from main."
             exit 1
           fi
+
+      - name: Prepare image metadata
+        id: meta
+        shell: bash
+        run: |
+          echo "ghcr_owner=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')" >> "${GITHUB_OUTPUT}"
 
       - name: Discover sandbox image directories
         id: list
@@ -68,7 +77,7 @@ jobs:
 
           echo "types=${types}" >> "${GITHUB_OUTPUT}"
 
-  build:
+  build-ghcr:
     needs: discover
     strategy:
       fail-fast: false
@@ -76,27 +85,57 @@ jobs:
         type: ${{ fromJson(needs.discover.outputs.types) }}
     permissions:
       contents: read
+      packages: write
     uses: ./.github/workflows/_docker-build-publish.yml
     with:
-      runner: ubuntu-latest
+      runner: blacksmith-4vcpu-ubuntu-2404
       context: docker/sandbox-images/${{ matrix.type }}
       file: docker/sandbox-images/${{ matrix.type }}/Dockerfile
-      registry: registry.cn-beijing.aliyuncs.com
+      registry: ghcr.io
+      registry_username: ${{ github.actor }}
       tags: |
-        registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:${{ matrix.type }}-${{ github.run_number }}
-        registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:${{ matrix.type }}-latest
+        ghcr.io/${{ needs.discover.outputs.ghcr_owner }}/blade-sandbox:${{ matrix.type }}-${{ github.run_number }}
+        ghcr.io/${{ needs.discover.outputs.ghcr_owner }}/blade-sandbox:${{ matrix.type }}-latest
       platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
       push: ${{ github.event_name != 'pull_request' && github.ref_name == 'main' }}
-      cache_from: ${{ github.event_name == 'pull_request' && format('type=gha,scope=sandbox-{0}', matrix.type) || (github.ref_name == 'main' && format('type=registry,ref=registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:{0}-buildcache', matrix.type) || '') }}
-      cache_to: ${{ github.event_name == 'pull_request' && format('type=gha,scope=sandbox-{0},mode=max', matrix.type) || (github.ref_name == 'main' && format('type=registry,ref=registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:{0}-buildcache,mode=max', matrix.type) || '') }}
+      cache_from: ${{ github.event_name == 'pull_request' && format('type=gha,scope=sandbox-{0}', matrix.type) || (github.ref_name == 'main' && format('type=registry,ref=ghcr.io/{0}/blade-sandbox:{1}-buildcache', needs.discover.outputs.ghcr_owner, matrix.type) || '') }}
+      cache_to: ${{ github.event_name == 'pull_request' && format('type=gha,scope=sandbox-{0},mode=max', matrix.type) || (github.ref_name == 'main' && format('type=registry,ref=ghcr.io/{0}/blade-sandbox:{1}-buildcache,mode=max', needs.discover.outputs.ghcr_owner, matrix.type) || '') }}
     secrets:
-      registry_username: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
-      registry_password: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
+      registry_password: ${{ secrets.GITHUB_TOKEN }}
+
+  mirror-to-aliyun:
+    needs:
+      - discover
+      - build-ghcr
+    if: always() && github.event_name != 'pull_request' && github.ref_name == 'main'
+    strategy:
+      fail-fast: false
+      matrix:
+        type: ${{ fromJson(needs.discover.outputs.types) }}
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/_docker-mirror.yml
+    with:
+      source_registry: ghcr.io
+      source_registry_username: ${{ github.actor }}
+      source_image: ghcr.io/${{ needs.discover.outputs.ghcr_owner }}/blade-sandbox
+      probe_tag: ${{ matrix.type }}-${{ github.run_number }}
+      target_registry: registry.cn-beijing.aliyuncs.com
+      target_image: registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox
+      tags: |
+        ${{ matrix.type }}-${{ github.run_number }}
+        ${{ matrix.type }}-latest
+    secrets:
+      source_registry_password: ${{ secrets.GITHUB_TOKEN }}
+      target_registry_username: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
+      target_registry_password: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
 
   notify:
     needs:
       - discover
-      - build
+      - build-ghcr
+      - mirror-to-aliyun
     if: always() && github.event_name != 'pull_request' && github.ref_name == 'main'
     runs-on: ubuntu-latest
     permissions:
@@ -107,7 +146,8 @@ jobs:
         shell: bash
         env:
           FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
-          BUILD_STATUS: ${{ needs.build.result }}
+          BUILD_STATUS: ${{ needs.build-ghcr.result }}
+          MIRROR_STATUS: ${{ needs.mirror-to-aliyun.result }}
           TYPES_JSON: ${{ needs.discover.outputs.types }}
         run: |
           if [ -z "${FEISHU_WEBHOOK}" ]; then
@@ -127,11 +167,14 @@ jobs:
           )"
           image_lines_escaped="$(printf '%s' "${image_lines}" | python3 -c "import json,sys; print(json.dumps(sys.stdin.read().rstrip('\n'))[1:-1])")"
 
-          if [ "${BUILD_STATUS}" = "success" ]; then
+          if [ "${BUILD_STATUS}" = "success" ] && [ "${MIRROR_STATUS}" = "success" ]; then
             status_text="✅ 构建并推送成功"
             color="green"
-          elif [ "${BUILD_STATUS}" = "cancelled" ]; then
+          elif [ "${BUILD_STATUS}" = "cancelled" ] || [ "${MIRROR_STATUS}" = "cancelled" ]; then
             status_text="⚠️ 构建取消"
+            color="yellow"
+          elif [ "${BUILD_STATUS}" = "success" ] && [ "${MIRROR_STATUS}" = "failure" ]; then
+            status_text="⚠️ GHCR 构建成功，阿里云同步失败"
             color="yellow"
           else
             status_text="❌ 构建或推送失败"
