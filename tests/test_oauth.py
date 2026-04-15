@@ -2,20 +2,24 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
+from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, quote, urlsplit
 
 from fastapi import FastAPI
 from fastapi.responses import RedirectResponse
 from fastapi.testclient import TestClient
+import jwt
 import pytest
 from starlette.middleware.sessions import SessionMiddleware
 
 import blade_agent.server.auth as auth_module
+import blade_agent.server.app as app_module
 import blade_agent.server.deps as deps_module
 from blade_agent.server.auth import UserDB, create_token
 from blade_agent.server.oauth.consumer import routes as oauth_consumer_routes
 from blade_agent.server.oauth.consumer import providers as oauth_consumer_providers
 from blade_agent.server.routes import auth as auth_routes
+from blade_agent.server.routes.skill_data import _build_registry_auth_headers
 
 
 class _DummyOAuthClient:
@@ -125,6 +129,49 @@ def test_create_oauth_user(user_db: UserDB) -> None:
 
     assert row == ("alice", "", "https://example.com/alice.png")
     assert user.avatar_url == "https://example.com/alice.png"
+
+
+def test_create_token_expires_in_one_week(user_db: UserDB) -> None:
+    user = user_db.create("alice", "secret")
+
+    before = datetime.now(timezone.utc)
+    token = create_token(user)
+    payload = jwt.decode(
+        token,
+        auth_module.JWT_SECRET,
+        algorithms=[auth_module.JWT_ALGORITHM],
+        options={"verify_exp": False},
+    )
+    after = datetime.now(timezone.utc)
+
+    assert isinstance(payload["exp"], (int, float))
+    expires_at = datetime.fromtimestamp(float(payload["exp"]), timezone.utc)
+    assert expires_at >= before + timedelta(hours=auth_module.JWT_EXPIRY_HOURS) - timedelta(seconds=1)
+    assert expires_at <= after + timedelta(hours=auth_module.JWT_EXPIRY_HOURS) + timedelta(seconds=1)
+
+
+def test_create_token_preserves_casdoor_provider_context(user_db: UserDB) -> None:
+    user = user_db.create("alice", "secret")
+
+    token = create_token(
+        user,
+        auth_type="casdoor",
+        provider_token="casdoor-access-token-123",
+    )
+    payload = jwt.decode(
+        token,
+        auth_module.JWT_SECRET,
+        algorithms=[auth_module.JWT_ALGORITHM],
+        options={"verify_exp": False},
+    )
+
+    assert payload["type"] == "provider"
+    assert payload["provider"] == "casdoor"
+    assert payload["provider_token"] == "casdoor-access-token-123"
+
+
+def test_session_cookie_uses_one_week_max_age() -> None:
+    assert app_module.SESSION_MAX_AGE_SECONDS == 60 * 60 * 24 * 7
 
 
 def test_verify_rejects_oauth_user(user_db: UserDB) -> None:
@@ -340,7 +387,7 @@ def test_consumer_authorize_includes_fixed_resource(
     }
 
 
-def test_oauth_callback_returns_casdoor_access_token(
+def test_oauth_callback_returns_local_jwt_after_casdoor_login(
     user_db: UserDB,
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
@@ -381,8 +428,23 @@ def test_oauth_callback_returns_casdoor_access_token(
     assert parsed.netloc == "localhost:5927"
     assert parsed.path == "/auth/callback/casdoor"
     assert query["next"] == ["/workbench"]
-    assert query["token"] == ["casdoor-access-token-9"]
+    assert len(query["token"]) == 1
     assert dummy.callback_calls == [{"resource": "https://blade-hq.internal/api"}]
+
+    returned_token = query["token"][0]
+    assert returned_token != "casdoor-access-token-9"
+
+    payload = jwt.decode(
+        returned_token,
+        auth_module.JWT_SECRET,
+        algorithms=[auth_module.JWT_ALGORITHM],
+        options={"verify_exp": False},
+    )
+    assert payload["sub"] == "casdoor-sub-9"
+    assert payload["username"] == "casdoor-user"
+    assert payload["type"] == "provider"
+    assert payload["provider"] == "casdoor"
+    assert payload["provider_token"] == "casdoor-access-token-9"
 
     user = deps_module.get_user_db().get_by_id("casdoor-sub-9")
     assert user is not None
@@ -494,6 +556,43 @@ def test_resolve_authenticated_user_accepts_casdoor_jwt(
     assert auth_user.username == "casdoor-name"
     assert auth_user.avatar_url == "https://example.com/casdoor-name.png"
     assert auth_user.auth_type == "casdoor"
+
+
+def test_resolve_authenticated_user_accepts_provider_wrapped_casdoor_jwt(
+    user_db: UserDB,
+) -> None:
+    user = user_db.ensure_casdoor_user(
+        "casdoor-provider-user",
+        "casdoor-name",
+        "https://example.com/casdoor-name.png",
+    )
+    token = create_token(
+        user,
+        auth_type="casdoor",
+        provider_token="casdoor-access-token-preserved",
+    )
+
+    auth_user = auth_module.resolve_authenticated_user(token, user_db)
+
+    assert auth_user is not None
+    assert auth_user.user_id == user.id
+    assert auth_user.auth_type == "casdoor"
+    assert auth_user.token == "casdoor-access-token-preserved"
+
+
+def test_build_registry_auth_headers_prefers_resolved_casdoor_token() -> None:
+    auth_user = auth_module.AuthenticatedUser(
+        user_id="u1",
+        username="alice",
+        avatar_url=None,
+        auth_type="casdoor",
+        token="casdoor-access-token-preserved",
+        claims={"sub": "u1"},
+    )
+
+    assert _build_registry_auth_headers(auth_user) == {
+        "Authorization": "Bearer casdoor-access-token-preserved"
+    }
 
 
 def test_validate_casdoor_configuration_requires_complete_config(

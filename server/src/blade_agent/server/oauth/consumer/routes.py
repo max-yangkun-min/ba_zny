@@ -9,7 +9,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import RedirectResponse
 
-from blade_agent.server.auth import ensure_casdoor_user
+from blade_agent.server.auth import create_token, ensure_casdoor_user
 from blade_agent.server.deps import get_user_db
 from blade_agent.server.oauth import oauth
 from blade_agent.server.oauth.consumer.providers import get_registered_providers
@@ -211,7 +211,14 @@ async def callback(provider: str, request: Request):
         )
         request.session[_SESSION_USER_ID_KEY] = user.id
         return RedirectResponse(
-            _build_redirect_url(redirect_uri, token=access_token.strip()),
+            _build_redirect_url(
+                redirect_uri,
+                token=create_token(
+                    user,
+                    auth_type="casdoor",
+                    provider_token=access_token.strip(),
+                ),
+            ),
             status_code=status.HTTP_302_FOUND,
         )
     except Exception:

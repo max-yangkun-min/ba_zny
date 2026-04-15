@@ -41,6 +41,12 @@ class SkillDeleteResourceRequest(BaseModel):
     name: str = ""
 
 
+def _build_registry_auth_headers(auth_user: AuthenticatedUser) -> dict[str, str] | None:
+    if auth_user.auth_type != "casdoor":
+        return None
+    return {"Authorization": f"Bearer {auth_user.token}"}
+
+
 @router.get("/with-skill-data")
 def list_sessions_with_skill_data(user_id: str = Depends(get_current_user_id)):
     """List sessions that have skill_data directory."""
@@ -446,12 +452,7 @@ async def skill_publish(
         f"{SKILL_REGISTRY_URL.rstrip('/')}/api/skills"
         f"/{body.org}/{skill_name}/versions/{body.version}"
     )
-    auth_header = request.headers.get("Authorization", "").strip()
-    request_headers: dict[str, str] | None = None
-    if auth_user.auth_type == "casdoor":
-        request_headers = {
-            "Authorization": auth_header or f"Bearer {auth_user.token}",
-        }
+    request_headers = _build_registry_auth_headers(auth_user)
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(60)) as client:
             resp = await client.post(

@@ -10,7 +10,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
 
@@ -24,6 +24,7 @@ from .oauth.models import OAuthUserInfo
 
 JWT_SECRET = os.environ.get("JWT_SECRET", "agent-dev-secret-change-me-32bytes")
 JWT_ALGORITHM = "HS256"
+JWT_EXPIRY_HOURS = 24 * 7
 
 _CASDOOR_VERIFIER_LOCK = threading.Lock()
 _casdoor_token_verifier: CasdoorTokenVerifier | None = None
@@ -427,9 +428,24 @@ class UserDB:
         return row is not None
 
 
-def create_token(user: User) -> str:
+def create_token(
+    user: User,
+    *,
+    auth_type: Literal["local", "casdoor"] = "local",
+    provider_token: str | None = None,
+) -> str:
+    now = datetime.now(timezone.utc)
+    payload: dict[str, Any] = {
+        "sub": user.id,
+        "username": user.username,
+        "exp": now + timedelta(hours=JWT_EXPIRY_HOURS),
+    }
+    if auth_type == "casdoor":
+        payload["type"] = "provider"
+        payload["provider"] = "casdoor"
+        payload["provider_token"] = provider_token or ""
     return jwt.encode(
-        {"sub": user.id, "username": user.username},
+        payload,
         JWT_SECRET,
         algorithm=JWT_ALGORITHM,
     )
@@ -634,11 +650,25 @@ def ensure_casdoor_user(
 
 def resolve_authenticated_user(token: str, user_db: UserDB) -> AuthenticatedUser | None:
     payload = verify_token(token)
-    if payload is not None and payload.get("type") != "provider":
+    if payload is not None:
         user_id = payload.get("sub")
         if isinstance(user_id, str) and user_id:
             user = user_db.get_by_id(user_id)
             if user is not None:
+                if (
+                    payload.get("type") == "provider"
+                    and payload.get("provider") == "casdoor"
+                    and isinstance(payload.get("provider_token"), str)
+                    and payload["provider_token"].strip()
+                ):
+                    return AuthenticatedUser(
+                        user_id=user.id,
+                        username=user.username,
+                        avatar_url=user.avatar_url,
+                        auth_type="casdoor",
+                        token=payload["provider_token"].strip(),
+                        claims=payload,
+                    )
                 return AuthenticatedUser(
                     user_id=user.id,
                     username=user.username,

@@ -4,6 +4,8 @@ import * as authApi from "../api/auth"
 import { agentSocket } from "../api/socket"
 import { useSessionStore } from "./session-store"
 
+const SKIP_AUTO_OAUTH_ONCE_KEY = "blade-skip-auto-oauth-once"
+
 interface User {
   id: string
   username: string
@@ -72,6 +74,9 @@ export const useAuthStore = create<AuthState>()(
 
       logout: () => {
         void authApi.logout().catch(() => {})
+        if (typeof window !== "undefined") {
+          window.sessionStorage.setItem(SKIP_AUTO_OAUTH_ONCE_KEY, "1")
+        }
         set({ token: null, user: null, error: null })
         useSessionStore.getState().reset()
       },
