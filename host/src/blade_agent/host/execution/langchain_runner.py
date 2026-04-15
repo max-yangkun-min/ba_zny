@@ -142,6 +142,30 @@ def _write_result(path_arg: str, payload: dict[str, Any]) -> None:
     )
 
 
+def _report_result_write_failure(
+    path_arg: str,
+    payload: dict[str, Any],
+    write_error: BaseException,
+) -> None:
+    original_error = payload.get("error", "unknown error")
+    original_traceback = payload.get("traceback", "")
+    message = [
+        f"[langchain_runner] failed to write result file: {_result_path(path_arg)}",
+        f"[langchain_runner] original error: {original_error}",
+    ]
+    if original_traceback:
+        message.extend([
+            "[langchain_runner] original traceback:",
+            str(original_traceback),
+        ])
+    message.extend([
+        "[langchain_runner] secondary write failure traceback:",
+        traceback.format_exc(),
+        f"[langchain_runner] write exception: {write_error}",
+    ])
+    print("\n".join(message), file=sys.stderr, flush=True)
+
+
 def _find_tool(tools: list[Any], tool_name: str) -> Any:
     for tool in tools:
         if getattr(tool, "name", None) == tool_name:
@@ -223,7 +247,10 @@ def main() -> None:
             "error": "Usage: langchain_runner.py <request.json>",
             "traceback": "",
         }
-        _write_result("runner-invalid-usage", error)
+        try:
+            _write_result("runner-invalid-usage", error)
+        except BaseException as write_error:
+            _report_result_write_failure("runner-invalid-usage", error, write_error)
         os._exit(1)
 
     exit_code = 0
@@ -238,7 +265,10 @@ def main() -> None:
             "error": str(exc),
             "traceback": traceback.format_exc(),
         }
-        _write_result(sys.argv[1], error)
+        try:
+            _write_result(sys.argv[1], error)
+        except BaseException as write_error:
+            _report_result_write_failure(sys.argv[1], error, write_error)
     finally:
         # 强制终止进程，避免 skill 内部启动的后台线程（如 HTTP server）阻止退出
         os._exit(exit_code)

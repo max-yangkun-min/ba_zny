@@ -26,10 +26,8 @@ def init_deps(workspace: Path, skills_path: Path) -> None:
     global _engine, _user_db, _vibe_coding_store
     config = EngineConfig()
     _engine = Engine(skills_path=skills_path, workspace_path=workspace, config=config)
-    # Share the same SQLite connection as SessionIndex to avoid lock contention
-    shared_conn = _engine.session_manager.index._conn
-    _user_db = UserDB(workspace / ".sessions.db", conn=shared_conn)
-    _vibe_coding_store = VibeCodingConfigStore(workspace / ".sessions.db", conn=shared_conn)
+    _user_db = UserDB(workspace / ".sessions.db")
+    _vibe_coding_store = VibeCodingConfigStore(workspace / ".sessions.db")
     register_providers()
 
 

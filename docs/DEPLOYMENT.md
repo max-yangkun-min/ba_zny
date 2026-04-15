@@ -18,6 +18,37 @@ deploy/
     └── default/skills/
 ```
 
+## 首次启动前：渲染 Casdoor 初始化文件
+
+Casdoor 首次建库会读取 `app.conf` 和 `init_data.json`。这两份文件里既有产品默认值，也有和部署环境相关的 URL，所以首次启动前先通过环境变量生成一份“当前环境专用”的配置。
+
+```bash
+export CASDOOR_MACHINE_IP=192.168.130.24
+export CASDOOR_ENABLE_LARK_LOGIN=false
+
+python scripts/render_casdoor_bootstrap.py
+```
+
+脚本会生成：
+
+- `casdoor/rendered/app.conf`
+- `casdoor/rendered/init_data.json`
+
+含义：
+
+- `CASDOOR_MACHINE_IP`：当前部署机器的对外 IP。脚本会自动推导：
+  - Casdoor：`http://<IP>:9000`
+  - Blade Agent：`http://<IP>:8927`
+  - Skill Registry：`http://<IP>:8010`
+- `CASDOOR_ENABLE_LARK_LOGIN`：是否在首次初始化时启用飞书登录，支持 `true / false`
+- `lark_client_id`：可选。启用飞书登录时写入 Casdoor provider 的 `clientId`
+- `lark_client_secret`：可选。启用飞书登录时写入 Casdoor provider 的 `clientSecret`
+
+注意：
+
+- 这一步主要面向 **首次启动 / 首次建库**
+- 如果 Casdoor 已经有持久化数据库，后续只修改模板文件不会自动覆盖旧库
+
 ## docker-compose.yml
 
 ```yaml
@@ -56,6 +87,11 @@ volumes:
   agent-workspace:
   agent-config:
 ```
+
+说明：
+
+- `blade-agent` 会自动复用当前 `workspace` 挂载来源创建 sandbox，不需要额外配置路径变量。
+- 建议继续像上面这样把 `workspace` 挂成 volume 或 bind mount，不要把它放在容器临时层里。
 
 ## 环境变量 (.env)
 

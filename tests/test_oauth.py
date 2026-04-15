@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, quote, urlsplit
@@ -15,6 +16,9 @@ from starlette.middleware.sessions import SessionMiddleware
 import blade_agent.server.auth as auth_module
 import blade_agent.server.app as app_module
 import blade_agent.server.deps as deps_module
+import blade_agent.host.vibe_coding.store as vibe_store_module
+from blade_agent.host.sessions.index import SessionIndex
+from blade_agent.host.vibe_coding import VibeCodingConfigStore
 from blade_agent.server.auth import UserDB, create_token
 from blade_agent.server.oauth.consumer import routes as oauth_consumer_routes
 from blade_agent.server.oauth.consumer import providers as oauth_consumer_providers
@@ -122,10 +126,11 @@ def _authorize_callback_flow(client: TestClient) -> str:
 def test_create_oauth_user(user_db: UserDB) -> None:
     user = user_db.create_oauth_user("alice", "https://example.com/alice.png")
 
-    row = user_db._conn.execute(
-        "SELECT username, password_hash, avatar_url FROM users WHERE id = ?",
-        (user.id,),
-    ).fetchone()
+    with user_db._connection() as conn:
+        row = conn.execute(
+            "SELECT username, password_hash, avatar_url FROM users WHERE id = ?",
+            (user.id,),
+        ).fetchone()
 
     assert row == ("alice", "", "https://example.com/alice.png")
     assert user.avatar_url == "https://example.com/alice.png"
@@ -192,14 +197,15 @@ def test_ensure_casdoor_user_reuses_same_subject(user_db: UserDB) -> None:
         "https://example.com/alice-new.png",
     )
 
-    oauth_row = user_db._conn.execute(
-        """
-        SELECT provider, provider_user_id, provider_username, avatar_url
-        FROM oauth_accounts
-        WHERE provider = ? AND provider_user_id = ?
-        """,
-        ("casdoor", "casdoor-sub-1"),
-    ).fetchone()
+    with user_db._connection() as conn:
+        oauth_row = conn.execute(
+            """
+            SELECT provider, provider_user_id, provider_username, avatar_url
+            FROM oauth_accounts
+            WHERE provider = ? AND provider_user_id = ?
+            """,
+            ("casdoor", "casdoor-sub-1"),
+        ).fetchone()
 
     assert first.id == "casdoor-sub-1"
     assert second.id == first.id
@@ -220,6 +226,97 @@ def test_ensure_unique_username(user_db: UserDB, monkeypatch: pytest.MonkeyPatch
     username = user_db.ensure_unique_username("alice")
 
     assert username == "alice_abcd"
+
+
+def test_user_db_and_vibe_store_interleaved_access_on_same_db_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    db_path = workspace / ".sessions.db"
+    index = SessionIndex(workspace)
+
+    connect_ids: set[int] = set()
+    connect_lock = threading.Lock()
+    stdlib_connect = sqlite3.connect
+
+    def tracking_connect(*args, **kwargs):
+        conn = stdlib_connect(*args, **kwargs)
+        with connect_lock:
+            connect_ids.add(id(conn))
+        return conn
+
+    monkeypatch.setattr(auth_module.sqlite3, "connect", tracking_connect)
+    monkeypatch.setattr(vibe_store_module.sqlite3, "connect", tracking_connect)
+
+    user_db = UserDB(db_path)
+    vibe_store = VibeCodingConfigStore(db_path)
+    user = user_db.create("shared-db-user", "secret")
+    index.create("session-1", "vibe", user_id=user.id)
+    vibe_store.create(
+        "session-1",
+        "demo",
+        "basic-app",
+        test_port=21001,
+        test_service="svc",
+    )
+
+    barrier = threading.Barrier(5)
+    errors: list[BaseException] = []
+
+    def worker(fn) -> None:
+        try:
+            barrier.wait()
+            for _ in range(20):
+                fn()
+        except BaseException as exc:  # pragma: no cover - failure collection path
+            errors.append(exc)
+
+    threads = [
+        threading.Thread(target=worker, args=(lambda: user_db.get_by_id(user.id),)),
+        threading.Thread(target=worker, args=(lambda: user_db.verify("shared-db-user", "secret"),)),
+        threading.Thread(target=worker, args=(lambda: user_db.update_avatar(user.id, "https://example.com/a.png"),)),
+        threading.Thread(target=worker, args=(lambda: vibe_store.get("session-1"),)),
+        threading.Thread(target=worker, args=(lambda: vibe_store.list_for_user(user.id),)),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert errors == []
+    assert len(connect_ids) >= 5
+
+
+def test_vibe_store_with_injected_connection_does_not_deadlock(tmp_path: Path) -> None:
+    db_path = tmp_path / "shared.db"
+    conn = sqlite3.connect(str(db_path), check_same_thread=False)
+    store = VibeCodingConfigStore(db_path, conn=conn)
+
+    worker_done = threading.Event()
+    errors: list[BaseException] = []
+
+    def worker() -> None:
+        try:
+            store.create(
+                "session-deadlock",
+                "demo",
+                "basic-app",
+                test_port=21002,
+            )
+        except BaseException as exc:  # pragma: no cover - failure collection path
+            errors.append(exc)
+        finally:
+            worker_done.set()
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    thread.join(timeout=1.0)
+
+    assert worker_done.is_set(), "create() with injected conn should not deadlock"
+    assert errors == []
+    conn.close()
 
 
 def test_avatar_url_in_responses(user_db: UserDB, client: TestClient) -> None:

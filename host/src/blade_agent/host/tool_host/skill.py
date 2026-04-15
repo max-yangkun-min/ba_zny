@@ -480,6 +480,9 @@ class SkillToolProvider:
                 sandbox_type=meta.sandbox_type,
             )
             if not result_path.exists():
+                detail = exec_result.output.strip()
+                if detail:
+                    raise RuntimeError(f"沙盒未生成工具定义结果: {detail}")
                 raise RuntimeError("沙盒未生成工具定义结果")
             payload = json.loads(result_path.read_text(encoding="utf-8"))
             if exec_result.exit_code != 0:

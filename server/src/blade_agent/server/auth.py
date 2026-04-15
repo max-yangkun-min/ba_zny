@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import os
 import secrets
@@ -100,13 +101,32 @@ class UserDB:
     """SQLite-backed user store. Uses the same DB as sessions."""
 
     def __init__(self, db_path: Path, conn: sqlite3.Connection | None = None) -> None:
-        if conn is not None:
-            self._conn = conn
-        else:
-            self._conn = sqlite3.connect(str(db_path), timeout=10, check_same_thread=False)
-            self._conn.execute("PRAGMA journal_mode=WAL")
-            self._conn.execute("PRAGMA busy_timeout=5000")
-        self._conn.execute(
+        self._db_path = db_path
+        self._external_conn = conn
+        self._conn_lock = threading.Lock()
+        with self._connection() as active_conn:
+            self._ensure_schema(active_conn)
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self._db_path), timeout=10, check_same_thread=False)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
+        return conn
+
+    @contextmanager
+    def _connection(self):
+        if self._external_conn is not None:
+            with self._conn_lock:
+                yield self._external_conn
+            return
+        conn = self._connect()
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    def _ensure_schema(self, conn: sqlite3.Connection) -> None:
+        conn.execute(
             """
             CREATE TABLE IF NOT EXISTS users (
                 id TEXT PRIMARY KEY,
@@ -117,11 +137,11 @@ class UserDB:
             """
         )
         try:
-            self._conn.execute("ALTER TABLE users ADD COLUMN avatar_url TEXT")
+            conn.execute("ALTER TABLE users ADD COLUMN avatar_url TEXT")
         except sqlite3.OperationalError as e:
             if "duplicate column name" not in str(e).lower():
                 raise
-        self._conn.execute(
+        conn.execute(
             """
             CREATE TABLE IF NOT EXISTS oauth_accounts (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -136,13 +156,13 @@ class UserDB:
             )
             """
         )
-        self._conn.execute(
+        conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_oauth_accounts_user_id ON oauth_accounts(user_id)"
         )
-        self._conn.execute(
+        conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_oauth_accounts_union_id ON oauth_accounts(union_id)"
         )
-        self._conn.execute(
+        conn.execute(
             """
             CREATE TABLE IF NOT EXISTS oauth_authorization_codes (
                 code TEXT PRIMARY KEY,
@@ -155,18 +175,22 @@ class UserDB:
             )
             """
         )
-        self._conn.commit()
+        conn.commit()
 
     def create(self, username: str, password: str) -> User:
+        with self._connection() as conn:
+            return self._create_with_conn(conn, username, password)
+
+    def _create_with_conn(self, conn: sqlite3.Connection, username: str, password: str) -> User:
         user_id = uuid.uuid4().hex[:12]
         now = datetime.now(timezone.utc).isoformat()
         pw_hash = bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
         try:
-            self._conn.execute(
+            conn.execute(
                 "INSERT INTO users (id, username, password_hash, created_at) VALUES (?, ?, ?, ?)",
                 (user_id, username, pw_hash, now),
             )
-            self._conn.commit()
+            conn.commit()
         except sqlite3.IntegrityError as exc:
             raise ValueError(f"Username '{username}' already exists") from exc
         return User(
@@ -177,10 +201,11 @@ class UserDB:
         )
 
     def verify(self, username: str, password: str) -> User | None:
-        row = self._conn.execute(
-            "SELECT id, username, password_hash, avatar_url, created_at FROM users WHERE username = ?",
-            (username,),
-        ).fetchone()
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT id, username, password_hash, avatar_url, created_at FROM users WHERE username = ?",
+                (username,),
+            ).fetchone()
         if not row:
             return None
         uid, uname, pw_hash, avatar_url, created = row
@@ -196,7 +221,11 @@ class UserDB:
         )
 
     def get_by_id(self, user_id: str) -> User | None:
-        row = self._conn.execute(
+        with self._connection() as conn:
+            return self._get_by_id_with_conn(conn, user_id)
+
+    def _get_by_id_with_conn(self, conn: sqlite3.Connection, user_id: str) -> User | None:
+        row = conn.execute(
             "SELECT id, username, avatar_url, created_at FROM users WHERE id = ?",
             (user_id,),
         ).fetchone()
@@ -216,17 +245,33 @@ class UserDB:
         *,
         user_id: str | None = None,
     ) -> User:
+        with self._connection() as conn:
+            return self._create_oauth_user_with_conn(
+                conn,
+                username,
+                avatar_url,
+                user_id=user_id,
+            )
+
+    def _create_oauth_user_with_conn(
+        self,
+        conn: sqlite3.Connection,
+        username: str,
+        avatar_url: str | None = None,
+        *,
+        user_id: str | None = None,
+    ) -> User:
         resolved_user_id = user_id or uuid.uuid4().hex[:12]
         now = datetime.now(timezone.utc).isoformat()
         try:
-            self._conn.execute(
+            conn.execute(
                 """
                 INSERT INTO users (id, username, password_hash, avatar_url, created_at)
                 VALUES (?, ?, ?, ?, ?)
                 """,
                 (resolved_user_id, username, "", avatar_url, now),
             )
-            self._conn.commit()
+            conn.commit()
         except sqlite3.IntegrityError as exc:
             raise ValueError(f"Username '{username}' already exists") from exc
         return User(
@@ -237,47 +282,52 @@ class UserDB:
         )
 
     def find_or_create_oauth_user(self, provider: str, info: OAuthUserInfo) -> User:
-        row = self._conn.execute(
-            """
-            SELECT user_id
-            FROM oauth_accounts
-            WHERE provider = ? AND provider_user_id = ?
-            """,
-            (provider, info.provider_user_id),
-        ).fetchone()
-        if row:
-            existing_user_id = str(row[0])
-            user = self.get_by_id(existing_user_id)
-            if user is None:
-                user = self.create_oauth_user(
-                    self.ensure_unique_username(info.username),
-                    info.avatar_url,
-                    user_id=existing_user_id,
+        with self._connection() as conn:
+            row = conn.execute(
+                """
+                SELECT user_id
+                FROM oauth_accounts
+                WHERE provider = ? AND provider_user_id = ?
+                """,
+                (provider, info.provider_user_id),
+            ).fetchone()
+            if row:
+                existing_user_id = str(row[0])
+                user = self._get_by_id_with_conn(conn, existing_user_id)
+                if user is None:
+                    user = self._create_oauth_user_with_conn(
+                        conn,
+                        self._ensure_unique_username_with_conn(conn, info.username),
+                        info.avatar_url,
+                        user_id=existing_user_id,
+                    )
+                self._link_oauth_with_conn(conn, existing_user_id, provider, info)
+                synced = self._sync_user_profile_with_conn(
+                    conn,
+                    existing_user_id,
+                    username=info.username,
+                    avatar_url=info.avatar_url,
                 )
-            self.link_oauth(existing_user_id, provider, info)
-            synced = self.sync_user_profile(
-                existing_user_id,
+                return synced or user
+
+            preferred_user_id: str | None = None
+            if provider == "casdoor" and self._get_by_id_with_conn(conn, info.provider_user_id) is None:
+                preferred_user_id = info.provider_user_id
+
+            user = self._create_oauth_user_with_conn(
+                conn,
+                self._ensure_unique_username_with_conn(conn, info.username),
+                info.avatar_url,
+                user_id=preferred_user_id,
+            )
+            self._link_oauth_with_conn(conn, user.id, provider, info)
+            synced = self._sync_user_profile_with_conn(
+                conn,
+                user.id,
                 username=info.username,
                 avatar_url=info.avatar_url,
             )
             return synced or user
-
-        preferred_user_id: str | None = None
-        if provider == "casdoor" and self.get_by_id(info.provider_user_id) is None:
-            preferred_user_id = info.provider_user_id
-
-        user = self.create_oauth_user(
-            self.ensure_unique_username(info.username),
-            info.avatar_url,
-            user_id=preferred_user_id,
-        )
-        self.link_oauth(user.id, provider, info)
-        synced = self.sync_user_profile(
-            user.id,
-            username=info.username,
-            avatar_url=info.avatar_url,
-        )
-        return synced or user
 
     def ensure_casdoor_user(
         self,
@@ -295,7 +345,17 @@ class UserDB:
         )
 
     def link_oauth(self, user_id: str, provider: str, info: OAuthUserInfo) -> None:
-        existing = self._conn.execute(
+        with self._connection() as conn:
+            self._link_oauth_with_conn(conn, user_id, provider, info)
+
+    def _link_oauth_with_conn(
+        self,
+        conn: sqlite3.Connection,
+        user_id: str,
+        provider: str,
+        info: OAuthUserInfo,
+    ) -> None:
+        existing = conn.execute(
             """
             SELECT user_id
             FROM oauth_accounts
@@ -304,7 +364,7 @@ class UserDB:
             (provider, info.provider_user_id),
         ).fetchone()
         if existing:
-            self._conn.execute(
+            conn.execute(
                 """
                 UPDATE oauth_accounts
                 SET user_id = ?,
@@ -322,11 +382,11 @@ class UserDB:
                     info.provider_user_id,
                 ),
             )
-            self._conn.commit()
+            conn.commit()
             return
 
         now = datetime.now(timezone.utc).isoformat()
-        self._conn.execute(
+        conn.execute(
             """
             INSERT INTO oauth_accounts (
                 user_id,
@@ -349,14 +409,15 @@ class UserDB:
                 now,
             ),
         )
-        self._conn.commit()
+        conn.commit()
 
     def update_avatar(self, user_id: str, avatar_url: str | None) -> None:
-        self._conn.execute(
-            "UPDATE users SET avatar_url = ? WHERE id = ?",
-            (avatar_url, user_id),
-        )
-        self._conn.commit()
+        with self._connection() as conn:
+            conn.execute(
+                "UPDATE users SET avatar_url = ? WHERE id = ?",
+                (avatar_url, user_id),
+            )
+            conn.commit()
 
     def ensure_unique_username(
         self,
@@ -364,14 +425,28 @@ class UserDB:
         *,
         exclude_user_id: str | None = None,
     ) -> str:
+        with self._connection() as conn:
+            return self._ensure_unique_username_with_conn(
+                conn,
+                base_name,
+                exclude_user_id=exclude_user_id,
+            )
+
+    def _ensure_unique_username_with_conn(
+        self,
+        conn: sqlite3.Connection,
+        base_name: str,
+        *,
+        exclude_user_id: str | None = None,
+    ) -> str:
         base = base_name.strip() or "user"
         candidate = base
-        if not self._username_exists(candidate, exclude_user_id=exclude_user_id):
+        if not self._username_exists_with_conn(conn, candidate, exclude_user_id=exclude_user_id):
             return candidate
 
         while True:
             candidate = f"{base}_{secrets.token_hex(2)}"
-            if not self._username_exists(candidate, exclude_user_id=exclude_user_id):
+            if not self._username_exists_with_conn(conn, candidate, exclude_user_id=exclude_user_id):
                 return candidate
 
     def sync_user_profile(
@@ -381,7 +456,23 @@ class UserDB:
         username: str | None = None,
         avatar_url: str | None = None,
     ) -> User | None:
-        current = self.get_by_id(user_id)
+        with self._connection() as conn:
+            return self._sync_user_profile_with_conn(
+                conn,
+                user_id,
+                username=username,
+                avatar_url=avatar_url,
+            )
+
+    def _sync_user_profile_with_conn(
+        self,
+        conn: sqlite3.Connection,
+        user_id: str,
+        *,
+        username: str | None = None,
+        avatar_url: str | None = None,
+    ) -> User | None:
+        current = self._get_by_id_with_conn(conn, user_id)
         if current is None:
             return None
 
@@ -392,7 +483,8 @@ class UserDB:
                 f"{desired}_"
             )
             if not already_using_desired_base:
-                next_username = self.ensure_unique_username(
+                next_username = self._ensure_unique_username_with_conn(
+                    conn,
                     desired,
                     exclude_user_id=user_id,
                 )
@@ -402,12 +494,12 @@ class UserDB:
         if next_username == current.username and next_avatar == current.avatar_url:
             return current
 
-        self._conn.execute(
+        conn.execute(
             "UPDATE users SET username = ?, avatar_url = ? WHERE id = ?",
             (next_username, next_avatar, user_id),
         )
-        self._conn.commit()
-        return self.get_by_id(user_id)
+        conn.commit()
+        return self._get_by_id_with_conn(conn, user_id)
 
     def _username_exists(
         self,
@@ -415,13 +507,27 @@ class UserDB:
         *,
         exclude_user_id: str | None = None,
     ) -> bool:
+        with self._connection() as conn:
+            return self._username_exists_with_conn(
+                conn,
+                username,
+                exclude_user_id=exclude_user_id,
+            )
+
+    def _username_exists_with_conn(
+        self,
+        conn: sqlite3.Connection,
+        username: str,
+        *,
+        exclude_user_id: str | None = None,
+    ) -> bool:
         if exclude_user_id is None:
-            row = self._conn.execute(
+            row = conn.execute(
                 "SELECT 1 FROM users WHERE username = ?",
                 (username,),
             ).fetchone()
         else:
-            row = self._conn.execute(
+            row = conn.execute(
                 "SELECT 1 FROM users WHERE username = ? AND id != ?",
                 (username, exclude_user_id),
             ).fetchone()

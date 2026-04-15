@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import sqlite3
 import threading
 from dataclasses import dataclass
@@ -26,14 +27,32 @@ class VibeCodingConfigStore:
     _PORT_RANGE_END = 23000
 
     def __init__(self, db_path: Path, conn: sqlite3.Connection | None = None) -> None:
-        if conn is not None:
-            self._conn = conn
-        else:
-            self._conn = sqlite3.connect(str(db_path), timeout=10, check_same_thread=False)
-            self._conn.execute("PRAGMA journal_mode=WAL")
-            self._conn.execute("PRAGMA busy_timeout=5000")
-        self._lock = threading.Lock()
-        self._conn.execute(
+        self._db_path = db_path
+        self._external_conn = conn
+        self._lock = threading.RLock()
+        with self._connection() as active_conn:
+            self._ensure_schema(active_conn)
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self._db_path), timeout=10, check_same_thread=False)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
+        return conn
+
+    @contextmanager
+    def _connection(self):
+        if self._external_conn is not None:
+            with self._lock:
+                yield self._external_conn
+            return
+        conn = self._connect()
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    def _ensure_schema(self, conn: sqlite3.Connection) -> None:
+        conn.execute(
             """
             CREATE TABLE IF NOT EXISTS vibe_coding_config (
                 session_id      TEXT PRIMARY KEY,
@@ -49,15 +68,15 @@ class VibeCodingConfigStore:
         # 兼容旧表：补加 coding_template 列
         cols = {
             row[1]
-            for row in self._conn.execute(
+            for row in conn.execute(
                 "PRAGMA table_info(vibe_coding_config)"
             ).fetchall()
         }
         if "coding_template" not in cols:
-            self._conn.execute(
+            conn.execute(
                 "ALTER TABLE vibe_coding_config ADD COLUMN coding_template TEXT"
             )
-        self._conn.commit()
+        conn.commit()
 
     def create(
         self,
@@ -71,33 +90,34 @@ class VibeCodingConfigStore:
     ) -> VibeCodingConfig:
         """Insert a new config row. Auto-allocates test_port if not given."""
         with self._lock:
-            if test_port is None:
-                used_ports: set[int] = set()
-                for row in self._conn.execute(
-                    "SELECT test_port, deploy_port FROM vibe_coding_config"
-                ).fetchall():
-                    if row[0] is not None:
-                        used_ports.add(int(row[0]))
-                    if row[1] is not None:
-                        used_ports.add(int(row[1]))
-                allocated: int | None = None
-                for port in range(self._PORT_RANGE_START, self._PORT_RANGE_END + 1):
-                    if port not in used_ports:
-                        allocated = port
-                        break
-                if allocated is None:
-                    raise RuntimeError(
-                        f"No available port in range "
-                        f"{self._PORT_RANGE_START}-{self._PORT_RANGE_END}"
-                    )
-                test_port = allocated
-            self._conn.execute(
-                "INSERT INTO vibe_coding_config "
-                "(session_id, name, coding_template, test_port, deploy_port, test_service, deploy_service) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (session_id, name, coding_template, test_port, deploy_port, test_service, deploy_service),
-            )
-            self._conn.commit()
+            with self._connection() as conn:
+                if test_port is None:
+                    used_ports: set[int] = set()
+                    for row in conn.execute(
+                        "SELECT test_port, deploy_port FROM vibe_coding_config"
+                    ).fetchall():
+                        if row[0] is not None:
+                            used_ports.add(int(row[0]))
+                        if row[1] is not None:
+                            used_ports.add(int(row[1]))
+                    allocated: int | None = None
+                    for port in range(self._PORT_RANGE_START, self._PORT_RANGE_END + 1):
+                        if port not in used_ports:
+                            allocated = port
+                            break
+                    if allocated is None:
+                        raise RuntimeError(
+                            f"No available port in range "
+                            f"{self._PORT_RANGE_START}-{self._PORT_RANGE_END}"
+                        )
+                    test_port = allocated
+                conn.execute(
+                    "INSERT INTO vibe_coding_config "
+                    "(session_id, name, coding_template, test_port, deploy_port, test_service, deploy_service) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (session_id, name, coding_template, test_port, deploy_port, test_service, deploy_service),
+                )
+                conn.commit()
         return VibeCodingConfig(
             session_id=session_id,
             name=name,
@@ -109,33 +129,36 @@ class VibeCodingConfigStore:
         )
 
     def list_for_user(self, user_id: str) -> list[VibeCodingConfig]:
-        rows = self._conn.execute(
-            "SELECT vc.session_id, vc.name, vc.coding_template, vc.test_port, vc.deploy_port, "
-            "       vc.test_service, vc.deploy_service "
-            "FROM vibe_coding_config vc "
-            "JOIN sessions s ON s.id = vc.session_id "
-            "WHERE s.user_id=?",
-            (user_id,),
-        ).fetchall()
+        with self._connection() as conn:
+            rows = conn.execute(
+                "SELECT vc.session_id, vc.name, vc.coding_template, vc.test_port, vc.deploy_port, "
+                "       vc.test_service, vc.deploy_service "
+                "FROM vibe_coding_config vc "
+                "JOIN sessions s ON s.id = vc.session_id "
+                "WHERE s.user_id=?",
+                (user_id,),
+            ).fetchall()
         return [self._row_to_config(row) for row in rows]
 
     def get(self, session_id: str) -> VibeCodingConfig | None:
-        row = self._conn.execute(
-            "SELECT session_id, name, coding_template, test_port, deploy_port, "
-            "       test_service, deploy_service "
-            "FROM vibe_coding_config WHERE session_id=?",
-            (session_id,),
-        ).fetchone()
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT session_id, name, coding_template, test_port, deploy_port, "
+                "       test_service, deploy_service "
+                "FROM vibe_coding_config WHERE session_id=?",
+                (session_id,),
+            ).fetchone()
         if row is None:
             return None
         return self._row_to_config(row)
 
     def delete(self, session_id: str) -> bool:
         with self._lock:
-            cursor = self._conn.execute(
-                "DELETE FROM vibe_coding_config WHERE session_id=?", (session_id,)
-            )
-            self._conn.commit()
+            with self._connection() as conn:
+                cursor = conn.execute(
+                    "DELETE FROM vibe_coding_config WHERE session_id=?", (session_id,)
+                )
+                conn.commit()
         return cursor.rowcount > 0
 
     @staticmethod

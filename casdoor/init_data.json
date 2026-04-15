@@ -434,16 +434,7 @@
       "disableSignin": false,
       "clientId": "313e69d7a7f2d1bf5506",
       "clientSecret": "4aea83f45fec62a27269f01ccaf338b9",
-      "providers": [
-        {
-          "name": "provider-lark",
-          "canSignUp": true,
-          "canSignIn": true,
-          "canUnlink": false,
-          "prompted": false,
-          "alertType": "None"
-        }
-      ],
+      "providers": [],
       "signinMethods": [
         {
           "name": "Password",
@@ -536,16 +527,7 @@
       "disableSignin": false,
       "clientId": "2e659b7324bc4fa20aeb",
       "clientSecret": "1ca9deb9a0e1aad6524f175e9808263f",
-      "providers": [
-        {
-          "name": "provider-lark",
-          "canSignUp": false,
-          "canSignIn": true,
-          "canUnlink": false,
-          "prompted": false,
-          "alertType": "None"
-        }
-      ],
+      "providers": [],
       "signinMethods": [
         {
           "name": "Password",
@@ -646,17 +628,7 @@
       "signupApplication": "blade-agent"
     }
   ],
-  "providers": [
-    {
-      "owner": "admin",
-      "name": "provider-lark",
-      "displayName": "飞书登录",
-      "category": "OAuth",
-      "type": "Lark",
-      "clientId": "",
-      "clientSecret": ""
-    }
-  ],
+  "providers": [],
   "certs": [
     {
       "owner": "admin",

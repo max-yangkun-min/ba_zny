@@ -42,7 +42,7 @@ env:
 
 jobs:
   prepare:
-    runs-on: ubuntu-latest
+    runs-on: blade-agent
     outputs:
       ghcr_image: ${{ steps.meta.outputs.ghcr_image }}
       aliyun_image: ${{ steps.meta.outputs.aliyun_image }}
@@ -69,7 +69,7 @@ jobs:
       packages: write
     uses: ./.github/workflows/_docker-build-publish.yml
     with:
-      runner: blacksmith-4vcpu-ubuntu-2404
+      runner: blade-agent
       context: .
       file: docker/casdoor/Dockerfile
       registry: ghcr.io
@@ -94,6 +94,7 @@ jobs:
       packages: read
     uses: ./.github/workflows/_docker-mirror.yml
     with:
+      runner: blade-agent
       source_registry: ghcr.io
       source_registry_username: ${{ github.actor }}
       source_image: ${{ needs.prepare.outputs.ghcr_image }}
@@ -113,7 +114,7 @@ jobs:
       - build-ghcr
       - mirror-to-aliyun
     if: always() && github.event_name != 'pull_request' && github.ref_name == 'main'
-    runs-on: ubuntu-latest
+    runs-on: blade-agent
     permissions:
       contents: read
       actions: read

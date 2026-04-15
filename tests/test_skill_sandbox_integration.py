@@ -124,6 +124,28 @@ class FakeDockerProvider:
         })
 
 
+class MissingResultDockerProvider(FakeDockerProvider):
+    async def execute_command(
+        self,
+        command: str,
+        *,
+        cwd: str,
+        timeout: float,
+        env: Mapping[str, str] | None = None,
+        sandbox_type: str = "default",
+    ) -> ExecuteResult:
+        del timeout, env
+        self.execute_calls.append({
+            "command": command,
+            "cwd": cwd,
+            "sandbox_type": sandbox_type,
+        })
+        return ExecuteResult(
+            output="PermissionError: [Errno 13] Permission denied while writing result file",
+            exit_code=1,
+        )
+
+
 def _write_skill(
     skills_dir: Path,
     dir_name: str,
@@ -391,6 +413,34 @@ async def test_list_skill_tools_docker_failure_returns_structured_error(tmp_path
     assert "技能工具读取失败" in error["error"]
     assert "依赖安装失败" in error["error"]
     assert "pip install failed" in error["error"]
+
+
+@pytest.mark.asyncio
+async def test_list_skill_tools_docker_missing_result_surfaces_exec_output(tmp_path: Path) -> None:
+    skills_dir = tmp_path / "skills"
+    _write_skill(skills_dir, "missing_result")
+
+    provider = MissingResultDockerProvider(tmp_path)
+    runtime = LocalExecutionRuntime(tmp_path, provider=provider)
+    registry = SkillRegistry(skills_dir, registry_url="")
+
+    skill_provider = SkillToolProvider(
+        registry,
+        runtime,
+        runtime_resolver=lambda _: runtime,
+    )
+
+    result = await skill_provider.call_tool(
+        "ListSkillTools",
+        {"skill_id": "missing_result"},
+        context=_context(tmp_path),
+    )
+
+    assert result.is_error is True
+    error = json.loads(result.output)
+    assert "技能工具读取失败" in error["error"]
+    assert "沙盒未生成工具定义结果" in error["error"]
+    assert "PermissionError" in error["error"]
 
 
 @pytest.mark.asyncio
