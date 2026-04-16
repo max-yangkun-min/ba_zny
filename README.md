@@ -109,11 +109,13 @@ SANDBOX_IMAGE=my-sandbox:dev ./scripts/build_sandbox_images.sh default
 ```bash
 docker run --rm blade-sandbox:default bash -lc 'echo ok'
 docker run --rm blade-sandbox:default python3 -c 'import numpy; print(numpy.__name__)'
+docker run --rm blade-sandbox:default python3 -c 'import docx, openpyxl, reportlab, pptx; print(\"office-ok\")'
 ```
 
 说明：
 
 - `default`：统一的 Bash / Python / 数据分析执行环境
+- 默认镜像也应满足 daily `Office文档生成` skill 的依赖与中文字体要求；详细要求可参考 `daily/docs/Office文档生成/sandbox-requirements.md`
 
 ## 开发
 
