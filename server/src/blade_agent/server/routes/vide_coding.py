@@ -32,7 +32,7 @@ _COMPOSE_FILE = ".vibe_coding.docker-compose.yaml"
 _DOCKER_COMPOSE_TEMPLATE = """\
 services:
   svc-{session_id}:
-    image: {sandbox_image}:{coding_template}
+    image: {sandbox_image}
     volumes:
       - {volume_prefix}/vibe_coding_workspace:/vibe_coding_workspace
     working_dir: /vibe_coding_workspace
