@@ -69,7 +69,7 @@ jobs:
 
           echo "types=${types}" >> "${GITHUB_OUTPUT}"
 
-  build-aliyun:
+  build-archive:
     needs: discover
     strategy:
       fail-fast: false
@@ -77,26 +77,80 @@ jobs:
         type: ${{ fromJson(needs.discover.outputs.types) }}
     permissions:
       contents: read
-      packages: write
-    uses: blade-hq/.github/.github/workflows/docker-build-publish.yml@main
+    uses: blade-hq/.github/.github/workflows/docker-build-archive.yml@main
     with:
       runner: blacksmith-4vcpu-ubuntu-2404
       context: docker/sandbox-images/${{ matrix.type }}
       file: docker/sandbox-images/${{ matrix.type }}/Dockerfile
-      registry: registry.cn-beijing.aliyuncs.com
-      registry_username: ${{ vars.ALIYUN_REGISTRY_USERNAME }}
-      tags: |
-        ${{ needs.discover.outputs.aliyun_image }}:${{ matrix.type }}-${{ github.run_number }}
-        ${{ needs.discover.outputs.aliyun_image }}:${{ matrix.type }}-latest
+      artifact_name: sandbox-image-${{ matrix.type }}-${{ github.run_id }}
       platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
-      push: ${{ github.event_name != 'pull_request' && github.ref_name == 'main' }}
-    secrets:
-      registry_password: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
+
+  push-aliyun:
+    needs:
+      - discover
+      - build-archive
+    if: github.event_name != 'pull_request' && github.ref_name == 'main'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        type: ${{ fromJson(needs.discover.outputs.types) }}
+    steps:
+      - name: Download OCI archive
+        uses: actions/download-artifact@v4
+        with:
+          name: sandbox-image-${{ matrix.type }}-${{ github.run_id }}
+          path: /tmp
+
+      - name: Install skopeo
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y skopeo
+
+      - name: Push image to Aliyun
+        shell: bash
+        env:
+          ALIYUN_USERNAME: ${{ vars.ALIYUN_REGISTRY_USERNAME }}
+          ALIYUN_PASSWORD: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
+          TARGET_IMAGE: ${{ needs.discover.outputs.aliyun_image }}
+          IMAGE_TYPE: ${{ matrix.type }}
+          RUN_NUMBER: ${{ github.run_number }}
+          ARTIFACT_NAME: sandbox-image-${{ matrix.type }}-${{ github.run_id }}
+        run: |
+          set -euo pipefail
+
+          push_once() {
+            skopeo copy --all --retry-times 3 \
+              --dest-creds "${ALIYUN_USERNAME}:${ALIYUN_PASSWORD}" \
+              "oci-archive:/tmp/${ARTIFACT_NAME}.tar" \
+              "docker://${TARGET_IMAGE}:${IMAGE_TYPE}-${RUN_NUMBER}"
+
+            skopeo copy --all --retry-times 3 \
+              --dest-creds "${ALIYUN_USERNAME}:${ALIYUN_PASSWORD}" \
+              "oci-archive:/tmp/${ARTIFACT_NAME}.tar" \
+              "docker://${TARGET_IMAGE}:${IMAGE_TYPE}-latest"
+          }
+
+          for attempt in 1 2 3; do
+            if push_once; then
+              exit 0
+            fi
+
+            if [ "${attempt}" -lt 3 ]; then
+              echo "Push attempt ${attempt} failed, retrying after backoff..."
+              sleep $((attempt * 15))
+            fi
+          done
+
+          echo "::error::Failed to push ${IMAGE_TYPE} image to Aliyun after retries."
+          exit 1
 
   prepare-notify:
     needs:
       - discover
-      - build-aliyun
+      - build-archive
+      - push-aliyun
     if: always() && github.event_name != 'pull_request' && github.ref_name == 'main'
     runs-on: ubuntu-latest
     outputs:
@@ -110,7 +164,8 @@ jobs:
         id: render
         shell: bash
         env:
-          BUILD_STATUS: ${{ needs.build-aliyun.result }}
+          BUILD_STATUS: ${{ needs.build-archive.result }}
+          PUSH_STATUS: ${{ needs.push-aliyun.result }}
           TYPES_JSON: ${{ needs.discover.outputs.types }}
           ALIYUN_IMAGE: ${{ needs.discover.outputs.aliyun_image }}
           RUN_NUMBER: ${{ github.run_number }}
@@ -118,16 +173,21 @@ jobs:
           trigger_time="$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S')"
           commit_sha="${GITHUB_SHA:0:7}"
 
-          if [ "${BUILD_STATUS}" = "success" ]; then
+          if [ "${BUILD_STATUS}" = "success" ] && [ "${PUSH_STATUS}" = "success" ]; then
             event_key="sandbox_release_succeeded"
             status_text="发布成功"
             color="green"
             summary="sandbox 镜像已发布到阿里云。"
-          elif [ "${BUILD_STATUS}" = "cancelled" ]; then
+          elif [ "${BUILD_STATUS}" = "cancelled" ] || [ "${PUSH_STATUS}" = "cancelled" ]; then
             event_key="workflow_cancelled"
             status_text="发布取消"
             color="yellow"
             summary="sandbox 发布流程已取消。"
+          elif [ "${BUILD_STATUS}" = "success" ] && [ "${PUSH_STATUS}" = "failure" ]; then
+            event_key="sandbox_release_failed"
+            status_text="阿里云推送失败"
+            color="red"
+            summary="sandbox 镜像已构建完成，但推送阿里云失败。"
           else
             event_key="sandbox_release_failed"
             status_text="发布失败"
