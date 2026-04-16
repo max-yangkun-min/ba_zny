@@ -23,8 +23,6 @@ jobs:
     outputs:
       aliyun_image: ${{ steps.meta.outputs.aliyun_image }}
       release_tag: ${{ steps.meta.outputs.release_tag }}
-      latest_tag: ${{ steps.meta.outputs.latest_tag }}
-      sha_tag: ${{ steps.meta.outputs.sha_tag }}
       artifact_name: ${{ steps.meta.outputs.artifact_name }}
     steps:
       - name: Prepare image metadata
@@ -35,8 +33,6 @@ jobs:
           {
             echo "aliyun_image=${aliyun_image}"
             echo "release_tag=${GITHUB_REF_NAME}"
-            echo "latest_tag=latest"
-            echo "sha_tag=sha-${GITHUB_SHA:0:7}"
             echo "artifact_name=app-image-release-${GITHUB_RUN_ID}"
           } >> "${GITHUB_OUTPUT}"
 
@@ -77,16 +73,12 @@ jobs:
           ALIYUN_PASSWORD: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
           TARGET_IMAGE: ${{ needs.prepare.outputs.aliyun_image }}
           RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
-          LATEST_TAG: ${{ needs.prepare.outputs.latest_tag }}
-          SHA_TAG: ${{ needs.prepare.outputs.sha_tag }}
           ARTIFACT_NAME: ${{ needs.prepare.outputs.artifact_name }}
         run: |
-          for tag in "${RELEASE_TAG}" "${LATEST_TAG}" "${SHA_TAG}"; do
-            skopeo copy --all --retry-times 3 \
-              --dest-creds "${ALIYUN_USERNAME}:${ALIYUN_PASSWORD}" \
-              "oci-archive:/tmp/${ARTIFACT_NAME}.tar" \
-              "docker://${TARGET_IMAGE}:${tag}"
-          done
+          skopeo copy --all --retry-times 3 \
+            --dest-creds "${ALIYUN_USERNAME}:${ALIYUN_PASSWORD}" \
+            "oci-archive:/tmp/${ARTIFACT_NAME}.tar" \
+            "docker://${TARGET_IMAGE}:${RELEASE_TAG}"
 
   prepare-notify:
     needs:
@@ -114,8 +106,6 @@ jobs:
           PUSH_STATUS: ${{ needs.push-aliyun.result }}
           ALIYUN_IMAGE: ${{ needs.prepare.outputs.aliyun_image }}
           RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
-          LATEST_TAG: ${{ needs.prepare.outputs.latest_tag }}
-          SHA_TAG: ${{ needs.prepare.outputs.sha_tag }}
         run: |
           raw_changelog="$(bash cicd/release_changelog.sh "${GITHUB_REF_NAME}")"
           trigger_time="$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S')"
@@ -151,8 +141,6 @@ jobs:
 
           阿里云镜像：
           - ${ALIYUN_IMAGE}:${RELEASE_TAG}
-          - ${ALIYUN_IMAGE}:${LATEST_TAG}
-          - ${ALIYUN_IMAGE}:${SHA_TAG}
 
           变更摘要：
           ${raw_changelog}
@@ -182,6 +170,8 @@ jobs:
       color: ${{ needs.prepare-notify.outputs.color }}
       summary: ${{ needs.prepare-notify.outputs.summary }}
       details: ${{ needs.prepare-notify.outputs.details }}
+      button_label: "查看部署文档"
+      button_url: "https://da8nsjf46u4.feishu.cn/wiki/NprxwwkGciAc9mknlMGczSxcn7f?preview_comment_id=7628536539492912080"
       run_url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     secrets:
       FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
