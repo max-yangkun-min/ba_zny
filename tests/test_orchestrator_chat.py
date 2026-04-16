@@ -216,9 +216,16 @@ class _RecordingSkillRegistry:
         assert session_dir.name == "session-1"
         return ["skill-a"]
 
-    def auto_search(self, message: Any, *, session_dir: Path | None = None) -> list[Any]:
+    def auto_search(
+        self,
+        message: Any,
+        *,
+        session_dir: Path | None = None,
+        registry_token: str | None = None,
+    ) -> list[Any]:
         assert message == "hello"
         assert session_dir is not None
+        del registry_token
         return [
             type("Skill", (), {"local": False, "skill_id": "remote-skill", "name": "remote-skill", "description": "remote"})()
         ]
