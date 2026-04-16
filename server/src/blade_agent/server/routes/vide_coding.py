@@ -8,7 +8,6 @@ import shutil
 import time
 import urllib.request
 from pathlib import Path
-import zipfile
 from functools import cache
 from typing import Any, Literal
 
@@ -234,6 +233,32 @@ def _ignore_release_entries(path: str, names: list[str]) -> list[str]:
     return list(ignored)
 
 
+def _template_source_path(templates_dir: Path, code_template: str) -> Path:
+    source_dir = templates_dir / code_template
+    if source_dir.is_dir():
+        return source_dir
+    zip_path = templates_dir / f"{code_template}.zip"
+    if zip_path.is_file():
+        return zip_path
+    raise HTTPException(404, f"找不到编码模版: {code_template}")
+
+
+def _copy_template_into_workspace(source_path: Path, workspace_dir: Path) -> None:
+    if source_path.is_dir():
+        for entry in source_path.iterdir():
+            target = workspace_dir / entry.name
+            if entry.is_dir():
+                shutil.copytree(entry, target)
+            else:
+                shutil.copy2(entry, target)
+        return
+    # 兼容旧的 zip 模板源
+    import zipfile
+
+    with zipfile.ZipFile(source_path, "r") as zf:
+        zf.extractall(workspace_dir)
+
+
 def _write_deploy_compose_file(
     release_dir: Path,
     session_id: str,
@@ -342,10 +367,7 @@ def create_vibe_coding_session(
             raise HTTPException(500, "License无效  " + result.get("message", ""))
 
     templates_dir = _resolve_templates_dir()
-    zip_path = templates_dir / f"{body.coding_template}.zip"
-    print(zip_path)
-    if not zip_path.is_file():
-        raise HTTPException(404, f"找不到编码模版: {body.coding_template}")
+    source_path = _template_source_path(templates_dir, body.coding_template)
 
     engine = get_engine()
     session_id = engine.create_session(
@@ -359,10 +381,9 @@ def create_vibe_coding_session(
     workspace_dir.mkdir(parents=True, exist_ok=True)
 
     try:
-        with zipfile.ZipFile(zip_path, "r") as zf:
-            zf.extractall(workspace_dir)
+        _copy_template_into_workspace(source_path, workspace_dir)
     except Exception as exc:
-        raise HTTPException(500, f"解压模版失败: {exc}") from exc
+        raise HTTPException(500, f"拷贝模版失败: {exc}") from exc
 
     store = get_vibe_coding_store()
     try:
