@@ -24,6 +24,7 @@ from .routes import (
     auth,
     config,
     frontend_config,
+    health,
     licenses,
     memories,
     registry,
@@ -211,6 +212,7 @@ def create_app(
     # REST routes
     app.include_router(oauth_consumer.router)
     app.include_router(config.router)
+    app.include_router(health.router)
     app.include_router(auth.router)
     app.include_router(skill_data.router)
     app.include_router(sessions.router)
