@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -196,7 +195,7 @@ async def test_create_container_fails_fast_when_mount_inspection_errors(
 
 
 @pytest.mark.asyncio
-async def test_create_container_uses_process_uid_gid_by_default(tmp_path: Path, monkeypatch) -> None:
+async def test_create_container_uses_root_by_default(tmp_path: Path, monkeypatch) -> None:
     session_root = tmp_path / "workspace" / "session-d"
     session_root.mkdir(parents=True)
 
@@ -214,9 +213,9 @@ async def test_create_container_uses_process_uid_gid_by_default(tmp_path: Path, 
     await provider._create_container("default")
 
     call = fake_client.containers.run_calls[0]
-    assert call["user"] == f"{os.getuid()}:{os.getgid()}"
+    assert call["user"] == "0:0"
 
-def test_resolve_container_user_matches_current_process() -> None:
+def test_resolve_container_user_is_root() -> None:
     provider = DockerSandboxProvider(
         root=Path("."),
         image="blade-sandbox:default",
@@ -224,7 +223,7 @@ def test_resolve_container_user_matches_current_process() -> None:
         config=SandboxConfig(image="blade-sandbox:default"),
     )
 
-    assert provider._resolve_container_user() == f"{os.getuid()}:{os.getgid()}"
+    assert provider._resolve_container_user() == "0:0"
 
 
 def test_current_container_id_extracts_hex_from_systemd_scope(monkeypatch: pytest.MonkeyPatch) -> None:
