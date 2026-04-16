@@ -1,12 +1,13 @@
 name: app-image-release
 
 on:
-  push:
-    tags:
-      - "v*.*.*"
+  release:
+    types:
+      - published
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: app-image-release-${{ github.ref }}
@@ -32,7 +33,7 @@ jobs:
           aliyun_image="${ALIYUN_REGISTRY}/${ALIYUN_NAMESPACE}/${IMAGE_NAME}"
           {
             echo "aliyun_image=${aliyun_image}"
-            echo "release_tag=${GITHUB_REF_NAME}"
+            echo "release_tag=${GITHUB_EVENT_RELEASE_TAG_NAME:-${GITHUB_REF_NAME}}"
             echo "artifact_name=app-image-release-${GITHUB_RUN_ID}"
           } >> "${GITHUB_OUTPUT}"
 
