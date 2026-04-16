@@ -20,13 +20,13 @@ backend/
 ## 安装依赖
 
 ```bash
-uv sync
+python -m pip install -r requirements.txt
 ```
 
 ## 运行项目
 
 ```bash
-uvicorn app:app --reload
+python -m uvicorn app:app --reload
 ```
 
 ## API文档
