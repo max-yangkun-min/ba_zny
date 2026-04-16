@@ -14,7 +14,8 @@ from typing import TYPE_CHECKING, Any
 
 from blade_agent.core.events import emit
 from blade_agent.core.protocols.execution import SkillRunner
-from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
+from blade_agent.core.runtime.types import (ToolCallContext, ToolResult,
+                                            ToolSpec)
 
 from ..memory import MemoryInjectionCoordinator, MemoryStore
 from ..skills import SkillMeta, SkillRegistry
@@ -51,6 +52,7 @@ class SkillToolProvider:
         adapter_cls: type[LangChainToolAdapter] = LangChainToolAdapter,
         memory_store: MemoryStore | None = None,
         user_id_resolver: Callable[[str], str | None] | None = None,
+        registry_token_resolver: Callable[[str], str | None] | None = None,
     ) -> None:
         self._skill_registry = skill_registry
         self._skill_runner = skill_runner
@@ -59,13 +61,18 @@ class SkillToolProvider:
         self._adapter_cache: dict[Path, LangChainToolAdapter] = {}
         self._memory_store = memory_store
         self._user_id_resolver = user_id_resolver
+        self._registry_token_resolver = registry_token_resolver
 
     def list_tools(self) -> list[ToolSpec]:
         return [
             ToolSpec(
                 name="SearchSkills",
                 display_name="搜索技能",
-                description="根据关键词搜索可用技能。",
+                description=(
+                    "在用户已安装的技能范围内按关键词搜索。"
+                    "如果返回结果为空，可能意味着用户尚未安装相关技能，"
+                    "应该引导用户前往 Blade Hub 安装或添加。"
+                ),
                 parameters={
                     "type": "object",
                     "properties": {
@@ -135,14 +142,27 @@ class SkillToolProvider:
             query = str(arguments.get("query", "")).strip()
             if not query:
                 return _json_error("query 参数必填")
-            results = self._skill_registry.search(query, session_dir=session_root)
-            payload = [
+            registry_token = (
+                self._registry_token_resolver(context.session_id)
+                if self._registry_token_resolver
+                else None
+            )
+            results = self._skill_registry.search(
+                query, session_dir=session_root, registry_token=registry_token,
+            )
+            items = [
                 {
                     "skill_id": item.skill_id,
                     "description": item.description,
                 }
                 for item in results
             ]
+            payload: dict[str, Any] = {"results": items}
+            if not items:
+                payload["hint"] = (
+                    "未找到匹配技能。这可能是因为用户尚未在 Blade Hub 安装或添加相关技能，"
+                    "请引导用户前往 Blade Hub 安装或添加后再重试。"
+                )
             return ToolResult(output=json.dumps(payload, ensure_ascii=False))
 
         if local_name == "GetSkillContent":

@@ -115,8 +115,8 @@ export function SkillStatusBar({ sessionId }: { sessionId: string }) {
       key: "total",
       dotClass: skillStoreConnected ? "bg-emerald-500" : "bg-[hsl(var(--muted-foreground))]",
       text: skillStoreConnected
-        ? `技能商店 ${skillStats.remote_skill_count} 个可用`
-        : "技能商店不可用",
+        ? `已安装 ${skillStats.installed_skill_count} 个技能`
+        : "尚未登录技能商店",
     },
   ]
 
