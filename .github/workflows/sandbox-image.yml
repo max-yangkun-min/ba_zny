@@ -40,15 +40,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Validate dispatch branch
-        if: github.event_name == 'workflow_dispatch'
-        shell: bash
-        run: |
-          if [ "${GITHUB_REF_NAME}" != "main" ]; then
-            echo "::error::sandbox-image only supports manual rebuilds from main."
-            exit 1
-          fi
-
       - name: Prepare image metadata
         id: meta
         shell: bash
@@ -86,6 +77,7 @@ jobs:
         type: ${{ fromJson(needs.discover.outputs.types) }}
     permissions:
       contents: read
+      packages: write
     uses: blade-hq/.github/.github/workflows/docker-build-publish.yml@main
     with:
       runner: blacksmith-4vcpu-ubuntu-2404
@@ -105,7 +97,7 @@ jobs:
     needs:
       - discover
       - build-aliyun
-    if: always() && github.event_name != 'pull_request'
+    if: always() && github.event_name != 'pull_request' && github.ref_name == 'main'
     runs-on: ubuntu-latest
     outputs:
       event_key: ${{ steps.render.outputs.event_key }}
@@ -189,7 +181,7 @@ jobs:
   notify:
     needs:
       - prepare-notify
-    if: always() && github.event_name != 'pull_request'
+    if: always() && github.event_name != 'pull_request' && github.ref_name == 'main'
     uses: blade-hq/.github/.github/workflows/feishu-release-notify.yml@main
     with:
       title: "【持续交付】blade-sandbox"
