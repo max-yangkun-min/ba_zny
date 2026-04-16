@@ -526,7 +526,7 @@ def test_oauth_callback_returns_local_jwt_after_casdoor_login(
     assert parsed.path == "/auth/callback/casdoor"
     assert query["next"] == ["/workbench"]
     assert len(query["token"]) == 1
-    assert dummy.callback_calls == [{"resource": "https://blade-hq.internal/api"}]
+    assert dummy.callback_calls == [{}]
 
     returned_token = query["token"][0]
     assert returned_token != "casdoor-access-token-9"

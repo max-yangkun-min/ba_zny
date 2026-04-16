@@ -177,8 +177,6 @@ git config core.hooksPath .githooks
 | `HELICONE_API_KEY` | Helicone 可观测性配置 |
 | `SKILL_REGISTRY_URL` | Skill Registry 地址，默认 `http://localhost:8010` |
 | `JWT_SECRET` | Server 模式 JWT 密钥 |
-| `BLADE_AGENT_HOST` | Server 监听地址（CLI 模式） |
-| `BLADE_AGENT_PORT` | Server 监听端口（CLI 模式） |
 | `WORKSPACE_PATH` | Session 工作区目录 |
 | `SKILLS_PATH` | 额外技能目录 |
 | `SANDBOX_ENABLED` | 是否启用 Docker 沙盒 |
