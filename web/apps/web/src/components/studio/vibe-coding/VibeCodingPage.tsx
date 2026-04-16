@@ -1,14 +1,15 @@
 import {
   type CreateVibeCodingSessionParams,
-  type VibeCodingSessionStatus,
+  type VibeCodingSessionInfo,
   createVibeCodingSession,
   deleteVibeCodingSession,
-  listVibeCodingSessionsStatus,
+  listVibeCodingSessionInfos,
+  listVibeCodingSessionDebugStatuses,
   getVibeCodingDeployStatus,
 } from "@agent/core/api/vibe-coding"
 import { useMutation, useQuery, useQueryClient, useQueries } from "@tanstack/react-query"
 import { Code2, ExternalLink, Loader2, Plus, Trash2, Triangle } from "lucide-react"
-import { useState } from "react"
+import { type ReactNode, useState } from "react"
 
 const CODING_TEMPLATES: { id: string; label: string }[] = [
   { id: "basic-app", label: "基本应用" },
@@ -97,11 +98,13 @@ function CreateModal({ onClose, onCreated }: CreateModalProps) {
 // -- session 卡片 --
 
 interface SessionCardProps {
-  item: VibeCodingSessionStatus
+  item: VibeCodingSessionInfo
   deployVersion: string | null
   deployRunning: boolean
   deployPort: number | null
   deployStatusLoading: boolean
+  testRunning: boolean | null
+  testStatusLoading: boolean
   onDelete: (sessionId: string) => void
   deleting: boolean
 }
@@ -111,7 +114,7 @@ interface ServiceRowProps {
   port: number | null
   running: boolean
   visitUrl?: string
-  statusText?: string
+  statusText?: ReactNode
 }
 
 function ServiceRow({ label, port, running, visitUrl, statusText }: ServiceRowProps) {
@@ -133,7 +136,7 @@ function ServiceRow({ label, port, running, visitUrl, statusText }: ServiceRowPr
             running ? "bg-green-400" : "bg-[hsl(var(--muted-foreground))]",
           ].join(" ")}
         />
-        {statusText ?? (running ? "运行" : "停止")}
+        {statusText ?? (running ? "运行中" : "未运行")}
       </span>
       <div className="ml-auto flex items-center gap-1">
         {visitUrl && running && (
@@ -158,6 +161,8 @@ function SessionCard({
   deployRunning,
   deployPort,
   deployStatusLoading,
+  testRunning,
+  testStatusLoading,
   onDelete,
   deleting,
 }: SessionCardProps) {
@@ -189,7 +194,14 @@ function SessionCard({
         <ServiceRow
           label="调试"
           port={item.test_port}
-          running={item.running}
+          running={testRunning ?? false}
+          statusText={
+            testStatusLoading ? (
+              <Loader2 size={10} className="animate-spin" />
+            ) : testRunning
+              ? "运行中"
+              : "未运行"
+          }
           visitUrl={`http://${window.location.hostname}:${item.test_port}`}
         />
         <ServiceRow
@@ -200,9 +212,9 @@ function SessionCard({
             deployRunning
               ? `运行中（${deployVersion || "未知"}）`
               : deployStatusLoading
-                  ? "状态检查中"
+                  ? <Loader2 size={10} className="animate-spin" />
                   : deployVersion
-                    ? "已停止"
+                    ? "未运行"
                     : "未发布"
           }
           visitUrl={
@@ -241,10 +253,16 @@ export function VibeCodingPage() {
   const [showCreate, setShowCreate] = useState(false)
   const [deletingIds, setDeletingIds] = useState<Set<string>>(new Set())
 
-  const { data: sessions = [], isLoading } = useQuery({
+  const { data: sessions = [], isLoading: isSessionsLoading } = useQuery({
     queryKey: ["vibe-coding-sessions"],
-    queryFn: listVibeCodingSessionsStatus,
+    queryFn: listVibeCodingSessionInfos,
     refetchInterval: 10_000,
+  })
+  const { data: debugStatuses = [] } = useQuery({
+    queryKey: ["vibe-coding-debug-statuses"],
+    queryFn: listVibeCodingSessionDebugStatuses,
+    refetchInterval: 10_000,
+    enabled: sessions.length > 0,
   })
   const deployStatusQueries = useQueries({
     queries: sessions.map((session) => ({
@@ -266,6 +284,9 @@ export function VibeCodingPage() {
       isLoading: boolean
     }
   >
+  const debugStatusMap = Object.fromEntries(
+    debugStatuses.map((status) => [status.session_id, status]),
+  )
 
   function invalidate() {
     queryClient.invalidateQueries({ queryKey: ["vibe-coding-sessions"] })
@@ -311,7 +332,7 @@ export function VibeCodingPage() {
 
       {/* 内容区 */}
       <div className="flex-1 px-8 py-6">
-        {isLoading ? (
+        {isSessionsLoading ? (
           <div className="flex items-center gap-2 text-sm text-[hsl(var(--muted-foreground))]">
             <Loader2 size={15} className="animate-spin" />
             加载中...
@@ -327,18 +348,23 @@ export function VibeCodingPage() {
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-            {sessions.map((item) => (
-              <SessionCard
-                key={item.session_id}
-                item={item}
-                deployVersion={deployStatusMap[item.session_id]?.data?.deploy_version ?? null}
-                deployRunning={deployStatusMap[item.session_id]?.data?.deploy_running ?? false}
-                deployPort={deployStatusMap[item.session_id]?.data?.deploy_port ?? null}
-                deployStatusLoading={deployStatusMap[item.session_id]?.isLoading ?? true}
-                onDelete={handleDelete}
-                deleting={deletingIds.has(item.session_id)}
-              />
-            ))}
+            {sessions.map((item) => {
+              const debugStatus = debugStatusMap[item.session_id]
+              return (
+                <SessionCard
+                  key={item.session_id}
+                  item={item}
+                  deployVersion={deployStatusMap[item.session_id]?.data?.deploy_version ?? null}
+                  deployRunning={deployStatusMap[item.session_id]?.data?.deploy_running ?? false}
+                  deployPort={deployStatusMap[item.session_id]?.data?.deploy_port ?? null}
+                  deployStatusLoading={deployStatusMap[item.session_id]?.isLoading ?? true}
+                  testRunning={debugStatus?.running ?? null}
+                  testStatusLoading={debugStatus === undefined}
+                  onDelete={handleDelete}
+                  deleting={deletingIds.has(item.session_id)}
+                />
+              )
+            })}
           </div>
         )}
       </div>

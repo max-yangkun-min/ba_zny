@@ -299,6 +299,15 @@ def _compose_status(session_dir: Path, config: VibeCodingConfig) -> dict[str, An
     }
 
 
+def _compose_debug_status(config: VibeCodingConfig) -> dict[str, Any]:
+    test_running, ports = _container_running(config.test_service or f"svc-{config.session_id}")
+    return {
+        "running": test_running,
+        "test_running": test_running,
+        "ports": ports,
+    }
+
+
 def _compose_deploy_status(config: VibeCodingConfig) -> dict[str, Any]:
     deploy_running = False
     if config.deploy_service:
@@ -413,20 +422,46 @@ def create_vibe_coding_session(
     return {"session_id": session_id, "test_port": config.test_port}
 
 
-# -- 全部 session 服务状态（需在 /{session_id}/... 路由之前注册）--
+# -- 全部 session 服务信息（仅数据库字段）--
 
 
 @router.get("/sessions/status")
 def get_all_sessions_status(user_id: str = Depends(get_current_user_id)):
     store = get_vibe_coding_store()
-    engine = get_engine()
+    configs = store.list_for_user(user_id)
+    return {"items": [_config_to_dict(config) for config in configs]}
+
+
+# -- 全部 session 测试服务状态 --
+
+
+@router.get("/sessions/debug/status")
+def get_all_debug_sessions_status(user_id: str = Depends(get_current_user_id)):
+    store = get_vibe_coding_store()
     configs = store.list_for_user(user_id)
     items = []
     for config in configs:
-        session_dir = engine.get_session_sandbox(config.session_id)
-        status = _compose_status(session_dir, config)
-        items.append({**_config_to_dict(config), **status})
+        try:
+            status = _compose_debug_status(config)
+        except HTTPException:
+            logger.exception("读取调试服务状态失败: %s", config.session_id)
+            status = {"running": False, "test_running": False, "ports": []}
+        items.append({"session_id": config.session_id, **status})
     return {"items": items}
+
+
+@router.get("/sessions/{session_id}/debug/status")
+def get_session_debug_status(session_id: str, user_id: str = Depends(get_current_user_id)):
+    _require_owned_vibe_session(session_id, user_id)
+    config = get_vibe_coding_store().get(session_id)
+    if config is None:
+        raise HTTPException(404, "No vibe coding session config")
+    try:
+        status = _compose_debug_status(config)
+    except HTTPException:
+        logger.exception("读取调试服务状态失败: %s", session_id)
+        status = {"running": False, "test_running": False, "ports": []}
+    return {"session_id": session_id, **status}
 
 
 @router.post("/sessions/{session_id}/deploy")
@@ -530,11 +565,12 @@ def delete_deploy_version(session_id: str, version: str, user_id: str = Depends(
 
 @router.get("/sessions/{session_id}/status")
 def get_session_status(session_id: str, user_id: str = Depends(get_current_user_id)):
-    session_dir = _require_owned_vibe_session(session_id, user_id)
+    _require_owned_vibe_session(session_id, user_id)
     store = get_vibe_coding_store()
     config = store.get(session_id)
-    status = _compose_status(session_dir, config)  # type: ignore[arg-type]
-    return {**_config_to_dict(config), **status}  # type: ignore[arg-type]
+    if config is None:
+        raise HTTPException(404, "No vibe coding session config")
+    return _config_to_dict(config)
 
 
 @router.get("/sessions/{session_id}/deploy/status")

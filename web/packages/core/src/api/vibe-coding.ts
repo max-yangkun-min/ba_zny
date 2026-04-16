@@ -5,7 +5,7 @@ export interface PortMapping {
   container_port: number
 }
 
-export interface VibeCodingSessionStatus {
+export interface VibeCodingSessionInfo {
   session_id: string
   name: string
   coding_template: string
@@ -13,12 +13,17 @@ export interface VibeCodingSessionStatus {
   deploy_port: number | null
   test_service: string | null
   deploy_service: string | null
-  running: boolean
-  test_running: boolean
-  deploy_running: boolean
-  ports: PortMapping[]
   deploy_version: string | null
   max_version: string | null
+}
+
+export interface VibeCodingSessionStatus extends VibeCodingSessionInfo {}
+
+export interface VibeCodingDebugSessionStatus {
+  session_id: string
+  running: boolean
+  test_running: boolean
+  ports: PortMapping[]
 }
 
 export interface VibeCodingDeployStatus {
@@ -55,11 +60,24 @@ export async function createVibeCodingSession(
   })
 }
 
-export async function listVibeCodingSessionsStatus(): Promise<VibeCodingSessionStatus[]> {
-  const result: { items: VibeCodingSessionStatus[] } = await apiFetch(
+export async function listVibeCodingSessionInfos(): Promise<VibeCodingSessionInfo[]> {
+  const result: { items: VibeCodingSessionInfo[] } = await apiFetch(
     "/api/vibe-coding/sessions/status",
   )
   return result.items
+}
+
+export async function listVibeCodingSessionDebugStatuses(): Promise<VibeCodingDebugSessionStatus[]> {
+  const result: { items: VibeCodingDebugSessionStatus[] } = await apiFetch(
+    "/api/vibe-coding/sessions/debug/status",
+  )
+  return result.items
+}
+
+export async function getVibeCodingSessionDebugStatus(
+  sessionId: string,
+): Promise<VibeCodingDebugSessionStatus> {
+  return apiFetch(`/api/vibe-coding/sessions/${sessionId}/debug/status`)
 }
 
 export async function getVibeCodingSessionStatus(
