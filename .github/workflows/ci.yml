@@ -14,7 +14,7 @@ env:
 
 jobs:
   changes:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: read
@@ -42,7 +42,7 @@ jobs:
   validate-python:
     needs: changes
     if: needs.changes.outputs.python == 'true'
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -61,13 +61,13 @@ jobs:
         run: |
           MAX_LINES=900
           FAILED=0
-          for f in $(find core/src/ host/src/ server/src/ tui/src/ tests/ -name "*.py"); do
+          while IFS= read -r -d '' f; do
             LINES=$(wc -l < "$f")
             if [ "$LINES" -gt "$MAX_LINES" ]; then
               echo "::error file=$f::$f has $LINES lines (max $MAX_LINES)"
               FAILED=1
             fi
-          done
+          done < <(find core/src/ host/src/ server/src/ tui/src/ tests/ -name "*.py" -print0)
           if [ "$FAILED" -eq 1 ]; then
             echo "::error::Some Python files exceed the $MAX_LINES line limit"
             exit 1
@@ -79,7 +79,7 @@ jobs:
   validate-web:
     needs: changes
     if: needs.changes.outputs.web == 'true'
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -108,3 +108,30 @@ jobs:
       - name: TypeScript type check
         working-directory: web
         run: pnpm typecheck
+
+  ci:
+    name: ci
+    needs:
+      - changes
+      - validate-python
+      - validate-web
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enforce required CI gate
+        shell: bash
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          PYTHON_RESULT: ${{ needs.validate-python.result }}
+          WEB_RESULT: ${{ needs.validate-web.result }}
+        run: |
+          set -euo pipefail
+
+          for result in "${CHANGES_RESULT}" "${PYTHON_RESULT}" "${WEB_RESULT}"; do
+            if [ "${result}" = "failure" ] || [ "${result}" = "cancelled" ]; then
+              echo "CI gate failed because one dependency ended with ${result}."
+              exit 1
+            fi
+          done
+
+          echo "CI gate passed."

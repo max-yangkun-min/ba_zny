@@ -10,6 +10,7 @@ This file treats the runner as a standalone subprocess contract:
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -142,6 +143,40 @@ def test_runner_returns_error_and_traceback_when_tool_raises(tmp_path: Path, too
     assert payload["status"] == "error"
     assert "boom" in payload["error"]
     assert "RuntimeError" in payload["traceback"]
+
+
+def test_runner_reports_stderr_when_result_file_write_fails(tmp_path: Path, tool_dir: Path):
+    locked_dir = tmp_path / "locked"
+    locked_dir.mkdir()
+    request_path = locked_dir / "request.json"
+    request_path.write_text(
+        json.dumps(
+            {
+                "tool_path": str(tool_dir / "tools.py"),
+                "tool_name": "explode",
+                "arguments": {},
+                "injections": {},
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    os.chmod(locked_dir, 0o500)
+
+    try:
+        completed = subprocess.run(
+            [sys.executable, str(RUNNER_PATH), str(request_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    finally:
+        os.chmod(locked_dir, 0o700)
+
+    assert completed.returncode == 1
+    assert "boom" in completed.stderr
+    assert "failed to write result file" in completed.stderr
+    assert "secondary write failure traceback" in completed.stderr
 
 
 def test_runner_preserves_dict_results(tmp_path: Path, tool_dir: Path):

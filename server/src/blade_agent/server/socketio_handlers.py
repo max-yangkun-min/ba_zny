@@ -47,9 +47,14 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         auth_user = await asyncio.to_thread(resolve_authenticated_user, token, get_user_db())
         if auth_user is None:
             return False
+        registry_token = auth_user.token if auth_user.auth_type == "casdoor" else None
         await sio.save_session(
             sid,
-            {"user_id": auth_user.user_id, "username": auth_user.username},
+            {
+                "user_id": auth_user.user_id,
+                "username": auth_user.username,
+                "registry_token": registry_token,
+            },
         )
         log.info("authenticated user=%s sid=%s", auth_user.username, sid)
 
@@ -154,11 +159,13 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 if mode in {ModeId.PLANNING.value, ModeId.EXECUTING.value} and current_mode != mode:
                     await engine.switch_mode(session_id, ModeId(mode), event_handler=bridge)
 
+                socket_session = await sio.get_session(sid)
                 await engine.chat(
                     session_id,
                     message,
                     askuser_answer=askuser_answer if has_resume_payload else None,
                     event_handler=bridge,
+                    registry_token=socket_session.get("registry_token") if socket_session else None,
                 )
                 pending_title = engine.take_pending_session_title(session_id)
                 pending_memory = engine.take_pending_memory_extraction(session_id)

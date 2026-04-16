@@ -23,6 +23,14 @@ from .docker_utils import (
     shell_quote,
     unwrap_exec_id,
 )
+from .docker_runtime import (
+    collect_container_env,
+    current_container_id,
+    load_current_container_mounts,
+    resolve_container_user,
+    resolve_mount_source,
+    safe_resolve_dir,
+)
 from .local import LocalSandboxProvider
 from .protocol import SandboxExecChunk
 
@@ -30,28 +38,16 @@ if TYPE_CHECKING:
     import docker.models.containers
 
     from blade_agent.core.events import EventHandler
-
 logger = logging.getLogger(__name__)
-
 _to_thread = asyncio.to_thread
-
-# ---------------------------------------------------------------------------
-# 常量
-# ---------------------------------------------------------------------------
 
 WORKSPACE_MOUNT_PATH = "/workspace"
 SKILLS_MOUNT_PATH = "/opt/blade/skills"
-CONTAINER_HOME = "/home/blade"
+CONTAINER_HOME = "/tmp/blade-home"
 LABEL_SESSION = "blade.session_id"
 LABEL_TYPE = "blade.sandbox_type"
 LABEL_LAST_ACTIVE = "blade.last_active"
 HEARTBEAT_FILE = "/tmp/.blade_last_active"
-
-
-# ---------------------------------------------------------------------------
-# 配置与错误
-# ---------------------------------------------------------------------------
-
 
 @dataclass
 class SandboxConfig:
@@ -65,31 +61,17 @@ class SandboxConfig:
         "http_proxy", "https_proxy", "no_proxy",
     ])
 
-
 class SandboxError(Exception):
     """沙盒错误基类。"""
-
 
 class SandboxCreateError(SandboxError):
     """容器创建失败。"""
 
-
 class SandboxCommError(SandboxError):
     """Docker daemon 通信失败。"""
 
-
-# ---------------------------------------------------------------------------
-# DockerSandboxProvider
-# ---------------------------------------------------------------------------
-
-
 class DockerSandboxProvider:
-    """Docker 容器沙盒 provider。
-
-    实现 SandboxProvider / StreamingProvider / DepsInstallProvider。
-    文件 I/O 通过 bind mount 在宿主侧直接操作（委托 LocalSandboxProvider）。
-    命令执行通过 docker exec 在容器内运行。
-    """
+    """Docker 容器沙盒 provider。"""
 
     CONTAINER_SESSION_DIR: str = WORKSPACE_MOUNT_PATH
 
@@ -336,34 +318,64 @@ class DockerSandboxProvider:
         client = self._get_client()
         image = self._image
 
-        # 路径安全检查
-        workspace_str = self._safe_resolve(self._root, "workspace")
+        container_id = current_container_id()
+        if container_id is None:
+            current_mounts = ()
+        else:
+            try:
+                current_mounts = load_current_container_mounts(client)
+            except Exception as exc:
+                raise SandboxCreateError(
+                    f"无法读取当前容器挂载信息，拒绝继续创建 sandbox: {exc}"
+                ) from exc
+        try:
+            workspace_resolved = safe_resolve_dir(self._root, "workspace")
+            workspace_source = resolve_mount_source(workspace_resolved, current_mounts)
+            if container_id is not None and workspace_source is None:
+                raise SandboxCreateError(
+                    f"workspace 路径未出现在当前容器挂载中，拒绝继续创建 sandbox: {workspace_resolved}"
+                )
+            workspace_str = str(workspace_source or workspace_resolved)
+        except ValueError as exc:
+            raise SandboxCreateError(str(exc)) from exc
         volumes: dict[str, dict[str, str]] = {
             workspace_str: {"bind": WORKSPACE_MOUNT_PATH, "mode": "rw"},
         }
         if self._skills_root and self._skills_root.exists():
-            skills_str = self._safe_resolve(self._skills_root, "skills_root")
+            try:
+                skills_resolved = safe_resolve_dir(self._skills_root, "skills_root")
+                skills_source = resolve_mount_source(skills_resolved, current_mounts)
+                if container_id is not None and skills_source is None:
+                    raise SandboxCreateError(
+                        "skills_root 路径未出现在当前容器挂载中，拒绝继续创建 sandbox: "
+                        f"{skills_resolved}"
+                    )
+                skills_str = str(skills_source or skills_resolved)
+            except ValueError as exc:
+                raise SandboxCreateError(str(exc)) from exc
             volumes[skills_str] = {"bind": SKILLS_MOUNT_PATH, "mode": "ro"}
 
         env = self._collect_env()
-
+        run_kwargs: dict[str, Any] = {
+            "image": image,
+            "detach": True,
+            "user": self._resolve_container_user(),
+            "volumes": volumes,
+            "working_dir": WORKSPACE_MOUNT_PATH,
+            "environment": env,
+            "labels": {
+                LABEL_SESSION: self._session_id,
+                LABEL_TYPE: sandbox_type,
+                LABEL_LAST_ACTIVE: str(time.time()),
+            },
+            "command": "sleep infinity",
+            "network_mode": "bridge",
+            "extra_hosts": {HOST_GATEWAY_ALIAS: "host-gateway"},
+        }
         try:
             container = await _to_thread(
                 client.containers.run,
-                image=image,
-                detach=True,
-                user="blade",
-                volumes=volumes,
-                working_dir=WORKSPACE_MOUNT_PATH,
-                environment=env,
-                labels={
-                    LABEL_SESSION: self._session_id,
-                    LABEL_TYPE: sandbox_type,
-                    LABEL_LAST_ACTIVE: str(time.time()),
-                },
-                command="sleep infinity",
-                network_mode="bridge",
-                extra_hosts={HOST_GATEWAY_ALIAS: "host-gateway"},
+                **run_kwargs,
             )
         except docker.errors.ImageNotFound:
             raise SandboxCreateError(
@@ -374,9 +386,7 @@ class DockerSandboxProvider:
                 f"创建容器失败 (image={image}): {exc}"
             ) from exc
 
-        # 刷新状态，确保 container.status 反映实际运行状态。
-        # 如果 reload 超时，容器已创建但未被 _containers 跟踪，
-        # 必须主动移除避免产生幽灵容器。
+        # 刷新状态；reload 超时或失败时主动移除，避免产生幽灵容器。
         try:
             await asyncio.wait_for(_to_thread(container.reload), timeout=10)
         except (asyncio.TimeoutError, Exception) as exc:
@@ -409,6 +419,18 @@ class DockerSandboxProvider:
         )
         return container
 
+    def _collect_env(self) -> dict[str, str]:
+        return collect_container_env(
+            home=CONTAINER_HOME,
+            prefixes=self._config.env_passthrough_prefixes,
+            environ=os.environ,
+            proxy_env_keys=set(PROXY_ENV_KEYS),
+            rewrite_proxy=rewrite_loopback_proxy,
+        )
+
+    def _resolve_container_user(self) -> str | None:
+        return resolve_container_user()
+
     async def _is_healthy(
         self, container: docker.models.containers.Container,
     ) -> bool:
@@ -437,36 +459,6 @@ class DockerSandboxProvider:
                 container.short_id,
             )
             return True
-
-    def _collect_env(self) -> dict[str, str]:
-        """收集允许透传到容器的环境变量。
-
-        代理 URL 如果指向宿主 loopback（127.0.0.1/localhost），会被改写为
-        host.docker.internal，使容器内请求能真正命中宿主的代理服务。
-        """
-        env: dict[str, str] = {"HOME": CONTAINER_HOME}
-        prefixes = self._config.env_passthrough_prefixes
-        if not prefixes:
-            return env
-        for key, value in os.environ.items():
-            if not any(key.startswith(p) for p in prefixes):
-                continue
-            env[key] = rewrite_loopback_proxy(value) if key in PROXY_ENV_KEYS else value
-        return env
-
-    @staticmethod
-    def _safe_resolve(path: Path, label: str) -> str:
-        """将路径 resolve 为绝对路径，拒绝 symlink 挂载点。"""
-        if path.is_symlink():
-            raise SandboxCreateError(
-                f"{label} 是符号链接，拒绝挂载: {path} -> {path.resolve()}"
-            )
-        resolved = path.resolve()
-        if not resolved.exists():
-            raise SandboxCreateError(f"{label} 路径不存在: {path}")
-        if not resolved.is_dir():
-            raise SandboxCreateError(f"{label} 不是目录: {resolved}")
-        return str(resolved)
 
     # ------------------------------------------------------------------
     # StreamingProvider

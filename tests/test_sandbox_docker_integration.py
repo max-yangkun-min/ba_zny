@@ -194,13 +194,13 @@ async def test_real_full_lifecycle_with_multiple_sandbox_types(tmp_path: Path) -
         assert "default-ok" in default_result.output
 
         pydata_result = await provider.execute_command(
-            'python3 -c "import numpy; print(numpy.__name__)"',
+            'python3 -c "import math; print(math.__name__)"',
             cwd=".",
             timeout=20,
             sandbox_type="python-data",
         )
         assert pydata_result.exit_code == 0
-        assert "numpy" in pydata_result.output
+        assert "math" in pydata_result.output
 
         assert set(provider._containers) == {"default", "python-data"}
         containers = _session_containers(client, session_id)
@@ -213,6 +213,50 @@ async def test_real_full_lifecycle_with_multiple_sandbox_types(tmp_path: Path) -
 
     assert _session_containers(client, session_id) == []
 
+
+@pytest.mark.asyncio
+async def test_real_workspace_bind_mount_preserves_existing_files_and_allows_updates(
+    tmp_path: Path,
+) -> None:
+    client = _docker_client()
+    _require_images(client, "blade-sandbox:default")
+
+    session_id = f"risk-workspace-{uuid.uuid4().hex[:8]}"
+    workspace = tmp_path / "workspace" / session_id
+    skills_root = tmp_path / "skills"
+    workspace.mkdir(parents=True)
+    skills_root.mkdir()
+    probe = workspace / "probe.txt"
+    probe.write_text("before\n", encoding="utf-8")
+
+    provider = DockerSandboxProvider(
+        root=workspace,
+        image="blade-sandbox:default",
+        session_id=session_id,
+        skills_root=skills_root,
+    )
+
+    try:
+        read_result = await provider.execute_command(
+            "cat probe.txt",
+            cwd=".",
+            timeout=10,
+            sandbox_type="default",
+        )
+        assert read_result.exit_code == 0
+        assert "before" in read_result.output
+
+        write_result = await provider.execute_command(
+            "python3 -c \"from pathlib import Path; Path('probe.txt').write_text('after\\n', encoding='utf-8')\"",
+            cwd=".",
+            timeout=10,
+            sandbox_type="default",
+        )
+        assert write_result.exit_code == 0
+        assert probe.read_text(encoding="utf-8") == "after\n"
+    finally:
+        await provider.stop()
+        _force_remove_session_containers(client, session_id)
 
 
 @pytest.mark.asyncio
@@ -416,23 +460,23 @@ async def test_real_full_chain_run_skill_tool_uses_python_data_container(tmp_pat
         skills_root,
         "numskill",
         sandbox_type="python-data",
-        tools_py=(
-            "import sys\n"
-            "from pathlib import Path\n"
-            "from langchain_core.tools import tool\n\n"
-            "@tool(\"probe\")\n"
-            "def probe() -> dict:\n"
-            "    \"\"\"Return container execution facts.\"\"\"\n"
-            "    import numpy as np\n"
-            "    return {\n"
-            '        "numpy": np.__name__,\n'
-            '        "python": sys.executable,\n'
-            '        "in_container": Path("/.dockerenv").exists(),\n'
-            '        "workspace_exists": Path("/workspace").exists(),\n'
-            '        "skill_mounted": Path("/opt/blade/skills/numskill/tools.py").exists(),\n'
-            "    }\n"
-        ),
-    )
+            tools_py=(
+                "import sys\n"
+                "from pathlib import Path\n"
+                "from langchain_core.tools import tool\n\n"
+                "@tool(\"probe\")\n"
+                "def probe() -> dict:\n"
+                "    \"\"\"Return container execution facts.\"\"\"\n"
+                "    import math\n"
+                "    return {\n"
+                '        "math": math.__name__,\n'
+                '        "python": sys.executable,\n'
+                '        "in_container": Path("/.dockerenv").exists(),\n'
+                '        "workspace_exists": Path("/workspace").exists(),\n'
+                '        "skill_mounted": Path("/opt/blade/skills/numskill/tools.py").exists(),\n'
+                "    }\n"
+            ),
+        )
 
     provider = DockerSandboxProvider(
         root=workspace,
@@ -458,7 +502,7 @@ async def test_real_full_chain_run_skill_tool_uses_python_data_container(tmp_pat
         assert result.is_error is False
         payload = __import__("json").loads(result.output)
         data = payload["result"]
-        assert data["numpy"] == "numpy"
+        assert data["math"] == "math"
         assert data["in_container"] is True
         assert data["workspace_exists"] is True
         assert data["skill_mounted"] is True

@@ -1,25 +1,14 @@
 services:
   casdoor:
-    # 固定 index digest。bundle 文件名（/static/js/main.86a44d53.js、
-    # /static/css/main.545df272.css）在 casdoor/brand/index.html 里是硬编码的，
-    # 跟具体 build 哈希绑定；镜像不 pin 会在上游重建时导致登录页空白。
-    # 升级步骤：docker buildx imagetools inspect ghcr.io/blade-hq/casdoor-offline:latest
-    # 拿到新 digest，重新从容器 /web/build/index.html 生成 brand/index.html。
-    image: ghcr.io/blade-hq/casdoor-offline@sha256:08645a9e2fde6a82c6110e6c7067699380fb6de2e04f7074e8dcef02f150bc82
+    # 品牌资源已经 bake 进项目自有 Casdoor 镜像。
+    # 升级时只需要更新 docker/casdoor/Dockerfile 中的基础镜像 digest 并重新发布。
+    image: registry.cn-beijing.aliyuncs.com/bladeai/blade-casdoor:latest
     restart: unless-stopped
     ports:
       - "9000:8000"
     volumes:
-      - ./casdoor/app.conf:/conf/app.conf
-      - ./casdoor/init_data.json:/init_data.json:ro
-      - ./casdoor/brand:/web/build/brand:ro
-      - ./casdoor/brand/index.html:/web/build/index.html:ro
-      - ./casdoor/brand/img/casdoor-logo_1185x256.png:/web/build/img/casdoor-logo_1185x256.png:ro
-      - ./casdoor/brand/img/casdoor-logo_1185x256_dark.png:/web/build/img/casdoor-logo_1185x256_dark.png:ro
-      - ./casdoor/brand/img/favicon.png:/web/build/img/favicon.png:ro
-      - ./casdoor/brand/site/casdoor/favicon.png:/web/build/site/casdoor/favicon.png:ro
-      - ./casdoor/brand/site/casdoor/manifest.json:/web/build/site/casdoor/manifest.json:ro
-      - ./casdoor/brand/img/casbin/favicon.ico:/web/build/img/casbin/favicon.ico:ro
+      - ./casdoor/rendered/app.conf:/conf/app.conf
+      - ./casdoor/rendered/init_data.json:/init_data.json:ro
       - casdoor_data:/conf
 
 volumes:

@@ -6,13 +6,14 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
+import jwt
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 from starlette.middleware.sessions import SessionMiddleware
 
 import blade_agent.server.deps as deps_module
-from blade_agent.server.auth import UserDB
+from blade_agent.server.auth import JWT_ALGORITHM, JWT_SECRET, UserDB
 from blade_agent.server.oauth import oauth
 from blade_agent.server.oauth.consumer import providers as oauth_provider_module
 from blade_agent.server.oauth.consumer import routes as oauth_consumer_routes
@@ -171,6 +172,14 @@ def test_casdoor_oidc_login_e2e(
 
     assert access_token
     assert "error" not in callback_query
+
+    payload = jwt.decode(
+        access_token,
+        JWT_SECRET,
+        algorithms=[JWT_ALGORITHM],
+        options={"verify_exp": False},
+    )
+    assert isinstance(payload["sub"], str) and payload["sub"].strip()
 
     me_response = client.get(
         "/api/auth/me",

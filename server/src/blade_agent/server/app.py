@@ -49,6 +49,7 @@ if _sentry_dsn := os.environ.get("SENTRY_DSN"):
     )
 
 _SPA_EXCLUDED_PREFIXES = {"api", "frontend_config", "static"}
+SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7
 
 
 def _resolve_repo_root() -> Path:
@@ -204,6 +205,7 @@ def create_app(
         secret_key=JWT_SECRET,
         https_only=False,
         same_site="lax",
+        max_age=SESSION_MAX_AGE_SECONDS,
     )
 
     # REST routes

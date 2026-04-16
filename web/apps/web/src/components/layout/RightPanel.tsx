@@ -1,4 +1,6 @@
+import { useConfigStore } from "@/stores/config-store"
 import {
+  type PreviewTarget,
   type ActiveRightTab,
   getSocket,
   useChatStore,
@@ -13,6 +15,7 @@ import type { ComponentType } from "react"
 import { Suspense, lazy, useCallback, useEffect, useMemo } from "react"
 
 const EMPTY_MESSAGES: never[] = []
+const FIXED_BROWSER_PREVIEW_KEY = "__fixed_browser_preview__"
 
 function lazyNamed<TName extends string>(
   // biome-ignore lint/suspicious/noExplicitAny: ComponentType generic requires any for dynamic module loading
@@ -64,6 +67,24 @@ function TabBar({
   )
 }
 
+function buildFixedBrowserPreviewTarget(browserUrl: string): PreviewTarget | null {
+  const trimmed = browserUrl.trim()
+  if (!trimmed) return null
+
+  try {
+    const parsed = new URL(trimmed)
+    const host = parsed.host || parsed.hostname || "网页"
+    return {
+      type: "url",
+      content: parsed.toString(),
+      title: `网页 · ${host}`,
+      key: FIXED_BROWSER_PREVIEW_KEY,
+    }
+  } catch {
+    return null
+  }
+}
+
 export function RightPanel() {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const templateId = useSessionStore(
@@ -75,6 +96,9 @@ export function RightPanel() {
   const setTab = useUiStore((state) => state.setActiveRightTab)
   const artifacts = useUiStore((state) => state.artifacts)
   const activeIndex = useUiStore((state) => state.activeArtifactIndex)
+  const upsertArtifact = useUiStore((state) => state.upsertArtifact)
+  const removeArtifactByKey = useUiStore((state) => state.removeArtifactByKey)
+  const browserUrl = useConfigStore((state) => state.browserUrl)
   const { exists: hasSkillTest, refetch: refetchSkillFile } = useCheckSkillFile(activeSessionId)
   const isStreaming = useChatStore(
     (state) => (activeSessionId ? state.isStreaming[activeSessionId] : false) ?? false,
@@ -86,6 +110,14 @@ export function RightPanel() {
   )
   const planMessages = useMemo(() => extractLatestPlanMessages(messages), [messages])
   const hasPlan = planMessages.length > 0
+  const fixedBrowserPreview = useMemo(
+    () => buildFixedBrowserPreviewTarget(browserUrl),
+    [browserUrl],
+  )
+  const currentFixedBrowserArtifact = useMemo(
+    () => artifacts.find((artifact) => artifact.key === FIXED_BROWSER_PREVIEW_KEY) ?? null,
+    [artifacts],
+  )
 
   // Refetch skill file status when streaming completes
   useEffect(() => {
@@ -93,6 +125,29 @@ export function RightPanel() {
       void refetchSkillFile()
     }
   }, [isStreaming, refetchSkillFile])
+
+  useEffect(() => {
+    if (!activeSessionId || messages.length === 0 || fixedBrowserPreview == null) {
+      removeArtifactByKey(FIXED_BROWSER_PREVIEW_KEY)
+      return
+    }
+
+    if (
+      currentFixedBrowserArtifact?.content === fixedBrowserPreview.content &&
+      currentFixedBrowserArtifact?.title === fixedBrowserPreview.title
+    ) {
+      return
+    }
+
+    upsertArtifact(fixedBrowserPreview, { reveal: false, activate: false })
+  }, [
+    activeSessionId,
+    currentFixedBrowserArtifact,
+    fixedBrowserPreview,
+    messages.length,
+    removeArtifactByKey,
+    upsertArtifact,
+  ])
 
   const tabs = useMemo<[ActiveRightTab, string][]>(() => {
     const result: [ActiveRightTab, string][] = []

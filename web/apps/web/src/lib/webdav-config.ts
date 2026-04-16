@@ -1,5 +1,6 @@
 export interface FrontendConfig {
   backendUrl: string
+  browserUrl: string
 }
 
 const CONFIG_URL = "/frontend_config/settings.json"
@@ -7,6 +8,7 @@ const LOCAL_STORAGE_KEY = "blade-agent.frontend-config"
 
 export const DEFAULT_FRONTEND_CONFIG: FrontendConfig = {
   backendUrl: "",
+  browserUrl: "",
 }
 
 function isBrowser() {
@@ -17,8 +19,12 @@ function normalizeConfig(config: Partial<FrontendConfig> | null | undefined): Fr
   return {
     backendUrl:
       typeof config?.backendUrl === "string"
-        ? config.backendUrl
+        ? config.backendUrl.trim()
         : DEFAULT_FRONTEND_CONFIG.backendUrl,
+    browserUrl:
+      typeof config?.browserUrl === "string"
+        ? config.browserUrl.trim()
+        : DEFAULT_FRONTEND_CONFIG.browserUrl,
   }
 }
 

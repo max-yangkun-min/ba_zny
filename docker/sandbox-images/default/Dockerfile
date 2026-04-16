@@ -4,6 +4,7 @@
 
 FROM python:3.12-slim
 
+# 变化少的系统依赖放前面，方便在后续调整 Python/Node 依赖时复用缓存。
 RUN sed -i 's/^Components: main$/Components: main contrib/' /etc/apt/sources.list.d/debian.sources && \
     apt-get update && \
     echo "ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula select true" \
@@ -14,8 +15,6 @@ RUN sed -i 's/^Components: main$/Components: main contrib/' /etc/apt/sources.lis
         curl \
         git \
         jq \
-        nodejs \
-        npm \
         procps \
         wget \
         # .doc 文件文本提取
@@ -26,30 +25,41 @@ RUN sed -i 's/^Components: main$/Components: main contrib/' /etc/apt/sources.lis
         fonts-wqy-zenhei \
         fonts-dejavu \
         ttf-mscorefonts-installer \
-        build-essential \
         ffmpeg \
-        libgeos-dev \
-        libproj-dev \
         proj-bin \
         proj-data \
     && rm -rf /var/lib/apt/lists/*
 
+# 构建期依赖和更容易调整的语言运行时单独成层，避免频繁打掉前面的基础层缓存。
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+        build-essential \
+        libgeos-dev \
+        libproj-dev \
+        nodejs \
+        npm \
+    && rm -rf /var/lib/apt/lists/*
+
+# 科学计算相关依赖变更频率较低，优先单独缓存。
 RUN pip install --no-cache-dir \
     cartopy \
-    httpx \
-    langchain \
-    langchain-core \
     matplotlib \
     numpy \
     openpyxl \
     pandas \
+    scikit-learn \
+    scipy
+
+# 应用侧常改依赖放后面，尽量不影响前面的重依赖缓存。
+RUN pip install --no-cache-dir \
+    httpx \
+    langchain \
+    langchain-core \
     pydantic \
     python-docx \
     python-pptx \
     reportlab \
-    requests \
-    scikit-learn \
-    scipy
+    requests
 
 RUN apt-get purge -y build-essential && \
     apt-get autoremove -y && \

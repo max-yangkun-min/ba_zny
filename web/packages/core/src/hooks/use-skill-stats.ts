@@ -6,7 +6,7 @@ const EMPTY_SKILL_STATS: SkillStats = {
   loaded_skill_count: 0,
   loaded_skill_names: [],
   remote_connected: false,
-  remote_skill_count: 0,
+  installed_skill_count: 0,
 }
 
 export function useSkillStats(sessionId: string | null | undefined) {

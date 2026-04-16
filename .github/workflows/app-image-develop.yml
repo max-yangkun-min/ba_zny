@@ -1,0 +1,106 @@
+name: app-image-develop
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/app-image-develop.yml"
+      - ".dockerignore"
+      - "cicd/Dockerfile"
+      - "cicd/third-party/**"
+      - "coding_templates/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - "core/**"
+      - "host/**"
+      - "server/**"
+      - "tui/**"
+      - "web/**"
+  workflow_dispatch:
+    inputs:
+      reason:
+        description: "说明本次手动构建原因（可选）"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: app-image-develop-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE_NAME: blade-agent
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+      main_tag: ${{ steps.meta.outputs.main_tag }}
+    steps:
+      - name: Validate dispatch branch
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          if [ "${GITHUB_REF_NAME}" != "main" ]; then
+            echo "::error::app-image-develop only supports manual rebuilds from main."
+            exit 1
+          fi
+
+      - name: Prepare image metadata
+        id: meta
+        shell: bash
+        run: |
+          owner="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          image="ghcr.io/${owner}/${IMAGE_NAME}"
+          {
+            echo "image=${image}"
+            echo "main_tag=main-${GITHUB_RUN_NUMBER}"
+          } >> "${GITHUB_OUTPUT}"
+
+  build:
+    needs: prepare
+    permissions:
+      contents: read
+      packages: write
+    uses: blade-hq/.github/.github/workflows/docker-build-publish.yml@main
+    with:
+      runner: blacksmith-4vcpu-ubuntu-2404
+      context: .
+      file: cicd/Dockerfile
+      registry: ghcr.io
+      registry_username: ${{ github.actor }}
+      tags: |
+        ${{ needs.prepare.outputs.image }}:${{ needs.prepare.outputs.main_tag }}
+      platforms: linux/amd64
+      push: true
+      build_args: |
+        ENCRYPT=false
+    secrets:
+      registry_password: ${{ secrets.GITHUB_TOKEN }}
+
+# codex verify main+release workflow
+
+  notify:
+    needs:
+      - prepare
+      - build
+    if: always()
+    uses: blade-hq/.github/.github/workflows/feishu-release-notify.yml@main
+    with:
+      title: "【持续交付】blade-agent"
+      event_key: ${{ needs.build.result == 'success' && 'main_image_succeeded' || needs.build.result == 'cancelled' && 'workflow_cancelled' || 'main_image_failed' }}
+      status_text: ${{ needs.build.result == 'success' && '构建成功' || needs.build.result == 'cancelled' && '构建取消' || '构建失败' }}
+      color: ${{ needs.build.result == 'success' && 'green' || needs.build.result == 'cancelled' && 'yellow' || 'red' }}
+      summary: ${{ needs.build.result == 'success' && 'main 分支镜像已推送到 GHCR。' || needs.build.result == 'cancelled' && 'main 分支镜像构建已取消。' || 'main 分支镜像构建失败。' }}
+      details: "镜像：${{ needs.prepare.outputs.image }}:${{ needs.prepare.outputs.main_tag }}"
+      button_label: ${{ needs.build.result == 'failure' && '查看流水线' || '' }}
+      button_url: ${{ needs.build.result == 'failure' && format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) || '' }}
+      run_url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    secrets:
+      FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}

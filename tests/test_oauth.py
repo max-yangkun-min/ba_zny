@@ -1,21 +1,29 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from pathlib import Path
+from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, quote, urlsplit
 
 from fastapi import FastAPI
 from fastapi.responses import RedirectResponse
 from fastapi.testclient import TestClient
+import jwt
 import pytest
 from starlette.middleware.sessions import SessionMiddleware
 
 import blade_agent.server.auth as auth_module
+import blade_agent.server.app as app_module
 import blade_agent.server.deps as deps_module
+import blade_agent.host.vibe_coding.store as vibe_store_module
+from blade_agent.host.sessions.index import SessionIndex
+from blade_agent.host.vibe_coding import VibeCodingConfigStore
 from blade_agent.server.auth import UserDB, create_token
 from blade_agent.server.oauth.consumer import routes as oauth_consumer_routes
 from blade_agent.server.oauth.consumer import providers as oauth_consumer_providers
 from blade_agent.server.routes import auth as auth_routes
+from blade_agent.server.routes.skill_data import _build_registry_auth_headers
 
 
 class _DummyOAuthClient:
@@ -118,13 +126,57 @@ def _authorize_callback_flow(client: TestClient) -> str:
 def test_create_oauth_user(user_db: UserDB) -> None:
     user = user_db.create_oauth_user("alice", "https://example.com/alice.png")
 
-    row = user_db._conn.execute(
-        "SELECT username, password_hash, avatar_url FROM users WHERE id = ?",
-        (user.id,),
-    ).fetchone()
+    with user_db._connection() as conn:
+        row = conn.execute(
+            "SELECT username, password_hash, avatar_url FROM users WHERE id = ?",
+            (user.id,),
+        ).fetchone()
 
     assert row == ("alice", "", "https://example.com/alice.png")
     assert user.avatar_url == "https://example.com/alice.png"
+
+
+def test_create_token_expires_in_one_week(user_db: UserDB) -> None:
+    user = user_db.create("alice", "secret")
+
+    before = datetime.now(timezone.utc)
+    token = create_token(user)
+    payload = jwt.decode(
+        token,
+        auth_module.JWT_SECRET,
+        algorithms=[auth_module.JWT_ALGORITHM],
+        options={"verify_exp": False},
+    )
+    after = datetime.now(timezone.utc)
+
+    assert isinstance(payload["exp"], (int, float))
+    expires_at = datetime.fromtimestamp(float(payload["exp"]), timezone.utc)
+    assert expires_at >= before + timedelta(hours=auth_module.JWT_EXPIRY_HOURS) - timedelta(seconds=1)
+    assert expires_at <= after + timedelta(hours=auth_module.JWT_EXPIRY_HOURS) + timedelta(seconds=1)
+
+
+def test_create_token_preserves_casdoor_provider_context(user_db: UserDB) -> None:
+    user = user_db.create("alice", "secret")
+
+    token = create_token(
+        user,
+        auth_type="casdoor",
+        provider_token="casdoor-access-token-123",
+    )
+    payload = jwt.decode(
+        token,
+        auth_module.JWT_SECRET,
+        algorithms=[auth_module.JWT_ALGORITHM],
+        options={"verify_exp": False},
+    )
+
+    assert payload["type"] == "provider"
+    assert payload["provider"] == "casdoor"
+    assert payload["provider_token"] == "casdoor-access-token-123"
+
+
+def test_session_cookie_uses_one_week_max_age() -> None:
+    assert app_module.SESSION_MAX_AGE_SECONDS == 60 * 60 * 24 * 7
 
 
 def test_verify_rejects_oauth_user(user_db: UserDB) -> None:
@@ -145,14 +197,15 @@ def test_ensure_casdoor_user_reuses_same_subject(user_db: UserDB) -> None:
         "https://example.com/alice-new.png",
     )
 
-    oauth_row = user_db._conn.execute(
-        """
-        SELECT provider, provider_user_id, provider_username, avatar_url
-        FROM oauth_accounts
-        WHERE provider = ? AND provider_user_id = ?
-        """,
-        ("casdoor", "casdoor-sub-1"),
-    ).fetchone()
+    with user_db._connection() as conn:
+        oauth_row = conn.execute(
+            """
+            SELECT provider, provider_user_id, provider_username, avatar_url
+            FROM oauth_accounts
+            WHERE provider = ? AND provider_user_id = ?
+            """,
+            ("casdoor", "casdoor-sub-1"),
+        ).fetchone()
 
     assert first.id == "casdoor-sub-1"
     assert second.id == first.id
@@ -173,6 +226,97 @@ def test_ensure_unique_username(user_db: UserDB, monkeypatch: pytest.MonkeyPatch
     username = user_db.ensure_unique_username("alice")
 
     assert username == "alice_abcd"
+
+
+def test_user_db_and_vibe_store_interleaved_access_on_same_db_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    db_path = workspace / ".sessions.db"
+    index = SessionIndex(workspace)
+
+    connect_ids: set[int] = set()
+    connect_lock = threading.Lock()
+    stdlib_connect = sqlite3.connect
+
+    def tracking_connect(*args, **kwargs):
+        conn = stdlib_connect(*args, **kwargs)
+        with connect_lock:
+            connect_ids.add(id(conn))
+        return conn
+
+    monkeypatch.setattr(auth_module.sqlite3, "connect", tracking_connect)
+    monkeypatch.setattr(vibe_store_module.sqlite3, "connect", tracking_connect)
+
+    user_db = UserDB(db_path)
+    vibe_store = VibeCodingConfigStore(db_path)
+    user = user_db.create("shared-db-user", "secret")
+    index.create("session-1", "vibe", user_id=user.id)
+    vibe_store.create(
+        "session-1",
+        "demo",
+        "basic-app",
+        test_port=21001,
+        test_service="svc",
+    )
+
+    barrier = threading.Barrier(5)
+    errors: list[BaseException] = []
+
+    def worker(fn) -> None:
+        try:
+            barrier.wait()
+            for _ in range(20):
+                fn()
+        except BaseException as exc:  # pragma: no cover - failure collection path
+            errors.append(exc)
+
+    threads = [
+        threading.Thread(target=worker, args=(lambda: user_db.get_by_id(user.id),)),
+        threading.Thread(target=worker, args=(lambda: user_db.verify("shared-db-user", "secret"),)),
+        threading.Thread(target=worker, args=(lambda: user_db.update_avatar(user.id, "https://example.com/a.png"),)),
+        threading.Thread(target=worker, args=(lambda: vibe_store.get("session-1"),)),
+        threading.Thread(target=worker, args=(lambda: vibe_store.list_for_user(user.id),)),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert errors == []
+    assert len(connect_ids) >= 5
+
+
+def test_vibe_store_with_injected_connection_does_not_deadlock(tmp_path: Path) -> None:
+    db_path = tmp_path / "shared.db"
+    conn = sqlite3.connect(str(db_path), check_same_thread=False)
+    store = VibeCodingConfigStore(db_path, conn=conn)
+
+    worker_done = threading.Event()
+    errors: list[BaseException] = []
+
+    def worker() -> None:
+        try:
+            store.create(
+                "session-deadlock",
+                "demo",
+                "basic-app",
+                test_port=21002,
+            )
+        except BaseException as exc:  # pragma: no cover - failure collection path
+            errors.append(exc)
+        finally:
+            worker_done.set()
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    thread.join(timeout=1.0)
+
+    assert worker_done.is_set(), "create() with injected conn should not deadlock"
+    assert errors == []
+    conn.close()
 
 
 def test_avatar_url_in_responses(user_db: UserDB, client: TestClient) -> None:
@@ -340,7 +484,7 @@ def test_consumer_authorize_includes_fixed_resource(
     }
 
 
-def test_oauth_callback_returns_casdoor_access_token(
+def test_oauth_callback_returns_local_jwt_after_casdoor_login(
     user_db: UserDB,
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
@@ -381,8 +525,23 @@ def test_oauth_callback_returns_casdoor_access_token(
     assert parsed.netloc == "localhost:5927"
     assert parsed.path == "/auth/callback/casdoor"
     assert query["next"] == ["/workbench"]
-    assert query["token"] == ["casdoor-access-token-9"]
+    assert len(query["token"]) == 1
     assert dummy.callback_calls == [{"resource": "https://blade-hq.internal/api"}]
+
+    returned_token = query["token"][0]
+    assert returned_token != "casdoor-access-token-9"
+
+    payload = jwt.decode(
+        returned_token,
+        auth_module.JWT_SECRET,
+        algorithms=[auth_module.JWT_ALGORITHM],
+        options={"verify_exp": False},
+    )
+    assert payload["sub"] == "casdoor-sub-9"
+    assert payload["username"] == "casdoor-user"
+    assert payload["type"] == "provider"
+    assert payload["provider"] == "casdoor"
+    assert payload["provider_token"] == "casdoor-access-token-9"
 
     user = deps_module.get_user_db().get_by_id("casdoor-sub-9")
     assert user is not None
@@ -494,6 +653,43 @@ def test_resolve_authenticated_user_accepts_casdoor_jwt(
     assert auth_user.username == "casdoor-name"
     assert auth_user.avatar_url == "https://example.com/casdoor-name.png"
     assert auth_user.auth_type == "casdoor"
+
+
+def test_resolve_authenticated_user_accepts_provider_wrapped_casdoor_jwt(
+    user_db: UserDB,
+) -> None:
+    user = user_db.ensure_casdoor_user(
+        "casdoor-provider-user",
+        "casdoor-name",
+        "https://example.com/casdoor-name.png",
+    )
+    token = create_token(
+        user,
+        auth_type="casdoor",
+        provider_token="casdoor-access-token-preserved",
+    )
+
+    auth_user = auth_module.resolve_authenticated_user(token, user_db)
+
+    assert auth_user is not None
+    assert auth_user.user_id == user.id
+    assert auth_user.auth_type == "casdoor"
+    assert auth_user.token == "casdoor-access-token-preserved"
+
+
+def test_build_registry_auth_headers_prefers_resolved_casdoor_token() -> None:
+    auth_user = auth_module.AuthenticatedUser(
+        user_id="u1",
+        username="alice",
+        avatar_url=None,
+        auth_type="casdoor",
+        token="casdoor-access-token-preserved",
+        claims={"sub": "u1"},
+    )
+
+    assert _build_registry_auth_headers(auth_user) == {
+        "Authorization": "Bearer casdoor-access-token-preserved"
+    }
 
 
 def test_validate_casdoor_configuration_requires_complete_config(

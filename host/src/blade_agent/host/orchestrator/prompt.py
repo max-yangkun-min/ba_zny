@@ -225,6 +225,8 @@ class PromptBuilder:
                 "- remote 技能需要先调用 GetSkillContent 下载到本地后再使用",
                 "- 如果这些结果相关，请优先继续探索 skill registry，而不是立刻反问用户",
                 "- 如果结果不相关，可忽略此提醒",
+                "- 如果 SearchSkills 没有返回相关技能，说明用户可能没有安装，"
+                "请引导用户前往 Blade Hub 安装或添加所需技能后再重试",
                 "</instructions>",
                 "</system-reminder>",
             ]

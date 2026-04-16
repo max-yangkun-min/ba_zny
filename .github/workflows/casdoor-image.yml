@@ -1,0 +1,79 @@
+name: casdoor-image
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "casdoor/**"
+      - "docker/casdoor/**"
+      - "docker-compose.casdoor.yml"
+      - ".github/workflows/casdoor-image.yml"
+      - ".github/workflows/_docker-build-publish.yml"
+      - ".github/workflows/_docker-mirror.yml"
+  pull_request:
+    paths:
+      - "casdoor/**"
+      - "docker/casdoor/**"
+      - "docker-compose.casdoor.yml"
+      - ".github/workflows/casdoor-image.yml"
+      - ".github/workflows/_docker-build-publish.yml"
+      - ".github/workflows/_docker-mirror.yml"
+  workflow_dispatch:
+    inputs:
+      reason:
+        description: "说明本次手动构建原因（可选）"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: casdoor-image-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE_NAME: blade-casdoor
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      ghcr_image: ${{ steps.meta.outputs.ghcr_image }}
+      version_tag: ${{ steps.meta.outputs.version_tag }}
+      latest_tag: ${{ steps.meta.outputs.latest_tag }}
+    steps:
+      - name: Prepare image metadata
+        id: meta
+        shell: bash
+        run: |
+          owner="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          {
+            echo "ghcr_image=ghcr.io/${owner}/${IMAGE_NAME}"
+            echo "version_tag=casdoor-${GITHUB_RUN_NUMBER}"
+            echo "latest_tag=latest"
+          } >> "${GITHUB_OUTPUT}"
+
+  build-ghcr:
+    needs: prepare
+    if: github.event_name != 'workflow_dispatch' || github.ref_name == 'main'
+    permissions:
+      contents: read
+      packages: write
+    uses: blade-hq/.github/.github/workflows/docker-build-publish.yml@main
+    with:
+      runner: blacksmith-4vcpu-ubuntu-2404
+      context: .
+      file: docker/casdoor/Dockerfile
+      registry: ghcr.io
+      registry_username: ${{ github.actor }}
+      tags: |
+        ${{ needs.prepare.outputs.ghcr_image }}:${{ needs.prepare.outputs.version_tag }}
+        ${{ needs.prepare.outputs.ghcr_image }}:${{ needs.prepare.outputs.latest_tag }}
+      platforms: linux/amd64,linux/arm64
+      push: ${{ github.event_name != 'pull_request' && github.ref_name == 'main' }}
+    secrets:
+      registry_password: ${{ secrets.GITHUB_TOKEN }}

@@ -1,11 +1,12 @@
 import { useConfigStore } from "@/stores/config-store"
 import { authApi, getBaseUrl, useAuthStore } from "@agent/core"
 import { Settings, Zap } from "lucide-react"
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 
 const OAUTH_PROVIDER_LABELS: Record<string, string> = {
   casdoor: "统一登录",
 }
+const SKIP_AUTO_OAUTH_ONCE_KEY = "blade-skip-auto-oauth-once"
 
 function getProviderLabel(provider: string) {
   return OAUTH_PROVIDER_LABELS[provider] ?? `${provider} 登录`
@@ -43,6 +44,25 @@ function getPostAuthRedirect(backendUrl: string) {
   }
 }
 
+function getRequestedNextTarget(backendUrl: string) {
+  const explicitNext = getPostAuthRedirect(backendUrl)
+  if (explicitNext) {
+    return explicitNext
+  }
+
+  if (window.location.pathname.startsWith("/auth/callback/")) {
+    return null
+  }
+
+  const currentUrl = new URL(window.location.href)
+  currentUrl.searchParams.delete("manual_login")
+  const relativeTarget = `${currentUrl.pathname}${currentUrl.search}${currentUrl.hash}`
+  if (relativeTarget === "/") {
+    return null
+  }
+  return currentUrl.toString()
+}
+
 export function LoginPage() {
   const [username, setUsername] = useState("")
   const [password, setPassword] = useState("")
@@ -53,6 +73,8 @@ export function LoginPage() {
   const [oauthAuthorizeBaseUrl, setOauthAuthorizeBaseUrl] = useState("")
   const [providersLoading, setProvidersLoading] = useState(true)
   const [providersError, setProvidersError] = useState<string | null>(null)
+  const autoOAuthStarted = useRef(false)
+  const autoOAuthTimer = useRef<number | null>(null)
   const configBackendUrl = useConfigStore((s) => s.backendUrl)
   const configInitialized = useConfigStore((s) => s.initialized)
   const [backendUrl, setBackendUrl] = useState(configBackendUrl)
@@ -113,7 +135,7 @@ export function LoginPage() {
   const showPasswordForm = passwordEnabled
   const showOauthDivider = showPasswordForm && providers.length > 0
 
-  const handleOAuthLogin = (provider: string) => {
+  const handleOAuthLogin = useCallback((provider: string) => {
     const resolvedBackendUrl =
       oauthAuthorizeBaseUrl.trim().replace(/\/$/, "") ||
       configBackendUrl.trim().replace(/\/$/, "") ||
@@ -124,7 +146,7 @@ export function LoginPage() {
       window.location.origin,
     )
     const callbackUrl = new URL(`${window.location.origin}/auth/callback/${provider}`)
-    const next = new URLSearchParams(window.location.search).get("next")?.trim()
+    const next = getRequestedNextTarget(resolvedBackendUrl)
     if (next) {
       callbackUrl.searchParams.set("next", next)
     }
@@ -137,12 +159,40 @@ export function LoginPage() {
       callbackUrl.toString(),
     )
     window.location.href = authorizeUrl.toString()
-  }
+  }, [configBackendUrl, oauthAuthorizeBaseUrl])
+
+  useEffect(() => {
+    if (!configInitialized || providersLoading || loading || autoOAuthStarted.current) {
+      return
+    }
+    if (new URLSearchParams(window.location.search).get("manual_login") === "1") {
+      return
+    }
+    if (window.sessionStorage.getItem(SKIP_AUTO_OAUTH_ONCE_KEY) === "1") {
+      window.sessionStorage.removeItem(SKIP_AUTO_OAUTH_ONCE_KEY)
+      return
+    }
+    if (providersError || providers.length !== 1 || providers[0] !== "casdoor") {
+      return
+    }
+
+    autoOAuthStarted.current = true
+    autoOAuthTimer.current = window.setTimeout(() => {
+      handleOAuthLogin("casdoor")
+    }, 600)
+
+    return () => {
+      if (autoOAuthTimer.current !== null) {
+        window.clearTimeout(autoOAuthTimer.current)
+        autoOAuthTimer.current = null
+      }
+    }
+  }, [configInitialized, providersLoading, loading, providersError, providers, handleOAuthLogin])
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     const submitAuth = isRegister ? register : login
-    const redirectTarget = getPostAuthRedirect(
+    const redirectTarget = getRequestedNextTarget(
       configBackendUrl.trim().replace(/\/$/, "") || getBaseUrl().trim().replace(/\/$/, ""),
     )
 
@@ -234,6 +284,19 @@ export function LoginPage() {
 
           {providers.length > 0 && (
             <div className="flex flex-col gap-3">
+              {showPasswordForm && providers.length === 1 && providers[0] === "casdoor" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const url = new URL(window.location.href)
+                    url.searchParams.set("manual_login", "1")
+                    window.location.href = url.toString()
+                  }}
+                  className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2.5 text-sm text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+                >
+                  改用账号密码
+                </button>
+              )}
               {providers.map((provider) => (
                 <button
                   key={provider}

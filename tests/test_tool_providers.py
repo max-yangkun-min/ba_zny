@@ -600,7 +600,7 @@ async def test_skill_tool_provider_lists_and_runs_skill_tools(tmp_path: Path) ->
         context=_context(tmp_path),
     )
 
-    assert json.loads(search_result.output)[0] == {
+    assert json.loads(search_result.output)["results"][0] == {
         "skill_id": "demo",
         "description": "演示技能",
     }

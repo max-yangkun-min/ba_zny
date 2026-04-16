@@ -26,11 +26,11 @@ export function HomeContent({ onSendMessage }: HomeContentProps) {
     : error || !stats.remote_connected
       ? {
           dotClass: "bg-[hsl(var(--muted-foreground))]",
-          text: "技能商店不可用",
+          text: "尚未登录技能商店",
         }
       : {
           dotClass: "bg-emerald-500",
-          text: `技能商店 ${stats.remote_skill_count} 个可用`,
+          text: `已安装 ${stats.installed_skill_count} 个技能`,
         }
 
   return (

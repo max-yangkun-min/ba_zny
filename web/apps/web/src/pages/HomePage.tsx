@@ -5,6 +5,7 @@ import { useLocation } from "wouter"
 import { HomeContent } from "../components/home/HomeContent"
 import type { HomeAttachment } from "../components/home/HomeInput"
 import { HomeSidebar } from "../components/home/HomeSidebar"
+import { HeaderActions } from "../components/layout/HeaderActions"
 
 export function HomePage() {
   const clearActiveSession = useSessionStore((state) => state.clearActiveSession)
@@ -92,7 +93,10 @@ export function HomePage() {
   return (
     <div className="flex h-screen w-full overflow-hidden bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
       <HomeSidebar />
-      <main className="flex min-w-0 flex-1 items-center justify-center bg-[hsl(var(--background))] px-6 py-10">
+      <main className="relative flex min-w-0 flex-1 items-center justify-center bg-[hsl(var(--background))] px-6 py-10">
+        <div className="absolute right-6 top-6 z-10 flex max-w-[calc(100%-3rem)] items-center gap-3">
+          <HeaderActions />
+        </div>
         <HomeContent onSendMessage={handleSend} />
       </main>
     </div>

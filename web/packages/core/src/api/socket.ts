@@ -1,4 +1,5 @@
 import { type Socket, io } from "socket.io-client"
+import { extractToolResultPreview } from "../lib/tool-result-preview"
 import { contentPreview } from "../lib/chat"
 import type { MessageContent } from "../schemas/message"
 import type { ContentBlock, PatchEnvelope, TurnProjection } from "../schemas/projection"
@@ -164,6 +165,7 @@ function resolveArtifactType(contentType: string): PreviewTarget["type"] {
 class AgentSocket {
   private socket: Socket
   private subscribedSession: string | null = null
+  private readonly previewArtifactsByToolCall = new Map<string, string>()
 
   constructor(backendUrl: string) {
     this.socket = io(normalizeSocketUrl(backendUrl), {
@@ -452,6 +454,24 @@ class AgentSocket {
   }
 
   private _applyProjectionSideEffects(sessionId: string, turn: TurnProjection) {
+    for (const toolCall of turn.tool_calls) {
+      const preview = extractToolResultPreview(toolCall.result)
+      if (!preview) continue
+
+      const previewKey = `tool-preview:${toolCall.id}`
+      if (this.previewArtifactsByToolCall.get(previewKey) === preview.url) {
+        continue
+      }
+
+      this.previewArtifactsByToolCall.set(previewKey, preview.url)
+      useUiStore.getState().pushArtifact({
+        type: "url",
+        content: preview.url,
+        title: preview.title ?? toolCall.display_name ?? toolCall.tool_name,
+        key: previewKey,
+      })
+    }
+
     for (const block of turn.blocks) {
       if (block.type !== "system_notification" || !isRecord(block.content)) {
         continue
@@ -518,6 +538,7 @@ class AgentSocket {
     this.subscribedSession = sessionId
     if (!isSameSession) {
       // Clear artifacts and card states from previous session
+      this.previewArtifactsByToolCall.clear()
       useUiStore.getState().clearArtifacts()
       useCardStateStore.getState().clearAllStates()
     }
@@ -529,6 +550,7 @@ class AgentSocket {
       this.socket.emit("session:unsubscribe", { session_id: this.subscribedSession })
       this.subscribedSession = null
     }
+    this.previewArtifactsByToolCall.clear()
   }
 
   send(

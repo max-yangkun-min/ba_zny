@@ -1,6 +1,7 @@
-import { Check, ChevronRight, Loader2, X } from "lucide-react"
+import { Check, ChevronRight, Loader2, PanelRightOpen, X } from "lucide-react"
 import { useState } from "react"
 import { apiFetchText, getAuthedUrl } from "../../api/client"
+import { extractToolResultPreview } from "../../lib/tool-result-preview"
 import { cn } from "../../lib/utils"
 import type { ToolCallInfo } from "../../schemas/message"
 import { useSessionStore } from "../../stores/session-store"
@@ -93,8 +94,10 @@ export function ToolCallBlock({
 }: Props) {
   const [expanded, setExpanded] = useState(toolCall.status === "error")
   const activeSessionId = useSessionStore((s) => s.activeSessionId)
+  const pushArtifact = useUiStore((s) => s.pushArtifact)
   const resolvedSessionId = providedSessionId ?? activeSessionId ?? undefined
   const normalizedName = formatToolName(toolCall.name)
+  const preview = extractToolResultPreview(toolCall.result)
 
   // Special rendering for AskUserQuestion
   if (normalizedName === "AskUserQuestion" && toolCall.result) {
@@ -179,6 +182,24 @@ export function ToolCallBlock({
             <FilePathLink filePath={filePath} sessionId={resolvedSessionId} />
           </span>
         )}
+        {preview ? (
+          <button
+            type="button"
+            onClick={() =>
+              pushArtifact({
+                type: "url",
+                content: preview.url,
+                title: preview.title ?? displayName,
+                key: `tool-preview:${toolCall.id}`,
+              })
+            }
+            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[hsl(var(--border))] px-2 py-1 text-[10px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+            title="在右侧打开预览"
+          >
+            <PanelRightOpen size={11} />
+            <span>预览</span>
+          </button>
+        ) : null}
       </div>
       {expanded && (
         <div className="ml-4 mt-1 rounded-xl bg-[hsl(var(--card))] px-3 py-3">

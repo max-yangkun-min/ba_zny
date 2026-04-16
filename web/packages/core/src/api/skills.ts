@@ -3,7 +3,7 @@ import { apiFetch } from "./client"
 
 export interface GlobalSkillStats {
   remote_connected: boolean
-  remote_skill_count: number
+  installed_skill_count: number
 }
 
 export async function listSkills(init?: RequestInit): Promise<SkillSummary[]> {

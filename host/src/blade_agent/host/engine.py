@@ -121,6 +121,7 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
             ),
         )
         self._plan_trackers: dict[str, Any] = {}
+        self._active_registry_tokens: dict[str, str] = {}
         self._tool_registry = tool_registry or ToolRegistry()
         self._memory_store = memory_store
         if self._memory_store is None and config.enable_memory:
@@ -356,6 +357,7 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
         branch_tip: str | None = None,
         event_handler: EventHandler | None = None,
         askuser_answer: dict[str, Any] | None = None,
+        registry_token: str | None = None,
     ) -> ChatResult:
         self._remember_session_event_handler(session_id, event_handler)
         next_branch_tip = branch_tip
@@ -382,7 +384,7 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
         # by session_id rather than parsing paths.
         activate = getattr(self._execution_runtime, "activate_session", None)
         ctx = activate(session_id) if activate is not None else contextlib.nullcontext()
-        with ctx:
+        with ctx, self._scoped_registry_token(session_id, registry_token):
             result = await self._chat_orchestrator.chat(
                 ChatRequest(
                     session_id=session_id,
@@ -390,6 +392,7 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
                     model_override=model_override,
                     thinking_override=thinking_override,
                     branch_tip=next_branch_tip,
+                    registry_token=registry_token,
                 ),
                 event_handler=event_handler,
             )
@@ -791,6 +794,7 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
                 runtime_resolver=sandbox_resolver,
                 memory_store=self._memory_store,
                 user_id_resolver=self._resolve_session_user_id,
+                registry_token_resolver=self._resolve_session_registry_token,
             ))
         self._tool_registry.register(
             ForkToolProvider(
@@ -804,10 +808,7 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
             self._tool_registry.register(SearchToolProvider(api_key=brave_key))
 
     def _create_sandbox_provider(
-        self,
-        *,
-        root: Path | None = None,
-        session_id: str = "",
+        self, *, root: Path | None = None, session_id: str = "",
     ) -> SandboxProvider | None:
         if not self._config.sandbox_enabled:
             return None
@@ -846,9 +847,7 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
         description = str(status.get("description") or "").strip()
         command = str(status.get("command") or "").strip()
         summary = description or command or task_id
-        exit_suffix = ""
-        if exit_code is not None:
-            exit_suffix = f"，退出码 {exit_code}"
+        exit_suffix = f"，退出码 {exit_code}" if exit_code is not None else ""
         return (
             "<system-notification>"
             f"后台任务 {task_id} 已完成，状态 {state}{exit_suffix}。"
