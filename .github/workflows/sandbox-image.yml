@@ -91,14 +91,14 @@ jobs:
       runner: blacksmith-4vcpu-ubuntu-2404
       context: docker/sandbox-images/${{ matrix.type }}
       file: docker/sandbox-images/${{ matrix.type }}/Dockerfile
-      registry: ${{ env.ALIYUN_REGISTRY }}
-      registry_username: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
+      registry: registry.cn-beijing.aliyuncs.com
       tags: |
         ${{ needs.discover.outputs.aliyun_image }}:${{ matrix.type }}-${{ github.run_number }}
         ${{ needs.discover.outputs.aliyun_image }}:${{ matrix.type }}-latest
       platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
       push: ${{ github.event_name != 'pull_request' && github.ref_name == 'main' }}
     secrets:
+      registry_username: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
       registry_password: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
 
   prepare-notify:
