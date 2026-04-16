@@ -80,6 +80,7 @@ jobs:
       contents: read
     env:
       ARTIFACT_NAME: sandbox-image-${{ matrix.type }}-${{ github.run_id }}
+      STATUS_ARTIFACT_NAME: sandbox-status-${{ matrix.type }}-${{ github.run_id }}
     steps:
       - uses: actions/checkout@v4
 
@@ -89,7 +90,9 @@ jobs:
       - uses: docker/setup-buildx-action@v3
 
       - name: Build OCI archive
+        id: build_archive
         uses: docker/build-push-action@v6
+        continue-on-error: true
         with:
           context: docker/sandbox-images/${{ matrix.type }}
           file: docker/sandbox-images/${{ matrix.type }}/Dockerfile
@@ -98,6 +101,7 @@ jobs:
           outputs: type=oci,dest=/tmp/${{ env.ARTIFACT_NAME }}.tar
 
       - name: Upload OCI archive
+        if: steps.build_archive.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.ARTIFACT_NAME }}
@@ -105,14 +109,16 @@ jobs:
           if-no-files-found: error
 
       - name: Install skopeo
-        if: github.event_name != 'pull_request' && github.ref_name == 'main'
+        if: github.event_name != 'pull_request' && github.ref_name == 'main' && steps.build_archive.outcome == 'success'
         shell: bash
         run: |
           sudo apt-get update
           sudo apt-get install -y skopeo
 
       - name: Push image to Aliyun
-        if: github.event_name != 'pull_request' && github.ref_name == 'main'
+        id: push_aliyun
+        if: github.event_name != 'pull_request' && github.ref_name == 'main' && steps.build_archive.outcome == 'success'
+        continue-on-error: true
         shell: bash
         env:
           ALIYUN_USERNAME: ${{ vars.ALIYUN_REGISTRY_USERNAME }}
@@ -149,6 +155,64 @@ jobs:
           echo "::error::Failed to push ${IMAGE_TYPE} image to Aliyun after retries."
           exit 1
 
+      - name: Write publish status
+        if: always()
+        shell: bash
+        env:
+          MATRIX_TYPE: ${{ matrix.type }}
+          BUILD_OUTCOME: ${{ steps.build_archive.outcome }}
+          PUSH_OUTCOME: ${{ steps.push_aliyun.outcome }}
+        run: |
+          python3 - <<'PY' > /tmp/${STATUS_ARTIFACT_NAME}.json
+          import json
+          import os
+
+          event_name = os.environ["GITHUB_EVENT_NAME"]
+          ref_name = os.environ["GITHUB_REF_NAME"]
+          build_outcome = os.environ.get("BUILD_OUTCOME", "")
+          push_outcome = os.environ.get("PUSH_OUTCOME", "")
+
+          should_push = event_name != "pull_request" and ref_name == "main"
+          if not should_push:
+              push_status = "skipped"
+          elif build_outcome != "success":
+              push_status = "not_run"
+          else:
+              push_status = push_outcome or "unknown"
+
+          payload = {
+              "type": os.environ["MATRIX_TYPE"],
+              "build_status": build_outcome or "unknown",
+              "push_status": push_status,
+          }
+          print(json.dumps(payload, ensure_ascii=False))
+          PY
+
+      - name: Upload publish status
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.STATUS_ARTIFACT_NAME }}
+          path: /tmp/${{ env.STATUS_ARTIFACT_NAME }}.json
+          if-no-files-found: error
+
+      - name: Finalize matrix result
+        if: always()
+        shell: bash
+        env:
+          BUILD_OUTCOME: ${{ steps.build_archive.outcome }}
+          PUSH_OUTCOME: ${{ steps.push_aliyun.outcome }}
+        run: |
+          if [ "${BUILD_OUTCOME}" != "success" ]; then
+            echo "::error::Sandbox image build failed for type ${{ matrix.type }}."
+            exit 1
+          fi
+
+          if [ "${GITHUB_EVENT_NAME}" != "pull_request" ] && [ "${GITHUB_REF_NAME}" = "main" ] && [ "${PUSH_OUTCOME}" != "success" ]; then
+            echo "::error::Sandbox image push failed for type ${{ matrix.type }}."
+            exit 1
+          fi
+
   prepare-notify:
     needs:
       - discover
@@ -162,12 +226,18 @@ jobs:
       summary: ${{ steps.render.outputs.summary }}
       details: ${{ steps.render.outputs.details }}
     steps:
+      - name: Download publish status artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: sandbox-status-*-${{ github.run_id }}
+          path: /tmp/sandbox-status
+          merge-multiple: true
+
       - name: Render notification payload
         id: render
         shell: bash
         env:
-          BUILD_STATUS: ${{ needs.build-and-publish.result }}
-          PUSH_STATUS: ${{ needs.build-and-publish.result }}
+          JOB_STATUS: ${{ needs.build-and-publish.result }}
           TYPES_JSON: ${{ needs.discover.outputs.types }}
           ALIYUN_IMAGE: ${{ needs.discover.outputs.aliyun_image }}
           RUN_NUMBER: ${{ github.run_number }}
@@ -175,17 +245,66 @@ jobs:
           trigger_time="$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S')"
           commit_sha="${GITHUB_SHA:0:7}"
 
-          if [ "${BUILD_STATUS}" = "success" ] && [ "${PUSH_STATUS}" = "success" ]; then
+          status_json="$(python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          root = Path("/tmp/sandbox-status")
+          records = []
+          if root.exists():
+              for item in sorted(root.glob("*.json")):
+                  records.append(json.loads(item.read_text(encoding="utf-8")))
+          print(json.dumps(records, ensure_ascii=False))
+          PY
+          )"
+
+          build_status="$(STATUS_JSON="${status_json}" python3 - <<'PY'
+          import json
+          import os
+
+          records = json.loads(os.environ["STATUS_JSON"])
+          statuses = {record["build_status"] for record in records}
+          if "failure" in statuses:
+              print("failure")
+          elif "cancelled" in statuses:
+              print("cancelled")
+          elif statuses and statuses <= {"success"}:
+              print("success")
+          else:
+              print("unknown")
+          PY
+          )"
+
+          push_status="$(STATUS_JSON="${status_json}" python3 - <<'PY'
+          import json
+          import os
+
+          records = json.loads(os.environ["STATUS_JSON"])
+          statuses = {record["push_status"] for record in records}
+          if "failure" in statuses:
+              print("failure")
+          elif "cancelled" in statuses:
+              print("cancelled")
+          elif statuses and statuses <= {"success", "skipped"}:
+              print("success")
+          elif statuses and statuses <= {"not_run", "skipped"}:
+              print("not_run")
+          else:
+              print("unknown")
+          PY
+          )"
+
+          if [ "${build_status}" = "success" ] && [ "${push_status}" = "success" ]; then
             event_key="sandbox_release_succeeded"
             status_text="发布成功"
             color="green"
             summary="sandbox 镜像已发布到阿里云。"
-          elif [ "${BUILD_STATUS}" = "cancelled" ] || [ "${PUSH_STATUS}" = "cancelled" ]; then
+          elif [ "${build_status}" = "cancelled" ] || [ "${push_status}" = "cancelled" ]; then
             event_key="workflow_cancelled"
             status_text="发布取消"
             color="yellow"
             summary="sandbox 发布流程已取消。"
-          elif [ "${BUILD_STATUS}" = "success" ] && [ "${PUSH_STATUS}" = "failure" ]; then
+          elif [ "${build_status}" = "success" ] && [ "${push_status}" = "failure" ]; then
             event_key="sandbox_release_failed"
             status_text="阿里云推送失败"
             color="red"
@@ -225,6 +344,9 @@ jobs:
           提交：${commit_sha}
           触发人：${GITHUB_ACTOR}
           触发时间：${trigger_time}
+          Job 结果：${JOB_STATUS}
+          构建结果：${build_status}
+          推送结果：${push_status}
 
           ${published_images}
           EOF
