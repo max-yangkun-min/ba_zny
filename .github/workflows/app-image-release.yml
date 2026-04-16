@@ -106,6 +106,7 @@ jobs:
           PUSH_STATUS: ${{ needs.push-aliyun.result }}
           ALIYUN_IMAGE: ${{ needs.prepare.outputs.aliyun_image }}
           RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           raw_changelog="$(bash cicd/release_changelog.sh "${GITHUB_REF_NAME}")"
           trigger_time="$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S')"
