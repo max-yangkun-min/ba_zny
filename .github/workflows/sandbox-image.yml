@@ -69,46 +69,50 @@ jobs:
 
           echo "types=${types}" >> "${GITHUB_OUTPUT}"
 
-  build-archive:
+  build-and-publish:
     needs: discover
     strategy:
       fail-fast: false
       matrix:
         type: ${{ fromJson(needs.discover.outputs.types) }}
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     permissions:
       contents: read
-    uses: blade-hq/.github/.github/workflows/docker-build-archive.yml@main
-    with:
-      runner: blacksmith-4vcpu-ubuntu-2404
-      context: docker/sandbox-images/${{ matrix.type }}
-      file: docker/sandbox-images/${{ matrix.type }}/Dockerfile
-      artifact_name: sandbox-image-${{ matrix.type }}-${{ github.run_id }}
-      platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
-
-  push-aliyun:
-    needs:
-      - discover
-      - build-archive
-    if: github.event_name != 'pull_request' && github.ref_name == 'main'
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        type: ${{ fromJson(needs.discover.outputs.types) }}
+    env:
+      ARTIFACT_NAME: sandbox-image-${{ matrix.type }}-${{ github.run_id }}
     steps:
-      - name: Download OCI archive
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-qemu-action@v3
+        if: github.event_name != 'pull_request'
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build OCI archive
+        uses: docker/build-push-action@v6
         with:
-          name: sandbox-image-${{ matrix.type }}-${{ github.run_id }}
-          path: /tmp
+          context: docker/sandbox-images/${{ matrix.type }}
+          file: docker/sandbox-images/${{ matrix.type }}/Dockerfile
+          platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
+          push: false
+          outputs: type=oci,dest=/tmp/${{ env.ARTIFACT_NAME }}.tar
+
+      - name: Upload OCI archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: /tmp/${{ env.ARTIFACT_NAME }}.tar
+          if-no-files-found: error
 
       - name: Install skopeo
+        if: github.event_name != 'pull_request' && github.ref_name == 'main'
         shell: bash
         run: |
           sudo apt-get update
           sudo apt-get install -y skopeo
 
       - name: Push image to Aliyun
+        if: github.event_name != 'pull_request' && github.ref_name == 'main'
         shell: bash
         env:
           ALIYUN_USERNAME: ${{ vars.ALIYUN_REGISTRY_USERNAME }}
@@ -116,7 +120,6 @@ jobs:
           TARGET_IMAGE: ${{ needs.discover.outputs.aliyun_image }}
           IMAGE_TYPE: ${{ matrix.type }}
           RUN_NUMBER: ${{ github.run_number }}
-          ARTIFACT_NAME: sandbox-image-${{ matrix.type }}-${{ github.run_id }}
         run: |
           set -euo pipefail
 
@@ -149,8 +152,7 @@ jobs:
   prepare-notify:
     needs:
       - discover
-      - build-archive
-      - push-aliyun
+      - build-and-publish
     if: always() && github.event_name != 'pull_request' && github.ref_name == 'main'
     runs-on: ubuntu-latest
     outputs:
@@ -164,8 +166,8 @@ jobs:
         id: render
         shell: bash
         env:
-          BUILD_STATUS: ${{ needs.build-archive.result }}
-          PUSH_STATUS: ${{ needs.push-aliyun.result }}
+          BUILD_STATUS: ${{ needs.build-and-publish.result }}
+          PUSH_STATUS: ${{ needs.build-and-publish.result }}
           TYPES_JSON: ${{ needs.discover.outputs.types }}
           ALIYUN_IMAGE: ${{ needs.discover.outputs.aliyun_image }}
           RUN_NUMBER: ${{ github.run_number }}
