@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import logging
+import re
+import shutil
 import time
 import urllib.request
+from pathlib import Path
 import zipfile
 from functools import cache
-from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from docker.client import DockerClient as _DockerSDKClient
 from docker.errors import DockerException, ImageNotFound
@@ -20,6 +22,7 @@ from python_on_whales.exceptions import DockerException as ComposeException
 
 from blade_agent.host.sessions import TemplateId
 from blade_agent.host.vibe_coding import VibeCodingConfig, VibeCodingSettings
+from blade_agent.host.vibe_coding.store import VibeCodingConfigStore
 from blade_agent.server.deps import get_current_user_id, get_engine, get_vibe_coding_store
 from blade_agent.services.license import check_license, is_license_check_enabled
 
@@ -28,6 +31,9 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/vibe-coding", tags=["vibe-coding"])
 
 _COMPOSE_FILE = ".vibe_coding.docker-compose.yaml"
+_DEPLOY_COMPOSE_FILE = "docker-compose.yaml"
+_DEPLOY_SERVICE_SUFFIX = "deploy"
+_VERSION_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 
 _DOCKER_COMPOSE_TEMPLATE = """\
 services:
@@ -38,6 +44,24 @@ services:
     working_dir: /vibe_coding_workspace
     ports:
       - "{test_port}:5173"
+    command: >
+      bash -c "
+        cd /vibe_coding_workspace/backend && uv sync && uv run uvicorn app:app --port 80 --reload --host 0.0.0.0 &
+        cd /vibe_coding_workspace/frontend && npm install && npm run dev -- --port 5173 --host 0.0.0.0 &
+        wait
+      "
+"""
+
+
+_DOCKER_COMPOSE_DEPLOY_TEMPLATE = """\
+services:
+  {service_name}:
+    image: {sandbox_image}
+    volumes:
+      - {volume_mount}/vibe_coding_workspace:/vibe_coding_workspace
+    working_dir: /vibe_coding_workspace
+    ports:
+      - "{deploy_port}:5173"
     command: >
       bash -c "
         cd /vibe_coding_workspace/backend && uv sync && uv run uvicorn app:app --port 80 --reload --host 0.0.0.0 &
@@ -78,9 +102,16 @@ def _require_owned_vibe_session(session_id: str, user_id: str) -> Path:
     return engine.get_session_sandbox(session_id)
 
 
-def _run_compose(session_dir: Path, *args: str, timeout: int = 60) -> dict[str, Any]:
-    compose_file = session_dir / _COMPOSE_FILE
-    compose_client = DockerClient(compose_files=[str(compose_file)])
+def _run_compose(
+    session_dir: Path,
+    *args: str,
+    compose_file: str = _COMPOSE_FILE,
+    timeout: int = 60,
+) -> dict[str, Any]:
+    compose_path = session_dir / compose_file
+    if not compose_path.is_file():
+        raise HTTPException(404, f"Compose file not found: {compose_path}")
+    compose_client = DockerClient(compose_files=[str(compose_path)])
     t0 = time.monotonic()
     try:
         if args and args[0] == "up":
@@ -137,6 +168,91 @@ def _image_exists(image: str) -> bool:
         return False
 
 
+def _next_deploy_version(
+    current_version: str | None,
+    bump: Literal["major", "minor", "patch"] = "patch",
+) -> str:
+    if not current_version:
+        major, minor, patch = 0, 0, 0
+    else:
+        match = _VERSION_RE.fullmatch(current_version)
+        if not match:
+            major, minor, patch = 0, 0, 0
+        else:
+            major, minor, patch = map(int, match.groups())
+    if bump == "major":
+        return f"v{major + 1}.0.0"
+    if bump == "minor":
+        return f"v{major}.{minor + 1}.0"
+    return f"v{major}.{minor}.{patch + 1}"
+
+
+def _normalize_bump(value: str | None) -> Literal["major", "minor", "patch"]:
+    if value == "major":
+        return "major"
+    if value == "minor":
+        return "minor"
+    return "patch"
+
+
+def _release_dir(session_dir: Path, session_id: str, version: str) -> Path:
+    return session_dir.parent / "vibe_coding_release" / f"{session_id}@{version}"
+
+
+def _snapshot_to_release(session_dir: Path, session_id: str, version: str) -> Path:
+    workspace_dir = session_dir / "vibe_coding_workspace"
+    if not workspace_dir.is_dir():
+        raise HTTPException(404, "Workspace directory missing")
+
+    target = _release_dir(session_dir, session_id, version)
+    workspace_target = target / "vibe_coding_workspace"
+
+    if target.exists():
+        shutil.rmtree(target)
+    target.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(
+        workspace_dir,
+        workspace_target,
+        ignore=_ignore_release_entries,
+        ignore_dangling_symlinks=False,
+    )
+    return target
+
+
+def _deploy_workspace_mount(session_dir: Path, session_id: str, version: str) -> str:
+    volume_prefix = _settings().volume_prefix
+    if volume_prefix == ".":
+        volume_prefix = str(session_dir.parent)
+    return f"{volume_prefix}/vibe_coding_release/{session_id}@{version}"
+
+
+def _ignore_release_entries(path: str, names: list[str]) -> list[str]:
+    ignored = set(
+        shutil.ignore_patterns("node_modules", ".venv", "__pycache__")(path, names),
+    )
+    ignored.update(name for name in names if name.endswith(".pyc"))
+    return list(ignored)
+
+
+def _write_deploy_compose_file(
+    release_dir: Path,
+    session_id: str,
+    version: str,
+    session_dir: Path,
+    deploy_port: int,
+    sandbox_image: str,
+) -> None:
+    service_name = f"svc-{session_id}-{_DEPLOY_SERVICE_SUFFIX}"
+    compose_content = _DOCKER_COMPOSE_DEPLOY_TEMPLATE.format(
+        service_name=service_name,
+        deploy_port=deploy_port,
+        sandbox_image=sandbox_image,
+        volume_mount=_deploy_workspace_mount(session_dir, session_id, version),
+    )
+    compose_path = release_dir / _DEPLOY_COMPOSE_FILE
+    compose_path.write_text(compose_content, encoding="utf-8")
+
+
 def _compose_status(session_dir: Path, config: VibeCodingConfig) -> dict[str, Any]:
     compose_path = session_dir / _COMPOSE_FILE
     if not compose_path.is_file():
@@ -158,6 +274,35 @@ def _compose_status(session_dir: Path, config: VibeCodingConfig) -> dict[str, An
     }
 
 
+def _compose_deploy_status(config: VibeCodingConfig) -> dict[str, Any]:
+    deploy_running = False
+    if config.deploy_service:
+        deploy_running, _ = _container_running(config.deploy_service)
+    return {
+        "deploy_running": deploy_running,
+        "deploy_version": config.deploy_version,
+        "deploy_port": config.deploy_port,
+    }
+
+
+def _resolve_deploy_version_and_dir(
+    session_dir: Path,
+    session_id: str,
+    config: VibeCodingConfig,
+    store: VibeCodingConfigStore,
+    version: str | None,
+) -> tuple[str, Path]:
+    if version:
+        record = store.get_deploy_record(session_id, version)
+        if record is None:
+            raise HTTPException(404, f"Deploy version not found: {version}")
+        return version, Path(record.release_path)
+
+    if not config.deploy_version:
+        raise HTTPException(404, "No deploy version exists")
+    return config.deploy_version, _release_dir(session_dir, session_id, config.deploy_version)
+
+
 def _config_to_dict(config: VibeCodingConfig) -> dict[str, Any]:
     return {
         "session_id": config.session_id,
@@ -167,6 +312,8 @@ def _config_to_dict(config: VibeCodingConfig) -> dict[str, Any]:
         "deploy_port": config.deploy_port,
         "test_service": config.test_service,
         "deploy_service": config.deploy_service,
+        "deploy_version": config.deploy_version,
+        "max_version": config.max_version,
     }
 
 
@@ -174,6 +321,11 @@ class CreateVibeCodingSessionRequest(BaseModel):
     name: str = ""
     coding_template: str = "basic-app"
     test_port: int | None = None
+
+
+class DeploySessionRequest(BaseModel):
+    note: str = ""
+    bump: str = "patch"
 
 
 # -- 创建 session --
@@ -256,6 +408,102 @@ def get_all_sessions_status(user_id: str = Depends(get_current_user_id)):
     return {"items": items}
 
 
+@router.post("/sessions/{session_id}/deploy")
+def deploy_session_service(
+    session_id: str,
+    body: DeploySessionRequest | None = None,
+    user_id: str = Depends(get_current_user_id),
+):
+    session_dir = _require_owned_vibe_session(session_id, user_id)
+    store = get_vibe_coding_store()
+    config = store.get(session_id)
+    if config is None:
+        raise HTTPException(404, "Not a vibe coding session")
+
+    bump = _normalize_bump(body.bump if body is not None else "patch")
+    release_version = _next_deploy_version(config.max_version or config.deploy_version, bump)
+    deploy_port = store.get_or_allocate_deploy_port(session_id)
+    deploy_service = config.deploy_service or f"svc-{session_id}-{_DEPLOY_SERVICE_SUFFIX}"
+    release_dir = _snapshot_to_release(session_dir, session_id, release_version)
+    _write_deploy_compose_file(
+        release_dir,
+        session_id,
+        release_version,
+        session_dir,
+        deploy_port,
+        _settings().sandbox_image,
+    )
+    try:
+        store.create_deploy_record(
+            session_id,
+            release_version,
+            str(release_dir),
+            body.note.strip() if body and body.note is not None else None,
+        )
+        store.set_deploy_meta(
+            session_id,
+            max_version=release_version,
+            deploy_service=deploy_service,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(500, str(exc)) from exc
+    config = store.get(session_id)
+    return {
+        "ok": True,
+        "version": release_version,
+        "deploy_port": deploy_port,
+        "release_dir": str(release_dir),
+        **_config_to_dict(config),
+    }
+
+
+@router.get("/sessions/{session_id}/deploy/versions")
+def list_deploy_versions(session_id: str, user_id: str = Depends(get_current_user_id)):
+    _require_owned_vibe_session(session_id, user_id)
+    store = get_vibe_coding_store()
+    items = store.list_deploy_records(session_id)
+    return {
+        "items": [
+            {
+                "version": item.version,
+                "release_path": item.release_path,
+                "note": item.note,
+                "created_at": item.created_at,
+            }
+            for item in items
+        ]
+    }
+
+
+@router.delete("/sessions/{session_id}/deploy/versions/{version}")
+def delete_deploy_version(session_id: str, version: str, user_id: str = Depends(get_current_user_id)):
+    session_dir = _require_owned_vibe_session(session_id, user_id)
+    store = get_vibe_coding_store()
+    config = store.get(session_id)
+    if config is None:
+        raise HTTPException(404, "No vibe coding session config")
+
+    status = _compose_status(session_dir, config)
+    if status["deploy_running"] and config.deploy_version == version:
+        raise HTTPException(
+            409,
+            "该版本正在运行中，需先停止部署服务后再删除。",
+        )
+
+    release_path = store.delete_deploy_record(session_id, version)
+    if release_path is None:
+        raise HTTPException(404, f"Deploy version not found: {version}")
+
+    release_dir = Path(release_path)
+    if release_dir.exists():
+        if release_dir.is_dir():
+            shutil.rmtree(release_dir)
+        else:
+            release_dir.unlink(missing_ok=True)
+
+    return {"ok": True}
+
+
 # -- 单个 session 服务状态 --
 
 
@@ -268,15 +516,23 @@ def get_session_status(session_id: str, user_id: str = Depends(get_current_user_
     return {**_config_to_dict(config), **status}  # type: ignore[arg-type]
 
 
+@router.get("/sessions/{session_id}/deploy/status")
+def get_deploy_status(session_id: str, user_id: str = Depends(get_current_user_id)):
+    _require_owned_vibe_session(session_id, user_id)
+    store = get_vibe_coding_store()
+    config = store.get(session_id)
+    if config is None:
+        raise HTTPException(404, "No vibe coding session")
+    return _compose_deploy_status(config)
+
+
 # -- 启动测试服务 --
 
 
 @router.post("/sessions/{session_id}/start")
 def start_session_service(session_id: str, user_id: str = Depends(get_current_user_id)):
     session_dir = _require_owned_vibe_session(session_id, user_id)
-    store = get_vibe_coding_store()
-    config = store.get(session_id)
-    image = f"{_settings().sandbox_image}:{config.coding_template}"  # type: ignore[union-attr]
+    image = f"{_settings().sandbox_image}"  # type: ignore[union-attr]
     if not _image_exists(image):
         raise HTTPException(500, f"测试沙盒 {image} 不存在")
     result = _run_compose(session_dir, "up", "-d")
@@ -294,6 +550,77 @@ def stop_session_service(session_id: str, user_id: str = Depends(get_current_use
     result = _run_compose(session_dir, "down")
     if result["returncode"] != 0:
         raise HTTPException(500, result["stderr"] or "docker-compose down failed")
+    return {"ok": True, "details": result["stdout"]}
+
+
+@router.post("/sessions/{session_id}/deploy/start")
+def start_deploy_service(
+    session_id: str,
+    version: str | None = None,
+    user_id: str = Depends(get_current_user_id),
+):
+    session_dir = _require_owned_vibe_session(session_id, user_id)
+    store = get_vibe_coding_store()
+    config = store.get(session_id)
+    if config is None:
+        raise HTTPException(404, "No deploy version exists")
+    target_version, release_dir = _resolve_deploy_version_and_dir(session_dir, session_id, config, store, version)
+    deploy_service = config.deploy_service or f"svc-{session_id}-{_DEPLOY_SERVICE_SUFFIX}"
+    compose_path = release_dir / _DEPLOY_COMPOSE_FILE
+    if not compose_path.is_file():
+        raise HTTPException(404, "Deploy compose file not found")
+    result = _run_compose(
+        release_dir,
+        "up",
+        "-d",
+        compose_file=_DEPLOY_COMPOSE_FILE,
+    )
+    if result["returncode"] != 0:
+        raise HTTPException(500, result["stderr"] or "deploy compose up failed")
+    try:
+        store.set_deploy_meta(
+            session_id,
+            deploy_version=target_version,
+            deploy_service=deploy_service,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(500, str(exc)) from exc
+    config = store.get(session_id)
+    if config is None:
+        raise HTTPException(500, "Session config missing")
+    status = _compose_status(session_dir, config)
+    return {
+        "ok": True,
+        "details": result["stdout"],
+        **{k: v for k, v in status.items() if k != "ports"},
+        "deploy_version": config.deploy_version,
+        "release_dir": str(release_dir),
+        "ports": status["ports"],
+    }
+
+
+@router.post("/sessions/{session_id}/deploy/stop")
+def stop_deploy_service(
+    session_id: str,
+    version: str | None = None,
+    user_id: str = Depends(get_current_user_id),
+):
+    session_dir = _require_owned_vibe_session(session_id, user_id)
+    store = get_vibe_coding_store()
+    config = store.get(session_id)
+    if config is None:
+        raise HTTPException(404, "No deploy version exists")
+    _target_version, release_dir = _resolve_deploy_version_and_dir(session_dir, session_id, config, store, version)
+    compose_path = release_dir / _DEPLOY_COMPOSE_FILE
+    if not compose_path.is_file():
+        raise HTTPException(404, "Deploy compose file not found")
+    result = _run_compose(
+        release_dir,
+        "down",
+        compose_file=_DEPLOY_COMPOSE_FILE,
+    )
+    if result["returncode"] != 0:
+        raise HTTPException(500, result["stderr"] or "deploy compose down failed")
     return {"ok": True, "details": result["stdout"]}
 
 
