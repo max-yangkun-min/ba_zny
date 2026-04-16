@@ -20,7 +20,9 @@ from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
 from blade_agent.host.sessions import SessionInfo, TemplateId
+from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.deps import (
+    get_current_auth,
     get_current_user_id,
     get_current_user_id_with_query_token,
     get_engine,
@@ -504,10 +506,14 @@ def list_background_tasks(session_id: str, user_id: str = Depends(get_current_us
 
 
 @router.get("/{session_id}/skill-stats")
-def get_skill_stats(session_id: str, user_id: str = Depends(get_current_user_id)):
+def get_skill_stats(
+    session_id: str,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
     engine = get_engine()
-    _get_owned_session(engine, session_id, user_id)
-    return engine.get_skill_stats(session_id)
+    _get_owned_session(engine, session_id, auth.user_id)
+    token = auth.token if auth.auth_type == "casdoor" else None
+    return engine.get_skill_stats(session_id, registry_token=token)
 
 
 @router.get("/{session_id}/skills")

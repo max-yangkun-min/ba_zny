@@ -652,7 +652,7 @@ def test_engine_skill_stats_and_session_skills_use_skill_id(
         "loaded_skill_count": 1,
         "loaded_skill_names": ["builtin/skill-registry"],
         "remote_connected": False,
-        "remote_skill_count": 0,
+        "installed_skill_count": 0,
     }
     assert engine.list_session_skills(session_id) == [
         {

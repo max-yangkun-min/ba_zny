@@ -476,19 +476,36 @@ class SkillRegistry:
         lines.append("</available_skills>")
         return "\n".join(lines)
 
-    def check_remote(self) -> tuple[bool, int]:
-        if not self._registry_url:
+    def count_installed_skills(self, token: str | None) -> tuple[bool, int]:
+        """查询当前登录用户在远程 registry 已安装的技能数量。
+
+        Why: 技能商店展示从"全局可用数量"改为"当前用户已安装数量"，需要透传
+        Casdoor token 给 skill_registry 的 ``/api/me/skills`` 端点。
+        Returns: ``(query_ok, installed_count)``。query_ok=False 表示未配置
+        registry、缺少 token 或远程拒绝，count 恒为 0。
+        """
+        if not self._registry_url or not token:
             return False, 0
         try:
             response = httpx.get(
-                f"{self._registry_url}/api/health",
-                timeout=3,
+                f"{self._registry_url}/api/me/skills",
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=5,
                 verify=get_ssl_verify(),
             )
             response.raise_for_status()
             data = response.json()
-            return True, int(data.get("skill_count", 0))
-        except Exception:
+            if not isinstance(data, dict):
+                return True, 0
+            total = data.get("total")
+            if isinstance(total, int) and not isinstance(total, bool):
+                return True, total
+            skills = data.get("skills")
+            if isinstance(skills, list):
+                return True, len(skills)
+            return True, 0
+        except Exception as exc:
+            logger.warning("count_installed_skills failed: %s %s", type(exc).__name__, exc)
             return False, 0
 
     def get_session_skills(self, session_dir: Path | None) -> list[SkillMeta]:
@@ -534,6 +551,7 @@ class SkillRegistry:
         top_k: int = 10,
         *,
         session_dir: Path | None = None,
+        registry_token: str | None = None,
     ) -> list[SkillMeta]:
         seen: set[str] = set()
         results: list[SkillMeta] = []
@@ -567,9 +585,15 @@ class SkillRegistry:
 
         if self._registry_url:
             try:
+                params: dict[str, str] = {"q": query, "limit": str(top_k + 10)}
+                headers: dict[str, str] = {}
+                if registry_token:
+                    params["installed_only"] = "true"
+                    headers["Authorization"] = f"Bearer {registry_token}"
                 response = httpx.get(
                     f"{self._registry_url}/api/skills/search",
-                    params={"q": query, "limit": top_k + 10},
+                    params=params,
+                    headers=headers,
                     timeout=20,
                     verify=get_ssl_verify(),
                 )
@@ -601,6 +625,7 @@ class SkillRegistry:
         message: object,
         *,
         session_dir: Path | None = None,
+        registry_token: str | None = None,
         top_k: int = _AUTO_SKILL_SEARCH_RESULT_LIMIT,
     ) -> list[SkillMeta]:
         if not should_auto_search(message):
@@ -609,6 +634,7 @@ class SkillRegistry:
             _extract_message_text(message),
             top_k=top_k,
             session_dir=session_dir,
+            registry_token=registry_token,
         )
 
     def fetch_remote_content(self, remote_id: str) -> str | None:

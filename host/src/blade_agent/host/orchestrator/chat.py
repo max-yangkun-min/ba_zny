@@ -142,6 +142,7 @@ class ChatRequest:
     model_override: str | None = None
     thinking_override: bool | None = None
     branch_tip: str | None = None
+    registry_token: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -322,6 +323,7 @@ class ChatOrchestrator:
             session_dir=session_dir,
             tools=available_tools,
             current_skill=current_skill,
+            registry_token=request.registry_token,
         )
         llm_config = self._build_llm_config(request, mode=mode)
         chat_run_id = str(uuid.uuid4())
@@ -567,6 +569,7 @@ class ChatOrchestrator:
         session_dir: Any,
         tools: list[Any],
         current_skill: str | None = None,
+        registry_token: str | None = None,
     ) -> tuple[PromptBuildResult, InjectionResult | None]:
         memories_text = ""
         injection_result: InjectionResult | None = None
@@ -583,7 +586,9 @@ class ChatOrchestrator:
             else []
         )
         auto_search_results = (
-            self._skill_registry.auto_search(message, session_dir=session_dir)
+            self._skill_registry.auto_search(
+                message, session_dir=session_dir, registry_token=registry_token,
+            )
             if self._skill_registry is not None
             else []
         )

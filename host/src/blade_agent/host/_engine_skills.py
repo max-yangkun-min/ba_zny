@@ -17,10 +17,14 @@ if TYPE_CHECKING:
 class EngineSkillMixin:
     _SKILL_REF_RE = re.compile(r"\[\[([^\]]+)\]\]")
 
-    def search_skills(self, query: str, *, top_k: int = 10) -> list[Any]:
+    def search_skills(
+        self, query: str, *, top_k: int = 10, registry_token: str | None = None,
+    ) -> list[Any]:
         return [
             self._skill_search_result(meta)
-            for meta in self._skill_registry.search(query, top_k=top_k)
+            for meta in self._skill_registry.search(
+                query, top_k=top_k, registry_token=registry_token,
+            )
         ]
 
     def list_skills(self) -> list[dict[str, Any]]:
@@ -49,16 +53,32 @@ class EngineSkillMixin:
             "content": content,
         }
 
-    def get_skill_stats(self, session_id: str) -> dict[str, Any]:
+    def get_skill_stats(
+        self,
+        session_id: str,
+        *,
+        registry_token: str | None = None,
+    ) -> dict[str, Any]:
         session_skills = self._skill_registry.get_session_skills(
             self._session_manager.session_dir(session_id)
         )
-        remote_connected, remote_skill_count = self._skill_registry.check_remote()
+        remote_connected, installed_skill_count = self._skill_registry.count_installed_skills(
+            registry_token
+        )
         return {
             "loaded_skill_count": len(session_skills),
             "loaded_skill_names": [skill.skill_id for skill in session_skills],
             "remote_connected": remote_connected,
-            "remote_skill_count": remote_skill_count,
+            "installed_skill_count": installed_skill_count,
+        }
+
+    def get_global_skill_stats(self, registry_token: str | None = None) -> dict[str, Any]:
+        remote_connected, installed_skill_count = self._skill_registry.count_installed_skills(
+            registry_token
+        )
+        return {
+            "remote_connected": remote_connected,
+            "installed_skill_count": installed_skill_count,
         }
 
     def list_session_skills(self, session_id: str) -> list[dict[str, Any]]:

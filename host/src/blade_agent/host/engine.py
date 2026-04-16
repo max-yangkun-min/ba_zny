@@ -121,6 +121,7 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
             ),
         )
         self._plan_trackers: dict[str, Any] = {}
+        self._active_registry_tokens: dict[str, str] = {}
         self._tool_registry = tool_registry or ToolRegistry()
         self._memory_store = memory_store
         if self._memory_store is None and config.enable_memory:
@@ -265,6 +266,9 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
         info = self._session_manager.index.get(session_id)
         return info.user_id if info is not None else None
 
+    def _resolve_session_registry_token(self, session_id: str) -> str | None:
+        return self._active_registry_tokens.get(session_id)
+
     def list_sessions(
         self,
         *,
@@ -356,6 +360,7 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
         branch_tip: str | None = None,
         event_handler: EventHandler | None = None,
         askuser_answer: dict[str, Any] | None = None,
+        registry_token: str | None = None,
     ) -> ChatResult:
         self._remember_session_event_handler(session_id, event_handler)
         next_branch_tip = branch_tip
@@ -382,26 +387,32 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
         # by session_id rather than parsing paths.
         activate = getattr(self._execution_runtime, "activate_session", None)
         ctx = activate(session_id) if activate is not None else contextlib.nullcontext()
+        if registry_token:
+            self._active_registry_tokens[session_id] = registry_token
         with ctx:
-            result = await self._chat_orchestrator.chat(
-                ChatRequest(
-                    session_id=session_id,
+            try:
+                result = await self._chat_orchestrator.chat(
+                    ChatRequest(
+                        session_id=session_id,
+                        message=message,
+                        model_override=model_override,
+                        thinking_override=thinking_override,
+                        branch_tip=next_branch_tip,
+                        registry_token=registry_token,
+                    ),
+                    event_handler=event_handler,
+                )
+                self._queue_post_chat_tasks(
+                    session_id,
                     message=message,
-                    model_override=model_override,
-                    thinking_override=thinking_override,
-                    branch_tip=next_branch_tip,
-                ),
-                event_handler=event_handler,
-            )
-            self._queue_post_chat_tasks(
-                session_id,
-                message=message,
-                interaction_start=interaction_start,
-                should_generate_title=should_generate_title,
-                interaction_messages=result.interaction_messages,
-                trace_context=result.trace_context,
-            )
-            return result
+                    interaction_start=interaction_start,
+                    should_generate_title=should_generate_title,
+                    interaction_messages=result.interaction_messages,
+                    trace_context=result.trace_context,
+                )
+                return result
+            finally:
+                self._active_registry_tokens.pop(session_id, None)
 
     def answer_agent_question(
         self,
@@ -791,6 +802,7 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
                 runtime_resolver=sandbox_resolver,
                 memory_store=self._memory_store,
                 user_id_resolver=self._resolve_session_user_id,
+                registry_token_resolver=self._resolve_session_registry_token,
             ))
         self._tool_registry.register(
             ForkToolProvider(
