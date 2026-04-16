@@ -64,7 +64,7 @@ def resolve_mount_source(
 
 
 def resolve_container_user() -> str:
-    return f"{os.getuid()}:{os.getgid()}"
+    return "0:0"
 
 
 def load_current_container_mounts(client: Any) -> tuple[CurrentContainerMount, ...]:

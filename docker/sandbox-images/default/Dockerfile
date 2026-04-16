@@ -65,13 +65,10 @@ RUN apt-get purge -y build-essential && \
     apt-get autoremove -y && \
     rm -rf /var/lib/apt/lists/*
 
-RUN useradd -m -d /home/blade -s /bin/bash -u 1000 blade && \
-    mkdir -p /workspace /opt/blade/skills && \
-    chown blade:blade /workspace /opt/blade/skills
+RUN mkdir -p /workspace /opt/blade/skills
 
-ENV HOME=/home/blade
+ENV HOME=/root
 
-USER blade
 WORKDIR /workspace
 
 CMD ["sleep", "infinity"]

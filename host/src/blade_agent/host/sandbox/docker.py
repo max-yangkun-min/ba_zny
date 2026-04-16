@@ -43,7 +43,7 @@ _to_thread = asyncio.to_thread
 
 WORKSPACE_MOUNT_PATH = "/workspace"
 SKILLS_MOUNT_PATH = "/opt/blade/skills"
-CONTAINER_HOME = "/tmp/blade-home"
+CONTAINER_HOME = "/root"
 LABEL_SESSION = "blade.session_id"
 LABEL_TYPE = "blade.sandbox_type"
 LABEL_LAST_ACTIVE = "blade.last_active"
