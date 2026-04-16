@@ -84,7 +84,7 @@
 
 #### 验收标准
 
-1. 系统应该通过 REST API 连接已有的 Skill Registry (localhost:8765)
+1. 系统应该通过 REST API 连接已有的 Skill Registry (localhost:8010)
 2. 智能体应该能通过 `search_skills` 搜索技能、`get_skill_content` 获取技能详情（含技能树和子技能节点）
 3. 智能体应该能通过 `load_skill` 加载技能，加载后该技能的 MCP 工具 schema 被注入当前工具集，可直接调用
 4. MCP 连接使用 `@modelcontextprotocol/sdk` 官方 SDK，按 skill 维度懒初始化

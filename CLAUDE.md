@@ -28,11 +28,11 @@ python -m blade_agent.tui --workspace ./workspace --skills ./agent_env/skills
 # 单次 prompt 模式
 python -m blade_agent.tui --prompt "your prompt here"
 
-# Server (FastAPI + Socket.IO, port 8927)
+# Server (FastAPI + Socket.IO, port 8020)
 # 必须用 uv run 启动，直接用 uvicorn 会使用系统 Python 导致依赖缺失
-uv run uvicorn blade_agent.server.app:create_app --factory --reload --port 8927
+uv run uvicorn blade_agent.server.app:create_app --factory --reload --port 8020
 
-# Web 前端 (Vite, port 5927, 自动代理 /api 和 /socket.io 到 8927)
+# Web 前端 (Vite, port 5927, 自动代理 /api 和 /socket.io 到 8020)
 cd web && pnpm install && pnpm dev
 # 测试
 uv run pytest

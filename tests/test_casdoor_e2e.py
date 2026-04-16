@@ -22,7 +22,7 @@ from blade_agent.server.routes import auth as auth_routes
 pytestmark = pytest.mark.e2e
 
 _DEFAULT_CASDOOR_ISSUER_URL = "http://localhost:9000"
-_DEFAULT_CALLBACK_BASE_URL = "http://localhost:8927"
+_DEFAULT_CALLBACK_BASE_URL = "http://localhost:8020"
 _DEFAULT_CLIENT_ID = "313e69d7a7f2d1bf5506"
 _DEFAULT_CLIENT_SECRET = "4aea83f45fec62a27269f01ccaf338b9"
 _DEFAULT_RESOURCE_AUDIENCE = "https://blade-hq.internal/api"

@@ -38,7 +38,7 @@ python scripts/render_casdoor_bootstrap.py
 
 - `CASDOOR_MACHINE_IP`：当前部署机器的对外 IP。脚本会自动推导：
   - Casdoor：`http://<IP>:9000`
-  - Blade Agent：`http://<IP>:8927`
+  - Blade Agent：`http://<IP>:8020`
   - Skill Registry：`http://<IP>:8010`
 - `CASDOOR_ENABLE_LARK_LOGIN`：是否在首次初始化时启用飞书登录，支持 `true / false`
 - `lark_client_id`：可选。启用飞书登录时写入 Casdoor provider 的 `clientId`
@@ -72,7 +72,7 @@ services:
   blade-agent:
     image: ghcr.io/blade-hq/blade-agent:latest
     ports:
-      - "8927:8927"
+      - "8020:8020"
     volumes:
       - agent-workspace:/app/workspace
       - agent-config:/app/data/frontend_config
@@ -125,7 +125,7 @@ Skill Registry 通过环境变量配置，所有变量均以 `SKILL_REGISTRY_` �
 | 变量（完整名称） | 说明 | 默认值 |
 |------|------|--------|
 | `SKILL_REGISTRY_SKILL_PATHS` | 技能目录路径（JSON 数组） | `["./data/skills"]` |
-| `SKILL_REGISTRY_PORT` | 监听端口 | `8000` |
+| `SKILL_REGISTRY_PORT` | 监听端口 | `8010` |
 | `SKILL_REGISTRY_EMBEDDING_PROVIDER` | 搜索模式：`none` / `local` / `openai` | `none` |
 | `SKILL_REGISTRY_OPENAI_API_KEY` | Embedding API Key（`openai` 模式） | 空 |
 | `SKILL_REGISTRY_OPENAI_BASE_URL` | Embedding API 地址（`openai` 模式） | 空 |
@@ -149,7 +149,7 @@ docker compose up -d
 curl http://localhost:8010/api/health
 
 # 验证 Blade Agent（返回前端页面即表示服务正常）
-curl -s -o /dev/null -w "%{http_code}" http://localhost:8927/
+curl -s -o /dev/null -w "%{http_code}" http://localhost:8020/
 ```
 
 ## 更新技能数据

@@ -28,7 +28,7 @@
 └───────────┼─────────────────────────┼───────────────────┘
             │                         │
             ▼                         ▼
-   Skill Registry (Python, localhost:8765)
+   Skill Registry (Python, localhost:8010)
 ```
 
 ## 2. 目录结构
@@ -133,7 +133,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 class McpClientPool {
   private clients: Map<string, Client>
   private pending: Map<string, Promise<Client>>  // 并发保护
-  private registryUrl: string              // "http://localhost:8765"
+  private registryUrl: string              // "http://localhost:8010"
 
   // 懒初始化：首次访问某 skill 时自动连接（带并发保护）
   async getClient(skillDirName: string): Promise<Client> {
@@ -200,7 +200,7 @@ interface SkillMetadata {
 }
 
 class SkillClient {
-  private baseUrl: string       // "http://localhost:8765"
+  private baseUrl: string       // "http://localhost:8010"
 
   async search(query: string): Promise<SkillMetadata[]>
   async getContent(skillId: string): Promise<string>  // SKILL.md 正文

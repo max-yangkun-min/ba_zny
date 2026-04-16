@@ -41,7 +41,7 @@
 
 #### 验收标准
 
-1. 后端应用镜像默认应该暴露 **8927** 端口，默认命令应启动 HTTP 服务（如 `blade-agent`），并支持通过环境变量或命令覆盖（如 `BLADE_AGENT_HOST`、`BLADE_AGENT_PORT`）。
+1. 后端应用镜像默认应该暴露 **8020** 端口，默认命令应启动 HTTP 服务（如 `blade-agent`），并支持通过环境变量或命令覆盖（如 `BLADE_AGENT_HOST`、`BLADE_AGENT_PORT`）。
 2. Web 镜像内应该仅为 **静态文件**；文档应该说明生产环境下 **API 与 `socket.io` 反代** 需在网关或上层 nginx 配置，而非镜像内唯一职责。
 3. Pi 原型镜像文档应该说明默认 **TUI** 入口，以及如何切换为 **HTTP server**（若适用）。
 

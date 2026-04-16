@@ -6,7 +6,7 @@
 
 ## 前置条件
 
-- 后端：`uv run uvicorn blade_agent.server.app:create_app --factory --port 8927`
+- 后端：`uv run uvicorn blade_agent.server.app:create_app --factory --port 8020`
 - 前端：`cd web && pnpm dev`（端口 5927）
 - 浏览器打开 http://localhost:5927
 
