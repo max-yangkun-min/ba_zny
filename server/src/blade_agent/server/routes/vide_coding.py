@@ -504,6 +504,8 @@ def deploy_session_service(
     except RuntimeError as exc:
         raise HTTPException(500, str(exc)) from exc
     config = store.get(session_id)
+    if config is None:
+        raise HTTPException(500, "Failed to read vibe coding session config after deploy")
     return {
         "ok": True,
         "version": release_version,
