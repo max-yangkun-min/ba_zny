@@ -266,9 +266,6 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
         info = self._session_manager.index.get(session_id)
         return info.user_id if info is not None else None
 
-    def _resolve_session_registry_token(self, session_id: str) -> str | None:
-        return self._active_registry_tokens.get(session_id)
-
     def list_sessions(
         self,
         *,
@@ -387,32 +384,27 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
         # by session_id rather than parsing paths.
         activate = getattr(self._execution_runtime, "activate_session", None)
         ctx = activate(session_id) if activate is not None else contextlib.nullcontext()
-        if registry_token:
-            self._active_registry_tokens[session_id] = registry_token
-        with ctx:
-            try:
-                result = await self._chat_orchestrator.chat(
-                    ChatRequest(
-                        session_id=session_id,
-                        message=message,
-                        model_override=model_override,
-                        thinking_override=thinking_override,
-                        branch_tip=next_branch_tip,
-                        registry_token=registry_token,
-                    ),
-                    event_handler=event_handler,
-                )
-                self._queue_post_chat_tasks(
-                    session_id,
+        with ctx, self._scoped_registry_token(session_id, registry_token):
+            result = await self._chat_orchestrator.chat(
+                ChatRequest(
+                    session_id=session_id,
                     message=message,
-                    interaction_start=interaction_start,
-                    should_generate_title=should_generate_title,
-                    interaction_messages=result.interaction_messages,
-                    trace_context=result.trace_context,
-                )
-                return result
-            finally:
-                self._active_registry_tokens.pop(session_id, None)
+                    model_override=model_override,
+                    thinking_override=thinking_override,
+                    branch_tip=next_branch_tip,
+                    registry_token=registry_token,
+                ),
+                event_handler=event_handler,
+            )
+            self._queue_post_chat_tasks(
+                session_id,
+                message=message,
+                interaction_start=interaction_start,
+                should_generate_title=should_generate_title,
+                interaction_messages=result.interaction_messages,
+                trace_context=result.trace_context,
+            )
+            return result
 
     def answer_agent_question(
         self,
@@ -816,10 +808,7 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
             self._tool_registry.register(SearchToolProvider(api_key=brave_key))
 
     def _create_sandbox_provider(
-        self,
-        *,
-        root: Path | None = None,
-        session_id: str = "",
+        self, *, root: Path | None = None, session_id: str = "",
     ) -> SandboxProvider | None:
         if not self._config.sandbox_enabled:
             return None
@@ -858,9 +847,7 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
         description = str(status.get("description") or "").strip()
         command = str(status.get("command") or "").strip()
         summary = description or command or task_id
-        exit_suffix = ""
-        if exit_code is not None:
-            exit_suffix = f"，退出码 {exit_code}"
+        exit_suffix = f"，退出码 {exit_code}" if exit_code is not None else ""
         return (
             "<system-notification>"
             f"后台任务 {task_id} 已完成，状态 {state}{exit_suffix}。"

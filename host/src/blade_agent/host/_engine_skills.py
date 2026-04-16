@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
 import shutil
+from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -16,6 +18,22 @@ if TYPE_CHECKING:
 
 class EngineSkillMixin:
     _SKILL_REF_RE = re.compile(r"\[\[([^\]]+)\]\]")
+
+    _active_registry_tokens: dict[str, str]
+
+    def _resolve_session_registry_token(self, session_id: str) -> str | None:
+        return self._active_registry_tokens.get(session_id)
+
+    @contextlib.contextmanager
+    def _scoped_registry_token(
+        self, session_id: str, token: str | None,
+    ) -> Iterator[None]:
+        if token:
+            self._active_registry_tokens[session_id] = token
+        try:
+            yield
+        finally:
+            self._active_registry_tokens.pop(session_id, None)
 
     def search_skills(
         self, query: str, *, top_k: int = 10, registry_token: str | None = None,
