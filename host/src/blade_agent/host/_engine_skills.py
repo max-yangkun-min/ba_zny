@@ -28,12 +28,21 @@ class EngineSkillMixin:
     def _scoped_registry_token(
         self, session_id: str, token: str | None,
     ) -> Iterator[None]:
-        if token:
-            self._active_registry_tokens[session_id] = token
+        if not token:
+            yield
+            return
+        previous = self._active_registry_tokens.get(session_id)
+        self._active_registry_tokens[session_id] = token
         try:
             yield
         finally:
-            self._active_registry_tokens.pop(session_id, None)
+            # Only restore if we still own the entry (same identity).
+            # Protects against overlapping chats clearing each other's token.
+            if self._active_registry_tokens.get(session_id) is token:
+                if previous is None:
+                    self._active_registry_tokens.pop(session_id, None)
+                else:
+                    self._active_registry_tokens[session_id] = previous
 
     def search_skills(
         self, query: str, *, top_k: int = 10, registry_token: str | None = None,
