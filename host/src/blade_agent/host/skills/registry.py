@@ -583,17 +583,18 @@ class SkillRegistry:
                 seen.add(key)
                 results.append(local_skill)
 
-        if self._registry_url:
+        # Remote 搜索需要 Casdoor token 以走 installed_only 语义；没有 token 时
+        # 直接跳过，避免把全局结果回给未授权用户、违反"已安装范围"契约。
+        if self._registry_url and registry_token:
             try:
-                params: dict[str, str] = {"q": query, "limit": str(top_k + 10)}
-                headers: dict[str, str] = {}
-                if registry_token:
-                    params["installed_only"] = "true"
-                    headers["Authorization"] = f"Bearer {registry_token}"
                 response = httpx.get(
                     f"{self._registry_url}/api/skills/search",
-                    params=params,
-                    headers=headers,
+                    params={
+                        "q": query,
+                        "limit": str(top_k + 10),
+                        "installed_only": "true",
+                    },
+                    headers={"Authorization": f"Bearer {registry_token}"},
                     timeout=20,
                     verify=get_ssl_verify(),
                 )
