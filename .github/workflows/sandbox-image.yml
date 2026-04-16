@@ -79,8 +79,8 @@ jobs:
     permissions:
       contents: read
     env:
-      ARTIFACT_NAME: sandbox-image-${{ matrix.type }}-${{ github.run_id }}
-      STATUS_ARTIFACT_NAME: sandbox-status-${{ matrix.type }}-${{ github.run_id }}
+      ARTIFACT_NAME: sandbox-image-${{ matrix.type }}-${{ github.run_id }}-${{ github.run_attempt }}
+      STATUS_ARTIFACT_NAME: sandbox-status-${{ matrix.type }}-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v4
 
@@ -107,6 +107,7 @@ jobs:
           name: ${{ env.ARTIFACT_NAME }}
           path: /tmp/${{ env.ARTIFACT_NAME }}.tar
           if-no-files-found: error
+          overwrite: true
 
       - name: Install skopeo
         if: github.event_name != 'pull_request' && github.ref_name == 'main' && steps.build_archive.outcome == 'success'
@@ -195,6 +196,7 @@ jobs:
           name: ${{ env.STATUS_ARTIFACT_NAME }}
           path: /tmp/${{ env.STATUS_ARTIFACT_NAME }}.json
           if-no-files-found: error
+          overwrite: true
 
       - name: Finalize matrix result
         if: always()
@@ -229,7 +231,7 @@ jobs:
       - name: Download publish status artifacts
         uses: actions/download-artifact@v4
         with:
-          pattern: sandbox-status-*-${{ github.run_id }}
+          pattern: sandbox-status-*-${{ github.run_id }}-${{ github.run_attempt }}
           path: /tmp/sandbox-status
           merge-multiple: true
 
@@ -285,9 +287,9 @@ jobs:
               print("failure")
           elif "cancelled" in statuses:
               print("cancelled")
-          elif statuses and statuses <= {"success", "skipped"}:
+          elif statuses and statuses <= {"success"}:
               print("success")
-          elif statuses and statuses <= {"not_run", "skipped"}:
+          elif "not_run" in statuses or "skipped" in statuses:
               print("not_run")
           else:
               print("unknown")
