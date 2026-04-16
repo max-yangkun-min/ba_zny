@@ -2,7 +2,7 @@
 
 ## 架构概览
 
-本次重构采用“按生命周期拆分 + 公共构建模板复用”的 CI/CD 结构。主应用 develop、主应用 release、Sandbox、Casdoor 分别拥有独立 workflow；公共 Docker build/push 行为通过 reusable workflow 统一封装。
+本次重构采用“按生命周期拆分 + 公共构建模板复用”的 CI/CD 结构。主应用 develop、主应用 release、Sandbox、Casdoor 分别拥有独立 workflow；公共 Docker build/push 与通知行为通过 `blade-hq/.github` 提供的 reusable workflow 统一封装。
 
 ```mermaid
 flowchart TD
@@ -11,7 +11,7 @@ flowchart TD
   REL["app-image-release.yml\nTag 触发正式发布"]
   SANDBOX["sandbox-image.yml\n低频沙盒镜像发布"]
   CASDOOR["casdoor-image.yml\n低频 Casdoor 镜像发布"]
-  REUSE["_docker-build-publish.yml\n公共 Docker 构建模板"]
+  REUSE["blade-hq/.github\nreusable workflows"]
 
   DEV --> REUSE
   REL --> REUSE
@@ -26,8 +26,9 @@ flowchart TD
 | 主应用 develop 与 release | 拆成两个独立 workflow | 触发方式、架构、推送目标、附加步骤完全不同 |
 | Sandbox 交付 | 保持独立 workflow | 低频、重型、与主应用代码生命周期不同 |
 | Casdoor 交付 | 新增项目内 Dockerfile + 独立 workflow | 让 Casdoor 成为正式项目镜像，而非运行时拼装 |
-| 公共构建逻辑 | reusable workflow | 减少 buildx、登录、cache、push 重复配置 |
-| Release 通知 | 只保留在主应用 release workflow | 避免 develop 构建承担发布语义 |
+| 公共构建逻辑 | 复用 `blade-hq/.github` | 避免仓库内维护本地 `_docker-*` 模板副本 |
+| Sandbox 发布语义 | 主线/手动触发即正式发布并通知 | 让 sandbox 更新具备明确的“可用镜像已更新”反馈 |
+| Release 通知 | 主应用 release 与 sandbox 发布均保留通知 | develop 构建不承担正式发布语义 |
 
 ## Workflow 设计
 
@@ -71,10 +72,13 @@ flowchart TD
 - 构建策略：
   - `linux/amd64,linux/arm64`
   - PR 只 build，不 push
-  - `main` / 手动触发时推送阿里云
+  - `main` / 手动触发时直接推送阿里云
 - 标签：
   - `<type>-<run_number>`
   - `<type>-latest`
+- 附加动作：
+  - `main` / 手动触发下发送飞书通知
+  - 正式分发源仅保留阿里云，不再为 sandbox 保留 GHCR 正式发布路径
 
 ### 4. `casdoor-image.yml`
 
@@ -122,7 +126,7 @@ COPY casdoor/brand/img/casdoor-logo_1185x256.png /web/build/img/casdoor-logo_118
 
 ## Reusable Workflow 设计
 
-### `_docker-build-publish.yml`
+### `blade-hq/.github/.github/workflows/docker-build-publish.yml`
 
 职责：
 
@@ -145,7 +149,13 @@ COPY casdoor/brand/img/casdoor-logo_1185x256.png /web/build/img/casdoor-logo_118
 | `platforms` | 目标平台 |
 | `push` | 是否推送 |
 | `build_args` | build args |
-| `cache_from` / `cache_to` | BuildKit 远程缓存配置 |
+
+### `blade-hq/.github/.github/workflows/feishu-release-notify.yml`
+
+职责：
+
+- 统一发送飞书发布通知
+- 由调用侧传入标题、状态、摘要、详情和按钮参数
 
 ## 关联文件调整
 
@@ -153,7 +163,7 @@ COPY casdoor/brand/img/casdoor-logo_1185x256.png /web/build/img/casdoor-logo_118
 |------|------|
 | `cicd/release_changelog.sh` | 查询对象从旧 `image-build.yml` 改为新 release workflow |
 | `docker-compose.casdoor.yml` | 改用项目发布的 `blade-casdoor` 镜像，移除品牌资源挂载 |
-| 旧 workflow 文件 | 删除 `image-build.yml` 与旧 sandbox workflow，避免职责并存 |
+| 仓库内本地 reusable workflow 副本 | 删除未使用的 `_docker-build-publish.yml` 与 `_docker-mirror.yml`，统一改为引用 `blade-hq/.github` |
 
 ## 测试策略
 
