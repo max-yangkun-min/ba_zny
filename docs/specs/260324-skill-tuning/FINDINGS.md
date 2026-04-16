@@ -55,7 +55,7 @@
 
 **问题 1**：httpx 对 `0.0.0.0` 的行为与 curl 不同，所有 Skill Registry 请求返回 502。
 
-**修复**：`.env` 中 `SKILL_REGISTRY_URL` 从 `http://0.0.0.0:8765` 改为 `http://127.0.0.1:8765`。
+**修复**：`.env` 中 `SKILL_REGISTRY_URL` 从 `http://0.0.0.0:8010` 改为 `http://127.0.0.1:8010`。
 
 **问题 2**：SKILL.md 中的 `[[子技能名]]` 不含 org 前缀（如 `战场态势获取`），但 Registry API 要求 `default/战场态势获取`。`fetch_remote_content` 和 `download_skill` 全部 404。
 

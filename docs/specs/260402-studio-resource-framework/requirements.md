@@ -68,7 +68,7 @@
 #### 验收标准
 
 1. Vite 开发服务器应将 `/api-registry` 前缀代理到 skill_registry 服务
-2. 代理目标地址应可通过环境变量配置（默认 `http://localhost:8765`）
+2. 代理目标地址应可通过环境变量配置（默认 `http://localhost:8010`）
 3. 前端 API client 应基于 `/api-registry` 前缀构建请求
 
 ### 需求 5 - 各模块 Mock 页面

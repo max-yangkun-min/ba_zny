@@ -10,9 +10,22 @@ import {
   useUiStore,
 } from "@agent/core"
 import { extractLatestPlanMessages } from "@agent/core/plan"
-import { FileText, PanelRightOpen } from "lucide-react"
-import type { ComponentType } from "react"
-import { Suspense, lazy, useCallback, useEffect, useMemo } from "react"
+import {
+  FileText,
+  PanelRightOpen,
+  Upload,
+  Loader2,
+} from "lucide-react"
+import type { ComponentType, ReactNode, FormEvent } from "react"
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react"
+import { toast } from "sonner"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
+import {
+  type DeployBumpMode,
+  deployVibeCodingSession,
+  getVibeCodingSessionStatus,
+  listVibeCodingDeployVersions,
+} from "@agent/core/api/vibe-coding"
 
 const EMPTY_MESSAGES: never[] = []
 const FIXED_BROWSER_PREVIEW_KEY = "__fixed_browser_preview__"
@@ -41,28 +54,184 @@ function TabBar({
   tabs,
   tab,
   setTab,
+  actions,
 }: {
   tabs: [ActiveRightTab, string][]
   tab: ActiveRightTab
   setTab: (tab: ActiveRightTab) => void
+  actions?: ReactNode
 }) {
   return (
-    <div className="flex border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3">
-      {tabs.map(([id, label]) => (
-        <button
-          key={id}
-          type="button"
-          onClick={() => setTab(id)}
-          className={`relative px-3 py-2.5 text-xs font-medium transition-colors ${
-            tab === id
-              ? "text-[hsl(var(--foreground))]"
-              : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
-          }`}
-        >
-          {label}
-          {tab === id && <span className="absolute inset-x-2 bottom-0 h-px bg-[hsl(var(--primary))]" />}
-        </button>
-      ))}
+    <div className="flex items-center justify-between border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3">
+      <div className="flex">
+        {tabs.map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setTab(id)}
+            className={`relative px-3 py-2.5 text-xs font-medium transition-colors ${
+              tab === id
+                ? "text-[hsl(var(--foreground))]"
+                : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+            }`}
+          >
+            {label}
+            {tab === id && (
+              <span className="absolute inset-x-2 bottom-0 h-px bg-[hsl(var(--primary))]" />
+            )}
+          </button>
+        ))}
+      </div>
+      {actions && <div className="flex items-center">{actions}</div>}
+    </div>
+  )
+}
+
+type DeployVersion = [number, number, number]
+
+function parseDeployVersion(version: string | null | undefined): DeployVersion | null {
+  const match = /^v(\d+)\.(\d+)\.(\d+)$/.exec(version || "")
+  if (!match) return null
+  return [Number(match[1]), Number(match[2]), Number(match[3])]
+}
+
+function suggestNextDeployVersion(
+  version: string | null | undefined,
+  bump: DeployBumpMode,
+): string {
+  const parsed = parseDeployVersion(version)
+  const [major, minor, patch] = parsed ?? [0, 0, 0]
+  if (bump === "major") return `v${major + 1}.0.0`
+  if (bump === "minor") return `v${major}.${minor + 1}.0`
+  return `v${major}.${minor}.${patch + 1}`
+}
+
+function buildDeployVersionOptions(latestVersion: string | null | undefined): {
+  major: string
+  minor: string
+  patch: string
+} {
+  return {
+    major: suggestNextDeployVersion(latestVersion, "major"),
+    minor: suggestNextDeployVersion(latestVersion, "minor"),
+    patch: suggestNextDeployVersion(latestVersion, "patch"),
+  }
+}
+
+interface DeployModalProps {
+  versionOptions: {
+    major: string
+    minor: string
+    patch: string
+  }
+  bumpMode: DeployBumpMode
+  onBumpModeChange: (value: DeployBumpMode) => void
+  latestVersion: string
+  onClose: () => void
+  onSubmit: (note: string, bumpMode: DeployBumpMode) => Promise<void>
+  submitting: boolean
+}
+
+function DeployModal({
+  versionOptions,
+  bumpMode,
+  onBumpModeChange,
+  latestVersion,
+  onClose,
+  onSubmit,
+  submitting,
+}: DeployModalProps) {
+  const [note, setNote] = useState("")
+  const bumpOptions = useMemo(
+    () => [
+      { mode: "major" as const, label: "大版本", version: versionOptions.major },
+      { mode: "minor" as const, label: "小版本", version: versionOptions.minor },
+      { mode: "patch" as const, label: "补丁", version: versionOptions.patch },
+    ],
+    [versionOptions],
+  )
+
+  async function handleSubmit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    try {
+      await onSubmit(note.trim(), bumpMode)
+      onClose()
+    } catch {
+      // 由调用方统一报错提示
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+      <div className="w-full max-w-md rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-6 shadow-xl">
+        <h2 className="mb-4 text-base font-semibold text-[hsl(var(--foreground))]">发布 Vibe Coding 项目</h2>
+        <div className="mb-4 flex flex-col gap-2 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/40 px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">
+          <p>
+            最新版本：
+            <span className="ml-1 font-mono text-[hsl(var(--foreground))]">{latestVersion}</span>
+          </p>
+          <p className="mt-1.5 text-[hsl(var(--foreground))]">发布形式:</p>
+          <div className="mt-1 flex overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/30 text-[11px]">
+            {bumpOptions.map((item, index) => (
+              <button
+                type="button"
+                key={item.mode}
+                onClick={() => onBumpModeChange(item.mode)}
+                className={`flex min-w-0 flex-1 flex-col items-start gap-1 px-2 py-2 transition-colors ${
+                  bumpMode === item.mode
+                    ? "bg-[hsl(var(--background))] text-[hsl(var(--foreground))]"
+                    : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--background))]/50"
+                } ${
+                  index === bumpOptions.length - 1
+                    ? ""
+                    : "border-r border-[hsl(var(--border))]"
+                }`}
+              >
+                <span className="font-medium text-[hsl(var(--foreground))]">{item.label}</span><span className="font-mono text-[hsl(var(--muted-foreground))]">
+                  {item.version}
+                </span>
+              </button>
+            ))}
+          </div>
+          <p className="mt-2">
+            <span>发布版本：</span>
+            <span className="ml-1 font-mono text-[hsl(var(--foreground))]">
+              {versionOptions[bumpMode]}
+            </span>
+          </p>
+        </div>
+        <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="deploy-note" className="text-sm text-[hsl(var(--muted-foreground))]">
+              发布描述
+            </label>
+            <textarea
+              id="deploy-note"
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              className="min-h-24 resize-y rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-3 py-2 text-sm text-[hsl(var(--foreground))] outline-none focus:ring-1 focus:ring-[hsl(var(--ring))]"
+              placeholder="本次发布说明"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg px-4 py-2 text-sm text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="flex items-center gap-1.5 rounded-lg bg-[hsl(var(--primary))] px-4 py-2 text-sm font-medium text-[hsl(var(--primary-foreground))] hover:opacity-90 disabled:opacity-60"
+            >
+              {submitting && <Loader2 size={14} className="animate-spin" />}
+              提交发布
+            </button>
+          </div>
+        </form>
+      </div>
     </div>
   )
 }
@@ -86,11 +255,15 @@ function buildFixedBrowserPreviewTarget(browserUrl: string): PreviewTarget | nul
 }
 
 export function RightPanel() {
+  const queryClient = useQueryClient()
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const templateId = useSessionStore(
     (state) => state.sessions.find((s) => s.id === activeSessionId)?.template_id,
   )
   const isVibeCoding = templateId === "vibe_coding"
+  const [showDeployModal, setShowDeployModal] = useState(false)
+  const [deploying, setDeploying] = useState(false)
+  const [deployBumpMode, setDeployBumpMode] = useState<DeployBumpMode>("patch")
 
   const tab = useUiStore((state) => state.activeRightTab)
   const setTab = useUiStore((state) => state.setActiveRightTab)
@@ -103,6 +276,53 @@ export function RightPanel() {
   const isStreaming = useChatStore(
     (state) => (activeSessionId ? state.isStreaming[activeSessionId] : false) ?? false,
   )
+  const { data: activeSessionStatus, refetch: refetchActiveSessionStatus } = useQuery({
+    queryKey: ["vibe-coding-session-status", activeSessionId],
+    queryFn: () => getVibeCodingSessionStatus(activeSessionId as string),
+    enabled: Boolean(isVibeCoding && activeSessionId),
+    refetchInterval: isVibeCoding ? 8_000 : false,
+  })
+  const {
+    data: deployVersions,
+    refetch: refetchDeployVersions,
+  } = useQuery({
+    queryKey: ["vibe-coding-deploy-versions", activeSessionId],
+    queryFn: () => listVibeCodingDeployVersions(activeSessionId as string),
+    enabled: Boolean(isVibeCoding && activeSessionId),
+    staleTime: 0,
+  })
+
+  const latestDeployVersion = useMemo(
+    () =>
+      deployVersions?.length ? deployVersions[0]!.version : activeSessionStatus?.max_version || activeSessionStatus?.deploy_version,
+    [deployVersions, activeSessionStatus?.max_version, activeSessionStatus?.deploy_version],
+  )
+  const versionOptions = useMemo(
+    () => buildDeployVersionOptions(latestDeployVersion),
+    [latestDeployVersion],
+  )
+
+  async function handleDeploy(note: string, bump: DeployBumpMode) {
+    if (!activeSessionId) return
+    setDeploying(true)
+    try {
+      const result = await deployVibeCodingSession(activeSessionId, note, bump)
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["vibe-coding-sessions"] }),
+        queryClient.invalidateQueries({
+          queryKey: ["vibe-coding-deploy-versions", activeSessionId],
+        }),
+        refetchActiveSessionStatus(),
+      ])
+      toast.success(`发布成功：${result.version}`)
+      setShowDeployModal(false)
+    } catch (err) {
+      toast.error((err as Error).message || "发布失败")
+      throw err
+    } finally {
+      setDeploying(false)
+    }
+  }
 
   // Check if there are planning messages to decide whether to show the "规划" tab
   const messages = useChatStore(
@@ -168,9 +388,25 @@ export function RightPanel() {
     return "preview" as ActiveRightTab
   }, [tab, tabs])
 
+  const deployAction = isVibeCoding ? (
+    <button
+      type="button"
+      disabled={!activeSessionStatus}
+      onClick={async () => {
+        await refetchDeployVersions()
+        setDeployBumpMode("patch")
+        setShowDeployModal(true)
+      }}
+      className="my-1.5 flex items-center gap-1 rounded-lg bg-[hsl(var(--primary))]/10 px-3 py-1 text-xs text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))]/20 disabled:cursor-not-allowed disabled:opacity-50"
+    >
+      <Upload size={13} />
+      发布
+    </button>
+  ) : null
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-[hsl(var(--background))]">
-      <TabBar tabs={tabs} tab={effectiveTab} setTab={setTab} />
+      <TabBar tabs={tabs} tab={effectiveTab} setTab={setTab} actions={deployAction} />
       <div className="min-h-0 flex-1">
         {effectiveTab === "preview" ? (
           <Suspense fallback={<PanelLoading label="加载预览面板中..." />}>
@@ -198,6 +434,19 @@ export function RightPanel() {
           />
         )}
       </div>
+      {showDeployModal && activeSessionStatus && (
+        <DeployModal
+          versionOptions={versionOptions}
+          bumpMode={deployBumpMode}
+          onBumpModeChange={setDeployBumpMode}
+          latestVersion={
+            latestDeployVersion || activeSessionStatus.deploy_version || "暂无版本"
+          }
+          onClose={() => setShowDeployModal(false)}
+          onSubmit={handleDeploy}
+          submitting={deploying}
+        />
+      )}
     </div>
   )
 }

@@ -342,13 +342,13 @@ export const envApi = createResourceApi<EnvVariable>("/resources/env")
 ```typescript
 // vite.config.ts 新增
 proxy: {
-  "/api": "http://localhost:8927",
+  "/api": "http://localhost:8020",
   "/api-registry": {
-    target: process.env.VITE_REGISTRY_URL || "http://localhost:8765",
+    target: process.env.VITE_REGISTRY_URL || "http://localhost:8010",
     changeOrigin: true,
     rewrite: (path) => path.replace(/^\/api-registry/, ""),
   },
-  "/socket.io": { target: "http://localhost:8927", ws: true },
+  "/socket.io": { target: "http://localhost:8020", ws: true },
 }
 ```
 

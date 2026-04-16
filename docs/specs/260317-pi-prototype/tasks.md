@@ -9,7 +9,7 @@
 
 - [ ] 2. Skill Registry REST 客户端
   - src/skill-client.ts：search、getContent、list
-  - 连接 localhost:8765
+  - 连接 localhost:8010
   - _需求：需求 7_
 
 - [ ] 3. 技能树构建

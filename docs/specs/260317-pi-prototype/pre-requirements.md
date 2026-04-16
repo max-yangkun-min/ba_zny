@@ -19,7 +19,7 @@
 
 - **全 TypeScript 实现**，使用 `@mariozechner/pi-coding-agent` 的 AgentSession 作为智能体运行时
 - **LLM**：MiniMax 2.5
-- **Skill Registry**：已有的 Python 服务 (localhost:8765)，通过 REST API + MCP StreamableHTTP 端点调用，保持不变
+- **Skill Registry**：已有的 Python 服务 (localhost:8010)，通过 REST API + MCP StreamableHTTP 端点调用，保持不变
 
 ### 2.2 多智能体能力
 

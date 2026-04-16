@@ -88,7 +88,7 @@ def parse_bool(value: str | None, *, default: bool = False) -> bool:
 def derive_public_urls(machine_ip: str) -> dict[str, str]:
     return {
         "casdoor": f"http://{machine_ip}:9000",
-        "blade_agent": f"http://{machine_ip}:8927",
+        "blade_agent": f"http://{machine_ip}:8020",
         "skill_registry": f"http://{machine_ip}:8010",
     }
 

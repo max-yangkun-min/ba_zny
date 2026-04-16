@@ -116,7 +116,7 @@ export function HeaderActions({ className }: HeaderActionsProps) {
                       setSettingsOpen(false)
                     }
                   }}
-                  placeholder="http://localhost:8927"
+                  placeholder="http://localhost:8020"
                   disabled={configLoading || isSavingConfig}
                   className="w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2 text-sm text-[hsl(var(--foreground))] outline-none transition-colors focus:border-[hsl(var(--ring))] focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))] focus-visible:ring-offset-2 focus-visible:ring-offset-[hsl(var(--background))]"
                 />
