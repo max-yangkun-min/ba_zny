@@ -109,7 +109,7 @@ FROM python:3.12-slim AS runtime
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     BLADE_AGENT_HOST=0.0.0.0 \
-    BLADE_AGENT_PORT=8927 \
+    BLADE_AGENT_PORT=8020 \
     FRONTEND_DIST_DIR=/app/web/apps/web/dist \
     FRONTEND_CONFIG_DIR=/app/data/frontend_config \
     WORKSPACE_PATH=/app/workspace \
@@ -154,6 +154,6 @@ RUN mkdir -p /app/data/frontend_config /app/workspace /app/agent_env/skills
 
 VOLUME ["/app/data/frontend_config"]
 
-EXPOSE 8927
+EXPOSE 8020
 
 CMD ["blade-agent"]

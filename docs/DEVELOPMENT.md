@@ -40,7 +40,7 @@ Skill Registry 由两个仓库组成：
 git clone https://gitee.com/blade-ai/skill_registry_data.git
 git clone https://github.com/blade-hq/skill_registry.git
 
-# 按 skill_registry 仓库的 README 启动，默认监听 localhost:4873
+# 按 skill_registry 仓库的 README 启动，默认监听 localhost:8010
 cd skill_registry
 # ...
 ```
@@ -48,7 +48,7 @@ cd skill_registry
 验证服务可用：
 
 ```bash
-curl http://localhost:4873/api/skills/search?q=test
+curl http://localhost:8010/api/skills/search?q=test
 ```
 
 ---
@@ -71,13 +71,13 @@ cp .env.example .env
 API_KEY=sk-your-key
 BASE_URL=https://openrouter.ai/api/v1
 MODEL_ID=minimax/minimax-m2.5
-SKILL_REGISTRY_URL=http://localhost:4873
+SKILL_REGISTRY_URL=http://localhost:8010
 ```
 
 启动后端（必须用 `uv run`，直接用 `uvicorn` 会缺依赖）：
 
 ```bash
-uv run uvicorn blade_agent.server.app:create_app --factory --reload --port 8927
+uv run uvicorn blade_agent.server.app:create_app --factory --reload --port 8020
 ```
 
 ---
@@ -90,7 +90,7 @@ pnpm install
 pnpm dev
 ```
 
-前端运行在 `http://localhost:5927`，自动将 `/api` 和 `/socket.io` 代理到后端 `localhost:8927`。
+前端运行在 `http://localhost:5927`，自动将 `/api` 和 `/socket.io` 代理到后端 `localhost:8020`。
 
 ---
 
@@ -104,4 +104,4 @@ pnpm dev
 |------|----------|
 | 后端启动报 `ModuleNotFoundError` | 确认使用 `uv run` 启动 |
 | 技能搜索无结果 | 检查 `SKILL_REGISTRY_URL` 是否指向已启动的 Registry |
-| WebSocket 连不上 | 确认后端在 8927 端口运行 |
+| WebSocket 连不上 | 确认后端在 8020 端口运行 |

@@ -168,7 +168,7 @@ export function createAskUserQuestionExtension(
 ### 1. Server 入口 (server.ts)
 
 ```typescript
-// 启动方式: node dist/server.js --workspace ./workspace --port 8927
+// 启动方式: node dist/server.js --workspace ./workspace --port 8020
 // 或: tsx src/server.ts --workspace ./workspace
 ```
 
@@ -789,8 +789,8 @@ function createSocketInputHandler(
 
 ## 端口与启动
 
-- 默认端口 `8927`（与 Python Server 一致）
-- Vite dev proxy 已配置指向 `localhost:8927`，无需修改
+- 默认端口 `8020`（与 Python Server 一致）
+- Vite dev proxy 已配置指向 `localhost:8020`，无需修改
 - 启动命令: `node dist/server.js` 或 `tsx src/server.ts`
 
 ## 新增依赖

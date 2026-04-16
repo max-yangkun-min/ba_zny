@@ -368,7 +368,7 @@ def test_consumer_providers_returns_authorize_base_url(
         "get_registered_providers",
         lambda: ["casdoor"],
     )
-    monkeypatch.setenv("OAUTH_CALLBACK_BASE_URL", "http://localhost:8927")
+    monkeypatch.setenv("OAUTH_CALLBACK_BASE_URL", "http://localhost:8020")
 
     app = FastAPI()
     app.add_middleware(SessionMiddleware, secret_key="test-secret")
@@ -381,7 +381,7 @@ def test_consumer_providers_returns_authorize_base_url(
     assert response.json() == {
         "providers": ["casdoor"],
         "password_enabled": True,
-        "authorize_base_url": "http://localhost:8927",
+        "authorize_base_url": "http://localhost:8020",
     }
 
 
@@ -467,7 +467,7 @@ def test_consumer_authorize_includes_fixed_resource(
         lambda provider: dummy if provider == "casdoor" else None,
     )
     monkeypatch.setenv("CASDOOR_RESOURCE_AUDIENCE", "https://blade-hq.internal/api")
-    monkeypatch.setenv("OAUTH_CALLBACK_BASE_URL", "http://localhost:8927")
+    monkeypatch.setenv("OAUTH_CALLBACK_BASE_URL", "http://localhost:8020")
 
     response = client.get(
         "/api/auth/oauth/casdoor/authorize",
@@ -478,7 +478,7 @@ def test_consumer_authorize_includes_fixed_resource(
     assert response.status_code == 307
     assert dummy.authorize_calls
     assert dummy.authorize_calls[0] == {
-        "redirect_uri": "http://localhost:8927/api/auth/oauth/casdoor/callback",
+        "redirect_uri": "http://localhost:8020/api/auth/oauth/casdoor/callback",
         "state": dummy.authorize_calls[0]["state"],
         "resource": "https://blade-hq.internal/api",
     }

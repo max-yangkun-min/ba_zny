@@ -32,8 +32,8 @@
 
 1. **`web/packages/core/src/api/registry.ts`** — 已有 `createResourceApi` 工厂和资源 API 实例（`databaseApi`、`toolApi` 等），但路径标记为 TODO，需修正对齐 skill_registry 实际端点
 2. **`web/packages/core/src/schemas/studio/`** — 已有完整的 Arktype schema 定义（`ResourceBase`、`DatabaseResource`、`ToolResource`、`KnowledgeResource`、`AgentResource`），使用 `id: string`、`tags: string[]`、`config: Record<string, unknown>`
-3. **Vite 代理** — `vite.config.ts` 已配置 `/api-registry` → `VITE_REGISTRY_URL`（默认 `http://localhost:8765`），前缀重写
-4. **`SKILL_REGISTRY_URL`** — `core/src/blade_agent/core/skill_registry.py` 已定义，默认 `http://localhost:8765`
+3. **Vite 代理** — `vite.config.ts` 已配置 `/api-registry` → `VITE_REGISTRY_URL`（默认 `http://localhost:8010`），前缀重写
+4. **`SKILL_REGISTRY_URL`** — `core/src/blade_agent/core/skill_registry.py` 已定义，默认 `http://localhost:8010`
 
 ## 数据流
 
@@ -41,7 +41,7 @@
 sequenceDiagram
     participant FE as 前端
     participant BA as blade-agent server
-    participant SR as skill_registry (8765)
+    participant SR as skill_registry (8010)
 
     Note over FE,BA: 开发环境: Vite 代理 /api-registry → SR
     Note over FE,BA: 生产环境: 后端代理 /api/registry → SR
@@ -61,7 +61,7 @@ sequenceDiagram
 
 新增 `registry` 路由模块，代理 skill_registry 的资源接口。
 
-**复用现有 `SKILL_REGISTRY_URL` 环境变量**（默认 `http://localhost:8765`），不新增配置字段。
+**复用现有 `SKILL_REGISTRY_URL` 环境变量**（默认 `http://localhost:8010`），不新增配置字段。
 
 ```python
 # 路由前缀: /api/registry

@@ -50,13 +50,13 @@ def test_render_init_data_disables_lark_and_renders_urls() -> None:
     assert rendered["providers"] == []
     assert apps["blade-agent"]["providers"] == []
     assert apps["blade-agent"]["redirectUris"] == [
-        "http://192.168.130.24:8927/api/auth/oauth/casdoor/callback"
+        "http://192.168.130.24:8020/api/auth/oauth/casdoor/callback"
     ]
     assert apps["skill-registry"]["providers"] == []
     assert apps["skill-registry"]["redirectUris"] == [
         "http://192.168.130.24:8010/api/auth/oauth/casdoor/callback"
     ]
-    assert orgs["blade-hq"]["websiteUrl"] == "http://192.168.130.24:8927"
+    assert orgs["blade-hq"]["websiteUrl"] == "http://192.168.130.24:8020"
     assert orgs["blade-hq"]["defaultAvatar"] == "http://192.168.130.24:9000/brand/logo.png"
 
 

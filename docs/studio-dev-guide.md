@@ -56,4 +56,4 @@ web/apps/web/src/components/studio/
 
 ## API 代理
 
-开发时 Vite 将 `/api-registry` 代理到 skill_registry 服务（默认 `http://localhost:8765`），可通过 `VITE_REGISTRY_URL` 环境变量覆盖。
+开发时 Vite 将 `/api-registry` 代理到 skill_registry 服务（默认 `http://localhost:8010`），可通过 `VITE_REGISTRY_URL` 环境变量覆盖。
