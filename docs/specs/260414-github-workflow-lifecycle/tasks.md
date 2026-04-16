@@ -12,7 +12,8 @@
   - _需求：1, 2, 5, 6_
 
 - [x] 3. 抽取公共 Docker 构建模板
-  - 新增 reusable workflow
+  - 统一接入 `blade-hq/.github` 提供的 reusable workflow
+  - 清理仓库内未实际使用的本地 `_docker-*` 副本
   - 将 develop / release / sandbox / casdoor 接入模板
   - _需求：5_
 

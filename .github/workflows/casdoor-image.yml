@@ -9,16 +9,12 @@ on:
       - "docker/casdoor/**"
       - "docker-compose.casdoor.yml"
       - ".github/workflows/casdoor-image.yml"
-      - ".github/workflows/_docker-build-publish.yml"
-      - ".github/workflows/_docker-mirror.yml"
   pull_request:
     paths:
       - "casdoor/**"
       - "docker/casdoor/**"
       - "docker-compose.casdoor.yml"
       - ".github/workflows/casdoor-image.yml"
-      - ".github/workflows/_docker-build-publish.yml"
-      - ".github/workflows/_docker-mirror.yml"
   workflow_dispatch:
     inputs:
       reason:
