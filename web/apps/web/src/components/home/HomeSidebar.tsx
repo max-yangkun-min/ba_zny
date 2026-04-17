@@ -43,11 +43,12 @@ export function HomeSidebar() {
 
   const { data, isError, isFetchingNextPage, isPending, hasNextPage, fetchNextPage } =
     useInfiniteQuery({
-      queryKey: ["sessions", "home-sidebar", user?.id ?? "anonymous"],
+      queryKey: ["sessions", "home-sidebar", user?.id ?? "anonymous", "default"],
       queryFn: ({ pageParam }) =>
         sessionsApi.listSessionsPaginated({
           limit: SESSION_PAGE_SIZE,
           offset: pageParam,
+          template_id_prefix: "default",
         }),
       initialPageParam: 0,
       getNextPageParam: (lastPage, allPages) => {

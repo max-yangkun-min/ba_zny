@@ -60,6 +60,7 @@ export async function listSessions(template_id_prefix?: string): Promise<Session
 export async function listSessionsPaginated(params: {
   limit: number
   offset: number
+  template_id_prefix?: string
 }): Promise<PaginatedSessionsResult> {
   return fetchSessionsPage(params)
 }
