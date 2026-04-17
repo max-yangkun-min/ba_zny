@@ -79,6 +79,7 @@ jobs:
       - self-hosted
       - macOS
       - ARM64
+      - macmini
     permissions:
       contents: read
     env:
@@ -116,9 +117,30 @@ jobs:
       - name: Install skopeo
         if: github.event_name != 'pull_request' && github.ref_name == 'main' && steps.build_archive.outcome == 'success'
         shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
         run: |
-          sudo apt-get update
-          sudo apt-get install -y skopeo
+          if command -v skopeo >/dev/null 2>&1; then
+            exit 0
+          fi
+
+          case "${RUNNER_OS}" in
+            macOS)
+              if ! command -v brew >/dev/null 2>&1; then
+                echo "::error::Homebrew is required to install skopeo on macOS runners."
+                exit 1
+              fi
+              brew install skopeo
+              ;;
+            Linux)
+              sudo apt-get update
+              sudo apt-get install -y skopeo
+              ;;
+            *)
+              echo "::error::Unsupported runner OS: ${RUNNER_OS}"
+              exit 1
+              ;;
+          esac
 
       - name: Push image to Aliyun
         id: push_aliyun
