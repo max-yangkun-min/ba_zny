@@ -1,9 +1,10 @@
 import { Check, ChevronRight, Loader2, PanelRightOpen, X } from "lucide-react"
-import { useState } from "react"
+import { useMemo, useState } from "react"
 import { apiFetchText, getAuthedUrl } from "../../api/client"
-import { extractToolResultPreview } from "../../lib/tool-result-preview"
+import { isUiMeta } from "../../lib/ui-meta"
 import { cn } from "../../lib/utils"
 import type { ToolCallInfo } from "../../schemas/message"
+import type { ContentBlock } from "../../schemas/projection"
 import { useSessionStore } from "../../stores/session-store"
 import { useUiStore } from "../../stores/ui-store"
 import {
@@ -81,6 +82,7 @@ interface Props {
   sessionId?: string
   sessionStatus?: string
   level?: 1 | 2
+  turnBlocks?: ContentBlock[]
 }
 
 export function ToolCallBlock({
@@ -91,13 +93,19 @@ export function ToolCallBlock({
   sessionId: providedSessionId,
   sessionStatus,
   level = 1,
+  turnBlocks,
 }: Props) {
   const [expanded, setExpanded] = useState(toolCall.status === "error")
   const activeSessionId = useSessionStore((s) => s.activeSessionId)
   const pushArtifact = useUiStore((s) => s.pushArtifact)
   const resolvedSessionId = providedSessionId ?? activeSessionId ?? undefined
   const normalizedName = formatToolName(toolCall.name)
-  const preview = extractToolResultPreview(toolCall.result)
+  const uiMeta = useMemo(() => {
+    const block = turnBlocks?.find(
+      (item) => item.type === "tool_ui" && item.tool_call_id === toolCall.id && isUiMeta(item.content),
+    )
+    return block && isUiMeta(block.content) ? block.content : null
+  }, [toolCall.id, turnBlocks])
 
   // Special rendering for AskUserQuestion
   if (normalizedName === "AskUserQuestion" && toolCall.result) {
@@ -182,22 +190,23 @@ export function ToolCallBlock({
             <FilePathLink filePath={filePath} sessionId={resolvedSessionId} />
           </span>
         )}
-        {preview ? (
+        {uiMeta?.target === "preview" && resolvedSessionId ? (
           <button
             type="button"
             onClick={() =>
               pushArtifact({
-                type: "url",
-                content: preview.url,
-                title: preview.title ?? displayName,
+                type: uiMeta.resourceHTML ? "resource-html" : "resource-uri",
+                content: uiMeta.resourceHTML ?? uiMeta.resourceUri ?? "",
+                title: uiMeta.title ?? displayName,
                 key: `tool-preview:${toolCall.id}`,
+                bridgeSessionId: resolvedSessionId,
               })
             }
-            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[hsl(var(--border))] px-2 py-1 text-[10px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-            title="在右侧打开预览"
+            className="inline-flex shrink-0 items-center gap-1 text-blue-400 hover:text-blue-300 hover:underline cursor-pointer"
+            title={`打开 ${uiMeta.title ?? displayName}`}
           >
             <PanelRightOpen size={11} />
-            <span>预览</span>
+            <span>{uiMeta.title ?? displayName}</span>
           </button>
         ) : null}
       </div>

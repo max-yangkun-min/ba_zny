@@ -28,10 +28,11 @@ import { uploadFiles } from "../../api/sessions"
 import { listSessionSkills, searchSkills } from "../../api/skills"
 import { useInputHistory } from "../../hooks/use-input-history"
 import { buildMessageContent, transformSlashCommand } from "../../lib/chat"
-import type { MessageContent } from "../../schemas/message"
+import type { MessageContent, MessageContentPart } from "../../schemas/message"
 import { useConnectionStore } from "../../stores/connection-store"
 import type { SessionMode } from "../../stores/session-store"
 import { useSessionStore } from "../../stores/session-store"
+import { useUiBridgeStore } from "../../stores/ui-bridge-store"
 import {
   FileCompletionMenu,
   type FileCompletionMenuProps,
@@ -178,11 +179,26 @@ function isImageAttachment(
 function buildSubmitPayload(
   text: string,
   attachments: ComposerAttachment[],
+  pendingContexts: { label: string; content: string }[],
   onBeforeSend?: (content: MessageContent) => MessageContent,
 ) {
   const validAttachments = attachments.filter((attachment) => attachment.status !== "failed")
   const payload = buildMessageContent(text, validAttachments)
-  return onBeforeSend ? onBeforeSend(payload) : payload
+  const contextParts: MessageContentPart[] = pendingContexts.map((context) => ({
+    type: "text" as const,
+    text: `[上下文: ${context.label}]\n${context.content}`,
+  }))
+
+  const mergedPayload =
+    contextParts.length === 0
+      ? payload
+      : typeof payload === "string"
+        ? payload.trim()
+          ? [...contextParts, { type: "text" as const, text: payload }]
+          : contextParts
+        : [...contextParts, ...payload]
+
+  return onBeforeSend ? onBeforeSend(mergedPayload) : mergedPayload
 }
 
 function ComposerFilePill({
@@ -215,6 +231,30 @@ function ComposerFilePill({
         type="button"
         onClick={() => onRemove(attachment.id)}
         aria-label={`移除 ${attachment.name}`}
+        className="ml-0.5 inline-flex shrink-0 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition hover:text-rose-400"
+      >
+        <X size={10} />
+      </button>
+    </div>
+  )
+}
+
+function ComposerContextPill({
+  id,
+  label,
+  onRemove,
+}: {
+  id: string
+  label: string
+  onRemove: (id: string) => void
+}) {
+  return (
+    <div className="flex shrink-0 items-center gap-1.5 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--accent))] px-2.5 py-1 text-[11px] text-[hsl(var(--foreground))]">
+      <span className="max-w-40 truncate">{label}</span>
+      <button
+        type="button"
+        onClick={() => onRemove(id)}
+        aria-label={`移除上下文 ${label}`}
         className="ml-0.5 inline-flex shrink-0 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition hover:text-rose-400"
       >
         <X size={10} />
@@ -397,6 +437,19 @@ export function ChatInput({
     activeSessionId ? state.rewindDrafts[activeSessionId] : undefined,
   )
   const setRewindDraft = useSessionStore((state) => state.setRewindDraft)
+  const pendingContexts = useUiBridgeStore((state) =>
+    activeSessionId ? state.pendingContexts[activeSessionId] : undefined,
+  )
+  const draftAppends = useUiBridgeStore((state) =>
+    activeSessionId ? state.draftAppends[activeSessionId] : undefined,
+  )
+  const sendRequests = useUiBridgeStore((state) =>
+    activeSessionId ? state.sendRequests[activeSessionId] : undefined,
+  )
+  const removePendingContext = useUiBridgeStore((state) => state.removePendingContext)
+  const consumePendingContexts = useUiBridgeStore((state) => state.consumePendingContexts)
+  const consumeDraftAppends = useUiBridgeStore((state) => state.consumeDraftAppends)
+  const consumeSendRequests = useUiBridgeStore((state) => state.consumeSendRequests)
   const connectionStatus = useConnectionStore((state) => state.status)
   const inputHistory = useInputHistory(activeSessionId)
   const getSessionId = useEffectEvent(() => activeSessionId)
@@ -767,6 +820,53 @@ export function ChatInput({
     }
   }, [])
 
+  const applyDraftAppends = useEffectEvent(() => {
+    if (!activeSessionId || !editor) {
+      return
+    }
+
+    const appends = consumeDraftAppends(activeSessionId)
+    if (appends.length === 0) {
+      return
+    }
+
+    const text = appends.map((append) => append.text).join("")
+    if (!text) {
+      return
+    }
+
+    editor.chain().focus("end").insertContent(text).run()
+  })
+
+  useEffect(() => {
+    if (!draftAppends?.length) {
+      return
+    }
+
+    applyDraftAppends()
+  }, [applyDraftAppends, draftAppends])
+
+  const applySendRequests = useEffectEvent(() => {
+    if (!activeSessionId) {
+      return
+    }
+
+    const requests = consumeSendRequests(activeSessionId)
+    if (requests.length === 0) {
+      return
+    }
+
+    void stableHandleSubmit()
+  })
+
+  useEffect(() => {
+    if (!sendRequests?.length) {
+      return
+    }
+
+    applySendRequests()
+  }, [applySendRequests, sendRequests])
+
   const handleSubmit = async () => {
     if (isStreaming || connectionStatus !== "connected") {
       return
@@ -863,9 +963,18 @@ export function ChatInput({
         }
       }
 
-      const nextPayload = buildSubmitPayload(text, updatedAttachments, onBeforeSend)
+      const activePendingContexts = pendingContexts ?? []
+      const nextPayload = buildSubmitPayload(
+        text,
+        updatedAttachments,
+        activePendingContexts,
+        onBeforeSend,
+      )
       if (isMessageContentEmpty(nextPayload)) {
         return
+      }
+      if (activeSessionId && activePendingContexts.length > 0) {
+        consumePendingContexts(activeSessionId)
       }
       onSend(nextPayload, uploadTargetSessionId)
       if (text.trim()) {
@@ -885,6 +994,7 @@ export function ChatInput({
   const placeholder = isPlanning ? "规划进行中… 可输入补充需求或等待完成" : "输入消息…"
   const attachments = renderAttachments?.() ?? null
   const hasRenderedAttachments = attachments !== null
+  const hasPendingContexts = (pendingContexts?.length ?? 0) > 0
   const imageAttachments = composerAttachments.filter(isImageAttachment)
   const fileAttachments = composerAttachments.filter(
     (attachment): attachment is FileComposerAttachment => !isImageAttachment(attachment),
@@ -896,7 +1006,7 @@ export function ChatInput({
   const isSendDisabled =
     connectionStatus !== "connected" ||
     hasUploadingFiles ||
-    (!input.trim() && !hasValidAttachments && !hasRenderedAttachments)
+    (!input.trim() && !hasValidAttachments && !hasRenderedAttachments && !hasPendingContexts)
 
   return (
     <div className="bg-[hsl(var(--background))] px-5 py-3">
@@ -968,6 +1078,23 @@ export function ChatInput({
                 )}
               </div>
             )}
+            {hasPendingContexts ? (
+              <div className="flex flex-wrap gap-1.5 border-b border-[hsl(var(--border))] px-3 py-2">
+                {pendingContexts?.map((context) => (
+                  <ComposerContextPill
+                    key={context.id}
+                    id={context.id}
+                    label={context.label}
+                    onRemove={(contextId) => {
+                      if (!activeSessionId) {
+                        return
+                      }
+                      removePendingContext(activeSessionId, contextId)
+                    }}
+                  />
+                ))}
+              </div>
+            ) : null}
             {attachments ? (
               <div className="border-b border-[hsl(var(--border))] px-3 py-3">
                 {attachments}

@@ -17,6 +17,11 @@ from ._state import (
     blocks_from_history_message as _blocks_from_history_message,
     tool_status_from_result as _tool_status_from_result,
 )
+from .._tool_ui_meta import extract_tool_ui_payload as _extract_tool_ui_payload
+from ._tool_ui import (
+    apply_history_tool_ui_entry as _apply_history_tool_ui_entry,
+    attach_tool_ui_block as _attach_tool_ui_block,
+)
 from .types import ContentBlock, MemoryRef, PatchEnvelope, ToolCallProjection, TurnProjection
 
 logger = logging.getLogger(__name__)
@@ -243,7 +248,8 @@ class ProjectionBuilder:
 
         if event_type == "tool:result:done":
             tool_call_id = str(payload.get("tool_call_id") or "")
-            content = str(payload.get("content", ""))
+            raw_content = str(payload.get("content", ""))
+            content, _ = _extract_tool_ui_payload(raw_content)
             status = _tool_status_from_result(content)
             raw_duration = payload.get("duration_ms")
             tool_duration_ms = (
@@ -254,6 +260,13 @@ class ProjectionBuilder:
             self._apply_tool_result(state, tool_call_id, content, status, tool_duration_ms)
             if self._should_finalize_after_tool_results(state):
                 return self._finalize(loop_id, "completed", event.timestamp)
+            return self._sync_patch(state)
+
+        if event_type == "loop:tool_ui":
+            tool_call_id = str(payload.get("tool_call_id") or "")
+            ui = payload.get("ui")
+            if tool_call_id and isinstance(ui, dict):
+                _attach_tool_ui_block(state, tool_call_id, dict(ui))
             return self._sync_patch(state)
 
         if event_type == "tool:approval:required":
@@ -399,6 +412,10 @@ class ProjectionBuilder:
                         ),
                     )
                 )
+                continue
+
+            if kind == "tool_ui":
+                _apply_history_tool_ui_entry(projections, entry)
                 continue
 
             message = entry.get("message")

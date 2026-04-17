@@ -4,6 +4,7 @@ export interface ContentBlock {
     | "thinking"
     | "tool_use"
     | "tool_result"
+    | "tool_ui"
     | "system_notification"
     | "mode_change"
     | "planning_enter"

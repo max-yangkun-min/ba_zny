@@ -43,9 +43,13 @@ export {
   transformSlashCommand,
 } from "./lib/chat"
 export { normalizeCodeLanguage, useHighlightedCodeHtml } from "./lib/code-highlight"
+export { isUiMeta } from "./lib/ui-meta"
+export type { UiMeta } from "./lib/ui-meta"
+export { resourceBridgeDispatch } from "./lib/resource-bridge"
 export { MarkdownContent } from "./components/markdown/MarkdownContent"
 export { CardCodeBlock } from "./components/card/CardCodeBlock"
 export { ChatInput, ChatView, MessageList, SkillStatusBar } from "./components/chat"
+export { ResourceIframe } from "./components/chat/ResourceIframe"
 export { SkillCompletionMenu } from "./components/chat/SkillCompletionMenu"
 export type { SkillCompletionMenuRef } from "./components/chat/SkillCompletionMenu"
 export {
@@ -97,7 +101,13 @@ export { type ConnectionStatus, useConnectionStore } from "./stores/connection-s
 export { type RuntimeEvent, useRuntimeStore } from "./stores/runtime-store"
 export { useSessionStore } from "./stores/session-store"
 export { useTaskStore } from "./stores/task-store"
-export { type ActiveRightTab, type PreviewTarget, useUiStore } from "./stores/ui-store"
+export { useUiBridgeStore } from "./stores/ui-bridge-store"
+export {
+  resolveEffectiveTheme,
+  type ActiveRightTab,
+  type PreviewTarget,
+  useUiStore,
+} from "./stores/ui-store"
 
 // Types
 export type * from "./types"

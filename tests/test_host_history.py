@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from blade_agent.core.protocols.history import CheckpointGranularity
+from blade_agent.host.orchestrator.chat import _persist_runtime_entry
 from blade_agent.host.sessions import ContextBuilder, JsonlHistoryStore
 
 
@@ -242,3 +243,80 @@ def test_context_builder_scan_markers_reads_externalized_messages(tmp_path: Path
         "missing": False,
         "<remote-skills-searched>": True,
     }
+
+
+def test_context_builder_ignores_tool_ui_entries_in_llm_context(tmp_path: Path) -> None:
+    store = JsonlHistoryStore(tmp_path / "session")
+    _append_message(store, "assistant", "", tool_calls=[{"id": "call-1", "function": {"name": "UiPreviewHtml", "arguments": "{}"}}])
+    _append_message(store, "tool", '{"message":"preview payload"}', tool_call_id="call-1")
+    store.append(
+        {
+            "kind": "tool_ui",
+            "loop_name": "root",
+            "data": {
+                "tool_call_id": "call-1",
+                "ui": {
+                    "resourceHTML": "<html><body>demo</body></html>",
+                    "target": "preview",
+                    "height": 240,
+                    "title": "演示",
+                },
+            },
+        }
+    )
+
+    context = ContextBuilder(store).build_llm_context(branch_tip=store.active_branch)
+
+    assert len(context) == 2
+    assert [message["role"] for message in context] == ["assistant", "tool"]
+    assert context[1]["content"] == '{"message":"preview payload"}'
+
+
+def test_persist_runtime_entry_chains_tool_ui_after_tool_message(tmp_path: Path) -> None:
+    store = JsonlHistoryStore(tmp_path / "session")
+    branch_tip_ref: list[str | None] = [None]
+
+    assistant_id = _persist_runtime_entry(
+        store,
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {"name": "UiPreviewHtml", "arguments": "{}"},
+                }
+            ],
+        },
+        current_branch_tip_ref=branch_tip_ref,
+    )
+    tool_id = _persist_runtime_entry(
+        store,
+        {"role": "tool", "tool_call_id": "call-1", "content": '{"message":"ok"}'},
+        current_branch_tip_ref=branch_tip_ref,
+    )
+    tool_ui_id = _persist_runtime_entry(
+        store,
+        {
+            "kind": "tool_ui",
+            "data": {
+                "tool_call_id": "call-1",
+                "ui": {"resourceHTML": "x", "target": "preview", "height": 240},
+            },
+        },
+        current_branch_tip_ref=branch_tip_ref,
+    )
+    next_assistant_id = _persist_runtime_entry(
+        store,
+        {"role": "assistant", "content": "done"},
+        current_branch_tip_ref=branch_tip_ref,
+    )
+
+    # entries() 沿 branch_tip 回溯：tool_ui 在链中，tool_message 不被跳过
+    chain_ids = [entry["id"] for entry in store.entries(branch_tip=next_assistant_id)]
+    assert chain_ids == [assistant_id, tool_id, tool_ui_id, next_assistant_id]
+
+    all_entries = {entry["id"]: entry for entry in store.all_entries()}
+    assert all_entries[tool_ui_id]["parent_id"] == tool_id
+    assert all_entries[next_assistant_id]["parent_id"] == tool_ui_id

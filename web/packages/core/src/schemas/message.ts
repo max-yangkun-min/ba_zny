@@ -1,3 +1,5 @@
+import type { ContentBlock } from "./projection"
+
 export interface TextContentPart {
   type: "text"
   text: string
@@ -72,4 +74,6 @@ export interface ChatMessage {
   kind?: string
   /** Memory references injected into this turn's context */
   memory_refs?: MemoryRefInfo[]
+  /** Raw projection blocks for block-level UI rendering. */
+  blocks?: ContentBlock[]
 }

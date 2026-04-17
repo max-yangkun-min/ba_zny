@@ -162,6 +162,7 @@ function projectionToMessage(turn: TurnProjection): ChatMessage | null {
   return {
     role: turn.role === "system" ? "assistant" : turn.role,
     content,
+    blocks: turn.blocks,
     ...(reasoning ? { reasoning } : {}),
     ...(toolCalls ? { tool_calls: toolCalls } : {}),
     loop_name: turn.loop_id,

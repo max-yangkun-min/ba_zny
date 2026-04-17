@@ -116,7 +116,12 @@ class SkillToolProvider:
                         "tool_name": {"type": "string", "description": "工具名称"},
                         "display_name": {
                             "type": "string",
-                            "description": "工具中文显示名",
+                            "description": (
+                                "工具的中文显示名，必须使用中文概括工具作用；"
+                                "严禁直接使用英文工具名或英文单词（如 'RunOrderQuery'、'query order'）；"
+                                "严禁使用拼音；长度控制在 2-10 个汉字；"
+                                "示例：查询订单详情、生成月度报表、校验合同条款"
+                            ),
                         },
                         "args": {
                             "type": "object",

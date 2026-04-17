@@ -384,6 +384,98 @@ def test_projection_builder_workspace_changed_uses_patch_envelope() -> None:
     assert patch.data["turn"]["turn_id"] == patch.turn_id
 
 
+def test_projection_builder_on_event_attaches_tool_ui_block() -> None:
+    builder = ProjectionBuilder()
+
+    builder.on_event(_event("loop:turn", seconds=0, payload={"loop_name": "root", "turn": 1}))
+    builder.on_event(
+        _event(
+            "llm:response:done",
+            seconds=1,
+            payload={
+                "loop_name": "root",
+                "tool_calls": [
+                    {
+                        "id": "call_1",
+                        "function": {"name": "UiPreviewHtml", "arguments": "{}"},
+                    }
+                ],
+            },
+        )
+    )
+    patch = builder.on_event(
+        _event(
+            "loop:tool_ui",
+            seconds=2,
+            payload={
+                "loop_name": "root",
+                "tool_call_id": "call_1",
+                "ui": {
+                    "resourceHTML": "<html><body>demo</body></html>",
+                    "target": "preview",
+                    "height": 240,
+                    "title": "演示",
+                },
+            },
+        )
+    )
+
+    assert isinstance(patch, PatchEnvelope)
+    turn = patch.data["turn"]
+    assert turn is not None
+    tool_ui_blocks = [block for block in turn["blocks"] if block["type"] == "tool_ui"]
+    assert len(tool_ui_blocks) == 1
+    assert tool_ui_blocks[0]["tool_call_id"] == "call_1"
+    assert tool_ui_blocks[0]["content"]["title"] == "演示"
+
+
+def test_projection_builder_final_turn_keeps_tool_ui_block_when_event_arrives_before_result() -> None:
+    builder = ProjectionBuilder()
+
+    builder.on_event(_event("loop:turn", seconds=0, payload={"loop_name": "root", "turn": 1}))
+    builder.on_event(
+        _event(
+            "llm:response:done",
+            seconds=1,
+            payload={
+                "loop_name": "root",
+                "tool_calls": [
+                    {
+                        "id": "call_1",
+                        "function": {"name": "UiPreviewHtml", "arguments": "{}"},
+                    }
+                ],
+            },
+        )
+    )
+    builder.on_event(
+        _event(
+            "loop:tool_ui",
+            seconds=2,
+            payload={
+                "loop_name": "root",
+                "tool_call_id": "call_1",
+                "ui": {
+                    "resourceHTML": "<html><body>demo</body></html>",
+                    "target": "preview",
+                    "height": 240,
+                    "title": "演示",
+                },
+            },
+        )
+    )
+    final_turn = builder.on_event(
+        _event(
+            "tool:result:done",
+            seconds=3,
+            payload={"loop_name": "root", "tool_call_id": "call_1", "content": "ok"},
+        )
+    )
+
+    assert isinstance(final_turn, TurnProjection)
+    assert any(block.type == "tool_ui" for block in final_turn.blocks)
+
+
 def test_projection_builder_from_history_reconstructs_final_turns() -> None:
     history = _FakeHistoryStore(
         [
@@ -457,6 +549,62 @@ def test_projection_builder_from_history_reconstructs_final_turns() -> None:
     assert turns[2].blocks[0].content == {"from": "executing", "to": "planning"}
     assert turns[3].blocks[0].type == "mode_change"
     assert turns[3].blocks[0].content == {"from": "planning", "to": "executing"}
+
+
+def test_projection_builder_from_history_attaches_tool_ui_to_assistant_turn() -> None:
+    history = _FakeHistoryStore(
+        [
+            {
+                "id": "a1",
+                "kind": "message",
+                "loop_name": "root",
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "call_1",
+                            "function": {"name": "UiInlineHtml", "arguments": "{}"},
+                        }
+                    ],
+                },
+            },
+            {
+                "id": "t1",
+                "kind": "message",
+                "loop_name": "root",
+                "message": {"role": "tool", "tool_call_id": "call_1", "content": '{"message":"ok"}'},
+            },
+            {
+                "id": "ui1",
+                "kind": "tool_ui",
+                "loop_name": "root",
+                "parent_id": "a1",
+                "data": {
+                    "tool_call_id": "call_1",
+                    "ui": {
+                        "resourceHTML": "<html><body>demo</body></html>",
+                        "target": "inline",
+                        "height": 220,
+                        "title": "inline demo",
+                    },
+                },
+            },
+        ]
+    )
+
+    turns = ProjectionBuilder().from_history(history)
+
+    assert len(turns) == 1
+    tool_ui_blocks = [block for block in turns[0].blocks if block.type == "tool_ui"]
+    assert len(tool_ui_blocks) == 1
+    assert tool_ui_blocks[0].tool_call_id == "call_1"
+    assert tool_ui_blocks[0].content == {
+        "resourceHTML": "<html><body>demo</body></html>",
+        "target": "inline",
+        "height": 220,
+        "title": "inline demo",
+    }
 
 
 def test_projection_builder_from_history_reconstructs_plan_status_entries() -> None:

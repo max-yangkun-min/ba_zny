@@ -1,5 +1,5 @@
 import { type Socket, io } from "socket.io-client"
-import { extractToolResultPreview } from "../lib/tool-result-preview"
+import { isUiMeta } from "../lib/ui-meta"
 import { contentPreview } from "../lib/chat"
 import type { MessageContent } from "../schemas/message"
 import type { ContentBlock, PatchEnvelope, TurnProjection } from "../schemas/projection"
@@ -11,6 +11,7 @@ import { useConnectionStore } from "../stores/connection-store"
 import { useRuntimeStore } from "../stores/runtime-store"
 import { setOnSessionChange, useSessionStore } from "../stores/session-store"
 import { useTaskStore } from "../stores/task-store"
+import { useUiBridgeStore } from "../stores/ui-bridge-store"
 import { type PreviewTarget, useUiStore } from "../stores/ui-store"
 import { getAuthedUrl } from "./client"
 
@@ -160,6 +161,10 @@ function resolveArtifactType(contentType: string): PreviewTarget["type"] {
     return "image"
   }
   return "file"
+}
+
+function buildToolPreviewSignature(content: string, type: PreviewTarget["type"]) {
+  return `${type}:${content}`
 }
 
 class AgentSocket {
@@ -454,21 +459,31 @@ class AgentSocket {
   }
 
   private _applyProjectionSideEffects(sessionId: string, turn: TurnProjection) {
-    for (const toolCall of turn.tool_calls) {
-      const preview = extractToolResultPreview(toolCall.result)
-      if (!preview) continue
-
-      const previewKey = `tool-preview:${toolCall.id}`
-      if (this.previewArtifactsByToolCall.get(previewKey) === preview.url) {
+    for (const block of turn.blocks) {
+      if (block.type !== "tool_ui" || !block.tool_call_id || !isUiMeta(block.content)) {
         continue
       }
-
-      this.previewArtifactsByToolCall.set(previewKey, preview.url)
+      const ui = block.content
+      if (ui.target !== "preview") {
+        continue
+      }
+      const previewType: PreviewTarget["type"] = ui.resourceHTML ? "resource-html" : "resource-uri"
+      const previewContent = ui.resourceHTML ?? ui.resourceUri
+      if (!previewContent) {
+        continue
+      }
+      const previewKey = `tool-preview:${block.tool_call_id}`
+      const signature = buildToolPreviewSignature(previewContent, previewType)
+      if (this.previewArtifactsByToolCall.get(previewKey) === signature) {
+        continue
+      }
+      this.previewArtifactsByToolCall.set(previewKey, signature)
       useUiStore.getState().pushArtifact({
-        type: "url",
-        content: preview.url,
-        title: preview.title ?? toolCall.display_name ?? toolCall.tool_name,
+        type: previewType,
+        content: previewContent,
+        title: ui.title ?? "工具预览",
         key: previewKey,
+        bridgeSessionId: sessionId,
       })
     }
 
@@ -531,9 +546,11 @@ class AgentSocket {
   }
 
   subscribe(sessionId: string) {
-    const isSameSession = this.subscribedSession === sessionId
-    if (this.subscribedSession && !isSameSession) {
-      this.socket.emit("session:unsubscribe", { session_id: this.subscribedSession })
+    const previousSessionId = this.subscribedSession
+    const isSameSession = previousSessionId === sessionId
+    if (previousSessionId && !isSameSession) {
+      this.socket.emit("session:unsubscribe", { session_id: previousSessionId })
+      useUiBridgeStore.getState().clearSession(previousSessionId)
     }
     this.subscribedSession = sessionId
     if (!isSameSession) {
@@ -546,8 +563,10 @@ class AgentSocket {
   }
 
   unsubscribe() {
-    if (this.subscribedSession) {
-      this.socket.emit("session:unsubscribe", { session_id: this.subscribedSession })
+    const previousSessionId = this.subscribedSession
+    if (previousSessionId) {
+      this.socket.emit("session:unsubscribe", { session_id: previousSessionId })
+      useUiBridgeStore.getState().clearSession(previousSessionId)
       this.subscribedSession = null
     }
     this.previewArtifactsByToolCall.clear()

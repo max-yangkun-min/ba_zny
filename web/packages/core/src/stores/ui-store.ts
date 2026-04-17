@@ -4,7 +4,7 @@ type ThemeValue = "light" | "dark" | "system"
 
 const isBrowser = typeof window !== "undefined" && typeof document !== "undefined"
 
-function resolveEffectiveTheme(theme: ThemeValue): "light" | "dark" {
+export function resolveEffectiveTheme(theme: ThemeValue): "light" | "dark" {
   if (theme !== "system") return theme
   return isBrowser && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"
 }
@@ -36,6 +36,8 @@ export interface PreviewTarget {
     | "image"
     | "url"
     | "html"
+    | "resource-html"
+    | "resource-uri"
     | "diff"
     | "pdf"
     | "docx"
@@ -48,6 +50,8 @@ export interface PreviewTarget {
   key?: string
   /** For diff type: the old content before edit */
   oldContent?: string
+  /** Optional bridge session binding for resource iframes. */
+  bridgeSessionId?: string
 }
 
 export type ActiveRightTab = "situation" | "preview" | "skill-test" | "vibe-service" | "vibe-preview"

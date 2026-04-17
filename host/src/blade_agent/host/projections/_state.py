@@ -13,6 +13,7 @@ PAUSE_TOOL_NAMES = frozenset({"AskUserQuestion", "ExitPlanMode"})
 VISIBLE_HISTORY_KINDS = frozenset(
     {
         "message",
+        "tool_ui",
         "mode_change",
         "planning_enter",
         "planning_exit",

@@ -108,6 +108,135 @@ flowchart TD
 - 输出内容的结构要求
 - 交付标准
 
+## 工具返回值的可视化能力（`_meta.ui`）
+
+如果技能的 `tools.py` 中的工具想让返回结果以丰富 UI 呈现，可以在返回的 dict 里加上 `_meta.ui` 字段。前端会自动识别并渲染，`_meta` 不会进入大模型的上下文（避免污染对话历史与浪费 token）。
+
+### 字段规范
+
+```python
+return {
+    "message": "给模型看的简短总结",   # 普通字段，模型可读
+    "_meta": {
+        "ui": {
+            # 二选一：URL 或 HTML
+            "resourceUri": "https://example.com/report/123",
+            "resourceHTML": "<!doctype html>...整段 HTML...",
+
+            # 渲染位置，默认 "preview"
+            "target": "inline",   # inline = 对话卡片内；preview = 右侧预览面板
+
+            # 仅 target=inline 时生效，默认 240
+            "height": 360,
+
+            # 卡片/面板标题，默认取工具名
+            "title": "订单详情",
+        }
+    },
+}
+```
+
+- `resourceUri` 与 `resourceHTML` **互斥**，同时声明时以 `resourceHTML` 为准。
+- `_meta.ui` 整体可选。不声明时走默认渲染（纯文本结果），不会有任何副作用。
+- 前端 iframe sandbox 严格为 `allow-scripts`，不可访问父页面 DOM/storage。
+
+### 何时用哪种 target
+
+- **inline**：轻量卡片型结果（状态展板、简短表单），用户无需离开对话。
+- **preview**：大尺寸应用型结果（表格、图表、报表），进入右侧面板，支持多 tab 切换。
+- 规则：卡片体验放 inline，应用体验放 preview。
+
+### iframe 与主应用的 postMessage 交互桥
+
+**向外发消息**：iframe 内的 HTML 可以通过 `window.parent.postMessage()` 给主输入框加料或触发发送，消息形状：
+
+```js
+window.parent.postMessage({
+  __resourceBridge: true,
+  action: "addContext" | "appendInput" | "sendMessage",
+  payload: { ... },
+}, "*");
+```
+
+| action | payload | 效果 |
+|---|---|---|
+| `addContext` | `{label: string, content: string}`（两个都必填） | 在主输入框上方加一枚"上下文" pill，发送时自动合并到消息 |
+| `appendInput` | `{text: string}` | 往主输入框末尾追加文本 |
+| `sendMessage` | 无需 payload | 触发主输入框发送（必须由用户点击/键盘事件触发，否则被浏览器的 `navigator.userActivation` 机制拦住，静默忽略） |
+
+**接收主题变化**：主应用会在 iframe 加载时和每次主题切换时，向 iframe 发送主题消息。HTML 内订阅它就能实现亮/暗色响应式：
+
+```html
+<script>
+  window.addEventListener('message', function (e) {
+    var d = e.data || {};
+    if (d.__resourceBridge && d.direction === 'host-to-iframe' && d.event === 'theme' && d.payload && d.payload.theme) {
+      document.documentElement.setAttribute('data-theme', d.payload.theme);
+    }
+  });
+</script>
+<style>
+  /* 默认浅色 */
+  body { background: #fff; color: #111827; }
+  /* 暗色主题 */
+  [data-theme="dark"] body { background: #111827; color: #f3f4f6; }
+</style>
+```
+
+### 编写 HTML 的注意事项
+
+- HTML 最好**自包含**，不要依赖外部 CDN 样式表/脚本（iframe sandbox 不开 `allow-same-origin`，部分外链会受限；离线也要可用）
+- 样式同时兼容亮色和暗色（见上面 `[data-theme="dark"]` 写法）
+- 不要放敏感信息，iframe 内容可能被用户复制或截图
+- 按钮交互用 `addEventListener`，不要用 `onclick="..."` 内联，便于后续加 CSP
+
+### 参考：完整的工具示例
+
+```python
+from langchain_core.tools import tool
+
+_DETAIL_HTML = """<!doctype html><html><head><meta charset="utf-8"/>
+<style>
+body{font-family:-apple-system,'PingFang SC',sans-serif;padding:16px;background:#fff;color:#111827;}
+[data-theme="dark"] body{background:#111827;color:#f3f4f6;}
+button{padding:6px 10px;border:1px solid #d1d5db;border-radius:6px;cursor:pointer;}
+[data-theme="dark"] button{background:#1f2937;color:#f3f4f6;border-color:#374151;}
+</style></head><body>
+<h2>订单 ORD-001</h2>
+<p>金额：¥1,280.00</p>
+<button id="act-approve">批准此订单</button>
+<script>
+window.addEventListener('message',function(e){
+  var d=e.data||{};
+  if(d.__resourceBridge&&d.direction==='host-to-iframe'&&d.event==='theme'){
+    document.documentElement.setAttribute('data-theme',d.payload.theme);
+  }
+});
+document.getElementById('act-approve').addEventListener('click',function(){
+  window.parent.postMessage({__resourceBridge:true,action:'addContext',
+    payload:{label:'订单号',content:'ORD-001'}},'*');
+  window.parent.postMessage({__resourceBridge:true,action:'appendInput',
+    payload:{text:'请批准这张订单。'}},'*');
+});
+</script>
+</body></html>"""
+
+@tool
+def ShowOrder(order_id: str) -> dict:
+    """展示订单详情卡片，支持一键将订单号注入到对话输入框。"""
+    return {
+        "message": f"已展示订单 {order_id} 的详情卡片。",
+        "_meta": {
+            "ui": {
+                "resourceHTML": _DETAIL_HTML,
+                "target": "inline",
+                "height": 200,
+                "title": f"订单 {order_id}",
+            }
+        },
+    }
+```
+
 ## SKILL.md 模板示例
 
 ````markdown

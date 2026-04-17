@@ -22,6 +22,7 @@ from blade_agent.core.runtime.types import LLMRequestConfig, ToolCallContext
 from blade_agent.core.tracing import TracingLLMClient, build_trace_headers
 
 from ..llm import OpenAICompatLLMClient
+from .._tool_ui_meta import extract_tool_ui_payload
 from ..memory import InjectionResult, MemoryInjectionCoordinator, MemoryStore, detect_latest_skill_for_injection
 from ..sessions import (
     ModeId,
@@ -53,18 +54,77 @@ _IMAGE_ATTACHMENT_EXTENSIONS = {
 _IMAGE_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024
 
 
+def _sanitize_tool_ui_in_place(entry: dict[str, Any]) -> dict[str, Any] | None:
+    """If `entry` is a raw tool message carrying `_meta.ui`, sanitize its
+    content in place and return the extracted ui payload; otherwise return None.
+
+    core/runtime/loop.py passes raw message dicts to on_entry (not wrapped
+    `{kind:"message", ...}` entries), so we key off `role` directly. Mutating
+    `entry["content"]` before persistence ensures both the in-memory conversation
+    (consumed by the next LLM turn) and the jsonl row (written by the subsequent
+    `_persist_runtime_entry`) drop `_meta`.
+    """
+    if entry.get("kind") is not None:
+        return None
+    if entry.get("role") != "tool":
+        return None
+    content = entry.get("content")
+    if not isinstance(content, str):
+        return None
+    sanitized, ui = extract_tool_ui_payload(content)
+    if ui is None:
+        return None
+    entry["content"] = sanitized
+    return ui
+
+
+def _emit_and_persist_tool_ui(
+    entry: dict[str, Any],
+    ui: dict[str, Any],
+    *,
+    history_store: Any,
+    current_branch_tip_ref: list[str | None],
+    session_id: str,
+    event_handler: EventHandler | None,
+) -> None:
+    tool_call_id = str(entry.get("tool_call_id") or "")
+    _persist_runtime_entry(
+        history_store,
+        {
+            "kind": "tool_ui",
+            "loop_name": "root",
+            "data": {"tool_call_id": tool_call_id, "ui": ui},
+        },
+        current_branch_tip_ref=current_branch_tip_ref,
+    )
+    if event_handler is not None and tool_call_id:
+        emit(
+            event_handler,
+            "loop:tool_ui",
+            session_id,
+            loop_name="root",
+            tool_call_id=tool_call_id,
+            ui=ui,
+        )
+
+
 def _persist_runtime_entry(
     history_store: Any,
-    message: dict[str, Any],
+    entry: dict[str, Any],
     *,
     current_branch_tip_ref: list[str | None],
 ) -> str:
-    entry_id = history_store.append(
-        {
+    if isinstance(entry.get("kind"), str):
+        payload = dict(entry)
+        payload.setdefault("loop_name", "root")
+    else:
+        payload = {
             "kind": "message",
             "loop_name": "root",
-            "message": message,
-        },
+            "message": entry,
+        }
+    entry_id = history_store.append(
+        payload,
         branch_tip=current_branch_tip_ref[0],
     )
     current_branch_tip_ref[0] = entry_id
@@ -412,13 +472,25 @@ class ChatOrchestrator:
                 trace_context=tracing_headers,
             )
 
-        def _record_interaction_message(message: dict[str, Any]) -> str:
-            interaction_messages.append(dict(message))
-            return _persist_runtime_entry(
+        def _record_interaction_message(entry: dict[str, Any]) -> str:
+            ui = _sanitize_tool_ui_in_place(entry)
+            if not isinstance(entry.get("kind"), str):
+                interaction_messages.append(dict(entry))
+            entry_id = _persist_runtime_entry(
                 history_store,
-                message,
+                entry,
                 current_branch_tip_ref=current_branch_tip_ref,
             )
+            if ui is not None:
+                _emit_and_persist_tool_ui(
+                    entry,
+                    ui,
+                    history_store=history_store,
+                    current_branch_tip_ref=current_branch_tip_ref,
+                    session_id=request.session_id,
+                    event_handler=handler,
+                )
+            return entry_id
 
         started = time.monotonic()
         tracker_registered = False

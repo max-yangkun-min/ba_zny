@@ -2,6 +2,7 @@ import { BookOpen, ChevronRight } from "lucide-react"
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { getSocket } from "../../api/socket"
 import { getFileParts, getImageParts } from "../../lib/chat"
+import { isUiMeta } from "../../lib/ui-meta"
 import { cn } from "../../lib/utils"
 import { MEMORIES_ROUTE } from "../../routes"
 import type { ChatMessage, MemoryRefInfo } from "../../schemas/message"
@@ -12,6 +13,7 @@ import { MarkdownContent } from "../markdown/MarkdownContent"
 import { AgentLoopBlock } from "./AgentLoopBlock"
 import type { AskUserAnswerData } from "./AskUserQuestionBlock"
 import { MessageFileAttachmentList } from "./MessageFileAttachmentList"
+import { ResourceIframe } from "./ResourceIframe"
 import { ToolCallBlock } from "./ToolCallBlock"
 import {
   type ToolSummaryTag,
@@ -174,11 +176,26 @@ export function AssistantTurnBlock({
                     sessionId={sessionId}
                     sessionStatus={sessionStatus}
                     level={level}
+                    turnBlocks={message.blocks}
                   />
                 ),
               )}
             </div>
           )}
+          {message.blocks?.some((block) => block.type === "tool_ui") ? (
+            <div className="flex flex-col gap-2">
+              {message.blocks.map((block, index) =>
+                block.type === "tool_ui" &&
+                block.tool_call_id &&
+                isUiMeta(block.content) &&
+                block.content.target === "inline" ? (
+                  <div key={`${block.tool_call_id}-${index}`} className="ml-4">
+                    <ResourceIframe ui={block.content} sessionId={sessionId} />
+                  </div>
+                ) : null,
+              )}
+            </div>
+          ) : null}
         </div>
       ))}
 

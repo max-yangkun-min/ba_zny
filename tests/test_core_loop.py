@@ -10,7 +10,12 @@ import pytest
 from blade_agent.core.events import Event
 from blade_agent.core.hooks import HookResult
 from blade_agent.core.protocols.tool_host import ApprovalDecision, ApprovalResult
-from blade_agent.core.runtime.loop import _build_max_turns_summary, _parse_arguments, _summarize_args, agent_loop
+from blade_agent.core.runtime.loop import (
+    _build_max_turns_summary,
+    _parse_arguments,
+    _summarize_args,
+    agent_loop,
+)
 from blade_agent.core.runtime.types import LLMRequestConfig, ToolCallContext, ToolResult
 
 

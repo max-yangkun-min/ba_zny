@@ -1,0 +1,57 @@
+"""Tests for host._tool_ui_meta.extract_tool_ui_payload."""
+
+from __future__ import annotations
+
+import json
+
+from blade_agent.host._tool_ui_meta import extract_tool_ui_payload
+
+
+def test_extract_tool_ui_payload_top_level_meta() -> None:
+    sanitized, ui = extract_tool_ui_payload(
+        json.dumps({
+            "message": "m",
+            "_meta": {"ui": {"resourceHTML": "<html/>", "target": "preview"}},
+        })
+    )
+    assert ui == {"resourceHTML": "<html/>", "target": "preview", "height": 240}
+    assert "_meta" not in json.loads(sanitized)
+
+
+def test_extract_tool_ui_payload_nested_result_meta() -> None:
+    sanitized, ui = extract_tool_ui_payload(
+        json.dumps({
+            "skill_id": "builtin/ui-demo",
+            "result": {
+                "message": "m",
+                "_meta": {
+                    "ui": {"resourceHTML": "x", "target": "inline", "height": 320, "title": "订单详情"}
+                },
+            },
+        })
+    )
+    assert ui == {"resourceHTML": "x", "target": "inline", "height": 320, "title": "订单详情"}
+    parsed = json.loads(sanitized)
+    assert "_meta" not in parsed["result"]
+    assert parsed["skill_id"] == "builtin/ui-demo"
+
+
+def test_extract_tool_ui_payload_missing_returns_none() -> None:
+    sanitized, ui = extract_tool_ui_payload(json.dumps({"message": "plain"}))
+    assert ui is None
+    assert json.loads(sanitized) == {"message": "plain"}
+
+
+def test_extract_tool_ui_payload_invalid_json_passes_through() -> None:
+    sanitized, ui = extract_tool_ui_payload("not json")
+    assert ui is None
+    assert sanitized == "not json"
+
+
+def test_extract_tool_ui_payload_without_resource_is_rejected() -> None:
+    sanitized, ui = extract_tool_ui_payload(
+        json.dumps({"_meta": {"ui": {"target": "inline"}}})
+    )
+    assert ui is None
+    # _meta.ui 未命中规则时不剥离
+    assert "_meta" in json.loads(sanitized)
