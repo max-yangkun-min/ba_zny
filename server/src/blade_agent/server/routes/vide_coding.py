@@ -40,12 +40,13 @@ services:
     image: {sandbox_image}
     volumes:
       - {volume_prefix}/vibe_coding_workspace:/vibe_coding_workspace
+    restart: always
     working_dir: /vibe_coding_workspace
     ports:
       - "{test_port}:5173"
     command: >
       bash -c "
-        cd /vibe_coding_workspace/backend && uv sync && uv run uvicorn app:app --port 80 --reload --host 0.0.0.0 &
+        cd /vibe_coding_workspace/backend && python -m pip install -r requirements.txt && python -m uvicorn app:app --port 80 --reload --host 0.0.0.0 &
         cd /vibe_coding_workspace/frontend && npm install && npm run dev -- --port 5173 --host 0.0.0.0 &
         wait
       "
@@ -58,12 +59,13 @@ services:
     image: {sandbox_image}
     volumes:
       - {volume_mount}/vibe_coding_workspace:/vibe_coding_workspace
+    restart: always
     working_dir: /vibe_coding_workspace
     ports:
       - "{deploy_port}:5173"
     command: >
       bash -c "
-        cd /vibe_coding_workspace/backend && uv sync && uv run uvicorn app:app --port 80 --reload --host 0.0.0.0 &
+        cd /vibe_coding_workspace/backend && python -m pip install -r requirements.txt && python -m uvicorn app:app --port 80 --reload --host 0.0.0.0 &
         cd /vibe_coding_workspace/frontend && npm install && npm run dev -- --port 5173 --host 0.0.0.0 &
         wait
       "
