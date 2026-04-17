@@ -14,7 +14,7 @@ import {
   Smartphone,
   Home,
 } from "lucide-react"
-import { useRef, useState } from "react"
+import { useState } from "react"
 
 interface VibeCodingPreviewPanelProps {
   sessionId: string
@@ -87,7 +87,6 @@ function PreviewBrowser({ sessionId, baseUrl }: { sessionId: string; baseUrl: st
   const [inputPath, setInputPath] = useState("/")
   const [refreshKey, setRefreshKey] = useState(0)
   const [fullscreen, setFullscreen] = useState(false)
-  const iframeRef = useRef<HTMLIFrameElement>(null)
 
   // 服务端代理探测，避免浏览器 CORS 限制
   const { data: probeResult, isLoading: probing } = useQuery({
@@ -178,7 +177,6 @@ function PreviewBrowser({ sessionId, baseUrl }: { sessionId: string; baseUrl: st
       <div className="flex min-h-0 flex-1 items-start justify-center overflow-auto bg-[hsl(var(--muted))]/30">
         <iframe
           key={refreshKey}
-          ref={iframeRef}
           src={iframeUrl}
           title="测试预览"
           sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals"

@@ -9,6 +9,7 @@ import {
 } from "@agent/core/api/vibe-coding"
 import { useMutation, useQuery, useQueryClient, useQueries } from "@tanstack/react-query"
 import { Code2, ExternalLink, Loader2, Plus, Trash2, Triangle } from "lucide-react"
+import { toast } from "sonner"
 import { type ReactNode, useState } from "react"
 
 const CODING_TEMPLATES: { id: string; label: string }[] = [
@@ -105,7 +106,13 @@ interface SessionCardProps {
   deployStatusLoading: boolean
   testRunning: boolean | null
   testStatusLoading: boolean
-  onDelete: (sessionId: string) => void
+  onDelete: (
+    sessionId: string,
+    testRunning: boolean,
+    deployRunning: boolean,
+    testStatusLoading: boolean,
+    deployStatusLoading: boolean,
+  ) => void
   deleting: boolean
 }
 
@@ -231,7 +238,9 @@ function SessionCard({
         <button
           type="button"
           disabled={deleting}
-          onClick={() => onDelete(item.session_id)}
+          onClick={() =>
+            onDelete(item.session_id, Boolean(testRunning), deployRunning, Boolean(testStatusLoading), deployStatusLoading)
+          }
           className="invisible flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))] opacity-0 transition-all hover:bg-red-500/10 hover:text-red-400 disabled:opacity-30 group-hover:visible group-hover:opacity-100"
           title="删除项目"
         >
@@ -293,7 +302,21 @@ export function VibeCodingPage() {
     queryClient.invalidateQueries({ queryKey: ["vibe-coding-deploy-status"] })
   }
 
-  async function handleDelete(sessionId: string) {
+  async function handleDelete(
+    sessionId: string,
+    testRunning: boolean,
+    deployRunning: boolean,
+    testStatusLoading: boolean,
+    deployStatusLoading: boolean,
+  ) {
+    if (testStatusLoading || deployStatusLoading) {
+      toast.error("服务状态正在同步中，请稍后再试。")
+      return
+    }
+    if (testRunning || deployRunning) {
+      toast.error("当前有服务正在运行，请先停止测试/部署服务后再删除。")
+      return
+    }
     if (!window.confirm(`确认要删除项目 ${sessionId} 吗？删除后不可恢复。`)) {
       return
     }
