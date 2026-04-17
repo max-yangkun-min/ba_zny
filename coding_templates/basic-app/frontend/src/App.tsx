@@ -1,8 +1,8 @@
 import './App.css';
 
 import { type ReactElement } from 'react';
-import { HashRouter, Routes, Route, Link } from 'react-router-dom';
-import { ObjectsPage, PreviewPage } from './pages';
+import { HashRouter, Routes, Route } from 'react-router-dom';
+import { ObjectsPage } from './pages';
 
 function HomePage(): ReactElement {
     return (
@@ -37,7 +37,6 @@ function App() {
             <Routes>
                 <Route path="/" element={<HomePage />} />
                 <Route path="/objects" element={<ObjectsPage />} />
-                <Route path="/preview" element={<PreviewPage />} />
             </Routes>
         </HashRouter>
     );
