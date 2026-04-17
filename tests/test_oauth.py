@@ -49,19 +49,17 @@ class _DummyOAuthClient:
         request,
         redirect_uri: str,
         state: str,
-        resource: str,
     ):
         del request
         self.authorize_calls.append(
             {
                 "redirect_uri": redirect_uri,
                 "state": state,
-                "resource": resource,
             }
         )
         return RedirectResponse(
             "https://provider.example.test/oauth"
-            f"?redirect_uri={quote(redirect_uri)}&state={state}&resource={quote(resource)}",
+            f"?redirect_uri={quote(redirect_uri)}&state={state}",
             status_code=307,
         )
 
@@ -393,7 +391,6 @@ def test_register_providers_uses_casdoor_oidc_metadata_and_client_secret_post(
     monkeypatch.setenv("CASDOOR_ISSUER_URL", "https://casdoor.example.test")
     monkeypatch.setenv("CASDOOR_CLIENT_ID", "client-id")
     monkeypatch.setenv("CASDOOR_CLIENT_SECRET", "client-secret")
-    monkeypatch.setenv("CASDOOR_RESOURCE_AUDIENCE", "https://blade-hq.internal/api")
     monkeypatch.setattr(oauth_consumer_providers.oauth, "create_client", lambda name: None)
     monkeypatch.setattr(
         oauth_consumer_providers.oauth,
@@ -434,7 +431,6 @@ def test_consumer_authorize_rejects_untrusted_redirect_uri(
         "create_client",
         lambda provider: dummy if provider == "casdoor" else None,
     )
-    monkeypatch.setenv("CASDOOR_RESOURCE_AUDIENCE", "https://blade-hq.internal/api")
 
     app = FastAPI()
     app.add_middleware(SessionMiddleware, secret_key="test-secret")
@@ -466,7 +462,6 @@ def test_consumer_authorize_includes_fixed_resource(
         "create_client",
         lambda provider: dummy if provider == "casdoor" else None,
     )
-    monkeypatch.setenv("CASDOOR_RESOURCE_AUDIENCE", "https://blade-hq.internal/api")
     monkeypatch.setenv("OAUTH_CALLBACK_BASE_URL", "http://localhost:8020")
 
     response = client.get(
@@ -480,7 +475,6 @@ def test_consumer_authorize_includes_fixed_resource(
     assert dummy.authorize_calls[0] == {
         "redirect_uri": "http://localhost:8020/api/auth/oauth/casdoor/callback",
         "state": dummy.authorize_calls[0]["state"],
-        "resource": "https://blade-hq.internal/api",
     }
 
 
@@ -508,7 +502,6 @@ def test_oauth_callback_returns_local_jwt_after_casdoor_login(
         "create_client",
         lambda provider: dummy if provider == "casdoor" else None,
     )
-    monkeypatch.setenv("CASDOOR_RESOURCE_AUDIENCE", "https://blade-hq.internal/api")
 
     state = _authorize_callback_flow(client)
     callback_response = client.get(
@@ -526,7 +519,7 @@ def test_oauth_callback_returns_local_jwt_after_casdoor_login(
     assert parsed.path == "/auth/callback/casdoor"
     assert query["next"] == ["/workbench"]
     assert len(query["token"]) == 1
-    assert dummy.callback_calls == [{"resource": "https://blade-hq.internal/api"}]
+    assert dummy.callback_calls == [{}]
 
     returned_token = query["token"][0]
     assert returned_token != "casdoor-access-token-9"
@@ -572,7 +565,6 @@ def test_oauth_callback_uses_email_when_username_claims_are_missing(
         "create_client",
         lambda provider: dummy if provider == "casdoor" else None,
     )
-    monkeypatch.setenv("CASDOOR_RESOURCE_AUDIENCE", "https://blade-hq.internal/api")
 
     state = _authorize_callback_flow(client)
     callback_response = client.get(
@@ -602,7 +594,6 @@ def test_oauth_callback_hides_internal_error_details(
         "create_client",
         lambda provider: dummy if provider == "casdoor" else None,
     )
-    monkeypatch.setenv("CASDOOR_RESOURCE_AUDIENCE", "https://blade-hq.internal/api")
 
     state = _authorize_callback_flow(client)
     callback_response = client.get(
@@ -699,26 +690,9 @@ def test_validate_casdoor_configuration_requires_complete_config(
     monkeypatch.delenv("CASDOOR_ISSUER_URL", raising=False)
     monkeypatch.delenv("CASDOOR_CLIENT_ID", raising=False)
     monkeypatch.delenv("CASDOOR_CLIENT_SECRET", raising=False)
-    monkeypatch.delenv("CASDOOR_RESOURCE_AUDIENCE", raising=False)
 
     with pytest.raises(ValueError, match="Casdoor configuration is required"):
         auth_module.validate_casdoor_configuration()
-
-
-def test_casdoor_resource_audience_falls_back_to_default(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.delenv("CASDOOR_RESOURCE_AUDIENCE", raising=False)
-
-    assert auth_module.casdoor_resource_audience() == "https://blade-hq.internal/api"
-
-    monkeypatch.setenv("CASDOOR_RESOURCE_AUDIENCE", "  ")
-
-    assert auth_module.casdoor_resource_audience() == "https://blade-hq.internal/api"
-
-    monkeypatch.setenv("CASDOOR_RESOURCE_AUDIENCE", "https://custom.example/api")
-
-    assert auth_module.casdoor_resource_audience() == "https://custom.example/api"
 
 
 def test_casdoor_login_enabled_without_resource_audience_env(
@@ -727,7 +701,6 @@ def test_casdoor_login_enabled_without_resource_audience_env(
     monkeypatch.setenv("CASDOOR_ISSUER_URL", "https://casdoor.example")
     monkeypatch.setenv("CASDOOR_CLIENT_ID", "client-id")
     monkeypatch.setenv("CASDOOR_CLIENT_SECRET", "client-secret")
-    monkeypatch.delenv("CASDOOR_RESOURCE_AUDIENCE", raising=False)
     monkeypatch.delenv("DISABLE_PASSWORD_AUTH", raising=False)
 
     assert auth_module.casdoor_login_enabled() is True

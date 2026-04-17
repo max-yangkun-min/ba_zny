@@ -51,6 +51,7 @@ function getPostOAuthRedirect(searchParams: URLSearchParams) {
 export function OAuthCallbackPage() {
   const [, params] = useRoute<{ provider: string }>("/auth/callback/:provider")
   const [error, setError] = useState<string | null>(null)
+  const [traceId, setTraceId] = useState<string | null>(null)
   const hasStarted = useRef(false)
   const provider = params?.provider ?? "oauth"
   const providerName = getProviderName(provider)
@@ -64,18 +65,40 @@ export function OAuthCallbackPage() {
     const searchParams = new URLSearchParams(window.location.search)
     const token = searchParams.get("token")
     const callbackError = searchParams.get("error")
+    const callbackTraceId = searchParams.get("trace_id")
     const redirectTarget = getPostOAuthRedirect(searchParams)
     const clearSearch = () => {
       window.history.replaceState({}, document.title, window.location.pathname)
     }
 
+    const allQueryEntries = Array.from(searchParams.entries()).map(([k, v]) =>
+      k === "token" ? [k, `<redacted len=${v.length}>`] : [k, v],
+    )
+    console.info("[oauth-callback] received", {
+      provider,
+      hasToken: Boolean(token),
+      hasError: Boolean(callbackError),
+      traceId: callbackTraceId,
+      query: allQueryEntries,
+    })
+
     if (callbackError) {
+      console.error("[oauth-callback] backend returned error", {
+        provider,
+        error: callbackError,
+        traceId: callbackTraceId,
+      })
       clearSearch()
+      setTraceId(callbackTraceId)
       setError(callbackError)
       return
     }
 
     if (!token) {
+      console.error("[oauth-callback] no token and no error in callback query", {
+        provider,
+        query: allQueryEntries,
+      })
       setError("缺少授权结果，请重新登录")
       return
     }
@@ -86,11 +109,15 @@ export function OAuthCallbackPage() {
         clearSearch()
         window.location.href = redirectTarget
       } catch (tokenError) {
+        console.error("[oauth-callback] setToken failed", {
+          provider,
+          error: tokenError,
+        })
         clearSearch()
         setError((tokenError as Error).message)
       }
     })()
-  }, [])
+  }, [provider])
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-[hsl(var(--background))]">
@@ -105,6 +132,11 @@ export function OAuthCallbackPage() {
           <p className="text-sm text-[hsl(var(--muted-foreground))]">
             {error ? error : "请稍候，正在同步账号信息..."}
           </p>
+          {error && traceId ? (
+            <p className="select-all font-mono text-xs text-[hsl(var(--muted-foreground))]">
+              追踪号: {traceId}
+            </p>
+          ) : null}
         </div>
 
         {error ? (

@@ -3,14 +3,16 @@ from __future__ import annotations
 import logging
 import os
 import secrets
+import uuid
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+import httpx
+from authlib.integrations.base_client.errors import OAuthError
 from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import RedirectResponse
 
 from blade_agent.server.auth import (
-    casdoor_resource_audience,
     create_token,
     ensure_casdoor_user,
 )
@@ -101,9 +103,10 @@ def _build_redirect_url(
     *,
     token: str | None = None,
     error: str | None = None,
+    trace_id: str | None = None,
 ) -> str:
     if error is not None:
-        return _append_query_params(redirect_uri, error=error)
+        return _append_query_params(redirect_uri, error=error, trace_id=trace_id)
     if token is not None:
         return _append_query_params(redirect_uri, token=token)
     return redirect_uri
@@ -182,28 +185,85 @@ async def authorize(provider: str, request: Request, redirect_uri: str):
         request,
         _callback_url(request, provider),
         state=state,
-        resource=casdoor_resource_audience(),
     )
 
 
 @router.get("/{provider}/callback", name="oauth_callback")
 @router.get("/{provider}/callback/", include_in_schema=False)
 async def callback(provider: str, request: Request):
-    state = request.query_params.get("state", "")
-    redirect_uri = request.session.pop(_session_redirect_uri_key(provider, state), "/")
+    trace_id = uuid.uuid4().hex[:12]
+    query_params = dict(request.query_params)
+    state = query_params.get("state", "")
+    casdoor_error = query_params.get("error")
+    casdoor_error_description = query_params.get("error_description")
+    casdoor_iss = query_params.get("iss")
+    redirect_key = _session_redirect_uri_key(provider, state)
+    redirect_in_session = redirect_key in request.session
+    session_keys_before = sorted(request.session.keys())
+    redirect_uri = request.session.pop(redirect_key, "/")
+
+    logger.info(
+        "oauth callback start trace_id=%s provider=%s state_present=%s state_len=%d "
+        "code_present=%s casdoor_error=%s casdoor_error_description=%s casdoor_iss=%s "
+        "redirect_in_session=%s session_keys=%s redirect_uri=%s client_host=%s "
+        "user_agent=%s referer=%s",
+        trace_id,
+        provider,
+        bool(state),
+        len(state),
+        bool(query_params.get("code")),
+        casdoor_error,
+        casdoor_error_description,
+        casdoor_iss,
+        redirect_in_session,
+        session_keys_before,
+        redirect_uri,
+        request.client.host if request.client else None,
+        request.headers.get("user-agent"),
+        request.headers.get("referer"),
+    )
+
+    if casdoor_error:
+        logger.error(
+            "oauth callback casdoor returned error trace_id=%s provider=%s error=%s description=%s",
+            trace_id,
+            provider,
+            casdoor_error,
+            casdoor_error_description,
+        )
+        return RedirectResponse(
+            _build_redirect_url(redirect_uri, error=_CALLBACK_ERROR, trace_id=trace_id),
+            status_code=status.HTTP_302_FOUND,
+        )
 
     try:
         client = _require_client(provider)
-        token = await client.authorize_access_token(
-            request,
-            resource=casdoor_resource_audience(),
+        token = await client.authorize_access_token(request)
+        token_keys = sorted(token.keys()) if isinstance(token, dict) else None
+        logger.info(
+            "oauth callback token exchanged trace_id=%s token_keys=%s has_userinfo=%s "
+            "has_id_token=%s expires_in=%s",
+            trace_id,
+            token_keys,
+            isinstance(token, dict) and token.get("userinfo") is not None,
+            isinstance(token, dict) and token.get("id_token") is not None,
+            isinstance(token, dict) and token.get("expires_in"),
         )
         raw_userinfo = token.get("userinfo")
         if raw_userinfo is None:
+            logger.info(
+                "oauth callback fetching userinfo endpoint trace_id=%s",
+                trace_id,
+            )
             raw_userinfo = await client.userinfo(token=token)
 
         access_token = token.get("access_token")
         if not isinstance(access_token, str) or not access_token.strip():
+            logger.error(
+                "oauth callback missing access_token trace_id=%s token_keys=%s",
+                trace_id,
+                token_keys,
+            )
             raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Casdoor token missing access_token")
 
         oauth_user = _map_casdoor_userinfo(raw_userinfo)
@@ -214,6 +274,13 @@ async def callback(provider: str, request: Request):
             oauth_user.avatar_url,
         )
         request.session[_SESSION_USER_ID_KEY] = user.id
+        logger.info(
+            "oauth callback success trace_id=%s user_id=%s username=%s provider_user_id=%s",
+            trace_id,
+            user.id,
+            user.username,
+            oauth_user.provider_user_id,
+        )
         return RedirectResponse(
             _build_redirect_url(
                 redirect_uri,
@@ -225,9 +292,54 @@ async def callback(provider: str, request: Request):
             ),
             status_code=status.HTTP_302_FOUND,
         )
-    except Exception:
-        logger.exception("Casdoor OAuth callback failed for provider %s", provider)
-        return RedirectResponse(
-            _build_redirect_url(redirect_uri, error=_CALLBACK_ERROR),
-            status_code=status.HTTP_302_FOUND,
+    except OAuthError as exc:
+        logger.error(
+            "oauth callback authlib OAuthError trace_id=%s provider=%s type=%s error=%s "
+            "description=%s uri=%s",
+            trace_id,
+            provider,
+            type(exc).__name__,
+            getattr(exc, "error", None),
+            getattr(exc, "description", None),
+            getattr(exc, "uri", None),
+            exc_info=True,
         )
+    except httpx.HTTPError as exc:
+        response = getattr(exc, "response", None)
+        body_preview: str | None = None
+        status_code: int | None = None
+        if response is not None:
+            status_code = getattr(response, "status_code", None)
+            try:
+                body_preview = response.text[:500]
+            except Exception:  # noqa: BLE001
+                body_preview = "<unreadable body>"
+        logger.error(
+            "oauth callback httpx error trace_id=%s provider=%s type=%s status=%s body=%s",
+            trace_id,
+            provider,
+            type(exc).__name__,
+            status_code,
+            body_preview,
+            exc_info=True,
+        )
+    except HTTPException as exc:
+        logger.error(
+            "oauth callback HTTPException trace_id=%s provider=%s status=%s detail=%s",
+            trace_id,
+            provider,
+            exc.status_code,
+            exc.detail,
+            exc_info=True,
+        )
+    except Exception:
+        logger.exception(
+            "oauth callback unexpected failure trace_id=%s provider=%s",
+            trace_id,
+            provider,
+        )
+
+    return RedirectResponse(
+        _build_redirect_url(redirect_uri, error=_CALLBACK_ERROR, trace_id=trace_id),
+        status_code=status.HTTP_302_FOUND,
+    )

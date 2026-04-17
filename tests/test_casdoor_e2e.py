@@ -25,7 +25,6 @@ _DEFAULT_CASDOOR_ISSUER_URL = "http://localhost:9000"
 _DEFAULT_CALLBACK_BASE_URL = "http://localhost:8020"
 _DEFAULT_CLIENT_ID = "313e69d7a7f2d1bf5506"
 _DEFAULT_CLIENT_SECRET = "4aea83f45fec62a27269f01ccaf338b9"
-_DEFAULT_RESOURCE_AUDIENCE = "https://blade-hq.internal/api"
 _DEFAULT_FRONTEND_REDIRECT_URI = "http://localhost:5927/auth/callback/casdoor?next=%2Fworkbench"
 _DEFAULT_APPLICATION = "blade-agent"
 _DEFAULT_ORGANIZATION = "blade-hq"
@@ -54,9 +53,6 @@ def casdoor_settings(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
         "CASDOOR_CLIENT_ID": _env_or_default("CASDOOR_CLIENT_ID", _DEFAULT_CLIENT_ID),
         "CASDOOR_CLIENT_SECRET": _env_or_default(
             "CASDOOR_CLIENT_SECRET", _DEFAULT_CLIENT_SECRET
-        ),
-        "CASDOOR_RESOURCE_AUDIENCE": _env_or_default(
-            "CASDOOR_RESOURCE_AUDIENCE", _DEFAULT_RESOURCE_AUDIENCE
         ),
         "OAUTH_CALLBACK_BASE_URL": _env_or_default(
             "OAUTH_CALLBACK_BASE_URL", _DEFAULT_CALLBACK_BASE_URL
