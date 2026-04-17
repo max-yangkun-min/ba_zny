@@ -194,7 +194,10 @@ async def callback(provider: str, request: Request):
 
     try:
         client = _require_client(provider)
-        token = await client.authorize_access_token(request)
+        token = await client.authorize_access_token(
+            request,
+            resource=casdoor_resource_audience(),
+        )
         raw_userinfo = token.get("userinfo")
         if raw_userinfo is None:
             raw_userinfo = await client.userinfo(token=token)
