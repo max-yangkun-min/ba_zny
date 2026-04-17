@@ -357,16 +357,33 @@ class FileToolProvider:
                 name="Read",
                 display_name="读取文件",
                 description=(
-                    "读取文件内容。支持文本文件、PDF、Word（.docx/.doc）和 Excel（.xlsx/.xls/.xlsb）。"
+                    "读取文件内容。支持纯文本（.py/.js/.go/.java/.ts/.c/.cpp/.rs/.sh/.yaml/.json/.toml/.ini/.cfg 等代码和配置文件）、"
+                    "表格数据（.csv/.tsv）、结构化数据（.jsonl/.ndjson/.xml）、"
+                    "日志（.log）、SQL（.sql）、Markdown（.md）、HTML（.html）、"
+                    "PDF（.pdf）、Word（.docx/.doc）和 Excel（.xlsx/.xls/.xlsb）。"
                     "输出中的行号和 checksum 由工具自动添加，非原始文件内容。"
-                    "文档类型为只读，不可通过 Edit 修改。"
+                    "文档类型（PDF/Word/Excel）为只读，不可通过 Edit 修改。"
+                    "对于结构化数据文件（CSV/TSV/JSONL/SQL dump/日志等），"
+                    "首次读取时务必传入较小的 limit 先了解结构，切勿使用默认值一次性读取全部内容。"
                 ),
                 parameters={
                     "type": "object",
                     "properties": {
                         "file_path": {"type": "string", "description": "文件路径"},
                         "offset": {"type": "integer", "description": "起始行号，从 1 开始"},
-                        "limit": {"type": "integer", "description": "读取行数，默认 2000"},
+                        "limit": {
+                            "type": "integer",
+                            "description": (
+                                "读取行数，默认 2000。"
+                                "对于结构化/大量重复行的文件，请主动传入较小 limit 以避免撑爆上下文：\n"
+                                "  - CSV/TSV：limit 5-10，看清表头和几行样本即可；\n"
+                                "  - JSONL/NDJSON：limit 5-10，看清字段结构；\n"
+                                "  - 日志文件（.log）：limit 20-30，看清格式和模式；\n"
+                                "  - SQL dump（.sql）：limit 10-20，看清表结构；\n"
+                                "  - 大型 JSON 数组：limit 50，看清顶层结构。\n"
+                                "需要更多数据时再按需用 offset + limit 追加读取。"
+                            ),
+                        },
                         "pages": {
                             "type": "string",
                             "description": 'PDF 页码范围，例如 "1-3"、"2,4,6-8"',
