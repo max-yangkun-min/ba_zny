@@ -17,7 +17,6 @@ has_successful_release() {
     gh run list \
       --workflow app-image-release.yml \
       --branch "${tag}" \
-      --event push \
       --status success \
       --limit 1 \
       --json conclusion,headBranch \
