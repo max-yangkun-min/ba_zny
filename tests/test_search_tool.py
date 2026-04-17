@@ -271,6 +271,35 @@ async def test_search_tool_returns_error_on_httpx_exception(
     assert json.loads(result.output) == {"error": "搜索失败: network down"}
 
 
+@pytest.mark.asyncio
+async def test_search_tool_logs_and_falls_back_when_exception_str_is_empty(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    factory = _AsyncClientFactory(
+        [
+            httpx.ConnectTimeout(
+                "",
+                request=httpx.Request("GET", "https://api.search.brave.com/res/v1/web/search"),
+            )
+        ]
+    )
+    monkeypatch.setattr("blade_agent.host.tool_host.search.httpx.AsyncClient", factory)
+    provider = SearchToolProvider(api_key="brave-key")
+
+    with caplog.at_level("WARNING", logger="blade_agent.host.tool_host.search"):
+        result = await provider.call_tool(
+            "WebSearch",
+            {"query": "blade agent"},
+            context=_context(tmp_path),
+        )
+
+    assert result.is_error is True
+    assert json.loads(result.output) == {"error": "搜索失败: ConnectTimeout"}
+    assert any("Brave search failed" in record.message for record in caplog.records)
+
+
 def test_engine_does_not_register_search_provider_without_api_key(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

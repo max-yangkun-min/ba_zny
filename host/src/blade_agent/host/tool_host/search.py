@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 
 import httpx
 
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
 
+
+logger = logging.getLogger(__name__)
 
 _BRAVE_SEARCH_URL = "https://api.search.brave.com/res/v1/web/search"
 _BRAVE_SUMMARIZER_SEARCH_URL = "https://api.search.brave.com/res/v1/summarizer/search"
@@ -206,7 +209,15 @@ class SearchToolProvider:
                 )
                 summary_response.raise_for_status()
         except httpx.HTTPError as exc:
-            return _json_error(f"搜索失败: {exc}")
+            logger.warning(
+                "Brave search failed: tool=%s query=%r exc_type=%s exc=%r",
+                tool_name,
+                query,
+                type(exc).__name__,
+                exc,
+            )
+            detail = str(exc) or type(exc).__name__
+            return _json_error(f"搜索失败: {detail}")
 
         return ToolResult(
             output=json.dumps(
