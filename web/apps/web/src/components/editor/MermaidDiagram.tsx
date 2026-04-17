@@ -50,11 +50,12 @@ export function MermaidDiagram({ code, className }: MermaidDiagramProps) {
   }
 
   return (
-    <div
-      ref={containerRef}
-      className={`flex justify-center [&>svg]:h-auto [&>svg]:max-h-[640px] [&>svg]:max-w-full ${className ?? ""}`}
-    >
+    <div className={`flex justify-center ${className ?? ""}`}>
       {state === "loading" && <span className="py-4 text-xs text-white/40">渲染中…</span>}
+      <div
+        ref={containerRef}
+        className="[&>svg]:h-auto [&>svg]:max-h-[640px] [&>svg]:max-w-full"
+      />
     </div>
   )
 }
