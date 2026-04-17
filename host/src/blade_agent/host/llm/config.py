@@ -250,6 +250,10 @@ class EngineConfig(BaseSettings):
         default="registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:default-latest",
         validation_alias=AliasChoices("SANDBOX_IMAGE", "sandbox_image"),
     )
+    sandbox_local_registry: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("SANDBOX_LOCAL_REGISTRY", "sandbox_local_registry"),
+    )
     enable_memory: bool = Field(
         default=False,
         validation_alias=AliasChoices("ENABLE_MEMORY", "enable_memory"),

@@ -42,3 +42,35 @@ def test_collect_env_rewrites_proxy(monkeypatch: pytest.MonkeyPatch, tmp_path) -
     assert env["http_proxy"] == "http://host.docker.internal:7897"
     # NO_PROXY 不是代理 URL，不改写
     assert env["NO_PROXY"] == "localhost,127.0.0.1"
+
+
+def test_collect_env_skips_local_registry_by_default(tmp_path) -> None:
+    provider = DockerSandboxProvider(
+        root=tmp_path,
+        session_id="s1",
+        config=SandboxConfig(),
+    )
+    env = provider._collect_env()
+
+    assert "PIP_INDEX_URL" not in env
+    assert "PIP_TRUSTED_HOST" not in env
+    assert "NPM_CONFIG_REGISTRY" not in env
+
+
+def test_collect_env_injects_local_registry_when_enabled(tmp_path) -> None:
+    provider = DockerSandboxProvider(
+        root=tmp_path,
+        session_id="s1",
+        config=SandboxConfig(local_registry=True),
+    )
+    env = provider._collect_env()
+
+    assert (
+        env["PIP_INDEX_URL"]
+        == "http://host.docker.internal:30020/repository/pypi-proxy/simple/"
+    )
+    assert env["PIP_TRUSTED_HOST"] == "host.docker.internal"
+    assert (
+        env["NPM_CONFIG_REGISTRY"]
+        == "http://host.docker.internal:30020/repository/npm-proxy/"
+    )

@@ -25,6 +25,7 @@ from blade_agent.core.tracing import TracingLLMClient
 
 from ._engine_helpers import (
     EngineHelperMixin,
+    build_sandbox_config,
     maybe_generate_session_title,
     short_session_id,
     spawn_fork_agent,
@@ -48,7 +49,7 @@ from .orchestrator import (
     load_tasks_from_plan_yaml,
 )
 from .projections import ProjectionBuilder
-from .sandbox import DockerSandboxProvider, SandboxConfig, SandboxProvider
+from .sandbox import DockerSandboxProvider, SandboxProvider
 from .sessions import (
     ModeId,
     SessionInfo,
@@ -648,7 +649,7 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
     async def reap_sandbox_orphans(self) -> None:
         if not self._config.sandbox_enabled:
             return
-        cfg = SandboxConfig(image=self._config.sandbox_image)
+        cfg = build_sandbox_config(self._config)
         try:
             await DockerSandboxProvider.reap_orphans(
                 timeout_sec=cfg.session_cleanup_timeout_sec,
@@ -818,7 +819,7 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
             event_handler=self._event_handler,
             session_id=session_id,
             skills_root=self._skills_path,
-            config=SandboxConfig(image=self._config.sandbox_image),
+            config=build_sandbox_config(self._config),
         )
 
     async def _spawn_fork_agent(self, request: ForkRequest) -> ToolResult:

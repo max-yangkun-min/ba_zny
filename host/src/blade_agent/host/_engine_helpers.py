@@ -29,6 +29,7 @@ from .memory import (
 )
 from .orchestrator import load_tasks_from_plan_yaml
 from .orchestrator.prompt import DEFAULT_BASE_PROMPT
+from .sandbox import SandboxConfig
 from .sessions import TEMPLATES, TemplateId
 import yaml
 
@@ -41,6 +42,13 @@ _SESSION_TITLE_SYSTEM_PROMPT = (
     "只输出标题本身，不要解释，不要换行，不要引号，不要前缀。"
     "标题尽量控制在 25 个中文字符以内。"
 )
+
+
+def build_sandbox_config(host_config: Any) -> SandboxConfig:
+    return SandboxConfig(
+        image=host_config.sandbox_image,
+        local_registry=host_config.sandbox_local_registry,
+    )
 
 
 def resolve_builtin_skills_dir() -> Path | None:

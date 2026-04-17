@@ -17,6 +17,8 @@ from blade_agent.core.protocols.execution import ExecuteResult, LsEntry
 
 from .docker_utils import (
     HOST_GATEWAY_ALIAS,
+    LOCAL_NPM_REGISTRY,
+    LOCAL_PIP_INDEX_URL,
     PROXY_ENV_KEYS,
     close_docker_stream,
     rewrite_loopback_proxy,
@@ -56,6 +58,7 @@ class SandboxConfig:
     image: str = "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:default-latest"
     session_cleanup_timeout_sec: int = 1800
     orphan_grace_period_sec: int = 300
+    local_registry: bool = False
     env_passthrough_prefixes: list[str] = field(default_factory=lambda: [
         "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
         "http_proxy", "https_proxy", "no_proxy",
@@ -420,13 +423,18 @@ class DockerSandboxProvider:
         return container
 
     def _collect_env(self) -> dict[str, str]:
-        return collect_container_env(
+        env = collect_container_env(
             home=CONTAINER_HOME,
             prefixes=self._config.env_passthrough_prefixes,
             environ=os.environ,
             proxy_env_keys=set(PROXY_ENV_KEYS),
             rewrite_proxy=rewrite_loopback_proxy,
         )
+        if self._config.local_registry:
+            env["PIP_INDEX_URL"] = LOCAL_PIP_INDEX_URL
+            env["PIP_TRUSTED_HOST"] = HOST_GATEWAY_ALIAS
+            env["NPM_CONFIG_REGISTRY"] = LOCAL_NPM_REGISTRY
+        return env
 
     def _resolve_container_user(self) -> str | None:
         return resolve_container_user()
