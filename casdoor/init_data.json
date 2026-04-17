@@ -612,7 +612,7 @@
       "name": "blade-os",
       "displayName": "Blade OS",
       "logo": "http://localhost:9000/brand/logo.png",
-      "homepageUrl": "http://localhost:8080",
+      "homepageUrl": "http://localhost:80",
       "organization": "blade-hq",
       "cert": "cert-built-in",
       "enablePassword": false,
@@ -691,7 +691,7 @@
         "refresh_token"
       ],
       "redirectUris": [
-        "http://localhost:8080/api/v1/auth/oauth/casdoor/callback"
+        "http://localhost:80/api/v1/auth/oauth/casdoor/callback"
       ],
       "tokenFormat": "JWT-Standard",
       "tokenFields": [],
