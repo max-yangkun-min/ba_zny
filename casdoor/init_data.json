@@ -606,6 +606,99 @@
       "failedSigninLimit": 5,
       "failedSigninFrozenTime": 15,
       "footerHtml": "<div></div>"
+    },
+    {
+      "owner": "admin",
+      "name": "blade-os",
+      "displayName": "Blade OS",
+      "logo": "http://localhost:9000/brand/logo.png",
+      "homepageUrl": "http://localhost:8080",
+      "organization": "blade-hq",
+      "cert": "cert-built-in",
+      "enablePassword": false,
+      "enableSignUp": true,
+      "disableSignin": false,
+      "clientId": "a1b2c3d4e5f6071829ab",
+      "clientSecret": "f9e8d7c6b5a49382716054e3d2c1b0a9",
+      "providers": [],
+      "signinMethods": [
+        {
+          "name": "Password",
+          "displayName": "Password",
+          "rule": "All"
+        }
+      ],
+      "signupItems": [
+        {
+          "name": "ID",
+          "visible": false,
+          "required": true,
+          "prompted": false,
+          "rule": "Random"
+        },
+        {
+          "name": "Username",
+          "visible": true,
+          "required": true,
+          "prompted": false,
+          "rule": "None"
+        },
+        {
+          "name": "Display name",
+          "visible": true,
+          "required": true,
+          "prompted": false,
+          "rule": "None"
+        },
+        {
+          "name": "Password",
+          "visible": true,
+          "required": true,
+          "prompted": false,
+          "rule": "None"
+        },
+        {
+          "name": "Confirm password",
+          "visible": true,
+          "required": true,
+          "prompted": false,
+          "rule": "None"
+        },
+        {
+          "name": "Email",
+          "visible": true,
+          "required": true,
+          "prompted": false,
+          "rule": "None"
+        },
+        {
+          "name": "Phone",
+          "visible": true,
+          "required": true,
+          "prompted": false,
+          "rule": "None"
+        },
+        {
+          "name": "Agreement",
+          "visible": true,
+          "required": true,
+          "prompted": false,
+          "rule": "None"
+        }
+      ],
+      "grantTypes": [
+        "authorization_code",
+        "refresh_token"
+      ],
+      "redirectUris": [
+        "http://localhost:8080/api/v1/auth/oauth/casdoor/callback"
+      ],
+      "tokenFormat": "JWT-Standard",
+      "tokenFields": [],
+      "expireInHours": 168,
+      "failedSigninLimit": 5,
+      "failedSigninFrozenTime": 15,
+      "footerHtml": "<div></div>"
     }
   ],
   "users": [
