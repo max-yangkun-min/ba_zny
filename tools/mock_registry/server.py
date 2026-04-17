@@ -7,7 +7,7 @@ Endpoints:
   GET /{package}/latest
 
 Run:
-  SKILLS_DIR=/path/to/skills uvicorn tools.mock_registry.server:app --port 4873
+  SKILLS_DIR=/path/to/skills uvicorn tools.mock_registry.server:app --port 8010
 """
 
 from __future__ import annotations

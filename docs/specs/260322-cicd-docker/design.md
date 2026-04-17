@@ -54,7 +54,7 @@ flowchart LR
 
 - **FROM**：`blade-agent-backend-base:latest`（需先构建并推送 base）。
 - **增量**：再次 COPY 相同 workspace 片段并 `uv sync`，保证与当前提交一致。
-- **默认**：`EXPOSE 8927`，`CMD ["blade-agent"]`；可通过容器命令覆盖为 `blade-tui`、`uvicorn ...` 等。
+- **默认**：`EXPOSE 8020`，`CMD ["blade-agent"]`；可通过容器命令覆盖为 `blade-tui`、`uvicorn ...` 等。
 
 ## Web base（`web.base.Dockerfile`）
 

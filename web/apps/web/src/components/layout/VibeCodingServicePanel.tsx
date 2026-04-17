@@ -1,11 +1,17 @@
 import {
-  getVibeCodingSessionStatus,
+  listVibeCodingSessionInfos,
+  getVibeCodingSessionDebugStatus,
+  getVibeCodingDeployStatus,
+  listVibeCodingDeployVersions,
+  deleteVibeCodingDeployVersion,
   startVibeCodingService,
+  startVibeCodingDeployService,
   stopVibeCodingService,
+  stopVibeCodingDeployService,
 } from "@agent/core/api/vibe-coding"
 import { getSocket } from "@agent/core"
 import { useQuery } from "@tanstack/react-query"
-import { ExternalLink, Loader2, ScrollText, Square, Triangle, X } from "lucide-react"
+import { CheckCircle2, ExternalLink, Loader2, ScrollText, Square, Triangle, Trash2, X } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
 
@@ -15,25 +21,87 @@ interface VibeCodingServicePanelProps {
 
 export function VibeCodingServicePanel({ sessionId }: VibeCodingServicePanelProps) {
   const [toggling, setToggling] = useState(false)
-  const [showLogs, setShowLogs] = useState(false)
+  const [deployToggling, setDeployToggling] = useState(false)
+  const [selectedVersion, setSelectedVersion] = useState<string | null>(null)
+  const [deletingVersion, setDeletingVersion] = useState<string | null>(null)
+  const [showVersionList, setShowVersionList] = useState(false)
+  const [logView, setLogView] = useState<"test" | "deploy" | null>(null)
 
-  const { data: status, isLoading, refetch } = useQuery({
-    queryKey: ["vibe-coding-session-status", sessionId],
-    queryFn: () => getVibeCodingSessionStatus(sessionId),
+  const { data: sessionInfos = [], isLoading: isSessionInfosLoading, refetch: refetchSessionInfos } = useQuery({
+    queryKey: ["vibe-coding-sessions"],
+    queryFn: listVibeCodingSessionInfos,
+    refetchInterval: 30_000,
+  })
+  const sessionInfo = sessionInfos.find((item) => item.session_id === sessionId)
+  const {
+    data: debugStatus,
+    isLoading: isDebugStatusLoading,
+    refetch: refetchDebugStatus,
+  } = useQuery({
+    queryKey: ["vibe-coding-debug-status", sessionId],
+    queryFn: () => getVibeCodingSessionDebugStatus(sessionId),
+    refetchInterval: 8_000,
+    enabled: Boolean(sessionId),
+  })
+  const {
+    data: deployStatus,
+    isLoading: isDeployStatusLoading,
+    isFetching: isDeployStatusFetching,
+    refetch: refetchDeployStatus,
+  } = useQuery({
+    queryKey: ["vibe-coding-deploy-status", sessionId],
+    queryFn: () => getVibeCodingDeployStatus(sessionId),
     refetchInterval: 8_000,
   })
+  const {
+    data: deployVersions,
+    isLoading: isVersionsLoading,
+    refetch: refetchDeployVersions,
+    isFetching: isVersionsFetching,
+  } = useQuery({
+    queryKey: ["vibe-coding-deploy-versions", sessionId],
+    queryFn: () => listVibeCodingDeployVersions(sessionId),
+    staleTime: 0,
+  })
+  const isFetchingVersions = isVersionsLoading || isVersionsFetching
 
-  async function handleToggle() {
-    if (!status) return
+  useEffect(() => {
+    if (!deployStatus) return
+    if (!deployVersions || deployVersions.length === 0) {
+      if (deployRunning && deployVersion) {
+        setSelectedVersion(deployVersion)
+      } else {
+        setSelectedVersion(null)
+      }
+      return
+    }
+
+    if (
+      selectedVersion &&
+      deployVersions.some((item) => item.version === selectedVersion)
+    ) {
+      return
+    }
+
+    if (deployVersion && deployVersions.some((item) => item.version === deployVersion)) {
+      setSelectedVersion(deployVersion)
+      return
+    }
+
+    setSelectedVersion(deployVersions[0]!.version)
+  }, [deployVersions, deployStatus, selectedVersion])
+
+  async function handleTestToggle() {
+    if (!sessionInfo || !debugStatus) return
     setToggling(true)
     try {
-      if (status.running) {
+      if (debugStatus.running) {
         await stopVibeCodingService(sessionId)
-        setShowLogs(false)
+        setLogView(null)
       } else {
         await startVibeCodingService(sessionId)
       }
-      void refetch()
+      void Promise.all([refetchSessionInfos(), refetchDebugStatus()])
     } catch (err) {
       toast.error((err as Error).message || "操作失败")
     } finally {
@@ -41,7 +109,91 @@ export function VibeCodingServicePanel({ sessionId }: VibeCodingServicePanelProp
     }
   }
 
-  if (isLoading) {
+  async function handleDeployToggle() {
+    if (!deployStatus) return
+    if (deployRunning) {
+      if (!deployVersion) {
+        toast.error("当前未记录到运行中的版本")
+        return
+      }
+      setDeployToggling(true)
+      try {
+        await stopVibeCodingDeployService(sessionId, deployVersion)
+        setLogView(null)
+        void Promise.all([refetchSessionInfos(), refetchDeployStatus(), refetchDebugStatus()])
+      } catch (err) {
+        toast.error((err as Error).message || "操作失败")
+      } finally {
+        setDeployToggling(false)
+      }
+      return
+    }
+    if (!selectedVersion) {
+      toast.error("请先选择一个发布版本")
+      return
+    }
+    setDeployToggling(true)
+    try {
+      await startVibeCodingDeployService(sessionId, selectedVersion)
+      setLogView(null)
+      void Promise.all([refetchSessionInfos(), refetchDeployStatus(), refetchDebugStatus()])
+    } catch (err) {
+      toast.error((err as Error).message || "操作失败")
+    } finally {
+      setDeployToggling(false)
+    }
+  }
+
+  async function handleRefreshVersions() {
+    try {
+      await refetchDeployVersions()
+    } catch (err) {
+      toast.error((err as Error).message || "获取版本列表失败")
+    }
+  }
+
+  async function handleToggleVersionList() {
+    const nextState = !showVersionList
+    setShowVersionList(nextState)
+    if (!nextState) return
+    await handleRefreshVersions()
+  }
+
+  async function handleVersionSelectFocus() {
+    if (isVersionsFetching || isDeployStatusFetching) return
+    await handleRefreshVersions()
+  }
+
+  async function handleDeleteVersion(version: string) {
+    if (!deployStatus) return
+    if (deployRunning && deployVersion === version) {
+      toast.error("当前版本正在运行，先停止后再删除")
+      return
+    }
+    if (!window.confirm(`确认删除版本 ${version} 及对应发布文件吗？`)) {
+      return
+    }
+    setDeletingVersion(version)
+    try {
+      await deleteVibeCodingDeployVersion(sessionId, version)
+      if (selectedVersion === version) {
+        setSelectedVersion(null)
+      }
+      await Promise.all([
+        refetchDeployVersions(),
+        refetchSessionInfos(),
+        refetchDeployStatus(),
+        refetchDebugStatus(),
+      ])
+      toast.success(`已删除发布版本 ${version}`)
+    } catch (err) {
+      toast.error((err as Error).message || "删除版本失败")
+    } finally {
+      setDeletingVersion(null)
+    }
+  }
+
+  if (isSessionInfosLoading && !sessionInfo) {
     return (
       <div className="flex h-full items-center justify-center gap-2 text-sm text-[hsl(var(--muted-foreground))]">
         <Loader2 size={14} className="animate-spin" />
@@ -50,10 +202,16 @@ export function VibeCodingServicePanel({ sessionId }: VibeCodingServicePanelProp
     )
   }
 
-  if (!status) return null
+  if (!sessionInfo) return null
 
-  const running = status.running
-  const deployRunning = status.deploy_running ?? false
+  const isDebugStatusReady = Boolean(debugStatus)
+  const running = debugStatus?.running ?? false
+  const deployRunning = deployStatus?.deploy_running ?? false
+  const deployPort = deployStatus?.deploy_port ?? null
+  const deployVersion = deployStatus?.deploy_version ?? null
+  const isSelectedVersionRunning =
+    deployRunning && deployVersion === selectedVersion
+  const selectedDeployRecord = deployVersions?.find((item) => item.version === selectedVersion)
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -68,47 +226,64 @@ export function VibeCodingServicePanel({ sessionId }: VibeCodingServicePanelProp
             <span
               className={[
                 "flex items-center gap-1.5 text-sm font-medium",
-                running ? "text-green-400" : "text-[hsl(var(--muted-foreground))]",
+                isDebugStatusReady && running
+                  ? "text-green-400"
+                  : "text-[hsl(var(--muted-foreground))]",
               ].join(" ")}
             >
               <span
                 className={[
                   "size-2 shrink-0 rounded-full",
-                  running ? "bg-green-400" : "bg-[hsl(var(--muted-foreground))]",
+                  isDebugStatusReady && running ? "bg-green-400" : "bg-[hsl(var(--muted-foreground))]",
                 ].join(" ")}
               />
-              {running ? "运行中" : "已停止"}
+              {isDebugStatusReady ? (
+                running ? (
+                  "运行中"
+                ) : (
+                  "未运行"
+                )
+              ) : (
+                <Loader2 size={10} className="animate-spin" />
+              )}
             </span>
-            {status.test_port && (
+            {sessionInfo.test_port && (
               <span className="font-mono text-xs text-[hsl(var(--muted-foreground))]">
-                :{status.test_port}
+                端口:{sessionInfo.test_port}
               </span>
             )}
           </div>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={toggling}
-              onClick={handleToggle}
-              className={[
-                "flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50",
-                running
-                  ? "bg-red-500/10 text-red-400 hover:bg-red-500/20"
-                  : "bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))]/20",
-              ].join(" ")}
-            >
-              {toggling ? (
+            {isDebugStatusLoading || !isDebugStatusReady ? (
+              <span className="flex min-h-[34px] items-center gap-1.5 text-xs text-[hsl(var(--muted-foreground))]">
                 <Loader2 size={12} className="animate-spin" />
-              ) : running ? (
-                <Square size={12} />
-              ) : (
-                <Triangle size={12} className="rotate-90" />
-              )}
-              {running ? "停止服务" : "启动服务"}
-            </button>
-            {running && status.test_port && (
+                加载中...
+              </span>
+            ) : (
+              <button
+                type="button"
+                disabled={toggling}
+                onClick={handleTestToggle}
+                className={[
+                  "flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50",
+                  running
+                    ? "bg-red-500/10 text-red-400 hover:bg-red-500/20"
+                    : "bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))]/20",
+                ].join(" ")}
+              >
+                {toggling ? (
+                  <Loader2 size={12} className="animate-spin" />
+                ) : running ? (
+                  <Square size={12} />
+                ) : (
+                  <Triangle size={12} className="rotate-90" />
+                )}
+                {running ? "停止服务" : "启动服务"}
+              </button>
+            )}
+            {running && sessionInfo.test_port && (
               <a
-                href={`http://localhost:${status.test_port}`}
+                href={`http://localhost:${sessionInfo.test_port}`}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="flex items-center gap-1.5 rounded-lg bg-[hsl(var(--muted))] px-3 py-1.5 text-xs text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--muted))]/80"
@@ -120,10 +295,10 @@ export function VibeCodingServicePanel({ sessionId }: VibeCodingServicePanelProp
             {running && (
               <button
                 type="button"
-                onClick={() => setShowLogs((v) => !v)}
+                onClick={() => setLogView((prev) => (prev === "test" ? null : "test"))}
                 className={[
                   "flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors",
-                  showLogs
+                  logView === "test"
                     ? "bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))]"
                     : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]",
                 ].join(" ")}
@@ -138,7 +313,7 @@ export function VibeCodingServicePanel({ sessionId }: VibeCodingServicePanelProp
         {/* 部署服务 */}
         <div className="flex flex-col gap-2 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4">
           <p className="text-xs font-medium tracking-wide text-[hsl(var(--muted-foreground))] uppercase">
-            部署服务
+            发布服务
           </p>
           <div className="flex items-center gap-2">
             <span
@@ -153,22 +328,185 @@ export function VibeCodingServicePanel({ sessionId }: VibeCodingServicePanelProp
                   deployRunning ? "bg-green-400" : "bg-[hsl(var(--muted-foreground))]",
                 ].join(" ")}
               />
-              {deployRunning ? "运行中" : "未启动"}
+              {isDeployStatusLoading || !deployStatus ? (
+                <>
+                  <Loader2 size={10} className="animate-spin" />
+                  加载中...
+                </>
+              ) : deployRunning ? (
+                `运行中（版本：${deployVersion || "未知"}）`
+              ) : (
+                "未运行"
+              )}
             </span>
-            {status.deploy_port ? (
+            {isDeployStatusLoading || !deployStatus ? null : deployPort ? (
               <span className="font-mono text-xs text-[hsl(var(--muted-foreground))]">
-                :{status.deploy_port}
+                端口:{deployPort}
               </span>
-            ) : (
-              <span className="text-xs text-[hsl(var(--muted-foreground))]">未分配端口</span>
-            )}
+            ) : null}
+          </div>
+          <div className="flex flex-col gap-2 rounded-lg  bg-[hsl(var(--muted))]/30 p-2 text-xs">
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center gap-2">
+                {deployRunning ? (
+                ""
+                ) : deployVersions?.length ? (
+                  <select
+                    value={selectedVersion ?? ""}
+                    onChange={(e) => setSelectedVersion(e.target.value || null)}
+                    onFocus={handleVersionSelectFocus}
+                    className="min-w-36 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1.5 text-xs outline-none"
+                    disabled={deployVersions.length === 0}
+                  >
+                    {deployVersions.map((item) => (
+                      <option key={item.version} value={item.version}>
+                        {item.version}
+                        {item.note ? ` (${item.note})` : ""}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <span className="rounded-lg border border-dashed border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-2 py-1.5 text-xs text-[hsl(var(--muted-foreground))]">
+                    {isFetchingVersions ? "版本列表加载中..." : "还没有发布过版本"}
+                  </span>
+                )}
+                {isDeployStatusLoading || !deployStatus ? (
+                  <span className="flex min-h-[34px] items-center gap-1.5 text-xs text-[hsl(var(--muted-foreground))]">
+                    <Loader2 size={12} className="animate-spin" />
+                    加载中...
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={
+                      deployToggling || (!deployRunning && (deployVersions?.length === 0 || !selectedVersion))
+                    }
+                    onClick={handleDeployToggle}
+                    className={[
+                      "flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50",
+                      isSelectedVersionRunning
+                        ? "bg-red-500/10 text-red-400 hover:bg-red-500/20"
+                        : "bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))]/20",
+                    ].join(" ")}
+                  >
+                    {deployToggling ? (
+                      <Loader2 size={12} className="animate-spin" />
+                    ) : isSelectedVersionRunning ? (
+                      <Square size={12} />
+                    ) : (
+                      <Triangle size={12} className="rotate-90" />
+                    )}
+                    {isSelectedVersionRunning ? "停止服务" : "启动服务"}
+                  </button>
+                )}
+                {deployPort && isSelectedVersionRunning && (
+                  <a
+                    href={`http://localhost:${deployPort}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-center gap-1.5 rounded-lg bg-[hsl(var(--muted))] px-3 py-1.5 text-xs text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--muted))]/80"
+                  >
+                    <ExternalLink size={12} />
+                    访问
+                  </a>
+                )}
+                {isSelectedVersionRunning && (
+                  <button
+                    type="button"
+                    onClick={() => setLogView((prev) => (prev === "deploy" ? null : "deploy"))}
+                    className={[
+                      "flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors",
+                      logView === "deploy"
+                        ? "bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))]"
+                        : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]",
+                    ].join(" ")}
+                  >
+                    <ScrollText size={12} />
+                    日志
+                  </button>
+                )}
+              </div>
+              {selectedDeployRecord?.note && (
+                <p className="flex items-center gap-1 text-[hsl(var(--muted-foreground))]">
+                  <CheckCircle2 size={12} />
+                  当前版本说明：{selectedDeployRecord.note}
+                </p>
+              )}
+              <button
+                type="button"
+                disabled={isVersionsFetching}
+                onClick={handleToggleVersionList}
+                className="w-fit rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-3 py-1.5 text-xs text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--muted))]/80 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {showVersionList ? "收起版本列表" : "查看版本列表"}
+              </button>
+              {showVersionList && (
+                <div className="rounded-lg border border-[hsl(var(--border))]/80 bg-[hsl(var(--background))] p-2 text-xs">
+                  {isVersionsFetching ? (
+                    <p className="text-[hsl(var(--muted-foreground))]">加载版本列表...</p>
+                  ) : deployVersions?.length ? (
+                    <ul className="space-y-1.5">
+                      {deployVersions.map((item) => (
+                        <li
+                          key={item.version}
+                          className="flex flex-col gap-1 rounded-lg border border-[hsl(var(--border))]/40 bg-[hsl(var(--muted))]/20 p-2"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono text-[hsl(var(--foreground))]">{item.version}</span>
+                            <span className="text-[hsl(var(--muted-foreground))]">{item.created_at}</span>
+                            <button
+                              type="button"
+                              disabled={
+                                deletingVersion === item.version ||
+                                (deployRunning && deployVersion === item.version)
+                              }
+                              onClick={() => handleDeleteVersion(item.version)}
+                              className={[
+                                "flex items-center gap-1 rounded border border-[hsl(var(--border))] px-2 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+                                deployRunning && deployVersion === item.version
+                                  ? "text-[hsl(var(--muted-foreground))] bg-[hsl(var(--muted))]/60"
+                                  : "text-red-400 hover:bg-red-500/10 hover:text-red-300",
+                              ].join(" ")}
+                            >
+                              {deletingVersion === item.version ? (
+                                <Loader2 size={10} className="animate-spin" />
+                              ) : (
+                                <Trash2 size={10} />
+                              )}
+                              删除
+                            </button>
+                          </div>
+                          {item.note && (
+                            <p className="flex items-center gap-1 text-[hsl(var(--muted-foreground))]">
+                              <CheckCircle2 size={12} />
+                              {item.note}
+                            </p>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-xs text-[hsl(var(--muted-foreground))]">
+                      还没有发布过版本，请先在页面中创建发布记录。
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </div>
 
       {/* 日志面板 */}
-      {showLogs && running && (
-        <LogPanel sessionId={sessionId} onClose={() => setShowLogs(false)} />
+      {logView === "test" && running && (
+        <LogPanel sessionId={sessionId} onClose={() => setLogView(null)} title="测试服务日志" />
+      )}
+      {logView === "deploy" && deployRunning && (
+        <LogPanel
+          sessionId={sessionId}
+          onClose={() => setLogView(null)}
+          title="部署服务日志"
+        />
       )}
     </div>
   )
@@ -179,9 +517,10 @@ export function VibeCodingServicePanel({ sessionId }: VibeCodingServicePanelProp
 interface LogPanelProps {
   sessionId: string
   onClose: () => void
+  title: string
 }
 
-function LogPanel({ sessionId, onClose }: LogPanelProps) {
+function LogPanel({ sessionId, onClose, title }: LogPanelProps) {
   const logRef = useRef<HTMLDivElement>(null)
   const [lines, setLines] = useState<string[]>([])
   const [streaming, setStreaming] = useState(false)
@@ -236,7 +575,7 @@ function LogPanel({ sessionId, onClose }: LogPanelProps) {
             ].join(" ")}
           />
           <span className="text-xs font-medium text-[hsl(var(--muted-foreground))]">
-            {streaming ? "实时日志" : "等待输出..."}
+            {title}
           </span>
         </div>
         <button

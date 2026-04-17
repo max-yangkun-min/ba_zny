@@ -4,7 +4,7 @@
 
 - [x] 1. 后端：新增 registry 代理路由
   - 创建 `server/src/blade_agent/server/routes/registry.py`
-  - 复用现有 `SKILL_REGISTRY_URL` 环境变量（默认 `http://localhost:8765`）
+  - 复用现有 `SKILL_REGISTRY_URL` 环境变量（默认 `http://localhost:8010`）
   - 使用 `httpx.AsyncClient` 代理 8 个 GET 接口到 skill_registry
   - 绑定 `get_current_user_id` 鉴权依赖
   - `secrets_json` 字段脱敏

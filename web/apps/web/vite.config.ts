@@ -50,13 +50,13 @@ export default defineConfig({
         rewrite: (path) => path.replace(/^\/api-registry/, "/api"),
       },
       "/api": {
-        target: "http://localhost:8927",
+        target: "http://localhost:8020",
         configure: (proxy) => {
           proxy.on("error", () => {})
         },
       },
       "/socket.io": {
-        target: "http://localhost:8927",
+        target: "http://localhost:8020",
         ws: true,
         configure: (proxy) => {
           proxy.on("error", () => {})

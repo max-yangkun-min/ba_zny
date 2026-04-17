@@ -1,4 +1,8 @@
-import { getVibeCodingSessionStatus, probeVibeCodingService } from "@agent/core/api/vibe-coding"
+import {
+  getVibeCodingSessionStatus,
+  getVibeCodingSessionDebugStatus,
+  probeVibeCodingService,
+} from "@agent/core/api/vibe-coding"
 import { useQuery } from "@tanstack/react-query"
 import {
   ExternalLink,
@@ -17,13 +21,24 @@ interface VibeCodingPreviewPanelProps {
 }
 
 export function VibeCodingPreviewPanel({ sessionId }: VibeCodingPreviewPanelProps) {
-  const { data: status, isLoading } = useQuery({
+  const {
+    data: sessionStatus,
+    isLoading: isSessionStatusLoading,
+  } = useQuery({
     queryKey: ["vibe-coding-session-status", sessionId],
     queryFn: () => getVibeCodingSessionStatus(sessionId),
+  })
+  const {
+    data: debugStatus,
+    isLoading: isDebugStatusLoading,
+  } = useQuery({
+    queryKey: ["vibe-coding-debug-status", sessionId],
+    queryFn: () => getVibeCodingSessionDebugStatus(sessionId),
     refetchInterval: 8_000,
+    enabled: Boolean(sessionId),
   })
 
-  if (isLoading) {
+  if (isSessionStatusLoading || isDebugStatusLoading) {
     return (
       <div className="flex h-full items-center justify-center gap-2 text-sm text-[hsl(var(--muted-foreground))]">
         <Loader2 size={14} className="animate-spin" />
@@ -32,8 +47,8 @@ export function VibeCodingPreviewPanel({ sessionId }: VibeCodingPreviewPanelProp
     )
   }
 
-  const running = status?.running
-  const port = status?.test_port
+  const running = debugStatus?.running ?? false
+  const port = sessionStatus?.test_port
 
   if (!running || !port) {
     return (

@@ -21,34 +21,30 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 concurrency:
   group: sandbox-image-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  IMAGE_NAME: blade-sandbox
+  ALIYUN_REGISTRY: registry.cn-beijing.aliyuncs.com
+  ALIYUN_NAMESPACE: bladeai
+
 jobs:
   discover:
     runs-on: ubuntu-latest
     outputs:
       types: ${{ steps.list.outputs.types }}
-      ghcr_owner: ${{ steps.meta.outputs.ghcr_owner }}
+      aliyun_image: ${{ steps.meta.outputs.aliyun_image }}
     steps:
       - uses: actions/checkout@v4
-
-      - name: Validate dispatch branch
-        if: github.event_name == 'workflow_dispatch'
-        shell: bash
-        run: |
-          if [ "${GITHUB_REF_NAME}" != "main" ]; then
-            echo "::error::sandbox-image only supports manual rebuilds from main."
-            exit 1
-          fi
 
       - name: Prepare image metadata
         id: meta
         shell: bash
         run: |
-          echo "ghcr_owner=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')" >> "${GITHUB_OUTPUT}"
+          echo "aliyun_image=${ALIYUN_REGISTRY}/${ALIYUN_NAMESPACE}/${IMAGE_NAME}" >> "${GITHUB_OUTPUT}"
 
       - name: Discover sandbox image directories
         id: list
@@ -73,26 +69,341 @@ jobs:
 
           echo "types=${types}" >> "${GITHUB_OUTPUT}"
 
-  build-ghcr:
+  build-and-publish:
     needs: discover
     strategy:
       fail-fast: false
       matrix:
         type: ${{ fromJson(needs.discover.outputs.types) }}
+    runs-on:
+      - self-hosted
+      - macOS
+      - ARM64
+      - macmini
     permissions:
       contents: read
-      packages: write
-    uses: blade-hq/.github/.github/workflows/docker-build-publish.yml@main
+    env:
+      ARTIFACT_NAME: sandbox-image-${{ matrix.type }}-${{ github.run_id }}-${{ github.run_attempt }}
+      STATUS_ARTIFACT_NAME: sandbox-status-${{ matrix.type }}-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-qemu-action@v3
+        if: github.event_name != 'pull_request'
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build OCI archive
+        id: build_archive
+        uses: docker/build-push-action@v6
+        continue-on-error: true
+        with:
+          context: docker/sandbox-images/${{ matrix.type }}
+          file: docker/sandbox-images/${{ matrix.type }}/Dockerfile
+          platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
+          push: false
+          outputs: type=oci,dest=/tmp/${{ env.ARTIFACT_NAME }}.tar
+
+      - name: Upload OCI archive
+        if: steps.build_archive.outcome == 'success' && (github.event_name == 'pull_request' || github.ref_name != 'main')
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: /tmp/${{ env.ARTIFACT_NAME }}.tar
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Install skopeo
+        if: github.event_name != 'pull_request' && github.ref_name == 'main' && steps.build_archive.outcome == 'success'
+        shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+        run: |
+          if command -v skopeo >/dev/null 2>&1; then
+            exit 0
+          fi
+
+          case "${RUNNER_OS}" in
+            macOS)
+              if ! command -v brew >/dev/null 2>&1; then
+                echo "::error::Homebrew is required to install skopeo on macOS runners."
+                exit 1
+              fi
+              brew install skopeo
+              ;;
+            Linux)
+              sudo apt-get update
+              sudo apt-get install -y skopeo
+              ;;
+            *)
+              echo "::error::Unsupported runner OS: ${RUNNER_OS}"
+              exit 1
+              ;;
+          esac
+
+      - name: Push image to Aliyun
+        id: push_aliyun
+        if: github.event_name != 'pull_request' && github.ref_name == 'main' && steps.build_archive.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        env:
+          ALIYUN_USERNAME: ${{ vars.ALIYUN_REGISTRY_USERNAME }}
+          ALIYUN_PASSWORD: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
+          TARGET_IMAGE: ${{ needs.discover.outputs.aliyun_image }}
+          IMAGE_TYPE: ${{ matrix.type }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+
+          push_once() {
+            skopeo copy --all --retry-times 3 \
+              --dest-creds "${ALIYUN_USERNAME}:${ALIYUN_PASSWORD}" \
+              "oci-archive:/tmp/${ARTIFACT_NAME}.tar" \
+              "docker://${TARGET_IMAGE}:${IMAGE_TYPE}-${RUN_NUMBER}"
+
+            skopeo copy --all --retry-times 3 \
+              --dest-creds "${ALIYUN_USERNAME}:${ALIYUN_PASSWORD}" \
+              "oci-archive:/tmp/${ARTIFACT_NAME}.tar" \
+              "docker://${TARGET_IMAGE}:${IMAGE_TYPE}-latest"
+          }
+
+          for attempt in 1 2 3; do
+            if push_once; then
+              exit 0
+            fi
+
+            if [ "${attempt}" -lt 3 ]; then
+              echo "Push attempt ${attempt} failed, retrying after backoff..."
+              sleep $((attempt * 15))
+            fi
+          done
+
+          echo "::error::Failed to push ${IMAGE_TYPE} image to Aliyun after retries."
+          exit 1
+
+      - name: Write publish status
+        if: always()
+        shell: bash
+        env:
+          MATRIX_TYPE: ${{ matrix.type }}
+          BUILD_OUTCOME: ${{ steps.build_archive.outcome }}
+          PUSH_OUTCOME: ${{ steps.push_aliyun.outcome }}
+        run: |
+          python3 - <<'PY' > /tmp/${STATUS_ARTIFACT_NAME}.json
+          import json
+          import os
+
+          event_name = os.environ["GITHUB_EVENT_NAME"]
+          ref_name = os.environ["GITHUB_REF_NAME"]
+          build_outcome = os.environ.get("BUILD_OUTCOME", "")
+          push_outcome = os.environ.get("PUSH_OUTCOME", "")
+
+          should_push = event_name != "pull_request" and ref_name == "main"
+          if not should_push:
+              push_status = "skipped"
+          elif build_outcome != "success":
+              push_status = "not_run"
+          else:
+              push_status = push_outcome or "unknown"
+
+          payload = {
+              "type": os.environ["MATRIX_TYPE"],
+              "build_status": build_outcome or "unknown",
+              "push_status": push_status,
+          }
+          print(json.dumps(payload, ensure_ascii=False))
+          PY
+
+      - name: Upload publish status
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.STATUS_ARTIFACT_NAME }}
+          path: /tmp/${{ env.STATUS_ARTIFACT_NAME }}.json
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Finalize matrix result
+        if: always()
+        shell: bash
+        env:
+          BUILD_OUTCOME: ${{ steps.build_archive.outcome }}
+          PUSH_OUTCOME: ${{ steps.push_aliyun.outcome }}
+        run: |
+          if [ "${BUILD_OUTCOME}" != "success" ]; then
+            echo "::error::Sandbox image build failed for type ${{ matrix.type }}."
+            exit 1
+          fi
+
+          if [ "${GITHUB_EVENT_NAME}" != "pull_request" ] && [ "${GITHUB_REF_NAME}" = "main" ] && [ "${PUSH_OUTCOME}" != "success" ]; then
+            echo "::error::Sandbox image push failed for type ${{ matrix.type }}."
+            exit 1
+          fi
+
+  prepare-notify:
+    needs:
+      - discover
+      - build-and-publish
+    if: always() && github.event_name != 'pull_request' && github.ref_name == 'main'
+    runs-on: ubuntu-latest
+    outputs:
+      event_key: ${{ steps.render.outputs.event_key }}
+      status_text: ${{ steps.render.outputs.status_text }}
+      color: ${{ steps.render.outputs.color }}
+      summary: ${{ steps.render.outputs.summary }}
+      details: ${{ steps.render.outputs.details }}
+    steps:
+      - name: Download publish status artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: sandbox-status-*-${{ github.run_id }}-${{ github.run_attempt }}
+          path: /tmp/sandbox-status
+          merge-multiple: true
+
+      - name: Render notification payload
+        id: render
+        shell: bash
+        env:
+          JOB_STATUS: ${{ needs.build-and-publish.result }}
+          TYPES_JSON: ${{ needs.discover.outputs.types }}
+          ALIYUN_IMAGE: ${{ needs.discover.outputs.aliyun_image }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          trigger_time="$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S')"
+          commit_sha="${GITHUB_SHA:0:7}"
+
+          status_json="$(python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          root = Path("/tmp/sandbox-status")
+          records = []
+          if root.exists():
+              for item in sorted(root.glob("*.json")):
+                  records.append(json.loads(item.read_text(encoding="utf-8")))
+          print(json.dumps(records, ensure_ascii=False))
+          PY
+          )"
+
+          build_status="$(STATUS_JSON="${status_json}" python3 - <<'PY'
+          import json
+          import os
+
+          records = json.loads(os.environ["STATUS_JSON"])
+          statuses = {record["build_status"] for record in records}
+          if "failure" in statuses:
+              print("failure")
+          elif "cancelled" in statuses:
+              print("cancelled")
+          elif statuses and statuses <= {"success"}:
+              print("success")
+          else:
+              print("unknown")
+          PY
+          )"
+
+          push_status="$(STATUS_JSON="${status_json}" python3 - <<'PY'
+          import json
+          import os
+
+          records = json.loads(os.environ["STATUS_JSON"])
+          statuses = {record["push_status"] for record in records}
+          if "failure" in statuses:
+              print("failure")
+          elif "cancelled" in statuses:
+              print("cancelled")
+          elif statuses and statuses <= {"success"}:
+              print("success")
+          elif "not_run" in statuses or "skipped" in statuses:
+              print("not_run")
+          else:
+              print("unknown")
+          PY
+          )"
+
+          if [ "${JOB_STATUS}" = "success" ] && [ "${build_status}" = "success" ] && [ "${push_status}" = "success" ]; then
+            event_key="sandbox_release_succeeded"
+            status_text="发布成功"
+            color="green"
+            summary="sandbox 镜像已发布到阿里云。"
+          elif [ "${build_status}" = "cancelled" ] || [ "${push_status}" = "cancelled" ]; then
+            event_key="workflow_cancelled"
+            status_text="发布取消"
+            color="yellow"
+            summary="sandbox 发布流程已取消。"
+          elif [ "${build_status}" = "success" ] && [ "${push_status}" = "failure" ]; then
+            event_key="sandbox_release_failed"
+            status_text="阿里云推送失败"
+            color="red"
+            summary="sandbox 镜像已构建完成，但推送阿里云失败。"
+          else
+            event_key="sandbox_release_failed"
+            status_text="发布失败"
+            color="red"
+            summary="sandbox 镜像构建或阿里云推送失败。"
+          fi
+
+          published_images="$(python3 - <<'PY'
+          import json
+          import os
+
+          types = json.loads(os.environ["TYPES_JSON"])
+          image = os.environ["ALIYUN_IMAGE"]
+          run_number = os.environ["RUN_NUMBER"]
+
+          print("发布类型：")
+          for item in types:
+              print(f"- {item}")
+
+          print("")
+          print("阿里云镜像：")
+          for item in types:
+              print(f"- {image}:{item}-{run_number}")
+
+          print("")
+          print("稳定标签：")
+          for item in types:
+              print(f"- {image}:{item}-latest")
+          PY
+          )"
+
+          details="$(cat <<EOF
+          提交：${commit_sha}
+          触发人：${GITHUB_ACTOR}
+          触发时间：${trigger_time}
+          Job 结果：${JOB_STATUS}
+          构建结果：${build_status}
+          推送结果：${push_status}
+
+          ${published_images}
+          EOF
+          )"
+
+          {
+            echo "event_key=${event_key}"
+            echo "status_text=${status_text}"
+            echo "color=${color}"
+            echo "summary=${summary}"
+            echo "details<<EOF"
+            printf '%s\n' "${details}"
+            echo "EOF"
+          } >> "${GITHUB_OUTPUT}"
+
+  notify:
+    needs:
+      - prepare-notify
+    if: always() && github.event_name != 'pull_request' && github.ref_name == 'main'
+    uses: blade-hq/.github/.github/workflows/feishu-release-notify.yml@main
     with:
-      runner: blacksmith-4vcpu-ubuntu-2404
-      context: docker/sandbox-images/${{ matrix.type }}
-      file: docker/sandbox-images/${{ matrix.type }}/Dockerfile
-      registry: ghcr.io
-      registry_username: ${{ github.actor }}
-      tags: |
-        ghcr.io/${{ needs.discover.outputs.ghcr_owner }}/blade-sandbox:${{ matrix.type }}-${{ github.run_number }}
-        ghcr.io/${{ needs.discover.outputs.ghcr_owner }}/blade-sandbox:${{ matrix.type }}-latest
-      platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
-      push: ${{ github.event_name != 'pull_request' && github.ref_name == 'main' }}
+      title: "【持续交付】blade-sandbox"
+      event_key: ${{ needs.prepare-notify.outputs.event_key }}
+      status_text: ${{ needs.prepare-notify.outputs.status_text }}
+      color: ${{ needs.prepare-notify.outputs.color }}
+      summary: ${{ needs.prepare-notify.outputs.summary }}
+      details: ${{ needs.prepare-notify.outputs.details }}
+      button_label: "查看流水线"
+      button_url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run_url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     secrets:
-      registry_password: ${{ secrets.GITHUB_TOKEN }}
+      FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}

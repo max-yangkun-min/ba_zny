@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
 import shutil
+from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -17,10 +19,39 @@ if TYPE_CHECKING:
 class EngineSkillMixin:
     _SKILL_REF_RE = re.compile(r"\[\[([^\]]+)\]\]")
 
-    def search_skills(self, query: str, *, top_k: int = 10) -> list[Any]:
+    _active_registry_tokens: dict[str, str]
+
+    def _resolve_session_registry_token(self, session_id: str) -> str | None:
+        return self._active_registry_tokens.get(session_id)
+
+    @contextlib.contextmanager
+    def _scoped_registry_token(
+        self, session_id: str, token: str | None,
+    ) -> Iterator[None]:
+        if not token:
+            yield
+            return
+        previous = self._active_registry_tokens.get(session_id)
+        self._active_registry_tokens[session_id] = token
+        try:
+            yield
+        finally:
+            # Only restore if we still own the entry (same identity).
+            # Protects against overlapping chats clearing each other's token.
+            if self._active_registry_tokens.get(session_id) is token:
+                if previous is None:
+                    self._active_registry_tokens.pop(session_id, None)
+                else:
+                    self._active_registry_tokens[session_id] = previous
+
+    def search_skills(
+        self, query: str, *, top_k: int = 10, registry_token: str | None = None,
+    ) -> list[Any]:
         return [
             self._skill_search_result(meta)
-            for meta in self._skill_registry.search(query, top_k=top_k)
+            for meta in self._skill_registry.search(
+                query, top_k=top_k, registry_token=registry_token,
+            )
         ]
 
     def list_skills(self) -> list[dict[str, Any]]:
@@ -49,16 +80,32 @@ class EngineSkillMixin:
             "content": content,
         }
 
-    def get_skill_stats(self, session_id: str) -> dict[str, Any]:
+    def get_skill_stats(
+        self,
+        session_id: str,
+        *,
+        registry_token: str | None = None,
+    ) -> dict[str, Any]:
         session_skills = self._skill_registry.get_session_skills(
             self._session_manager.session_dir(session_id)
         )
-        remote_connected, remote_skill_count = self._skill_registry.check_remote()
+        remote_connected, installed_skill_count = self._skill_registry.count_installed_skills(
+            registry_token
+        )
         return {
             "loaded_skill_count": len(session_skills),
             "loaded_skill_names": [skill.skill_id for skill in session_skills],
             "remote_connected": remote_connected,
-            "remote_skill_count": remote_skill_count,
+            "installed_skill_count": installed_skill_count,
+        }
+
+    def get_global_skill_stats(self, registry_token: str | None = None) -> dict[str, Any]:
+        remote_connected, installed_skill_count = self._skill_registry.count_installed_skills(
+            registry_token
+        )
+        return {
+            "remote_connected": remote_connected,
+            "installed_skill_count": installed_skill_count,
         }
 
     def list_session_skills(self, session_id: str) -> list[dict[str, Any]]:

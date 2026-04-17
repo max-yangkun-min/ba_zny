@@ -76,7 +76,7 @@ web/apps/web/
 
 ```json
 {
-  "backendUrl": "http://localhost:8927"
+  "backendUrl": "http://localhost:8020"
 }
 ```
 

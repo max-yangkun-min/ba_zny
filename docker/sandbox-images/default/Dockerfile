@@ -20,6 +20,7 @@ RUN sed -i 's/^Components: main$/Components: main contrib/' /etc/apt/sources.lis
         # .doc 文件文本提取
         antiword \
         # 字体（中文 + 西文）
+        fonts-noto-cjk \
         fonts-wqy-microhei \
         fonts-wqy-zenhei \
         fonts-dejavu \
@@ -55,19 +56,19 @@ RUN pip install --no-cache-dir \
     langchain \
     langchain-core \
     pydantic \
+    python-docx \
+    python-pptx \
+    reportlab \
     requests
 
 RUN apt-get purge -y build-essential && \
     apt-get autoremove -y && \
     rm -rf /var/lib/apt/lists/*
 
-RUN useradd -m -d /home/blade -s /bin/bash -u 1000 blade && \
-    mkdir -p /workspace /opt/blade/skills && \
-    chown blade:blade /workspace /opt/blade/skills
+RUN mkdir -p /workspace /opt/blade/skills
 
-ENV HOME=/home/blade
+ENV HOME=/root
 
-USER blade
 WORKDIR /workspace
 
 CMD ["sleep", "infinity"]

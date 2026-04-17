@@ -125,8 +125,9 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
     for (const tc of msg.tool_calls) {
       if ((tc.name === "search_skills" || tc.name === "SearchSkills") && tc.result) {
         try {
+          const parsed = JSON.parse(tc.result)
           const results: Array<{ skill_id?: string; name?: string; description?: string }> =
-            JSON.parse(tc.result)
+            Array.isArray(parsed) ? parsed : Array.isArray(parsed?.results) ? parsed.results : []
           for (const r of results) {
             const skillId = getSkillId(r)
             if (!skillId || searchMap.has(skillId)) continue

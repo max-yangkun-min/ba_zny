@@ -4,7 +4,7 @@
       "owner": "admin",
       "name": "blade-hq",
       "displayName": "Blade HQ",
-      "websiteUrl": "http://localhost:8927",
+      "websiteUrl": "http://localhost:8020",
       "favicon": "http://localhost:9000/brand/logo.png",
       "passwordType": "bcrypt",
       "passwordSalt": "",
@@ -426,7 +426,7 @@
       "name": "blade-agent",
       "displayName": "Blade Agent",
       "logo": "http://localhost:9000/brand/logo.png",
-      "homepageUrl": "http://localhost:8927",
+      "homepageUrl": "http://localhost:8020",
       "organization": "blade-hq",
       "cert": "cert-built-in",
       "enablePassword": true,
@@ -505,7 +505,7 @@
         "refresh_token"
       ],
       "redirectUris": [
-        "http://localhost:8927/api/auth/oauth/casdoor/callback"
+        "http://localhost:8020/api/auth/oauth/casdoor/callback"
       ],
       "tokenFormat": "JWT-Standard",
       "tokenFields": [],
@@ -519,7 +519,7 @@
       "name": "skill-registry",
       "displayName": "Skill Registry",
       "logo": "http://localhost:9000/brand/logo.png",
-      "homepageUrl": "http://localhost:8000",
+      "homepageUrl": "http://localhost:8010",
       "organization": "blade-hq",
       "cert": "cert-built-in",
       "enablePassword": false,

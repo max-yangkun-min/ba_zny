@@ -1,7 +1,7 @@
 # 实施计划
 
 - [x] 1. Vite 代理配置 + Studio 主题变量
-  - vite.config.ts 新增 `/api-registry` 代理到 `localhost:8765`
+  - vite.config.ts 新增 `/api-registry` 代理到 `localhost:8010`
   - app.css 新增 `.studio` 紫色主题变量
   - _需求：需求 4, 需求 1_
 

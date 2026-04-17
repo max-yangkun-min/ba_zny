@@ -1,16 +1,15 @@
 import {
   type CreateVibeCodingSessionParams,
-  type VibeCodingSessionStatus,
+  type VibeCodingSessionInfo,
   createVibeCodingSession,
   deleteVibeCodingSession,
-  listVibeCodingSessionsStatus,
-  startVibeCodingService,
-  stopVibeCodingService,
+  listVibeCodingSessionInfos,
+  listVibeCodingSessionDebugStatuses,
+  getVibeCodingDeployStatus,
 } from "@agent/core/api/vibe-coding"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Code2, ExternalLink, Loader2, Plus, Square, Trash2, Triangle } from "lucide-react"
-import { useState } from "react"
-import { toast } from "sonner"
+import { useMutation, useQuery, useQueryClient, useQueries } from "@tanstack/react-query"
+import { Code2, ExternalLink, Loader2, Plus, Trash2, Triangle } from "lucide-react"
+import { type ReactNode, useState } from "react"
 
 const CODING_TEMPLATES: { id: string; label: string }[] = [
   { id: "basic-app", label: "基本应用" },
@@ -99,9 +98,13 @@ function CreateModal({ onClose, onCreated }: CreateModalProps) {
 // -- session 卡片 --
 
 interface SessionCardProps {
-  item: VibeCodingSessionStatus
-  onToggle: (sessionId: string, running: boolean) => void
-  toggling: boolean
+  item: VibeCodingSessionInfo
+  deployVersion: string | null
+  deployRunning: boolean
+  deployPort: number | null
+  deployStatusLoading: boolean
+  testRunning: boolean | null
+  testStatusLoading: boolean
   onDelete: (sessionId: string) => void
   deleting: boolean
 }
@@ -110,12 +113,11 @@ interface ServiceRowProps {
   label: string
   port: number | null
   running: boolean
-  toggling?: boolean
-  onToggle?: () => void
   visitUrl?: string
+  statusText?: ReactNode
 }
 
-function ServiceRow({ label, port, running, toggling, onToggle, visitUrl }: ServiceRowProps) {
+function ServiceRow({ label, port, running, visitUrl, statusText }: ServiceRowProps) {
   return (
     <div className="flex items-center gap-2 text-xs">
       <span className="w-12 shrink-0 text-[hsl(var(--muted-foreground))]">{label}</span>
@@ -124,7 +126,7 @@ function ServiceRow({ label, port, running, toggling, onToggle, visitUrl }: Serv
       </span>
       <span
         className={[
-          "flex w-12 shrink-0 items-center gap-1 font-medium",
+          "flex w-28 shrink-0 items-center gap-1 font-medium",
           running ? "text-green-400" : "text-[hsl(var(--muted-foreground))]",
         ].join(" ")}
       >
@@ -134,31 +136,9 @@ function ServiceRow({ label, port, running, toggling, onToggle, visitUrl }: Serv
             running ? "bg-green-400" : "bg-[hsl(var(--muted-foreground))]",
           ].join(" ")}
         />
-        {running ? "运行" : "停止"}
+        {statusText ?? (running ? "运行中" : "未运行")}
       </span>
       <div className="ml-auto flex items-center gap-1">
-        {onToggle && (
-          <button
-            type="button"
-            disabled={toggling}
-            onClick={onToggle}
-            className={[
-              "flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors disabled:opacity-50",
-              running
-                ? "bg-red-500/10 text-red-400 hover:bg-red-500/20"
-                : "bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))]/20",
-            ].join(" ")}
-          >
-            {toggling ? (
-              <Loader2 size={10} className="animate-spin" />
-            ) : running ? (
-              <Square size={10} />
-            ) : (
-              <Triangle size={10} className="rotate-90" />
-            )}
-            {running ? "停止" : "启动"}
-          </button>
-        )}
         {visitUrl && running && (
           <a
             href={visitUrl}
@@ -175,7 +155,17 @@ function ServiceRow({ label, port, running, toggling, onToggle, visitUrl }: Serv
   )
 }
 
-function SessionCard({ item, onToggle, toggling, onDelete, deleting }: SessionCardProps) {
+function SessionCard({
+  item,
+  deployVersion,
+  deployRunning,
+  deployPort,
+  deployStatusLoading,
+  testRunning,
+  testStatusLoading,
+  onDelete,
+  deleting,
+}: SessionCardProps) {
   return (
     <div className="group flex flex-col gap-2.5 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 transition-shadow hover:shadow-md">
       {/* 名称 + 模版 + 编辑按钮 */}
@@ -204,20 +194,40 @@ function SessionCard({ item, onToggle, toggling, onDelete, deleting }: SessionCa
         <ServiceRow
           label="调试"
           port={item.test_port}
-          running={item.running}
-          toggling={toggling}
-          onToggle={() => onToggle(item.session_id, item.running)}
+          running={testRunning ?? false}
+          statusText={
+            testStatusLoading ? (
+              <Loader2 size={10} className="animate-spin" />
+            ) : testRunning
+              ? "运行中"
+              : "未运行"
+          }
           visitUrl={`http://${window.location.hostname}:${item.test_port}`}
         />
         <ServiceRow
           label="部署"
-          port={item.deploy_port}
-          running={item.deploy_running ?? false}
+          port={deployPort}
+          running={deployRunning}
+          statusText={
+            deployRunning
+              ? `运行中（${deployVersion || "未知"}）`
+              : deployStatusLoading
+                  ? <Loader2 size={10} className="animate-spin" />
+                  : deployVersion
+                    ? "未运行"
+                    : "未发布"
+          }
+          visitUrl={
+            deployRunning && deployPort ? `http://${window.location.hostname}:${deployPort}` : undefined
+          }
         />
       </div>
 
       {/* 底部：session_id + 删除按钮 */}
       <div className="flex items-center justify-between">
+        <p className="font-mono text-[10px] text-[hsl(var(--muted-foreground))]">
+          {deployVersion ? `${deployVersion}` : "未发布"}
+        </p>
         <button
           type="button"
           disabled={deleting}
@@ -241,46 +251,58 @@ function SessionCard({ item, onToggle, toggling, onDelete, deleting }: SessionCa
 export function VibeCodingPage() {
   const queryClient = useQueryClient()
   const [showCreate, setShowCreate] = useState(false)
-  const [togglingIds, setTogglingIds] = useState<Set<string>>(new Set())
   const [deletingIds, setDeletingIds] = useState<Set<string>>(new Set())
 
-  const { data: sessions = [], isLoading } = useQuery({
+  const { data: sessions = [], isLoading: isSessionsLoading } = useQuery({
     queryKey: ["vibe-coding-sessions"],
-    queryFn: listVibeCodingSessionsStatus,
+    queryFn: listVibeCodingSessionInfos,
     refetchInterval: 10_000,
   })
+  const { data: debugStatuses = [] } = useQuery({
+    queryKey: ["vibe-coding-debug-statuses"],
+    queryFn: listVibeCodingSessionDebugStatuses,
+    refetchInterval: 10_000,
+    enabled: sessions.length > 0,
+  })
+  const deployStatusQueries = useQueries({
+    queries: sessions.map((session) => ({
+      queryKey: ["vibe-coding-deploy-status", session.session_id],
+      queryFn: () => getVibeCodingDeployStatus(session.session_id),
+      refetchInterval: 10_000,
+      enabled: !!session.session_id,
+    })),
+  })
+  const deployStatusMap = Object.fromEntries(
+    sessions.map((session, index) => {
+      const query = deployStatusQueries[index]
+      return [session.session_id, query]
+    }),
+  ) as Record<
+    string,
+    {
+      data?: { deploy_running: boolean; deploy_version: string | null; deploy_port: number | null }
+      isLoading: boolean
+    }
+  >
+  const debugStatusMap = Object.fromEntries(
+    debugStatuses.map((status) => [status.session_id, status]),
+  )
 
   function invalidate() {
     queryClient.invalidateQueries({ queryKey: ["vibe-coding-sessions"] })
+    queryClient.invalidateQueries({ queryKey: ["vibe-coding-deploy-status"] })
   }
 
   async function handleDelete(sessionId: string) {
+    if (!window.confirm(`确认要删除项目 ${sessionId} 吗？删除后不可恢复。`)) {
+      return
+    }
     setDeletingIds((prev) => new Set(prev).add(sessionId))
     try {
       await deleteVibeCodingSession(sessionId)
       invalidate()
     } finally {
       setDeletingIds((prev) => {
-        const next = new Set(prev)
-        next.delete(sessionId)
-        return next
-      })
-    }
-  }
-
-  async function handleToggle(sessionId: string, running: boolean) {
-    setTogglingIds((prev) => new Set(prev).add(sessionId))
-    try {
-      if (running) {
-        await stopVibeCodingService(sessionId)
-      } else {
-        await startVibeCodingService(sessionId)
-      }
-      invalidate()
-    } catch (err) {
-      toast.error((err as Error).message || "操作失败")
-    } finally {
-      setTogglingIds((prev) => {
         const next = new Set(prev)
         next.delete(sessionId)
         return next
@@ -310,7 +332,7 @@ export function VibeCodingPage() {
 
       {/* 内容区 */}
       <div className="flex-1 px-8 py-6">
-        {isLoading ? (
+        {isSessionsLoading ? (
           <div className="flex items-center gap-2 text-sm text-[hsl(var(--muted-foreground))]">
             <Loader2 size={15} className="animate-spin" />
             加载中...
@@ -326,16 +348,23 @@ export function VibeCodingPage() {
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-            {sessions.map((item) => (
-              <SessionCard
-                key={item.session_id}
-                item={item}
-                onToggle={handleToggle}
-                toggling={togglingIds.has(item.session_id)}
-                onDelete={handleDelete}
-                deleting={deletingIds.has(item.session_id)}
-              />
-            ))}
+            {sessions.map((item) => {
+              const debugStatus = debugStatusMap[item.session_id]
+              return (
+                <SessionCard
+                  key={item.session_id}
+                  item={item}
+                  deployVersion={deployStatusMap[item.session_id]?.data?.deploy_version ?? null}
+                  deployRunning={deployStatusMap[item.session_id]?.data?.deploy_running ?? false}
+                  deployPort={deployStatusMap[item.session_id]?.data?.deploy_port ?? null}
+                  deployStatusLoading={deployStatusMap[item.session_id]?.isLoading ?? true}
+                  testRunning={debugStatus?.running ?? null}
+                  testStatusLoading={debugStatus === undefined}
+                  onDelete={handleDelete}
+                  deleting={deletingIds.has(item.session_id)}
+                />
+              )
+            })}
           </div>
         )}
       </div>

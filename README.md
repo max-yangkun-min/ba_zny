@@ -46,8 +46,8 @@ uv run python -m blade_agent.tui --prompt "your prompt here"
 需要同时运行后端和前端：
 
 ```bash
-# 后端 (port 8927)
-uv run uvicorn blade_agent.server.app:create_app --factory --port 8927
+# 后端 (port 8020)
+uv run uvicorn blade_agent.server.app:create_app --factory --port 8020
 
 # 前端 (port 5927，自动代理 /api 和 /socket.io 到后端)
 cd web && pnpm install && pnpm dev
@@ -72,7 +72,7 @@ docker build -f cicd/Dockerfile -t blade-agent:latest .
 
 ```bash
 docker run --rm \
-  -p 8927:8927 \
+  -p 8020:8020 \
   -v blade-agent-frontend-config:/app/data/frontend_config \
   blade-agent:latest
 ```
@@ -109,11 +109,14 @@ SANDBOX_IMAGE=my-sandbox:dev ./scripts/build_sandbox_images.sh default
 ```bash
 docker run --rm blade-sandbox:default bash -lc 'echo ok'
 docker run --rm blade-sandbox:default python3 -c 'import numpy; print(numpy.__name__)'
+docker run --rm blade-sandbox:default python3 -c 'import docx, openpyxl, reportlab, pptx; print("office-ok")'
 ```
 
 说明：
 
 - `default`：统一的 Bash / Python / 数据分析执行环境
+- 默认镜像也应满足 daily `Office文档生成` skill 的依赖与中文字体要求；详细要求可参考 `daily/docs/Office文档生成/sandbox-requirements.md`
+- 其中 `docx / xlsx / pptx` 会采用纯 Windows 常见中文字体顺序以提高普通办公电脑上的兼容性，`pdf` 则依赖镜像内可嵌入的 CJK 字体来保证跨机器显示稳定
 
 ## 开发
 
@@ -172,10 +175,8 @@ git config core.hooksPath .githooks
 | `SSL_VERIFY` | 是否校验 HTTPS 证书，默认 `false` |
 | `LANGFUSE_*` | Langfuse 可观测性配置 |
 | `HELICONE_API_KEY` | Helicone 可观测性配置 |
-| `SKILL_REGISTRY_URL` | Skill Registry 地址，默认 `http://localhost:8000` |
+| `SKILL_REGISTRY_URL` | Skill Registry 地址，默认 `http://localhost:8010` |
 | `JWT_SECRET` | Server 模式 JWT 密钥 |
-| `BLADE_AGENT_HOST` | Server 监听地址（CLI 模式） |
-| `BLADE_AGENT_PORT` | Server 监听端口（CLI 模式） |
 | `WORKSPACE_PATH` | Session 工作区目录 |
 | `SKILLS_PATH` | 额外技能目录 |
 | `SANDBOX_ENABLED` | 是否启用 Docker 沙盒 |

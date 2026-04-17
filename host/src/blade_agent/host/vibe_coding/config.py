@@ -9,13 +9,13 @@ from pydantic_settings import BaseSettings
 class VibeCodingSettings(BaseSettings):
     templates_dir: str = Field(
         default="",
-        validation_alias=AliasChoices("VIBE_CODING_TEMPLATES_DIR", "templates_dir"),
+        validation_alias=AliasChoices("VIBE_CODING_TEMPLATES_DIR"),
     )
     volume_prefix: str = Field(
         default=".",
-        validation_alias=AliasChoices("VIBE_CODING_VOLUME_PREFIX", "volume_prefix"),
+        validation_alias=AliasChoices("VIBE_CODING_VOLUME_PREFIX"),
     )
     sandbox_image: str = Field(
-        default="registry.cn-beijing.aliyuncs.com/bladeai/vibe_coding_sandbox",
-        validation_alias=AliasChoices("VIBE_CODING_SANDBOX_IMAGE", "sandbox_image"),
+        default="registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:default-17",
+        validation_alias=AliasChoices("VIBE_CODING_SANDBOX_IMAGE", "SANDBOX_IMAGE"),
     )
