@@ -130,6 +130,19 @@
    so classes like bg-background, text-muted-foreground work
    in streamdown, ai-elements, and other third-party components */
 @theme inline {
+  /* 字号尺度整体上调一档：对齐参考项目 skill_registry 的视觉密度
+     （该项目 text-sm 主导 = 14px）。blade-agent 原本大量使用 text-xs，
+     对财务/法务/产品经理等非技术用户偏小。
+     xs: 12→14 / sm: 14→16 / base: 16→18 / lg: 18→20。text-xl 及以上保留 Tailwind 默认。 */
+  --text-xs: 0.875rem;
+  --text-xs--line-height: 1.25rem;
+  --text-sm: 1rem;
+  --text-sm--line-height: 1.5rem;
+  --text-base: 1.125rem;
+  --text-base--line-height: 1.75rem;
+  --text-lg: 1.25rem;
+  --text-lg--line-height: 1.875rem;
+
   --color-background: hsl(var(--background));
   --color-foreground: hsl(var(--foreground));
   --color-card: hsl(var(--card));
