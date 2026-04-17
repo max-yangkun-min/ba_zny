@@ -24,6 +24,7 @@ _SESSION_ID_RE = re.compile(r"^[a-z0-9-]{8,64}$")
 _log_tasks: dict[str, asyncio.Task] = {}
 
 _COMPOSE_FILE = ".vibe_coding.docker-compose.yaml"
+_DEPLOY_COMPOSE_FILE = "docker-compose.yaml"
 
 
 def _stop_log_task(sid: str) -> None:
@@ -228,26 +229,62 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
         engine = get_engine()
         session_dir: Path = engine.get_session_sandbox(session_id)
+        compose_file = _COMPOSE_FILE
+        log_dir = session_dir
+        kind = data.get("kind")
+        if kind == "deploy":
+            config = store.get(session_id)
+            if config is None:
+                await sio.emit("system:error", {"message": "No vibe coding session config"}, to=sid)
+                return
+            version = data.get("version")
+            if not isinstance(version, str) or not version:
+                version = config.deploy_version
+            if not version:
+                await sio.emit(
+                    "system:error",
+                    {"message": "No deploy version is running"},
+                    to=sid,
+                )
+                return
+            record = store.get_deploy_record(session_id, version)
+            if record is None:
+                await sio.emit(
+                    "system:error",
+                    {"message": f"Deploy release not found: {version}"},
+                    to=sid,
+                )
+                return
+            log_dir = Path(record.release_path)
+            compose_file = _DEPLOY_COMPOSE_FILE
 
         # Stop any existing log stream for this connection
         _stop_log_task(sid)
 
         async def _stream() -> None:
+            compose_path = log_dir / compose_file
+            if not compose_path.is_file():
+                await sio.emit(
+                    "system:error",
+                    {"message": f"Compose file not found: {compose_file}"},
+                    to=sid,
+                )
+                _log_tasks.pop(sid, None)
+                return
             cmd = [
                 "docker-compose",
                 "-f",
-                _COMPOSE_FILE,
+                compose_file,
                 "logs",
                 "-f",
                 "--no-color",
                 "--tail",
                 "200",
             ]
-            print(cmd, session_dir)
             try:
                 proc = await asyncio.create_subprocess_exec(
                     *cmd,
-                    cwd=session_dir,
+                    cwd=log_dir,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.STDOUT,
                 )

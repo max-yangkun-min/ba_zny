@@ -499,13 +499,20 @@ export function VibeCodingServicePanel({ sessionId }: VibeCodingServicePanelProp
 
       {/* 日志面板 */}
       {logView === "test" && running && (
-        <LogPanel sessionId={sessionId} onClose={() => setLogView(null)} title="测试服务日志" />
+        <LogPanel
+          sessionId={sessionId}
+          onClose={() => setLogView(null)}
+          title="测试服务日志"
+          kind="test"
+        />
       )}
       {logView === "deploy" && deployRunning && (
         <LogPanel
           sessionId={sessionId}
           onClose={() => setLogView(null)}
           title="部署服务日志"
+          kind="deploy"
+          version={deployVersion}
         />
       )}
     </div>
@@ -518,9 +525,11 @@ interface LogPanelProps {
   sessionId: string
   onClose: () => void
   title: string
+  kind: "test" | "deploy"
+  version?: string | null
 }
 
-function LogPanel({ sessionId, onClose, title }: LogPanelProps) {
+function LogPanel({ sessionId, onClose, title, kind, version }: LogPanelProps) {
   const logRef = useRef<HTMLDivElement>(null)
   const [lines, setLines] = useState<string[]>([])
   const [streaming, setStreaming] = useState(false)
@@ -547,14 +556,22 @@ function LogPanel({ sessionId, onClose, title }: LogPanelProps) {
 
     socket.on("vibe:logs:line", onLine)
     socket.on("vibe:logs:end", onEnd)
-    socket.emit("vibe:logs:start", { session_id: sessionId })
+    const payload: {
+      session_id: string
+      kind: "test" | "deploy"
+      version?: string
+    } = { session_id: sessionId, kind }
+    if (kind === "deploy" && version) {
+      payload.version = version
+    }
+    socket.emit("vibe:logs:start", payload)
 
     return () => {
-      socket.emit("vibe:logs:stop", { session_id: sessionId })
+      socket.emit("vibe:logs:stop", { session_id: sessionId, kind })
       socket.off("vibe:logs:line", onLine)
       socket.off("vibe:logs:end", onEnd)
     }
-  }, [sessionId])
+  }, [sessionId, kind, version])
 
   // 自动滚动到底部（lines 变化时触发）
   // biome-ignore lint/correctness/useExhaustiveDependencies: lines change is the trigger for scrolling

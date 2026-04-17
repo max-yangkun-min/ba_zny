@@ -1,7 +1,7 @@
 import './App.css';
 
 import { type ReactElement } from 'react';
-import { HashRouter, Routes, Route, Link } from 'react-router-dom';
+import { HashRouter, Routes, Route } from 'react-router-dom';
 import { ObjectsPage } from './pages';
 
 function HomePage(): ReactElement {
@@ -15,15 +15,16 @@ function HomePage(): ReactElement {
                 />
                 <div>
                     <h1 className='text-2xl font-semibold'>多智能体开发平台</h1>
+                    {/* DEV_BADGE_START - 开发完成后请删除此标记块 */}
+                    <div className='flex items-center justify-center gap-2 mt-2'>
+                        <span className='relative flex h-2.5 w-2.5'>
+                            <span className='animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75'></span>
+                            <span className='relative inline-flex rounded-full h-2.5 w-2.5 bg-amber-500'></span>
+                        </span>
+                        <p className='text-amber-600 font-medium text-sm'>BladeAgent正在开发中</p>
+                    </div>
+                    {/* DEV_BADGE_END */}
                     <p className='text-gray-500 mt-1'>由 BladeAI 提供</p>
-                </div>
-                <div className='space-y-2'>
-                    <Link
-                        to='/objects'
-                        className='block px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 transition-colors'
-                    >
-                        查看对象管理
-                    </Link>
                 </div>
             </div>
         </div>

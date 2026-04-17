@@ -70,7 +70,7 @@ export function HomePage() {
         )
       }
 
-      const finalText = isAppDevMode ? `基于当前项目开发应用：${text}` : text
+      const finalText = isAppDevMode ? `阅读当前项目框架内《开发规范》然后开发应用：${text}` : text
       const message = buildMessageContent(
         finalText,
         attachments.map((attachment) => ({

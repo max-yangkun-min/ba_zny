@@ -31,21 +31,23 @@ router = APIRouter(prefix="/api/vibe-coding", tags=["vibe-coding"])
 
 _COMPOSE_FILE = ".vibe_coding.docker-compose.yaml"
 _DEPLOY_COMPOSE_FILE = "docker-compose.yaml"
-_DEPLOY_SERVICE_SUFFIX = "deploy"
+_DEBUG_SERVICE_PREFIX = "debug"
+_DEPLOY_SERVICE_PREFIX = "deploy"
 _VERSION_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 
 _DOCKER_COMPOSE_TEMPLATE = """\
 services:
-  svc-{session_id}:
+  {debug_service_name}:
     image: {sandbox_image}
     volumes:
       - {volume_prefix}/vibe_coding_workspace:/vibe_coding_workspace
+    restart: always
     working_dir: /vibe_coding_workspace
     ports:
       - "{test_port}:5173"
     command: >
       bash -c "
-        cd /vibe_coding_workspace/backend && uv sync && uv run uvicorn app:app --port 80 --reload --host 0.0.0.0 &
+        cd /vibe_coding_workspace/backend && python -m pip install -r requirements.txt && python -m uvicorn app:app --port 80 --reload --host 0.0.0.0 &
         cd /vibe_coding_workspace/frontend && npm install && npm run dev -- --port 5173 --host 0.0.0.0 &
         wait
       "
@@ -58,12 +60,13 @@ services:
     image: {sandbox_image}
     volumes:
       - {volume_mount}/vibe_coding_workspace:/vibe_coding_workspace
+    restart: always
     working_dir: /vibe_coding_workspace
     ports:
       - "{deploy_port}:5173"
     command: >
       bash -c "
-        cd /vibe_coding_workspace/backend && uv sync && uv run uvicorn app:app --port 80 --reload --host 0.0.0.0 &
+        cd /vibe_coding_workspace/backend && python -m pip install -r requirements.txt && python -m uvicorn app:app --port 80 --reload --host 0.0.0.0 &
         cd /vibe_coding_workspace/frontend && npm install && npm run dev -- --port 5173 --host 0.0.0.0 &
         wait
       "
@@ -266,8 +269,9 @@ def _write_deploy_compose_file(
     session_dir: Path,
     deploy_port: int,
     sandbox_image: str,
+    deploy_service: str | None = None,
 ) -> None:
-    service_name = f"svc-{session_id}-{_DEPLOY_SERVICE_SUFFIX}"
+    service_name = _resolve_service_name(deploy_service, session_id, "deploy")
     compose_content = _DOCKER_COMPOSE_DEPLOY_TEMPLATE.format(
         service_name=service_name,
         deploy_port=deploy_port,
@@ -276,6 +280,26 @@ def _write_deploy_compose_file(
     )
     compose_path = release_dir / _DEPLOY_COMPOSE_FILE
     compose_path.write_text(compose_content, encoding="utf-8")
+
+
+def _resolve_service_name(
+    service_name: str | None,
+    session_id: str,
+    kind: Literal["debug", "deploy"],
+) -> str:
+    if service_name:
+        return service_name
+    if kind == "debug":
+        return f"{_DEBUG_SERVICE_PREFIX}-{session_id}"
+    return f"{_DEPLOY_SERVICE_PREFIX}-{session_id}"
+
+
+def _compose_debug_service_name(config: VibeCodingConfig) -> str:
+    return _resolve_service_name(config.test_service, config.session_id, "debug")
+
+
+def _compose_deploy_service_name(config: VibeCodingConfig) -> str:
+    return _resolve_service_name(config.deploy_service, config.session_id, "deploy")
 
 
 def _compose_status(session_dir: Path, config: VibeCodingConfig) -> dict[str, Any]:
@@ -287,10 +311,8 @@ def _compose_status(session_dir: Path, config: VibeCodingConfig) -> dict[str, An
             "deploy_running": False,
             "ports": [],
         }
-    test_running, ports = _container_running(config.test_service or f"svc-{config.session_id}")
-    deploy_running = False
-    if config.deploy_service:
-        deploy_running, _ = _container_running(config.deploy_service)
+    test_running, ports = _container_running(_compose_debug_service_name(config))
+    deploy_running, _ = _container_running(_compose_deploy_service_name(config))
     return {
         "running": test_running,
         "test_running": test_running,
@@ -300,7 +322,7 @@ def _compose_status(session_dir: Path, config: VibeCodingConfig) -> dict[str, An
 
 
 def _compose_debug_status(config: VibeCodingConfig) -> dict[str, Any]:
-    test_running, ports = _container_running(config.test_service or f"svc-{config.session_id}")
+    test_running, ports = _container_running(_compose_debug_service_name(config))
     return {
         "running": test_running,
         "test_running": test_running,
@@ -309,9 +331,7 @@ def _compose_debug_status(config: VibeCodingConfig) -> dict[str, Any]:
 
 
 def _compose_deploy_status(config: VibeCodingConfig) -> dict[str, Any]:
-    deploy_running = False
-    if config.deploy_service:
-        deploy_running, _ = _container_running(config.deploy_service)
+    deploy_running, _ = _container_running(_compose_deploy_service_name(config))
     return {
         "deploy_running": deploy_running,
         "deploy_version": config.deploy_version,
@@ -395,13 +415,14 @@ def create_vibe_coding_session(
         raise HTTPException(500, f"拷贝模版失败: {exc}") from exc
 
     store = get_vibe_coding_store()
+    debug_service = f"{_DEBUG_SERVICE_PREFIX}-{session_id}"
     try:
         config = store.create(
             session_id=session_id,
             name=body.name.strip(),
             coding_template=body.coding_template,
             test_port=body.test_port,
-            test_service=f"svc-{session_id}",
+            test_service=debug_service,
         )
     except RuntimeError as exc:
         raise HTTPException(503, str(exc)) from exc
@@ -410,8 +431,7 @@ def create_vibe_coding_session(
     if _settings().volume_prefix != ".":
         volume_prefix = _settings().volume_prefix + "/" + session_id
     compose_content = _DOCKER_COMPOSE_TEMPLATE.format(
-        session_id=session_id,
-        coding_template=body.coding_template,
+        debug_service_name=debug_service,
         test_port=config.test_port,
         volume_prefix=volume_prefix,
         sandbox_image=_settings().sandbox_image,
@@ -479,7 +499,7 @@ def deploy_session_service(
     bump = _normalize_bump(body.bump if body is not None else "patch")
     release_version = _next_deploy_version(config.max_version or config.deploy_version, bump)
     deploy_port = store.get_or_allocate_deploy_port(session_id)
-    deploy_service = config.deploy_service or f"svc-{session_id}-{_DEPLOY_SERVICE_SUFFIX}"
+    deploy_service = _compose_deploy_service_name(config)
     release_dir = _snapshot_to_release(session_dir, session_id, release_version)
     _write_deploy_compose_file(
         release_dir,
@@ -488,6 +508,7 @@ def deploy_session_service(
         session_dir,
         deploy_port,
         _settings().sandbox_image,
+        deploy_service=deploy_service,
     )
     try:
         store.create_deploy_record(
@@ -624,7 +645,7 @@ def start_deploy_service(
     if config is None:
         raise HTTPException(404, "No deploy version exists")
     target_version, release_dir = _resolve_deploy_version_and_dir(session_dir, session_id, config, store, version)
-    deploy_service = config.deploy_service or f"svc-{session_id}-{_DEPLOY_SERVICE_SUFFIX}"
+    deploy_service = _compose_deploy_service_name(config)
     compose_path = release_dir / _DEPLOY_COMPOSE_FILE
     if not compose_path.is_file():
         raise HTTPException(404, "Deploy compose file not found")
