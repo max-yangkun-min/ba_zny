@@ -24,12 +24,22 @@ from pydantic import BaseModel
 from .oauth.models import OAuthUserInfo
 
 JWT_SECRET = os.environ.get("JWT_SECRET", "agent-dev-secret-change-me-32bytes")
+# blade-agent 与 skill-registry / 自身资源校验之间的 OAuth resource audience 契约值。
+# 写死在代码里而不是 env，因为这个值必须在所有相关服务间严格一致，一旦漏配就会让
+# Casdoor 签发的 access_token 的 aud claim 和资源服务器的白名单不匹配，导致 401。
+# 如需覆盖（多环境隔离、私有化等），通过 CASDOOR_RESOURCE_AUDIENCE 环境变量覆盖。
+CASDOOR_RESOURCE_AUDIENCE_DEFAULT = "https://blade-hq.internal/api"
 JWT_ALGORITHM = "HS256"
 JWT_EXPIRY_HOURS = 24 * 7
 
 _CASDOOR_VERIFIER_LOCK = threading.Lock()
 _casdoor_token_verifier: CasdoorTokenVerifier | None = None
 _casdoor_token_verifier_signature: tuple[str, ...] | None = None
+
+
+def casdoor_resource_audience() -> str:
+    value = os.environ.get("CASDOOR_RESOURCE_AUDIENCE", "").strip()
+    return value or CASDOOR_RESOURCE_AUDIENCE_DEFAULT
 
 
 def _is_password_auth_disabled() -> bool:
@@ -41,14 +51,12 @@ def _casdoor_login_config() -> dict[str, str]:
         "CASDOOR_ISSUER_URL": os.environ.get("CASDOOR_ISSUER_URL", "").strip(),
         "CASDOOR_CLIENT_ID": os.environ.get("CASDOOR_CLIENT_ID", "").strip(),
         "CASDOOR_CLIENT_SECRET": os.environ.get("CASDOOR_CLIENT_SECRET", "").strip(),
-        "CASDOOR_RESOURCE_AUDIENCE": os.environ.get("CASDOOR_RESOURCE_AUDIENCE", "").strip(),
     }
 
 
 def _casdoor_verifier_config() -> dict[str, str]:
     return {
         "CASDOOR_ISSUER_URL": os.environ.get("CASDOOR_ISSUER_URL", "").strip(),
-        "CASDOOR_RESOURCE_AUDIENCE": os.environ.get("CASDOOR_RESOURCE_AUDIENCE", "").strip(),
     }
 
 
@@ -714,7 +722,7 @@ def get_casdoor_token_verifier() -> CasdoorTokenVerifier | None:
 
     signature = (
         os.environ.get("CASDOOR_ISSUER_URL", "").strip(),
-        os.environ.get("CASDOOR_RESOURCE_AUDIENCE", "").strip(),
+        casdoor_resource_audience(),
         str(_casdoor_cache_ttl_seconds()),
     )
 

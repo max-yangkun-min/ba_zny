@@ -703,3 +703,32 @@ def test_validate_casdoor_configuration_requires_complete_config(
 
     with pytest.raises(ValueError, match="Casdoor configuration is required"):
         auth_module.validate_casdoor_configuration()
+
+
+def test_casdoor_resource_audience_falls_back_to_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("CASDOOR_RESOURCE_AUDIENCE", raising=False)
+
+    assert auth_module.casdoor_resource_audience() == "https://blade-hq.internal/api"
+
+    monkeypatch.setenv("CASDOOR_RESOURCE_AUDIENCE", "  ")
+
+    assert auth_module.casdoor_resource_audience() == "https://blade-hq.internal/api"
+
+    monkeypatch.setenv("CASDOOR_RESOURCE_AUDIENCE", "https://custom.example/api")
+
+    assert auth_module.casdoor_resource_audience() == "https://custom.example/api"
+
+
+def test_casdoor_login_enabled_without_resource_audience_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CASDOOR_ISSUER_URL", "https://casdoor.example")
+    monkeypatch.setenv("CASDOOR_CLIENT_ID", "client-id")
+    monkeypatch.setenv("CASDOOR_CLIENT_SECRET", "client-secret")
+    monkeypatch.delenv("CASDOOR_RESOURCE_AUDIENCE", raising=False)
+    monkeypatch.delenv("DISABLE_PASSWORD_AUTH", raising=False)
+
+    assert auth_module.casdoor_login_enabled() is True
+    auth_module.validate_casdoor_configuration()

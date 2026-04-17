@@ -9,7 +9,11 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import RedirectResponse
 
-from blade_agent.server.auth import create_token, ensure_casdoor_user
+from blade_agent.server.auth import (
+    casdoor_resource_audience,
+    create_token,
+    ensure_casdoor_user,
+)
 from blade_agent.server.deps import get_user_db
 from blade_agent.server.oauth import oauth
 from blade_agent.server.oauth.consumer.providers import get_registered_providers
@@ -178,7 +182,7 @@ async def authorize(provider: str, request: Request, redirect_uri: str):
         request,
         _callback_url(request, provider),
         state=state,
-        resource=os.environ["CASDOOR_RESOURCE_AUDIENCE"],
+        resource=casdoor_resource_audience(),
     )
 
 
