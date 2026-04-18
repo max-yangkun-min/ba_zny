@@ -93,6 +93,7 @@ class AgentApp(App):
         self._ask_widget: AskUserQuestionWidget | None = None
         self._ask_context: str = ""  # "ask_user" or "plan_exit"
         self._projection_widgets: dict[str, ProjectionTurnWidget] = {}
+        self._compaction_running = False
 
     def compose(self) -> ComposeResult:
         self._chat_view = ChatView()
@@ -505,6 +506,10 @@ class AgentApp(App):
             self._add_notice(f"Current mode: {mode}")
             return
 
+        if cmd == "/compact":
+            self._handle_compact()
+            return
+
         if cmd == "/rewind":
             self._handle_rewind(cmd_args)
             return
@@ -606,6 +611,10 @@ class AgentApp(App):
         self._set_running(True)
         # Capture session_id now to avoid race if user switches session before worker runs
         self._do_rewind(self._session_id, cp["id"], idx)
+
+    def _handle_compact(self) -> None:
+        self._set_running(True)
+        self._do_compact(self._session_id)
 
     def _handle_resume(self, args: str) -> None:
         sessions = self.engine.list_resumable_sessions()
@@ -729,6 +738,23 @@ class AgentApp(App):
             loop.close()
             self.call_from_thread(self._set_running, False)
 
+    @work(thread=True)
+    def _do_compact(self, session_id: str) -> None:
+        loop = asyncio.new_event_loop()
+        try:
+            result = loop.run_until_complete(self.engine.run_manual_compaction(session_id))
+            if isinstance(result, dict):
+                notice = "压缩已禁用" if result.get("status") == "disabled" else str(result.get("message") or result)
+                self.call_from_thread(self._add_notice, notice)
+                return
+            self.call_from_thread(self._rebuild_session_view, branch_tip=result.new_branch_tip)
+            self.call_from_thread(self._sync_session_status)
+        except Exception as exc:
+            self.call_from_thread(self._add_notice, str(exc), "error")
+        finally:
+            loop.close()
+            self.call_from_thread(self._set_running, False)
+
     # ---- Helpers ----
 
     def _ensure_idle(self) -> None:
@@ -741,8 +767,7 @@ class AgentApp(App):
         self._is_running = running
         if self._prompt_input:
             self._prompt_input.set_disabled(running)
-        if self._status_bar:
-            self._status_bar.status = "running..." if running else "idle"
+        self._refresh_status_bar()
         if not running and self._prompt_input:
             self._prompt_input.focus_input()
 
@@ -752,6 +777,7 @@ class AgentApp(App):
             self._status_bar.session_id = self._session_id
             mode = self.engine.get_mode(self._session_id)
             self._status_bar.mode = "plan" if mode == "planning" else "exec"
+        self._refresh_status_bar()
 
     def _clear_projection_view(self) -> None:
         self._projection_widgets.clear()
@@ -760,6 +786,7 @@ class AgentApp(App):
         self._pending_ask_questions = None
         self._pending_pause_context = ""
         self._active_loop = "root"
+        self._compaction_running = False
         self._dismiss_ask_widget()
         if self._chat_view:
             for child in list(self._chat_view.children):
@@ -784,8 +811,22 @@ class AgentApp(App):
             self._chat_view.auto_scroll_to_bottom()
 
     def _upsert_projection_turn(self, projection: TurnProjection) -> None:
-        color = self._loop_colors.get(projection.loop_id)
         widget = self._projection_widgets.get(projection.turn_id)
+        if str(getattr(projection, "kind", "")) == "compaction":
+            if projection.status == "streaming":
+                self._compaction_running = True
+            else:
+                if (
+                    widget is not None
+                    and self._compaction_running
+                    and projection.status == "completed"
+                ):
+                    self._add_notice(
+                        f"已整理 {projection.tokens_before or 0} → {projection.tokens_after or 0} token"
+                    )
+                self._compaction_running = False
+            self._refresh_status_bar()
+        color = self._loop_colors.get(projection.loop_id)
         if widget is None:
             widget = ProjectionTurnWidget(projection, color=color)
             self._projection_widgets[projection.turn_id] = widget
@@ -796,6 +837,14 @@ class AgentApp(App):
         widget.update_projection(projection)
         if self._chat_view:
             self._chat_view.auto_scroll_to_bottom()
+
+    def _refresh_status_bar(self) -> None:
+        if not self._status_bar:
+            return
+        if self._compaction_running:
+            self._status_bar.status = "正在整理对话历史..."
+            return
+        self._status_bar.status = "running..." if self._is_running else "idle"
 
 
 # ---- Single-shot mode (no TUI) ----

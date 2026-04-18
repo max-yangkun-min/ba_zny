@@ -1,5 +1,7 @@
 export { ChatView } from "./ChatView"
 export { ChatInput } from "./ChatInput"
+export { CompactionCard } from "./CompactionCard"
+export { ContextPressureBar } from "./ContextPressureBar"
 export { MessageList } from "./MessageList"
 export { SkillStatusBar } from "./SkillStatusBar"
 export { AssistantTurnBlock } from "./AssistantTurnBlock"

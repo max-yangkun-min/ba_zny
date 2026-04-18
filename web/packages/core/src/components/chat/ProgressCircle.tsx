@@ -19,25 +19,20 @@ const LEVEL_STYLES: Record<
     trackClass: string
   }
 > = {
-  low: {
-    strokeClass: "stroke-emerald-400",
-    textClass: "text-emerald-300",
-    trackClass: "stroke-emerald-500/20",
+  normal: {
+    strokeClass: "stroke-slate-400",
+    textClass: "text-slate-300",
+    trackClass: "stroke-slate-500/20",
   },
-  medium: {
+  warn: {
     strokeClass: "stroke-amber-400",
     textClass: "text-amber-300",
     trackClass: "stroke-amber-500/20",
   },
-  high: {
+  critical: {
     strokeClass: "stroke-rose-400",
     textClass: "text-rose-300",
     trackClass: "stroke-rose-500/20",
-  },
-  unknown: {
-    strokeClass: "stroke-slate-400",
-    textClass: "text-slate-300",
-    trackClass: "stroke-slate-500/20",
   },
 }
 

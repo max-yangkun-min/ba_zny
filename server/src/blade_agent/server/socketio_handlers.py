@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any
 
 import socketio
 
 from blade_agent.host.sessions import ModeId
+from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
 from blade_agent.server.auth import resolve_authenticated_user
 from blade_agent.server.bridge import SocketBridge, shared_viewer_room
 from blade_agent.server.deps import get_background_sessions, get_engine, get_user_db, get_vibe_coding_store
@@ -150,7 +152,9 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             session_id,
             projection_builder=ProjectionBuilder(engine.display_name_for_tool),
             viewer_projection_builder=ProjectionBuilder(engine.display_name_for_tool),
-            is_session_shared=lambda sid: bool((shared_session := engine.get_session(sid)) and shared_session.shared),
+            is_session_shared=lambda sid: bool(
+                (shared_session := engine.get_session(sid)) and shared_session.shared
+            ),
         )
 
         async def _run() -> None:
@@ -214,6 +218,29 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         if task and not task.done():
             engine = get_engine()
             engine.stop(session_id)
+
+    @sio.on("chat:compact")  # type: ignore[misc]
+    async def chat_compact(sid: str, data: dict[str, Any]) -> dict[str, Any] | Any:
+        session_id = data.get("session_id", "")
+        if not isinstance(session_id, str) or not await _require_session_owner(sid, session_id):
+            await sio.emit("system:error", {"message": "Access denied for session"}, to=sid)
+            return {"status": "error", "message": "Access denied for session"}
+        engine = get_engine()
+        bridge = SocketBridge(
+            sio,
+            session_id,
+            projection_builder=ProjectionBuilder(engine.display_name_for_tool),
+            viewer_projection_builder=ProjectionBuilder(engine.display_name_for_tool),
+            is_session_shared=lambda sid: bool((shared_session := engine.get_session(sid)) and shared_session.shared),
+        )
+        try:
+            result = await engine.run_manual_compaction(session_id, event_handler=bridge)
+            # is_dataclass narrow 到 instance|type，asdict 只接受 instance
+            if is_dataclass(result) and not isinstance(result, type):
+                return asdict(result)
+            return result
+        except ManualCompactionConflictError as exc:
+            return {"status": "error", "message": str(exc), "code": exc.status_code}
 
     @sio.on("vibe:logs:start")  # type: ignore[misc]
     async def vibe_logs_start(sid: str, data: dict[str, Any]) -> None:

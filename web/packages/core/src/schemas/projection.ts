@@ -44,6 +44,7 @@ export interface TurnProjection {
   sequence: number
   turn_id: string
   loop_id: string
+  kind?: "message" | "compaction"
   role: "user" | "assistant" | "system"
   status: "streaming" | "completed" | "paused" | "failed" | "interrupted"
   blocks: ContentBlock[]
@@ -54,6 +55,16 @@ export interface TurnProjection {
   started_at?: string | null
   context_window?: number
   memory_refs?: MemoryRef[] | null
+  compaction_id?: string | null
+  summary_preview?: string | null
+  summary_full?: string | null
+  archived_count?: number | null
+  tokens_before?: number | null
+  tokens_after?: number | null
+  saved_ratio?: number | null
+  trigger?: "auto" | "manual" | "forced_retry" | null
+  failure_reason?: string | null
+  fallback_applied?: boolean | null
 }
 
 export interface PatchEnvelope {

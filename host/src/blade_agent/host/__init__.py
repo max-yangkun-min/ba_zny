@@ -1,61 +1,56 @@
 """Host-layer implementations for Blade Agent."""
 
-from .engine import Engine
-from .execution import LocalExecutionRuntime, SessionExecutionRuntime
-from .llm import EngineConfig, LLMProfile, OpenAICompatLLMClient
-from .memory import MemoryStore
-from .orchestrator import (
-    ChatOrchestrator,
-    ChatRequest,
-    ChatResult,
-    PromptBuildResult,
-    PromptBuilder,
-)
-from .projections import ContentBlock, PatchEnvelope, ProjectionBuilder, ToolCallProjection, TurnProjection
-from .sessions import (
-    ContextBuilder,
-    JsonlHistoryStore,
-    MODES,
-    TEMPLATES,
-    ModeId,
-    ModeManager,
-    ModeSpec,
-    SessionConfig,
-    SessionIndex,
-    SessionManager,
-    TemplateId,
-)
-from .skills import SkillMeta, SkillRegistry
+from __future__ import annotations
 
-__all__ = [
-    "ChatOrchestrator",
-    "ChatRequest",
-    "ChatResult",
-    "ContextBuilder",
-    "ContentBlock",
-    "Engine",
-    "EngineConfig",
-    "JsonlHistoryStore",
-    "LLMProfile",
-    "LocalExecutionRuntime",
-    "MODES",
-    "ModeId",
-    "MemoryStore",
-    "ModeManager",
-    "ModeSpec",
-    "OpenAICompatLLMClient",
-    "PatchEnvelope",
-    "ProjectionBuilder",
-    "PromptBuildResult",
-    "PromptBuilder",
-    "SessionExecutionRuntime",
-    "SessionConfig",
-    "SessionIndex",
-    "SessionManager",
-    "SkillMeta",
-    "SkillRegistry",
-    "TEMPLATES",
-    "TemplateId",
-    "ToolCallProjection",
-    "TurnProjection",
-]
+from importlib import import_module
+
+_EXPORTS = {
+    "ChatOrchestrator": (".orchestrator", "ChatOrchestrator"),
+    "ChatRequest": (".orchestrator", "ChatRequest"),
+    "ChatResult": (".orchestrator", "ChatResult"),
+    "ContextBuilder": (".sessions", "ContextBuilder"),
+    "ContextLengthExceeded": (".llm", "ContextLengthExceeded"),
+    "ContentBlock": (".projections", "ContentBlock"),
+    "Engine": (".engine", "Engine"),
+    "EngineConfig": (".llm", "EngineConfig"),
+    "JsonlHistoryStore": (".sessions", "JsonlHistoryStore"),
+    "LLMError": (".llm", "LLMError"),
+    "LLMProfile": (".llm", "LLMProfile"),
+    "LocalExecutionRuntime": (".execution", "LocalExecutionRuntime"),
+    "MODES": (".sessions", "MODES"),
+    "MemoryStore": (".memory", "MemoryStore"),
+    "ModeId": (".sessions", "ModeId"),
+    "ModeManager": (".sessions", "ModeManager"),
+    "ModeSpec": (".sessions", "ModeSpec"),
+    "OpenAICompatLLMClient": (".llm", "OpenAICompatLLMClient"),
+    "PatchEnvelope": (".projections", "PatchEnvelope"),
+    "ProjectionBuilder": (".projections", "ProjectionBuilder"),
+    "PromptBuildResult": (".orchestrator", "PromptBuildResult"),
+    "PromptBuilder": (".orchestrator", "PromptBuilder"),
+    "SessionConfig": (".sessions", "SessionConfig"),
+    "SessionExecutionRuntime": (".execution", "SessionExecutionRuntime"),
+    "SessionIndex": (".sessions", "SessionIndex"),
+    "SessionManager": (".sessions", "SessionManager"),
+    "SkillMeta": (".skills", "SkillMeta"),
+    "SkillRegistry": (".skills", "SkillRegistry"),
+    "TEMPLATES": (".sessions", "TEMPLATES"),
+    "TemplateId": (".sessions", "TemplateId"),
+    "ToolCallProjection": (".projections", "ToolCallProjection"),
+    "TurnProjection": (".projections", "TurnProjection"),
+}
+
+__all__ = sorted(_EXPORTS)
+
+
+def __getattr__(name: str):
+    if name not in _EXPORTS:
+        raise AttributeError(name)
+    module_name, attr_name = _EXPORTS[name]
+    module = import_module(module_name, __name__)
+    value = getattr(module, attr_name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))

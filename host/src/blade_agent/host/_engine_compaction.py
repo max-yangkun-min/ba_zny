@@ -1,0 +1,70 @@
+from __future__ import annotations
+
+import logging
+import shutil
+from pathlib import Path
+from typing import Any
+
+from blade_agent.core.events import EventHandler
+from blade_agent.core.runtime.types import LLMRequestConfig
+from blade_agent.core.protocols.llm import LLMClient as LLMClientProtocol
+
+from .llm import LLMProfile
+from .sessions import SessionManager
+from .sessions.compaction import CompactionConfig, Compactor
+from .sessions.compaction.archive import Archiver
+from .sessions.compaction.summarizer import Summarizer
+
+logger = logging.getLogger(__name__)
+
+_DEFAULT_COMPACTION_CONTEXT_WINDOW = 128_000
+
+
+def cleanup_orphan_archive_tmp_dirs(sessions_root: Path) -> None:
+    for path in sessions_root.glob("*/archive/.tmp-*"):
+        try:
+            shutil.rmtree(path)
+        except FileNotFoundError:
+            logger.debug("archive 临时目录已不存在，跳过清理: %s", path)
+        except PermissionError:
+            logger.warning("archive 临时目录无权限删除，跳过清理: %s", path, exc_info=True)
+        except Exception:
+            logger.warning("archive 临时目录清理失败，跳过: %s", path, exc_info=True)
+
+
+def build_compactor_factory(
+    *,
+    session_manager: SessionManager,
+    llm: LLMClientProtocol,
+    profile: LLMProfile,
+    compaction_ratio: float,
+    event_handler: EventHandler | None,
+) -> Any:
+    compaction_window = (
+        profile.context_window
+        if profile.context_window > 0
+        else _DEFAULT_COMPACTION_CONTEXT_WINDOW
+    )
+    config = CompactionConfig(
+        ratio=compaction_ratio,
+        context_window=compaction_window,
+    )
+
+    def _build_compactor(session_id: str) -> Compactor:
+        return Compactor(
+            history_store=session_manager.history_store(session_id),
+            context_builder=session_manager.context_builder(session_id),
+            archiver=Archiver(session_manager.session_dir(session_id)),
+            summarizer=Summarizer(
+                llm,
+                llm_config=LLMRequestConfig(
+                    model=profile.model,
+                    enable_thinking=False,
+                    context_window=compaction_window,
+                ),
+            ),
+            config=config,
+            event_handler=event_handler,
+        )
+
+    return _build_compactor

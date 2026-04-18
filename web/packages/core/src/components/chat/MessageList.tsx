@@ -15,6 +15,7 @@ import { PlanSummaryCard } from "../plan/PlanSummaryCard"
 import { extractLatestPlanMessages } from "../plan/extract-plan-messages"
 import type { AskUserAnswerData } from "./AskUserQuestionBlock"
 import { AssistantTurnBlock } from "./AssistantTurnBlock"
+import { CompactionCard } from "./CompactionCard"
 import { StickyStatusBar } from "./StickyStatusBar"
 import { TurnNavRail, type TurnNavItem } from "./TurnNavRail"
 import {
@@ -37,6 +38,7 @@ type AssistantTurnRenderBlock = {
 type RenderBlock =
   | { type: "message"; message: ChatMessage; key: string }
   | AssistantTurnRenderBlock
+  | { type: "compaction"; message: ChatMessage; key: string }
   | { type: "planning_divider"; kind: "planning_enter" | "planning_exit"; key: string }
 
 function parseModeChange(message: ChatMessage): { from: string; to: string } | null {
@@ -132,6 +134,7 @@ export function MessageList({
       if (loopName !== "root") return false
       if (agentLoopNameSet.has(loopName)) return false
       if (isHiddenInternalMessage(message)) return false
+      if (message.kind === "compaction") return true
       return message.role !== "tool" || getPlanningDividerKind(message) !== null
     })
 
@@ -166,6 +169,16 @@ export function MessageList({
           type: "planning_divider",
           kind: dividerKind,
           key: message.entry_id ?? `${dividerKind}-${blocks.length}`,
+        })
+        continue
+      }
+
+      if (message.kind === "compaction") {
+        flushAssistant()
+        blocks.push({
+          type: "compaction",
+          message,
+          key: message.entry_id ?? `compaction-${blocks.length}`,
         })
         continue
       }
@@ -443,6 +456,18 @@ function MessageListContent({
                       onConfirmPlan={onConfirmPlan}
                     />
                   ) : null}
+                </div>
+              )
+            }
+
+            if (block.type === "compaction") {
+              return (
+                <div key={block.key} className="msg-animate">
+                  <CompactionCard
+                    sessionId={sessionId}
+                    compaction={block.message.compaction}
+                    status={block.message.status}
+                  />
                 </div>
               )
             }

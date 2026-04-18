@@ -1,7 +1,7 @@
 """Projection builders and UI-facing turn models."""
 
 from .builder import ProjectionBuilder
-from .types import ContentBlock, MemoryRef, PatchEnvelope, ToolCallProjection, TurnProjection
+from .types import ContentBlock, MemoryRef, PatchEnvelope, ToolCallProjection, TurnKind, TurnProjection
 
 __all__ = [
     "ContentBlock",
@@ -9,5 +9,6 @@ __all__ = [
     "PatchEnvelope",
     "ProjectionBuilder",
     "ToolCallProjection",
+    "TurnKind",
     "TurnProjection",
 ]

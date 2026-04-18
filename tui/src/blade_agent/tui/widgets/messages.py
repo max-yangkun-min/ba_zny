@@ -221,6 +221,8 @@ class ProjectionTurnWidget(Markdown):
 
     def _render_projection(self) -> str:
         projection = self._projection
+        if str(getattr(projection, "kind", "")) == "compaction":
+            return _render_compaction(projection)
         if projection.role == "user":
             text = "\n\n".join(_content_to_text(block.content) for block in projection.blocks)
             return f"> {text}".strip()
@@ -286,6 +288,22 @@ def _content_to_text(content: object) -> str:
     if isinstance(content, dict):
         return json.dumps(content, ensure_ascii=False, indent=2)
     return str(content)
+
+
+def _render_compaction(projection: TurnProjection) -> str:
+    compaction_id = (projection.compaction_id or "")[:6] or "------"
+    before = projection.tokens_before or 0
+    after = projection.tokens_after or 0
+    if projection.status == "streaming":
+        return f"[整理中 #{compaction_id}] 正在整理对话历史… 当前约 {before} token"
+    if projection.status == "interrupted":
+        return f"[整理已取消 #{compaction_id}]"
+    if projection.status == "failed":
+        reason = projection.failure_reason or "未知原因"
+        if projection.fallback_applied:
+            return f"[整理失败 #{compaction_id}] {reason}（已使用备用方案）"
+        return f"[整理失败 #{compaction_id}] {reason}"
+    return f"[已整理 #{compaction_id}] {before} → {after} token"
 
 
 def _render_mode_change(content: object) -> str:

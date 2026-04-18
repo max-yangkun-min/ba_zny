@@ -204,7 +204,7 @@ class JsonlHistoryStore(HistoryStore):
         if position == "before":
             target = entry.get("parent_id")
         elif position == "turn_end":
-            target = self._deepest_descendant(checkpoint_id)
+            target = self._turn_end_target(checkpoint_id)
         else:
             raise ValueError(f"Invalid position: {position}")
 
@@ -407,15 +407,66 @@ class JsonlHistoryStore(HistoryStore):
             current = parent_id if isinstance(parent_id, str) else None
         return None
 
-    def _deepest_descendant(self, checkpoint_id: str) -> str:
+    def _turn_end_target(self, checkpoint_id: str) -> str:
+        children_map = self._children_map()
+        current = checkpoint_id
+
+        while True:
+            next_child = self._next_turn_child(current, children_map)
+            if next_child is None:
+                return current
+            next_entry = self._by_id.get(next_child)
+            if self._is_user_message_entry(next_entry):
+                return current
+            current = next_child
+
+    def _children_map(self) -> dict[str, list[str]]:
         children_map: dict[str, list[str]] = {}
         for entry in self._by_id.values():
             parent_id = entry.get("parent_id")
             entry_id = entry.get("id")
             if isinstance(parent_id, str) and isinstance(entry_id, str):
                 children_map.setdefault(parent_id, []).append(entry_id)
+        return children_map
 
-        current = checkpoint_id
-        while current in children_map:
-            current = children_map[current][-1]
-        return current
+    def _next_turn_child(
+        self,
+        entry_id: str,
+        children_map: dict[str, list[str]],
+    ) -> str | None:
+        children = children_map.get(entry_id, [])
+        if not children:
+            return None
+        if self._active_branch == entry_id:
+            return None
+        if isinstance(self._active_branch, str):
+            for child_id in children:
+                if self._is_ancestor(child_id, self._active_branch):
+                    return child_id
+        if len(children) == 1:
+            return children[0]
+        return None
+
+    def _is_ancestor(self, ancestor_id: str, descendant_id: str) -> bool:
+        current = descendant_id
+        visited: set[str] = set()
+        while current and current not in visited:
+            if current == ancestor_id:
+                return True
+            visited.add(current)
+            parent_id = self._by_id.get(current, {}).get("parent_id")
+            current = parent_id if isinstance(parent_id, str) else ""
+        return False
+
+    def _is_user_message_entry(self, entry: dict[str, Any] | None) -> bool:
+        """
+        turn 边界判断：下一个 user role 消息（kind=message 或 compaction）到来即视为新 turn 起点。
+        compaction 条目是一条结构化的"压缩边界"消息，它 role=user 且代表整段历史的压缩点，
+        turn_end rewind 不得穿越它。
+        """
+        if not isinstance(entry, dict):
+            return False
+        if entry.get("kind") not in {"message", "compaction"}:
+            return False
+        message = entry.get("message", {})
+        return isinstance(message, dict) and message.get("role") == "user"

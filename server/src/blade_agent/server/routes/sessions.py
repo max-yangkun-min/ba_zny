@@ -19,6 +19,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
+from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
 from blade_agent.host.sessions import SessionInfo, TemplateId
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.deps import (
@@ -438,27 +439,33 @@ def get_session_messages(session_id: str, user_id: str = Depends(get_current_use
     _get_readable_session(engine, session_id, user_id)
     return engine.get_messages(session_id)
 
-
+@router.get("/{session_id}/context-stats")
+def get_session_context_stats(session_id: str, user_id: str = Depends(get_current_user_id)):
+    engine = get_engine()
+    _get_readable_session(engine, session_id, user_id)
+    return engine.get_context_stats(session_id)
 @router.get("/{session_id}/checkpoints")
 def list_checkpoints(session_id: str, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
     _get_owned_session(engine, session_id, user_id)
     return engine.list_checkpoints(session_id)
-
-
 @router.post("/{session_id}/rewind")
-async def rewind(
-    session_id: str, body: RewindRequest, user_id: str = Depends(get_current_user_id)
-):
+async def rewind(session_id: str, body: RewindRequest, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
     _get_owned_session(engine, session_id, user_id)
     return await engine.rewind(session_id, body.checkpoint_id)
 
+@router.post("/{session_id}/compact")
+async def compact_session(session_id: str, user_id: str = Depends(get_current_user_id)):
+    engine = get_engine()
+    _get_owned_session(engine, session_id, user_id)
+    try:
+        return await engine.run_manual_compaction(session_id)
+    except ManualCompactionConflictError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
 
 @router.post("/{session_id}/checkout")
-async def checkout(
-    session_id: str, body: CheckoutRequest, user_id: str = Depends(get_current_user_id)
-):
+async def checkout(session_id: str, body: CheckoutRequest, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
     _get_owned_session(engine, session_id, user_id)
     try:
@@ -466,18 +473,14 @@ async def checkout(
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
-
 @router.post("/{session_id}/switch-branch")
-async def switch_branch(
-    session_id: str, body: RewindRequest, user_id: str = Depends(get_current_user_id)
-):
+async def switch_branch(session_id: str, body: RewindRequest, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
     _get_owned_session(engine, session_id, user_id)
     try:
         return await engine.switch_branch(session_id, body.checkpoint_id)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-
 
 @router.get("/{session_id}/tasks")
 def get_tasks(session_id: str, user_id: str = Depends(get_current_user_id)):

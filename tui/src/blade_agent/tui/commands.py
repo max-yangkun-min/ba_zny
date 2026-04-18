@@ -13,6 +13,7 @@ COMMAND_META: list[tuple[str, str]] = [
     ("/new", "Create a new session"),
     ("/session", "Show current session ID"),
     ("/switch", "Switch to a different session"),
+    ("/compact", "Compact the current conversation"),
     ("/rewind", "Go back to before a user message checkpoint"),
     ("/resume", "Resume a previous session"),
     ("/list", "List all sessions"),

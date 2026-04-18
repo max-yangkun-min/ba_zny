@@ -1,7 +1,8 @@
-import { useSessionStore, type MessageContent } from "@agent/core"
+import { getSocket, useChatStore, useSessionStore, type MessageContent } from "@agent/core"
 import { ChatView } from "@agent/core/chat"
-import { MessageSquare } from "lucide-react"
+import { Loader2, MessageSquare, Scissors } from "lucide-react"
 import type { ReactNode } from "react"
+import { toast } from "sonner"
 
 interface CenterPanelProps {
   renderAttachments?: () => ReactNode
@@ -13,6 +14,13 @@ export function CenterPanel({
   onBeforeSend,
 }: CenterPanelProps = {}) {
   const activeSessionId = useSessionStore((s) => s.activeSessionId)
+  const sessions = useSessionStore((s) => s.sessions)
+  const activeCompaction = useChatStore((s) =>
+    activeSessionId ? (s.activeCompactions[activeSessionId] ?? null) : null,
+  )
+  const isStreaming = useChatStore((s) =>
+    activeSessionId ? (s.isStreaming[activeSessionId] ?? false) : false,
+  )
 
   if (!activeSessionId) {
     return (
@@ -30,8 +38,47 @@ export function CenterPanel({
     )
   }
 
+  const activeSession = sessions.find((session) => session.id === activeSessionId) ?? null
+  const isViewer = activeSession?.viewer_role === "viewer"
+
+  const handleCompact = async () => {
+    try {
+      const result = await getSocket().compact(activeSessionId)
+      if (result.status === "disabled") {
+        toast.error("压缩已禁用")
+        return
+      }
+      if (result.status === "error" && result.code === 409) {
+        toast.error("会话正在对话中/已有压缩任务")
+        return
+      }
+      if (result.status === "error") {
+        toast.error(String(result.message || "整理失败"))
+      }
+    } catch (error) {
+      toast.error((error as Error).message || "整理失败")
+    }
+  }
+
   return (
     <div className="flex h-full flex-col">
+      {!isViewer ? (
+        <div className="flex items-center justify-end border-b border-[hsl(var(--border))] px-5 py-2">
+          <button
+            type="button"
+            onClick={() => void handleCompact()}
+            disabled={Boolean(activeCompaction) || isStreaming}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 text-xs text-[hsl(var(--foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:bg-[hsl(var(--accent))] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {activeCompaction || isStreaming ? (
+              <Loader2 size={13} className="animate-spin" />
+            ) : (
+              <Scissors size={13} />
+            )}
+            <span>{activeCompaction ? "整理中…" : isStreaming ? "对话中…" : "整理对话"}</span>
+          </button>
+        </div>
+      ) : null}
       <ChatView
         sessionId={activeSessionId}
         renderAttachments={renderAttachments}

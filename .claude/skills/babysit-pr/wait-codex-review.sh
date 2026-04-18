@@ -3,29 +3,68 @@
 #
 # Usage: wait-codex-review.sh <owner/repo> <pr_number>
 #
+# Stop conditions (either one → exit 1 "review passed"):
+#   A. Codex left a 👍 reaction on the PR body
+#   B. All Codex review threads are resolved AND Codex is not currently reviewing
+#      (no 👀 reaction). Requires Codex to have commented at least once — an empty
+#      PR with no icon means Codex hasn't woken up yet; keep waiting.
+#
 # Exit codes:
-#   0 — Unreplied Codex comments exist (stdout: JSON array of comment IDs)
-#   1 — Review passed (no issues, Codex not reviewing)
+#   0 — Unresolved Codex review thread(s) exist (stdout: JSON array of comment IDs)
+#   1 — Review passed (condition A or B above)
 #   2 — Timeout (max wait exceeded)
 #   3 — CI check failure (stdout: JSON array of failed check names)
 #   4 — Merge conflict detected
-#   5 — Unreplied review comments from other reviewers (stdout: JSON array of comment IDs)
+#   5 — Unresolved review thread(s) from other reviewers (stdout: JSON array of comment IDs)
+#
+# Notes:
+#   - "Unresolved" uses GitHub's native `reviewThread.isResolved` flag.
+#   - "Codex reviewed" = any Codex review thread exists on this PR (resolved or not).
 
 set -uo pipefail
 
 REPO="${1:?Usage: wait-codex-review.sh <owner/repo> <pr_number>}"
 PR="${2:?Usage: wait-codex-review.sh <owner/repo> <pr_number>}"
 
+OWNER="${REPO%/*}"
+NAME="${REPO#*/}"
+
 POLL_INTERVAL=60    # seconds between polls
 MAX_POLLS=60        # max polls (~60 min)
-STABLE_THRESHOLD=3  # consecutive "clear" polls before declaring passed
-CODEX_BOT="chatgpt-codex-connector[bot]"
+CODEX_BOT="chatgpt-codex-connector"
 
 poll_count=0
-stable_count=0
-seen_review_signal=false  # Only declare pass after observing a review lifecycle signal
 
 echo "[babysit] Watching PR #${PR} on ${REPO}"
+
+# Single GraphQL call returns both the unresolved thread ids (split by author)
+# and a boolean "has_codex_review" indicating Codex has touched this PR at all.
+fetch_review_state() {
+    gh api graphql \
+        -f query='
+          query($owner: String!, $repo: String!, $pr: Int!) {
+            repository(owner: $owner, name: $repo) {
+              pullRequest(number: $pr) {
+                reviewThreads(first: 100) {
+                  nodes {
+                    isResolved
+                    comments(first: 1) {
+                      nodes { databaseId author { login } }
+                    }
+                  }
+                }
+              }
+            }
+          }' \
+        -f owner="$OWNER" -f repo="$NAME" -F pr="$PR" \
+        | jq --arg bot "$CODEX_BOT" '
+            .data.repository.pullRequest.reviewThreads.nodes as $threads
+            | {
+                has_codex_review: ([$threads[] | select(.comments.nodes[0].author.login == $bot)] | length > 0),
+                codex: [ $threads[] | select(.isResolved == false and .comments.nodes[0].author.login == $bot) | .comments.nodes[0].databaseId ],
+                others: [ $threads[] | select(.isResolved == false and .comments.nodes[0].author.login != $bot) | .comments.nodes[0].databaseId ]
+              }'
+}
 
 while (( poll_count < MAX_POLLS )); do
     (( poll_count++ ))
@@ -43,7 +82,6 @@ while (( poll_count < MAX_POLLS )); do
         exit 3
     fi
 
-    # --- Check 1b: CI still pending (don't declare pass while checks run) ---
     pending_checks=$(gh pr checks "$PR" --repo "$REPO" --json name,state \
         --jq '[.[] | select(.state == "PENDING" or .state == "QUEUED" or .state == "IN_PROGRESS")] | length' 2>&1) || {
         echo "[babysit] WARNING: Failed to fetch pending checks: $pending_checks" >&2
@@ -67,87 +105,69 @@ while (( poll_count < MAX_POLLS )); do
         exit 4
     fi
 
-    # --- Check 3: Codex 👀 reaction (still reviewing) ---
-    eyes=$(gh api "repos/${REPO}/issues/${PR}/reactions" \
-        --jq "[.[] | select(.user.login == \"${CODEX_BOT}\" and .content == \"eyes\")] | length" 2>&1) || {
-        echo "[babysit] WARNING: Failed to fetch reactions: $eyes" >&2
-        eyes=0
+    # --- Check 3: Unresolved review threads + codex history (single GraphQL call) ---
+    state=$(fetch_review_state 2>&1) || {
+        echo "[babysit] WARNING: Failed to fetch review threads: $state" >&2
+        state='{"has_codex_review":false,"codex":[],"others":[]}'
     }
 
-    if (( eyes > 0 )); then
+    has_codex_review=$(echo "$state" | jq -r '.has_codex_review // false')
+    codex_unresolved=$(echo "$state" | jq -c '.codex // []')
+    others_unresolved=$(echo "$state" | jq -c '.others // []')
+
+    if [ "$codex_unresolved" != "[]" ] && [ -n "$codex_unresolved" ]; then
+        echo "[babysit] Unresolved Codex review thread(s) found."
+        echo "$codex_unresolved"
+        exit 0
+    fi
+
+    if [ "$others_unresolved" != "[]" ] && [ -n "$others_unresolved" ]; then
+        echo "[babysit] Unresolved review thread(s) from other reviewers found."
+        echo "$others_unresolved"
+        exit 5
+    fi
+
+    # --- Check 4: Codex reactions on PR body (👀 reviewing, 👍 approved) ---
+    reactions=$(gh api "repos/${REPO}/issues/${PR}/reactions" \
+        --jq "[.[] | select(.user.login == \"${CODEX_BOT}[bot]\") | .content]" 2>&1) || {
+        echo "[babysit] WARNING: Failed to fetch reactions: $reactions" >&2
+        reactions="[]"
+    }
+
+    has_eyes=$(echo "$reactions" | jq 'contains(["eyes"])')
+    has_thumbsup=$(echo "$reactions" | jq 'contains(["+1"])')
+
+    if [ "$has_eyes" = "true" ]; then
         echo "[babysit] (${poll_count}/${MAX_POLLS}) Codex is reviewing (👀)..."
-        seen_review_signal=true
-        stable_count=0
         sleep "$POLL_INTERVAL"
         continue
     fi
 
-    # --- Check 4: Unreplied Codex comments ---
-    # Use --slurp to aggregate all paginated pages into a single array before filtering
-    unreplied_codex=$(gh api --paginate "repos/${REPO}/pulls/${PR}/comments" --jq '.' | jq -s '
-        flatten |
-        ( [.[] | select(.user.login == "chatgpt-codex-connector[bot]" and .in_reply_to_id == null) | .id] ) as $codex_ids |
-        ( [.[] | select(.in_reply_to_id != null) | .in_reply_to_id] | unique ) as $replied_ids |
-        [ $codex_ids[] | select( . as $id | $replied_ids | index($id) | not ) ]
-    ' 2>&1) || {
-        echo "[babysit] WARNING: Failed to fetch comments: $unreplied_codex" >&2
-        unreplied_codex="[]"
-    }
-
-    if [ "$unreplied_codex" != "[]" ] && [ -n "$unreplied_codex" ]; then
-        echo "[babysit] Unreplied Codex comment(s) found."
-        echo "$unreplied_codex"
-        seen_review_signal=true
-        exit 0
-    fi
-
-    # --- Check 5: Unreplied review comments from other reviewers ---
-    # Only check top-level comments (in_reply_to_id == null) to avoid treating replies as unreplied items
-    unreplied_others=$(gh api --paginate "repos/${REPO}/pulls/${PR}/comments" --jq '.' | jq -s '
-        flatten |
-        ( [.[] | select(.user.login != "chatgpt-codex-connector[bot]" and .in_reply_to_id == null) | .id] ) as $other_ids |
-        ( [.[] | select(.in_reply_to_id != null) | .in_reply_to_id] | unique ) as $replied_ids |
-        [ $other_ids[] | select( . as $id | $replied_ids | index($id) | not ) ]
-    ' 2>&1) || {
-        echo "[babysit] WARNING: Failed to fetch other comments: $unreplied_others" >&2
-        unreplied_others="[]"
-    }
-
-    if [ "$unreplied_others" != "[]" ] && [ -n "$unreplied_others" ]; then
-        echo "[babysit] Unreplied review comment(s) from other reviewers found."
-        echo "$unreplied_others"
-        exit 5
-    fi
-
-    # --- Check 6: Explicit approval (👍 reaction) ---
-    thumbsup=$(gh api "repos/${REPO}/issues/${PR}/reactions" \
-        --jq "[.[] | select(.user.login == \"${CODEX_BOT}\" and .content == \"+1\")] | length" 2>&1) || {
-        echo "[babysit] WARNING: Failed to fetch reactions: $thumbsup" >&2
-        thumbsup=0
-    }
-
-    if (( thumbsup > 0 )); then
-        seen_review_signal=true
+    # --- Stop condition A: Codex 👍 approval ---
+    if [ "$has_thumbsup" = "true" ]; then
         if [ "$ci_pending" = true ]; then
-            echo "[babysit] Codex approved (👍) but CI still pending, waiting for CI..."
-        else
-            echo "[babysit] Codex approved (👍). Review complete."
-            exit 1
+            echo "[babysit] (${poll_count}/${MAX_POLLS}) Codex approved (👍) but CI pending, waiting..."
+            sleep "$POLL_INTERVAL"
+            continue
         fi
+        echo "[babysit] Codex approved (👍). Review complete."
+        exit 1
     fi
 
-    # --- No issues found, increment stability ---
-    # Only declare pass after: 1) observing a review lifecycle signal, and 2) CI is not pending
-    if [ "$seen_review_signal" = true ] && [ "$ci_pending" = false ]; then
-        (( stable_count++ ))
-        if (( stable_count >= STABLE_THRESHOLD )); then
-            echo "[babysit] Clear for ${STABLE_THRESHOLD} consecutive checks after review. Review complete."
-            exit 1
+    # --- Stop condition B: Codex has reviewed + all resolved + no 👀 ---
+    if [ "$has_codex_review" = "true" ]; then
+        if [ "$ci_pending" = true ]; then
+            echo "[babysit] (${poll_count}/${MAX_POLLS}) All Codex threads resolved but CI pending, waiting..."
+            sleep "$POLL_INTERVAL"
+            continue
         fi
-        echo "[babysit] (${poll_count}/${MAX_POLLS}) Post-review quiet (stable ${stable_count}/${STABLE_THRESHOLD})..."
-    elif [ "$ci_pending" = true ]; then
-        stable_count=0
-        echo "[babysit] (${poll_count}/${MAX_POLLS}) CI checks still pending, waiting..."
+        echo "[babysit] All Codex review threads resolved, no 👀. Review complete."
+        exit 1
+    fi
+
+    # --- No Codex signal yet: either not woken up, or very early ---
+    if [ "$ci_pending" = true ]; then
+        echo "[babysit] (${poll_count}/${MAX_POLLS}) CI pending, waiting for CI and Codex..."
     else
         echo "[babysit] (${poll_count}/${MAX_POLLS}) Waiting for Codex review to start..."
     fi

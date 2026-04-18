@@ -10,7 +10,7 @@ import re
 import time
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +23,7 @@ from blade_agent.core.runtime.types import LLMRequestConfig, ToolCallContext
 from blade_agent.core.tracing import TracingLLMClient, build_trace_headers
 
 from .._tool_bridge_meta import extract_tool_bridge_payload
-from ..llm import OpenAICompatLLMClient
+from ..llm import ContextLengthExceeded, OpenAICompatLLMClient
 from .._tool_ui_meta import extract_tool_ui_payload
 from ..memory import InjectionResult, MemoryInjectionCoordinator, MemoryStore, detect_latest_skill_for_injection
 from ..sessions import (
@@ -39,6 +39,14 @@ from ..sessions import (
 from ..sessions.modes import ToolFilter
 from ..skills import SkillRegistry
 from ..tool_host import ToolRegistry
+from .chat_compaction import (
+    CompactionTaskState,
+    cancel_compaction_task,
+    maybe_run_auto_compaction,
+    rebuild_retry_history,
+    run_forced_retry_compaction,
+    run_manual_compaction,
+)
 from .plan_progress import PlanProgressTracker
 from .prompt import DEFAULT_BASE_PROMPT, PromptBuildResult, PromptBuilder
 
@@ -56,8 +64,6 @@ _IMAGE_ATTACHMENT_EXTENSIONS = {
     ".bmp",
 }
 _IMAGE_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024
-
-
 def _sanitize_tool_ui_in_place(entry: dict[str, Any]) -> dict[str, Any] | None:
     """If `entry` is a raw tool message carrying `_meta.ui`, sanitize its
     content in place and return the extracted ui payload; otherwise return None.
@@ -80,8 +86,6 @@ def _sanitize_tool_ui_in_place(entry: dict[str, Any]) -> dict[str, Any] | None:
         return None
     entry["content"] = sanitized
     return ui
-
-
 def _sanitize_tool_bridge_in_place(entry: dict[str, Any]) -> list[dict[str, Any]] | None:
     if entry.get("kind") is not None:
         return None
@@ -95,8 +99,6 @@ def _sanitize_tool_bridge_in_place(entry: dict[str, Any]) -> list[dict[str, Any]
         return None
     entry["content"] = sanitized
     return bridges
-
-
 def _emit_and_persist_tool_ui(
     entry: dict[str, Any],
     ui: dict[str, Any],
@@ -125,8 +127,6 @@ def _emit_and_persist_tool_ui(
             tool_call_id=tool_call_id,
             ui=ui,
         )
-
-
 def _emit_and_persist_tool_bridge(
     entry: dict[str, Any],
     bridges: list[dict[str, Any]],
@@ -153,8 +153,6 @@ def _emit_and_persist_tool_bridge(
         )
         if event_handler is not None:
             emit(event_handler, "loop:tool_bridge", session_id, loop_name="root", **bridge_entry)
-
-
 def _persist_runtime_entry(
     history_store: Any,
     entry: dict[str, Any],
@@ -176,8 +174,6 @@ def _persist_runtime_entry(
     )
     current_branch_tip_ref[0] = entry_id
     return entry_id
-
-
 def _build_image_attachment_parts(
     text: str,
     session_dir: Path,
@@ -215,8 +211,6 @@ def _build_image_attachment_parts(
         )
         seen_paths.add(relative_path)
     return image_parts
-
-
 def _inject_image_attachments(message: Any, session_dir: Path) -> Any:
     if isinstance(message, str):
         image_parts = _build_image_attachment_parts(message, session_dir, set())
@@ -318,6 +312,8 @@ class ChatOrchestrator:
         set_plan_tracker: Callable[[str, Any | None], None] | None = None,
         tracing_provider: TracingProvider | None = None,
         sandbox_enabled: bool = False,
+        compactor_factory: Callable[[str], Any] | None = None,
+        compaction_enabled: bool = False,
     ) -> None:
         self._llm = llm
         self._session_manager = session_manager
@@ -336,7 +332,10 @@ class ChatOrchestrator:
         self._set_plan_tracker = set_plan_tracker
         self._tracing_provider = tracing_provider
         self._sandbox_enabled = sandbox_enabled
+        self._compactor_factory = compactor_factory
+        self._compaction_enabled = compaction_enabled
         self._running_tasks: dict[str, asyncio.Task[ChatResult]] = {}
+        self._compaction_tasks: dict[str, CompactionTaskState] = {}
 
     @property
     def running_tasks(self) -> dict[str, asyncio.Task[ChatResult]]:
@@ -395,11 +394,27 @@ class ChatOrchestrator:
                 self._running_tasks.pop(request.session_id, None)
 
     def stop(self, session_id: str) -> bool:
+        stopped = False
         task = self._running_tasks.get(session_id)
-        if task is None or task.done():
-            return False
-        task.cancel()
-        return True
+        if task is not None and not task.done():
+            task.cancel()
+            stopped = True
+        return cancel_compaction_task(session_id, self._compaction_tasks) or stopped
+
+    async def run_manual_compaction(
+        self,
+        session_id: str,
+        *,
+        event_handler: EventHandler | None = None,
+    ) -> Any:
+        return await run_manual_compaction(
+            compactor_factory=self._compactor_factory,
+            session_id=session_id,
+            history_store=self._session_manager.history_store(session_id),
+            running_tasks=self._running_tasks,
+            compaction_tasks=self._compaction_tasks,
+            event_handler=event_handler or self._event_handler,
+        )
 
     def _build_tracker_llm(self, profile: Any) -> LLMClient:
         llm: LLMClient = OpenAICompatLLMClient(profile)
@@ -439,6 +454,23 @@ class ChatOrchestrator:
         available_tools = mode_registry.list_tools()
 
         llm_history = context_builder.build_llm_context(branch_tip=request.branch_tip)
+        compactor = (
+            self._compactor_factory(request.session_id)
+            if self._compactor_factory is not None
+            else None
+        )
+        compacted_branch_tip = await maybe_run_auto_compaction(
+            compactor=compactor,
+            session_id=request.session_id,
+            branch_tip=request.branch_tip,
+            history_store=history_store,
+            context_builder=context_builder,
+            phase="entry",
+            event_handler=handler,
+        )
+        if compacted_branch_tip is not None:
+            request = replace(request, branch_tip=compacted_branch_tip)
+            llm_history = context_builder.build_llm_context(branch_tip=request.branch_tip)
 
         # Detect current skill from history for memory injection
         current_skill: str | None = None
@@ -572,6 +604,40 @@ class ChatOrchestrator:
                 )
             return entry_id
 
+        async def _call_agent_loop(history: list[dict[str, Any]]) -> Any:
+            return await agent_loop(
+                llm=self._llm,
+                llm_config=llm_config,
+                system_prompt=prompt.system_prompt,
+                history=history,
+                tool_specs=tool_specs,
+                call_tool=mode_registry.call_tool,
+                resolve_tool_name=mode_registry.resolve_from_llm,
+                context=ToolCallContext(
+                    session_id=request.session_id,
+                    loop_name="root",
+                    cwd=str(session_dir),
+                    max_turns=effective_max_turns,
+                    trace_context=tracing_headers,
+                    event_handler=handler,
+                    mode=mode.id.value,
+                    tool_registry=mode_registry,
+                    drain_background_tasks=(
+                        self._background_task_drainer(request.session_id)
+                        if self._background_task_drainer is not None
+                        else None
+                    ),
+                    on_background_task_completed=self._on_bg_complete,
+                ),
+                pause_on_tools=set(mode.pause_on_tools) or None,
+                max_turns=effective_max_turns,
+                tool_approval=self._tool_approval,
+                event_handler=handler,
+                on_entry=_record_interaction_message,
+                plan_progress_tracker=plan_progress_tracker,
+                tracing_provider=self._tracing_provider,
+            )
+
         started = time.monotonic()
         tracker_registered = False
 
@@ -610,38 +676,36 @@ class ChatOrchestrator:
                 except Exception:
                     pass
 
-            loop_result = await agent_loop(
-                llm=self._llm,
-                llm_config=llm_config,
-                system_prompt=prompt.system_prompt,
-                history=[*llm_history, runtime_user_message],
-                tool_specs=tool_specs,
-                call_tool=mode_registry.call_tool,
-                resolve_tool_name=mode_registry.resolve_from_llm,
-                context=ToolCallContext(
-                    session_id=request.session_id,
-                    loop_name="root",
-                    cwd=str(session_dir),
-                    max_turns=effective_max_turns,
-                    trace_context=tracing_headers,
-                    event_handler=handler,
-                    mode=mode.id.value,
-                    tool_registry=mode_registry,
-                    drain_background_tasks=(
-                        self._background_task_drainer(request.session_id)
-                        if self._background_task_drainer is not None
-                        else None
-                    ),
-                    on_background_task_completed=self._on_bg_complete,
-                ),
-                pause_on_tools=set(mode.pause_on_tools) or None,
-                max_turns=effective_max_turns,
-                tool_approval=self._tool_approval,
-                event_handler=handler,
-                on_entry=_record_interaction_message,
-                plan_progress_tracker=plan_progress_tracker,
-                tracing_provider=self._tracing_provider,
-            )
+            try:
+                loop_result = await _call_agent_loop([*llm_history, runtime_user_message])
+            except ContextLengthExceeded as exc:
+                try:
+                    retry_branch_tip = await run_forced_retry_compaction(
+                        compactor=compactor,
+                        session_id=request.session_id,
+                        branch_tip=current_branch_tip_ref[0],
+                        event_handler=handler,
+                    )
+                except Exception:
+                    logger.exception(
+                        "forced retry compaction failed for session %s",
+                        request.session_id,
+                    )
+                    raise
+                if retry_branch_tip is None:
+                    raise RuntimeError("当前对话超出模型上下文限制，请开启新会话") from exc
+                current_branch_tip_ref[0] = retry_branch_tip
+                llm_history = context_builder.build_llm_context(branch_tip=retry_branch_tip)
+                try:
+                    loop_result = await _call_agent_loop(
+                        rebuild_retry_history(
+                            llm_history,
+                            original_user_message=request.message,
+                            runtime_user_message=runtime_user_message,
+                        )
+                    )
+                except ContextLengthExceeded as retry_exc:
+                    raise RuntimeError("上下文整理后仍超出模型限制，请开启新会话") from retry_exc
         except asyncio.CancelledError:
             duration_ms = int((time.monotonic() - started) * 1000)
             self._session_manager.index.update_status(
@@ -673,6 +737,16 @@ class ChatOrchestrator:
         finally:
             if tracker_registered and self._set_plan_tracker is not None:
                 self._set_plan_tracker(request.session_id, None)
+
+        await maybe_run_auto_compaction(
+            compactor=compactor,
+            session_id=request.session_id,
+            branch_tip=current_branch_tip_ref[0],
+            history_store=history_store,
+            context_builder=context_builder,
+            phase="exit",
+            event_handler=handler,
+        )
 
         duration_ms = int((time.monotonic() - started) * 1000)
         paused = loop_result.pause_tool is not None
@@ -766,6 +840,7 @@ class ChatOrchestrator:
             auto_search_skills=remote_auto_search,
             cwd=cwd_display,
             sandbox_enabled=self._sandbox_enabled,
+            compaction_enabled=self._compaction_enabled,
         )
         return prompt, injection_result
 
@@ -795,7 +870,6 @@ class ChatOrchestrator:
             enable_thinking=enable_thinking,
             context_window=self._context_window,
         )
-
     @staticmethod
     def _inject_user_message(message: Any, injections: tuple[str, ...]) -> Any:
         if not injections:

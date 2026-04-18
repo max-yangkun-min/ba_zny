@@ -1,5 +1,6 @@
 import { type ReactNode, useMemo } from "react"
 import { useBackgroundTasks } from "../../hooks/use-background-tasks"
+import { useContextStats } from "../../hooks/use-context-stats"
 import { useSkillStats } from "../../hooks/use-skill-stats"
 import { useTokenPressure } from "../../hooks/use-token-pressure"
 import { cn } from "../../lib/utils"
@@ -80,6 +81,7 @@ function HoverPanel({
 
 export function SkillStatusBar({ sessionId }: { sessionId: string }) {
   const { data: skillStats, error, loading } = useSkillStats(sessionId)
+  const { data: contextStats } = useContextStats(sessionId)
   const { data: tasks } = useBackgroundTasks(sessionId)
   const tokenPressure = useTokenPressure(sessionId)
   const connectionStatus = useConnectionStore((state) => state.status)
@@ -121,69 +123,56 @@ export function SkillStatusBar({ sessionId }: { sessionId: string }) {
   ]
 
   const tokenSummary = useMemo(() => {
-    if (!tokenPressure) {
-      return null
-    }
-
-    const hasWindow = tokenPressure.totalWindow != null
     return {
       detail: (
         <div className="space-y-1">
-          <div className="flex items-center justify-between gap-3">
-            <span className="text-slate-400">输入 token</span>
-            <span className="font-mono">{formatTokenNumber(tokenPressure.inputTokens)}</span>
-          </div>
-          <div className="flex items-center justify-between gap-3">
-            <span className="text-slate-400">输出 token</span>
-            <span className="font-mono">{formatTokenNumber(tokenPressure.outputTokens)}</span>
-          </div>
           <div className="flex items-center justify-between gap-3 border-t border-slate-800 pt-1">
             <span className="text-slate-400">已用</span>
-            <span className="font-mono">{formatTokenNumber(tokenPressure.usedTokens)}</span>
+            <span className="font-mono">{formatTokenNumber(contextStats.tokens_used)}</span>
           </div>
-          {hasWindow ? (
+          {contextStats.context_window > 0 ? (
             <div className="flex items-center justify-between gap-3">
               <span className="text-slate-400">上下文窗口</span>
-              <span className="font-mono">{formatCompactNumber(tokenPressure.totalWindow!)}</span>
+              <span className="font-mono">{formatCompactNumber(contextStats.context_window)}</span>
             </div>
           ) : (
             <div className="pt-1 text-slate-500">
               未配置上下文窗口大小，可通过 CONTEXT_WINDOW 环境变量设置
             </div>
           )}
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-slate-400">整理阈值</span>
+            <span className="font-mono">
+              {contextStats.compaction_ratio > 0
+                ? `${Math.round(contextStats.compaction_ratio * 100)}%`
+                : "已禁用"}
+            </span>
+          </div>
         </div>
       ),
-      label: hasWindow
-        ? `${formatTokensK(tokenPressure.usedTokens)} / ${formatTokensK(tokenPressure.totalWindow!)} 上下文`
-        : `${formatTokensK(tokenPressure.usedTokens)} 上下文`,
-      warn: tokenPressure.level === "high",
+      label:
+        contextStats.context_window > 0
+          ? `${formatTokensK(contextStats.tokens_used)} / ${formatTokensK(contextStats.context_window)} 上下文`
+          : `${formatTokensK(contextStats.tokens_used)} 上下文`,
+      warn: tokenPressure.level === "critical",
     }
-  }, [tokenPressure])
+  }, [contextStats.compaction_ratio, contextStats.context_window, contextStats.tokens_used, tokenPressure.level])
 
   return (
     <div className="bg-[hsl(var(--background))] px-5 pt-2">
       <div className="mx-auto max-w-3xl">
         <div className="flex flex-wrap items-center gap-2 text-[10px] text-[hsl(var(--muted-foreground))]">
-          {tokenPressure && tokenSummary ? (
+          {tokenSummary ? (
             <div className="flex items-center gap-2 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1">
-              {tokenPressure.percentage != null ? (
-                <ProgressCircle
-                  percentage={tokenPressure.percentage}
-                  level={tokenPressure.level}
-                  detail={tokenSummary.detail}
-                />
-              ) : (
-                <div className="group relative">
-                  <span className="inline-block h-2 w-2 rounded-full bg-[hsl(var(--muted-foreground))]" />
-                  <div className="pointer-events-none absolute bottom-full left-1/2 z-20 mb-2 hidden w-64 max-w-[min(20rem,calc(100vw-2rem))] -translate-x-1/2 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-[11px] text-slate-100 shadow-xl group-hover:block">
-                    {tokenSummary.detail}
-                  </div>
-                </div>
-              )}
+              <ProgressCircle
+                percentage={tokenPressure.ratio * 100}
+                level={tokenPressure.level}
+                detail={tokenSummary.detail}
+              />
               <span className="font-mono">{tokenSummary.label}</span>
               {tokenSummary.warn ? (
                 <span className="rounded-full border border-rose-500/25 bg-rose-500/10 px-1.5 py-0.5 text-[10px] font-medium text-rose-200">
-                  建议新建会话
+                  建议整理对话
                 </span>
               ) : null}
             </div>

@@ -80,6 +80,12 @@ function invalidateSkillStats(sessionId: string) {
   void queryClient.invalidateQueries({ queryKey: ["skill-stats", sessionId] })
 }
 
+function invalidateContextStats(sessionId: string) {
+  const queryClient = (globalThis as { __agentQueryClient?: QueryClientLike }).__agentQueryClient
+  if (!queryClient) return
+  void queryClient.invalidateQueries({ queryKey: ["context-stats", sessionId] })
+}
+
 let onWorkspaceFilesChanged: ((event: WorkspaceFilesChangedEvent) => void) | null = null
 
 export function setOnWorkspaceFilesChanged(
@@ -219,6 +225,7 @@ class AgentSocket {
 
     const applyTurn = (sessionId: string, turn: TurnProjection) => {
       useChatStore.getState().upsertTurn(sessionId, turn)
+      invalidateContextStats(sessionId)
       const mode = extractModeFromBlocks(turn.blocks)
       if (mode === "planning" || mode === "executing") {
         useSessionStore.getState().setMode(sessionId, mode)
@@ -236,6 +243,7 @@ class AgentSocket {
       const sessionId = this._resolveSessionId(data)
       if (!sessionId) return
       useChatStore.getState().applyTurnPatch(sessionId, data)
+      invalidateContextStats(sessionId)
       if (data.data.workspace_changed) {
         notifyWorkspaceFilesChanged(sessionId)
       }
@@ -281,6 +289,7 @@ class AgentSocket {
           useChatStore.getState().markFailed(sessionId)
         }
         useChatStore.getState().setStreaming(sessionId, false)
+        invalidateContextStats(sessionId)
         useRuntimeStore.getState().addEvent(sessionId, {
           type: "chat:end",
           title:
@@ -631,6 +640,22 @@ class AgentSocket {
 
   stop(sessionId: string) {
     this.socket.emit("chat:stop", { session_id: sessionId })
+  }
+
+  compact(sessionId: string) {
+    return new Promise<Record<string, unknown>>((resolve, reject) => {
+      this.socket.timeout(30_000).emit(
+        "chat:compact",
+        { session_id: sessionId },
+        (err: Error | null, response: Record<string, unknown> | undefined) => {
+          if (err) {
+            reject(err)
+            return
+          }
+          resolve(response ?? {})
+        },
+      )
+    })
   }
 
   reconnect() {

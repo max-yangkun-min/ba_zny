@@ -31,6 +31,7 @@ from .orchestrator import load_tasks_from_plan_yaml
 from .orchestrator.prompt import DEFAULT_BASE_PROMPT
 from .sandbox import SandboxConfig
 from .sessions import TEMPLATES, TemplateId
+from .sessions.compaction.token_budget import estimate_tokens
 import yaml
 
 logger = logging.getLogger(__name__)
@@ -289,6 +290,41 @@ async def spawn_fork_agent(
 
 
 class EngineHelperMixin:
+    def get_session_sandbox(self, session_id: str) -> Path:
+        return self._session_manager.session_dir(session_id)
+
+    def get_messages(
+        self,
+        session_id: str,
+        *,
+        branch_tip: str | None = None,
+    ) -> list[dict[str, Any]]:
+        builder = self._projection_builder_factory()
+        store = self._session_manager.history_store(session_id)
+        turns = builder.from_history(store, branch_tip)
+        for index, turn in enumerate(turns, start=1):
+            turn.sequence = index
+        return [turn.model_dump(mode="json") for turn in turns]
+
+    def get_context_stats(
+        self,
+        session_id: str,
+        *,
+        branch_tip: str | None = None,
+    ) -> dict[str, Any]:
+        history_store = self._session_manager.history_store(session_id)
+        context_builder = self._session_manager.context_builder(session_id)
+        history_entries = history_store.entries(branch_tip=branch_tip)
+        messages = context_builder.build_llm_context(branch_tip=branch_tip)
+        context_window = (
+            self._profile.context_window if self._profile.context_window > 0 else 128_000
+        )
+        return {
+            "tokens_used": estimate_tokens(messages, history_entries=history_entries),
+            "context_window": context_window,
+            "compaction_ratio": self._config.compaction_ratio,
+        }
+
     def _queue_post_chat_tasks(
         self,
         session_id: str,

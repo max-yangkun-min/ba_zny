@@ -1,28 +1,40 @@
 """Session persistence and mode/template helpers."""
 
-from .context import ContextBuilder
-from .history import JsonlHistoryStore
-from .index import SessionIndex, SessionInfo, SessionStatus
-from .manager import SessionConfig, SessionManager
-from .mode_helpers import is_planning_enter, is_planning_exit
-from .modes import MODES, ModeId, ModeManager, ModeSpec
-from .templates import TEMPLATES, SessionTemplate, TemplateId
+from __future__ import annotations
 
-__all__ = [
-    "ContextBuilder",
-    "JsonlHistoryStore",
-    "MODES",
-    "ModeId",
-    "ModeManager",
-    "ModeSpec",
-    "SessionConfig",
-    "SessionTemplate",
-    "SessionIndex",
-    "SessionInfo",
-    "SessionManager",
-    "SessionStatus",
-    "TEMPLATES",
-    "TemplateId",
-    "is_planning_enter",
-    "is_planning_exit",
-]
+from importlib import import_module
+
+_EXPORTS = {
+    "ContextBuilder": (".context", "ContextBuilder"),
+    "JsonlHistoryStore": (".history", "JsonlHistoryStore"),
+    "MODES": (".modes", "MODES"),
+    "ModeId": (".modes", "ModeId"),
+    "ModeManager": (".modes", "ModeManager"),
+    "ModeSpec": (".modes", "ModeSpec"),
+    "SessionConfig": (".manager", "SessionConfig"),
+    "SessionIndex": (".index", "SessionIndex"),
+    "SessionInfo": (".index", "SessionInfo"),
+    "SessionManager": (".manager", "SessionManager"),
+    "SessionStatus": (".index", "SessionStatus"),
+    "SessionTemplate": (".templates", "SessionTemplate"),
+    "TEMPLATES": (".templates", "TEMPLATES"),
+    "TemplateId": (".templates", "TemplateId"),
+    "is_planning_enter": (".mode_helpers", "is_planning_enter"),
+    "is_planning_exit": (".mode_helpers", "is_planning_exit"),
+}
+
+__all__ = sorted(_EXPORTS)
+
+
+def __getattr__(name: str):
+    if name not in _EXPORTS:
+        raise AttributeError(name)
+    module_name, attr_name = _EXPORTS[name]
+    module = import_module(module_name, __name__)
+    value = getattr(module, attr_name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))

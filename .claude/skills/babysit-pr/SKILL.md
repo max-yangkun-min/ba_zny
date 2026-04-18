@@ -12,7 +12,33 @@ $ARGUMENTS — PR 编号（可选）。如果未提供，从当前对话上下�
 
 ## 任务
 
-持续监控 GitHub PR 上的 Codex 自动 review，修复代码并回复 comment。如果确有问题但不需要修复的，提GitHub issue
+持续监控 GitHub PR 上的 Codex 自动 review。对每条 comment 先做"修不修"的决策，再执行修复或解释不修的理由。每条处理完都要同时**回复 comment 并 resolve 对应的 review thread**。
+
+## 核心原则：决策是否修 > 真的去修
+
+这是整个流程**最重要的一条规则**，优先级高于任何具体的修复动作。
+
+修得越多，代码距离最初设计的偏离就越多，冗余和隐患越大。很多 Codex 建议是基于不适用的假设或罕见到可忽略的路径，默认**不修**。
+
+对每条 comment，先自问：
+
+- 这是**真实存在**的问题吗？还是基于不适用的假设？
+  - 例："8k context window 下会如何"——如果项目根本不用 8k 模型，不修
+  - 例："如果用户连续调 100 次且每次 content 相同"——如果是罕见极端场景，不修
+- 我们代码的**原始设计**是否本来就考虑了这一点？
+  - 如果原设计已经权衡过，不要为了 review 意见背离原设计
+- 修了会不会**引入新复杂度**？新增参数、新增分支、新增抽象？
+  - 一个参数一个分支本身就是债。只在真实收益大于成本时加
+- 修了会不会**掩盖**更深层的问题？
+  - 在表面抹平症状而不是修根因，往往让 bug 更难被后续发现
+
+**默认倾向是"不修"**。只在以下情况修：
+
+1. 真实的功能性 bug（会导致用户可感知的错误行为）
+2. 会影响数据一致性、安全性、或其它可测的硬性指标
+3. 简单明确的代码质量改进（删除死代码、修正命名、修 type error），不增加分支逻辑
+
+不修不是偷懒——把每个 comment 当成一次"设计回顾"，能抵挡住的 review 意见越多，代码越稳。
 
 ## 执行流程
 
@@ -34,7 +60,7 @@ bash wait-codex-review.sh {owner/repo} {pr_number}
 > 注意：`wait-codex-review.sh` 与本 SKILL.md 同目录，Claude Code 会在 skill 目录下解析相对路径。
 
 脚本会自动检测 CI 状态、合并冲突、👀 reaction、未回复评论等。根据退出码：
-- **0** → 有未回复的 Codex comment（脚本最后一行输出未回复 comment ID 的 JSON 数组），进入步骤 3
+- **0** → 有未回复的 Codex comment（脚本最后一行输出未回复 comment ID 的 JSON 数组），进入步骤 3d
 - **1** → 审核通过（无未回复 comment），通知用户，结束
 - **2** → 超时，通知用户，结束
 - **3** → CI check 失败（stdout: 失败的 check 名称 JSON 数组），进入步骤 3a
@@ -62,31 +88,44 @@ bash wait-codex-review.sh {owner/repo} {pr_number}
 
 #### 3c. 其他 reviewer 的未回复评论（退出码 5）
 
-按步骤 3d 的方式处理，但注意评论来源不是 Codex bot。处理方式相同：读取代码、判断是否修复、回复评论。
+按步骤 3d 的方式处理，但注意评论来源不是 Codex bot。处理方式相同：读取代码、做决策、回复 + resolve。
 
 #### 3d. 处理 Codex Comments（退出码 0）
 
-根据脚本输出的 comment ID 列表，逐条获取 comment 详情并处理：
+根据脚本输出的 comment ID 列表，**逐条**获取详情并处理：
 
 ```bash
 gh api repos/{owner}/{repo}/pulls/{pr_number}/comments/{comment_id}
 ```
 
-对每条 comment：
+对每条 comment 执行三个步骤：
 
-1. **读取涉及的代码**：根据 comment 的 `path` 和 `line`/`original_line` 读取相关文件
-2. **判断是否修复**：
-   - 有信心修复且合理 → 修复代码
-   - 不适用或当前代码更合理 → 不修复，且comment。如果确有问题但不需要当前PR修复的，提GitHub issue，以避免遗漏
-   - **无法自信判断**（架构决策、业务逻辑不确定）→ **立即暂停，告诉用户哪条 comment 需要人工决策，等待用户指示**
-3. **回复 comment**（无论是否修复）：
+##### 步骤 1：读取涉及的代码
 
-```bash
-gh api repos/{owner}/{repo}/pulls/{pr_number}/comments/{comment_id}/replies \
-  -f body='> **Codex 建议**：{用中文重新阐述 comment 核心内容}
+根据 comment 的 `path` 和 `line`/`original_line` 读取相关文件，搞清楚 comment 指向的具体代码上下文。
 
-{修复说明 / 不修复的理由}'
-```
+##### 步骤 2：做"修不修"决策
+
+参考本文档顶部的"核心原则"。把决策过程显式化：
+
+- 先判断这是否"真实存在的问题"（而不是假设场景）
+- 再判断"修了是否引入额外复杂度 / 偏离原设计"
+- 得出结论：**修** / **不修** / **需要用户决策**
+
+三种结果对应的处理：
+
+- **修** → 进入步骤 3
+- **不修** → 跳过代码改动，直接到步骤 3 回复 + resolve。如果问题确有价值但不该在当前 PR 修，**提 GitHub issue** 跟踪
+- **需要用户决策**（架构级变更、业务不确定）→ **立即暂停**，告诉用户哪条 comment 需要人工判断，等待用户指示
+
+##### 步骤 3：回复 comment + resolve review thread
+
+**无论修还是不修，都要同时完成两个动作**：
+
+- **回复 comment**：简述决策与修复思路 / 不修理由（中文），引用原 comment 的核心观点作为上下文
+- **Resolve 对应的 review thread**：标记此 thread 已处理
+
+只有 resolve 成功后，该 comment 才算"处理完毕"——否则 `wait-codex-review.sh` 会不停把它当作未回复项挑出来，babysit 陷入死循环。
 
 ### 4. 提交推送
 
@@ -109,6 +148,8 @@ commit message 用英文，简洁说明修复内容。
 
 ## 重要规则
 
+- **决策优先于修复**。默认倾向"不修"，能挡住的 review 意见越多，代码越稳
+- **必须 resolve thread**。只回复不 resolve 会让 comment 无限重现，babysit 死循环
 - **不要修改 components/ui 里的代码**（shadcn/ui 库）
 - **不要修改提示词**，除非 Codex 明确指出提示词有 bug
 - 每次修复后运行项目的 lint/type check（如有）

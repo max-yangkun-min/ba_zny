@@ -24,6 +24,14 @@ from .config import LLMProfile, get_ssl_verify
 logger = logging.getLogger(__name__)
 
 
+class LLMError(RuntimeError):
+    """Base error for host-side LLM failures."""
+
+
+class ContextLengthExceeded(LLMError):
+    """Raised when the upstream model rejects a request for exceeding context limits."""
+
+
 def _extract_reasoning(delta: Any, compat: OpenAICompat) -> str | None:
     for field in compat.reasoning_fields:
         if text := getattr(delta, field, None):
@@ -148,6 +156,66 @@ def _build_request_kwargs(
     return kwargs, request_options
 
 
+def _extract_error_details(exc: Exception) -> tuple[int | None, dict[str, Any], str]:
+    status_code = getattr(exc, "status_code", None)
+    response = getattr(exc, "response", None)
+    if not isinstance(status_code, int) and response is not None:
+        response_status = getattr(response, "status_code", None)
+        if isinstance(response_status, int):
+            status_code = response_status
+
+    body = getattr(exc, "body", None)
+    if body is None and response is not None:
+        try:
+            body = response.json()
+        except Exception:
+            body = None
+
+    error: dict[str, Any] = {}
+    if isinstance(body, dict):
+        candidate = body.get("error")
+        if isinstance(candidate, dict):
+            error = candidate
+
+    message = error.get("message")
+    if not isinstance(message, str) or not message.strip():
+        message = str(exc)
+    return status_code if isinstance(status_code, int) else None, error, message
+
+
+def _message_indicates_context_overflow(message: str) -> bool:
+    normalized = message.lower()
+    if any(
+        keyword in normalized
+        for keyword in (
+            "context length",
+            "maximum context length",
+            "context_length_exceeded",
+        )
+    ):
+        return True
+    return "too long" in normalized and any(
+        hint in normalized for hint in ("token", "context", "prompt", "message", "messages")
+    )
+
+
+def _raise_if_context_length_exceeded(exc: Exception) -> None:
+    status_code, error, message = _extract_error_details(exc)
+    code = error.get("code")
+    error_type = error.get("type")
+    code_matches = isinstance(code, str) and code.lower() == "context_length_exceeded"
+    invalid_request = (
+        isinstance(error_type, str) and error_type.lower() == "invalid_request_error"
+    )
+    message_matches = _message_indicates_context_overflow(message)
+    if (
+        (status_code == 400 and code_matches)
+        or (invalid_request and code_matches)
+        or (status_code == 400 and message_matches)
+    ):
+        raise ContextLengthExceeded(message) from exc
+
+
 class OpenAICompatLLMClient(LLMClientProtocol):
     """Stateless implementation of the core LLM protocol."""
 
@@ -232,67 +300,71 @@ class OpenAICompatLLMClient(LLMClientProtocol):
                 default_headers=profile.extra_headers or None,
                 http_client=http_client,
             )
-            stream = await client.chat.completions.create(
-                **kwargs,
-                extra_body=request_options.get("extra_body"),
-            )
-            async for chunk in stream:
-                chunk_usage = getattr(chunk, "usage", None)
-                if chunk_usage:
-                    usage = chunk_usage
+            try:
+                stream = await client.chat.completions.create(
+                    **kwargs,
+                    extra_body=request_options.get("extra_body"),
+                )
+                async for chunk in stream:
+                    chunk_usage = getattr(chunk, "usage", None)
+                    if chunk_usage:
+                        usage = chunk_usage
 
-                if not chunk.choices:
-                    continue
+                    if not chunk.choices:
+                        continue
 
-                choice = chunk.choices[0]
-                delta = choice.delta
-                if choice.finish_reason:
-                    finish_reason = choice.finish_reason
+                    choice = chunk.choices[0]
+                    delta = choice.delta
+                    if choice.finish_reason:
+                        finish_reason = choice.finish_reason
 
-                reasoning_text = _extract_reasoning(delta, compat)
-                if reasoning_text:
-                    reasoning_parts.append(reasoning_text)
-                    if on_reasoning_delta:
-                        on_reasoning_delta(reasoning_text)
+                    reasoning_text = _extract_reasoning(delta, compat)
+                    if reasoning_text:
+                        reasoning_parts.append(reasoning_text)
+                        if on_reasoning_delta:
+                            on_reasoning_delta(reasoning_text)
 
-                reasoning_details = _extract_reasoning_details(delta, compat)
-                if reasoning_details:
-                    reasoning_details_parts.extend(reasoning_details)
+                    reasoning_details = _extract_reasoning_details(delta, compat)
+                    if reasoning_details:
+                        reasoning_details_parts.extend(reasoning_details)
 
-                if delta.content:
-                    content_parts.append(delta.content)
-                    if on_delta:
-                        on_delta(delta)
+                    if delta.content:
+                        content_parts.append(delta.content)
+                        if on_delta:
+                            on_delta(delta)
 
-                if delta.tool_calls:
-                    for tool_call_delta in delta.tool_calls:
-                        index = tool_call_delta.index
-                        if index not in tool_calls_acc:
-                            tool_calls_acc[index] = {
-                                "id": "",
-                                "name": "",
-                                "arguments": "",
-                            }
-                        acc = tool_calls_acc[index]
-                        if tool_call_delta.id:
-                            acc["id"] = tool_call_delta.id
-                        if tool_call_delta.function:
-                            if tool_call_delta.function.name:
-                                acc["name"] = tool_call_delta.function.name
-                                if on_tool_call_created:
-                                    on_tool_call_created(
-                                        ChoiceDeltaToolCall(
-                                            index=index,
-                                            id=acc["id"],
-                                            type="function",
-                                            function=ChoiceDeltaToolCallFunction(
-                                                name=acc["name"],
-                                                arguments="",
-                                            ),
+                    if delta.tool_calls:
+                        for tool_call_delta in delta.tool_calls:
+                            index = tool_call_delta.index
+                            if index not in tool_calls_acc:
+                                tool_calls_acc[index] = {
+                                    "id": "",
+                                    "name": "",
+                                    "arguments": "",
+                                }
+                            acc = tool_calls_acc[index]
+                            if tool_call_delta.id:
+                                acc["id"] = tool_call_delta.id
+                            if tool_call_delta.function:
+                                if tool_call_delta.function.name:
+                                    acc["name"] = tool_call_delta.function.name
+                                    if on_tool_call_created:
+                                        on_tool_call_created(
+                                            ChoiceDeltaToolCall(
+                                                index=index,
+                                                id=acc["id"],
+                                                type="function",
+                                                function=ChoiceDeltaToolCallFunction(
+                                                    name=acc["name"],
+                                                    arguments="",
+                                                ),
+                                            )
                                         )
-                                    )
-                            if tool_call_delta.function.arguments:
-                                acc["arguments"] += tool_call_delta.function.arguments
+                                if tool_call_delta.function.arguments:
+                                    acc["arguments"] += tool_call_delta.function.arguments
+            except Exception as exc:
+                _raise_if_context_length_exceeded(exc)
+                raise
 
         if finish_reason is None:
             logger.warning(

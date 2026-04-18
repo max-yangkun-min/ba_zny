@@ -7,10 +7,11 @@ import logging
 import os
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Any
 
 import httpx
 from dotenv import load_dotenv
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings
 
 from blade_agent.core.runtime.types import LLMRequestConfig
@@ -203,6 +204,8 @@ class LLMProfile:
 
 
 class EngineConfig(BaseSettings):
+    _DEFAULT_COMPACTION_RATIO = 0.75
+
     model: str = Field(default="", validation_alias=AliasChoices("MODEL_ID", "model"))
     api_key: str = Field(default="", validation_alias=AliasChoices("API_KEY", "api_key"))
     base_url: str = Field(default="", validation_alias=AliasChoices("BASE_URL", "base_url"))
@@ -258,6 +261,10 @@ class EngineConfig(BaseSettings):
         default=False,
         validation_alias=AliasChoices("ENABLE_MEMORY", "enable_memory"),
     )
+    compaction_ratio: float = Field(
+        default=_DEFAULT_COMPACTION_RATIO,
+        validation_alias=AliasChoices("COMPACTION_RATIO", "compaction_ratio"),
+    )
     context_window: int = Field(
         default=0,
         description="Context window size in tokens. 0 = auto-detect from model name.",
@@ -268,6 +275,29 @@ class EngineConfig(BaseSettings):
         description="Override image input support. None = auto-detect from model name.",
         validation_alias=AliasChoices("SUPPORTS_VISION", "supports_vision"),
     )
+
+    @field_validator("compaction_ratio", mode="before")
+    @classmethod
+    def _validate_compaction_ratio(cls, value: Any) -> float:
+        if value in (None, ""):
+            return cls._DEFAULT_COMPACTION_RATIO
+        try:
+            ratio = float(value)
+        except (TypeError, ValueError):
+            logger.warning(
+                "COMPACTION_RATIO=%r 非法，回退默认值 %s",
+                value,
+                cls._DEFAULT_COMPACTION_RATIO,
+            )
+            return cls._DEFAULT_COMPACTION_RATIO
+        if not 0 <= ratio < 1:
+            logger.warning(
+                "COMPACTION_RATIO=%r 超出范围 [0, 1)，回退默认值 %s",
+                value,
+                cls._DEFAULT_COMPACTION_RATIO,
+            )
+            return cls._DEFAULT_COMPACTION_RATIO
+        return ratio
 
     def create_profile(self) -> LLMProfile:
         provider_list = [

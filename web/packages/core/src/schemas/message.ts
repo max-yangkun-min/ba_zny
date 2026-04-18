@@ -61,6 +61,19 @@ export interface MemoryRefInfo {
   skill_name?: string | null
 }
 
+export interface CompactionInfo {
+  compaction_id: string
+  summary_preview?: string | null
+  summary_full?: string | null
+  archived_count?: number | null
+  tokens_before?: number | null
+  tokens_after?: number | null
+  saved_ratio?: number | null
+  trigger?: "auto" | "manual" | "forced_retry" | null
+  failure_reason?: string | null
+  fallback_applied?: boolean | null
+}
+
 export interface ChatMessage {
   role: "user" | "assistant" | "tool" | "error"
   content: MessageContent
@@ -78,4 +91,6 @@ export interface ChatMessage {
   memory_refs?: MemoryRefInfo[]
   /** Raw projection blocks for block-level UI rendering. */
   blocks?: ContentBlock[]
+  /** Compaction metadata for compaction turns. */
+  compaction?: CompactionInfo
 }

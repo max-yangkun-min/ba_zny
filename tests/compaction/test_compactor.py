@@ -1,0 +1,299 @@
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+
+from blade_agent.host.sessions.compaction import CompactionConfig
+from blade_agent.host.sessions.compaction.archive import Archiver
+from blade_agent.host.sessions.compaction.types import CompactionSkipped, SummarizerError
+
+
+def _history_entries() -> list[dict]:
+    """
+    构造的历史：user → assistant → assistant(调 RunSkillTool) → tool(RunSkillTool 结果) → assistant → user → assistant。
+    归档规则只接受 RunSkillTool 的大结果，所以中间 tool 必须有前置 assistant.tool_calls 结构。
+    """
+    return [
+        {"kind": "message", "message": {"role": "user", "content": "A" * 18_000}},
+        {"kind": "message", "message": {"role": "assistant", "content": "B" * 18_000}},
+        {
+            "kind": "message",
+            "message": {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call-skill-1",
+                        "type": "function",
+                        "function": {"name": "RunSkillTool", "arguments": "{}"},
+                    }
+                ],
+            },
+        },
+        {
+            "kind": "message",
+            "message": {
+                "role": "tool",
+                "tool_call_id": "call-skill-1",
+                "content": "x" * 5000,
+            },
+        },
+        {
+            "kind": "message",
+            "message": {
+                "role": "assistant",
+                "content": "已有 _usage",
+                "_usage": {"prompt_tokens": 52_000},
+            },
+        },
+        {"kind": "message", "message": {"role": "user", "content": "C" * 18_000}},
+        {"kind": "message", "message": {"role": "assistant", "content": "D" * 18_000}},
+    ]
+
+
+class BrokenWriteArchiver(Archiver):
+    def write(self, plan, messages, compaction_id):  # type: ignore[override]
+        txn = super().write(plan, messages, compaction_id)
+        self.rollback(txn)
+        raise OSError("disk full")
+
+
+class AppendFailHistoryStore:
+    def __init__(self, base_store) -> None:
+        self._base_store = base_store
+
+    def append(self, entry, *, branch_tip=None):
+        if entry.get("kind") == "compaction":
+            raise RuntimeError("append failed")
+        return self._base_store.append(entry, branch_tip=branch_tip)
+
+    def entries(self, *, branch_tip=None):
+        return self._base_store.entries(branch_tip=branch_tip)
+
+    @property
+    def active_branch(self):
+        return self._base_store.active_branch
+
+
+@pytest.mark.asyncio
+async def test_compactor_run_success(fake_compactor) -> None:
+    fixture = fake_compactor(history_entries=_history_entries(), responses=["## 用户目标\n- 完成整理"])
+    result = await fixture.compactor.run(
+        session_id="session-1",
+        branch_tip=fixture.history_store.active_branch,
+        cancel_event=asyncio.Event(),
+        trigger="manual",
+    )
+    entries = fixture.history_store.entries(branch_tip=result.new_branch_tip)
+    compaction_entry = entries[-1]
+    assert compaction_entry["message"]["role"] == "user"
+    assert compaction_entry["message"]["content"].startswith("<compaction-summary>")
+    assert compaction_entry["data"]["summary_range"] == {
+        "start_entry_id": "1",
+        "end_entry_id": "5",
+    }
+    assert result.archived_files
+    for archived_file in result.archived_files:
+        assert (fixture.session_dir / archived_file.relative_path).exists()
+    state = json.loads((fixture.session_dir / "compaction_state.json").read_text(encoding="utf-8"))
+    assert state["consecutive_failures"] == 0
+    assert [event.type for event in fixture.event_handler.events] == ["compaction:start", "compaction:end"]
+
+
+@pytest.mark.asyncio
+async def test_compactor_run_cancel_rolls_back(fake_compactor) -> None:
+    fixture = fake_compactor(history_entries=_history_entries(), responses=[asyncio.CancelledError()])
+    with pytest.raises(asyncio.CancelledError):
+        await fixture.compactor.run(
+            session_id="session-1",
+            branch_tip=fixture.history_store.active_branch,
+            cancel_event=asyncio.Event(),
+            trigger="manual",
+        )
+    assert fixture.history_store.entries(branch_tip=fixture.history_store.active_branch)[-1]["kind"] != "compaction"
+    assert not list((fixture.session_dir / "archive").glob("*"))
+    assert [event.type for event in fixture.event_handler.events][-1] == "compaction:abort"
+
+
+@pytest.mark.asyncio
+async def test_compactor_write_failure_rolls_back_and_increments_failure_count(fake_compactor, isolated_session_dir: Path) -> None:
+    fixture = fake_compactor(
+        history_entries=_history_entries(),
+        responses=["unused"],
+        archiver=BrokenWriteArchiver(isolated_session_dir),
+    )
+    with pytest.raises(OSError):
+        await fixture.compactor.run(
+            session_id="session-1",
+            branch_tip=fixture.history_store.active_branch,
+            cancel_event=asyncio.Event(),
+            trigger="manual",
+        )
+    state = json.loads((fixture.session_dir / "compaction_state.json").read_text(encoding="utf-8"))
+    assert state["consecutive_failures"] == 1
+    assert not list((fixture.session_dir / "archive").glob(".tmp-*"))
+
+
+@pytest.mark.asyncio
+async def test_compactor_summarize_failure_rolls_back_and_increments_failure_count(fake_compactor) -> None:
+    fixture = fake_compactor(
+        history_entries=_history_entries(),
+        responses=[RuntimeError("boom"), RuntimeError("boom"), RuntimeError("boom")],
+    )
+    with pytest.raises(SummarizerError):
+        await fixture.compactor.run(
+            session_id="session-1",
+            branch_tip=fixture.history_store.active_branch,
+            cancel_event=asyncio.Event(),
+            trigger="manual",
+        )
+    state = json.loads((fixture.session_dir / "compaction_state.json").read_text(encoding="utf-8"))
+    assert state["consecutive_failures"] == 1
+    assert not list((fixture.session_dir / "archive").glob("*.tmp-*"))
+
+
+@pytest.mark.asyncio
+async def test_compactor_append_failure_rolls_back_and_increments_failure_count(fake_compactor) -> None:
+    base = fake_compactor(history_entries=_history_entries(), responses=["## 用户目标\n- ok"])
+    history_store = AppendFailHistoryStore(base.history_store)
+    fixture = fake_compactor(
+        history_entries=[],
+        responses=["## 用户目标\n- ok"],
+        history_store=history_store,
+        context_builder=base.context_builder,
+    )
+    with pytest.raises(RuntimeError):
+        await fixture.compactor.run(
+            session_id="session-1",
+            branch_tip=base.history_store.active_branch,
+            cancel_event=asyncio.Event(),
+            trigger="manual",
+        )
+    state = json.loads((fixture.session_dir / "compaction_state.json").read_text(encoding="utf-8"))
+    assert state["consecutive_failures"] == 1
+    assert not list((fixture.session_dir / "archive").glob("*.json"))
+
+
+def test_compactor_should_run_false_when_planning_active(fake_compactor) -> None:
+    history_entries = _history_entries() + [{"kind": "planning_enter"}]
+    fixture = fake_compactor(history_entries=history_entries)
+    messages = fixture.context_builder.build_llm_context(branch_tip=fixture.history_store.active_branch)
+    assert fixture.compactor.should_run(messages, history_entries=history_entries) is False
+
+
+@pytest.mark.asyncio
+async def test_compactor_three_failures_trigger_fallback_and_reset_state(fake_compactor) -> None:
+    fixture = fake_compactor(
+        history_entries=_history_entries(),
+        responses=[RuntimeError("boom")] * 9,
+    )
+    for _ in range(2):
+        with pytest.raises(SummarizerError):
+            await fixture.compactor.run(
+                session_id="session-1",
+                branch_tip=fixture.history_store.active_branch,
+                cancel_event=asyncio.Event(),
+                trigger="manual",
+            )
+    result = await fixture.compactor.run(
+        session_id="session-1",
+        branch_tip=fixture.history_store.active_branch,
+        cancel_event=asyncio.Event(),
+        trigger="manual",
+    )
+    final_entry = fixture.history_store.entries(branch_tip=result.new_branch_tip)[-1]
+    assert "早期对话因整理失败已省略" in final_entry["message"]["content"]
+    assert final_entry["data"]["summary_range"] == {
+        "start_entry_id": "1",
+        "end_entry_id": "5",
+    }
+    state = json.loads((fixture.session_dir / "compaction_state.json").read_text(encoding="utf-8"))
+    assert state["consecutive_failures"] == 0
+
+
+@pytest.mark.asyncio
+async def test_compactor_raises_skipped_when_disabled_or_planning_active(fake_compactor) -> None:
+    disabled = fake_compactor(
+        history_entries=_history_entries(),
+        config=CompactionConfig(ratio=0, context_window=80_000),
+    )
+    with pytest.raises(CompactionSkipped, match="compaction disabled"):
+        await disabled.compactor.run(
+            session_id="session-1",
+            branch_tip=disabled.history_store.active_branch,
+            cancel_event=asyncio.Event(),
+            trigger="manual",
+        )
+
+    planning_entries = _history_entries() + [{"kind": "planning_enter"}]
+    planning = fake_compactor(history_entries=planning_entries, responses=["unused"])
+    with pytest.raises(CompactionSkipped, match="planning mode active"):
+        await planning.compactor.run(
+            session_id="session-1",
+            branch_tip=planning.history_store.active_branch,
+            cancel_event=asyncio.Event(),
+            trigger="manual",
+        )
+
+
+@pytest.mark.asyncio
+async def test_compactor_handles_invalid_state_file_and_fallback_append_failure(fake_compactor) -> None:
+    fixture = fake_compactor(history_entries=_history_entries(), responses=[RuntimeError("boom")] * 9)
+    (fixture.session_dir / "compaction_state.json").write_text("{invalid", encoding="utf-8")
+
+    original_append = fixture.history_store.append
+
+    def broken_append(entry, *, branch_tip=None):
+        if entry.get("kind") == "compaction":
+            raise RuntimeError("append failed in fallback")
+        return original_append(entry, branch_tip=branch_tip)
+
+    fixture.history_store.append = broken_append  # type: ignore[method-assign]
+    for _ in range(2):
+        with pytest.raises(SummarizerError):
+            await fixture.compactor.run(
+                session_id="session-1",
+                branch_tip=fixture.history_store.active_branch,
+                cancel_event=asyncio.Event(),
+                trigger="manual",
+            )
+    with pytest.raises(RuntimeError, match="append failed in fallback"):
+        await fixture.compactor.run(
+            session_id="session-1",
+            branch_tip=fixture.history_store.active_branch,
+            cancel_event=asyncio.Event(),
+            trigger="manual",
+        )
+    state = json.loads((fixture.session_dir / "compaction_state.json").read_text(encoding="utf-8"))
+    assert state["consecutive_failures"] == 3
+
+
+def test_compactor_state_write_preserves_previous_file_when_replace_fails(
+    fake_compactor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixture = fake_compactor(history_entries=_history_entries(), responses=["unused"])
+    state_path = fixture.session_dir / "compaction_state.json"
+    state_path.write_text(
+        json.dumps({"consecutive_failures": 2, "last_failure_at": "2026-04-18T00:00:00+00:00"}),
+        encoding="utf-8",
+    )
+
+    original_replace = Path.replace
+
+    def broken_replace(self: Path, target: Path) -> Path:
+        if self.name.startswith(".compaction_state.json.") and self.suffix == ".tmp":
+            raise OSError("replace failed")
+        return original_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", broken_replace)
+
+    with pytest.raises(OSError, match="replace failed"):
+        fixture.compactor._save_state(3)
+
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    assert state["consecutive_failures"] == 2
+    assert not list(fixture.session_dir.glob(".compaction_state.json.*.tmp"))

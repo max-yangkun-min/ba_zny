@@ -26,6 +26,15 @@ _FORWARDED_CONTROL_EVENTS = frozenset(
     }
 )
 _VIEWER_CONTROL_EVENTS = frozenset({"chat:start", "chat:end", "session:rewind"})
+_COMPACTION_EVENTS = frozenset(
+    {
+        "compaction:start",
+        "compaction:progress",
+        "compaction:end",
+        "compaction:abort",
+        "compaction:error",
+    }
+)
 _VIEWER_PROJECTION_EVENTS = frozenset(
     {
         "memory:inject:done",
@@ -40,6 +49,7 @@ _VIEWER_PROJECTION_EVENTS = frozenset(
         "tool:result:done",
         "tool:approval:required",
         "chat:end",
+        *_COMPACTION_EVENTS,
     }
 )
 
@@ -87,7 +97,12 @@ class SocketBridge(EventHandler):
         if projection is None:
             viewer_projection = None
         else:
-            self._emit_projection(projection, event, room=self.session_id)
+            self._emit_projection(
+                projection,
+                event,
+                room=self.session_id,
+                as_patch=event.type in _COMPACTION_EVENTS,
+            )
             viewer_projection = None
 
         if event.type in _VIEWER_PROJECTION_EVENTS:
@@ -98,6 +113,7 @@ class SocketBridge(EventHandler):
                 viewer_projection,
                 event,
                 room=shared_viewer_room(self.session_id),
+                as_patch=event.type in _COMPACTION_EVENTS,
             )
 
     def _emit_projection(
@@ -106,6 +122,7 @@ class SocketBridge(EventHandler):
         event: Event,
         *,
         room: str,
+        as_patch: bool = False,
     ) -> None:
         if isinstance(projection, PatchEnvelope):
             payload = projection.model_dump(mode="json")
@@ -115,5 +132,21 @@ class SocketBridge(EventHandler):
 
         payload = projection.model_dump(mode="json")
         payload["session_id"] = event.session_id or self.session_id
+        if as_patch:
+            asyncio.create_task(
+                self.sio.emit(
+                    "turn:patch",
+                    {
+                        "sequence": projection.sequence,
+                        "turn_id": projection.turn_id,
+                        "loop_id": projection.loop_id,
+                        "patch_type": "sync",
+                        "data": {"turn": payload},
+                        "session_id": payload["session_id"],
+                    },
+                    room=room,
+                )
+            )
+            return
         channel = "turn:start" if projection.status == "streaming" else "turn:end"
         asyncio.create_task(self.sio.emit(channel, payload, room=room))

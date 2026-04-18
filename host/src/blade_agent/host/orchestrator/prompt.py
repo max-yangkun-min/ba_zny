@@ -46,6 +46,16 @@ Today's date is {date}.
 IMPORTANT: this context may or may not be relevant to your tasks. You should not respond to this context unless it is highly relevant to your task.
 </system-reminder>"""
 
+_COMPACTION_ARCHIVE_HINT = """\
+## 历史压缩归档
+
+如果对话历史中出现 `<compaction-summary>` 段落，那是早期对话被自动压缩后的结构化摘要。\
+摘要的「关键上下文」部分可能列出归档的历史工具调用结果（形如 `archive/xxx/工具名-xxx.json`，\
+路径相对于当前工作目录）。
+
+这些归档文件是真实的历史内容，不是推测。当你需要回看早期工具结果的细节时，直接用 Read \
+工具读取对应路径即可——先看摘要，只在确实需要更多细节时才回读归档。"""
+
 
 @dataclass(frozen=True, slots=True)
 class PromptBuildResult:
@@ -69,12 +79,14 @@ class PromptBuilder:
         auto_search_skills: Sequence[SkillMeta] = (),
         cwd: str | None = None,
         sandbox_enabled: bool = False,
+        compaction_enabled: bool = False,
     ) -> PromptBuildResult:
         system_prompt = self._join_parts(
             base_prompt,
             template.prompt,
             mode.prompt,
             self._build_skills_prompt(skills),
+            _COMPACTION_ARCHIVE_HINT if compaction_enabled else None,
             memory,
             self._build_cwd_info(cwd, sandbox_enabled=sandbox_enabled),
             self._build_date_reminder(today),

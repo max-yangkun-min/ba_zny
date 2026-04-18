@@ -22,10 +22,24 @@ class ContextBuilder:
         *,
         branch_tip: str | None = None,
     ) -> list[dict[str, Any]]:
+        return self._collect_messages(self.build_llm_context_entries(branch_tip=branch_tip))
+
+    def build_llm_context_entries(
+        self,
+        *,
+        branch_tip: str | None = None,
+    ) -> list[dict[str, Any]]:
         entries = self._store.entries(branch_tip=branch_tip)
         if not entries:
             return []
 
+        intermediate = self._apply_planning_folding(entries)
+        return self._apply_compaction_folding(intermediate)
+
+    def _apply_planning_folding(
+        self,
+        entries: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
         compressed_enter_ids: set[str] = set()
         for index, entry in enumerate(entries):
             if not is_planning_enter(entry):
@@ -64,9 +78,70 @@ class ContextBuilder:
             if in_compressed and kind == "message":
                 continue
             if kind in LLM_CONTEXT_KINDS:
-                message = entry.get("message")
-                if isinstance(message, dict):
-                    result.append(dict(message))
+                result.append(entry)
+        return result
+
+    @staticmethod
+    def _apply_compaction_folding(
+        entries: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        last_compaction_index = next(
+            (
+                index
+                for index in range(len(entries) - 1, -1, -1)
+                if entries[index].get("kind") == "compaction"
+            ),
+            -1,
+        )
+        if last_compaction_index < 0:
+            return entries
+        summary_range = ContextBuilder._extract_summary_range(entries[last_compaction_index])
+        if summary_range is None:
+            return entries[last_compaction_index:]
+
+        start_id, end_id = summary_range
+        id_to_index = {
+            entry_id: index
+            for index, entry in enumerate(entries)
+            if isinstance((entry_id := entry.get("id")), str)
+        }
+        start_index = id_to_index.get(start_id)
+        end_index = id_to_index.get(end_id)
+        if start_index is None or end_index is None or start_index > end_index:
+            return entries[last_compaction_index:]
+
+        result: list[dict[str, Any]] = []
+        for index, entry in enumerate(entries):
+            if index == start_index:
+                result.append(entries[last_compaction_index])
+            if index == last_compaction_index:
+                continue
+            if start_index <= index <= end_index:
+                continue
+            result.append(entry)
+        return result
+
+    @staticmethod
+    def _extract_summary_range(entry: dict[str, Any]) -> tuple[str, str] | None:
+        data = entry.get("data")
+        if not isinstance(data, dict):
+            return None
+        summary_range = data.get("summary_range")
+        if not isinstance(summary_range, dict):
+            return None
+        start_entry_id = summary_range.get("start_entry_id")
+        end_entry_id = summary_range.get("end_entry_id")
+        if not isinstance(start_entry_id, str) or not isinstance(end_entry_id, str):
+            return None
+        return start_entry_id, end_entry_id
+
+    @staticmethod
+    def _collect_messages(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        result: list[dict[str, Any]] = []
+        for entry in entries:
+            message = entry.get("message")
+            if isinstance(message, dict):
+                result.append(dict(message))
         return result
 
     def has_marker(self, marker: str, *, branch_tip: str | None = None) -> bool:

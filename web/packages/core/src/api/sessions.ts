@@ -108,6 +108,19 @@ export async function getSessionTurns(sessionId: string): Promise<TurnProjection
   return apiFetch(`/api/sessions/${sessionId}/messages`)
 }
 
+export interface SessionContextStats {
+  tokens_used: number
+  context_window: number
+  compaction_ratio: number
+}
+
+export async function getSessionContextStats(
+  sessionId: string,
+  init?: RequestInit,
+): Promise<SessionContextStats> {
+  return apiFetch(`/api/sessions/${sessionId}/context-stats`, init)
+}
+
 export async function getSessionCheckpoints(
   sessionId: string,
   init?: RequestInit,

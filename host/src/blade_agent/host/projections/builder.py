@@ -10,6 +10,8 @@ from uuid import uuid4
 from blade_agent.core.events import Event
 from blade_agent.core.protocols.history import HistoryStore
 
+from ._compaction import build_compaction_turn as _build_compaction_turn
+from ._notifications import build_system_notification_block as _build_system_notification_block, build_system_notification_turn as _build_system_notification_turn
 from ._state import (
     PAUSE_TOOL_NAMES as _PAUSE_TOOL_NAMES,
     VISIBLE_HISTORY_KINDS as _VISIBLE_HISTORY_KINDS,
@@ -36,6 +38,7 @@ class ProjectionBuilder:
         self._last_turn_ids: dict[str, str] = {}
         self._display_name_resolver = display_name_resolver or (lambda name: name)
         self._synthetic_counter = 0
+        self._active_compactions: dict[str, dict[str, Any]] = {}
         # Keyed by loop_id: (turn_id, refs) bind to the next assistant turn
         # in the same loop. turn_id comes from the memory:inject:done event
         # and overrides the synthetic turn_id so the turn is precisely
@@ -121,10 +124,11 @@ class ProjectionBuilder:
         if event_type == "workspace:changed":
             return self._workspace_changed_patch(loop_id, payload)
         if event_type == "agent:start":
-            return self._emit_system_notification(
-                loop_id,
-                "agent:start",
-                event.timestamp,
+            return _build_system_notification_turn(
+                sequence=self._next_sequence(),
+                turn_id=self._next_turn_id("agent:start"),
+                loop_id=loop_id,
+                notification_type="agent:start",
                 status="running",
                 title=f"Agent: {payload.get('description') or payload.get('skill_id') or 'agent'}",
                 detail=self._as_optional_str(payload.get("prompt")),
@@ -137,10 +141,11 @@ class ProjectionBuilder:
             task_id = self._as_optional_str(payload.get("task_id")) or ""
             command = self._as_optional_str(payload.get("command"))
             description = self._as_optional_str(payload.get("description"))
-            return self._emit_system_notification(
-                loop_id,
-                "bg:started",
-                event.timestamp,
+            return _build_system_notification_turn(
+                sequence=self._next_sequence(),
+                turn_id=self._next_turn_id("bg:started"),
+                loop_id=loop_id,
+                notification_type="bg:started",
                 status="running",
                 title=description or f"Background: {task_id or 'task'}",
                 detail=command,
@@ -158,40 +163,53 @@ class ProjectionBuilder:
             if not isinstance(count, int):
                 count = len(task_ids)
             detail = ", ".join(str(task_id) for task_id in task_ids)
-            return self._emit_system_notification(
-                loop_id,
-                "bg:tasks_completed",
-                event.timestamp,
+            return _build_system_notification_turn(
+                sequence=self._next_sequence(),
+                turn_id=self._next_turn_id("bg:tasks_completed"),
+                loop_id=loop_id,
+                notification_type="bg:tasks_completed",
                 status="done",
                 title=f"Background tasks completed ({count})",
                 detail=detail or None,
                 metadata={"task_ids": task_ids, "count": count},
             )
-        if event_type == "system:compaction:start":
-            estimated_tokens = int(payload.get("estimated_tokens") or 0)
-            return self._emit_system_notification(
-                loop_id,
-                "system:compaction:start",
-                event.timestamp,
-                status="running",
-                title="Context compaction",
-                detail=f"~{estimated_tokens} tokens",
-                metadata={"estimated_tokens": estimated_tokens},
+        if event_type == "compaction:start":
+            compaction_id = str(payload.get("compaction_id") or self._next_turn_id("compaction"))
+            self._active_compactions[compaction_id] = {
+                "loop_id": loop_id,
+                "started_at": event.timestamp,
+                "tokens_before": payload.get("tokens_before"),
+                "trigger": payload.get("trigger"),
+                "failure_reason": payload.get("reason"),
+                "fallback_applied": payload.get("fallback_applied"),
+            }
+            return _build_compaction_turn(
+                sequence=self._next_sequence(),
+                compaction_id=compaction_id,
+                loop_id=loop_id,
+                status="streaming",
+                timestamp=event.timestamp,
+                tokens_before=payload.get("tokens_before"),
+                trigger=payload.get("trigger"),
             )
-        if event_type == "system:compaction:end":
-            before_tokens = int(payload.get("before_tokens") or 0)
-            after_tokens = int(payload.get("after_tokens") or 0)
-            return self._emit_system_notification(
-                loop_id,
-                "system:compaction:end",
-                event.timestamp,
-                status="done",
-                title="Context compacted",
-                detail=f"{before_tokens} -> {after_tokens}",
-                metadata={
-                    "before_tokens": before_tokens,
-                    "after_tokens": after_tokens,
-                },
+        if event_type in {"compaction:end", "compaction:abort", "compaction:error"}:
+            compaction_id = str(payload.get("compaction_id") or "")
+            active = self._active_compactions.pop(compaction_id, {})
+            status = {"compaction:end": "completed", "compaction:abort": "interrupted", "compaction:error": "failed"}[event_type]
+            return _build_compaction_turn(
+                sequence=self._next_sequence(),
+                compaction_id=compaction_id or str(self._next_turn_id("compaction")),
+                loop_id=str(active.get("loop_id") or loop_id),
+                status=status,
+                timestamp=active.get("started_at") if isinstance(active.get("started_at"), datetime) else event.timestamp,
+                content=payload.get("content"),
+                tokens_before=payload.get("tokens_before", active.get("tokens_before")),
+                tokens_after=payload.get("tokens_after"),
+                saved_ratio=payload.get("saved_ratio"),
+                archived_count=payload.get("archived_count"),
+                trigger=payload.get("trigger", active.get("trigger")),
+                failure_reason=payload.get("reason", active.get("failure_reason")),
+                fallback_applied=payload.get("fallback_applied", active.get("fallback_applied")),
             )
 
         state = self._active_turns.get(loop_id)
@@ -200,10 +218,11 @@ class ProjectionBuilder:
                 self._pending_memory_inject.pop(loop_id, None)
                 return None
             if event_type == "agent:end":
-                return self._emit_system_notification(
-                    loop_id,
-                    "agent:end",
-                    event.timestamp,
+                return _build_system_notification_turn(
+                    sequence=self._next_sequence(),
+                    turn_id=self._next_turn_id("agent:end"),
+                    loop_id=loop_id,
+                    notification_type="agent:end",
                     status="done" if bool(payload.get("ok", True)) else "error",
                     title=f"Agent: {payload.get('description') or payload.get('skill_id') or 'agent'}",
                     detail=self._as_optional_str(payload.get("error")),
@@ -297,17 +316,18 @@ class ProjectionBuilder:
             return self._finalize(loop_id, final_status, event.timestamp)
 
         if event_type == "agent:end":
-            self._append_system_notification(
-                state,
-                notification_type="agent:end",
-                status="done" if bool(payload.get("ok", True)) else "error",
-                title=f"Agent: {payload.get('description') or payload.get('skill_id') or 'agent'}",
-                detail=self._as_optional_str(payload.get("error")),
-                metadata={
-                    "skill_id": self._as_optional_str(payload.get("skill_id")),
-                    "description": self._as_optional_str(payload.get("description")),
-                    "ok": bool(payload.get("ok", True)),
-                },
+            state.blocks.append(
+                _build_system_notification_block(
+                    notification_type="agent:end",
+                    status="done" if bool(payload.get("ok", True)) else "error",
+                    title=f"Agent: {payload.get('description') or payload.get('skill_id') or 'agent'}",
+                    detail=self._as_optional_str(payload.get("error")),
+                    metadata={
+                        "skill_id": self._as_optional_str(payload.get("skill_id")),
+                        "description": self._as_optional_str(payload.get("description")),
+                        "ok": bool(payload.get("ok", True)),
+                    },
+                )
             )
             ok = bool(payload.get("ok", True))
             return self._finalize(loop_id, "completed" if ok else "failed", event.timestamp)
@@ -422,6 +442,31 @@ class ProjectionBuilder:
 
             if kind == "tool_bridge":
                 _apply_history_tool_bridge_entry(projections, entry)
+                continue
+
+            if kind == "compaction":
+                data = entry.get("data") if isinstance(entry.get("data"), dict) else {}
+                message = entry.get("message")
+                if not isinstance(message, dict):
+                    continue
+                compaction_id = str(data.get("compaction_id") or entry.get("id") or self._next_turn_id("compaction"))
+                projections.append(
+                    _build_compaction_turn(
+                        sequence=len(projections) + 1,
+                        compaction_id=compaction_id,
+                        loop_id=str(entry.get("loop_name") or "root"),
+                        status="completed",
+                        timestamp=None,
+                        content=message.get("content"),
+                        archived_files=data.get("archived_files"),
+                        tokens_before=data.get("tokens_before"),
+                        tokens_after=data.get("tokens_after"),
+                        saved_ratio=data.get("saved_ratio"),
+                        trigger=data.get("trigger"),
+                        failure_reason=data.get("reason"),
+                        fallback_applied=data.get("fallback_applied"),
+                    )
+                )
                 continue
 
             message = entry.get("message")
@@ -801,67 +846,6 @@ class ProjectionBuilder:
             loop_id=loop_id,
             patch_type="workspace_changed",
             data=data,
-        )
-
-    def _emit_system_notification(
-        self,
-        loop_id: str,
-        notification_type: str,
-        timestamp: datetime,
-        *,
-        status: str,
-        title: str,
-        detail: str | None = None,
-        metadata: dict[str, Any] | None = None,
-    ) -> TurnProjection:
-        turn_id = self._next_turn_id(notification_type)
-        self._last_turn_ids[loop_id] = turn_id
-        return TurnProjection(
-            id=turn_id,
-            sequence=self._next_sequence(),
-            turn_id=turn_id,
-            loop_id=loop_id,
-            role="system",
-            status="completed",
-            blocks=[
-                ContentBlock(
-                    type="system_notification",
-                    content={
-                        "notification_type": notification_type,
-                        "status": status,
-                        "title": title,
-                        "detail": detail,
-                        "metadata": metadata or {},
-                    },
-                )
-            ],
-            tool_calls=[],
-            model=None,
-            usage=None,
-            duration_ms=0,
-        )
-
-    def _append_system_notification(
-        self,
-        state: _TurnState,
-        *,
-        notification_type: str,
-        status: str,
-        title: str,
-        detail: str | None = None,
-        metadata: dict[str, Any] | None = None,
-    ) -> None:
-        state.blocks.append(
-            ContentBlock(
-                type="system_notification",
-                content={
-                    "notification_type": notification_type,
-                    "status": status,
-                    "title": title,
-                    "detail": detail,
-                    "metadata": metadata or {},
-                },
-            )
         )
 
     def _next_sequence(self) -> int:

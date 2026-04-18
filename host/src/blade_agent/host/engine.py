@@ -24,6 +24,7 @@ from blade_agent.core.runtime.types import ToolResult
 from blade_agent.core.tracing import TracingLLMClient
 
 from ._chat_service import ChatService as _ChatService
+from ._engine_compaction import build_compactor_factory, cleanup_orphan_archive_tmp_dirs
 from ._engine_helpers import (
     EngineHelperMixin,
     build_sandbox_config,
@@ -108,6 +109,7 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
             self._workspace,
             default_model=profile.model,
         )
+        cleanup_orphan_archive_tmp_dirs(self._session_manager.workspace)
         self._llm = llm_client or OpenAICompatLLMClient(profile)
         tracing_provider = create_tracing_provider()
         if tracing_provider is not None:
@@ -156,6 +158,14 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
             set_plan_tracker=self.set_plan_tracker,
             tracing_provider=tracing_provider,
             sandbox_enabled=config.sandbox_enabled,
+            compactor_factory=build_compactor_factory(
+                session_manager=self._session_manager,
+                llm=self._llm,
+                profile=profile,
+                compaction_ratio=config.compaction_ratio,
+                event_handler=self._event_handler,
+            ),
+            compaction_enabled=config.compaction_ratio > 0,
         )
         self.chat = _ChatService(self)
         self._projection_builder_factory = lambda: ProjectionBuilder(self.display_name_for_tool)
@@ -163,23 +173,18 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
     @property
     def tool_registry(self) -> ToolRegistry:
         return self._tool_registry
-
     @property
     def session_manager(self) -> SessionManager:
         return self._session_manager
-
     @property
     def memory_store(self) -> MemoryStore | None:
         return self._memory_store
-
     @property
     def chat_orchestrator(self) -> ChatOrchestrator:
         return self._chat_orchestrator
-
     @property
     def skill_registry(self) -> SkillRegistry:
         return self._skill_registry
-
     @property
     def model(self) -> str:
         return self._config.model
@@ -349,6 +354,17 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
 
     def stop(self, session_id: str) -> bool:
         return self._chat_orchestrator.stop(session_id)
+
+    async def run_manual_compaction(
+        self,
+        session_id: str,
+        *,
+        event_handler: EventHandler | None = None,
+    ) -> Any:
+        return await self._chat_orchestrator.run_manual_compaction(
+            session_id,
+            event_handler=event_handler,
+        )
 
     async def _chat(
         self,
@@ -570,22 +586,6 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
                 loop_name="root",
             )
         return result
-
-    def get_session_sandbox(self, session_id: str) -> Path:
-        return self._session_manager.session_dir(session_id)
-
-    def get_messages(
-        self,
-        session_id: str,
-        *,
-        branch_tip: str | None = None,
-    ) -> list[dict[str, Any]]:
-        builder = self._projection_builder_factory()
-        store = self._session_manager.history_store(session_id)
-        turns = builder.from_history(store, branch_tip)
-        for index, turn in enumerate(turns, start=1):
-            turn.sequence = index
-        return [turn.model_dump(mode="json") for turn in turns]
 
     def list_checkpoints(
         self,

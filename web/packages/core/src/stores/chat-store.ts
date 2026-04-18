@@ -1,7 +1,7 @@
 import { create } from "zustand"
 import type { AskUserAnswerData } from "../components/chat/AskUserQuestionBlock"
 import { normalizeMessageContent } from "../lib/chat"
-import type { ChatMessage, MessageContent, ToolCallInfo } from "../schemas/message"
+import type { ChatMessage, CompactionInfo, MessageContent, ToolCallInfo } from "../schemas/message"
 import type { ContentBlock, PatchEnvelope, TurnProjection } from "../schemas/projection"
 import { useUiStore } from "./ui-store"
 
@@ -17,12 +17,18 @@ export interface AgentLoopInfo {
   status: "running" | "done" | "error" | "cancelled"
 }
 
+export interface ActiveCompactionState extends CompactionInfo {
+  turn_id: string
+  status: "streaming" | "completed" | "paused" | "failed" | "interrupted"
+}
+
 interface ChatState {
   turns: Record<string, TurnProjection[]>
   messages: Record<string, ChatMessage[]>
   askAnswers: Record<string, Record<string, AskUserAnswerData>>
   isStreaming: Record<string, boolean>
   agentLoops: Record<string, Record<string, AgentLoopInfo>>
+  activeCompactions: Record<string, ActiveCompactionState | null>
 
   addUserMessage: (sessionId: string, content: MessageContent) => void
   setTurns: (sessionId: string, turns: TurnProjection[]) => void
@@ -94,6 +100,29 @@ function extractModeFromBlocks(blocks: ContentBlock[]): "planning" | "executing"
 }
 
 function projectionToMessage(turn: TurnProjection): ChatMessage | null {
+  if (turn.kind === "compaction" && turn.compaction_id) {
+    return {
+      role: "assistant",
+      content: turn.summary_preview ?? "",
+      kind: "compaction",
+      loop_name: turn.loop_id,
+      entry_id: turn.turn_id,
+      status: turn.status,
+      compaction: {
+        compaction_id: turn.compaction_id,
+        summary_preview: turn.summary_preview,
+        summary_full: turn.summary_full,
+        archived_count: turn.archived_count,
+        tokens_before: turn.tokens_before,
+        tokens_after: turn.tokens_after,
+        saved_ratio: turn.saved_ratio,
+        trigger: turn.trigger,
+        failure_reason: turn.failure_reason,
+        fallback_applied: turn.fallback_applied,
+      },
+    }
+  }
+
   const planningBlock = turn.blocks.find(
     (block) =>
       block.type === "mode_change" ||
@@ -214,19 +243,42 @@ function materialize(turns: TurnProjection[]) {
   const messages = turns
     .map(projectionToMessage)
     .filter((message): message is ChatMessage => message !== null)
+  const activeCompaction = [...turns]
+    .reverse()
+    .find(
+      (turn): turn is TurnProjection =>
+        turn.kind === "compaction" && turn.status === "streaming" && typeof turn.compaction_id === "string",
+    )
   return {
     messages,
     agentLoops: rebuildAgentLoops(turns),
+    activeCompaction: activeCompaction
+      ? {
+          turn_id: activeCompaction.turn_id,
+          status: activeCompaction.status,
+          compaction_id: activeCompaction.compaction_id!,
+          summary_preview: activeCompaction.summary_preview,
+          summary_full: activeCompaction.summary_full,
+          archived_count: activeCompaction.archived_count,
+          tokens_before: activeCompaction.tokens_before,
+          tokens_after: activeCompaction.tokens_after,
+          saved_ratio: activeCompaction.saved_ratio,
+          trigger: activeCompaction.trigger,
+          failure_reason: activeCompaction.failure_reason,
+          fallback_applied: activeCompaction.fallback_applied,
+        }
+      : null,
   }
 }
 
 function updateSessionState(state: ChatState, sessionId: string, turns: TurnProjection[]) {
-  const { messages, agentLoops } = materialize(turns)
+  const { messages, agentLoops, activeCompaction } = materialize(turns)
   applyPlanningSideEffects(sessionId, turns)
   return {
     turns: { ...state.turns, [sessionId]: turns },
     messages: { ...state.messages, [sessionId]: messages },
     agentLoops: { ...state.agentLoops, [sessionId]: agentLoops },
+    activeCompactions: { ...state.activeCompactions, [sessionId]: activeCompaction },
   }
 }
 
@@ -236,6 +288,7 @@ export const useChatStore = create<ChatState>()((set) => ({
   askAnswers: {},
   isStreaming: {},
   agentLoops: {},
+  activeCompactions: {},
 
   addUserMessage: (sessionId, content) => {
     set((state) => {
@@ -377,11 +430,13 @@ export const useChatStore = create<ChatState>()((set) => ({
       const { [sessionId]: _messages, ...restMessages } = state.messages
       const { [sessionId]: _answers, ...restAnswers } = state.askAnswers
       const { [sessionId]: _loops, ...restLoops } = state.agentLoops
+      const { [sessionId]: _compaction, ...restCompactions } = state.activeCompactions
       return {
         turns: restTurns,
         messages: restMessages,
         askAnswers: restAnswers,
         agentLoops: restLoops,
+        activeCompactions: restCompactions,
       }
     })
   },

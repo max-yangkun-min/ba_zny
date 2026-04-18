@@ -5,6 +5,7 @@ import type { MessageContent } from "../../schemas/message"
 import { useSessionStore } from "../../stores/session-store"
 import { ChatInput } from "./ChatInput"
 import { ConnectionBanner } from "./ConnectionBanner"
+import { ContextPressureBar } from "./ContextPressureBar"
 import { MessageList } from "./MessageList"
 import { SkillStatusBar } from "./SkillStatusBar"
 
@@ -53,6 +54,7 @@ export function ChatView({
         </div>
       )}
       <ConnectionBanner />
+      <ContextPressureBar sessionId={sessionId} />
       <MessageList
         key={sessionId}
         sessionId={sessionId}

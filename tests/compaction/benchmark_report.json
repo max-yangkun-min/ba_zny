@@ -1,0 +1,17 @@
+{
+  "conversation_refactor.json": {
+    "tokens_before": 37999,
+    "tokens_after": 16755,
+    "saved_ratio": 0.5590673438774705
+  },
+  "conversation_debug.json": {
+    "tokens_before": 25675,
+    "tokens_after": 17702,
+    "saved_ratio": 0.31053554040895814
+  },
+  "conversation_long_tool.json": {
+    "tokens_before": 26608,
+    "tokens_after": 398,
+    "saved_ratio": 0.9850420926037282
+  }
+}

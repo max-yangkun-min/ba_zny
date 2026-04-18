@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from enum import StrEnum
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -23,6 +24,12 @@ ContentBlockType = Literal[
 ]
 TurnRole = Literal["user", "assistant", "system"]
 TurnStatus = Literal["streaming", "completed", "paused", "failed", "interrupted"]
+CompactionTrigger = Literal["auto", "manual", "forced_retry"]
+
+
+class TurnKind(StrEnum):
+    MESSAGE = "message"
+    COMPACTION = "compaction"
 
 
 class ContentBlock(BaseModel):
@@ -54,6 +61,7 @@ class TurnProjection(BaseModel):
     sequence: int
     turn_id: str
     loop_id: str
+    kind: TurnKind = TurnKind.MESSAGE
     role: TurnRole
     status: TurnStatus
     blocks: list[ContentBlock] = Field(default_factory=list)
@@ -64,6 +72,16 @@ class TurnProjection(BaseModel):
     started_at: str | None = None
     context_window: int = 0
     memory_refs: list[MemoryRef] | None = None
+    compaction_id: str | None = None
+    summary_preview: str | None = None
+    summary_full: str | None = None
+    archived_count: int | None = None
+    tokens_before: int | None = None
+    tokens_after: int | None = None
+    saved_ratio: float | None = None
+    trigger: CompactionTrigger | None = None
+    failure_reason: str | None = None
+    fallback_applied: bool | None = None
 
 
 class PatchEnvelope(BaseModel):

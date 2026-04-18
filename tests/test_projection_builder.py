@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from blade_agent.core.events import Event
-from blade_agent.host.projections import PatchEnvelope, ProjectionBuilder, TurnProjection
+from blade_agent.host.projections import PatchEnvelope, ProjectionBuilder, TurnKind, TurnProjection
 
 
 @dataclass
@@ -295,7 +295,7 @@ def test_projection_builder_plan_status_keeps_status_payload() -> None:
     }
 
 
-def test_projection_builder_from_history_keeps_planning_summary_and_compaction_entries() -> None:
+def test_projection_builder_from_history_keeps_planning_summary_and_builds_compaction_turn() -> None:
     builder = ProjectionBuilder()
     store = _FakeHistoryStore(
         [
@@ -313,8 +313,15 @@ def test_projection_builder_from_history_keeps_planning_summary_and_compaction_e
                 "kind": "compaction",
                 "loop_name": "root",
                 "message": {
-                    "role": "assistant",
-                    "content": "compressed context",
+                    "role": "user",
+                    "content": "<compaction-summary>\ncompressed context\n</compaction-summary>",
+                },
+                "data": {
+                    "compaction_id": "cmp-1",
+                    "archived_files": [{"relative_path": "archive/cmp-1/demo.json"}],
+                    "tokens_before": 100,
+                    "tokens_after": 40,
+                    "trigger": "auto",
                 },
             },
         ]
@@ -322,9 +329,13 @@ def test_projection_builder_from_history_keeps_planning_summary_and_compaction_e
 
     projections = builder.from_history(store)
 
-    assert [projection.role for projection in projections] == ["user", "assistant"]
+    assert [projection.role for projection in projections] == ["user", "system"]
     assert projections[0].blocks[0].content == "<planning-summary>summary</planning-summary>"
-    assert projections[1].blocks[0].content == "compressed context"
+    assert projections[1].kind == TurnKind.COMPACTION
+    assert projections[1].compaction_id == "cmp-1"
+    assert projections[1].summary_preview == "compressed context"
+    assert projections[1].archived_count == 1
+    assert projections[1].saved_ratio == 0.6
 
 
 def test_projection_builder_emits_system_notification_turns() -> None:

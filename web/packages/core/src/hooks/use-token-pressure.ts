@@ -1,103 +1,39 @@
 import { useMemo } from "react"
-import type { TurnProjection } from "../schemas/projection"
-import { useChatStore } from "../stores/chat-store"
+import { useContextStats } from "./use-context-stats"
 
-export type TokenPressureLevel = "low" | "medium" | "high" | "unknown"
+export type TokenPressureLevel = "normal" | "warn" | "critical"
 
 export interface TokenPressure {
-  inputTokens: number | null
-  outputTokens: number | null
-  usedTokens: number
-  totalWindow: number | null
-  percentage: number | null
+  ratio: number
   level: TokenPressureLevel
 }
 
-const EMPTY_TURNS: TurnProjection[] = []
-
-function toFiniteNumber(value: unknown) {
-  if (typeof value === "number" && Number.isFinite(value)) {
-    return value
-  }
-
-  if (typeof value === "string") {
-    const parsed = Number(value)
-    if (Number.isFinite(parsed)) {
-      return parsed
-    }
-  }
-
-  return null
+function clampRatio(value: number) {
+  return Math.min(1, Math.max(0, value))
 }
 
-function getLevel(percentage: number): TokenPressureLevel {
-  if (percentage > 80) {
-    return "high"
+function resolveLevel(ratio: number, compactionRatio: number): TokenPressureLevel {
+  if (compactionRatio <= 0) {
+    return "normal"
   }
-
-  if (percentage >= 50) {
-    return "medium"
+  if (ratio >= compactionRatio) {
+    return "critical"
   }
-
-  return "low"
+  if (ratio >= Math.max(0, compactionRatio - 0.1)) {
+    return "warn"
+  }
+  return "normal"
 }
 
-export function useTokenPressure(sessionId: string) {
-  const turns = useChatStore((state) => state.turns[sessionId] ?? EMPTY_TURNS)
+export function useTokenPressure(sessionId: string | null | undefined): TokenPressure {
+  const { data } = useContextStats(sessionId)
 
-  return useMemo<TokenPressure | null>(() => {
-    if (turns.length === 0) {
-      return null
-    }
-
-    const orderedTurns = [...turns].reverse()
-    const latestRootAssistantWithUsage = orderedTurns.find(
-      (turn) => turn.loop_id === "root" && turn.role === "assistant" && turn.usage,
-    )
-    const latestRootAssistant = orderedTurns.find(
-      (turn) => turn.loop_id === "root" && turn.role === "assistant",
-    )
-    const latestTurn = orderedTurns[0]
-    const sourceTurn =
-      latestRootAssistantWithUsage ?? latestRootAssistant ?? latestTurn
-
-    const usage = sourceTurn?.usage ?? null
-    const inputTokens =
-      toFiniteNumber(usage?.prompt_tokens) ?? toFiniteNumber(usage?.input_tokens)
-    const outputTokens =
-      toFiniteNumber(usage?.completion_tokens) ?? toFiniteNumber(usage?.output_tokens)
-    const explicitTotal = toFiniteNumber(usage?.total_tokens)
-    const usedTokens = Math.max(
-      0,
-      explicitTotal ?? (inputTokens ?? 0) + (outputTokens ?? 0),
-    )
-
-    const totalWindow =
-      typeof sourceTurn?.context_window === "number" && sourceTurn.context_window > 0
-        ? sourceTurn.context_window
-        : null
-
-    if (totalWindow == null) {
-      return {
-        inputTokens,
-        outputTokens,
-        usedTokens,
-        totalWindow: null,
-        percentage: null,
-        level: "unknown",
-      }
-    }
-
-    const rawPercentage = (usedTokens / totalWindow) * 100
-    const percentage = Math.min(100, Math.max(0, rawPercentage))
-
+  return useMemo(() => {
+    const ratio =
+      data.context_window > 0 ? clampRatio(data.tokens_used / data.context_window) : 0
     return {
-      inputTokens,
-      outputTokens,
-      usedTokens,
-      totalWindow,
-      percentage,
-      level: getLevel(percentage),
+      ratio,
+      level: resolveLevel(ratio, data.compaction_ratio),
     }
-  }, [turns])
+  }, [data.compaction_ratio, data.context_window, data.tokens_used])
 }

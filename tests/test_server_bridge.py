@@ -127,3 +127,46 @@ async def test_socket_bridge_forwards_safe_control_events_to_shared_viewer_room(
         {"status": "completed", "session_id": "session-1"},
         shared_viewer_room("session-1"),
     ) in sio.emitted
+
+
+@pytest.mark.asyncio
+async def test_socket_bridge_emits_compaction_events_as_turn_patches() -> None:
+    sio = _FakeSocketServer()
+    bridge = SocketBridge(sio, "session-1")
+
+    bridge.on_event(
+        Event(
+            type="compaction:start",
+            session_id="session-1",
+            payload={
+                "loop_name": "root",
+                "compaction_id": "cmp-1",
+                "tokens_before": 100,
+                "trigger": "auto",
+            },
+        )
+    )
+    bridge.on_event(
+        Event(
+            type="compaction:end",
+            session_id="session-1",
+            payload={
+                "loop_name": "root",
+                "compaction_id": "cmp-1",
+                "tokens_before": 100,
+                "tokens_after": 40,
+                "saved_ratio": 0.6,
+                "archived_count": 2,
+                "trigger": "auto",
+            },
+        )
+    )
+    await asyncio.sleep(0)
+
+    assert [event for event, _, _ in sio.emitted] == ["turn:patch", "turn:patch"]
+    start_payload = sio.emitted[0][1]
+    end_payload = sio.emitted[1][1]
+    assert start_payload["data"]["turn"]["kind"] == "compaction"
+    assert start_payload["data"]["turn"]["status"] == "streaming"
+    assert end_payload["data"]["turn"]["status"] == "completed"
+    assert end_payload["data"]["turn"]["saved_ratio"] == 0.6
