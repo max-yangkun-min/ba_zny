@@ -1,24 +1,17 @@
 name: app-image-develop
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - ".github/workflows/app-image-develop.yml"
-      - ".dockerignore"
-      - "cicd/Dockerfile"
-      - "cicd/third-party/**"
-      - "coding_templates/**"
-      - "pyproject.toml"
-      - "uv.lock"
-      - "core/**"
-      - "host/**"
-      - "server/**"
-      - "tui/**"
-      - "web/**"
   workflow_dispatch:
     inputs:
+      arch:
+        description: "构建架构（DGX Spark 默认 arm64；偶尔需要 amd 可切 amd64；both 产出多架构 manifest）"
+        required: true
+        default: arm64
+        type: choice
+        options:
+          - arm64
+          - amd64
+          - both
       reason:
         description: "说明本次手动构建原因（可选）"
         required: false
@@ -30,7 +23,7 @@ permissions:
   packages: write
 
 concurrency:
-  group: app-image-develop-${{ github.ref }}
+  group: app-image-develop-${{ github.ref }}-${{ inputs.arch }}
   cancel-in-progress: true
 
 env:
@@ -42,9 +35,10 @@ jobs:
     outputs:
       image: ${{ steps.meta.outputs.image }}
       main_tag: ${{ steps.meta.outputs.main_tag }}
+      runner: ${{ steps.meta.outputs.runner }}
+      platforms: ${{ steps.meta.outputs.platforms }}
     steps:
       - name: Validate dispatch branch
-        if: github.event_name == 'workflow_dispatch'
         shell: bash
         run: |
           if [ "${GITHUB_REF_NAME}" != "main" ]; then
@@ -55,12 +49,40 @@ jobs:
       - name: Prepare image metadata
         id: meta
         shell: bash
+        env:
+          ARCH: ${{ inputs.arch }}
         run: |
           owner="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
           image="ghcr.io/${owner}/${IMAGE_NAME}"
+          run_suffix="${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+          case "${ARCH}" in
+            amd64)
+              runner="blacksmith-4vcpu-ubuntu-2404"
+              platforms="linux/amd64"
+              main_tag="main-${run_suffix}-amd64"
+              ;;
+            arm64)
+              runner="blacksmith-4vcpu-ubuntu-2404-arm"
+              platforms="linux/arm64"
+              main_tag="main-${run_suffix}-arm64"
+              ;;
+            both)
+              # both 模式用 x86 runner + arm64 走 QEMU，与 release workflow 一致。
+              # 不反过来：arm runner + QEMU amd64 会让 pnpm/Node build 在 QEMU 下不稳定。
+              runner="blacksmith-4vcpu-ubuntu-2404"
+              platforms="linux/amd64,linux/arm64"
+              main_tag="main-${run_suffix}"
+              ;;
+            *)
+              echo "::error::Unknown arch ${ARCH}"
+              exit 1
+              ;;
+          esac
           {
             echo "image=${image}"
-            echo "main_tag=main-${GITHUB_RUN_NUMBER}"
+            echo "main_tag=${main_tag}"
+            echo "runner=${runner}"
+            echo "platforms=${platforms}"
           } >> "${GITHUB_OUTPUT}"
 
   build:
@@ -70,21 +92,19 @@ jobs:
       packages: write
     uses: blade-hq/.github/.github/workflows/docker-build-publish.yml@main
     with:
-      runner: blacksmith-4vcpu-ubuntu-2404
+      runner: ${{ needs.prepare.outputs.runner }}
       context: .
       file: cicd/Dockerfile
       registry: ghcr.io
       registry_username: ${{ github.actor }}
       tags: |
         ${{ needs.prepare.outputs.image }}:${{ needs.prepare.outputs.main_tag }}
-      platforms: linux/amd64
+      platforms: ${{ needs.prepare.outputs.platforms }}
       push: true
       build_args: |
         ENCRYPT=false
     secrets:
       registry_password: ${{ secrets.GITHUB_TOKEN }}
-
-# codex verify main+release workflow
 
   notify:
     needs:
@@ -93,12 +113,12 @@ jobs:
     if: always()
     uses: blade-hq/.github/.github/workflows/feishu-release-notify.yml@main
     with:
-      title: "【持续交付】blade-agent"
+      title: "【手动构建】blade-agent"
       event_key: ${{ needs.build.result == 'success' && 'main_image_succeeded' || needs.build.result == 'cancelled' && 'workflow_cancelled' || 'main_image_failed' }}
       status_text: ${{ needs.build.result == 'success' && '构建成功' || needs.build.result == 'cancelled' && '构建取消' || '构建失败' }}
       color: ${{ needs.build.result == 'success' && 'green' || needs.build.result == 'cancelled' && 'yellow' || 'red' }}
-      summary: ${{ needs.build.result == 'success' && 'main 分支镜像已推送到 GHCR。' || needs.build.result == 'cancelled' && 'main 分支镜像构建已取消。' || 'main 分支镜像构建失败。' }}
-      details: "镜像：${{ needs.prepare.outputs.image }}:${{ needs.prepare.outputs.main_tag }}"
+      summary: ${{ needs.prepare.result != 'success' && '参数或分支校验未通过，未进入构建阶段。' || needs.build.result == 'success' && format('手动构建镜像已推送到 GHCR（架构：{0}）。', inputs.arch) || needs.build.result == 'cancelled' && '手动构建已取消。' || '手动构建失败。' }}
+      details: ${{ needs.prepare.result == 'success' && format('镜像：{0}:{1}', needs.prepare.outputs.image, needs.prepare.outputs.main_tag) || '未生成镜像 tag（prepare 阶段失败）。' }}
       button_label: ${{ needs.build.result == 'failure' && '查看流水线' || '' }}
       button_url: ${{ needs.build.result == 'failure' && format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) || '' }}
       run_url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
