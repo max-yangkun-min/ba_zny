@@ -14,6 +14,7 @@ VISIBLE_HISTORY_KINDS = frozenset(
     {
         "message",
         "tool_ui",
+        "tool_bridge",
         "mode_change",
         "planning_enter",
         "planning_exit",

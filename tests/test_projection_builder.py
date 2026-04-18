@@ -427,8 +427,6 @@ def test_projection_builder_on_event_attaches_tool_ui_block() -> None:
     assert len(tool_ui_blocks) == 1
     assert tool_ui_blocks[0]["tool_call_id"] == "call_1"
     assert tool_ui_blocks[0]["content"]["title"] == "演示"
-
-
 def test_projection_builder_final_turn_keeps_tool_ui_block_when_event_arrives_before_result() -> None:
     builder = ProjectionBuilder()
 
@@ -605,8 +603,6 @@ def test_projection_builder_from_history_attaches_tool_ui_to_assistant_turn() ->
         "height": 220,
         "title": "inline demo",
     }
-
-
 def test_projection_builder_from_history_reconstructs_plan_status_entries() -> None:
     history = _FakeHistoryStore(
         [

@@ -38,6 +38,37 @@ interface Props {
   forceExpanded?: boolean
 }
 
+function hasRenderableMessageContent(message: ChatMessage, isStreaming: boolean) {
+  if (message.reasoning || (message.tool_calls?.length ?? 0) > 0) {
+    return true
+  }
+
+  const fileParts = getFileParts(message.content)
+  const imageParts = getImageParts(message.content)
+  const text =
+    typeof message.content === "string"
+      ? message.content.trim()
+      : message.content
+          .filter((part) => part.type === "text")
+          .map((part) => part.text)
+          .join("")
+          .trim()
+
+  if (text || imageParts.length > 0 || fileParts.length > 0 || isStreaming) {
+    return true
+  }
+
+  return (
+    message.blocks?.some(
+      (block) =>
+        block.type === "tool_ui" &&
+        block.tool_call_id &&
+        isUiMeta(block.content) &&
+        block.content.target === "inline",
+    ) ?? false
+  )
+}
+
 export function AssistantTurnBlock({
   turnKey,
   sessionId,
@@ -144,60 +175,62 @@ export function AssistantTurnBlock({
           已中断
         </div>
       )}
-      {messages.map((message, index) => (
-        <div
-          key={message.entry_id ?? `${message.timestamp ?? "assistant"}-${index}`}
-          className="flex flex-col gap-3"
-        >
-          {message.reasoning && (
-            <Reasoning isStreaming={isStreaming && index === messages.length - 1}>
-              <ReasoningTrigger />
-              <ReasoningContent>{message.reasoning}</ReasoningContent>
-            </Reasoning>
-          )}
-          <AssistantMessageContent
-            message={message}
-            isStreaming={isStreaming && index === messages.length - 1}
-            sessionId={sessionId}
-          />
+      {messages.map((message, index) =>
+        hasRenderableMessageContent(message, isStreaming && index === messages.length - 1) ? (
+          <div
+            key={message.entry_id ?? `${message.timestamp ?? "assistant"}-${index}`}
+            className="flex flex-col gap-3"
+          >
+            {message.reasoning && (
+              <Reasoning isStreaming={isStreaming && index === messages.length - 1}>
+                <ReasoningTrigger />
+                <ReasoningContent>{message.reasoning}</ReasoningContent>
+              </Reasoning>
+            )}
+            <AssistantMessageContent
+              message={message}
+              isStreaming={isStreaming && index === messages.length - 1}
+              sessionId={sessionId}
+            />
 
-          {message.tool_calls && message.tool_calls.length > 0 && (
-            <div className="flex flex-col gap-2">
-              {message.tool_calls.map((toolCall) =>
-                formatToolName(toolCall.name) === "Agent" ? (
-                  <AgentLoopBlock key={toolCall.id} toolCall={toolCall} sessionId={sessionId} />
-                ) : (
-                  <ToolCallBlock
-                    key={toolCall.id}
-                    toolCall={toolCall}
-                    answerData={askAnswers?.[toolCall.id]}
-                    onAnswer={onAnswer}
-                    answered={sessionStatus !== "waiting_for_input"}
-                    sessionId={sessionId}
-                    sessionStatus={sessionStatus}
-                    level={level}
-                    turnBlocks={message.blocks}
-                  />
-                ),
-              )}
-            </div>
-          )}
-          {message.blocks?.some((block) => block.type === "tool_ui") ? (
-            <div className="flex flex-col gap-2">
-              {message.blocks.map((block, index) =>
-                block.type === "tool_ui" &&
-                block.tool_call_id &&
-                isUiMeta(block.content) &&
-                block.content.target === "inline" ? (
-                  <div key={`${block.tool_call_id}-${index}`} className="ml-4">
-                    <ResourceIframe ui={block.content} sessionId={sessionId} />
-                  </div>
-                ) : null,
-              )}
-            </div>
-          ) : null}
-        </div>
-      ))}
+            {message.tool_calls && message.tool_calls.length > 0 && (
+              <div className="flex flex-col gap-2">
+                {message.tool_calls.map((toolCall) =>
+                  formatToolName(toolCall.name) === "Agent" ? (
+                    <AgentLoopBlock key={toolCall.id} toolCall={toolCall} sessionId={sessionId} />
+                  ) : (
+                    <ToolCallBlock
+                      key={toolCall.id}
+                      toolCall={toolCall}
+                      answerData={askAnswers?.[toolCall.id]}
+                      onAnswer={onAnswer}
+                      answered={sessionStatus !== "waiting_for_input"}
+                      sessionId={sessionId}
+                      sessionStatus={sessionStatus}
+                      level={level}
+                      turnBlocks={message.blocks}
+                    />
+                  ),
+                )}
+              </div>
+            )}
+            {message.blocks?.some((block) => block.type === "tool_ui") ? (
+              <div className="flex flex-col gap-2">
+                {message.blocks.map((block, index) =>
+                  block.type === "tool_ui" &&
+                  block.tool_call_id &&
+                  isUiMeta(block.content) &&
+                  block.content.target === "inline" ? (
+                    <div key={`${block.tool_call_id}-${index}`} className="ml-4">
+                      <ResourceIframe ui={block.content} sessionId={sessionId} />
+                    </div>
+                  ) : null,
+                )}
+              </div>
+            ) : null}
+          </div>
+        ) : null,
+      )}
 
       {!isStreaming && (
         <DetailToggleButton expanded={expanded} level={level} onToggle={toggleExpanded} />

@@ -43,6 +43,11 @@ export {
   transformSlashCommand,
 } from "./lib/chat"
 export { normalizeCodeLanguage, useHighlightedCodeHtml } from "./lib/code-highlight"
+export {
+  attachHostBridgeListener,
+  isInsideIframe,
+} from "./lib/parent-bridge"
+export type { BladeBridgeEnvelope } from "./lib/parent-bridge"
 export { isUiMeta } from "./lib/ui-meta"
 export type { UiMeta } from "./lib/ui-meta"
 export { resourceBridgeDispatch } from "./lib/resource-bridge"

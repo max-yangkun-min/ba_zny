@@ -63,7 +63,9 @@ def extract_tool_ui_payload(output: str) -> tuple[str, dict[str, Any] | None]:
         else:
             ui["resourceUri"] = resource_uri
 
-        candidate.pop("_meta", None)
+        raw_meta.pop("ui", None)
+        if not raw_meta:
+            candidate.pop("_meta", None)
         return json.dumps(parsed, ensure_ascii=False, default=str), ui
 
     return json.dumps(parsed, ensure_ascii=False, default=str), None

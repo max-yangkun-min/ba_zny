@@ -2,11 +2,14 @@ import { useConfigStore } from "@/stores/config-store"
 import { useEditorStore } from "@/stores/editor-store"
 import * as Sentry from "@sentry/react"
 import {
+  attachHostBridgeListener,
   initSocket,
   setBaseUrl,
   setOnWorkspaceFilesChanged,
   setSocketBaseUrl,
   useAuthStore,
+  useChatStore,
+  useSessionStore,
   useUiStore,
 } from "@agent/core"
 import "@agent/core/cards/register"
@@ -37,6 +40,14 @@ function resolveBackendUrl(configBackendUrl: string) {
 
 let currentBackendUrl = resolveBackendUrl(useConfigStore.getState().backendUrl)
 setBaseUrl(currentBackendUrl)
+attachHostBridgeListener(() => {
+  const activeSessionId = useSessionStore.getState().activeSessionId
+  return {
+    sessionId: activeSessionId,
+    activeSessionId,
+    isStreaming: activeSessionId ? (useChatStore.getState().isStreaming[activeSessionId] ?? false) : false,
+  }
+})
 setOnWorkspaceFilesChanged(({ filePath, sessionId }) => {
   void useEditorStore.getState().refreshFiles(sessionId, filePath ? [filePath] : undefined)
 })

@@ -1,4 +1,4 @@
-import type { ContentBlock } from "./projection"
+import type { ContentBlock, ToolBridgeContent } from "./projection"
 
 export interface TextContentPart {
   type: "text"
@@ -30,6 +30,8 @@ export interface ToolCallInfo {
   status?: "pending" | "done" | "error" | "cancelled"
   duration_ms?: number | null
 }
+
+export type { ToolBridgeContent }
 
 /** Derive tool status from the result content string. */
 export function inferToolStatus(

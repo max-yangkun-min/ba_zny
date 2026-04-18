@@ -1,0 +1,398 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Blade Agent Embed Bridge Demo</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --bg: #f4f1e8;
+        --panel: rgba(255, 255, 255, 0.84);
+        --line: rgba(62, 66, 53, 0.16);
+        --text: #1d2617;
+        --muted: #66725f;
+        --accent: #0e8a6f;
+        --accent-strong: #0b6f59;
+        --soft: #e8f3ef;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        font-family: "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
+        color: var(--text);
+        background:
+          radial-gradient(circle at top left, rgba(14, 138, 111, 0.16), transparent 28%),
+          radial-gradient(circle at bottom right, rgba(213, 171, 92, 0.2), transparent 32%),
+          var(--bg);
+      }
+
+      .page {
+        min-height: 100vh;
+        padding: 24px;
+      }
+
+      .layout {
+        display: grid;
+        gap: 16px;
+        grid-template-columns: minmax(320px, 420px) minmax(420px, 1fr);
+      }
+
+      .panel {
+        border: 1px solid var(--line);
+        border-radius: 20px;
+        background: var(--panel);
+        backdrop-filter: blur(10px);
+        box-shadow: 0 16px 40px rgba(28, 33, 20, 0.08);
+      }
+
+      .panel-header {
+        padding: 18px 20px 0;
+      }
+
+      .panel-body {
+        padding: 18px 20px 20px;
+      }
+
+      h1,
+      h2,
+      h3,
+      p {
+        margin: 0;
+      }
+
+      h1 {
+        font-size: 24px;
+        margin-bottom: 8px;
+      }
+
+      h2 {
+        font-size: 16px;
+        margin-bottom: 8px;
+      }
+
+      .hint {
+        color: var(--muted);
+        line-height: 1.6;
+      }
+
+      .stack {
+        display: grid;
+        gap: 16px;
+      }
+
+      .map-box {
+        position: relative;
+        min-height: 260px;
+        overflow: hidden;
+        border: 1px solid var(--line);
+        border-radius: 18px;
+        background:
+          linear-gradient(180deg, rgba(14, 138, 111, 0.12), rgba(14, 138, 111, 0)),
+          linear-gradient(135deg, #dce9e5, #f8f6ef);
+      }
+
+      .map-grid {
+        position: absolute;
+        inset: 0;
+        background-image:
+          linear-gradient(rgba(98, 112, 89, 0.08) 1px, transparent 1px),
+          linear-gradient(90deg, rgba(98, 112, 89, 0.08) 1px, transparent 1px);
+        background-size: 28px 28px;
+      }
+
+      .map-circle {
+        position: absolute;
+        left: 18%;
+        top: 20%;
+        width: 220px;
+        height: 150px;
+        border: 2px dashed rgba(14, 138, 111, 0.8);
+        border-radius: 50%;
+        background: rgba(14, 138, 111, 0.14);
+        box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.34);
+      }
+
+      .city {
+        position: absolute;
+        padding: 6px 10px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.86);
+        border: 1px solid rgba(62, 66, 53, 0.14);
+        font-size: 12px;
+      }
+
+      .city.is-highlighted {
+        background: #fff6cf;
+        border-color: rgba(213, 171, 92, 0.5);
+        box-shadow: 0 0 0 3px rgba(213, 171, 92, 0.18);
+      }
+
+      .controls {
+        display: grid;
+        gap: 12px;
+      }
+
+      .row {
+        display: grid;
+        gap: 10px;
+      }
+
+      label {
+        font-size: 13px;
+        color: var(--muted);
+      }
+
+      input,
+      textarea,
+      button {
+        font: inherit;
+      }
+
+      input,
+      textarea {
+        width: 100%;
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 10px 12px;
+        background: rgba(255, 255, 255, 0.92);
+        color: var(--text);
+      }
+
+      textarea {
+        min-height: 88px;
+        resize: vertical;
+      }
+
+      .button-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+      }
+
+      button {
+        border: 0;
+        border-radius: 999px;
+        padding: 10px 16px;
+        cursor: pointer;
+        background: var(--accent);
+        color: white;
+      }
+
+      button.secondary {
+        background: white;
+        color: var(--text);
+        border: 1px solid var(--line);
+      }
+
+      button:hover {
+        background: var(--accent-strong);
+      }
+
+      button.secondary:hover {
+        background: #f7f7f2;
+      }
+
+      iframe {
+        width: 100%;
+        min-height: 640px;
+        border: 1px solid var(--line);
+        border-radius: 18px;
+        background: white;
+      }
+
+      .log {
+        min-height: 180px;
+        max-height: 280px;
+        overflow: auto;
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        padding: 12px;
+        background: #182117;
+        color: #d7f7e2;
+        font-family: "SFMono-Regular", "Cascadia Code", "Menlo", monospace;
+        font-size: 12px;
+        line-height: 1.6;
+        white-space: pre-wrap;
+      }
+
+      .caption {
+        font-size: 12px;
+        color: var(--muted);
+      }
+
+      @media (max-width: 1080px) {
+        .layout {
+          grid-template-columns: 1fr;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="page">
+      <div class="layout">
+        <section class="panel stack">
+          <div class="panel-header">
+            <h1>Embed Host Demo</h1>
+            <p class="hint">
+              这个页面模拟客户宿主。左侧是假地图与桥接控制区，右侧是被嵌入的 Blade Agent iframe。
+            </p>
+          </div>
+
+          <div class="panel-body stack">
+            <div>
+              <h2>1. 伪地图区域</h2>
+              <p class="hint">
+                点击“画圈并送入上下文”会向 iframe 发送 `addContext`，模拟地图圈选完成。
+              </p>
+            </div>
+
+            <div class="map-box" id="fake-map">
+              <div class="map-grid"></div>
+              <div class="map-circle" aria-hidden="true"></div>
+              <div class="city is-highlighted" data-city-id="hangzhou" style="left: 24%; top: 34%;">杭州</div>
+              <div class="city is-highlighted" data-city-id="ningbo" style="left: 44%; top: 48%;">宁波</div>
+              <div class="city" data-city-id="shaoxing" style="left: 36%; top: 26%;">绍兴</div>
+              <div class="city" data-city-id="wenzhou" style="left: 60%; top: 60%;">温州</div>
+            </div>
+
+            <div class="controls">
+              <div class="button-row">
+                <button id="send-context">画圈并送入上下文</button>
+                <button class="secondary" id="append-input">追加示例输入</button>
+                <button class="secondary" id="clear-log">清空日志</button>
+              </div>
+
+              <div class="row">
+                <label for="iframe-url">2. 可编辑 iframe URL</label>
+                <input
+                  id="iframe-url"
+                  value="http://localhost:5927/?mode=embed&backend_url=http://localhost:8020"
+                />
+                <p class="caption">
+                  可直接改成你本地实际地址。通常至少需要 `mode=embed`、`session_id`、`backend_url`，如果你的环境有鉴权，也要带上相应参数。
+                </p>
+              </div>
+
+              <div class="button-row">
+                <button id="reload-iframe">加载 / 刷新 iframe</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel-body stack">
+            <div>
+              <h2>3. 宿主消息日志</h2>
+              <p class="hint">
+                这里会打印来自 iframe 的 `agent-to-host` 消息，便于客户直接复制监听代码。
+              </p>
+            </div>
+            <div class="log" id="log"></div>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-header">
+            <h2>Blade Agent iframe</h2>
+            <p class="hint">iframe 加载后，宿主可向其中发送 `__bladeBridge` 消息。</p>
+          </div>
+          <div class="panel-body">
+            <iframe
+              id="agent-frame"
+              title="Blade Agent Embedded"
+              src="http://localhost:5927/?mode=embed&backend_url=http://localhost:8020"
+            ></iframe>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <script>
+      const iframeEl = document.getElementById("agent-frame")
+      const iframeUrlInput = document.getElementById("iframe-url")
+      const logEl = document.getElementById("log")
+      const fakeMapEl = document.getElementById("fake-map")
+
+      function appendLog(title, payload) {
+        const time = new Date().toLocaleTimeString()
+        const line = `[${time}] ${title}\n${JSON.stringify(payload, null, 2)}\n`
+        logEl.textContent = `${line}\n${logEl.textContent}`.trim()
+      }
+
+      function postToAgent(action, payload) {
+        const target = iframeEl.contentWindow
+        if (!target) {
+          appendLog("iframe 尚未就绪，消息未发送", { action, payload })
+          return
+        }
+
+        const envelope = {
+          __bladeBridge: true,
+          direction: "host-to-agent",
+          action,
+          payload,
+        }
+
+        target.postMessage(envelope, "*")
+        appendLog("host -> agent", envelope)
+      }
+
+      function setHighlightedCities(cityIds) {
+        const idSet = new Set(cityIds || [])
+        fakeMapEl.querySelectorAll("[data-city-id]").forEach((node) => {
+          node.classList.toggle("is-highlighted", idSet.has(node.dataset.cityId))
+        })
+      }
+
+      document.getElementById("send-context").addEventListener("click", () => {
+        postToAgent("addContext", {
+          label: "地图选区",
+          content: "选中城市：杭州、宁波。请结合业务策略给出后续建议。",
+        })
+      })
+
+      document.getElementById("append-input").addEventListener("click", () => {
+        postToAgent("appendInput", {
+          text: "请高亮这些城市，并解释优先级。",
+        })
+      })
+
+      document.getElementById("clear-log").addEventListener("click", () => {
+        logEl.textContent = ""
+      })
+
+      document.getElementById("reload-iframe").addEventListener("click", () => {
+        iframeEl.src = iframeUrlInput.value.trim()
+        appendLog("iframe 已刷新", { src: iframeEl.src })
+      })
+
+      window.addEventListener("message", (event) => {
+        const data = event.data
+        if (!data || data.__bladeBridge !== true) {
+          return
+        }
+
+        appendLog("agent -> host", data)
+
+        // 示例 handler：
+        // 客户可在这里根据 action 分发到自己的业务系统。
+        if (data.action === "map.highlight") {
+          alert(`收到 map.highlight: ${JSON.stringify(data.payload)}`)
+          setHighlightedCities(data.payload && data.payload.cityIds)
+        }
+      })
+
+      logEl.textContent = [
+        "操作说明：",
+        "1. 把 iframe URL 改成你的本地 Blade Agent 页面地址",
+        "2. 先点击“加载 / 刷新 iframe”",
+        "3. 再点击“画圈并送入上下文”或“追加示例输入”",
+        "4. 如果智能体工具发出 map.highlight，这里会 alert 并更新假地图高亮",
+      ].join("\n")
+    </script>
+  </body>
+</html>

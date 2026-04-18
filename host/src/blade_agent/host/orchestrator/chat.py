@@ -21,6 +21,7 @@ from blade_agent.core.runtime.loop import agent_loop
 from blade_agent.core.runtime.types import LLMRequestConfig, ToolCallContext
 from blade_agent.core.tracing import TracingLLMClient, build_trace_headers
 
+from .._tool_bridge_meta import extract_tool_bridge_payload
 from ..llm import OpenAICompatLLMClient
 from .._tool_ui_meta import extract_tool_ui_payload
 from ..memory import InjectionResult, MemoryInjectionCoordinator, MemoryStore, detect_latest_skill_for_injection
@@ -78,6 +79,21 @@ def _sanitize_tool_ui_in_place(entry: dict[str, Any]) -> dict[str, Any] | None:
     return ui
 
 
+def _sanitize_tool_bridge_in_place(entry: dict[str, Any]) -> list[dict[str, Any]] | None:
+    if entry.get("kind") is not None:
+        return None
+    if entry.get("role") != "tool":
+        return None
+    content = entry.get("content")
+    if not isinstance(content, str):
+        return None
+    sanitized, bridges = extract_tool_bridge_payload(content)
+    if bridges is None:
+        return None
+    entry["content"] = sanitized
+    return bridges
+
+
 def _emit_and_persist_tool_ui(
     entry: dict[str, Any],
     ui: dict[str, Any],
@@ -106,6 +122,34 @@ def _emit_and_persist_tool_ui(
             tool_call_id=tool_call_id,
             ui=ui,
         )
+
+
+def _emit_and_persist_tool_bridge(
+    entry: dict[str, Any],
+    bridges: list[dict[str, Any]],
+    *,
+    history_store: Any,
+    current_branch_tip_ref: list[str | None],
+    session_id: str,
+    event_handler: EventHandler | None,
+) -> None:
+    tool_call_id = str(entry.get("tool_call_id") or "")
+    for bridge in bridges:
+        bridge_entry = {
+            "tool_call_id": tool_call_id,
+            "bridge": dict(bridge),
+        }
+        _persist_runtime_entry(
+            history_store,
+            {
+                "kind": "tool_bridge",
+                "loop_name": "root",
+                "data": bridge_entry,
+            },
+            current_branch_tip_ref=current_branch_tip_ref,
+        )
+        if event_handler is not None:
+            emit(event_handler, "loop:tool_bridge", session_id, loop_name="root", **bridge_entry)
 
 
 def _persist_runtime_entry(
@@ -474,6 +518,7 @@ class ChatOrchestrator:
 
         def _record_interaction_message(entry: dict[str, Any]) -> str:
             ui = _sanitize_tool_ui_in_place(entry)
+            bridges = _sanitize_tool_bridge_in_place(entry)
             if not isinstance(entry.get("kind"), str):
                 interaction_messages.append(dict(entry))
             entry_id = _persist_runtime_entry(
@@ -485,6 +530,15 @@ class ChatOrchestrator:
                 _emit_and_persist_tool_ui(
                     entry,
                     ui,
+                    history_store=history_store,
+                    current_branch_tip_ref=current_branch_tip_ref,
+                    session_id=request.session_id,
+                    event_handler=handler,
+                )
+            if bridges:
+                _emit_and_persist_tool_bridge(
+                    entry,
+                    bridges,
                     history_store=history_store,
                     current_branch_tip_ref=current_branch_tip_ref,
                     session_id=request.session_id,

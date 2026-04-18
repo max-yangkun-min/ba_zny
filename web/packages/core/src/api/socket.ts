@@ -1,7 +1,8 @@
 import { type Socket, io } from "socket.io-client"
-import { isUiMeta } from "../lib/ui-meta"
 import { contentPreview } from "../lib/chat"
-import type { MessageContent } from "../schemas/message"
+import { postToParent } from "../lib/parent-bridge"
+import { isUiMeta } from "../lib/ui-meta"
+import type { MessageContent, ToolBridgeContent } from "../schemas/message"
 import type { ContentBlock, PatchEnvelope, TurnProjection } from "../schemas/projection"
 import { useAuthStore } from "../stores/auth-store"
 import { useBackgroundStore } from "../stores/background-store"
@@ -165,6 +166,15 @@ function resolveArtifactType(contentType: string): PreviewTarget["type"] {
 
 function buildToolPreviewSignature(content: string, type: PreviewTarget["type"]) {
   return `${type}:${content}`
+}
+
+function isToolBridgeContent(value: unknown): value is ToolBridgeContent {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    typeof (value as { action?: unknown }).action === "string"
+  )
 }
 
 class AgentSocket {
@@ -460,6 +470,21 @@ class AgentSocket {
 
   private _applyProjectionSideEffects(sessionId: string, turn: TurnProjection) {
     for (const block of turn.blocks) {
+      if (block.type === "tool_bridge" && isToolBridgeContent(block.content)) {
+        postToParent({
+          __bladeBridge: true,
+          direction: "agent-to-host",
+          action: block.content.action,
+          payload: block.content.payload,
+          meta: {
+            sessionId,
+            ...(block.tool_call_id ? { toolCallId: block.tool_call_id } : {}),
+            timestamp: Date.now(),
+          },
+        })
+        continue
+      }
+
       if (block.type !== "tool_ui" || !block.tool_call_id || !isUiMeta(block.content)) {
         continue
       }

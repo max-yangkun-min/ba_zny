@@ -18,14 +18,11 @@ from ._state import (
     tool_status_from_result as _tool_status_from_result,
 )
 from .._tool_ui_meta import extract_tool_ui_payload as _extract_tool_ui_payload
-from ._tool_ui import (
-    apply_history_tool_ui_entry as _apply_history_tool_ui_entry,
-    attach_tool_ui_block as _attach_tool_ui_block,
-)
+from ._tool_bridge import apply_history_tool_bridge_entry as _apply_history_tool_bridge_entry, handle_tool_bridge_event as _handle_tool_bridge_event, sanitize_tool_result_content as _sanitize_tool_bridge_result_content
+from ._tool_ui import apply_history_tool_ui_entry as _apply_history_tool_ui_entry, attach_tool_ui_block as _attach_tool_ui_block
 from .types import ContentBlock, MemoryRef, PatchEnvelope, ToolCallProjection, TurnProjection
 
 logger = logging.getLogger(__name__)
-
 
 class ProjectionBuilder:
     """Build turn-level UI projections from runtime events or persisted history."""
@@ -250,6 +247,7 @@ class ProjectionBuilder:
             tool_call_id = str(payload.get("tool_call_id") or "")
             raw_content = str(payload.get("content", ""))
             content, _ = _extract_tool_ui_payload(raw_content)
+            content = _sanitize_tool_bridge_result_content(content)
             status = _tool_status_from_result(content)
             raw_duration = payload.get("duration_ms")
             tool_duration_ms = (
@@ -267,6 +265,10 @@ class ProjectionBuilder:
             ui = payload.get("ui")
             if tool_call_id and isinstance(ui, dict):
                 _attach_tool_ui_block(state, tool_call_id, dict(ui))
+            return self._sync_patch(state)
+
+        if event_type == "loop:tool_bridge":
+            _handle_tool_bridge_event(state, payload)
             return self._sync_patch(state)
 
         if event_type == "tool:approval:required":
@@ -418,6 +420,10 @@ class ProjectionBuilder:
                 _apply_history_tool_ui_entry(projections, entry)
                 continue
 
+            if kind == "tool_bridge":
+                _apply_history_tool_bridge_entry(projections, entry)
+                continue
+
             message = entry.get("message")
             if not isinstance(message, dict):
                 continue
@@ -453,9 +459,7 @@ class ProjectionBuilder:
                         loop_id=loop_id,
                         role="user",
                         status="completed",
-                        blocks=[
-                            ContentBlock(type="text", content=message.get("content", ""))
-                        ],
+                        blocks=[ContentBlock(type="text", content=message.get("content", ""))],
                         tool_calls=[],
                         model=None,
                         usage=None,
@@ -485,10 +489,7 @@ class ProjectionBuilder:
         for index, projection in enumerate(projections, start=1):
             projection.sequence = index
         if pending_memory_inject:
-            logger.debug(
-                "Dropping stale memory refs during history rebuild for loops: %s",
-                ", ".join(sorted(pending_memory_inject)),
-            )
+            logger.debug("Dropping stale memory refs during history rebuild for loops: %s", ", ".join(sorted(pending_memory_inject)))
         return projections
 
     def _projection_from_assistant_message(

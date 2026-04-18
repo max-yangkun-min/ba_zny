@@ -1,3 +1,8 @@
+export interface ToolBridgeContent {
+  action: string
+  payload?: unknown
+}
+
 export interface ContentBlock {
   type:
     | "text"
@@ -5,6 +10,7 @@ export interface ContentBlock {
     | "tool_use"
     | "tool_result"
     | "tool_ui"
+    | "tool_bridge"
     | "system_notification"
     | "mode_change"
     | "planning_enter"

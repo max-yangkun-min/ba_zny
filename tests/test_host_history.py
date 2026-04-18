@@ -1,9 +1,16 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from blade_agent.core.protocols.history import CheckpointGranularity
-from blade_agent.host.orchestrator.chat import _persist_runtime_entry
+from blade_agent.host.orchestrator.chat import (
+    _emit_and_persist_tool_bridge,
+    _emit_and_persist_tool_ui,
+    _persist_runtime_entry,
+    _sanitize_tool_bridge_in_place,
+    _sanitize_tool_ui_in_place,
+)
 from blade_agent.host.sessions import ContextBuilder, JsonlHistoryStore
 
 
@@ -320,3 +327,79 @@ def test_persist_runtime_entry_chains_tool_ui_after_tool_message(tmp_path: Path)
     all_entries = {entry["id"]: entry for entry in store.all_entries()}
     assert all_entries[tool_ui_id]["parent_id"] == tool_id
     assert all_entries[next_assistant_id]["parent_id"] == tool_ui_id
+
+
+def test_persist_runtime_entry_sanitizes_tool_ui_and_tool_bridge_together(tmp_path: Path) -> None:
+    store = JsonlHistoryStore(tmp_path / "session")
+    branch_tip_ref: list[str | None] = [None]
+
+    assistant_id = _persist_runtime_entry(
+        store,
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {"name": "UiPreviewHtml", "arguments": "{}"},
+                }
+            ],
+        },
+        current_branch_tip_ref=branch_tip_ref,
+    )
+    entry = {
+        "role": "tool",
+        "tool_call_id": "call-1",
+        "content": json.dumps(
+            {
+                "result": {
+                    "message": "ok",
+                    "_meta": {
+                        "ui": {"resourceHTML": "x", "target": "preview", "height": 240},
+                        "bridge": {"action": "map.highlight", "payload": {"ids": [1]}},
+                    },
+                }
+            }
+        ),
+    }
+
+    ui = _sanitize_tool_ui_in_place(entry)
+    bridges = _sanitize_tool_bridge_in_place(entry)
+    tool_id = _persist_runtime_entry(store, entry, current_branch_tip_ref=branch_tip_ref)
+    _emit_and_persist_tool_ui(
+        entry,
+        ui or {},
+        history_store=store,
+        current_branch_tip_ref=branch_tip_ref,
+        session_id="session-1",
+        event_handler=None,
+    )
+    _emit_and_persist_tool_bridge(
+        entry,
+        bridges or [],
+        history_store=store,
+        current_branch_tip_ref=branch_tip_ref,
+        session_id="session-1",
+        event_handler=None,
+    )
+    next_assistant_id = _persist_runtime_entry(
+        store,
+        {"role": "assistant", "content": "done"},
+        current_branch_tip_ref=branch_tip_ref,
+    )
+
+    assert ui == {"resourceHTML": "x", "target": "preview", "height": 240}
+    assert bridges == [{"action": "map.highlight", "payload": {"ids": [1]}}]
+    assert json.loads(entry["content"]) == {"result": {"message": "ok"}}
+
+    chain_ids = [history_entry["id"] for history_entry in store.entries(branch_tip=next_assistant_id)]
+    assert chain_ids == [assistant_id, tool_id, chain_ids[2], chain_ids[3], next_assistant_id]
+
+    all_entries = {history_entry["id"]: history_entry for history_entry in store.all_entries()}
+    tool_message = all_entries[tool_id]["message"]
+    assert tool_message["content"] == '{"result": {"message": "ok"}}'
+    assert all_entries[chain_ids[2]]["kind"] == "tool_ui"
+    assert all_entries[chain_ids[2]]["parent_id"] == tool_id
+    assert all_entries[chain_ids[3]]["kind"] == "tool_bridge"
+    assert all_entries[chain_ids[3]]["parent_id"] == chain_ids[2]
