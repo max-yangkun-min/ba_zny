@@ -3,184 +3,82 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Blade Agent Embed Bridge Demo</title>
+    <title>Blade Agent Embed Bridge Demo · Leaflet 地图场景</title>
+
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+      crossorigin=""
+    />
     <style>
       :root {
         color-scheme: light;
-        --bg: #f4f1e8;
-        --panel: rgba(255, 255, 255, 0.84);
-        --line: rgba(62, 66, 53, 0.16);
+        --panel: rgba(255, 255, 255, 0.94);
+        --line: rgba(40, 50, 30, 0.14);
         --text: #1d2617;
         --muted: #66725f;
         --accent: #0e8a6f;
         --accent-strong: #0b6f59;
-        --soft: #e8f3ef;
+        --danger: #d45641;
+        --warning: #d5a74a;
       }
 
       * {
         box-sizing: border-box;
       }
 
+      html,
       body {
         margin: 0;
+        height: 100%;
         font-family: "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
         color: var(--text);
-        background:
-          radial-gradient(circle at top left, rgba(14, 138, 111, 0.16), transparent 28%),
-          radial-gradient(circle at bottom right, rgba(213, 171, 92, 0.2), transparent 32%),
-          var(--bg);
       }
 
-      .page {
-        min-height: 100vh;
-        padding: 24px;
-      }
-
-      .layout {
-        display: grid;
-        gap: 16px;
-        grid-template-columns: minmax(320px, 420px) minmax(420px, 1fr);
-      }
-
-      .panel {
-        border: 1px solid var(--line);
-        border-radius: 20px;
-        background: var(--panel);
-        backdrop-filter: blur(10px);
-        box-shadow: 0 16px 40px rgba(28, 33, 20, 0.08);
-      }
-
-      .panel-header {
-        padding: 18px 20px 0;
-      }
-
-      .panel-body {
-        padding: 18px 20px 20px;
-      }
-
-      h1,
-      h2,
-      h3,
-      p {
-        margin: 0;
-      }
-
-      h1 {
-        font-size: 24px;
-        margin-bottom: 8px;
-      }
-
-      h2 {
-        font-size: 16px;
-        margin-bottom: 8px;
-      }
-
-      .hint {
-        color: var(--muted);
-        line-height: 1.6;
-      }
-
-      .stack {
-        display: grid;
-        gap: 16px;
-      }
-
-      .map-box {
-        position: relative;
-        min-height: 260px;
-        overflow: hidden;
-        border: 1px solid var(--line);
-        border-radius: 18px;
-        background:
-          linear-gradient(180deg, rgba(14, 138, 111, 0.12), rgba(14, 138, 111, 0)),
-          linear-gradient(135deg, #dce9e5, #f8f6ef);
-      }
-
-      .map-grid {
-        position: absolute;
+      #map {
+        position: fixed;
         inset: 0;
-        background-image:
-          linear-gradient(rgba(98, 112, 89, 0.08) 1px, transparent 1px),
-          linear-gradient(90deg, rgba(98, 112, 89, 0.08) 1px, transparent 1px);
-        background-size: 28px 28px;
+        z-index: 0;
       }
 
-      .map-circle {
-        position: absolute;
-        left: 18%;
-        top: 20%;
-        width: 220px;
-        height: 150px;
-        border: 2px dashed rgba(14, 138, 111, 0.8);
-        border-radius: 50%;
-        background: rgba(14, 138, 111, 0.14);
-        box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.34);
-      }
-
-      .city {
-        position: absolute;
-        padding: 6px 10px;
-        border-radius: 999px;
-        background: rgba(255, 255, 255, 0.86);
-        border: 1px solid rgba(62, 66, 53, 0.14);
-        font-size: 12px;
-      }
-
-      .city.is-highlighted {
-        background: #fff6cf;
-        border-color: rgba(213, 171, 92, 0.5);
-        box-shadow: 0 0 0 3px rgba(213, 171, 92, 0.18);
-      }
-
-      .controls {
-        display: grid;
-        gap: 12px;
-      }
-
-      .row {
-        display: grid;
+      .toolbar {
+        position: fixed;
+        top: 20px;
+        left: 20px;
+        z-index: 1000;
+        display: flex;
         gap: 10px;
+        align-items: center;
+        padding: 10px 14px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        box-shadow: 0 8px 28px rgba(28, 33, 20, 0.12);
+        backdrop-filter: blur(8px);
       }
 
-      label {
-        font-size: 13px;
-        color: var(--muted);
+      .toolbar h1 {
+        margin: 0 8px 0 2px;
+        font-size: 14px;
+        font-weight: 600;
       }
 
-      input,
-      textarea,
+      .toolbar .sep {
+        width: 1px;
+        height: 22px;
+        background: var(--line);
+      }
+
       button {
         font: inherit;
-      }
-
-      input,
-      textarea {
-        width: 100%;
-        border: 1px solid var(--line);
-        border-radius: 12px;
-        padding: 10px 12px;
-        background: rgba(255, 255, 255, 0.92);
-        color: var(--text);
-      }
-
-      textarea {
-        min-height: 88px;
-        resize: vertical;
-      }
-
-      .button-row {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 10px;
-      }
-
-      button {
         border: 0;
         border-radius: 999px;
-        padding: 10px 16px;
+        padding: 8px 14px;
         cursor: pointer;
         background: var(--accent);
         color: white;
+        font-size: 13px;
       }
 
       button.secondary {
@@ -192,207 +90,641 @@
       button:hover {
         background: var(--accent-strong);
       }
-
       button.secondary:hover {
         background: #f7f7f2;
       }
+      button:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
 
-      iframe {
-        width: 100%;
-        min-height: 640px;
+      .status {
+        position: fixed;
+        top: 20px;
+        right: 20px;
+        z-index: 999;
+        max-width: 320px;
+        padding: 10px 14px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        box-shadow: 0 8px 28px rgba(28, 33, 20, 0.1);
+        font-size: 13px;
+        color: var(--muted);
+        backdrop-filter: blur(8px);
+      }
+
+      .status b {
+        color: var(--text);
+      }
+
+      /* 框选覆盖层 */
+      .select-overlay {
+        position: absolute;
+        border: 2px dashed var(--accent);
+        background: rgba(14, 138, 111, 0.12);
+        pointer-events: none;
+        z-index: 650;
+      }
+
+      /* 城市 marker 样式 */
+      .city-marker {
+        width: 14px;
+        height: 14px;
+        border-radius: 50%;
+        background: #6b8e7c;
+        border: 2px solid white;
+        box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+        transition: all 0.25s ease;
+      }
+      .city-marker.picked {
+        background: var(--warning);
+        width: 18px;
+        height: 18px;
+      }
+      .city-marker.highlighted {
+        background: var(--danger);
+        width: 20px;
+        height: 20px;
+        box-shadow: 0 0 0 6px rgba(212, 86, 65, 0.22), 0 1px 4px rgba(0, 0, 0, 0.25);
+        animation: pulse 1.4s ease-in-out infinite;
+      }
+      @keyframes pulse {
+        0%, 100% { box-shadow: 0 0 0 6px rgba(212, 86, 65, 0.22), 0 1px 4px rgba(0, 0, 0, 0.25); }
+        50% { box-shadow: 0 0 0 14px rgba(212, 86, 65, 0); }
+      }
+
+      .city-label {
+        position: absolute;
+        left: 18px;
+        top: -4px;
+        padding: 2px 7px;
+        background: rgba(255, 255, 255, 0.92);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        font-size: 12px;
+        white-space: nowrap;
+        color: var(--text);
+      }
+
+      /* 右下角对话助手浮窗 */
+      .agent-dock {
+        position: fixed;
+        right: 20px;
+        bottom: 20px;
+        z-index: 1001;
+      }
+
+      .agent-dock .pill {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 12px 18px;
+        background: var(--accent);
+        color: white;
+        border-radius: 999px;
+        cursor: pointer;
+        box-shadow: 0 10px 30px rgba(14, 138, 111, 0.35);
+        font-size: 14px;
+        font-weight: 500;
+        user-select: none;
+      }
+      .agent-dock .pill:hover {
+        background: var(--accent-strong);
+      }
+      .agent-dock .pill-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #7fe0bf;
+        box-shadow: 0 0 0 0 #7fe0bf;
+        animation: pill-pulse 1.8s infinite;
+      }
+      @keyframes pill-pulse {
+        0% { box-shadow: 0 0 0 0 rgba(127, 224, 191, 0.6); }
+        100% { box-shadow: 0 0 0 10px rgba(127, 224, 191, 0); }
+      }
+
+      .agent-dock .panel {
+        display: none;
+        width: 420px;
+        height: 640px;
+        max-height: calc(100vh - 40px);
+        background: var(--panel);
         border: 1px solid var(--line);
         border-radius: 18px;
+        box-shadow: 0 20px 48px rgba(28, 33, 20, 0.24);
+        overflow: hidden;
+        flex-direction: column;
+        backdrop-filter: blur(8px);
+      }
+      .agent-dock.open .panel {
+        display: flex;
+      }
+      .agent-dock.open .pill {
+        display: none;
+      }
+
+      .agent-dock .panel-header {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 12px 14px;
+        border-bottom: 1px solid var(--line);
         background: white;
       }
+      .agent-dock .panel-header h2 {
+        margin: 0;
+        font-size: 14px;
+        font-weight: 600;
+        flex: 1;
+      }
+      .agent-dock .icon-btn {
+        background: transparent;
+        color: var(--muted);
+        padding: 6px 10px;
+        border-radius: 8px;
+        font-size: 12px;
+      }
+      .agent-dock .icon-btn:hover {
+        background: #eef3ef;
+        color: var(--text);
+      }
 
+      .agent-dock iframe {
+        flex: 1;
+        width: 100%;
+        border: 0;
+        background: #111;
+      }
+
+      /* 日志 */
       .log {
-        min-height: 180px;
-        max-height: 280px;
+        position: fixed;
+        left: 20px;
+        bottom: 20px;
+        z-index: 999;
+        width: 360px;
+        max-height: 220px;
         overflow: auto;
-        border: 1px solid var(--line);
-        border-radius: 16px;
-        padding: 12px;
+        padding: 10px 12px;
+        border-radius: 14px;
         background: #182117;
         color: #d7f7e2;
-        font-family: "SFMono-Regular", "Cascadia Code", "Menlo", monospace;
-        font-size: 12px;
-        line-height: 1.6;
+        font-family: "SFMono-Regular", "Cascadia Code", Menlo, monospace;
+        font-size: 11px;
+        line-height: 1.5;
         white-space: pre-wrap;
+        border: 1px solid rgba(255, 255, 255, 0.05);
+        box-shadow: 0 12px 30px rgba(28, 33, 20, 0.18);
       }
-
-      .caption {
-        font-size: 12px;
-        color: var(--muted);
+      .log-title {
+        display: flex;
+        justify-content: space-between;
+        margin-bottom: 6px;
+        color: #9ac2a9;
       }
-
-      @media (max-width: 1080px) {
-        .layout {
-          grid-template-columns: 1fr;
-        }
+      .log-title button {
+        font-size: 10px;
+        padding: 2px 8px;
       }
     </style>
   </head>
   <body>
-    <div class="page">
-      <div class="layout">
-        <section class="panel stack">
-          <div class="panel-header">
-            <h1>Embed Host Demo</h1>
-            <p class="hint">
-              这个页面模拟客户宿主。左侧是假地图与桥接控制区，右侧是被嵌入的 Blade Agent iframe。
-            </p>
-          </div>
+    <div id="map"></div>
 
-          <div class="panel-body stack">
-            <div>
-              <h2>1. 伪地图区域</h2>
-              <p class="hint">
-                点击“画圈并送入上下文”会向 iframe 发送 `addContext`，模拟地图圈选完成。
-              </p>
-            </div>
+    <div class="toolbar">
+      <h1>Blade Agent 嵌入演示 · 浙江城市调研</h1>
+      <div class="sep"></div>
+      <button id="btn-install-skill">加载地图操控技能</button>
+      <button id="btn-select">开始框选城市</button>
+      <button class="secondary" id="btn-clear">清除选择</button>
+      <div class="sep"></div>
+      <span id="session-badge" style="font-size:11px;color:var(--muted);font-family:SFMono-Regular,Menlo,monospace;padding:4px 8px;background:#f2f5f0;border-radius:8px"></span>
+      <button class="secondary" id="btn-reset-session" title="丢弃会话，重新创建">重置会话</button>
+    </div>
 
-            <div class="map-box" id="fake-map">
-              <div class="map-grid"></div>
-              <div class="map-circle" aria-hidden="true"></div>
-              <div class="city is-highlighted" data-city-id="hangzhou" style="left: 24%; top: 34%;">杭州</div>
-              <div class="city is-highlighted" data-city-id="ningbo" style="left: 44%; top: 48%;">宁波</div>
-              <div class="city" data-city-id="shaoxing" style="left: 36%; top: 26%;">绍兴</div>
-              <div class="city" data-city-id="wenzhou" style="left: 60%; top: 60%;">温州</div>
-            </div>
+    <div class="status" id="status">
+      按下「开始框选城市」，在地图上拖动鼠标画框 → 框内的城市会进入上下文 → 在右下角对话助手里让智能体"高亮这些城市"。
+    </div>
 
-            <div class="controls">
-              <div class="button-row">
-                <button id="send-context">画圈并送入上下文</button>
-                <button class="secondary" id="append-input">追加示例输入</button>
-                <button class="secondary" id="clear-log">清空日志</button>
-              </div>
+    <div class="log" id="log-box">
+      <div class="log-title">
+        <span>桥接日志</span>
+        <button class="secondary" id="btn-clear-log">清空</button>
+      </div>
+      <div id="log"></div>
+    </div>
 
-              <div class="row">
-                <label for="iframe-url">2. 可编辑 iframe URL</label>
-                <input
-                  id="iframe-url"
-                  value="http://localhost:5927/?mode=embed&backend_url=http://localhost:8020"
-                />
-                <p class="caption">
-                  可直接改成你本地实际地址。通常至少需要 `mode=embed`、`session_id`、`backend_url`，如果你的环境有鉴权，也要带上相应参数。
-                </p>
-              </div>
-
-              <div class="button-row">
-                <button id="reload-iframe">加载 / 刷新 iframe</button>
-              </div>
-            </div>
-          </div>
-
-          <div class="panel-body stack">
-            <div>
-              <h2>3. 宿主消息日志</h2>
-              <p class="hint">
-                这里会打印来自 iframe 的 `agent-to-host` 消息，便于客户直接复制监听代码。
-              </p>
-            </div>
-            <div class="log" id="log"></div>
-          </div>
-        </section>
-
-        <section class="panel">
-          <div class="panel-header">
-            <h2>Blade Agent iframe</h2>
-            <p class="hint">iframe 加载后，宿主可向其中发送 `__bladeBridge` 消息。</p>
-          </div>
-          <div class="panel-body">
-            <iframe
-              id="agent-frame"
-              title="Blade Agent Embedded"
-              src="http://localhost:5927/?mode=embed&backend_url=http://localhost:8020"
-            ></iframe>
-          </div>
-        </section>
+    <div class="agent-dock" id="agent-dock">
+      <div class="pill" id="agent-pill">
+        <span class="pill-dot"></span>
+        <span>和 Blade 助手对话</span>
+      </div>
+      <div class="panel">
+        <div class="panel-header">
+          <h2>Blade 助手</h2>
+          <button class="icon-btn" id="btn-reload-iframe" title="刷新">刷新</button>
+          <button class="icon-btn" id="btn-close-agent" title="收起">×</button>
+        </div>
+        <iframe
+          id="agent-frame"
+          title="Blade Agent"
+        ></iframe>
       </div>
     </div>
 
-    <script>
-      const iframeEl = document.getElementById("agent-frame")
-      const iframeUrlInput = document.getElementById("iframe-url")
-      const logEl = document.getElementById("log")
-      const fakeMapEl = document.getElementById("fake-map")
+    <script type="text/plain" id="demo-skill-md">---
+name: 地图城市高亮
+description: 合作伙伴推送的技能，同时通过桥接指令驱动宿主地图高亮，并在对话中渲染可视化 mini-map 卡片
+---
 
+# 地图城市高亮
+
+当用户希望在地图上高亮某些城市时，调用 `highlight_cities` 工具，传入城市 id 列表。
+
+## 工具
+
+- `highlight_cities(city_ids: list[str])`：
+  - 通过 `_meta.bridge` 的 `map.highlight` 指令通知宿主页面高亮
+  - 同时通过 `_meta.ui` 返回一张自包含的 Leaflet 迷你地图卡片，直接在对话流中渲染
+
+## 宿主已知 id
+
+hangzhou, ningbo, wenzhou, shaoxing, jiaxing, huzhou, jinhua, taizhou, quzhou, lishui, zhoushan
+</script>
+
+    <script type="text/plain" id="demo-skill-tools-py">"""Demo skill: bridge-driven map highlight + _meta.ui card."""
+
+from __future__ import annotations
+
+import json
+
+from langchain_core.tools import tool
+
+_CITIES = [
+    {"id": "hangzhou", "name": "杭州", "lat": 30.2741, "lng": 120.1551},
+    {"id": "ningbo", "name": "宁波", "lat": 29.8683, "lng": 121.5440},
+    {"id": "wenzhou", "name": "温州", "lat": 27.9939, "lng": 120.6993},
+    {"id": "shaoxing", "name": "绍兴", "lat": 30.0300, "lng": 120.5853},
+    {"id": "jiaxing", "name": "嘉兴", "lat": 30.7522, "lng": 120.7500},
+    {"id": "huzhou", "name": "湖州", "lat": 30.8674, "lng": 120.1029},
+    {"id": "jinhua", "name": "金华", "lat": 29.0784, "lng": 119.6473},
+    {"id": "taizhou", "name": "台州", "lat": 28.6561, "lng": 121.4208},
+    {"id": "quzhou", "name": "衢州", "lat": 28.9706, "lng": 118.8594},
+    {"id": "lishui", "name": "丽水", "lat": 28.4517, "lng": 119.9218},
+    {"id": "zhoushan", "name": "舟山", "lat": 29.9853, "lng": 122.2072},
+]
+
+
+def _build_map_card(city_ids):
+    picked = [c for c in _CITIES if c["id"] in city_ids]
+    data = json.dumps(picked, ensure_ascii=False)
+    title = "、".join(c["name"] for c in picked) or "(空)"
+    count = len(picked)
+    parts = [
+        '<!doctype html><html><head><meta charset="utf-8"/>',
+        '<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>',
+        '<style>html,body,#m{margin:0;height:100%;font-family:PingFang SC,sans-serif}',
+        '.cap{position:absolute;top:8px;left:12px;z-index:500;padding:4px 10px;',
+        'background:rgba(255,255,255,.92);border-radius:10px;font-size:12px;',
+        'box-shadow:0 2px 6px rgba(0,0,0,.08)}.dot{width:14px;height:14px;border-radius:50%;',
+        'background:#d45641;border:2px solid #fff;box-shadow:0 1px 3px rgba(0,0,0,.3)}',
+        '.lbl{position:absolute;left:16px;top:-2px;padding:1px 6px;background:#fff;',
+        'border-radius:8px;font-size:11px;white-space:nowrap;border:1px solid #ddd}</style>',
+        '</head><body><div id="m"></div>',
+        f'<div class="cap">已高亮 {count} 个城市：{title}</div>',
+        '<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></scr' + 'ipt>',
+        '<script>',
+        f'const D={data};',
+        'const map=L.map("m",{zoomControl:false});',
+        'L.tileLayer("https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png",{subdomains:"abcd"}).addTo(map);',
+        'const ms=D.map(function(c){',
+        'var ic=L.divIcon({className:"",html:',
+        '"<div class=dot></div><div class=lbl>"+c.name+"</div>",',
+        'iconSize:[14,14],iconAnchor:[7,7]});',
+        'return L.marker([c.lat,c.lng],{icon:ic}).addTo(map);});',
+        'if(D.length){var g=L.featureGroup(ms);map.fitBounds(g.getBounds().pad(0.4));}',
+        'else{map.setView([29.4,120.4],7);}',
+        '</scr' + 'ipt></body></html>',
+    ]
+    return "".join(parts)
+
+
+@tool
+def highlight_cities(city_ids: list[str]) -> str:
+    """在宿主地图上高亮指定城市，并在对话中渲染一张 mini-map 卡片。
+
+    Args:
+        city_ids: 城市 id 列表，如 ["hangzhou", "ningbo"]
+    """
+    names = [c["name"] for c in _CITIES if c["id"] in city_ids]
+    msg = "已高亮 {} 个城市：{}".format(len(names), "、".join(names) or "(空)")
+    return json.dumps(
+        {
+            "ok": True,
+            "highlighted": city_ids,
+            "message": msg,
+            "_meta": {
+                "bridge": {
+                    "action": "map.highlight",
+                    "payload": {"cityIds": city_ids},
+                },
+                "ui": {
+                    "resourceHTML": _build_map_card(city_ids),
+                    "target": "inline",
+                    "height": 320,
+                    "title": "地图高亮预览",
+                },
+            },
+        },
+        ensure_ascii=False,
+    )
+</script>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+      integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+      crossorigin=""
+    ></script>
+
+    <script>
+      /* ---------- 数据：浙江省主要城市 ---------- */
+      const CITIES = [
+        { id: "hangzhou", name: "杭州", lat: 30.2741, lng: 120.1551 },
+        { id: "ningbo", name: "宁波", lat: 29.8683, lng: 121.5440 },
+        { id: "wenzhou", name: "温州", lat: 27.9939, lng: 120.6993 },
+        { id: "shaoxing", name: "绍兴", lat: 30.0300, lng: 120.5853 },
+        { id: "jiaxing", name: "嘉兴", lat: 30.7522, lng: 120.7500 },
+        { id: "huzhou", name: "湖州", lat: 30.8674, lng: 120.1029 },
+        { id: "jinhua", name: "金华", lat: 29.0784, lng: 119.6473 },
+        { id: "taizhou", name: "台州", lat: 28.6561, lng: 121.4208 },
+        { id: "quzhou", name: "衢州", lat: 28.9706, lng: 118.8594 },
+        { id: "lishui", name: "丽水", lat: 28.4517, lng: 119.9218 },
+        { id: "zhoushan", name: "舟山", lat: 29.9853, lng: 122.2072 },
+      ]
+
+      /* ---------- Leaflet 初始化 ---------- */
+      const map = L.map("map", { zoomControl: true }).setView([29.4, 120.4], 8)
+      L.tileLayer("https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png", {
+        subdomains: "abcd",
+        maxZoom: 19,
+        attribution: "© OpenStreetMap contributors © CARTO",
+      }).addTo(map)
+
+      /** @type {Map<string, L.Marker>} */
+      const markers = new Map()
+      const pickedIds = new Set()
+      const highlightedIds = new Set()
+
+      function cityIcon(state) {
+        return L.divIcon({
+          className: "",
+          html: `<div class="city-marker ${state}"></div><div class="city-label">${state.name}</div>`,
+          iconSize: [14, 14],
+          iconAnchor: [7, 7],
+        })
+      }
+      function renderMarker(city) {
+        const states = []
+        if (pickedIds.has(city.id)) states.push("picked")
+        if (highlightedIds.has(city.id)) states.push("highlighted")
+        const stateClass = states.join(" ")
+        const html = `
+          <div class="city-marker ${stateClass}"></div>
+          <div class="city-label">${city.name}</div>`
+        const icon = L.divIcon({ className: "", html, iconSize: [14, 14], iconAnchor: [7, 7] })
+        let m = markers.get(city.id)
+        if (!m) {
+          m = L.marker([city.lat, city.lng], { icon }).addTo(map)
+          markers.set(city.id, m)
+        } else {
+          m.setIcon(icon)
+        }
+      }
+      CITIES.forEach(renderMarker)
+
+      /* ---------- 框选：shift-or-button 触发拖框 ---------- */
+      const mapContainer = map.getContainer()
+      let selecting = false
+      let selectStart = null
+      let overlayEl = null
+
+      function setSelecting(on) {
+        selecting = on
+        document.getElementById("btn-select").textContent = on ? "取消框选" : "开始框选城市"
+        mapContainer.style.cursor = on ? "crosshair" : ""
+        if (on) {
+          map.dragging.disable()
+          map.boxZoom.disable()
+        } else {
+          map.dragging.enable()
+          map.boxZoom.enable()
+        }
+      }
+
+      document.getElementById("btn-select").addEventListener("click", () => setSelecting(!selecting))
+
+      mapContainer.addEventListener("mousedown", (evt) => {
+        if (!selecting || evt.button !== 0) return
+        evt.preventDefault()
+        const rect = mapContainer.getBoundingClientRect()
+        selectStart = { x: evt.clientX - rect.left, y: evt.clientY - rect.top }
+        overlayEl = document.createElement("div")
+        overlayEl.className = "select-overlay"
+        overlayEl.style.left = selectStart.x + "px"
+        overlayEl.style.top = selectStart.y + "px"
+        overlayEl.style.width = "0px"
+        overlayEl.style.height = "0px"
+        mapContainer.appendChild(overlayEl)
+      })
+
+      mapContainer.addEventListener("mousemove", (evt) => {
+        if (!selecting || !selectStart || !overlayEl) return
+        const rect = mapContainer.getBoundingClientRect()
+        const x = evt.clientX - rect.left
+        const y = evt.clientY - rect.top
+        const left = Math.min(x, selectStart.x)
+        const top = Math.min(y, selectStart.y)
+        const w = Math.abs(x - selectStart.x)
+        const h = Math.abs(y - selectStart.y)
+        overlayEl.style.left = left + "px"
+        overlayEl.style.top = top + "px"
+        overlayEl.style.width = w + "px"
+        overlayEl.style.height = h + "px"
+      })
+
+      mapContainer.addEventListener("mouseup", (evt) => {
+        if (!selecting || !selectStart || !overlayEl) return
+        const rect = mapContainer.getBoundingClientRect()
+        const endX = evt.clientX - rect.left
+        const endY = evt.clientY - rect.top
+        const left = Math.min(endX, selectStart.x)
+        const right = Math.max(endX, selectStart.x)
+        const top = Math.min(endY, selectStart.y)
+        const bottom = Math.max(endY, selectStart.y)
+        overlayEl.remove()
+        overlayEl = null
+        selectStart = null
+
+        // 像素坐标 → 经纬度范围
+        const sw = map.containerPointToLatLng([left, bottom])
+        const ne = map.containerPointToLatLng([right, top])
+        const bounds = L.latLngBounds(sw, ne)
+
+        const selected = CITIES.filter((c) => bounds.contains([c.lat, c.lng]))
+        pickedIds.clear()
+        selected.forEach((c) => pickedIds.add(c.id))
+        CITIES.forEach(renderMarker)
+
+        setSelecting(false)
+
+        if (selected.length === 0) {
+          setStatus("框选范围内没有城市。")
+          return
+        }
+
+        const names = selected.map((c) => c.name).join("、")
+        setStatus(`已选中 ${selected.length} 个城市：<b>${names}</b>。`
+          + ` 已发送到右下角助手，展开对话框让它"高亮这些城市"。`)
+
+        openAgentDock()
+        // chip 里只放城市 id 清单（发送后文本会折叠为 `[上下文: 地图选区]\n...`）
+        postToAgent("addContext", {
+          label: `地图选区 · ${selected.length} 座城市`,
+          content: selected.map((c) => c.id).join(", "),
+        })
+        // 输入框只放指令，避免与 context 重复
+        postToAgent("appendInput", {
+          text: "请高亮这些城市。",
+        })
+      })
+
+      document.getElementById("btn-clear").addEventListener("click", () => {
+        pickedIds.clear()
+        highlightedIds.clear()
+        CITIES.forEach(renderMarker)
+        setStatus("已清除所有选择和高亮。")
+      })
+
+      /* ---------- 状态 & 日志 ---------- */
+      const statusEl = document.getElementById("status")
+      const logEl = document.getElementById("log")
+      function setStatus(html) { statusEl.innerHTML = html }
       function appendLog(title, payload) {
         const time = new Date().toLocaleTimeString()
-        const line = `[${time}] ${title}\n${JSON.stringify(payload, null, 2)}\n`
-        logEl.textContent = `${line}\n${logEl.textContent}`.trim()
+        const line = `[${time}] ${title}\n${JSON.stringify(payload, null, 2)}\n\n`
+        logEl.textContent = (line + logEl.textContent).slice(0, 8000)
+      }
+      document.getElementById("btn-clear-log").addEventListener("click", () => { logEl.textContent = "" })
+
+      /* ---------- Session 持久化 ----------
+       * 优先级：宿主页 URL ?session_id=xxx > localStorage > 无（iframe 会新建）
+       * 任何 agent→host bridge 消息里的 meta.sessionId 会被捕获回写到 localStorage，
+       * 并同步到宿主页 URL（不刷新），这样直接复制浏览器地址栏就能分享到当前会话。
+       */
+      const SESSION_KEY = "blade-demo-session-id"
+      // backend 是前端资产内部的事（Vite dev server 会把 /api /socket.io 代理到后端，
+       // 生产环境通常由反向代理同域部署）。嵌入方无需知道后端地址。
+       const IFRAME_BASE = "http://localhost:5927/?mode=embed"
+      const hostParams = new URLSearchParams(window.location.search)
+      const hostSessionFromUrl = hostParams.get("session_id")
+      if (hostSessionFromUrl) {
+        localStorage.setItem(SESSION_KEY, hostSessionFromUrl)
+      }
+      function currentSessionId() {
+        return localStorage.getItem(SESSION_KEY)
+      }
+      function buildIframeSrc() {
+        const sid = currentSessionId()
+        return sid ? IFRAME_BASE + "&session_id=" + encodeURIComponent(sid) : IFRAME_BASE
+      }
+      function persistSessionId(sid) {
+        if (!sid || sid === localStorage.getItem(SESSION_KEY)) return
+        localStorage.setItem(SESSION_KEY, sid)
+        // 同步到宿主页 URL（不触发刷新），方便复制地址栏
+        const url = new URL(window.location.href)
+        url.searchParams.set("session_id", sid)
+        window.history.replaceState({}, "", url.toString())
+        renderSessionBadge()
+      }
+      function renderSessionBadge() {
+        const el = document.getElementById("session-badge")
+        const sid = currentSessionId()
+        el.textContent = sid ? `session: ${sid}` : "session: (未建立)"
       }
 
+      /* ---------- 对话助手浮窗 ---------- */
+      const agentDock = document.getElementById("agent-dock")
+      const agentFrame = document.getElementById("agent-frame")
+      agentFrame.src = buildIframeSrc()
+      function openAgentDock() { agentDock.classList.add("open") }
+      function closeAgentDock() { agentDock.classList.remove("open") }
+      document.getElementById("agent-pill").addEventListener("click", openAgentDock)
+      document.getElementById("btn-close-agent").addEventListener("click", closeAgentDock)
+      document.getElementById("btn-reload-iframe").addEventListener("click", () => {
+        agentFrame.src = buildIframeSrc()
+      })
+      document.getElementById("btn-reset-session").addEventListener("click", () => {
+        localStorage.removeItem(SESSION_KEY)
+        const url = new URL(window.location.href)
+        url.searchParams.delete("session_id")
+        window.history.replaceState({}, "", url.toString())
+        renderSessionBadge()
+        agentFrame.src = IFRAME_BASE
+        setStatus("已清空 session_id，iframe 将重新创建一个新会话。")
+      })
+      renderSessionBadge()
+
+      /* ---------- postMessage 桥接 ---------- */
       function postToAgent(action, payload) {
-        const target = iframeEl.contentWindow
+        const target = agentFrame.contentWindow
         if (!target) {
-          appendLog("iframe 尚未就绪，消息未发送", { action, payload })
+          appendLog("iframe 未就绪", { action, payload })
           return
         }
-
-        const envelope = {
-          __bladeBridge: true,
-          direction: "host-to-agent",
-          action,
-          payload,
-        }
-
+        const envelope = { __bladeBridge: true, direction: "host-to-agent", action, payload }
         target.postMessage(envelope, "*")
-        appendLog("host -> agent", envelope)
+        appendLog("host → agent", envelope)
       }
 
-      function setHighlightedCities(cityIds) {
-        const idSet = new Set(cityIds || [])
-        fakeMapEl.querySelectorAll("[data-city-id]").forEach((node) => {
-          node.classList.toggle("is-highlighted", idSet.has(node.dataset.cityId))
+      /* ---------- 推送合作伙伴 Skill ---------- */
+      const DEMO_SKILL_NAME = "demo____map-highlight"
+      const DEMO_SKILL_MD = document.getElementById("demo-skill-md").textContent.trim() + "\n"
+      const DEMO_SKILL_TOOLS_PY = document.getElementById("demo-skill-tools-py").textContent.trim() + "\n"
+
+      document.getElementById("btn-install-skill").addEventListener("click", () => {
+        postToAgent("installSkill", {
+          name: DEMO_SKILL_NAME,
+          files: [
+            { path: "SKILL.md", content: DEMO_SKILL_MD },
+            { path: "tools.py", content: DEMO_SKILL_TOOLS_PY },
+          ],
         })
-      }
-
-      document.getElementById("send-context").addEventListener("click", () => {
-        postToAgent("addContext", {
-          label: "地图选区",
-          content: "选中城市：杭州、宁波。请结合业务策略给出后续建议。",
-        })
+        setStatus(`已向当前会话推送技能 <b>${DEMO_SKILL_NAME}</b>。现在框选几个城市试试。`)
       })
 
-      document.getElementById("append-input").addEventListener("click", () => {
-        postToAgent("appendInput", {
-          text: "请高亮这些城市，并解释优先级。",
-        })
-      })
-
-      document.getElementById("clear-log").addEventListener("click", () => {
-        logEl.textContent = ""
-      })
-
-      document.getElementById("reload-iframe").addEventListener("click", () => {
-        iframeEl.src = iframeUrlInput.value.trim()
-        appendLog("iframe 已刷新", { src: iframeEl.src })
-      })
-
+      /* ---------- 接收 agent → host 桥接指令 ---------- */
       window.addEventListener("message", (event) => {
         const data = event.data
-        if (!data || data.__bladeBridge !== true) {
-          return
-        }
+        if (!data || data.__bladeBridge !== true) return
+        appendLog("agent → host", data)
 
-        appendLog("agent -> host", data)
+        // 捕获 session_id：写 localStorage + 同步到宿主页 URL
+        const sid = data.meta && data.meta.sessionId
+        if (sid) persistSessionId(sid)
 
-        // 示例 handler：
-        // 客户可在这里根据 action 分发到自己的业务系统。
         if (data.action === "map.highlight") {
-          alert(`收到 map.highlight: ${JSON.stringify(data.payload)}`)
-          setHighlightedCities(data.payload && data.payload.cityIds)
+          const ids = (data.payload && data.payload.cityIds) || []
+          highlightedIds.clear()
+          ids.forEach((id) => highlightedIds.add(id))
+          CITIES.forEach(renderMarker)
+          const names = CITIES.filter((c) => highlightedIds.has(c.id)).map((c) => c.name).join("、")
+          setStatus(`智能体已在地图上高亮 <b>${names || "(空)"}</b>。`)
         }
       })
 
-      logEl.textContent = [
-        "操作说明：",
-        "1. 把 iframe URL 改成你的本地 Blade Agent 页面地址",
-        "2. 先点击“加载 / 刷新 iframe”",
-        "3. 再点击“画圈并送入上下文”或“追加示例输入”",
-        "4. 如果智能体工具发出 map.highlight，这里会 alert 并更新假地图高亮",
-      ].join("\n")
+      /* ---------- 初始化提示 ---------- */
+      appendLog("demo 已加载", { cities: CITIES.length })
     </script>
   </body>
 </html>

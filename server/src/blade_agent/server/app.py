@@ -218,6 +218,7 @@ def create_app(
     app.include_router(sessions.router)
     app.include_router(skills.router)
     app.include_router(skills.skill_store_router)
+    app.include_router(skills.session_skills_router)
     app.include_router(memories.router)
     app.include_router(registry.router)
     app.include_router(licenses.router)

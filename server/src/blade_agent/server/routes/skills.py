@@ -4,11 +4,19 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
+from blade_agent.host import Engine
+from blade_agent.host.skills import (
+    PartnerSkillInstallRequest,
+    PartnerSkillInstallResult,
+    PartnerSkillValidationError,
+    install_partner_skill,
+)
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.deps import get_current_auth, get_current_user_id, get_engine
 
 router = APIRouter(prefix="/api/skills", tags=["skills"])
 skill_store_router = APIRouter(prefix="/api/skill-store", tags=["skills"])
+session_skills_router = APIRouter(prefix="/api/sessions", tags=["skills"])
 
 
 def _registry_token(auth: AuthenticatedUser) -> str | None:
@@ -46,3 +54,32 @@ def get_skill(skill_id: str, user_id: str = Depends(get_current_user_id)):
     if not skill:
         raise HTTPException(404, "Skill not found")
     return skill
+
+
+@session_skills_router.post(
+    "/{session_id}/skills/install",
+    response_model=PartnerSkillInstallResult,
+)
+def install_skill(
+    session_id: str,
+    body: PartnerSkillInstallRequest,
+    user_id: str = Depends(get_current_user_id),
+    engine: Engine = Depends(get_engine),
+):
+    session = engine.get_session(session_id)
+    if session is None:
+        raise HTTPException(404, "Session not found")
+    if session.user_id != user_id:
+        raise HTTPException(403, "Access denied")
+
+    try:
+        result = install_partner_skill(engine.get_session_sandbox(session_id), body)
+    except PartnerSkillValidationError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+    engine.chat.emit_partner_skill_installed(
+        session_id,
+        name=result.name,
+        file_count=result.file_count,
+    )
+    return result

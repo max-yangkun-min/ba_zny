@@ -144,6 +144,61 @@ window.parent.postMessage(envelope, "*")
 }
 ```
 
+### `installSkill`
+
+把合作伙伴预先准备好的 Skill 文件直接安装到当前会话，适用于两类嵌入关系：
+
+- 宿主页面嵌入 Blade Agent iframe，由宿主页面发给 Blade Agent
+- Blade Agent 页面内嵌第三方 iframe，由第三方 iframe 发给 Blade Agent 父页面
+
+两种路径都走同一条 `window.postMessage()` 监听链路，消息信封保持一致：
+
+```json
+{
+  "__bladeBridge": true,
+  "direction": "host-to-agent",
+  "action": "installSkill",
+  "payload": {
+    "name": "partner-demo____map-helper",
+    "files": [
+      {
+        "path": "SKILL.md",
+        "content": "---\nname: partner-demo____map-helper\n..."
+      },
+      {
+        "path": "tools.py",
+        "content": "from langchain_core.tools import tool\n..."
+      }
+    ]
+  }
+}
+```
+
+载荷约束：
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `payload.name` | `string` | 是 | Skill 名称，必须匹配 `^[a-z0-9-]+____[a-z0-9-]+$`，建议使用 `机构____技能` 结构 |
+| `payload.files` | `Array<{ path, content }>` | 是 | 至少 1 个文件，且必须包含 `path === "SKILL.md"` |
+| `payload.files[].path` | `string` | 是 | Skill 目录内的相对路径，例如 `SKILL.md`、`tools.py`、`docs/intro.md` |
+| `payload.files[].content` | `string` | 是 | 文件文本内容 |
+
+信封约束（高于其他入站动作）：
+
+- **只接受规范 `__bladeBridge` 信封**，legacy `__resourceBridge` 会被直接拒绝
+- **必须显式带 `direction: "host-to-agent"`**
+
+这两条合在一起把 `installSkill` 限制在合作伙伴主动发起的可信链路上。其他入站动作（`addContext` / `appendInput` / `sendMessage`）不受此额外约束影响。
+
+行为约束：
+
+- 安装目标为当前会话的 `.agent/skills/{name}/`
+- **原子写入**：先把文件写到同盘 staging 目录 `.{name}.incoming.{pid}/`，全部成功后再一次性 `os.rename` 替换旧目录；任何中途失败都会清理 staging，**既有 skill 保持完整**
+- 同一次请求内的路径冲突（比如同时传 `a` 和 `a/b.txt`，或同一 `path` 出现两次）会返回 `422`，旧 skill 不受影响
+- 安装成功后，会话历史会记录一条 `tool_bridge` block，说明此处安装了哪个 Skill，流式查看和历史回放都能看到这条痕迹
+
+如果前端载荷校验失败，或后端返回 `422`，当前消息会被静默忽略，不会打断用户正在进行的对话。
+
 ## Outbound 动作命名建议
 
 推荐使用业务命名空间，避免通用词冲突：

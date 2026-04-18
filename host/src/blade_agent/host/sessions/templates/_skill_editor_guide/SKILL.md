@@ -258,6 +258,9 @@ description: "一句话描述技能用途"
 ```mermaid
 flowchart TD
     A[开始] --> B[步骤一]
+````
+
+如需让合作伙伴页面直接把 Skill 安装到当前会话，请继续阅读 `docs/partner-skill-install.md`。
     B --> C{需要判断吗?}
     C -->|是| D[分支处理]
     C -->|否| E[继续执行]
@@ -328,3 +331,5 @@ flowchart TD
 - 输出文件：`月度报销汇总_YYYY-MM.xlsx`
 - 包含：部门汇总表、费用明细表、异常标注表
 ````
+
+如需让合作伙伴页面直接把 Skill 安装到当前会话，请继续阅读 `docs/partner-skill-install.md`。

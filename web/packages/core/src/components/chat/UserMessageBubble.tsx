@@ -3,6 +3,7 @@ import { extractTextAttachments, getFileParts, getImageParts, getTextContent } f
 import type { ChatMessage } from "../../schemas/message"
 import { useSessionStore } from "../../stores/session-store"
 import { MarkdownContent } from "../markdown/MarkdownContent"
+import { MessageContextPills } from "./MessageContextPills"
 import { MessageFileAttachmentList } from "./MessageFileAttachmentList"
 import { MessageActions } from "./MessageActions"
 import { TextAttachmentPills } from "./TextAttachmentPills"
@@ -39,7 +40,11 @@ export function UserMessageBubble({ message }: UserMessageProps) {
   const textContent = getTextContent(message.content)
   const fileParts = getFileParts(message.content)
   const imageParts = getImageParts(message.content)
-  const { cleanText, attachments: textAttachments } = extractTextAttachments(message.content)
+  const {
+    cleanText,
+    attachments: textAttachments,
+    contexts: textContexts,
+  } = extractTextAttachments(message.content)
   const trimmedClean = cleanText.trim()
   const imageTextAttachments = activeSessionId
     ? textAttachments
@@ -88,6 +93,7 @@ export function UserMessageBubble({ message }: UserMessageProps) {
         )}
         <MessageFileAttachmentList files={fileParts} />
         <TextAttachmentPills attachments={nonImageTextAttachments} />
+        <MessageContextPills contexts={textContexts} />
         {trimmedClean && (
           <div className="rounded-2xl border border-[hsl(var(--user-msg-border))] bg-[hsl(var(--user-msg-bg))] px-4 py-2.5 text-sm leading-relaxed text-[hsl(var(--user-msg-fg))] shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
             <MarkdownContent

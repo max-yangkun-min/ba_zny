@@ -23,6 +23,7 @@ from blade_agent.core.protocols.tool_host import ToolApproval
 from blade_agent.core.runtime.types import ToolResult
 from blade_agent.core.tracing import TracingLLMClient
 
+from ._chat_service import ChatService as _ChatService
 from ._engine_helpers import (
     EngineHelperMixin,
     build_sandbox_config,
@@ -156,6 +157,7 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
             tracing_provider=tracing_provider,
             sandbox_enabled=config.sandbox_enabled,
         )
+        self.chat = _ChatService(self)
         self._projection_builder_factory = lambda: ProjectionBuilder(self.display_name_for_tool)
 
     @property
@@ -348,7 +350,7 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
     def stop(self, session_id: str) -> bool:
         return self._chat_orchestrator.stop(session_id)
 
-    async def chat(
+    async def _chat(
         self,
         session_id: str,
         message: Any,
@@ -407,21 +409,12 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
             )
             return result
 
-    def answer_agent_question(
-        self,
-        session_id: str,
-        agent_id: str,
-        answer: str,
-    ) -> None:
-        history = self._session_manager.history_store(session_id)
-        history.append(
+    def answer_agent_question(self, session_id: str, agent_id: str, answer: str) -> None:
+        self._session_manager.history_store(session_id).append(
             {
                 "kind": "ask_user_answer",
                 "loop_name": "root",
-                "data": {
-                    "agent_id": agent_id,
-                    "answer": answer,
-                },
+                "data": {"agent_id": agent_id, "answer": answer},
             }
         )
 

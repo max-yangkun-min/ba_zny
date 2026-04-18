@@ -10,6 +10,13 @@ from .info import (
     read_skill_id,
     resolve_skill_id,
 )
+from .installer import (
+    PartnerSkillFile,
+    PartnerSkillInstallRequest,
+    PartnerSkillInstallResult,
+    PartnerSkillValidationError,
+    install_partner_skill,
+)
 from .loader import ToolDef, ToolLoader
 from .mcp import McpClient, McpRegistry
 from .registry import (
@@ -33,6 +40,10 @@ __all__ = [
     "McpClient",
     "McpRegistry",
     "parse_skill_markdown",
+    "PartnerSkillFile",
+    "PartnerSkillInstallRequest",
+    "PartnerSkillInstallResult",
+    "PartnerSkillValidationError",
     "read_skill_id",
     "resolve_skill_id",
     "SKILL_ID_FILENAME",
@@ -42,4 +53,5 @@ __all__ = [
     "should_auto_search",
     "ToolDef",
     "ToolLoader",
+    "install_partner_skill",
 ]

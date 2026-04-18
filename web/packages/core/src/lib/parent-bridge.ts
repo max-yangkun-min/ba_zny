@@ -1,4 +1,16 @@
+import { installPartnerSkill } from "../api/partner-skill"
+import { parsePartnerSkillInstallPayload } from "../schemas/partner-skill"
 import { resourceBridgeDispatch, type ResourceBridgeAction } from "./resource-bridge"
+
+interface QueryClientLike {
+  invalidateQueries: (filters: { queryKey: readonly unknown[] }) => unknown
+}
+
+function invalidateSkillStats(sessionId: string) {
+  const queryClient = (globalThis as { __agentQueryClient?: QueryClientLike }).__agentQueryClient
+  if (!queryClient) return
+  void queryClient.invalidateQueries({ queryKey: ["skill-stats", sessionId] })
+}
 
 const HOST_BRIDGE_ACTIONS = ["addContext", "appendInput", "sendMessage"] as const
 
@@ -47,21 +59,25 @@ function isLegacyResourceBridgeEnvelope(value: unknown): value is LegacyResource
   return isRecord(value) && value.__resourceBridge === true && typeof value.action === "string"
 }
 
-function toBridgeActionEnvelope(
-  value: unknown,
-): Pick<BladeBridgeEnvelope, "action" | "payload"> | null {
+interface ParsedBridgeEnvelope {
+  action: string
+  payload?: unknown
+  direction?: "host-to-agent" | "agent-to-host"
+  canonical: boolean
+}
+
+function toBridgeActionEnvelope(value: unknown): ParsedBridgeEnvelope | null {
   if (isBladeBridgeEnvelope(value)) {
     return {
       action: value.action,
       payload: value.payload,
+      direction: value.direction,
+      canonical: true,
     }
   }
 
   if (isLegacyResourceBridgeEnvelope(value)) {
-    return {
-      action: value.action,
-      payload: value.payload,
-    }
+    return { action: value.action, payload: value.payload, canonical: false }
   }
 
   return null
@@ -90,13 +106,46 @@ export function attachHostBridgeListener(getState: () => HostBridgeStateSnapshot
 
   const listener = (event: MessageEvent) => {
     const envelope = toBridgeActionEnvelope(event.data)
-    if (!envelope || !isAllowedBridgeAction(envelope.action)) {
+    if (!envelope) {
       return
     }
 
     const { sessionId, activeSessionId, isStreaming } = getState()
     if (!sessionId) {
       return
+    }
+
+    switch (envelope.action) {
+      case "installSkill":
+        // installSkill 属于高权限操作（会把可执行代码写入会话 skills 目录），
+        // 收紧信任边界：只接受带 direction=host-to-agent 的 __bladeBridge 信封。
+        // 这样一来：
+        //  - 外部 host 页面通过标准 envelope 推送 → 允许
+        //  - 内嵌 _meta.ui 卡片通过标准 envelope 推送 → 允许
+        //  - 任何 legacy __resourceBridge 或缺失 direction 的消息 → 拒绝
+        if (!envelope.canonical || envelope.direction !== "host-to-agent") {
+          console.warn(
+            "[parent-bridge] installSkill rejected: requires __bladeBridge envelope with direction=host-to-agent",
+          )
+          return
+        }
+        try {
+          const payload = parsePartnerSkillInstallPayload(envelope.payload)
+          void installPartnerSkill(sessionId, payload)
+            .then(() => {
+              invalidateSkillStats(sessionId)
+            })
+            .catch((error) => {
+              console.warn("[parent-bridge] installSkill request failed", error)
+            })
+        } catch (error) {
+          console.warn("[parent-bridge] invalid installSkill payload", error)
+        }
+        return
+      default:
+        if (!isAllowedBridgeAction(envelope.action)) {
+          return
+        }
     }
 
     resourceBridgeDispatch({

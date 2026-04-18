@@ -1,0 +1,59 @@
+"""`engine.chat` 服务门面。
+
+拆分自 engine.py 以控制单文件行数（CI 强制 ≤ 900 行）。
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+from blade_agent.core.events import EventHandler
+
+from .orchestrator import ChatResult
+
+if TYPE_CHECKING:
+    from .engine import Engine
+
+
+class ChatService:
+    """把 `engine.chat(...)` 与 `engine.chat.emit_partner_skill_installed(...)`
+    合并到同一个 callable-like 对象上。"""
+
+    def __init__(self, engine: "Engine") -> None:
+        self._engine = engine
+
+    async def __call__(
+        self,
+        session_id: str,
+        message: Any,
+        *,
+        model_override: str | None = None,
+        thinking_override: bool | None = None,
+        branch_tip: str | None = None,
+        event_handler: EventHandler | None = None,
+        askuser_answer: dict[str, Any] | None = None,
+        registry_token: str | None = None,
+    ) -> ChatResult:
+        return await self._engine._chat(
+            session_id,
+            message,
+            model_override=model_override,
+            thinking_override=thinking_override,
+            branch_tip=branch_tip,
+            event_handler=event_handler,
+            askuser_answer=askuser_answer,
+            registry_token=registry_token,
+        )
+
+    def emit_partner_skill_installed(
+        self,
+        session_id: str,
+        *,
+        name: str,
+        file_count: int,
+    ) -> None:
+        self._engine._chat_orchestrator.emit_partner_skill_installed(
+            session_id,
+            name=name,
+            file_count=file_count,
+        )

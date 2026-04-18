@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import logging
 import mimetypes
 import re
 import time
@@ -40,6 +41,8 @@ from ..skills import SkillRegistry
 from ..tool_host import ToolRegistry
 from .plan_progress import PlanProgressTracker
 from .prompt import DEFAULT_BASE_PROMPT, PromptBuildResult, PromptBuilder
+
+logger = logging.getLogger(__name__)
 
 _IMAGE_ATTACHMENT_RE = re.compile(
     r"\[附件:\s*([^\]]+)\](?:\s*已上传到工作区路径:\s*([^\r\n]+))?"
@@ -341,6 +344,29 @@ class ChatOrchestrator:
 
     def set_event_handler(self, event_handler: EventHandler | None) -> None:
         self._event_handler = event_handler
+
+    def emit_partner_skill_installed(
+        self,
+        session_id: str,
+        *,
+        name: str,
+        file_count: int,
+    ) -> None:
+        history_store = self._session_manager.history_store(session_id)
+        current_branch_tip_ref = [history_store.active_branch]
+        _emit_and_persist_tool_bridge(
+            {"tool_call_id": ""},
+            [
+                {
+                    "action": "installSkill",
+                    "payload": {"name": name, "file_count": file_count},
+                }
+            ],
+            history_store=history_store,
+            current_branch_tip_ref=current_branch_tip_ref,
+            session_id=session_id,
+            event_handler=self._event_handler,
+        )
 
     def _resolve_max_turns(self, mode: ModeSpec) -> int:
         if mode.max_turns == _MODE_MAX_TURNS_DEFAULT:
@@ -650,11 +676,21 @@ class ChatOrchestrator:
 
         duration_ms = int((time.monotonic() - started) * 1000)
         paused = loop_result.pause_tool is not None
-        self._session_manager.index.update_status(
-            request.session_id,
-            SessionStatus.WAITING_FOR_INPUT if paused else SessionStatus.COMPLETED,
-        )
-        status = "paused" if paused else "completed"
+        empty_output = not paused and not (loop_result.output or "").strip()
+        if empty_output:
+            diagnostic = (
+                "LLM 返回空响应（无文本、无工具调用）。请检查 LLM 服务是否可用、"
+                f"模型 {llm_config.model} 是否正确，或查看服务端日志。"
+            )
+            logger.error("agent_loop returned empty output for session %s: %s", request.session_id, diagnostic)
+            emit(handler, "system:error", request.session_id, message=diagnostic)
+            self._session_manager.index.update_status(request.session_id, SessionStatus.FAILED)
+        else:
+            self._session_manager.index.update_status(
+                request.session_id,
+                SessionStatus.WAITING_FOR_INPUT if paused else SessionStatus.COMPLETED,
+            )
+        status = "failed" if empty_output else ("paused" if paused else "completed")
         end_payload: dict[str, Any] = {
             "status": status,
             "duration_ms": duration_ms,

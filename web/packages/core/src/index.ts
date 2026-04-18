@@ -14,6 +14,7 @@ export type * from "./api/client"
 export * as licensesApi from "./api/licenses"
 export * as memoriesApi from "./api/memories"
 export type { Memory, MemoryListParams, MemoryListResponse } from "./api/memories"
+export * as partnerSkillApi from "./api/partner-skill"
 export * as sessionsApi from "./api/sessions"
 export { uploadFiles } from "./api/sessions"
 export * as skillsApi from "./api/skills"
@@ -90,6 +91,18 @@ export * from "./schemas/studio/knowledge"
 export * from "./schemas/studio/agent"
 export * from "./schemas/studio/scene"
 export * from "./schemas/studio/env"
+export {
+  PartnerSkillFile,
+  PartnerSkillInstallPayload,
+  PartnerSkillInstallResult,
+  PartnerSkillName,
+} from "./schemas/partner-skill"
+export type {
+  PartnerSkillFile as PartnerSkillFileData,
+  PartnerSkillInstallPayload as PartnerSkillInstallPayloadData,
+  PartnerSkillInstallResult as PartnerSkillInstallResultData,
+  PartnerSkillName as PartnerSkillNameData,
+} from "./schemas/partner-skill"
 export type { SkillDetail, SkillSearchResult, SkillSummary } from "./schemas/skill"
 export { Task, TaskStatus } from "./schemas/task"
 // Card system

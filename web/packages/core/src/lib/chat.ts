@@ -96,37 +96,65 @@ export function transformSlashCommand(skillName: string, rawInput: string): stri
 }
 
 const ATTACHMENT_TAG_RE = /\[附件:\s*([^\]]+)\](?:[ \t]*已上传到工作区路径:[ \t]*([^\r\n]+))?/g
+// 来自 addContext 的 context 在发送时序列化为独立 text part：`[上下文: LABEL]\nCONTENT`
+// 整块 part 匹配而非行内替换，避免破坏正文中可能出现的"[上下文:"字样
+const CONTEXT_PART_RE = /^\[上下文:\s*([^\]]+)\]\n([\s\S]*)$/
 
 export interface ParsedTextAttachment {
   name: string
   uploadedPath?: string
 }
 
+export interface ParsedTextContext {
+  label: string
+  content: string
+}
+
 /**
- * Extract `[附件: name]` tags from text parts and return the cleaned text
- * plus the list of file names found.  Each text part is matched individually
- * to avoid cross-part concatenation breaking the regex.
+ * Extract `[附件: name]` and `[上下文: label]` tags from text parts and return
+ * the cleaned text plus the collected attachment / context metadata. 每个 text
+ * part 独立匹配，以避免跨 part 拼接打乱正则。
  */
 export function extractTextAttachments(content: MessageContent): {
   cleanText: string
   attachments: ParsedTextAttachment[]
+  contexts: ParsedTextContext[]
 } {
   if (typeof content === "string") {
     const attachments: ParsedTextAttachment[] = []
-    for (const match of content.matchAll(ATTACHMENT_TAG_RE)) {
+    const contexts: ParsedTextContext[] = []
+    const ctxMatch = CONTEXT_PART_RE.exec(content)
+    let working = content
+    if (ctxMatch) {
+      contexts.push({ label: ctxMatch[1].trim(), content: ctxMatch[2].trim() })
+      working = ""
+    }
+    for (const match of working.matchAll(ATTACHMENT_TAG_RE)) {
       attachments.push({
         name: match[1].trim(),
         uploadedPath: match[2]?.trim() || undefined,
       })
     }
-    return { cleanText: content.replace(ATTACHMENT_TAG_RE, "").trim(), attachments }
+    return {
+      cleanText: working.replace(ATTACHMENT_TAG_RE, "").trim(),
+      attachments,
+      contexts,
+    }
   }
 
   const attachments: ParsedTextAttachment[] = []
+  const contexts: ParsedTextContext[] = []
   const cleanParts: string[] = []
 
   for (const part of content) {
     if (part.type !== "text") continue
+
+    const ctxMatch = CONTEXT_PART_RE.exec(part.text)
+    if (ctxMatch) {
+      contexts.push({ label: ctxMatch[1].trim(), content: ctxMatch[2].trim() })
+      continue
+    }
+
     let hasAttachment = false
     for (const match of part.text.matchAll(ATTACHMENT_TAG_RE)) {
       attachments.push({
@@ -143,7 +171,7 @@ export function extractTextAttachments(content: MessageContent): {
     }
   }
 
-  return { cleanText: cleanParts.join("\n").trim(), attachments }
+  return { cleanText: cleanParts.join("\n").trim(), attachments, contexts }
 }
 
 export function getImageParts(content: MessageContent): ImageUrlContentPart[] {
