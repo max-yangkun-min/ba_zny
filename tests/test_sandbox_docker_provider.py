@@ -44,13 +44,13 @@ class _FakeClient:
 @pytest.mark.asyncio
 async def test_create_container_translates_workspace_bind_source(tmp_path: Path, monkeypatch) -> None:
     container_workspace = tmp_path / "container-workspace"
-    session_root = container_workspace / "session-a"
+    user_workspace = container_workspace / "session-a" / "workspace"
     host_workspace = tmp_path / "host-workspace"
-    session_root.mkdir(parents=True)
+    user_workspace.mkdir(parents=True)
     host_workspace.mkdir()
 
     provider = DockerSandboxProvider(
-        root=session_root,
+        root=user_workspace,
         image="blade-sandbox:default",
         session_id="session-a",
         config=SandboxConfig(image="blade-sandbox:default"),
@@ -74,20 +74,21 @@ async def test_create_container_translates_workspace_bind_source(tmp_path: Path,
 
     call = fake_client.containers.run_calls[0]
     assert call["volumes"] == {
-        str(host_workspace / "session-a"): {"bind": "/workspace", "mode": "rw"},
+        str(host_workspace / "session-a" / "workspace"): {"bind": "/workspace", "mode": "rw"},
     }
+    assert call["working_dir"] == "/workspace"
 
 
 @pytest.mark.asyncio
 async def test_create_container_translates_named_volume_mount_source(tmp_path: Path, monkeypatch) -> None:
     container_workspace = tmp_path / "container-workspace"
-    session_root = container_workspace / "session-b"
+    user_workspace = container_workspace / "session-b" / "workspace"
     volume_mountpoint = tmp_path / "docker-volumes" / "agent-workspace"
-    session_root.mkdir(parents=True)
+    user_workspace.mkdir(parents=True)
     volume_mountpoint.mkdir(parents=True)
 
     provider = DockerSandboxProvider(
-        root=session_root,
+        root=user_workspace,
         image="blade-sandbox:default",
         session_id="session-b",
         config=SandboxConfig(image="blade-sandbox:default"),
@@ -112,19 +113,20 @@ async def test_create_container_translates_named_volume_mount_source(tmp_path: P
 
     call = fake_client.containers.run_calls[0]
     assert call["volumes"] == {
-        str(volume_mountpoint / "session-b"): {"bind": "/workspace", "mode": "rw"},
+        str(volume_mountpoint / "session-b" / "workspace"): {"bind": "/workspace", "mode": "rw"},
     }
+    assert call["working_dir"] == "/workspace"
 
 
 @pytest.mark.asyncio
 async def test_create_container_keeps_existing_path_when_not_running_in_container(
     tmp_path: Path, monkeypatch
 ) -> None:
-    session_root = tmp_path / "workspace" / "session-c"
-    session_root.mkdir(parents=True)
+    user_workspace = tmp_path / "workspace" / "session-c" / "workspace"
+    user_workspace.mkdir(parents=True)
 
     provider = DockerSandboxProvider(
-        root=session_root,
+        root=user_workspace,
         image="blade-sandbox:default",
         session_id="session-c",
         config=SandboxConfig(image="blade-sandbox:default"),
@@ -138,7 +140,7 @@ async def test_create_container_keeps_existing_path_when_not_running_in_containe
 
     call = fake_client.containers.run_calls[0]
     assert call["volumes"] == {
-        str(session_root.resolve()): {"bind": "/workspace", "mode": "rw"},
+        str(user_workspace.resolve()): {"bind": "/workspace", "mode": "rw"},
     }
 
 
@@ -146,11 +148,11 @@ async def test_create_container_keeps_existing_path_when_not_running_in_containe
 async def test_create_container_fails_fast_when_mounts_do_not_cover_workspace(
     tmp_path: Path, monkeypatch
 ) -> None:
-    session_root = tmp_path / "workspace" / "session-x"
-    session_root.mkdir(parents=True)
+    user_workspace = tmp_path / "workspace" / "session-x" / "workspace"
+    user_workspace.mkdir(parents=True)
 
     provider = DockerSandboxProvider(
-        root=session_root,
+        root=user_workspace,
         image="blade-sandbox:default",
         session_id="session-x",
         config=SandboxConfig(image="blade-sandbox:default"),
@@ -170,11 +172,11 @@ async def test_create_container_fails_fast_when_mounts_do_not_cover_workspace(
 async def test_create_container_fails_fast_when_mount_inspection_errors(
     tmp_path: Path, monkeypatch
 ) -> None:
-    session_root = tmp_path / "workspace" / "session-y"
-    session_root.mkdir(parents=True)
+    user_workspace = tmp_path / "workspace" / "session-y" / "workspace"
+    user_workspace.mkdir(parents=True)
 
     provider = DockerSandboxProvider(
-        root=session_root,
+        root=user_workspace,
         image="blade-sandbox:default",
         session_id="session-y",
         config=SandboxConfig(image="blade-sandbox:default"),
@@ -196,11 +198,11 @@ async def test_create_container_fails_fast_when_mount_inspection_errors(
 
 @pytest.mark.asyncio
 async def test_create_container_uses_root_by_default(tmp_path: Path, monkeypatch) -> None:
-    session_root = tmp_path / "workspace" / "session-d"
-    session_root.mkdir(parents=True)
+    user_workspace = tmp_path / "workspace" / "session-d" / "workspace"
+    user_workspace.mkdir(parents=True)
 
     provider = DockerSandboxProvider(
-        root=session_root,
+        root=user_workspace,
         image="blade-sandbox:default",
         session_id="session-d",
         config=SandboxConfig(image="blade-sandbox:default"),
@@ -214,6 +216,34 @@ async def test_create_container_uses_root_by_default(tmp_path: Path, monkeypatch
 
     call = fake_client.containers.run_calls[0]
     assert call["user"] == "0:0"
+
+
+@pytest.mark.asyncio
+async def test_create_container_keeps_single_workspace_volume_when_skills_dir_exists(
+    tmp_path: Path, monkeypatch
+) -> None:
+    user_workspace = tmp_path / "workspace" / "session-e" / "workspace"
+    user_workspace.mkdir(parents=True)
+    (tmp_path / "skills").mkdir(parents=True)
+
+    provider = DockerSandboxProvider(
+        root=user_workspace,
+        image="blade-sandbox:default",
+        session_id="session-e",
+        config=SandboxConfig(image="blade-sandbox:default"),
+    )
+    fake_client = _FakeClient()
+    provider._docker_client = fake_client
+    monkeypatch.setattr(docker_module, "current_container_id", lambda: None)
+    monkeypatch.setattr(docker_module, "load_current_container_mounts", lambda _client: ())
+
+    await provider._create_container("default")
+
+    call = fake_client.containers.run_calls[0]
+    assert call["volumes"] == {
+        str(user_workspace.resolve()): {"bind": "/workspace", "mode": "rw"},
+    }
+    assert len(call["volumes"]) == 1
 
 def test_resolve_container_user_is_root() -> None:
     provider = DockerSandboxProvider(

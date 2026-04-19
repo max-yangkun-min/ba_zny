@@ -21,15 +21,17 @@ _DEFAULT_COMPACTION_CONTEXT_WINDOW = 128_000
 
 
 def cleanup_orphan_archive_tmp_dirs(sessions_root: Path) -> None:
-    for path in sessions_root.glob("*/archive/.tmp-*"):
-        try:
-            shutil.rmtree(path)
-        except FileNotFoundError:
-            logger.debug("archive 临时目录已不存在，跳过清理: %s", path)
-        except PermissionError:
-            logger.warning("archive 临时目录无权限删除，跳过清理: %s", path, exc_info=True)
-        except Exception:
-            logger.warning("archive 临时目录清理失败，跳过: %s", path, exc_info=True)
+    patterns = ("*/workspace/.agent/artifacts/.tmp-*", "*/archive/.tmp-*")
+    for pattern in patterns:
+        for path in sessions_root.glob(pattern):
+            try:
+                shutil.rmtree(path)
+            except FileNotFoundError:
+                logger.debug("archive 临时目录已不存在，跳过清理: %s", path)
+            except PermissionError:
+                logger.warning("archive 临时目录无权限删除，跳过清理: %s", path, exc_info=True)
+            except Exception:
+                logger.warning("archive 临时目录清理失败，跳过: %s", path, exc_info=True)
 
 
 def build_compactor_factory(
@@ -54,7 +56,10 @@ def build_compactor_factory(
         return Compactor(
             history_store=session_manager.history_store(session_id),
             context_builder=session_manager.context_builder(session_id),
-            archiver=Archiver(session_manager.session_dir(session_id)),
+            archiver=Archiver(
+                session_manager.session_dir(session_id),
+                artifacts_root=session_manager.artifacts_dir(session_id),
+            ),
             summarizer=Summarizer(
                 llm,
                 llm_config=LLMRequestConfig(

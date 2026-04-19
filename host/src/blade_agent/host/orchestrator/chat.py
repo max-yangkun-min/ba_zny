@@ -435,7 +435,7 @@ class ChatOrchestrator:
         handler = event_handler or self._event_handler
         history_store = self._session_manager.history_store(request.session_id)
         context_builder = self._session_manager.context_builder(request.session_id)
-        session_dir = self._session_manager.session_dir(request.session_id)
+        user_workspace = self._session_manager.user_workspace(request.session_id)
         template = TEMPLATES[TemplateId(str(session_info.template_id))]
         mode_manager: ModeManager = self._session_manager.mode_manager
         mode_id = mode_manager.get_mode(
@@ -482,7 +482,7 @@ class ChatOrchestrator:
             template=template,
             mode=mode,
             session_user_id=session_info.user_id,
-            session_dir=session_dir,
+            session_dir=user_workspace,
             tools=available_tools,
             current_skill=current_skill,
             registry_token=request.registry_token,
@@ -522,7 +522,7 @@ class ChatOrchestrator:
             existing_headers = dict(llm_config.extra_headers or {})
             existing_headers.update(tracing_headers)
             llm_config = llm_config.with_extra_headers(existing_headers)
-        runtime_message = _inject_image_attachments(request.message, session_dir)
+        runtime_message = _inject_image_attachments(request.message, user_workspace)
         runtime_user_message = {
             "role": "user",
             "content": self._inject_user_message(
@@ -562,7 +562,7 @@ class ChatOrchestrator:
             )
         current_branch_tip_ref = [current_branch_tip]
         plan_progress_tracker: PlanProgressTracker | None = None
-        plan_path = session_dir / "PLAN.yaml"
+        plan_path = user_workspace / "PLAN.yaml"
         if mode.id == ModeId.EXECUTING and plan_path.exists():
             plan_progress_tracker = PlanProgressTracker(
                 plan_yaml_path=plan_path,
@@ -616,7 +616,7 @@ class ChatOrchestrator:
                 context=ToolCallContext(
                     session_id=request.session_id,
                     loop_name="root",
-                    cwd=str(session_dir),
+                    cwd=str(user_workspace),
                     max_turns=effective_max_turns,
                     trace_context=tracing_headers,
                     event_handler=handler,

@@ -18,7 +18,7 @@ from blade_agent.core.runtime.types import (ToolCallContext, ToolResult,
                                             ToolSpec)
 
 from ..memory import MemoryInjectionCoordinator, MemoryStore
-from ..skills import SkillMeta, SkillRegistry
+from ..skills import SkillMeta, SkillRegistry, canonical_to_disk
 from .langchain import LangChainToolAdapter
 
 if TYPE_CHECKING:
@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 RuntimeResolver = Callable[[str], "LocalExecutionRuntime | None"]
+PathResolver = Callable[[str], Path]
 
 
 def _json_error(message: str) -> ToolResult:
@@ -49,6 +50,8 @@ class SkillToolProvider:
         skill_runner: SkillRunner,
         *,
         runtime_resolver: RuntimeResolver | None = None,
+        session_workspace_resolver: PathResolver | None = None,
+        session_skill_root_resolver: PathResolver | None = None,
         adapter_cls: type[LangChainToolAdapter] = LangChainToolAdapter,
         memory_store: MemoryStore | None = None,
         user_id_resolver: Callable[[str], str | None] | None = None,
@@ -57,6 +60,8 @@ class SkillToolProvider:
         self._skill_registry = skill_registry
         self._skill_runner = skill_runner
         self._runtime_resolver = runtime_resolver
+        self._session_workspace_resolver = session_workspace_resolver
+        self._session_skill_root_resolver = session_skill_root_resolver
         self._adapter_cls = adapter_cls
         self._adapter_cache: dict[Path, LangChainToolAdapter] = {}
         self._memory_store = memory_store
@@ -141,7 +146,8 @@ class SkillToolProvider:
         *,
         context: ToolCallContext,
     ) -> ToolResult:
-        session_root = self._session_root(context)
+        session_workspace = self._session_workspace(context)
+        session_skill_root = self._session_skill_root(context, session_workspace)
         local_name = tool_name.removeprefix(f"{self.name}:")
         if local_name == "SearchSkills":
             query = str(arguments.get("query", "")).strip()
@@ -153,7 +159,7 @@ class SkillToolProvider:
                 else None
             )
             results = self._skill_registry.search(
-                query, session_dir=session_root, registry_token=registry_token,
+                query, session_dir=session_skill_root, registry_token=registry_token,
             )
             items = [
                 {
@@ -174,7 +180,10 @@ class SkillToolProvider:
             skill_id = str(arguments.get("skill_id") or arguments.get("skill_name") or "").strip()
             if not skill_id:
                 return _json_error("skill_id 参数必填")
-            meta, content, downloaded = self._get_skill_content(skill_id, session_root)
+            meta, content, downloaded = self._get_skill_content(
+                skill_id,
+                session_skill_root,
+            )
             if meta is None or content is None:
                 return _json_error(f"Skill '{skill_id}' not found")
             if downloaded:
@@ -204,7 +213,7 @@ class SkillToolProvider:
             skill_id = str(arguments.get("skill_id", "")).strip()
             if not skill_id:
                 return _json_error("skill_id 参数必填")
-            meta = self._resolve_skill(skill_id, session_root)
+            meta = self._resolve_skill(skill_id, session_skill_root)
             if meta is None:
                 return _json_error(f"Skill '{skill_id}' not found")
             skill_dir = Path(meta.md_path).parent
@@ -247,7 +256,7 @@ class SkillToolProvider:
                 return _json_error("tool_name 参数必填")
             if not isinstance(tool_args, dict):
                 return _json_error("args 必须是对象")
-            meta = self._resolve_skill(skill_id, session_root)
+            meta = self._resolve_skill(skill_id, session_skill_root)
             if meta is None:
                 return _json_error(f"Skill '{skill_id}' not found")
             skill_dir = Path(meta.md_path).parent
@@ -261,10 +270,17 @@ class SkillToolProvider:
                 return _json_error(f"技能依赖安装失败: {exc}")
 
             adapter = self._adapter_for(skill_dir)
+            skill_state_dir = self._skill_state_dir(
+                meta,
+                requested_skill_id=skill_id,
+                session_skill_root=session_skill_root,
+            )
+            skill_state_dir.mkdir(parents=True, exist_ok=True)
             # 通过 injections 透传 sandbox_type
             skill_injections: dict[str, Any] = {
                 "_sandbox_type": meta.sandbox_type,
-                "session_dir": str(session_root),
+                "session_dir": str(session_workspace),
+                "skill_state_dir": str(skill_state_dir),
             }
             result = await adapter.call_tool(
                 tool_local_name, tool_args,
@@ -296,28 +312,27 @@ class SkillToolProvider:
 
         return _json_error(f"未知工具: {tool_name}")
 
-    def _resolve_skill(self, skill_name: str, session_root: Path) -> SkillMeta | None:
-        session_skill = self._find_session_skill(skill_name, session_root)
+    def _resolve_skill(self, skill_name: str, session_skill_root: Path) -> SkillMeta | None:
+        session_skill = self._find_session_skill(skill_name, session_skill_root)
         if session_skill is not None:
             return session_skill
         if self._skill_registry.has(skill_name):
             return self._skill_registry.get(skill_name)
-        session_skills_dir = session_root / ".agent" / "skills"
-        session_skills_dir.mkdir(parents=True, exist_ok=True)
-        return self._skill_registry.resolve_skill(skill_name, session_skills_dir)
+        session_skill_root.mkdir(parents=True, exist_ok=True)
+        return self._skill_registry.resolve_skill(skill_name, session_skill_root)
 
     def _get_skill_content(
         self,
         skill_name: str,
-        session_root: Path,
+        session_skill_root: Path,
     ) -> tuple[SkillMeta | None, str | None, bool]:
-        session_skill = self._find_session_skill(skill_name, session_root)
+        session_skill = self._find_session_skill(skill_name, session_skill_root)
         if session_skill is not None:
             return session_skill, Path(session_skill.md_path).read_text(encoding="utf-8"), False
         if self._skill_registry.has(skill_name):
             meta = self._skill_registry.get(skill_name)
             return meta, self._skill_registry.get_content(skill_name), False
-        meta = self._resolve_skill(skill_name, session_root)
+        meta = self._resolve_skill(skill_name, session_skill_root)
         if meta is None:
             return None, None, False
         return meta, Path(meta.md_path).read_text(encoding="utf-8"), True
@@ -353,19 +368,39 @@ class SkillToolProvider:
             # Commit hit_count only once, for the final chosen result
             coordinator.commit_hit_count(result)
 
-    def _find_session_skill(self, skill_name: str, session_dir: Path) -> SkillMeta | None:
-        for meta in self._skill_registry.get_session_skills(session_dir):
+    def _find_session_skill(self, skill_name: str, session_skill_root: Path) -> SkillMeta | None:
+        for meta in self._skill_registry.get_session_skills(session_skill_root):
             if skill_name in meta.aliases():
                 return meta
         return None
 
-    def _session_root(self, context: ToolCallContext) -> Path:
-        """Resolve stable session root directory.
+    def _skill_state_dir(
+        self,
+        meta: SkillMeta,
+        *,
+        requested_skill_id: str,
+        session_skill_root: Path,
+    ) -> Path:
+        session_skill_root = session_skill_root.resolve()
+        skill_dir = Path(meta.md_path).parent.resolve()
+        try:
+            skill_dir.relative_to(session_skill_root)
+        except ValueError:
+            canonical_id = meta.skill_id or requested_skill_id
+            return session_skill_root / canonical_to_disk(canonical_id)
+        return skill_dir
 
-        Primary path: use runtime.workspace_root (session_id driven).
+    def _session_workspace(self, context: ToolCallContext) -> Path:
+        """Resolve stable user workspace directory.
+
+        Primary path: use SessionManager.user_workspace(session_id).
+        Secondary path: use runtime.workspace_root (session_id driven).
         Fallback: walk up from cwd to find .agent directory (deprecated, cwd
         dependent — only used when runtime_resolver is not configured).
         """
+        if self._session_workspace_resolver is not None:
+            return self._session_workspace_resolver(context.session_id)
+
         rt = self._resolve_runtime(context.session_id)
         if rt is not None:
             return rt.workspace_root
@@ -380,6 +415,15 @@ class SkillToolProvider:
             if (candidate / ".agent").exists():
                 return candidate
         return current
+
+    def _session_skill_root(
+        self,
+        context: ToolCallContext,
+        session_workspace: Path,
+    ) -> Path:
+        if self._session_skill_root_resolver is not None:
+            return self._session_skill_root_resolver(context.session_id)
+        return session_workspace / ".agent" / "skills"
 
     def _resolve_runtime(self, session_id: str) -> "LocalExecutionRuntime | None":
         if self._runtime_resolver is None:

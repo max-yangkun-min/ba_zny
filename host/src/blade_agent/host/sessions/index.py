@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
@@ -46,6 +47,7 @@ class SessionInfo:
     user_id: str | None = None
     template_id: str = TemplateId.DEFAULT
     shared: bool = False
+    legacy: bool = False
 
 
 class SessionIndex:
@@ -55,10 +57,16 @@ class SessionIndex:
         "id, intent, status, created_at, updated_at, plan_summary, user_id, template_id, shared"
     )
 
-    def __init__(self, workspace: Path) -> None:
+    def __init__(
+        self,
+        workspace: Path,
+        *,
+        legacy_checker: Callable[[str], bool] | None = None,
+    ) -> None:
         self._workspace = workspace
         self._db_path = workspace / ".sessions.db"
         self._lock = threading.Lock()
+        self._legacy_checker = legacy_checker
         workspace.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(
             str(self._db_path),
@@ -68,6 +76,12 @@ class SessionIndex:
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA busy_timeout=5000")
         self._ensure_schema()
+
+    def set_legacy_checker(
+        self,
+        checker: Callable[[str], bool] | None,
+    ) -> None:
+        self._legacy_checker = checker
 
     def _ensure_schema(self) -> None:
         self._conn.execute(
@@ -293,11 +307,11 @@ class SessionIndex:
     def close(self) -> None:
         self._conn.close()
 
-    @staticmethod
-    def _row_to_info(row: tuple[object, ...]) -> SessionInfo:
+    def _row_to_info(self, row: tuple[object, ...]) -> SessionInfo:
         sid, intent, status, created, updated, summary, uid, template_id, shared = row
+        session_id = str(sid)
         return SessionInfo(
-            id=str(sid),
+            id=session_id,
             intent=str(intent),
             status=SessionStatus(str(status)),
             created_at=datetime.fromisoformat(str(created).replace("Z", "+00:00")),
@@ -306,4 +320,5 @@ class SessionIndex:
             user_id=None if uid is None else str(uid),
             template_id=coerce_template_id(template_id).value,
             shared=bool(shared) if shared is not None else False,
+            legacy=self._legacy_checker(session_id) if self._legacy_checker is not None else False,
         )

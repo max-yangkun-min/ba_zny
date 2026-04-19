@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import shlex
 import shutil
 import sys
@@ -216,6 +217,14 @@ class LocalExecutionRuntime(ExecutionRuntime):
         # InjectedToolArg 拿到的是稳定的 session 根目录，而非 context.cwd。
         session_dir = self.workspace_root
         injections["session_dir"] = str(session_dir)
+        skill_state_dir = Path(
+            str(
+                injections.get("skill_state_dir")
+                or (session_dir / ".agent" / "skills" / skill_dir.name)
+            )
+        ).resolve()
+        skill_state_dir.mkdir(parents=True, exist_ok=True)
+        injections["skill_state_dir"] = str(skill_state_dir)
 
         request_path, result_path = self._write_request(
             session_dir=session_dir,
@@ -234,6 +243,11 @@ class LocalExecutionRuntime(ExecutionRuntime):
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=str(session_dir),
+            env={
+                **dict(os.environ),
+                "SESSION_DIR": str(session_dir),
+                "SKILL_STATE_DIR": str(skill_state_dir),
+            },
         )
         stdout, stderr = await process.communicate()
         return self._collect_result(request_path, result_path, stdout, stderr, process.returncode)
@@ -264,6 +278,21 @@ class LocalExecutionRuntime(ExecutionRuntime):
 
         # session_dir 注入使用容器内路径
         injections["session_dir"] = container_session_dir
+        host_skill_state_dir = Path(
+            str(
+                injections.get("skill_state_dir")
+                or (session_dir / ".agent" / "skills" / skill_dir.name)
+            )
+        ).resolve()
+        host_skill_state_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            state_rel = host_skill_state_dir.relative_to(session_dir.resolve())
+        except ValueError as exc:
+            raise ValueError(
+                f"skill_state_dir must stay within session workspace: {host_skill_state_dir}"
+            ) from exc
+        container_skill_state_dir = f"{container_session_dir}/{state_rel.as_posix()}"
+        injections["skill_state_dir"] = container_skill_state_dir
 
         request_path, result_path = self._write_request(
             session_dir=session_dir,
@@ -285,6 +314,10 @@ class LocalExecutionRuntime(ExecutionRuntime):
             cmd,
             cwd=".",
             timeout=120,
+            env={
+                "SESSION_DIR": container_session_dir,
+                "SKILL_STATE_DIR": container_skill_state_dir,
+            },
             sandbox_type=sandbox_type,
         )
 

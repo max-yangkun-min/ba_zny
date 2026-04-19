@@ -212,9 +212,9 @@ class AutotuneEventHandler(EventHandler):
         self._log.flush()
 
     def generate_report(self) -> dict[str, Any]:
-        session_dir = self._engine.get_session_sandbox(self._session_id)
-        agent_dir = session_dir / ".agent"
-        extracted = self._extract_session_coverage(agent_dir)
+        history_dir = self._engine.session_manager.history_dir(self._session_id)
+        agent_dir = self._engine.session_manager.agent_meta_dir(self._session_id)
+        extracted = self._extract_session_coverage(history_dir)
 
         available_tools = extracted["available_tools"] or set(self._available_tools)
         called_tools = extracted["called_tools"] or set(self._called_tools)
@@ -423,9 +423,9 @@ class AutotuneEventHandler(EventHandler):
                 if name:
                     self._available_tools.add(name)
 
-    def _extract_session_coverage(self, agent_dir: Path) -> dict[str, Any]:
-        files = [agent_dir / "session.jsonl"]
-        subagents_dir = agent_dir / "subagents"
+    def _extract_session_coverage(self, history_dir: Path) -> dict[str, Any]:
+        files = [history_dir / "session.jsonl"]
+        subagents_dir = history_dir / "subagents"
         if subagents_dir.exists():
             files.extend(sorted(subagents_dir.glob("agent-*.jsonl")))
 
@@ -494,7 +494,7 @@ class AutotuneEventHandler(EventHandler):
 
                 tool_call_id = self._stringify(message.get("tool_call_id"))
                 function_name, arguments = call_map.get(tool_call_id, ("", {}))
-                content = self._read_tool_content(agent_dir, message.get("content"))
+                content = self._read_tool_content(history_dir, message.get("content"))
                 data = self._parse_json(content)
 
                 if function_name == "RunSkillTool":
@@ -549,12 +549,12 @@ class AutotuneEventHandler(EventHandler):
             "subagent_stats": subagent_stats,
         }
 
-    def _read_tool_content(self, agent_dir: Path, content: Any) -> str:
+    def _read_tool_content(self, history_dir: Path, content: Any) -> str:
         text = self._stringify(content)
         if not text.startswith(_FILE_REF_PREFIX):
             return text
         filename = text[len(_FILE_REF_PREFIX) :]
-        path = agent_dir / "tool-results" / filename
+        path = history_dir / "tool-results" / filename
         if path.exists():
             return path.read_text(encoding="utf-8")
         return text

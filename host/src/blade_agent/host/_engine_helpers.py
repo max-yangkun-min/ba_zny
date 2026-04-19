@@ -63,13 +63,13 @@ def resolve_builtin_skills_dir() -> Path | None:
     return None
 
 
-def sync_builtin_skills(session_dir: Path) -> None:
+def sync_builtin_skills(user_workspace: Path) -> None:
     """Sync builtin skills into session's .agent/skills/ directory."""
     builtin_dir = resolve_builtin_skills_dir()
     if builtin_dir is None:
         return
 
-    target_dir = session_dir / ".agent" / "skills"
+    target_dir = user_workspace / ".agent" / "skills"
     target_dir.mkdir(parents=True, exist_ok=True)
     for entry in builtin_dir.iterdir():
         if entry.is_dir() and not entry.name.startswith("."):
@@ -163,6 +163,7 @@ async def spawn_fork_agent(
     prompt_builder: Any,
     llm: LLMClientProtocol,
     event_handler: EventHandler | None,
+    sandbox_enabled: bool = False,
     tracing_provider: TracingProvider | None = None,
     memory_store: MemoryStore | None = None,
 ) -> ToolResult:
@@ -177,6 +178,7 @@ async def spawn_fork_agent(
 
     loop_name = f"agent:{uuid.uuid4().hex[:8]}"
     session_config = session_manager.get_session_config(session_id)
+    user_workspace = session_manager.user_workspace(session_id)
     llm_history = session_manager.context_builder(session_id).build_llm_context()
 
     skill_layer = None
@@ -209,6 +211,8 @@ async def spawn_fork_agent(
         base_prompt=DEFAULT_BASE_PROMPT,
         tools=request.tool_registry.list_tools(),
         memory=memories_text,
+        cwd="/workspace" if sandbox_enabled else str(user_workspace),
+        sandbox_enabled=sandbox_enabled,
     )
     system_prompt = prompt.system_prompt
     if skill_layer:
@@ -254,7 +258,7 @@ async def spawn_fork_agent(
             context=ToolCallContext(
                 session_id=session_id,
                 loop_name=loop_name,
-                cwd=request.context.cwd,
+                cwd=str(user_workspace),
                 max_turns=request.max_turns,
                 trace_context=child_trace_context,
                 event_handler=handler,
@@ -291,7 +295,14 @@ async def spawn_fork_agent(
 
 class EngineHelperMixin:
     def get_session_sandbox(self, session_id: str) -> Path:
-        return self._session_manager.session_dir(session_id)
+        return self._session_manager.user_workspace(session_id)
+
+    def _get_existing_modern_session(self, session_id: str):
+        session = self.get_session(session_id)
+        if session is None:
+            raise ValueError(f"Session '{session_id}' not found")
+        self._session_manager.assert_modern_layout(session_id)
+        return session
 
     def get_messages(
         self,
@@ -299,6 +310,7 @@ class EngineHelperMixin:
         *,
         branch_tip: str | None = None,
     ) -> list[dict[str, Any]]:
+        self._get_existing_modern_session(session_id)
         builder = self._projection_builder_factory()
         store = self._session_manager.history_store(session_id)
         turns = builder.from_history(store, branch_tip)
@@ -424,7 +436,7 @@ class EngineHelperMixin:
         history: Any,
         event_handler: EventHandler | None = None,
     ) -> dict[str, Any]:
-        session_dir = self._session_manager.session_dir(session_id)
+        session_dir = self._session_manager.user_workspace(session_id)
         self._remember_session_event_handler(session_id, event_handler)
         plan_path = session_dir / "PLAN.yaml"
         plan_yaml = (

@@ -9,12 +9,13 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import socketio
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
+from blade_agent.host.sessions import LegacySessionLayoutError
 from blade_agent.host.tool_host._document_reader_config import describe_document_reader_config
 
 from .auth import JWT_SECRET, validate_casdoor_configuration
@@ -194,6 +195,20 @@ def create_app(
 
     # FastAPI app — disable default /docs (CDN); use routes/swagger + local /static
     app = FastAPI(title="Agent Server", docs_url=None, redoc_url=None, lifespan=_lifespan)
+
+    @app.exception_handler(LegacySessionLayoutError)
+    async def handle_legacy_session_layout_error(
+        request: Request, exc: LegacySessionLayoutError
+    ) -> JSONResponse:
+        del request
+        return JSONResponse(
+            status_code=410,
+            content={
+                "detail": "session uses a legacy layout and cannot be opened",
+                "session_id": exc.session_id,
+            },
+        )
+
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],

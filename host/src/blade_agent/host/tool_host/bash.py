@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,7 @@ from blade_agent.core.events import emit
 from blade_agent.core.protocols.execution import CommandRunner
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
 
+from ._path_resolution import _resolve_user_path
 from ._util import activation_scope
 
 logger = logging.getLogger(__name__)
@@ -38,24 +40,15 @@ def _coerce_env(value: Any) -> Mapping[str, str] | None:
     return {str(key): str(item) for key, item in value.items()}
 
 
-_SANDBOX_WORKSPACE_PREFIX = "/workspace"
-
-
 def _resolve_cwd(value: Any, context: ToolCallContext, *, sandbox_enabled: bool = False) -> str:
     raw = str(value or context.cwd or ".")
-    candidate = Path(raw)
-    if candidate.is_absolute():
-        # 仅在沙盒启用时才做前缀映射：LLM 可能把上一轮结果里的 /workspace/xxx 原样
-        # 回传作为 cwd 入参。非沙盒模式下宿主真以 /workspace 为根时保持原样，
-        # 避免误改写为 {session}/workspace/... 的错误路径。
-        if sandbox_enabled:
-            try:
-                rel = candidate.relative_to(_SANDBOX_WORKSPACE_PREFIX)
-            except ValueError:
-                return str(candidate)
-            return str((Path(context.cwd) / rel).resolve())
-        return str(candidate)
-    return str((Path(context.cwd) / candidate).resolve())
+    return str(
+        _resolve_user_path(
+            raw,
+            user_workspace=context.cwd,
+            sandbox_enabled=sandbox_enabled,
+        )
+    )
 
 
 def _cwd_differs(resolved_cwd: str, context_cwd: str) -> bool:
@@ -94,7 +87,7 @@ class BashToolProvider:
         if not self._sandbox_enabled:
             return resolved_cwd
         try:
-            rel = Path(resolved_cwd).resolve().relative_to(Path(session_root).resolve())
+            rel = Path(os.path.realpath(resolved_cwd)).relative_to(Path(os.path.realpath(session_root)))
         except (ValueError, OSError):
             return resolved_cwd
         rel_str = rel.as_posix()
@@ -178,10 +171,10 @@ class BashToolProvider:
             except ValueError as exc:
                 return _json_error(str(exc))
 
-        cwd = _resolve_cwd(arguments.get("cwd"), context, sandbox_enabled=self._sandbox_enabled)
         try:
+            cwd = _resolve_cwd(arguments.get("cwd"), context, sandbox_enabled=self._sandbox_enabled)
             env = _coerce_env(arguments.get("env"))
-        except TypeError as exc:
+        except (TypeError, ValueError) as exc:
             return _json_error(str(exc))
 
         if local_name == "Bash":

@@ -12,7 +12,8 @@ from fastapi.testclient import TestClient
 
 from blade_agent.server.app import create_app
 from blade_agent.server.auth import JWT_ALGORITHM, JWT_SECRET
-from blade_agent.server.deps import get_engine
+from blade_agent.server.deps import get_engine, get_user_db
+from blade_agent.server.routes import _session_file_helpers
 from blade_agent.server.routes import sessions as session_routes
 from blade_agent.server.routes.sessions import _deduplicate_filename, _normalize_upload_relative_path
 
@@ -26,6 +27,7 @@ def _make_token(user_id: str = "u1", username: str = "tester") -> str:
 
 
 def _auth(user_id: str = "u1") -> dict[str, str]:
+    _ensure_user(user_id)
     return {"Authorization": f"Bearer {_make_token(user_id)}"}
 
 
@@ -38,7 +40,15 @@ def _make_client(tmp_path: Path) -> TestClient:
     return TestClient(app)
 
 
+def _ensure_user(user_id: str = "u1", username: str | None = None) -> None:
+    user_db = get_user_db()
+    if user_db.get_by_id(user_id) is None:
+        username = username or f"user-{user_id}"
+        user_db.create_oauth_user(username, user_id=user_id)
+
+
 def _create_session(user_id: str = "u1") -> tuple[str, Path]:
+    _ensure_user(user_id)
     engine = get_engine()
     session_id = engine.create_session("file-route-test", user_id=user_id)
     sandbox = engine.get_session_sandbox(session_id)
@@ -56,7 +66,7 @@ def test_deduplicate_filename_supports_numeric_suffixes_and_multi_suffix(tmp_pat
 
 
 def test_deduplicate_filename_has_attempt_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(session_routes, "MAX_PATH_SUFFIX_ATTEMPTS", 1)
+    monkeypatch.setattr(_session_file_helpers, "MAX_PATH_SUFFIX_ATTEMPTS", 1)
     (tmp_path / "report.txt").write_text("base", encoding="utf-8")
     (tmp_path / "report_1.txt").write_text("conflict", encoding="utf-8")
 

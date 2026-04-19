@@ -11,6 +11,7 @@ _EXPORTS = {
     "ModeId": (".modes", "ModeId"),
     "ModeManager": (".modes", "ModeManager"),
     "ModeSpec": (".modes", "ModeSpec"),
+    "LegacySessionLayoutError": (".manager", "LegacySessionLayoutError"),
     "SessionConfig": (".manager", "SessionConfig"),
     "SessionIndex": (".index", "SessionIndex"),
     "SessionInfo": (".index", "SessionInfo"),

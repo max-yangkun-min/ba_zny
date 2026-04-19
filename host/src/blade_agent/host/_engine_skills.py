@@ -87,7 +87,7 @@ class EngineSkillMixin:
         registry_token: str | None = None,
     ) -> dict[str, Any]:
         session_skills = self._skill_registry.get_session_skills(
-            self._session_manager.session_dir(session_id)
+            self._session_manager.skill_root(session_id)
         )
         remote_connected, installed_skill_count = self._skill_registry.count_installed_skills(
             registry_token
@@ -109,7 +109,7 @@ class EngineSkillMixin:
         }
 
     def list_session_skills(self, session_id: str) -> list[dict[str, Any]]:
-        session_dir = self._session_manager.session_dir(session_id)
+        session_dir = self._session_manager.skill_root(session_id)
         return [
             self._skill_summary(meta)
             for meta in self._skill_registry.get_session_skills(session_dir)
@@ -124,16 +124,12 @@ class EngineSkillMixin:
         if session is None:
             return False
 
-        session_dir = self._session_manager.session_dir(session_id)
-        agent_dir = session_dir / ".agent"
-        skills_dir = agent_dir / "skills"
+        history_dir = self._session_manager.history_dir(session_id)
+        skills_dir = self._session_manager.skill_root(session_id)
 
-        for child in ("session.jsonl", "subagents", "tool-results"):
-            path = agent_dir / child
-            if path.is_dir():
-                shutil.rmtree(path)
-            elif path.exists():
-                path.unlink()
+        if history_dir.exists():
+            shutil.rmtree(history_dir)
+        history_dir.mkdir(parents=True, exist_ok=True)
 
         if skills_dir.exists():
             shutil.rmtree(skills_dir)
@@ -151,7 +147,7 @@ class EngineSkillMixin:
         if source_session_id is None:
             return True
 
-        source_skill_dir = self._session_manager.session_dir(source_session_id) / "skill_data"
+        source_skill_dir = self._session_manager.user_workspace(source_session_id) / "skill_data"
         skill_md = source_skill_dir / "SKILL.md"
         if not source_skill_dir.is_dir() or not skill_md.is_file():
             return False

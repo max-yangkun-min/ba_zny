@@ -52,12 +52,21 @@ def _is_system_reminder(content: Any) -> bool:
 class JsonlHistoryStore(HistoryStore):
     """Append-only history store with explicit branch tips."""
 
-    def __init__(self, session_dir: Path) -> None:
-        self._session_dir = Path(session_dir).resolve()
-        self._agent_dir = self._session_dir / ".agent"
-        self._subagents_dir = self._agent_dir / "subagents"
-        self._tool_results_dir = self._agent_dir / "tool-results"
-        self._session_file = self._agent_dir / "session.jsonl"
+    def __init__(
+        self,
+        session_root: Path,
+        *,
+        history_dir: Path | None = None,
+    ) -> None:
+        self._session_root = Path(session_root).resolve()
+        self._history_dir = (
+            Path(history_dir).resolve()
+            if history_dir is not None
+            else self._session_root / ".blade" / "history"
+        )
+        self._subagents_dir = self._history_dir / "subagents"
+        self._tool_results_dir = self._history_dir / "tool-results"
+        self._session_file = self._history_dir / "session.jsonl"
         self._raw_entries: list[dict[str, Any]] = []
         self._by_id: dict[str, dict[str, Any]] = {}
         self._ordered_ids: list[str] = []
@@ -67,11 +76,11 @@ class JsonlHistoryStore(HistoryStore):
 
     @property
     def session_dir(self) -> Path:
-        return self._session_dir
+        return self._session_root
 
     @property
-    def agent_dir(self) -> Path:
-        return self._agent_dir
+    def history_dir(self) -> Path:
+        return self._history_dir
 
     @property
     def branches(self) -> list[str]:
@@ -273,8 +282,8 @@ class JsonlHistoryStore(HistoryStore):
         ]
 
     def delete_files(self) -> None:
-        if self._session_dir.exists():
-            shutil.rmtree(self._session_dir)
+        if self._session_root.exists():
+            shutil.rmtree(self._session_root)
 
     def resolve_message_content(self, message: dict[str, Any]) -> dict[str, Any]:
         return self._maybe_internalize_message(message)

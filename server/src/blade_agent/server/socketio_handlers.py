@@ -12,6 +12,7 @@ from typing import Any
 import socketio
 
 from blade_agent.host.sessions import ModeId
+from blade_agent.host.sessions import LegacySessionLayoutError
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
 from blade_agent.server.auth import resolve_authenticated_user
 from blade_agent.server.bridge import SocketBridge, shared_viewer_room
@@ -174,6 +175,26 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 )
                 pending_title = engine.take_pending_session_title(session_id)
                 pending_memory = engine.take_pending_memory_extraction(session_id)
+            except LegacySessionLayoutError:
+                log.warning("legacy session layout rejected for session %s", session_id)
+                await sio.emit(
+                    "chat:error",
+                    {
+                        "message": "session uses a legacy layout and cannot be opened",
+                        "session_id": session_id,
+                        "code": "legacy_session_layout",
+                    },
+                    room=session_id,
+                )
+                chat_end_payload = {"session_id": session_id, "status": "failed"}
+                await sio.emit("chat:end", chat_end_payload, room=session_id)
+                current_session = engine.get_session(session_id)
+                if current_session is not None and current_session.shared:
+                    await sio.emit(
+                        "chat:end",
+                        chat_end_payload,
+                        room=shared_viewer_room(session_id),
+                    )
             except Exception as e:
                 log.exception("engine.chat failed for session %s", session_id)
                 await sio.emit(

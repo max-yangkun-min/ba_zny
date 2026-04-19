@@ -82,19 +82,19 @@ class DockerSandboxProvider:
         self,
         root: Path,
         *,
+        skills_root: Path | None = None,
         image: str = "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:default-latest",
         event_handler: EventHandler | None = None,
         session_id: str = "",
-        skills_root: Path | None = None,
         max_output_bytes: int = 100 * 1024,
         config: SandboxConfig | None = None,
     ) -> None:
         self._root = root.resolve()
         self._root.mkdir(parents=True, exist_ok=True)
+        self._skills_root = skills_root.resolve() if skills_root is not None else None
         self._image = image
         self.event_handler = event_handler
         self._session_id = session_id or f"session-{uuid.uuid4().hex[:12]}"
-        self._skills_root = skills_root
         self._max_output_bytes = max_output_bytes
         self._config = config or SandboxConfig(image=image)
         self._id = f"docker-{uuid.uuid4().hex[:12]}"
@@ -344,7 +344,7 @@ class DockerSandboxProvider:
         volumes: dict[str, dict[str, str]] = {
             workspace_str: {"bind": WORKSPACE_MOUNT_PATH, "mode": "rw"},
         }
-        if self._skills_root and self._skills_root.exists():
+        if self._skills_root is not None:
             try:
                 skills_resolved = safe_resolve_dir(self._skills_root, "skills_root")
                 skills_source = resolve_mount_source(skills_resolved, current_mounts)

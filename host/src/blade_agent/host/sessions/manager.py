@@ -18,6 +18,14 @@ class SessionConfig:
     enable_thinking: bool | None = None
 
 
+class LegacySessionLayoutError(RuntimeError):
+    """Raised when a session still uses the pre-workspace/.blade layout."""
+
+    def __init__(self, session_id: str) -> None:
+        super().__init__(f"Session '{session_id}' uses a legacy layout and cannot be opened")
+        self.session_id = session_id
+
+
 class SessionManager:
     """Host-level session lifecycle manager."""
 
@@ -32,6 +40,7 @@ class SessionManager:
         self._workspace = workspace.resolve()
         self._workspace.mkdir(parents=True, exist_ok=True)
         self._index = index or SessionIndex(self._workspace)
+        self._index.set_legacy_checker(self.is_legacy_layout)
         self._mode_manager = mode_manager or ModeManager()
         self._default_model = default_model
 
@@ -47,14 +56,61 @@ class SessionManager:
     def mode_manager(self) -> ModeManager:
         return self._mode_manager
 
-    def session_dir(self, session_id: str) -> Path:
+    def session_root(self, session_id: str) -> Path:
         return self._workspace / session_id
 
+    def user_workspace(self, session_id: str) -> Path:
+        return self.session_root(session_id) / "workspace"
+
+    def agent_meta_dir(self, session_id: str) -> Path:
+        return self.user_workspace(session_id) / ".agent"
+
+    def blade_meta_dir(self, session_id: str) -> Path:
+        return self.session_root(session_id) / ".blade"
+
+    def skill_root(self, session_id: str) -> Path:
+        return self.agent_meta_dir(session_id) / "skills"
+
+    def artifacts_dir(self, session_id: str) -> Path:
+        return self.agent_meta_dir(session_id) / "artifacts"
+
+    def history_dir(self, session_id: str) -> Path:
+        return self.blade_meta_dir(session_id) / "history"
+
+    def session_dir(self, session_id: str) -> Path:
+        return self.session_root(session_id)
+
     def history_store(self, session_id: str) -> JsonlHistoryStore:
-        return JsonlHistoryStore(self.session_dir(session_id))
+        return JsonlHistoryStore(
+            self.session_root(session_id),
+            history_dir=self.history_dir(session_id),
+        )
 
     def context_builder(self, session_id: str) -> ContextBuilder:
         return ContextBuilder(self.history_store(session_id))
+
+    def is_legacy_layout(self, session_id: str) -> bool:
+        required_paths = (
+            self.user_workspace(session_id),
+            self.blade_meta_dir(session_id),
+        )
+        return any(not path.is_dir() for path in required_paths)
+
+    def assert_modern_layout(self, session_id: str) -> None:
+        if self.is_legacy_layout(session_id):
+            raise LegacySessionLayoutError(session_id)
+        self.heal_session_layout(session_id)
+
+    def heal_session_layout(self, session_id: str) -> None:
+        for path in (
+            self.user_workspace(session_id),
+            self.skill_root(session_id),
+            self.artifacts_dir(session_id),
+            self.history_dir(session_id),
+            self.blade_meta_dir(session_id) / "forks",
+            self.blade_meta_dir(session_id) / "trace",
+        ):
+            path.mkdir(parents=True, exist_ok=True)
 
     def create_session(
         self,
@@ -65,6 +121,7 @@ class SessionManager:
         model: str | None = None,
         template_id: str | None = None,
     ) -> tuple[SessionInfo, JsonlHistoryStore]:
+        self.heal_session_layout(session_id)
         info = self._index.create(
             session_id,
             intent,
@@ -101,7 +158,7 @@ class SessionManager:
 
     def delete_session(self, session_id: str) -> bool:
         deleted = self._index.delete(session_id)
-        session_dir = self.session_dir(session_id)
-        if session_dir.exists():
-            shutil.rmtree(session_dir)
+        session_root = self.session_root(session_id)
+        if session_root.exists():
+            shutil.rmtree(session_root)
         return deleted

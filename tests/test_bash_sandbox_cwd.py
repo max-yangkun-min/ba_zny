@@ -16,6 +16,7 @@ from blade_agent.host.tool_host import BashToolProvider
 
 class _FakeCommandRunner:
     def __init__(self) -> None:
+        self.fg_calls: list[tuple[str, str, float, dict[str, str] | None]] = []
         self.bg_calls: list[tuple[str, str, str | None, str]] = []
 
     async def run_command(
@@ -26,7 +27,7 @@ class _FakeCommandRunner:
         timeout: float = 120,
         env: dict[str, str] | None = None,
     ) -> ExecuteResult:
-        del command, cwd, timeout, env
+        self.fg_calls.append((command, cwd, timeout, env))
         return ExecuteResult(output="ok", exit_code=0)
 
     def run_command_stream(self, *args: Any, **kwargs: Any):  # pragma: no cover
@@ -67,26 +68,35 @@ def _context(cwd: Path) -> ToolCallContext:
     return ToolCallContext(session_id="s1", loop_name="root", cwd=str(cwd))
 
 
+def _user_workspace(tmp_path: Path) -> Path:
+    workspace = tmp_path / "session-1" / "workspace"
+    workspace.mkdir(parents=True)
+    return workspace
+
+
 @pytest.mark.asyncio
 async def test_bash_tool_provider_rewrites_cwd_for_sandbox_display(tmp_path: Path) -> None:
     runner = _FakeCommandRunner()
     provider = BashToolProvider(runner, sandbox_enabled=True)
+    user_workspace = _user_workspace(tmp_path)
 
-    (tmp_path / "sub").mkdir()
+    (user_workspace / "sub").mkdir()
 
     foreground = await provider.call_tool(
         "Bash",
         {"command": "pwd", "cwd": "sub", "description": "看 sub"},
-        context=_context(tmp_path),
+        context=_context(user_workspace),
     )
     background = await provider.call_tool(
         "BgBash",
         {"command": "sleep 1", "cwd": "sub", "description": "bg sub"},
-        context=_context(tmp_path),
+        context=_context(user_workspace),
     )
 
     fg_payload = json.loads(foreground.output)
     bg_payload = json.loads(background.output)
+    assert runner.fg_calls == [("pwd", str((user_workspace / "sub").resolve()), 120.0, None)]
+    assert runner.bg_calls == [("sleep 1", str((user_workspace / "sub").resolve()), None, "bg sub")]
     assert fg_payload["cwd"] == "/workspace/sub"
     assert fg_payload["cwd_reset"] == "/workspace"
     assert fg_payload["cwd_reset_note"] == "工作目录已恢复为 /workspace"
@@ -99,16 +109,35 @@ async def test_bash_tool_provider_accepts_sandbox_absolute_cwd_input(tmp_path: P
     """LLM 把上一轮结果里的 /workspace/xxx 当作入参回传，应能正常解析到宿主路径。"""
     runner = _FakeCommandRunner()
     provider = BashToolProvider(runner, sandbox_enabled=True)
+    user_workspace = _user_workspace(tmp_path)
 
-    (tmp_path / "sub").mkdir()
+    (user_workspace / "sub").mkdir()
 
     result = await provider.call_tool(
         "Bash",
         {"command": "pwd", "cwd": "/workspace/sub", "description": "看 sub"},
-        context=_context(tmp_path),
+        context=_context(user_workspace),
     )
 
     payload = json.loads(result.output)
+    assert runner.fg_calls == [("pwd", str((user_workspace / "sub").resolve()), 120.0, None)]
     assert payload["cwd"] == "/workspace/sub"
     # 未报越界错误即说明入参被正确映射到宿主 session_dir
     assert payload["exit_code"] == 0
+
+
+@pytest.mark.asyncio
+async def test_bash_tool_provider_rejects_cwd_outside_user_workspace(tmp_path: Path) -> None:
+    runner = _FakeCommandRunner()
+    provider = BashToolProvider(runner)
+    user_workspace = _user_workspace(tmp_path)
+
+    result = await provider.call_tool(
+        "Bash",
+        {"command": "pwd", "cwd": str(tmp_path / "outside"), "description": "越界"},
+        context=_context(user_workspace),
+    )
+
+    payload = json.loads(result.output)
+    assert result.is_error is True
+    assert "must stay within user_workspace" in payload["error"]

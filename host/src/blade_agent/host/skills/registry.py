@@ -508,10 +508,22 @@ class SkillRegistry:
             logger.warning("count_installed_skills failed: %s %s", type(exc).__name__, exc)
             return False, 0
 
-    def get_session_skills(self, session_dir: Path | None) -> list[SkillMeta]:
-        if session_dir is None:
+    @staticmethod
+    def _normalize_session_skills_root(session_skills_root: Path | None) -> Path | None:
+        if session_skills_root is None:
+            return None
+        root = Path(session_skills_root)
+        if root.name == "skills":
+            return root
+        candidate = root / ".agent" / "skills"
+        if candidate.exists():
+            return candidate
+        return root
+
+    def get_session_skills(self, session_skills_root: Path | None) -> list[SkillMeta]:
+        skills_dir = self._normalize_session_skills_root(session_skills_root)
+        if skills_dir is None:
             return []
-        skills_dir = session_dir / ".agent" / "skills"
         if not skills_dir.exists():
             return []
 
@@ -553,9 +565,10 @@ class SkillRegistry:
         session_dir: Path | None = None,
         registry_token: str | None = None,
     ) -> list[SkillMeta]:
+        session_skills_root = self._normalize_session_skills_root(session_dir)
         seen: set[str] = set()
         results: list[SkillMeta] = []
-        for session_skill in self.get_session_skills(session_dir):
+        for session_skill in self.get_session_skills(session_skills_root):
             key = session_skill.skill_id
             if key in seen:
                 continue

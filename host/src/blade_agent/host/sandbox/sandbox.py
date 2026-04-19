@@ -71,19 +71,20 @@ class Sandbox:
 
     def resolve_path(self, path: str) -> Path:
         """将用户输入路径解析为 host 侧绝对路径，带越界校验。"""
+        root = Path(os.path.realpath(self.root))
         raw = Path(os.path.normpath(path))
         if not raw.is_absolute():
-            resolved = (self.root / raw).resolve(strict=False)
-            resolved.relative_to(self.root)
+            resolved = Path(os.path.realpath(root / raw))
+            resolved.relative_to(root)
             return resolved
 
-        resolved = raw.resolve(strict=False)
+        resolved = Path(os.path.realpath(raw))
         try:
-            resolved.relative_to(self.root)
+            resolved.relative_to(root)
             return resolved
         except ValueError:
             raise ValueError(
-                f"路径 '{path}' 不在沙盒根目录 '{self.root}' 内，"
+                f"路径 '{path}' 不在沙盒根目录 '{root}' 内，"
                 "请使用相对路径"
             ) from None
 

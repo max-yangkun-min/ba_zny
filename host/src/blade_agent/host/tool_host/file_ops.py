@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import mimetypes
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ from blade_agent.core.protocols.execution import FileSystem
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
 
 from ._document_readers import detect_document_kind, read_document
+from ._path_resolution import _resolve_user_path
 from ._util import activation_scope
 
 
@@ -68,8 +70,8 @@ def _is_binary_artifact(file_path: Path, content_type: str) -> bool:
 
 
 def _normalize_artifact_path(file_path: Path, cwd: str) -> str:
-    workspace_root = Path(cwd).resolve()
-    resolved = file_path.resolve()
+    workspace_root = Path(os.path.realpath(cwd))
+    resolved = Path(os.path.realpath(file_path))
     try:
         return str(resolved.relative_to(workspace_root))
     except ValueError:
@@ -90,43 +92,8 @@ def _format_lines_with_numbers(lines: list[str], start_line: int = 1) -> str:
     return "\n".join(formatted)
 
 
-_SANDBOX_WORKSPACE_PREFIX = "/workspace"
-
-
 def _resolve_path(path: str, cwd: str, *, sandbox_enabled: bool = False) -> str:
-    candidate = Path(path)
-    if candidate.is_absolute():
-        # 仅在沙盒启用时才做前缀映射：LLM 看到工作目录是 /workspace，可能给 /workspace/xxx
-        # 这种容器内绝对路径。非沙盒模式下宿主真以 /workspace 为根时（罕见但可能）
-        # 保持原样避免误改写。
-        if sandbox_enabled:
-            try:
-                rel = candidate.relative_to(_SANDBOX_WORKSPACE_PREFIX)
-            except ValueError:
-                return str(candidate)
-            return str(Path(cwd) / rel)
-        return str(candidate)
-    return str(Path(cwd) / candidate)
-
-
-def _resolve_document_path(
-    path: str, cwd: str, file_system: FileSystem, *, sandbox_enabled: bool = False,
-) -> Path:
-    resolved = Path(_resolve_path(path, cwd, sandbox_enabled=sandbox_enabled)).resolve()
-
-    workspace_root = getattr(file_system, "workspace_root", None)
-    if workspace_root is None:
-        sandbox = getattr(file_system, "sandbox", None)
-        workspace_root = getattr(sandbox, "root", None) if sandbox is not None else None
-
-    if workspace_root is not None:
-        root = Path(workspace_root).resolve()
-        try:
-            resolved.relative_to(root)
-        except ValueError as exc:
-            raise ValueError(f"path '{path}' must stay within workspace_root") from exc
-
-    return resolved
+    return str(_resolve_user_path(path, user_workspace=cwd, sandbox_enabled=sandbox_enabled))
 
 
 def _format_read_output(
@@ -212,7 +179,7 @@ def _validate_planning_write_path(
     file_path: str, cwd: str, *, sandbox_enabled: bool = False,
 ) -> tuple[Path | None, str | None]:
     basename = Path(file_path).name
-    workspace_root = Path(cwd).resolve()
+    workspace_root = Path(os.path.realpath(cwd))
     if basename not in _PLANNING_WRITE_ALLOWLIST:
         allowlist = ", ".join(sorted(_PLANNING_WRITE_ALLOWLIST))
         return None, (
@@ -220,9 +187,12 @@ def _validate_planning_write_path(
             f"请使用路径: {workspace_root / 'PLAN.yaml'}"
         )
 
-    resolved_path = Path(_resolve_path(file_path, cwd, sandbox_enabled=sandbox_enabled)).resolve()
     try:
-        resolved_path.relative_to(workspace_root)
+        resolved_path = _resolve_user_path(
+            file_path,
+            user_workspace=cwd,
+            sandbox_enabled=sandbox_enabled,
+        )
     except ValueError:
         return None, (
             f"规划模式下不允许写入工作区外的文件: {file_path}。"
@@ -473,16 +443,18 @@ class FileToolProvider:
             start = max(offset - 1, 0)
 
             try:
-                document_path = _resolve_document_path(
-                    file_path,
-                    context.cwd,
-                    self._file_system,
-                    sandbox_enabled=self._sandbox_enabled,
+                resolved_path = Path(
+                    _resolve_path(
+                        file_path,
+                        context.cwd,
+                        sandbox_enabled=self._sandbox_enabled,
+                    )
                 )
             except Exception as exc:
                 return _json_error(str(exc))
 
-            if detect_document_kind(document_path):
+            if detect_document_kind(resolved_path):
+                document_path = resolved_path
                 if not document_path.exists():
                     return _json_error(f"文件未找到: {document_path}")
                 try:
@@ -506,13 +478,10 @@ class FileToolProvider:
                 }
                 return result
 
-            resolved_path = _resolve_path(
-                file_path, context.cwd, sandbox_enabled=self._sandbox_enabled,
-            )
             try:
                 with activation_scope(self._file_system, context.session_id):
                     result = await self._file_system.read_file(
-                        resolved_path,
+                        str(resolved_path),
                         offset=start,
                         limit=limit,
                     )
@@ -533,12 +502,21 @@ class FileToolProvider:
                 return _json_error("file_path 参数必填")
             if not isinstance(content, str):
                 return _json_error("content 必须是字符串")
-            resolved = Path(
-                _resolve_path(file_path, context.cwd, sandbox_enabled=self._sandbox_enabled),
-            )
+            try:
+                resolved = Path(
+                    _resolve_path(
+                        file_path,
+                        context.cwd,
+                        sandbox_enabled=self._sandbox_enabled,
+                    )
+                )
+            except Exception as exc:
+                return _json_error(str(exc))
             if context.mode == "planning":
                 resolved_path_obj, error = _validate_planning_write_path(
-                    file_path, context.cwd, sandbox_enabled=self._sandbox_enabled,
+                    file_path,
+                    context.cwd,
+                    sandbox_enabled=self._sandbox_enabled,
                 )
                 if error is not None:
                     return _json_error(error)
@@ -597,9 +575,16 @@ class FileToolProvider:
                 return _json_error("old_string 参数必填")
             if not expected_checksum:
                 return _json_error("expected_checksum 参数必填")
-            resolved_path = Path(
-                _resolve_path(file_path, context.cwd, sandbox_enabled=self._sandbox_enabled),
-            )
+            try:
+                resolved_path = Path(
+                    _resolve_path(
+                        file_path,
+                        context.cwd,
+                        sandbox_enabled=self._sandbox_enabled,
+                    )
+                )
+            except Exception as exc:
+                return _json_error(str(exc))
 
             try:
                 with activation_scope(self._file_system, context.session_id):
@@ -680,7 +665,14 @@ class FileToolProvider:
 
         if local_name == "Ls":
             raw_path = str(arguments.get("path") or ".")
-            path = _resolve_path(raw_path, context.cwd, sandbox_enabled=self._sandbox_enabled)
+            try:
+                path = _resolve_path(
+                    raw_path,
+                    context.cwd,
+                    sandbox_enabled=self._sandbox_enabled,
+                )
+            except Exception as exc:
+                return _json_error(str(exc))
             try:
                 with activation_scope(self._file_system, context.session_id):
                     entries = await self._file_system.list_directory(path)
@@ -697,7 +689,14 @@ class FileToolProvider:
             if not pattern:
                 return _json_error("pattern 参数必填")
             raw_path = str(arguments.get("path") or ".")
-            path = _resolve_path(raw_path, context.cwd, sandbox_enabled=self._sandbox_enabled)
+            try:
+                path = _resolve_path(
+                    raw_path,
+                    context.cwd,
+                    sandbox_enabled=self._sandbox_enabled,
+                )
+            except Exception as exc:
+                return _json_error(str(exc))
             include = arguments.get("include")
             include_value = None if include in (None, "") else str(include)
             try:

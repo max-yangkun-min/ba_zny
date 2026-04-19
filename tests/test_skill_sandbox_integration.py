@@ -11,6 +11,7 @@ Local mode uses the default LocalSandboxProvider (no Docker).
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -61,6 +62,7 @@ class FakeDockerProvider:
             "command": command,
             "cwd": cwd,
             "sandbox_type": sandbox_type,
+            "env": dict(env or {}),
         })
         # Rewrite container paths → host paths in the request JSON, then run locally
         parts = command.split()
@@ -84,6 +86,7 @@ class FakeDockerProvider:
             [sys.executable, str(host_runner), str(host_request_path)],
             capture_output=True,
             cwd=str(self._root),
+            env={**dict(os.environ), **dict(env or {})},
         )
         return ExecuteResult(
             output=proc.stdout.decode("utf-8", errors="replace"),
@@ -134,11 +137,12 @@ class MissingResultDockerProvider(FakeDockerProvider):
         env: Mapping[str, str] | None = None,
         sandbox_type: str = "default",
     ) -> ExecuteResult:
-        del timeout, env
+        del timeout
         self.execute_calls.append({
             "command": command,
             "cwd": cwd,
             "sandbox_type": sandbox_type,
+            "env": dict(env or {}),
         })
         return ExecuteResult(
             output="PermissionError: [Errno 13] Permission denied while writing result file",
@@ -177,6 +181,15 @@ def _write_skill(
 def _context(cwd: Path) -> ToolCallContext:
     return ToolCallContext(
         session_id="test-session",
+        loop_name="root",
+        cwd=str(cwd),
+        event_handler=None,
+    )
+
+
+def _session_context(session_id: str, cwd: Path) -> ToolCallContext:
+    return ToolCallContext(
+        session_id=session_id,
         loop_name="root",
         cwd=str(cwd),
         event_handler=None,
@@ -601,6 +614,129 @@ async def test_local_mode_session_dir_is_workspace_root(tmp_path: Path) -> None:
     payload = json.loads(result.output)
     # session_dir 应该是 workspace_root（tmp_path），而不是 subdir
     assert payload["result"] == str(tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_local_mode_injects_workspace_cwd_and_skill_state_dir(tmp_path: Path) -> None:
+    sessions_root = tmp_path / "sessions"
+    session_id = "session-local"
+    user_workspace = sessions_root / session_id / "workspace"
+    skill_root = user_workspace / ".agent" / "skills"
+    skill_dir = _write_skill(skill_root, "local____state")
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: local/state\ndescription: 测试技能\n---\nbody\n",
+        encoding="utf-8",
+    )
+    (skill_dir / "tools.py").write_text(
+        'import os\n'
+        'from typing import Annotated\n'
+        'from langchain_core.tools import InjectedToolArg, tool\n\n'
+        '@tool("inspect_env")\n'
+        'def inspect_env(\n'
+        '    session_dir: Annotated[str, InjectedToolArg],\n'
+        '    skill_state_dir: Annotated[str, InjectedToolArg],\n'
+        ') -> dict:\n'
+        '    """Return cwd/env/injected paths."""\n'
+        '    return {\n'
+        '        "cwd": os.getcwd(),\n'
+        '        "session_dir": session_dir,\n'
+        '        "skill_state_dir": skill_state_dir,\n'
+        '        "session_dir_env": os.environ.get("SESSION_DIR"),\n'
+        '        "skill_state_dir_env": os.environ.get("SKILL_STATE_DIR"),\n'
+        '    }\n',
+        encoding="utf-8",
+    )
+
+    runtime = LocalExecutionRuntime(user_workspace)
+    registry = SkillRegistry(tmp_path / "builtin", registry_url="")
+    skill_provider = SkillToolProvider(
+        registry,
+        runtime,
+        session_workspace_resolver=lambda _: user_workspace,
+        session_skill_root_resolver=lambda _: skill_root,
+    )
+
+    nested_cwd = user_workspace / "nested" / "cwd"
+    nested_cwd.mkdir(parents=True, exist_ok=True)
+
+    result = await skill_provider.call_tool(
+        "RunSkillTool",
+        {"skill_id": "local/state", "tool_name": "inspect_env", "args": {}},
+        context=_session_context(session_id, nested_cwd),
+    )
+
+    assert result.is_error is False
+    payload = json.loads(result.output)
+    expected_state_dir = str(skill_dir)
+    assert payload["result"] == {
+        "cwd": str(user_workspace),
+        "session_dir": str(user_workspace),
+        "skill_state_dir": expected_state_dir,
+        "session_dir_env": str(user_workspace),
+        "skill_state_dir_env": expected_state_dir,
+    }
+
+
+@pytest.mark.asyncio
+async def test_docker_mode_injects_container_skill_state_dir(tmp_path: Path) -> None:
+    sessions_root = tmp_path / "sessions"
+    session_id = "session-docker"
+    user_workspace = sessions_root / session_id / "workspace"
+    skill_root = user_workspace / ".agent" / "skills"
+    skill_dir = _write_skill(skill_root, "docker____state")
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: docker/state\ndescription: 测试技能\n---\nbody\n",
+        encoding="utf-8",
+    )
+    (skill_dir / "tools.py").write_text(
+        'import os\n'
+        'from typing import Annotated\n'
+        'from langchain_core.tools import InjectedToolArg, tool\n\n'
+        '@tool("inspect_env")\n'
+        'def inspect_env(\n'
+        '    session_dir: Annotated[str, InjectedToolArg],\n'
+        '    skill_state_dir: Annotated[str, InjectedToolArg],\n'
+        ') -> dict:\n'
+        '    """Return injected container paths."""\n'
+        '    return {\n'
+        '        "session_dir": session_dir,\n'
+        '        "skill_state_dir": skill_state_dir,\n'
+        '        "session_dir_env": os.environ.get("SESSION_DIR"),\n'
+        '        "skill_state_dir_env": os.environ.get("SKILL_STATE_DIR"),\n'
+        '    }\n',
+        encoding="utf-8",
+    )
+
+    provider = FakeDockerProvider(user_workspace)
+    runtime = LocalExecutionRuntime(user_workspace, provider=provider)
+    registry = SkillRegistry(tmp_path / "builtin", registry_url="")
+    skill_provider = SkillToolProvider(
+        registry,
+        runtime,
+        runtime_resolver=lambda _: runtime,
+        session_workspace_resolver=lambda _: user_workspace,
+        session_skill_root_resolver=lambda _: skill_root,
+    )
+
+    result = await skill_provider.call_tool(
+        "RunSkillTool",
+        {"skill_id": "docker/state", "tool_name": "inspect_env", "args": {}},
+        context=_session_context(session_id, user_workspace / "subdir"),
+    )
+
+    assert result.is_error is False
+    payload = json.loads(result.output)
+    expected_state_dir = "/workspace/.agent/skills/docker____state"
+    assert payload["result"] == {
+        "session_dir": "/workspace",
+        "skill_state_dir": expected_state_dir,
+        "session_dir_env": "/workspace",
+        "skill_state_dir_env": expected_state_dir,
+    }
+    assert provider.execute_calls[0]["env"] == {
+        "SESSION_DIR": "/workspace",
+        "SKILL_STATE_DIR": expected_state_dir,
+    }
 
 
 @pytest.mark.asyncio

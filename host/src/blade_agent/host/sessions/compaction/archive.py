@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import secrets
 import shutil
 from pathlib import Path
 from typing import Any
@@ -12,9 +11,17 @@ ARCHIVE_THRESHOLD_BYTES = 2 * 1024
 
 
 class Archiver:
-    def __init__(self, session_dir: Path) -> None:
+    def __init__(self, session_dir: Path, *, artifacts_root: Path | None = None) -> None:
         self._session_dir = Path(session_dir)
-        self._archive_root = self._session_dir / "archive"
+        self._archive_root = (
+            Path(artifacts_root)
+            if artifacts_root is not None
+            else self._session_dir / "archive"
+        )
+        if artifacts_root is not None:
+            self._relative_root = Path(".agent") / "artifacts"
+        else:
+            self._relative_root = Path("archive")
 
     @property
     def session_dir(self) -> Path:
@@ -28,13 +35,14 @@ class Archiver:
             payload = _archive_payload(message, tool_name_by_call_id)
             if payload is None:
                 continue
+            call_id = _resolve_archived_call_id(message)
             tool_name = _sanitize_tool_name(_resolve_archived_tool_name(message, tool_name_by_call_id))
-            filename = _build_archive_filename(tool_name, used_filenames)
+            filename = _build_archive_filename(call_id, used_filenames)
             files.append(
                 ArchivedFile(
                     tool_name=tool_name,
                     filename=filename,
-                    relative_path=f"archive/{compaction_id}/{filename}",
+                    relative_path=str(self._relative_root / compaction_id / filename),
                     size_bytes=len(payload.encode("utf-8")),
                 )
             )
@@ -190,13 +198,28 @@ def _extract_inner_tool_name(content: Any) -> str | None:
     return None
 
 
+def _resolve_archived_call_id(message: dict[str, Any]) -> str:
+    call_id = message.get("tool_call_id")
+    if isinstance(call_id, str) and call_id:
+        return call_id
+    entry_id = message.get("_entry_id")
+    if isinstance(entry_id, str) and entry_id:
+        return entry_id
+    return "tool-call"
+
+
 def _sanitize_tool_name(tool_name: str) -> str:
     cleaned = "".join(char if char.isalnum() or char in {"-", "_"} else "-" for char in tool_name)
     return cleaned.strip("-_") or "tool"
 
 
-def _build_archive_filename(tool_name: str, used_filenames: set[str]) -> str:
-    base_name = f"{tool_name}-{secrets.token_hex(3)}"
+def _sanitize_archive_stem(raw_value: str) -> str:
+    cleaned = "".join(char if char.isalnum() or char in {"-", "_"} else "-" for char in raw_value)
+    return cleaned.strip("-_") or "tool-call"
+
+
+def _build_archive_filename(call_id: str, used_filenames: set[str]) -> str:
+    base_name = _sanitize_archive_stem(call_id)
     filename = f"{base_name}.json"
     suffix = 2
     while filename in used_filenames:

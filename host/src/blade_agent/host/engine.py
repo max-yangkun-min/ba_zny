@@ -118,7 +118,7 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
         self._skill_registry = skill_registry or SkillRegistry(self._skills_path)
         self._execution_runtime: ExecutionRuntime = execution_runtime or SessionExecutionRuntime(
             self._workspace,
-            session_dir_resolver=self._session_manager.session_dir,
+            session_dir_resolver=self._session_manager.user_workspace,
             sandbox_provider_factory=lambda root, session_id: self._create_sandbox_provider(
                 root=root,
                 session_id=session_id,
@@ -231,13 +231,13 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
             model=model,
             template_id=resolved_template_id.value,
         )
-        session_dir = self._session_manager.session_dir(session_id)
+        user_workspace = self._session_manager.user_workspace(session_id)
         history = self._session_manager.history_store(session_id)
         try:
-            sync_builtin_skills(session_dir)
+            sync_builtin_skills(user_workspace)
             if template.init_session is not None:
-                template.init_session(session_dir)
-            self._sync_template_skills(session_dir, template.skill_ids)
+                template.init_session(user_workspace)
+            self._sync_template_skills(user_workspace, template.skill_ids)
             if template.default_mode != ModeId.EXECUTING:
                 history.append(
                     {
@@ -254,10 +254,10 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
             raise
         return session_id
 
-    def _sync_template_skills(self, session_dir: Path, skill_ids: tuple[str, ...]) -> None:
+    def _sync_template_skills(self, user_workspace: Path, skill_ids: tuple[str, ...]) -> None:
         if not skill_ids:
             return
-        skills_dir = session_dir / ".agent" / "skills"
+        skills_dir = user_workspace / ".agent" / "skills"
         skills_dir.mkdir(parents=True, exist_ok=True)
         for skill_id in skill_ids:
             meta = self._skill_registry.resolve_skill(skill_id, skills_dir)
@@ -378,6 +378,7 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
         askuser_answer: dict[str, Any] | None = None,
         registry_token: str | None = None,
     ) -> ChatResult:
+        session = self._get_existing_modern_session(session_id)
         self._remember_session_event_handler(session_id, event_handler)
         next_branch_tip = branch_tip
         if askuser_answer is not None:
@@ -390,7 +391,6 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
                 },
                 branch_tip=branch_tip,
             )
-        session = self.get_session(session_id)
         pre_history_entries = self._session_manager.history_store(session_id).entries(
             branch_tip=next_branch_tip
         )
@@ -426,6 +426,7 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
             return result
 
     def answer_agent_question(self, session_id: str, agent_id: str, answer: str) -> None:
+        self._get_existing_modern_session(session_id)
         self._session_manager.history_store(session_id).append(
             {
                 "kind": "ask_user_answer",
@@ -786,6 +787,8 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
                 self._skill_registry,
                 runtime,
                 runtime_resolver=sandbox_resolver,
+                session_workspace_resolver=self._session_manager.user_workspace,
+                session_skill_root_resolver=self._session_manager.skill_root,
                 memory_store=self._memory_store,
                 user_id_resolver=self._resolve_session_user_id,
                 registry_token_resolver=self._resolve_session_registry_token,
@@ -808,10 +811,10 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
             return None
         return DockerSandboxProvider(
             root or self._workspace,
+            skills_root=self._skills_path,
             image=self._config.sandbox_image,
             event_handler=self._event_handler,
             session_id=session_id,
-            skills_root=self._skills_path,
             config=build_sandbox_config(self._config),
         )
 
@@ -823,6 +826,7 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
             prompt_builder=self._prompt_builder,
             llm=self._llm,
             event_handler=self._event_handler,
+            sandbox_enabled=self._config.sandbox_enabled,
             tracing_provider=self._tracing_provider,
             memory_store=self._memory_store,
         )
