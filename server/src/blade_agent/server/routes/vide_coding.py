@@ -35,6 +35,47 @@ _DEBUG_SERVICE_PREFIX = "debug"
 _DEPLOY_SERVICE_PREFIX = "deploy"
 _VERSION_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 
+_DEFAULT_SANDBOX_IMAGE = "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:default-17"
+
+_CODING_TEMPLATE_CONFIGS: dict[str, dict[str, str]] = {
+    "basic-app": {
+        "image": _DEFAULT_SANDBOX_IMAGE,
+        "debug_command": (
+            'bash -c "'
+            "cd /vibe_coding_workspace/backend && python -m pip install -r requirements.txt && python -m uvicorn app:app --port 80 --reload --host 0.0.0.0 &\n"
+            "        cd /vibe_coding_workspace/frontend && npm install && npm run dev -- --port 5173 --host 0.0.0.0 &\n"
+            "        wait\n"
+            '      "'
+        ),
+        "deploy_command": (
+            'bash -c "'
+            "cd /vibe_coding_workspace/backend && python -m pip install -r requirements.txt && python -m uvicorn app:app --port 80 --reload --host 0.0.0.0 &\n"
+            "        cd /vibe_coding_workspace/frontend && npm install && npm run dev -- --port 5173 --host 0.0.0.0 &\n"
+            "        wait\n"
+            '      "'
+        ),
+    },
+    "electron-app": {
+        "image": _DEFAULT_SANDBOX_IMAGE,
+        "debug_command": (
+            'bash -c "'
+            "cd /vibe_coding_workspace && npm install && npm run dev -- --port 5173 --host 0.0.0.0\n"
+            '      "'
+        ),
+        "deploy_command": (
+            'bash -c "'
+            "cd /vibe_coding_workspace && npm install && npm run dev -- --port 5173 --host 0.0.0.0\n"
+            '      "'
+        ),
+    },
+}
+
+
+def _get_template_config(coding_template: str) -> dict[str, str]:
+    """Return the template config for a coding_template, falling back to basic-app."""
+    return _CODING_TEMPLATE_CONFIGS.get(coding_template, _CODING_TEMPLATE_CONFIGS["basic-app"])
+
+
 _DOCKER_COMPOSE_TEMPLATE = """\
 services:
   {debug_service_name}:
@@ -46,11 +87,7 @@ services:
     ports:
       - "{test_port}:5173"
     command: >
-      bash -c "
-        cd /vibe_coding_workspace/backend && python -m pip install -r requirements.txt && python -m uvicorn app:app --port 80 --reload --host 0.0.0.0 &
-        cd /vibe_coding_workspace/frontend && npm install && npm run dev -- --port 5173 --host 0.0.0.0 &
-        wait
-      "
+      {debug_command}
 """
 
 
@@ -65,11 +102,7 @@ services:
     ports:
       - "{deploy_port}:5173"
     command: >
-      bash -c "
-        cd /vibe_coding_workspace/backend && python -m pip install -r requirements.txt && python -m uvicorn app:app --port 80 --reload --host 0.0.0.0 &
-        cd /vibe_coding_workspace/frontend && npm install && npm run dev -- --port 5173 --host 0.0.0.0 &
-        wait
-      "
+      {deploy_command}
 """
 
 
@@ -268,14 +301,16 @@ def _write_deploy_compose_file(
     version: str,
     session_dir: Path,
     deploy_port: int,
-    sandbox_image: str,
+    coding_template: str,
     deploy_service: str | None = None,
 ) -> None:
+    tmpl_cfg = _get_template_config(coding_template)
     service_name = _resolve_service_name(deploy_service, session_id, "deploy")
     compose_content = _DOCKER_COMPOSE_DEPLOY_TEMPLATE.format(
         service_name=service_name,
         deploy_port=deploy_port,
-        sandbox_image=sandbox_image,
+        sandbox_image=tmpl_cfg["image"],
+        deploy_command=tmpl_cfg["deploy_command"],
         volume_mount=_deploy_workspace_mount(session_dir, session_id, version),
     )
     compose_path = release_dir / _DEPLOY_COMPOSE_FILE
@@ -430,11 +465,13 @@ def create_vibe_coding_session(
     volume_prefix = "."
     if _settings().volume_prefix != ".":
         volume_prefix = _settings().volume_prefix + "/" + session_id
+    tmpl_cfg = _get_template_config(body.coding_template)
     compose_content = _DOCKER_COMPOSE_TEMPLATE.format(
         debug_service_name=debug_service,
         test_port=config.test_port,
         volume_prefix=volume_prefix,
-        sandbox_image=_settings().sandbox_image,
+        sandbox_image=tmpl_cfg["image"],
+        debug_command=tmpl_cfg["debug_command"],
     )
     compose_path = session_dir / ".vibe_coding.docker-compose.yaml"
     compose_path.write_text(compose_content, encoding="utf-8")
@@ -507,7 +544,7 @@ def deploy_session_service(
         release_version,
         session_dir,
         deploy_port,
-        _settings().sandbox_image,
+        coding_template=config.coding_template,
         deploy_service=deploy_service,
     )
     try:
@@ -612,7 +649,11 @@ def get_deploy_status(session_id: str, user_id: str = Depends(get_current_user_i
 @router.post("/sessions/{session_id}/start")
 def start_session_service(session_id: str, user_id: str = Depends(get_current_user_id)):
     session_dir = _require_owned_vibe_session(session_id, user_id)
-    image = f"{_settings().sandbox_image}"  # type: ignore[union-attr]
+    config = get_vibe_coding_store().get(session_id)
+    if config is None:
+        raise HTTPException(404, "No vibe coding session config")
+    tmpl_cfg = _get_template_config(config.coding_template)
+    image = tmpl_cfg["image"]
     if not _image_exists(image):
         raise HTTPException(500, f"测试沙盒 {image} 不存在")
     result = _run_compose(session_dir, "up", "-d")

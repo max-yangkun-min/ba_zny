@@ -299,7 +299,8 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 _log_tasks.pop(sid, None)
                 return
             cmd = [
-                "docker-compose",
+                "docker",
+                "compose",
                 "-f",
                 compose_file,
                 "logs",

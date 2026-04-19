@@ -14,6 +14,8 @@ import { type ReactNode, useState } from "react"
 
 const CODING_TEMPLATES: { id: string; label: string }[] = [
   { id: "basic-app", label: "基本应用" },
+  { id: "electron-app", label: "桌面应用" },
+  // { id: "single-app", label: "单页应用" },
 ]
 
 // -- 新建弹窗 --
