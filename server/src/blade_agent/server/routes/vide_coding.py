@@ -748,13 +748,8 @@ def stop_deploy_service(
 
 
 @router.get("/sessions/{session_id}/probe")
-def probe_session_service(session_id: str, user_id: str = Depends(get_current_user_id)):
-    session_dir = _require_owned_vibe_session(session_id, user_id)  # noqa: F841
-    store = get_vibe_coding_store()
-    config = store.get(session_id)
-    if config is None or not config.test_port:
-        return {"reachable": False}
-    url = f"http://127.0.0.1:{config.test_port}/"
+def probe_session_service(session_id: str, url: str, user_id: str = Depends(get_current_user_id)):
+    _require_owned_vibe_session(session_id, user_id)
     try:
         req = urllib.request.Request(url, method="HEAD")
         with urllib.request.urlopen(req, timeout=3) as resp:

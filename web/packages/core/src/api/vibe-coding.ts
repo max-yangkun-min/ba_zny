@@ -165,6 +165,6 @@ export async function deleteVibeCodingSession(sessionId: string): Promise<{ ok: 
   return apiFetch(`/api/vibe-coding/sessions/${sessionId}`, { method: "DELETE" })
 }
 
-export async function probeVibeCodingService(sessionId: string): Promise<{ reachable: boolean }> {
-  return apiFetch(`/api/vibe-coding/sessions/${sessionId}/probe`)
+export async function probeVibeCodingService(sessionId: string, url: string): Promise<{ reachable: boolean }> {
+  return apiFetch(`/api/vibe-coding/sessions/${sessionId}/probe?url=${encodeURIComponent(url)}`)
 }
