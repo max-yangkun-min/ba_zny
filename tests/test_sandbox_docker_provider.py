@@ -8,6 +8,7 @@ import pytest
 import blade_agent.host.sandbox.docker as docker_module
 import blade_agent.host.sandbox.docker_runtime as docker_runtime_module
 from blade_agent.host.sandbox.docker import DockerSandboxProvider, SandboxConfig
+from blade_agent.host.sandbox.docker_bg import BACKGROUND_MOUNT_PATH, SUPERVISOR_CONTAINER_PATH
 from blade_agent.host.sandbox.docker_runtime import CurrentContainerMount
 
 
@@ -39,6 +40,19 @@ class _FakeClient:
     def __init__(self) -> None:
         self.containers = _FakeContainers()
         self.api = SimpleNamespace()
+
+
+def _expected_extra_mounts(base: Path) -> dict[str, dict[str, str]]:
+    return {
+        str(base / ".blade" / "supervisor" / "supervisor.sh"): {
+            "bind": SUPERVISOR_CONTAINER_PATH,
+            "mode": "ro",
+        },
+        str(base / "workspace" / ".agent" / "bg_logs"): {
+            "bind": BACKGROUND_MOUNT_PATH,
+            "mode": "rw",
+        },
+    }
 
 
 @pytest.mark.asyncio
@@ -75,6 +89,7 @@ async def test_create_container_translates_workspace_bind_source(tmp_path: Path,
     call = fake_client.containers.run_calls[0]
     assert call["volumes"] == {
         str(host_workspace / "session-a" / "workspace"): {"bind": "/workspace", "mode": "rw"},
+        **_expected_extra_mounts(host_workspace / "session-a"),
     }
     assert call["working_dir"] == "/workspace"
 
@@ -114,6 +129,7 @@ async def test_create_container_translates_named_volume_mount_source(tmp_path: P
     call = fake_client.containers.run_calls[0]
     assert call["volumes"] == {
         str(volume_mountpoint / "session-b" / "workspace"): {"bind": "/workspace", "mode": "rw"},
+        **_expected_extra_mounts(volume_mountpoint / "session-b"),
     }
     assert call["working_dir"] == "/workspace"
 
@@ -141,6 +157,7 @@ async def test_create_container_keeps_existing_path_when_not_running_in_containe
     call = fake_client.containers.run_calls[0]
     assert call["volumes"] == {
         str(user_workspace.resolve()): {"bind": "/workspace", "mode": "rw"},
+        **_expected_extra_mounts(user_workspace.resolve().parent),
     }
 
 
@@ -218,6 +235,21 @@ async def test_create_container_uses_root_by_default(tmp_path: Path, monkeypatch
     assert call["user"] == "0:0"
 
 
+def test_background_paths_reject_path_traversal(tmp_path: Path) -> None:
+    user_workspace = tmp_path / "workspace" / "session-e" / "workspace"
+    user_workspace.mkdir(parents=True)
+
+    provider = DockerSandboxProvider(
+        root=user_workspace,
+        image="blade-sandbox:default",
+        session_id="session-e",
+        config=SandboxConfig(image="blade-sandbox:default"),
+    )
+
+    with pytest.raises(ValueError, match="invalid background task id"):
+        provider._background_dir("../escape")
+
+
 @pytest.mark.asyncio
 async def test_create_container_keeps_single_workspace_volume_when_skills_dir_exists(
     tmp_path: Path, monkeypatch
@@ -242,8 +274,9 @@ async def test_create_container_keeps_single_workspace_volume_when_skills_dir_ex
     call = fake_client.containers.run_calls[0]
     assert call["volumes"] == {
         str(user_workspace.resolve()): {"bind": "/workspace", "mode": "rw"},
+        **_expected_extra_mounts(user_workspace.resolve().parent),
     }
-    assert len(call["volumes"]) == 1
+    assert len(call["volumes"]) == 3
 
 def test_resolve_container_user_is_root() -> None:
     provider = DockerSandboxProvider(

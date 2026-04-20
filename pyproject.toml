@@ -37,6 +37,7 @@ markers = [
     "asyncio: async tests",
     "compaction_online: online compaction fidelity and roundtrip tests",
     "docker: tests requiring a local Docker daemon and sandbox images",
+    "requires_docker: tests requiring a local Docker daemon and sandbox images",
     "e2e: real network end-to-end tests",
 ]
 

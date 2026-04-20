@@ -131,7 +131,7 @@ class SessionExecutionRuntime(ExecutionRuntime):
         runtime = self._runtimes.pop(session_id, None)
         if runtime is None:
             return
-        runtime.background_manager.stop_all()
+        await runtime.stop_all_backgrounds()
         await self._stop_sandbox_safe(runtime)
 
     @staticmethod

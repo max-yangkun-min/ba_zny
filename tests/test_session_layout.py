@@ -35,11 +35,13 @@ def test_session_manager_creates_modern_layout_and_history_under_blade(tmp_path:
     assert manager.blade_meta_dir("session-1") == manager.session_root("session-1") / ".blade"
     assert manager.skill_root("session-1") == manager.agent_meta_dir("session-1") / "skills"
     assert manager.artifacts_dir("session-1") == manager.agent_meta_dir("session-1") / "artifacts"
+    assert manager.bg_logs_dir("session-1") == manager.agent_meta_dir("session-1") / "bg_logs"
     assert manager.history_dir("session-1") == manager.blade_meta_dir("session-1") / "history"
 
     assert manager.user_workspace("session-1").is_dir()
     assert manager.skill_root("session-1").is_dir()
     assert manager.artifacts_dir("session-1").is_dir()
+    assert manager.bg_logs_dir("session-1").is_dir()
     assert (manager.blade_meta_dir("session-1") / "forks").is_dir()
     assert (manager.blade_meta_dir("session-1") / "trace").is_dir()
     assert (manager.history_dir("session-1") / "session.jsonl").is_file()
@@ -106,6 +108,7 @@ def test_session_manager_missing_top_level_dir_is_legacy(
     if missing_dir_getter == "user_workspace":
         manager.skill_root("session-1").rmdir()
         manager.artifacts_dir("session-1").rmdir()
+        manager.bg_logs_dir("session-1").rmdir()
         manager.agent_meta_dir("session-1").rmdir()
     else:
         history_file = manager.history_dir("session-1") / "session.jsonl"

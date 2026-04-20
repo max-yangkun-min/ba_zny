@@ -116,6 +116,42 @@ async def test_session_execution_runtime_drop_session_stops_background_tasks(
     assert runtime.background_manager_for_session("session-a") is not manager
 
 
+@pytest.mark.asyncio
+async def test_session_execution_runtime_uses_distinct_background_ids_per_session(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    session_a = workspace / "session-a"
+    session_b = workspace / "session-b"
+    session_a.mkdir(parents=True)
+    session_b.mkdir(parents=True)
+    runtime = SessionExecutionRuntime(
+        workspace,
+        session_dir_resolver=lambda session_id: workspace / session_id,
+    )
+
+    task_a = await runtime.run_background(
+        f'"{sys.executable}" -c "import time; time.sleep(10)"',
+        cwd=str(session_a),
+    )
+    task_b = await runtime.run_background(
+        f'"{sys.executable}" -c "import time; time.sleep(10)"',
+        cwd=str(session_b),
+    )
+
+    try:
+        assert task_a != task_b
+        status_a = await runtime.get_background_status(task_a)
+        status_b = await runtime.get_background_status(task_b)
+        assert status_a is not None
+        assert status_b is not None
+        assert status_a["id"] == task_a
+        assert status_b["id"] == task_b
+    finally:
+        await runtime.drop_session_async("session-a")
+        await runtime.drop_session_async("session-b")
+
+
 def test_session_execution_runtime_concurrent_same_session_single_runtime(
     tmp_path: Path,
 ) -> None:

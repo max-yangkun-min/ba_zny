@@ -95,6 +95,17 @@ class BashToolProvider:
             return self._sandbox_workspace_path
         return f"{self._sandbox_workspace_path}/{rel_str}"
 
+    async def _get_background_status(self, task_id: str) -> dict[str, Any] | None:
+        getter = getattr(self._command_runner, "get_background_status", None)
+        if not callable(getter):
+            return None
+        try:
+            status = await getter(task_id)
+        except Exception:
+            logger.exception("Failed to read background status for task: %s", task_id)
+            return None
+        return status if isinstance(status, dict) else None
+
     def list_tools(self) -> list[ToolSpec]:
         return [
             ToolSpec(
@@ -269,6 +280,9 @@ class BashToolProvider:
                 "cwd": display_cwd,
                 "description": description,
             }
+            background_status = await self._get_background_status(task_id)
+            if background_status is not None and background_status.get("log_path") is not None:
+                bg_payload["log_path"] = background_status["log_path"]
             if _cwd_differs(cwd, context.cwd):
                 bg_payload["cwd_reset"] = display_root
                 bg_payload["cwd_reset_note"] = (

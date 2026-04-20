@@ -15,6 +15,12 @@ from typing import TYPE_CHECKING, Any, Mapping
 
 from blade_agent.core.protocols.execution import ExecuteResult, LsEntry
 
+from .docker_bg import (
+    BACKGROUND_MOUNT_PATH,
+    SUPERVISOR_CONTAINER_PATH,
+    DockerBackgroundMixin,
+    read_last_active,
+)
 from .docker_utils import (
     HOST_GATEWAY_ALIAS,
     LOCAL_NPM_REGISTRY,
@@ -73,7 +79,7 @@ class SandboxCreateError(SandboxError):
 class SandboxCommError(SandboxError):
     """Docker daemon 通信失败。"""
 
-class DockerSandboxProvider:
+class DockerSandboxProvider(DockerBackgroundMixin):
     """Docker 容器沙盒 provider。"""
 
     CONTAINER_SESSION_DIR: str = WORKSPACE_MOUNT_PATH
@@ -82,6 +88,7 @@ class DockerSandboxProvider:
         self,
         root: Path,
         *,
+        bg_logs_dir: Path | None = None,
         skills_root: Path | None = None,
         image: str = "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:default-latest",
         event_handler: EventHandler | None = None,
@@ -91,7 +98,14 @@ class DockerSandboxProvider:
     ) -> None:
         self._root = root.resolve()
         self._root.mkdir(parents=True, exist_ok=True)
+        self._session_root = self._root.parent
         self._skills_root = skills_root.resolve() if skills_root is not None else None
+        self._bg_logs_root = (
+            bg_logs_dir.resolve()
+            if bg_logs_dir is not None
+            else (self._root / ".agent" / "bg_logs").resolve()
+        )
+        self._bg_logs_root.mkdir(parents=True, exist_ok=True)
         self._image = image
         self.event_handler = event_handler
         self._session_id = session_id or f"session-{uuid.uuid4().hex[:12]}"
@@ -108,6 +122,8 @@ class DockerSandboxProvider:
         self._container_ids: dict[str, str] = {}  # sandbox_type → 当前容器 id
         self._deps_installed: set[tuple[str, str, str, str]] = set()  # (container_id, image_digest, sandbox_type, cache_key)
         self._image_digests: dict[str, str] = {}  # sandbox_type → image digest
+        self._background_run_nonces: dict[str, str] = {}
+        self._last_known_background_status: dict[str, dict[str, Any] | None] = {}
         self._background_tasks: set[asyncio.Task[Any]] = set()
         self._docker_client: Any = None
 
@@ -331,10 +347,11 @@ class DockerSandboxProvider:
                 raise SandboxCreateError(
                     f"无法读取当前容器挂载信息，拒绝继续创建 sandbox: {exc}"
                 ) from exc
+        running_in_container = container_id is not None
         try:
             workspace_resolved = safe_resolve_dir(self._root, "workspace")
             workspace_source = resolve_mount_source(workspace_resolved, current_mounts)
-            if container_id is not None and workspace_source is None:
+            if running_in_container and workspace_source is None:
                 raise SandboxCreateError(
                     f"workspace 路径未出现在当前容器挂载中，拒绝继续创建 sandbox: {workspace_resolved}"
                 )
@@ -343,12 +360,20 @@ class DockerSandboxProvider:
             raise SandboxCreateError(str(exc)) from exc
         volumes: dict[str, dict[str, str]] = {
             workspace_str: {"bind": WORKSPACE_MOUNT_PATH, "mode": "rw"},
+            str(self._supervisor_mount_source(
+                current_mounts=current_mounts,
+                running_in_container=running_in_container,
+            )): {"bind": SUPERVISOR_CONTAINER_PATH, "mode": "ro"},
+            str(self._bg_logs_mount_source(
+                current_mounts=current_mounts,
+                running_in_container=running_in_container,
+            )): {"bind": BACKGROUND_MOUNT_PATH, "mode": "rw"},
         }
         if self._skills_root is not None:
             try:
                 skills_resolved = safe_resolve_dir(self._skills_root, "skills_root")
                 skills_source = resolve_mount_source(skills_resolved, current_mounts)
-                if container_id is not None and skills_source is None:
+                if running_in_container and skills_source is None:
                     raise SandboxCreateError(
                         "skills_root 路径未出现在当前容器挂载中，拒绝继续创建 sandbox: "
                         f"{skills_resolved}"
@@ -807,7 +832,7 @@ class DockerSandboxProvider:
         skipped = 0
 
         for container in containers:
-            last_active = await _read_last_active(
+            last_active = await read_last_active(
                 container, grace_period_sec=grace_period_sec,
             )
             if last_active is None:
@@ -839,60 +864,3 @@ class DockerSandboxProvider:
                 "orphan 扫描完成: 回收 %d 个, 跳过 %d 个",
                 reaped, skipped,
             )
-
-
-# ---------------------------------------------------------------------------
-# 模块级辅助函数
-# ---------------------------------------------------------------------------
-
-
-async def _read_last_active(
-    container: Any,
-    *,
-    grace_period_sec: int = 300,
-) -> float | None:
-    """读取容器的最后活跃时间。
-
-    返回 wall clock 时间戳，或 None 表示瞬态错误应跳过此容器。
-
-    分层策略：
-    1. running 容器：尝试从容器内心跳文件读取
-    2. 回退到 label 时间戳
-    3. running 容器在保护窗口内视为活跃（返回 now）
-    4. 超过保护窗口或 stopped 容器按 label 老化
-    """
-    import docker.errors
-
-    now = time.time()
-
-    # 1. running 容器尝试读取心跳文件
-    if container.status == "running":
-        try:
-            exit_code, output = await _to_thread(
-                container.exec_run,
-                cmd=["cat", HEARTBEAT_FILE],
-            )
-            if exit_code == 0:
-                return float(output.strip())
-        except docker.errors.APIError:
-            # 瞬态错误：不回收也不标记为活跃
-            return None
-        except Exception:
-            pass
-
-    # 2. 回退到 label 时间戳
-    label_ts: float | None = None
-    label_str = container.labels.get(LABEL_LAST_ACTIVE, "")
-    try:
-        label_ts = float(label_str)
-    except (ValueError, TypeError):
-        pass
-
-    # 3. running 容器在保护窗口内
-    if container.status == "running" and label_ts is not None:
-        age = now - label_ts
-        if age < grace_period_sec:
-            return now  # 保护窗口内视为活跃
-
-    # 4. 超过保护窗口或 stopped 容器按 label 老化
-    return label_ts if label_ts is not None else 0.0

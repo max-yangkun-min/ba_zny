@@ -25,10 +25,13 @@ from blade_agent.core.protocols.execution import (
     WriteResult,
 )
 from blade_agent.core.runtime.types import ToolResult
+from blade_agent.host.sandbox._background_ids import validate_background_id
+from blade_agent.host.sandbox.protocol import BackgroundProvider
 
 from ..sandbox import LocalSandboxProvider, Sandbox, SandboxProvider
 
 from .background import BackgroundManager
+from .sandbox_bg import SandboxBgTracker
 
 logger = logging.getLogger(__name__)
 
@@ -49,10 +52,16 @@ class LocalExecutionRuntime(ExecutionRuntime):
     ) -> None:
         self._workspace_root = workspace_root.resolve()
         self._workspace_root.mkdir(parents=True, exist_ok=True)
+        self._provider = provider
         self._sandbox = Sandbox(
             provider or LocalSandboxProvider(self._workspace_root),
         )
-        self._background_manager = background_manager or BackgroundManager()
+        self._host_background_manager = background_manager or BackgroundManager()
+        self._sandbox_background_manager = SandboxBgTracker(self._sandbox, emit_event=None)
+        self._background_manager = _RuntimeBackgroundManager(self)
+        self._bg_id_prefix = uuid.uuid4().hex[:8]
+        self._bg_counter = 0
+        self._bg_backends: dict[str, str] = {}
 
     @property
     def workspace_root(self) -> Path:
@@ -72,9 +81,11 @@ class LocalExecutionRuntime(ExecutionRuntime):
 
     def drop_session(self, session_id: str) -> None:
         del session_id
+        self._background_manager.stop_all()
 
     async def drop_session_async(self, session_id: str) -> None:
         del session_id
+        await self.stop_all_backgrounds()
         await self._sandbox.stop()
 
     async def run_command(
@@ -122,20 +133,48 @@ class LocalExecutionRuntime(ExecutionRuntime):
         description: str = "",
         on_complete: Callable[[dict[str, object]], None] | None = None,
     ) -> str:
+        # caller 可通过 task_id 指定 bg_id（BgBash 工具暴露此参数）；缺省才生成。
+        # 必须校验格式以防"/tmp/x" 或 "../" 等路径穿越破坏 .agent/bg_logs 边界。
+        # 跨 session 隔离由前缀维护，caller 若传冲突 id 是 caller 自己的职责。
+        if isinstance(task_id, str) and task_id.strip():
+            try:
+                bg_id = validate_background_id(task_id)
+            except ValueError as exc:
+                raise ValueError(f"invalid task_id: {exc}") from exc
+        else:
+            bg_id = self._next_bg_id()
+        if self._uses_sandbox_background():
+            await self._sandbox.start_background(bg_id, command, cwd=cwd)
+            self._sandbox_background_manager.register(
+                bg_id,
+                command,
+                description,
+                on_complete,
+            )
+            self._bg_backends[bg_id] = "sandbox"
+            return bg_id
+
         workdir = str(self._resolve_background_cwd(cwd))
-        return await self._background_manager.run(
+        await self._host_background_manager.run(
             command,
             description=description,
             cwd=workdir,
-            task_id=task_id,
+            task_id=bg_id,
+            log_path=self._background_log_path(bg_id),
             on_complete=on_complete,
         )
+        self._bg_backends[bg_id] = "host"
+        return bg_id
 
     async def get_background_status(self, task_id: str) -> dict[str, Any] | None:
         return self._background_manager.get_status(task_id)
 
     async def stop_background(self, task_id: str) -> str:
         return await self._background_manager.stop(task_id)
+
+    async def stop_all_backgrounds(self) -> None:
+        self._host_background_manager.stop_all()
+        await self._sandbox_background_manager.stop_all_async()
 
     async def read_file(
         self,
@@ -428,3 +467,105 @@ class LocalExecutionRuntime(ExecutionRuntime):
         except ValueError as exc:
             raise ValueError("cwd must stay within workspace_root") from exc
         return resolved
+
+    def _next_bg_id(self) -> str:
+        self._bg_counter += 1
+        return f"bg-{self._bg_id_prefix}-{self._bg_counter}"
+
+    def _uses_sandbox_background(self) -> bool:
+        provider = self._sandbox.provider
+        return self._provider is not None and isinstance(provider, BackgroundProvider)
+
+    def _background_log_path(self, bg_id: str) -> Path:
+        return self.workspace_root / ".agent" / "bg_logs" / bg_id / "log"
+
+
+class _RuntimeBackgroundManager:
+    def __init__(self, runtime: LocalExecutionRuntime) -> None:
+        self._runtime = runtime
+
+    def _manager_for_task(self, task_id: str):
+        backend = self._runtime._bg_backends.get(task_id)
+        if backend == "sandbox":
+            return self._runtime._sandbox_background_manager
+        if backend == "host":
+            return self._runtime._host_background_manager
+
+        if self._runtime._sandbox_background_manager.get_status(task_id) is not None:
+            self._runtime._bg_backends[task_id] = "sandbox"
+            return self._runtime._sandbox_background_manager
+        if self._runtime._host_background_manager.get_status(task_id) is not None:
+            self._runtime._bg_backends[task_id] = "host"
+            return self._runtime._host_background_manager
+        return None
+
+    def get_status(self, task_id: str) -> dict[str, object] | None:
+        manager = self._manager_for_task(task_id)
+        if manager is None:
+            return None
+        return manager.get_status(task_id)
+
+    def get_output(self, task_id: str, *, tail: int | None = None) -> str | None:
+        manager = self._manager_for_task(task_id)
+        if manager is None:
+            return None
+        return manager.get_output(task_id, tail=tail)
+
+    def drain_completed(self) -> list[dict[str, object]]:
+        drained: list[dict[str, object]] = []
+        drained.extend(self._runtime._host_background_manager.drain_completed())
+        drained.extend(self._runtime._sandbox_background_manager.drain_completed())
+        return drained
+
+    def list_tasks(self) -> list[dict[str, object]]:
+        tasks: list[dict[str, object]] = []
+        for task_id in self._runtime._bg_backends:
+            status = self.get_status(task_id)
+            if status is not None:
+                tasks.append(status)
+        return tasks
+
+    def has_running(self) -> bool:
+        return (
+            self._runtime._host_background_manager.has_running()
+            or self._runtime._sandbox_background_manager.has_running()
+        )
+
+    async def stop(self, task_id: str) -> str:
+        manager = self._manager_for_task(task_id)
+        if manager is None:
+            return f"Task '{task_id}' not found"
+        return await manager.stop(task_id)
+
+    def stop_all(self) -> None:
+        self._runtime._host_background_manager.stop_all()
+        self._runtime._sandbox_background_manager.stop_all()
+
+    async def wait_for_completion(self, *, timeout: float | None = None) -> bool:
+        # 不要 drain：drain 是消费操作，会清空队列并把 output 标为已读，
+        # 破坏 wait_for_completion → drain_completed 的 producer/consumer
+        # 协议。这里只探测是否已有完成项。
+        if (
+            self._runtime._host_background_manager._completed_queue
+            or self._runtime._sandbox_background_manager.has_completed()
+        ):
+            return True
+
+        host_waiter = self._runtime._host_background_manager.wait_for_completion(timeout=timeout)
+        sandbox_waiter = self._runtime._sandbox_background_manager.wait_for_completion(
+            timeout=timeout
+        )
+        done, pending = await asyncio.wait(
+            {
+                asyncio.create_task(host_waiter),
+                asyncio.create_task(sandbox_waiter),
+            },
+            timeout=timeout,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        for task in pending:
+            task.cancel()
+        for task in done:
+            if task.result():
+                return True
+        return False

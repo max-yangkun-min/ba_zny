@@ -7,12 +7,17 @@ import contextlib
 import os
 import shutil
 import sys
+import time
 import uuid
 from collections.abc import AsyncIterator, Mapping
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from blade_agent.core.protocols.execution import ExecuteResult, LsEntry
+from blade_agent.host.execution.background import BackgroundManager, BgTaskStatus
 
+from ._background_ids import background_dir
 from .protocol import SandboxExecChunk
 
 
@@ -32,13 +37,22 @@ class LocalSandboxProvider:
         self,
         root: Path,
         *,
+        bg_logs_dir: Path | None = None,
         max_output_bytes: int = 100 * 1024,
         sandbox_id: str | None = None,
     ) -> None:
         self._root = root.resolve()
         self._root.mkdir(parents=True, exist_ok=True)
+        self._bg_logs_dir = (
+            bg_logs_dir.resolve()
+            if bg_logs_dir is not None
+            else (self._root / ".agent" / "bg_logs").resolve()
+        )
         self._max_output_bytes = max_output_bytes
         self._id = sandbox_id or f"local-{uuid.uuid4().hex}"
+        self._background_manager = BackgroundManager()
+        self._bg_task_ids: dict[str, str] = {}
+        self._bg_metadata: dict[str, _LocalBackgroundTask] = {}
 
     @property
     def id(self) -> str:
@@ -237,4 +251,149 @@ class LocalSandboxProvider:
         return None
 
     async def stop(self) -> None:
+        return None
+
+    async def start_background(
+        self,
+        bg_id: str,
+        command: str,
+        *,
+        cwd: str,
+        env: Mapping[str, str] | None = None,
+        sandbox_type: str = "default",
+    ) -> None:
+        del sandbox_type
+        existing_task_id = self._bg_task_ids.get(bg_id)
+        if existing_task_id is not None:
+            existing_status = self._background_manager.get_status(existing_task_id)
+            if existing_status is not None and existing_status.get("status") == BgTaskStatus.RUNNING.value:
+                raise RuntimeError(f"后台任务仍在运行中: {bg_id}")
+
+        actual_cwd = self._resolve_background_cwd(cwd)
+        self._bg_logs_dir.mkdir(parents=True, exist_ok=True)
+        bg_dir = self._background_dir(bg_id)
+        if bg_dir.exists():
+            shutil.rmtree(bg_dir)
+        bg_dir.mkdir(parents=True, exist_ok=True)
+
+        log_path = self._background_log_path(bg_id)
+        run_nonce = uuid.uuid4().hex
+        task_id = f"local-bg-{bg_id}-{uuid.uuid4().hex[:8]}"
+        task_id = await self._background_manager.run(
+            command,
+            task_id=task_id,
+            cwd=str(actual_cwd),
+            env=dict(env or {}),
+            log_path=log_path,
+        )
+
+        task = self._background_manager._tasks[task_id]
+        pid = task._process.pid if task._process is not None else None
+        self._bg_task_ids[bg_id] = task_id
+        self._bg_metadata[bg_id] = _LocalBackgroundTask(
+            task_id=task_id,
+            run_nonce=run_nonce,
+            started_at=time.time(),
+            log_path=log_path,
+            pid=pid,
+            pgid=_get_pgid(pid),
+        )
+
+    async def stop_background(
+        self,
+        bg_id: str,
+        *,
+        sandbox_type: str = "default",
+    ) -> None:
+        del sandbox_type
+        task_id = self._bg_task_ids.get(bg_id)
+        if task_id is None:
+            return
+        metadata = self._bg_metadata.get(bg_id)
+        if metadata is not None:
+            metadata.stop_requested = True
+        await self._background_manager.stop(task_id)
+
+    async def read_background_status(self, bg_id: str) -> dict[str, Any] | None:
+        metadata = self._bg_metadata.get(bg_id)
+        task_id = self._bg_task_ids.get(bg_id)
+        if metadata is None or task_id is None:
+            return None
+
+        task = self._background_manager._tasks.get(task_id)
+        if task is None:
+            return None
+
+        if metadata.pid is None and task._process is not None:
+            metadata.pid = task._process.pid
+        if metadata.pgid is None and metadata.pid is not None:
+            metadata.pgid = _get_pgid(metadata.pid)
+
+        status = task.status.value
+        if metadata.stop_requested and status == BgTaskStatus.DONE.value and task.exit_code not in (None, 0):
+            status = BgTaskStatus.FAILED.value
+
+        ended_at: float | None = None
+        if task.finished_at is not None:
+            ended_at = metadata.started_at + max(task.finished_at - task.started_at, 0.0)
+
+        return {
+            "run_nonce": metadata.run_nonce,
+            "status": status,
+            "started_at": metadata.started_at,
+            "ended_at": ended_at,
+            "pid": metadata.pid,
+            "pgid": metadata.pgid,
+            "exit_code": task.exit_code,
+            "log_path": str(metadata.log_path),
+            "extra": None,
+        }
+
+    async def read_background_log(self, bg_id: str, *, tail: int | None = None) -> str:
+        metadata = self._bg_metadata.get(bg_id)
+        if metadata is None:
+            return ""
+
+        def _read() -> str:
+            try:
+                content = metadata.log_path.read_text(encoding="utf-8", errors="replace")
+            except FileNotFoundError:
+                return ""
+            normalized = content.replace("\r\n", "\n")
+            if tail is None:
+                return normalized
+            return "\n".join(normalized.splitlines()[-max(tail, 0) :])
+
+        return await asyncio.to_thread(_read)
+
+    def _resolve_background_cwd(self, cwd: str) -> Path:
+        candidate = Path(cwd)
+        resolved = candidate.resolve() if candidate.is_absolute() else (self._root / candidate).resolve()
+        resolved.relative_to(self._root)
+        return resolved
+
+    def _background_dir(self, bg_id: str) -> Path:
+        return background_dir(self._bg_logs_dir, bg_id)
+
+    def _background_log_path(self, bg_id: str) -> Path:
+        return self._background_dir(bg_id) / "log"
+
+
+@dataclass(slots=True)
+class _LocalBackgroundTask:
+    task_id: str
+    run_nonce: str
+    started_at: float
+    log_path: Path
+    pid: int | None
+    pgid: int | None
+    stop_requested: bool = False
+
+
+def _get_pgid(pid: int | None) -> int | None:
+    if pid is None or not hasattr(os, "getpgid"):
+        return None
+    try:
+        return os.getpgid(pid)
+    except ProcessLookupError:
         return None

@@ -9,7 +9,7 @@ import os
 import re
 import shutil
 from collections.abc import AsyncIterator
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Mapping
 
 from blade_agent.core.protocols.execution import (
@@ -21,7 +21,13 @@ from blade_agent.core.protocols.execution import (
     WriteResult,
 )
 
-from .protocol import DepsInstallProvider, SandboxExecChunk, SandboxProvider, StreamingProvider
+from .protocol import (
+    BackgroundProvider,
+    DepsInstallProvider,
+    SandboxExecChunk,
+    SandboxProvider,
+    StreamingProvider,
+)
 
 if TYPE_CHECKING:
     from blade_agent.core.events import EventHandler
@@ -105,6 +111,10 @@ class Sandbox:
     def supports_deps_install(self) -> bool:
         """Provider 是否支持容器内依赖安装。"""
         return isinstance(self._provider, DepsInstallProvider)
+
+    def supports_background(self) -> bool:
+        """Provider 是否支持后台任务。"""
+        return isinstance(self._provider, BackgroundProvider)
 
     @property
     def container_session_dir(self) -> str:
@@ -487,3 +497,51 @@ class Sandbox:
             pyproject_path=pyproject_path,
             inline_packages=inline_packages,
         )
+
+    def _normalize_background_cwd(self, cwd: str | None) -> str:
+        base = self.container_session_dir
+        relative = self.normalize_path(cwd) if cwd else "."
+        if relative == ".":
+            return base
+        if base.startswith("/"):
+            return str(PurePosixPath(base) / PurePosixPath(relative))
+        return str(Path(base) / Path(relative))
+
+    async def start_background(
+        self,
+        bg_id: str,
+        command: str,
+        *,
+        cwd: str | None = None,
+        env: Mapping[str, str] | None = None,
+        sandbox_type: str = "default",
+    ) -> None:
+        if not isinstance(self._provider, BackgroundProvider):
+            raise NotImplementedError("Provider does not support background execution")
+        await self._provider.start_background(
+            bg_id,
+            command,
+            cwd=self._normalize_background_cwd(cwd),
+            env=env,
+            sandbox_type=sandbox_type,
+        )
+
+    async def stop_background(
+        self,
+        bg_id: str,
+        *,
+        sandbox_type: str = "default",
+    ) -> None:
+        if not isinstance(self._provider, BackgroundProvider):
+            raise NotImplementedError("Provider does not support background execution")
+        await self._provider.stop_background(bg_id, sandbox_type=sandbox_type)
+
+    async def read_background_status(self, bg_id: str) -> dict[str, Any] | None:
+        if not isinstance(self._provider, BackgroundProvider):
+            raise NotImplementedError("Provider does not support background execution")
+        return await self._provider.read_background_status(bg_id)
+
+    async def read_background_log(self, bg_id: str, *, tail: int | None = None) -> str:
+        if not isinstance(self._provider, BackgroundProvider):
+            raise NotImplementedError("Provider does not support background execution")
+        return await self._provider.read_background_log(bg_id, tail=tail)

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
 from blade_agent.core.protocols.execution import ExecuteResult, LsEntry
 
@@ -71,3 +71,27 @@ class DepsInstallProvider(Protocol):
         pyproject_path: str | None = None,
         inline_packages: list[str] | None = None,
     ) -> None: ...
+
+
+@runtime_checkable
+class BackgroundProvider(Protocol):
+    async def start_background(
+        self,
+        bg_id: str,
+        command: str,
+        *,
+        cwd: str,
+        env: Mapping[str, str] | None = None,
+        sandbox_type: str = "default",
+    ) -> None: ...
+
+    async def stop_background(
+        self,
+        bg_id: str,
+        *,
+        sandbox_type: str = "default",
+    ) -> None: ...
+
+    async def read_background_status(self, bg_id: str) -> dict[str, Any] | None: ...
+
+    async def read_background_log(self, bg_id: str, *, tail: int | None = None) -> str: ...

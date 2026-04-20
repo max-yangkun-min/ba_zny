@@ -18,6 +18,7 @@ class _FakeCommandRunner:
     def __init__(self) -> None:
         self.fg_calls: list[tuple[str, str, float, dict[str, str] | None]] = []
         self.bg_calls: list[tuple[str, str, str | None, str]] = []
+        self.bg_status_by_id: dict[str, dict[str, Any]] = {}
 
     async def run_command(
         self,
@@ -43,21 +44,32 @@ class _FakeCommandRunner:
         on_complete=None,
     ) -> str:
         self.bg_calls.append((command, cwd, task_id, description))
+        bg_id = task_id or "bg-1"
+        log_path = f"/workspace/.agent/bg_logs/{bg_id}/log"
+        self.bg_status_by_id[bg_id] = {
+            "task_id": bg_id,
+            "status": "running",
+            "log_path": log_path,
+        }
         if on_complete is not None:
             asyncio.get_running_loop().call_soon(
                 on_complete,
                 {
-                    "id": task_id or "bg-1",
-                    "task_id": task_id or "bg-1",
+                    "id": bg_id,
+                    "task_id": bg_id,
                     "command": command,
                     "description": description,
                     "status": "done",
                     "exit_code": 0,
                     "elapsed_seconds": 0.1,
                     "output_preview": ["done"],
+                    "log_path": log_path,
                 },
             )
-        return task_id or "bg-1"
+        return bg_id
+
+    async def get_background_status(self, task_id: str) -> dict[str, Any] | None:
+        return self.bg_status_by_id.get(task_id)
 
     @property
     def workspace_root(self) -> Path:
@@ -101,6 +113,7 @@ async def test_bash_tool_provider_rewrites_cwd_for_sandbox_display(tmp_path: Pat
     assert fg_payload["cwd_reset"] == "/workspace"
     assert fg_payload["cwd_reset_note"] == "工作目录已恢复为 /workspace"
     assert bg_payload["cwd"] == "/workspace/sub"
+    assert bg_payload["log_path"] == "/workspace/.agent/bg_logs/bg-1/log"
     assert bg_payload["cwd_reset"] == "/workspace"
 
 

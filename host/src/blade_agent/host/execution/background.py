@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum
+from pathlib import Path
+from typing import TextIO
 
 logger = logging.getLogger(__name__)
 
@@ -28,9 +31,11 @@ class BgTask:
     exit_code: int | None = None
     started_at: float = 0.0
     finished_at: float | None = None
+    log_path: Path | None = None
     _process: asyncio.subprocess.Process | None = field(default=None, repr=False)
     _reader_task: asyncio.Task[None] | None = field(default=None, repr=False)
     _on_complete: Callable[[dict[str, object]], None] | None = field(default=None, repr=False)
+    _log_handle: TextIO | None = field(default=None, repr=False)
 
 
 class BackgroundManager:
@@ -51,24 +56,39 @@ class BackgroundManager:
         description: str = "",
         task_id: str | None = None,
         cwd: str | None = None,
+        env: dict[str, str] | None = None,
+        log_path: str | Path | None = None,
         on_complete: Callable[[dict[str, object]], None] | None = None,
     ) -> str:
         self._counter += 1
         tid = task_id or f"bg-{self._counter}"
-        process = await asyncio.create_subprocess_shell(
-            command,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-            cwd=cwd or None,
-        )
+        resolved_log_path = Path(log_path).resolve() if log_path is not None else None
+        log_handle: TextIO | None = None
+        if resolved_log_path is not None:
+            resolved_log_path.parent.mkdir(parents=True, exist_ok=True)
+            log_handle = resolved_log_path.open("w", encoding="utf-8", buffering=1)
+        try:
+            process = await asyncio.create_subprocess_shell(
+                command,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+                cwd=cwd or None,
+                env={**os.environ, **dict(env or {})},
+            )
+        except Exception:
+            if log_handle is not None:
+                log_handle.close()
+            raise
         task = BgTask(
             id=tid,
             command=command,
             description=description,
             status=BgTaskStatus.RUNNING,
             started_at=time.monotonic(),
+            log_path=resolved_log_path,
             _process=process,
             _on_complete=on_complete,
+            _log_handle=log_handle,
         )
         self._tasks[tid] = task
         task._reader_task = asyncio.create_task(self._read_output(task))
@@ -81,7 +101,10 @@ class BackgroundManager:
                 line = await task._process.stdout.readline()
                 if not line:
                     break
-                decoded = line.decode("utf-8", errors="replace").rstrip("\n")
+                decoded = line.decode("utf-8", errors="replace")
+                if task._log_handle is not None:
+                    task._log_handle.write(decoded)
+                decoded = decoded.rstrip("\n")
                 if len(task.output_lines) < self._max_output_lines:
                     task.output_lines.append(decoded)
                 elif len(task.output_lines) == self._max_output_lines:
@@ -98,6 +121,9 @@ class BackgroundManager:
             task.finished_at = time.monotonic()
             self._mark_completed(task)
         finally:
+            if task._log_handle is not None:
+                task._log_handle.close()
+                task._log_handle = None
             self._close_process_transport(task._process)
             task._process = None
             task._reader_task = None
@@ -130,6 +156,8 @@ class BackgroundManager:
             "elapsed_seconds": round(elapsed, 1),
             "output_lines_count": len(task.output_lines),
             "output_preview": task.output_lines[-5:],
+            "log_path": str(task.log_path) if task.log_path is not None else None,
+            "extra": None,
         }
 
     def get_output(self, task_id: str, *, tail: int | None = None) -> str | None:

@@ -811,6 +811,7 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
             return None
         return DockerSandboxProvider(
             root or self._workspace,
+            bg_logs_dir=self._session_manager.bg_logs_dir(session_id) if session_id else None,
             skills_root=self._skills_path,
             image=self._config.sandbox_image,
             event_handler=self._event_handler,
