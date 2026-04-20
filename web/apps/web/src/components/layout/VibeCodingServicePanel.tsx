@@ -283,7 +283,7 @@ export function VibeCodingServicePanel({ sessionId }: VibeCodingServicePanelProp
             )}
             {running && sessionInfo.test_port && (
               <a
-                href={`http://localhost:${sessionInfo.test_port}`}
+                href={`http://${window.location.hostname}:${sessionInfo.test_port}`}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="flex items-center gap-1.5 rounded-lg bg-[hsl(var(--muted))] px-3 py-1.5 text-xs text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--muted))]/80"
@@ -401,7 +401,7 @@ export function VibeCodingServicePanel({ sessionId }: VibeCodingServicePanelProp
                 )}
                 {deployPort && isSelectedVersionRunning && (
                   <a
-                    href={`http://localhost:${deployPort}`}
+                    href={`http://${window.location.hostname}:${deployPort}`}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="flex items-center gap-1.5 rounded-lg bg-[hsl(var(--muted))] px-3 py-1.5 text-xs text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--muted))]/80"
