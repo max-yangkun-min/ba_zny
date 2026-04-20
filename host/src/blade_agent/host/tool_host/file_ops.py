@@ -339,6 +339,8 @@ class FileToolProvider:
                     "文档类型（PDF/Word/Excel）为只读，不可通过 Edit 修改。"
                     "对于结构化数据文件（CSV/TSV/JSONL/SQL dump/日志等），"
                     "首次读取时务必传入较小的 limit 先了解结构，切勿使用默认值一次性读取全部内容。"
+                    "对 PDF/Word/Excel 等文档类文件，limit 无效（内部自动截断）；"
+                    "offset 仍可用于读取后续行（DOCX/XLSX 长文档用 offset，PDF 用 pages）。"
                 ),
                 parameters={
                     "type": "object",
@@ -348,6 +350,7 @@ class FileToolProvider:
                         "limit": {
                             "type": "integer",
                             "description": (
+                                "仅对纯文本文件生效，PDF/Word/Excel 会忽略此参数。"
                                 "读取行数，默认 2000。"
                                 "对于结构化/大量重复行的文件，请主动传入较小 limit 以避免撑爆上下文：\n"
                                 "  - CSV/TSV：limit 5-10，看清表头和几行样本即可；\n"
@@ -465,12 +468,27 @@ class FileToolProvider:
                 except Exception as exc:
                     return _json_error(str(exc))
                 document_lines = content.splitlines()
-                sliced = "\n".join(document_lines[start:start + limit])
-                result = _format_read_output(
-                    sliced,
-                    start_line=start + 1,
-                    total_lines=len(document_lines),
-                    limit=limit,
+                total_document_lines = len(document_lines)
+                document_lines = document_lines[start:]
+                note = ""
+                if len(document_lines) > _READ_DEFAULT_LIMIT:
+                    document_lines = document_lines[:_READ_DEFAULT_LIMIT]
+                    cap = len(document_lines)
+                    note = (
+                        "\n\n"
+                        f"（文件共 {total_document_lines} 行，本次返回第 {start + 1}-{start + cap} 行。"
+                        "PDF 请使用 pages 参数指定页码；DOCX/XLSX 请使用 offset 参数读取后续内容。）"
+                    )
+                output = (
+                    _format_lines_with_numbers(document_lines, start_line=start + 1)
+                    if document_lines
+                    else "（未提取到文本内容）"
+                )
+                if note:
+                    output = f"{output}{note}"
+                result = ToolResult(
+                    output=output,
+                    metadata={"total_lines": total_document_lines, "offset": start + 1},
                 )
                 _log_document_read_strategy(document_path, metadata)
                 result.metadata = {

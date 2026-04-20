@@ -330,7 +330,7 @@ def _read_pdf_light(file_path: Path, pages: str | None) -> str:
                     continue
                 page = doc[index]
                 try:
-                    text = page.get_text()
+                    text = page.get_text(sort=True)
                 except Exception:
                     text = ""
                 header = f"--- Page {index + 1} / {total_pages} ---"

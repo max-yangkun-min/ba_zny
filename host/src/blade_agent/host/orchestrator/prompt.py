@@ -139,7 +139,7 @@ class PromptBuilder:
             lines.extend(
                 [
                     "- 查看文件内容时，优先使用 `Read` 而非 `Bash`。",
-                    "- PDF、Word、Excel 文件直接用 `Read` 读取，不要生成临时脚本来解析。",
+                    '- 读取 PDF、Word、Excel（如发票、合同、报表）直接用 `Read(file_path="xxx.pdf")`，工具会自动抽取文本，不要写 python 脚本调用 pymupdf/openpyxl 等库。PDF 篇幅很长时可用 `pages="1-3"` 指定页码范围（最多 20 页）。',
                     "- 仅在 `Read` 无法处理该格式、或需要对读取结果做自定义计算时，才回退到 `Bash`。",
                 ]
             )
