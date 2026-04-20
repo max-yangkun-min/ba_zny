@@ -15,6 +15,7 @@ import {
   Lightbulb,
   Loader2,
   Mic,
+  MicOff,
   Music,
   Paperclip,
   Send,
@@ -26,6 +27,7 @@ import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "rea
 import { createRoot } from "react-dom/client"
 import { toast } from "sonner"
 import { useTiptapVoiceInput } from "../../asr/use-tiptap-voice-input"
+import { useRuntimeFeaturesStore } from "../../stores/runtime-features-store"
 import { getAuthedUrl } from "../../api/client"
 import { uploadFiles } from "../../api/sessions"
 import { listSessionSkills, searchSkills } from "../../api/skills"
@@ -902,12 +904,15 @@ export function ChatInput({
 
   // ASR 语音输入：partial 实时替换、final 落定；录音中锁定编辑器
   const viteEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {}
+  const asrEnabled = useRuntimeFeaturesStore((s) => s.asrEnabled)
   const voice = useTiptapVoiceInput({
     editorRef,
     workletUrl: `${viteEnv.BASE_URL ?? "/"}asr/pcm-worklet.js`,
     onError: (message) => toast.error(`语音识别失败: ${message}`),
   })
   const { isRecording } = voice
+  const handleMicDisabledClick = () =>
+    toast.info("语音输入功能未开启，请在后端 .env 配置 ASR_API_KEY")
 
   // 流式中 / session 切换 时强制停录音，避免回调打到错会话
   const voiceStopRef = useRef(voice.stop)
@@ -1237,17 +1242,23 @@ export function ChatInput({
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={voice.toggle}
+                  onClick={asrEnabled ? voice.toggle : handleMicDisabledClick}
                   disabled={isStreaming}
-                  aria-label={isRecording ? "停止语音输入" : "开始语音输入"}
-                  title={isRecording ? "停止语音输入" : "语音输入"}
+                  aria-label={
+                    !asrEnabled ? "语音输入未开启" : isRecording ? "停止语音输入" : "开始语音输入"
+                  }
+                  title={
+                    !asrEnabled ? "语音输入未开启" : isRecording ? "停止语音输入" : "语音输入"
+                  }
                   className={`flex h-7 w-7 items-center justify-center rounded-lg border transition-colors disabled:opacity-40 ${
-                    isRecording
-                      ? "animate-pulse border-red-500/60 bg-red-500/15 text-red-500"
-                      : "border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))]"
+                    !asrEnabled
+                      ? "border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))]/50 hover:text-[hsl(var(--muted-foreground))]"
+                      : isRecording
+                        ? "animate-pulse border-red-500/60 bg-red-500/15 text-red-500"
+                        : "border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))]"
                   }`}
                 >
-                  <Mic size={13} />
+                  {asrEnabled ? <Mic size={13} /> : <MicOff size={13} />}
                 </button>
                 {isStreaming ? (
                   <button
