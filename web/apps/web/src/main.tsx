@@ -8,6 +8,7 @@ import {
   setOnWorkspaceFilesChanged,
   setSocketBaseUrl,
   useChatStore,
+  useRuntimeFeaturesStore,
   useSessionStore,
   useUiStore,
 } from "@agent/core"
@@ -72,27 +73,30 @@ function waitForConfig(): Promise<void> {
   })
 }
 
-async function initSentry(baseUrl: string) {
+async function loadRuntimeConfig(baseUrl: string) {
   try {
     const res = await fetch(`${baseUrl.replace(/\/$/, "")}/api/config`)
-    if (res.ok) {
-      const { sentryDsn } = (await res.json()) as { sentryDsn: string }
-      if (sentryDsn) {
-        Sentry.init({
-          dsn: sentryDsn,
-          integrations: [Sentry.browserTracingIntegration()],
-          tracesSampleRate: 0.1,
-        })
-      }
+    if (!res.ok) return
+    const { sentryDsn, asrEnabled } = (await res.json()) as {
+      sentryDsn?: string
+      asrEnabled?: boolean
     }
+    if (sentryDsn) {
+      Sentry.init({
+        dsn: sentryDsn,
+        integrations: [Sentry.browserTracingIntegration()],
+        tracesSampleRate: 0.1,
+      })
+    }
+    useRuntimeFeaturesStore.getState().setFeatures({ asrEnabled: !!asrEnabled })
   } catch {
-    // Sentry 初始化失败不影响主流程
+    // 配置加载失败不影响主流程
   }
 }
 
 waitForConfig()
   .then(() => {
-    void initSentry(currentBackendUrl)
+    void loadRuntimeConfig(currentBackendUrl)
   })
   .finally(() => {
     initSocket(currentBackendUrl)

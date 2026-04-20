@@ -1,0 +1,321 @@
+import { useCallback, useEffect, useRef, useState } from "react"
+import { getSocket } from "../api/socket"
+
+export type VoiceInputStatus = "idle" | "starting" | "recording" | "stopping" | "error"
+
+export interface UseVoiceInputOptions {
+  workletUrl: string
+  onPartial?: (text: string) => void
+  onFinal?: (text: string) => void
+  onError?: (message: string) => void
+}
+
+export interface UseVoiceInputResult {
+  status: VoiceInputStatus
+  error: string | null
+  start: () => Promise<void>
+  stop: () => Promise<void>
+}
+
+interface Session {
+  requestId: string
+  stream: MediaStream
+  ctx: AudioContext
+  source: MediaStreamAudioSourceNode
+  workletNode: AudioWorkletNode
+  handlers: {
+    partial: (data: unknown) => void
+    final: (data: unknown) => void
+    error: (data: unknown) => void
+  }
+  disposed: boolean
+  flushAck: (() => void) | null
+}
+
+const STARTUP_TIMEOUT_MS = 6000
+const STOP_TIMEOUT_MS = 3000
+const FLUSH_ACK_TIMEOUT_MS = 200
+
+function matchesRequest(data: unknown, requestId: string): boolean {
+  const rid = (data as { request_id?: string })?.request_id
+  return !rid || rid === requestId
+}
+
+export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResult {
+  const [status, setStatus] = useState<VoiceInputStatus>("idle")
+  const [error, setError] = useState<string | null>(null)
+  const sessionRef = useRef<Session | null>(null)
+  const startingRef = useRef(false)
+  const stoppingRef = useRef(false)
+  const unmountedRef = useRef(false)
+  const optionsRef = useRef(options)
+  optionsRef.current = options
+
+  const reportError = useCallback((msg: string) => {
+    setError(msg)
+    setStatus("error")
+    optionsRef.current.onError?.(msg)
+  }, [])
+
+  const disposeSession = useCallback((s: Session) => {
+    if (s.disposed) return
+    s.disposed = true
+    const socket = getSocket()
+    socket.off("asr:partial", s.handlers.partial)
+    socket.off("asr:final", s.handlers.final)
+    socket.off("asr:error", s.handlers.error)
+    try {
+      s.workletNode.port.onmessage = null
+      s.workletNode.disconnect()
+    } catch {}
+    try {
+      s.source.disconnect()
+    } catch {}
+    try {
+      for (const t of s.stream.getTracks()) t.stop()
+    } catch {}
+    try {
+      void s.ctx.close()
+    } catch {}
+  }, [])
+
+  const stop = useCallback(async () => {
+    const s = sessionRef.current
+    if (!s || stoppingRef.current) {
+      setStatus((prev) => (prev === "error" ? "error" : "idle"))
+      return
+    }
+    stoppingRef.current = true
+    setStatus("stopping")
+
+    // 尾部 <100ms 的音频 flush，等 worklet 回 ack 再继续
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, FLUSH_ACK_TIMEOUT_MS)
+      s.flushAck = () => {
+        clearTimeout(timer)
+        resolve()
+      }
+      try {
+        s.workletNode.port.postMessage("flush")
+      } catch {
+        clearTimeout(timer)
+        resolve()
+      }
+    })
+
+    // 等 closed，期间保持 partial/final 监听活着以收尾部识别结果；超时兜底
+    const socket = getSocket()
+    await new Promise<void>((resolve) => {
+      let settled = false
+      const finish = () => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        socket.off("asr:closed", onClosed)
+        resolve()
+      }
+      const onClosed = (data: unknown) => {
+        if (matchesRequest(data, s.requestId)) finish()
+      }
+      const timer = setTimeout(finish, STOP_TIMEOUT_MS)
+      socket.on("asr:closed", onClosed)
+      socket.emit("asr:stop", { request_id: s.requestId })
+    })
+
+    // 等服务端 final/closed 到齐后再 off partial/final/error 并释放资源
+    disposeSession(s)
+    if (sessionRef.current === s) {
+      sessionRef.current = null
+    }
+    stoppingRef.current = false
+    setStatus((prev) => (prev === "error" ? "error" : "idle"))
+  }, [disposeSession])
+
+  const start = useCallback(async () => {
+    if (
+      sessionRef.current ||
+      startingRef.current ||
+      stoppingRef.current ||
+      unmountedRef.current
+    ) {
+      return
+    }
+    startingRef.current = true
+    setError(null)
+    setStatus("starting")
+
+    if (typeof window === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+      startingRef.current = false
+      reportError("当前浏览器不支持麦克风采集")
+      return
+    }
+
+    let stream: MediaStream | null = null
+    let ctx: AudioContext | null = null
+    let source: MediaStreamAudioSourceNode | null = null
+    let workletNode: AudioWorkletNode | null = null
+    const socket = getSocket()
+    const requestId =
+      typeof crypto !== "undefined" && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `asr-${Date.now()}-${Math.random().toString(36).slice(2)}`
+
+    const cleanupPartial = () => {
+      if (workletNode) {
+        try {
+          workletNode.port.onmessage = null
+          workletNode.disconnect()
+        } catch {}
+      }
+      if (source) {
+        try {
+          source.disconnect()
+        } catch {}
+      }
+      if (stream) {
+        try {
+          for (const t of stream.getTracks()) t.stop()
+        } catch {}
+      }
+      if (ctx) {
+        try {
+          void ctx.close()
+        } catch {}
+      }
+    }
+
+    const checkCancelled = (): boolean => {
+      if (unmountedRef.current) {
+        cleanupPartial()
+        // 若已经对后端发过 asr:start，补发 asr:stop 让服务端释放 bridge
+        try {
+          getSocket().emit("asr:stop", { request_id: requestId })
+        } catch {}
+        return true
+      }
+      return false
+    }
+
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          sampleRate: 16000,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      })
+      if (checkCancelled()) return
+      const AudioCtx: typeof AudioContext =
+        window.AudioContext ??
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext!
+      ctx = new AudioCtx({ sampleRate: 16000 })
+      await ctx.audioWorklet.addModule(optionsRef.current.workletUrl)
+      if (checkCancelled()) return
+      source = ctx.createMediaStreamSource(stream)
+      workletNode = new AudioWorkletNode(ctx, "pcm-processor")
+
+      // 等后端 ready（带作用域）
+      await new Promise<void>((resolve, reject) => {
+        let settled = false
+        const finish = (ok: boolean, err?: string) => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          socket.off("asr:ready", onReady)
+          socket.off("asr:error", onEarlyError)
+          if (ok) resolve()
+          else reject(new Error(err ?? "unknown"))
+        }
+        const onReady = (data: unknown) => {
+          if (matchesRequest(data, requestId)) finish(true)
+        }
+        const onEarlyError = (data: unknown) => {
+          if (!matchesRequest(data, requestId)) return
+          finish(false, (data as { message?: string })?.message ?? "后端语音识别启动失败")
+        }
+        const timer = setTimeout(() => finish(false, "语音识别连接超时"), STARTUP_TIMEOUT_MS)
+        socket.on("asr:ready", onReady)
+        socket.on("asr:error", onEarlyError)
+        socket.emit("asr:start", { request_id: requestId })
+      })
+      if (checkCancelled()) return
+
+      // 订阅运行期事件（按 request_id 过滤）
+      const onPartial = (data: unknown) => {
+        if (!matchesRequest(data, requestId)) return
+        const text = (data as { text?: string })?.text
+        if (text) optionsRef.current.onPartial?.(text)
+      }
+      const onFinal = (data: unknown) => {
+        if (!matchesRequest(data, requestId)) return
+        const text = (data as { text?: string })?.text
+        if (text) optionsRef.current.onFinal?.(text)
+      }
+      const onError = (data: unknown) => {
+        if (!matchesRequest(data, requestId)) return
+        const msg = (data as { message?: string })?.message ?? "语音识别失败"
+        const cur = sessionRef.current
+        if (cur && cur.requestId === requestId) {
+          sessionRef.current = null
+          disposeSession(cur)
+        }
+        reportError(msg)
+      }
+      socket.on("asr:partial", onPartial)
+      socket.on("asr:final", onFinal)
+      socket.on("asr:error", onError)
+
+      const session: Session = {
+        requestId,
+        stream,
+        ctx,
+        source,
+        workletNode,
+        handlers: { partial: onPartial, final: onFinal, error: onError },
+        disposed: false,
+        flushAck: null,
+      }
+
+      workletNode.port.onmessage = (ev) => {
+        if (ev.data && typeof ev.data === "object" && (ev.data as { type?: string }).type === "flushed") {
+          session.flushAck?.()
+          session.flushAck = null
+          return
+        }
+        const buf = ev.data
+        if (!(buf instanceof ArrayBuffer) || buf.byteLength === 0) return
+        socket.emit("asr:audio", { pcm: buf, request_id: requestId })
+      }
+      source.connect(workletNode)
+
+      sessionRef.current = session
+      setStatus("recording")
+    } catch (err) {
+      cleanupPartial()
+      const msg = err instanceof Error ? err.message : String(err)
+      reportError(msg)
+    } finally {
+      startingRef.current = false
+    }
+  }, [reportError, disposeSession])
+
+  // 组件卸载时停止录音与正在进行的 start 流程，避免 MediaStream / AudioContext /
+  // socket listener / 后端 bridge 泄漏
+  useEffect(() => {
+    return () => {
+      unmountedRef.current = true
+      const s = sessionRef.current
+      if (s) {
+        sessionRef.current = null
+        disposeSession(s)
+        try {
+          getSocket().emit("asr:stop", { request_id: s.requestId })
+        } catch {}
+      }
+    }
+  }, [disposeSession])
+
+  return { status, error, start, stop }
+}
