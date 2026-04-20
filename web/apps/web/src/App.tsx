@@ -1,6 +1,7 @@
+import { useConfigStore } from "@/stores/config-store"
 import { useAuthStore } from "@agent/core"
 import type { ComponentType } from "react"
-import { Suspense, lazy } from "react"
+import { Suspense, lazy, useEffect, useRef, useState } from "react"
 import { Redirect, Route, Switch, useRoute } from "wouter"
 
 const params = new URLSearchParams(location.search)
@@ -40,6 +41,31 @@ const SkillCreatorPage = lazyNamed(() => import("./pages/SkillCreatorPage"), "Sk
 const SkillTestPage = lazyNamed(() => import("./pages/SkillTestPage"), "SkillTestPage")
 
 export function App() {
+  const configInitialized = useConfigStore((s) => s.initialized)
+  const hydrateFromCookie = useAuthStore((s) => s.hydrateFromCookie)
+  const [bootstrapped, setBootstrapped] = useState(false)
+  const bootStartedRef = useRef(false)
+
+  useEffect(() => {
+    if (!configInitialized || bootStartedRef.current) {
+      return
+    }
+    bootStartedRef.current = true
+    let active = true
+    void hydrateFromCookie().finally(() => {
+      if (active) {
+        setBootstrapped(true)
+      }
+    })
+    return () => {
+      active = false
+    }
+  }, [configInitialized, hydrateFromCookie])
+
+  if (!bootstrapped) {
+    return <AppLoading />
+  }
+
   return (
     <Suspense fallback={<AppLoading />}>
       <Switch>
@@ -56,9 +82,9 @@ export function App() {
 }
 
 function MainApp() {
-  const token = useAuthStore((s) => s.token)
+  const user = useAuthStore((s) => s.user)
 
-  if (!token) {
+  if (!user) {
     return <LoginPage />
   }
 

@@ -29,7 +29,7 @@ export function FilePreviewDialog({ file, sessionId, onClose }: FilePreviewDialo
   )
 
   const handleDownload = async () => {
-    const res = await fetch(fileUrl)
+    const res = await fetch(fileUrl, { credentials: "include" })
     const blob = await res.blob()
     const blobUrl = URL.createObjectURL(blob)
     const a = document.createElement("a")

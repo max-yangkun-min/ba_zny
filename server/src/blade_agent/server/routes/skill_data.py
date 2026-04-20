@@ -43,7 +43,7 @@ class SkillDeleteResourceRequest(BaseModel):
 
 
 def _build_registry_auth_headers(auth_user: AuthenticatedUser) -> dict[str, str] | None:
-    if auth_user.auth_type != "casdoor":
+    if not auth_user.token:
         return None
     return {"Authorization": f"Bearer {auth_user.token}"}
 

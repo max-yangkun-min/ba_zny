@@ -133,6 +133,11 @@ function normalizeSocketUrl(backendUrl: string) {
   return ""
 }
 
+function hasAuthenticatedSession() {
+  const { token, user } = useAuthStore.getState()
+  return Boolean(token || user)
+}
+
 function resolveArtifactType(contentType: string): PreviewTarget["type"] {
   const normalized = contentType.trim().toLowerCase()
   if (
@@ -198,6 +203,7 @@ class AgentSocket {
     this.socket = io(normalizeSocketUrl(backendUrl), {
       transports: ["websocket"],
       autoConnect: false,
+      withCredentials: true,
       auth: (cb) => {
         const token = useAuthStore.getState().token
         cb(token ? { token } : {})
@@ -213,8 +219,8 @@ class AgentSocket {
       }
       this.unsubscribe()
     })
-    // Only connect if token is available
-    if (useAuthStore.getState().token) {
+    // Cookie-authenticated sessions have `user` without a persisted bearer token.
+    if (hasAuthenticatedSession()) {
       useConnectionStore.getState().markConnecting()
       this.socket.connect()
     } else {

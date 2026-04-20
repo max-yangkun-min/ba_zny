@@ -7,7 +7,6 @@ import {
   setBaseUrl,
   setOnWorkspaceFilesChanged,
   setSocketBaseUrl,
-  useAuthStore,
   useChatStore,
   useSessionStore,
   useUiStore,
@@ -94,7 +93,6 @@ async function initSentry(baseUrl: string) {
 waitForConfig()
   .then(() => {
     void initSentry(currentBackendUrl)
-    return useAuthStore.getState().checkAuth()
   })
   .finally(() => {
     initSocket(currentBackendUrl)

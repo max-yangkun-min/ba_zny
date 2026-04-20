@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from http.cookies import SimpleCookie
 import logging
 import re
 from dataclasses import asdict, is_dataclass
@@ -15,6 +16,7 @@ from blade_agent.host.sessions import ModeId
 from blade_agent.host.sessions import LegacySessionLayoutError
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
 from blade_agent.server.auth import resolve_authenticated_user
+from blade_agent.server.auth_cookies import TOKEN_COOKIE_NAME
 from blade_agent.server.bridge import SocketBridge, shared_viewer_room
 from blade_agent.server.deps import get_background_sessions, get_engine, get_user_db, get_vibe_coding_store
 from blade_agent.host import ProjectionBuilder
@@ -30,6 +32,26 @@ _COMPOSE_FILE = ".vibe_coding.docker-compose.yaml"
 _DEPLOY_COMPOSE_FILE = "docker-compose.yaml"
 
 
+def _extract_socket_token(auth: dict | None, environ: dict[str, Any]) -> str | None:
+    if auth and isinstance(auth.get("token"), str):
+        token = auth["token"].strip()
+        if token:
+            return token
+
+    raw_cookie = environ.get("HTTP_COOKIE")
+    if not isinstance(raw_cookie, str) or not raw_cookie.strip():
+        return None
+
+    cookie = SimpleCookie()
+    cookie.load(raw_cookie)
+    morsel = cookie.get(TOKEN_COOKIE_NAME)
+    if morsel is None:
+        return None
+
+    token = morsel.value.strip()
+    return token or None
+
+
 def _stop_log_task(sid: str) -> None:
     task = _log_tasks.pop(sid, None)
     if task and not task.done():
@@ -41,17 +63,14 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
     @sio.event
     async def connect(sid: str, environ: dict, auth: dict | None = None) -> bool | None:
-        """Authenticate on connect via local JWT or Casdoor token in auth dict."""
-        del environ
-        if not auth or "token" not in auth:
-            return False
-        token = auth["token"]
-        if not isinstance(token, str) or not token.strip():
+        """Authenticate on connect via local JWT/Casdoor token or auth cookie."""
+        token = _extract_socket_token(auth, environ)
+        if token is None:
             return False
         auth_user = await asyncio.to_thread(resolve_authenticated_user, token, get_user_db())
         if auth_user is None:
             return False
-        registry_token = auth_user.token if auth_user.auth_type == "casdoor" else None
+        registry_token = auth_user.token or None
         await sio.save_session(
             sid,
             {

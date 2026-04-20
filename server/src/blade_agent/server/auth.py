@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import json
+import logging
 import os
 import secrets
 import sqlite3
@@ -26,6 +27,8 @@ from .oauth.models import OAuthUserInfo
 JWT_SECRET = os.environ.get("JWT_SECRET", "agent-dev-secret-change-me-32bytes")
 JWT_ALGORITHM = "HS256"
 JWT_EXPIRY_HOURS = 24 * 7
+
+logger = logging.getLogger(__name__)
 
 _CASDOOR_VERIFIER_LOCK = threading.Lock()
 _casdoor_token_verifier: CasdoorTokenVerifier | None = None
@@ -753,27 +756,98 @@ def ensure_casdoor_user(
     return user_db.ensure_casdoor_user(casdoor_sub, username, avatar_url)
 
 
+def ensure_local_user_by_id(
+    user_db: UserDB,
+    user_id: str,
+    username: str,
+    avatar_url: str | None = None,
+) -> User | None:
+    user = user_db.get_by_id(user_id)
+    if user is not None:
+        return user
+
+    try:
+        return user_db.create_oauth_user(username, avatar_url, user_id=user_id)
+    except Exception as exc:
+        message = str(exc).lower()
+        if not (
+            isinstance(exc, sqlite3.IntegrityError)
+            or "unique" in message
+            or "duplicate" in message
+            or "already exists" in message
+        ):
+            raise
+
+        user = user_db.get_by_id(user_id)
+        if user is not None:
+            return user
+
+        logger.warning(
+            "local user auto-provision conflict: user_id=%s username=%s avatar_url=%s error=%s",
+            user_id,
+            username,
+            avatar_url,
+            exc,
+        )
+        return None
+
+
+def _wrap_casdoor_context_if_present(
+    user: User,
+    payload: dict[str, Any],
+) -> AuthenticatedUser | None:
+    if (
+        payload.get("type") != "provider"
+        or payload.get("provider") != "casdoor"
+        or not isinstance(payload.get("provider_token"), str)
+    ):
+        return None
+
+    provider_token = payload["provider_token"].strip()
+    if not provider_token:
+        return None
+
+    return AuthenticatedUser(
+        user_id=user.id,
+        username=user.username,
+        avatar_url=user.avatar_url,
+        auth_type="casdoor",
+        token=provider_token,
+        claims=payload,
+    )
+
+
 def resolve_authenticated_user(token: str, user_db: UserDB) -> AuthenticatedUser | None:
     payload = verify_token(token)
     if payload is not None:
         user_id = payload.get("sub")
-        if isinstance(user_id, str) and user_id:
-            user = user_db.get_by_id(user_id)
-            if user is not None:
-                if (
-                    payload.get("type") == "provider"
-                    and payload.get("provider") == "casdoor"
-                    and isinstance(payload.get("provider_token"), str)
-                    and payload["provider_token"].strip()
-                ):
-                    return AuthenticatedUser(
-                        user_id=user.id,
-                        username=user.username,
-                        avatar_url=user.avatar_url,
-                        auth_type="casdoor",
-                        token=payload["provider_token"].strip(),
-                        claims=payload,
+        if isinstance(user_id, str) and user_id.strip():
+            normalized_user_id = user_id.strip()
+            user = user_db.get_by_id(normalized_user_id)
+            if user is None:
+                username = payload.get("username")
+                if isinstance(username, str) and username.strip():
+                    user = ensure_local_user_by_id(
+                        user_db,
+                        normalized_user_id,
+                        username.strip(),
                     )
+                    if user is not None:
+                        wrapped_auth = _wrap_casdoor_context_if_present(user, payload)
+                        if wrapped_auth is not None:
+                            return wrapped_auth
+                        return AuthenticatedUser(
+                            user_id=user.id,
+                            username=user.username,
+                            avatar_url=user.avatar_url,
+                            auth_type="local",
+                            token=token,
+                            claims=payload,
+                        )
+            if user is not None:
+                wrapped_auth = _wrap_casdoor_context_if_present(user, payload)
+                if wrapped_auth is not None:
+                    return wrapped_auth
                 return AuthenticatedUser(
                     user_id=user.id,
                     username=user.username,

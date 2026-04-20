@@ -49,6 +49,7 @@ export async function uploadLicense(file: File): Promise<UploadLicenseResponse> 
 
   const response = await fetch(`${getBaseUrl()}/api/licenses/upload`, {
     method: "POST",
+    credentials: "include",
     headers,
     body: formData,
   })

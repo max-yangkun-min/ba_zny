@@ -2,6 +2,8 @@ import { getBaseUrl, useAuthStore } from "@agent/core"
 import { ImageOff, Loader2 } from "lucide-react"
 import { useEffect, useState } from "react"
 
+// 内网离线部署场景：所有图片请求都带 credentials，简化 cookie-hydrated SSO 图片加载；
+// 不考虑外部 CDN CORS 场景（断网环境下不存在）。
 export function ImagePreview({ src }: { src: string }) {
   const [blobUrl, setBlobUrl] = useState<string | null>(null)
   const [error, setError] = useState(false)
@@ -19,6 +21,7 @@ export function ImagePreview({ src }: { src: string }) {
         const token = useAuthStore.getState().token
         const url = src.startsWith("http") ? src : `${getBaseUrl()}${src}`
         const res = await fetch(url, {
+          credentials: "include",
           headers: token ? { Authorization: `Bearer ${token}` } : {},
           signal: ac.signal,
         })

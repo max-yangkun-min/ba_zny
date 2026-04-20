@@ -223,6 +223,7 @@ export async function uploadFiles(
     `${getBaseUrl()}/api/sessions/${sessionId}/upload/${encodeURIComponent(dirPath)}`,
     {
       method: "POST",
+      credentials: "include",
       headers,
       body: formData,
     },

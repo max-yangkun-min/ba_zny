@@ -16,6 +16,7 @@ from blade_agent.server.auth import (
     create_token,
     ensure_casdoor_user,
 )
+from blade_agent.server.auth_cookies import set_auth_cookie
 from blade_agent.server.deps import get_user_db
 from blade_agent.server.oauth import oauth
 from blade_agent.server.oauth.consumer.providers import get_registered_providers
@@ -281,17 +282,20 @@ async def callback(provider: str, request: Request):
             user.username,
             oauth_user.provider_user_id,
         )
-        return RedirectResponse(
+        local_token = create_token(
+            user,
+            auth_type="casdoor",
+            provider_token=access_token.strip(),
+        )
+        response = RedirectResponse(
             _build_redirect_url(
                 redirect_uri,
-                token=create_token(
-                    user,
-                    auth_type="casdoor",
-                    provider_token=access_token.strip(),
-                ),
+                token=local_token,
             ),
             status_code=status.HTTP_302_FOUND,
         )
+        set_auth_cookie(request, response, local_token)
+        return response
     except OAuthError as exc:
         logger.error(
             "oauth callback authlib OAuthError trace_id=%s provider=%s type=%s error=%s "

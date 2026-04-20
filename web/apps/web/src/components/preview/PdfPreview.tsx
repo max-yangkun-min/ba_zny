@@ -23,6 +23,7 @@ export function PdfPreview({ url, title }: Props) {
         const token = useAuthStore.getState().token
         const resolvedUrl = url.startsWith("http") ? url : `${getBaseUrl()}${url}`
         const res = await fetch(resolvedUrl, {
+          credentials: "include",
           headers: token ? { Authorization: `Bearer ${token}` } : {},
           signal: ac.signal,
         })

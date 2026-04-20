@@ -9,6 +9,8 @@ export interface UserInfo {
   id: string
   username: string
   avatar_url: string | null
+  token: string
+  auth_type: "local" | "casdoor"
 }
 
 export interface ProvidersResponse {

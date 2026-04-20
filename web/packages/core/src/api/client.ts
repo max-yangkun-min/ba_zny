@@ -34,7 +34,11 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
   if (token) {
     headers.Authorization = `Bearer ${token}`
   }
-  const res = await fetch(`${baseUrl}${path}`, { ...init, headers })
+  const res = await fetch(`${baseUrl}${path}`, {
+    ...init,
+    credentials: init?.credentials ?? "include",
+    headers,
+  })
   if (!res.ok) {
     const body = await res.text()
     let detail: string | undefined
@@ -57,7 +61,11 @@ export async function apiFetchText(path: string, init?: RequestInit): Promise<st
   if (token) {
     headers.Authorization = `Bearer ${token}`
   }
-  const res = await fetch(`${baseUrl}${path}`, { ...init, headers })
+  const res = await fetch(`${baseUrl}${path}`, {
+    ...init,
+    credentials: init?.credentials ?? "include",
+    headers,
+  })
   if (!res.ok) {
     const body = await res.text()
     throw new Error(`API ${res.status}: ${body}`)

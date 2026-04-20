@@ -128,8 +128,10 @@ def test_casdoor_oidc_login_e2e(
         "scope": authorize_query["scope"][0],
         "state": authorize_query["state"][0],
         "nonce": authorize_query["nonce"][0],
-        "resource": authorize_query["resource"][0],
     }
+    resource = authorize_query.get("resource", [])
+    if resource:
+        login_params["resource"] = resource[0]
     login_body = {
         "type": "code",
         "signinMethod": "Password",

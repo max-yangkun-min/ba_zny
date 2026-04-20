@@ -11,6 +11,7 @@ from fastapi.responses import RedirectResponse
 from fastapi.testclient import TestClient
 import jwt
 import pytest
+from starlette.requests import Request
 from starlette.middleware.sessions import SessionMiddleware
 
 import blade_agent.server.auth as auth_module
@@ -20,9 +21,9 @@ import blade_agent.host.vibe_coding.store as vibe_store_module
 from blade_agent.host.sessions.index import SessionIndex
 from blade_agent.host.vibe_coding import VibeCodingConfigStore
 from blade_agent.server.auth import UserDB, create_token
+from blade_agent.server.auth_cookies import TOKEN_COOKIE_NAME
 from blade_agent.server.oauth.consumer import routes as oauth_consumer_routes
 from blade_agent.server.oauth.consumer import providers as oauth_consumer_providers
-from blade_agent.server.routes import auth as auth_routes
 from blade_agent.server.routes.skill_data import _build_registry_auth_headers
 
 
@@ -82,33 +83,6 @@ class _DummyCasdoorVerifier:
         return self.claims_by_token.get(token)
 
 
-@pytest.fixture
-def user_db() -> UserDB:
-    conn = sqlite3.connect(":memory:", check_same_thread=False)
-    db = UserDB(Path("/tmp/test-oauth.db"), conn=conn)
-    try:
-        yield db
-    finally:
-        conn.close()
-
-
-@pytest.fixture
-def app(user_db: UserDB, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
-    monkeypatch.setattr(auth_routes, "get_user_db", lambda: user_db)
-    monkeypatch.setattr(oauth_consumer_routes, "get_user_db", lambda: user_db)
-    monkeypatch.setattr(deps_module, "get_user_db", lambda: user_db)
-
-    app = FastAPI()
-    app.add_middleware(SessionMiddleware, secret_key="test-secret")
-    app.include_router(auth_routes.router)
-    app.include_router(oauth_consumer_routes.router)
-    return app
-
-
-@pytest.fixture
-def client(app: FastAPI) -> TestClient:
-    with TestClient(app) as test_client:
-        yield test_client
 
 
 def _authorize_callback_flow(client: TestClient) -> str:
@@ -226,6 +200,8 @@ def test_ensure_unique_username(user_db: UserDB, monkeypatch: pytest.MonkeyPatch
     assert username == "alice_abcd"
 
 
+
+
 def test_user_db_and_vibe_store_interleaved_access_on_same_db_file(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -334,7 +310,119 @@ def test_avatar_url_in_responses(user_db: UserDB, client: TestClient) -> None:
         "id": user.id,
         "username": "avatar-user",
         "avatar_url": "https://example.com/avatar.png",
+        "token": create_token(user),
+        "auth_type": "local",
     }
+
+
+def test_login_sets_auth_cookie(user_db: UserDB, client: TestClient) -> None:
+    user_db.create("alice", "secret")
+
+    response = client.post(
+        "/api/auth/login",
+        json={"username": "alice", "password": "secret"},
+    )
+
+    assert response.status_code == 200
+    assert response.cookies.get(TOKEN_COOKIE_NAME) == response.json()["token"]
+    set_cookie = response.headers["set-cookie"]
+    assert f"{TOKEN_COOKIE_NAME}=" in set_cookie
+    assert "HttpOnly" in set_cookie
+    assert "Path=/" in set_cookie
+    assert "SameSite=lax" in set_cookie
+    assert "Secure" not in set_cookie
+
+
+def test_login_sets_secure_auth_cookie_for_https_requests(
+    user_db: UserDB,
+    app: FastAPI,
+) -> None:
+    user_db.create("alice", "secret")
+
+    with TestClient(app, base_url="https://testserver") as https_client:
+        response = https_client.post(
+            "/api/auth/login",
+            json={"username": "alice", "password": "secret"},
+        )
+
+    assert response.status_code == 200
+    assert response.cookies.get(TOKEN_COOKIE_NAME) == response.json()["token"]
+    assert "Secure" in response.headers["set-cookie"]
+
+
+def test_logout_clears_auth_cookie(client: TestClient) -> None:
+    client.cookies.set(TOKEN_COOKIE_NAME, "stale-token")
+
+    response = client.post("/api/auth/logout")
+
+    assert response.status_code == 200
+    set_cookie = response.headers["set-cookie"]
+    assert f"{TOKEN_COOKIE_NAME}=" in set_cookie
+    assert "Max-Age=0" in set_cookie
+    assert "Secure" not in set_cookie
+
+
+def test_logout_clears_secure_auth_cookie_for_https_requests(app: FastAPI) -> None:
+    with TestClient(app, base_url="https://testserver") as https_client:
+        https_client.cookies.set(TOKEN_COOKIE_NAME, "stale-token")
+        response = https_client.post("/api/auth/logout")
+
+    assert response.status_code == 200
+    set_cookie = response.headers["set-cookie"]
+    assert f"{TOKEN_COOKIE_NAME}=" in set_cookie
+    assert "Max-Age=0" in set_cookie
+    assert "Secure" in set_cookie
+
+
+def test_me_accepts_cookie_fallback(user_db: UserDB, client: TestClient) -> None:
+    user = user_db.create("alice", "secret")
+    token = create_token(user)
+    client.cookies.set(TOKEN_COOKIE_NAME, token)
+
+    response = client.get("/api/auth/me")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "id": user.id,
+        "username": user.username,
+        "avatar_url": user.avatar_url,
+        "token": token,
+        "auth_type": "local",
+    }
+
+
+def test_bearer_token_precedes_cookie_fallback(user_db: UserDB, client: TestClient) -> None:
+    bearer_user = user_db.create("bearer-user", "secret")
+    cookie_user = user_db.create("cookie-user", "secret")
+    bearer_token = create_token(bearer_user)
+    cookie_token = create_token(cookie_user)
+    client.cookies.set(TOKEN_COOKIE_NAME, cookie_token)
+
+    response = client.get(
+        "/api/auth/me",
+        headers={"Authorization": f"Bearer {bearer_token}"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["id"] == bearer_user.id
+    assert response.json()["token"] == bearer_token
+
+
+def test_extract_token_prioritizes_query_before_cookie() -> None:
+    request = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/",
+            "scheme": "http",
+            "server": ("testserver", 80),
+            "client": ("testclient", 50000),
+            "headers": [(b"cookie", f"{TOKEN_COOKIE_NAME}=cookie-token".encode())],
+            "query_string": b"token=query-token",
+        }
+    )
+
+    assert deps_module._extract_token(request, allow_query_token=True) == "query-token"
 
 
 def test_disable_password_auth(
@@ -356,6 +444,8 @@ def test_disable_password_auth(
     assert register_response.json() == {"detail": "Password registration is disabled"}
     assert login_response.status_code == 403
     assert login_response.json() == {"detail": "Password login is disabled"}
+
+
 
 
 def test_consumer_providers_returns_authorize_base_url(
@@ -511,6 +601,7 @@ def test_oauth_callback_returns_local_jwt_after_casdoor_login(
     )
 
     assert callback_response.status_code == 302
+    assert callback_response.cookies.get(TOKEN_COOKIE_NAME) is not None
     location = callback_response.headers["location"]
     parsed = urlsplit(location)
     query = parse_qs(parsed.query)
@@ -523,6 +614,8 @@ def test_oauth_callback_returns_local_jwt_after_casdoor_login(
 
     returned_token = query["token"][0]
     assert returned_token != "casdoor-access-token-9"
+    assert callback_response.cookies.get(TOKEN_COOKIE_NAME) == returned_token
+    assert "Secure" not in callback_response.headers["set-cookie"]
 
     payload = jwt.decode(
         returned_token,
@@ -540,6 +633,44 @@ def test_oauth_callback_returns_local_jwt_after_casdoor_login(
     assert user is not None
     assert user.username == "casdoor-user"
     assert user.avatar_url == "https://example.com/casdoor.png"
+
+
+def test_oauth_callback_sets_secure_auth_cookie_for_https_requests(
+    user_db: UserDB,
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    del user_db
+    dummy = _DummyOAuthClient(
+        userinfo={
+            "sub": "casdoor-sub-https",
+            "preferred_username": "casdoor-https-user",
+            "picture": "https://example.com/casdoor-https.png",
+        },
+        access_token="casdoor-access-token-https",
+    )
+    monkeypatch.setattr(
+        oauth_consumer_routes,
+        "get_registered_providers",
+        lambda: ["casdoor"],
+    )
+    monkeypatch.setattr(
+        oauth_consumer_routes.oauth,
+        "create_client",
+        lambda provider: dummy if provider == "casdoor" else None,
+    )
+
+    with TestClient(app, base_url="https://testserver") as https_client:
+        state = _authorize_callback_flow(https_client)
+        callback_response = https_client.get(
+            "/api/auth/oauth/casdoor/callback",
+            params={"state": state, "code": "test-code"},
+            follow_redirects=False,
+        )
+
+    assert callback_response.status_code == 302
+    assert callback_response.cookies.get(TOKEN_COOKIE_NAME) is not None
+    assert "Secure" in callback_response.headers["set-cookie"]
 
 
 def test_oauth_callback_uses_email_when_username_claims_are_missing(
@@ -619,6 +750,31 @@ def test_resolve_authenticated_user_accepts_local_jwt(user_db: UserDB) -> None:
     assert auth_user.auth_type == "local"
 
 
+def test_resolve_authenticated_user_creates_missing_local_user_from_jwt(user_db: UserDB) -> None:
+    token = jwt.encode(
+        {
+            "sub": "cross-app-user-1",
+            "username": "cross-app-alice",
+            "exp": datetime.now(timezone.utc) + timedelta(hours=1),
+        },
+        auth_module.JWT_SECRET,
+        algorithm=auth_module.JWT_ALGORITHM,
+    )
+
+    auth_user = auth_module.resolve_authenticated_user(token, user_db)
+
+    assert auth_user is not None
+    assert auth_user.user_id == "cross-app-user-1"
+    assert auth_user.username == "cross-app-alice"
+    assert auth_user.avatar_url is None
+    assert auth_user.auth_type == "local"
+
+    created_user = user_db.get_by_id("cross-app-user-1")
+    assert created_user is not None
+    assert created_user.username == "cross-app-alice"
+    assert created_user.avatar_url is None
+
+
 def test_resolve_authenticated_user_accepts_casdoor_jwt(
     user_db: UserDB,
     monkeypatch: pytest.MonkeyPatch,
@@ -666,6 +822,7 @@ def test_resolve_authenticated_user_accepts_provider_wrapped_casdoor_jwt(
     assert auth_user.user_id == user.id
     assert auth_user.auth_type == "casdoor"
     assert auth_user.token == "casdoor-access-token-preserved"
+
 
 
 def test_build_registry_auth_headers_prefers_resolved_casdoor_token() -> None:
