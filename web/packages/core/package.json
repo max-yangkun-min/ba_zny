@@ -18,9 +18,9 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@radix-ui/react-use-controllable-state": "^1.2.2",
     "@shikijs/langs": "^4.0.1",
     "@shikijs/themes": "^4.0.1",
-    "@radix-ui/react-use-controllable-state": "^1.2.2",
     "@streamdown/cjk": "^1.0.3",
     "@streamdown/math": "^1.0.2",
     "@streamdown/mermaid": "^1.0.2",
@@ -35,20 +35,22 @@
     "lucide-react": "^0.468.0",
     "motion": "^12.38.0",
     "radix-ui": "^1.4.3",
-    "socket.io-client": "^4.8.0",
     "shiki": "^4.0.1",
+    "socket.io-client": "^4.8.0",
     "streamdown": "^2.0.0",
     "tailwind-merge": "^2.6.0",
     "zustand": "^5.0.0"
   },
   "peerDependencies": {
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "sonner": "^2.0.7"
   },
   "devDependencies": {
     "@types/js-yaml": "^4.0.9",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.2.3",
+    "sonner": "^2.0.7",
     "typescript": "^5.7.0",
     "vitest": "^3.2.4"
   }

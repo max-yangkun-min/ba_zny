@@ -14,6 +14,7 @@ import {
   FolderUp,
   Lightbulb,
   Loader2,
+  Mic,
   Music,
   Paperclip,
   Send,
@@ -23,6 +24,8 @@ import {
 import { useQueryClient } from "@tanstack/react-query"
 import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react"
 import { createRoot } from "react-dom/client"
+import { toast } from "sonner"
+import { useTiptapVoiceInput } from "../../asr/use-tiptap-voice-input"
 import { getAuthedUrl } from "../../api/client"
 import { uploadFiles } from "../../api/sessions"
 import { listSessionSkills, searchSkills } from "../../api/skills"
@@ -897,6 +900,35 @@ export function ChatInput({
     applySendRequests()
   }, [applySendRequests, sendRequests])
 
+  // ASR 语音输入：partial 实时替换、final 落定；录音中锁定编辑器
+  const viteEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {}
+  const voice = useTiptapVoiceInput({
+    editorRef,
+    workletUrl: `${viteEnv.BASE_URL ?? "/"}asr/pcm-worklet.js`,
+    onError: (message) => toast.error(`语音识别失败: ${message}`),
+  })
+  const { isRecording } = voice
+
+  // 流式中 / session 切换 时强制停录音，避免回调打到错会话
+  const voiceStopRef = useRef(voice.stop)
+  voiceStopRef.current = voice.stop
+
+  useEffect(() => {
+    if (isStreaming && isRecording) {
+      void voiceStopRef.current()
+    }
+  }, [isStreaming, isRecording])
+
+  const prevSessionIdRef = useRef(activeSessionId)
+  useEffect(() => {
+    if (prevSessionIdRef.current !== activeSessionId) {
+      prevSessionIdRef.current = activeSessionId
+      if (isRecording) {
+        void voiceStopRef.current()
+      }
+    }
+  }, [activeSessionId, isRecording])
+
   const handleSubmit = async () => {
     if (isStreaming || connectionStatus !== "connected") {
       return
@@ -1202,26 +1234,42 @@ export function ChatInput({
                   Enter 发送 · Shift+Enter 换行 · / 调用技能 · @ 引用文件
                 </span>
               </div>
-              {isStreaming ? (
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={onStop}
-                  aria-label="停止生成"
-                  className="flex h-7 w-7 items-center justify-center rounded-lg bg-[hsl(var(--destructive))] text-[hsl(var(--destructive-foreground))] transition-opacity hover:opacity-80"
+                  onClick={voice.toggle}
+                  disabled={isStreaming}
+                  aria-label={isRecording ? "停止语音输入" : "开始语音输入"}
+                  title={isRecording ? "停止语音输入" : "语音输入"}
+                  className={`flex h-7 w-7 items-center justify-center rounded-lg border transition-colors disabled:opacity-40 ${
+                    isRecording
+                      ? "animate-pulse border-red-500/60 bg-red-500/15 text-red-500"
+                      : "border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))]"
+                  }`}
                 >
-                  <Square size={13} />
+                  <Mic size={13} />
                 </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handleSubmit}
-                  disabled={isSendDisabled}
-                  aria-label="发送消息"
-                  className="flex h-7 w-7 items-center justify-center rounded-lg bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-80 disabled:opacity-25"
-                >
-                  <Send size={13} />
-                </button>
-              )}
+                {isStreaming ? (
+                  <button
+                    type="button"
+                    onClick={onStop}
+                    aria-label="停止生成"
+                    className="flex h-7 w-7 items-center justify-center rounded-lg bg-[hsl(var(--destructive))] text-[hsl(var(--destructive-foreground))] transition-opacity hover:opacity-80"
+                  >
+                    <Square size={13} />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleSubmit}
+                    disabled={isSendDisabled || isRecording}
+                    aria-label="发送消息"
+                    className="flex h-7 w-7 items-center justify-center rounded-lg bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-80 disabled:opacity-25"
+                  >
+                    <Send size={13} />
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </div>

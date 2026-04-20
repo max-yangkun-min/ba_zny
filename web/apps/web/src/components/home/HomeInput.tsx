@@ -4,6 +4,7 @@ import {
   skillMentionSuggestionKey,
   skillsApi,
   transformSlashCommand,
+  useTiptapVoiceInput,
   type SkillCompletionMenuRef,
   type SkillSuggestionItem,
   useInputHistory,
@@ -16,9 +17,10 @@ import {
   type SuggestionProps,
   exitSuggestion,
 } from "@tiptap/suggestion"
-import { ArrowUp, Code2, Lightbulb, Paperclip, Sparkles, X } from "lucide-react"
+import { ArrowUp, Code2, Lightbulb, Mic, Paperclip, Sparkles, X } from "lucide-react"
 import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
+import { toast } from "sonner"
 
 interface HomeInputProps {
   onSend: (
@@ -425,6 +427,15 @@ export function HomeInput({ onSend, value, onValueChange, isAppDevMode = false, 
     }
   }, [editor, isControlled, value])
 
+  // ASR 语音输入
+  const viteEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {}
+  const voice = useTiptapVoiceInput({
+    editorRef,
+    workletUrl: `${viteEnv.BASE_URL ?? "/"}asr/pcm-worklet.js`,
+    onError: (message) => toast.error(`语音识别失败: ${message}`),
+  })
+  const { isRecording } = voice
+
   const handleSend = async () => {
     if (isSubmitting) {
       return
@@ -552,8 +563,22 @@ export function HomeInput({ onSend, value, onValueChange, isAppDevMode = false, 
 
             <button
               type="button"
+              onClick={voice.toggle}
+              disabled={isSubmitting}
+              aria-label={isRecording ? "停止语音输入" : "开始语音输入"}
+              title={isRecording ? "停止语音输入" : "语音输入"}
+              className={`flex h-[34px] w-[34px] items-center justify-center rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                isRecording
+                  ? "animate-pulse border-red-500/60 bg-red-500/15 text-red-500"
+                  : "border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))]"
+              }`}
+            >
+              <Mic size={16} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
               onClick={() => void handleSend()}
-              disabled={(!draft.trim() && attachments.length === 0) || isSubmitting}
+              disabled={(!draft.trim() && attachments.length === 0) || isSubmitting || isRecording}
               className="flex h-[34px] w-[34px] items-center justify-center rounded-full bg-[#A855F7] text-[hsl(var(--background))] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <ArrowUp size={18} aria-hidden="true" />

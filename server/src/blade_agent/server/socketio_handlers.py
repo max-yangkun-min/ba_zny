@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 from http.cookies import SimpleCookie
 import logging
+import os
 import re
+import uuid
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any
@@ -15,6 +17,7 @@ import socketio
 from blade_agent.host.sessions import ModeId
 from blade_agent.host.sessions import LegacySessionLayoutError
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
+from blade_agent.server.asr_bridge import AsrBridge, AsrBridgeConfig
 from blade_agent.server.auth import resolve_authenticated_user
 from blade_agent.server.auth_cookies import TOKEN_COOKIE_NAME
 from blade_agent.server.bridge import SocketBridge, shared_viewer_room
@@ -27,6 +30,9 @@ _SESSION_ID_RE = re.compile(r"^[a-z0-9-]{8,64}$")
 
 # sid -> asyncio.Task for running log streams
 _log_tasks: dict[str, asyncio.Task] = {}
+
+# sid -> 当前语音识别会话
+_asr_bridges: dict[str, AsrBridge] = {}
 
 _COMPOSE_FILE = ".vibe_coding.docker-compose.yaml"
 _DEPLOY_COMPOSE_FILE = "docker-compose.yaml"
@@ -85,6 +91,12 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
     async def disconnect(sid: str) -> None:
         # Clean up any running log stream for this connection
         _stop_log_task(sid)
+        bridge = _asr_bridges.pop(sid, None)
+        if bridge is not None:
+            try:
+                await bridge.stop()
+            except Exception:
+                pass
 
     async def _resolve_session_access_level(sid: str, session_id: str) -> str | None:
         if not isinstance(session_id, str) or not _SESSION_ID_RE.fullmatch(session_id):
@@ -385,3 +397,95 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
     @sio.on("vibe:logs:stop")  # type: ignore[misc]
     async def vibe_logs_stop(sid: str, data: dict[str, Any]) -> None:
         _stop_log_task(sid)
+
+    # ---- 语音识别（豆包 Seed-ASR）流式桥接 ----
+
+    @sio.on("asr:start")  # type: ignore[misc]
+    async def asr_start(sid: str, data: dict[str, Any] | None = None) -> None:
+        api_key = os.environ.get("ASR_API_KEY", "").strip()
+        request_id = ""
+        if isinstance(data, dict):
+            candidate = data.get("request_id")
+            if isinstance(candidate, str):
+                request_id = candidate.strip()
+        if not request_id:
+            request_id = str(uuid.uuid4())
+
+        if not api_key:
+            await sio.emit("asr:error", {"message": "未配置 ASR_API_KEY", "request_id": request_id}, to=sid)
+            return
+
+        # 用户反复点麦克风：关掉旧会话再开新的
+        existing = _asr_bridges.pop(sid, None)
+        if existing is not None:
+            try:
+                await existing.stop()
+            except Exception:
+                pass
+
+        resource_id = os.environ.get("ASR_RESOURCE_ID", "").strip() or "volc.seedasr.sauc.duration"
+
+        async def on_partial(text: str) -> None:
+            await sio.emit("asr:partial", {"text": text, "request_id": request_id}, to=sid)
+
+        async def on_final(text: str) -> None:
+            await sio.emit("asr:final", {"text": text, "request_id": request_id}, to=sid)
+
+        async def on_error(message: str) -> None:
+            await sio.emit("asr:error", {"message": message, "request_id": request_id}, to=sid)
+
+        async def on_closed() -> None:
+            # 只有当前 request_id 对应的 bridge 才从表里移除
+            if _asr_bridges.get(sid) is bridge:
+                _asr_bridges.pop(sid, None)
+            await sio.emit("asr:closed", {"request_id": request_id}, to=sid)
+
+        bridge = AsrBridge(
+            AsrBridgeConfig(api_key=api_key, resource_id=resource_id),
+            on_partial,
+            on_final,
+            on_error,
+            on_closed,
+        )
+        try:
+            await bridge.start()
+        except Exception as exc:
+            log.warning("asr start failed sid=%s: %s", sid, exc)
+            await sio.emit(
+                "asr:error",
+                {"message": f"连接语音识别服务失败: {exc}", "request_id": request_id},
+                to=sid,
+            )
+            return
+        _asr_bridges[sid] = bridge
+        await sio.emit("asr:ready", {"request_id": request_id}, to=sid)
+
+    @sio.on("asr:audio")  # type: ignore[misc]
+    async def asr_audio(sid: str, data: Any) -> None:
+        bridge = _asr_bridges.get(sid)
+        if bridge is None:
+            # bridge 已不存在，前端还在推音频 → 告诉它停下来
+            await sio.emit(
+                "asr:error",
+                {"message": "语音识别会话已关闭"},
+                to=sid,
+            )
+            return
+        pcm: bytes | bytearray | None = None
+        if isinstance(data, dict):
+            pcm = data.get("pcm")
+        elif isinstance(data, (bytes, bytearray)):
+            pcm = data
+        if not isinstance(pcm, (bytes, bytearray)) or not pcm:
+            return
+        await bridge.send_audio(bytes(pcm), is_last=False)
+
+    @sio.on("asr:stop")  # type: ignore[misc]
+    async def asr_stop(sid: str, _data: dict[str, Any] | None = None) -> None:
+        bridge = _asr_bridges.pop(sid, None)
+        if bridge is None:
+            return
+        try:
+            await bridge.stop()
+        except Exception as exc:
+            log.warning("asr stop failed sid=%s: %s", sid, exc)
