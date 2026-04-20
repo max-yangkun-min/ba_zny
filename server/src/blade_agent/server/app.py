@@ -26,6 +26,7 @@ from .routes import (
     auth,
     config,
     frontend_config,
+    gis,
     health,
     licenses,
     memories,
@@ -233,6 +234,7 @@ def create_app(
     app.include_router(config.router)
     app.include_router(health.router)
     app.include_router(auth.router)
+    app.include_router(gis.router)
     app.include_router(skill_data.router)
     app.include_router(sessions.router)
     app.include_router(skills.router)

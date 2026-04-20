@@ -11,6 +11,7 @@ import { useChatStore } from "../stores/chat-store"
 import { useConnectionStore } from "../stores/connection-store"
 import { useRuntimeStore } from "../stores/runtime-store"
 import { setOnSessionChange, useSessionStore } from "../stores/session-store"
+import { useGisStore } from "../stores/gis-store"
 import { useTaskStore } from "../stores/task-store"
 import { useUiBridgeStore } from "../stores/ui-bridge-store"
 import { type PreviewTarget, useUiStore } from "../stores/ui-store"
@@ -192,6 +193,18 @@ function isToolBridgeContent(value: unknown): value is ToolBridgeContent {
     !Array.isArray(value) &&
     typeof (value as { action?: unknown }).action === "string"
   )
+}
+
+function isGisGoalListPayload(value: unknown): value is { goals: unknown[] } {
+  return isRecord(value) && Array.isArray(value.goals)
+}
+
+function isGisResourceListPayload(value: unknown): value is { resources: unknown[] } {
+  return isRecord(value) && Array.isArray(value.resources)
+}
+
+function isGisTargetListPayload(value: unknown): value is { targets: unknown[] } {
+  return isRecord(value) && Array.isArray(value.targets)
 }
 
 class AgentSocket {
@@ -493,6 +506,38 @@ class AgentSocket {
   private _applyProjectionSideEffects(sessionId: string, turn: TurnProjection) {
     for (const block of turn.blocks) {
       if (block.type === "tool_bridge" && isToolBridgeContent(block.content)) {
+        if (block.content.action === "gis.goals.updated" && isGisGoalListPayload(block.content.payload)) {
+          useGisStore.getState().setGoals(sessionId, block.content.payload.goals as never[])
+          continue
+        }
+
+        if (
+          block.content.action === "gis.resources.updated" &&
+          isGisResourceListPayload(block.content.payload)
+        ) {
+          useGisStore
+            .getState()
+            .setResources(sessionId, block.content.payload.resources as never[])
+          continue
+        }
+
+        if (
+          block.content.action === "gis.targets.updated" &&
+          isGisTargetListPayload(block.content.payload)
+        ) {
+          useGisStore.getState().setTargets(sessionId, block.content.payload.targets as never[])
+          continue
+        }
+
+        if (block.content.action.startsWith("map.")) {
+          useGisStore.getState().pushMapCommand(sessionId, {
+            action: block.content.action,
+            payload: block.content.payload,
+            toolCallId: block.tool_call_id,
+          })
+          continue
+        }
+
         postToParent({
           __bladeBridge: true,
           direction: "agent-to-host",
