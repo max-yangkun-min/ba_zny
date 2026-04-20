@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { getSocket } from "../api/socket"
 
 export type VoiceInputStatus = "idle" | "starting" | "recording" | "stopping" | "error"
@@ -46,6 +46,7 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
   const [error, setError] = useState<string | null>(null)
   const sessionRef = useRef<Session | null>(null)
   const startingRef = useRef(false)
+  const stoppingRef = useRef(false)
   const optionsRef = useRef(options)
   optionsRef.current = options
 
@@ -79,20 +80,14 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
 
   const stop = useCallback(async () => {
     const s = sessionRef.current
-    if (!s) {
+    if (!s || stoppingRef.current) {
       setStatus((prev) => (prev === "error" ? "error" : "idle"))
       return
     }
-    sessionRef.current = null
+    stoppingRef.current = true
     setStatus("stopping")
 
-    // 立刻 off 运行期事件监听：避免等待 ack 期间晚到的 partial/final 写入切换后的编辑器
-    const socket = getSocket()
-    socket.off("asr:partial", s.handlers.partial)
-    socket.off("asr:final", s.handlers.final)
-    socket.off("asr:error", s.handlers.error)
-
-    // flush worklet 尾部 <100ms 的音频，等 worklet 回 ack 再继续
+    // 尾部 <100ms 的音频 flush，等 worklet 回 ack 再继续
     await new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, FLUSH_ACK_TIMEOUT_MS)
       s.flushAck = () => {
@@ -107,7 +102,8 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
       }
     })
 
-    // 等 closed，让后端把末帧对应的 final 转发回来后再关；超时兜底
+    // 等 closed，期间保持 partial/final 监听活着以收尾部识别结果；超时兜底
+    const socket = getSocket()
     await new Promise<void>((resolve) => {
       let settled = false
       const finish = () => {
@@ -125,13 +121,17 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
       socket.emit("asr:stop", { request_id: s.requestId })
     })
 
-    // disposeSession 里再 off 一次是幂等的
+    // 等服务端 final/closed 到齐后再 off partial/final/error 并释放资源
     disposeSession(s)
+    if (sessionRef.current === s) {
+      sessionRef.current = null
+    }
+    stoppingRef.current = false
     setStatus((prev) => (prev === "error" ? "error" : "idle"))
   }, [disposeSession])
 
   const start = useCallback(async () => {
-    if (sessionRef.current || startingRef.current) return
+    if (sessionRef.current || startingRef.current || stoppingRef.current) return
     startingRef.current = true
     setError(null)
     setStatus("starting")
@@ -277,6 +277,22 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
       startingRef.current = false
     }
   }, [reportError, disposeSession])
+
+  // 组件卸载时停止录音，避免 MediaStream/AudioContext/socket listener/后端 bridge 泄漏
+  const stopRef = useRef(stop)
+  stopRef.current = stop
+  useEffect(() => {
+    return () => {
+      const s = sessionRef.current
+      if (s) {
+        sessionRef.current = null
+        disposeSession(s)
+        try {
+          getSocket().emit("asr:stop", { request_id: s.requestId })
+        } catch {}
+      }
+    }
+  }, [disposeSession])
 
   return { status, error, start, stop }
 }

@@ -31,8 +31,8 @@ _SESSION_ID_RE = re.compile(r"^[a-z0-9-]{8,64}$")
 # sid -> asyncio.Task for running log streams
 _log_tasks: dict[str, asyncio.Task] = {}
 
-# sid -> 当前语音识别会话
-_asr_bridges: dict[str, AsrBridge] = {}
+# sid -> (request_id, 当前语音识别会话)
+_asr_bridges: dict[str, tuple[str, AsrBridge]] = {}
 
 _COMPOSE_FILE = ".vibe_coding.docker-compose.yaml"
 _DEPLOY_COMPOSE_FILE = "docker-compose.yaml"
@@ -91,10 +91,10 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
     async def disconnect(sid: str) -> None:
         # Clean up any running log stream for this connection
         _stop_log_task(sid)
-        bridge = _asr_bridges.pop(sid, None)
-        if bridge is not None:
+        entry = _asr_bridges.pop(sid, None)
+        if entry is not None:
             try:
-                await bridge.stop()
+                await entry[1].stop()
             except Exception:
                 pass
 
@@ -419,7 +419,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         existing = _asr_bridges.pop(sid, None)
         if existing is not None:
             try:
-                await existing.stop()
+                await existing[1].stop()
             except Exception:
                 pass
 
@@ -436,7 +436,8 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
         async def on_closed() -> None:
             # 只有当前 request_id 对应的 bridge 才从表里移除
-            if _asr_bridges.get(sid) is bridge:
+            cur = _asr_bridges.get(sid)
+            if cur is not None and cur[1] is bridge:
                 _asr_bridges.pop(sid, None)
             await sio.emit("asr:closed", {"request_id": request_id}, to=sid)
 
@@ -457,34 +458,52 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 to=sid,
             )
             return
-        _asr_bridges[sid] = bridge
+        _asr_bridges[sid] = (request_id, bridge)
         await sio.emit("asr:ready", {"request_id": request_id}, to=sid)
 
     @sio.on("asr:audio")  # type: ignore[misc]
     async def asr_audio(sid: str, data: Any) -> None:
-        bridge = _asr_bridges.get(sid)
-        if bridge is None:
-            # bridge 已不存在，前端还在推音频 → 告诉它停下来
-            await sio.emit(
-                "asr:error",
-                {"message": "语音识别会话已关闭"},
-                to=sid,
-            )
-            return
+        entry = _asr_bridges.get(sid)
+        incoming_request_id: str | None = None
         pcm: bytes | bytearray | None = None
         if isinstance(data, dict):
+            candidate = data.get("request_id")
+            if isinstance(candidate, str) and candidate.strip():
+                incoming_request_id = candidate.strip()
             pcm = data.get("pcm")
         elif isinstance(data, (bytes, bytearray)):
             pcm = data
+        if entry is None:
+            # bridge 已不存在，前端还在推音频 → 告诉它停下来（带 request_id 避免误伤新会话）
+            await sio.emit(
+                "asr:error",
+                {"message": "语音识别会话已关闭", "request_id": incoming_request_id or ""},
+                to=sid,
+            )
+            return
+        current_request_id, bridge = entry
+        if incoming_request_id is not None and incoming_request_id != current_request_id:
+            # 上一轮录音的延迟音频包，丢弃
+            return
         if not isinstance(pcm, (bytes, bytearray)) or not pcm:
             return
         await bridge.send_audio(bytes(pcm), is_last=False)
 
     @sio.on("asr:stop")  # type: ignore[misc]
-    async def asr_stop(sid: str, _data: dict[str, Any] | None = None) -> None:
-        bridge = _asr_bridges.pop(sid, None)
-        if bridge is None:
+    async def asr_stop(sid: str, data: dict[str, Any] | None = None) -> None:
+        incoming_request_id: str | None = None
+        if isinstance(data, dict):
+            candidate = data.get("request_id")
+            if isinstance(candidate, str) and candidate.strip():
+                incoming_request_id = candidate.strip()
+        entry = _asr_bridges.get(sid)
+        if entry is None:
             return
+        current_request_id, bridge = entry
+        if incoming_request_id is not None and incoming_request_id != current_request_id:
+            # 旧录音的延迟 stop，忽略以免误杀新会话
+            return
+        _asr_bridges.pop(sid, None)
         try:
             await bridge.stop()
         except Exception as exc:
