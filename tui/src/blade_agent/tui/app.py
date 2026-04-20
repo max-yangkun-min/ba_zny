@@ -518,6 +518,11 @@ class AgentApp(App):
             self._handle_resume(cmd_args)
             return
 
+        if cmd == "/skills":
+            result = COMMANDS[cmd](self.engine, cmd_args, self._session_id)
+            self._add_notice(result)
+            return
+
         if cmd in COMMANDS:
             result = COMMANDS[cmd](self.engine, cmd_args)
             self._add_notice(result)

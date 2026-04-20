@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import logging
 import os
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -26,22 +27,15 @@ from blade_agent.core.tracing import TracingLLMClient
 from ._chat_service import ChatService as _ChatService
 from ._engine_compaction import build_compactor_factory, cleanup_orphan_archive_tmp_dirs
 from ._engine_helpers import (
-    EngineHelperMixin,
-    build_sandbox_config,
-    maybe_generate_session_title,
-    short_session_id,
-    spawn_fork_agent,
-    sync_builtin_skills,
+    EngineHelperMixin, build_sandbox_config, maybe_generate_session_title,
+    prepare_sandbox_skill_mount, short_session_id, spawn_fork_agent, sync_builtin_skills,
+    sync_session_skills, write_session_skill_sources_manifest,
 )
 from ._engine_skills import EngineSkillMixin
 
 from .execution import SessionExecutionRuntime
 from .llm import EngineConfig, OpenAICompatLLMClient
-from .memory import (
-    MemoryStore,
-    dedupe_memories,
-    extract_memories,
-)
+from .memory import MemoryStore, dedupe_memories, extract_memories
 from .orchestrator import (
     ChatOrchestrator,
     ChatRequest,
@@ -52,24 +46,12 @@ from .orchestrator import (
 )
 from .projections import ProjectionBuilder
 from .sandbox import DockerSandboxProvider, SandboxProvider
-from .sessions import (
-    ModeId,
-    SessionInfo,
-    SessionManager,
-    TEMPLATES,
-    TemplateId,
-)
+from .sessions import ModeId, SessionInfo, SessionManager, TEMPLATES, TemplateId
 from .sessions.templates import coerce_template_id
 from .skills import SkillRegistry
 from .tool_host import (
-    BashToolProvider,
-    BuiltinToolProvider,
-    FileToolProvider,
-    ForkRequest,
-    ForkToolProvider,
-    SearchToolProvider,
-    SkillToolProvider,
-    ToolRegistry,
+    BashToolProvider, BuiltinToolProvider, FileToolProvider, ForkRequest, ForkToolProvider,
+    SearchToolProvider, SkillToolProvider, ToolRegistry,
 )
 from .tracing import create_tracing_provider
 
@@ -81,10 +63,11 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
 
     def __init__(
         self,
-        skills_path: Path,
+        skill_source_paths: Sequence[Path],
         workspace_path: Path,
         config: EngineConfig,
         *,
+        download_cache_path: Path | None = None,
         event_handler: EventHandler | None = None,
         prompt_builder: PromptBuilder | None = None,
         tool_approval: ToolApproval | None = None,
@@ -96,18 +79,21 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
         memory_store: MemoryStore | None = None,
         chat_orchestrator: ChatOrchestrator | None = None,
     ) -> None:
-        self._skills_path = Path(skills_path).resolve()
+        if isinstance(skill_source_paths, (str, Path)):
+            skill_source_paths = [skill_source_paths]
+        self._skill_source_paths = tuple(Path(path).resolve() for path in skill_source_paths)
+        self._download_cache_path = (
+            Path(download_cache_path).resolve() if download_cache_path is not None else None
+        )
         self._workspace = Path(workspace_path).resolve()
         self._config = config
         self._event_handler = event_handler
-        self._skills_path.mkdir(parents=True, exist_ok=True)
         self._workspace.mkdir(parents=True, exist_ok=True)
 
         profile = config.create_profile()
         self._profile = profile
         self._session_manager = session_manager or SessionManager(
-            self._workspace,
-            default_model=profile.model,
+            self._workspace, default_model=profile.model
         )
         cleanup_orphan_archive_tmp_dirs(self._session_manager.workspace)
         self._llm = llm_client or OpenAICompatLLMClient(profile)
@@ -115,7 +101,15 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
         if tracing_provider is not None:
             self._llm = TracingLLMClient(self._llm, tracing_provider)
         self._tracing_provider = tracing_provider
-        self._skill_registry = skill_registry or SkillRegistry(self._skills_path)
+        self._skill_registry = skill_registry or SkillRegistry(
+            source_paths=self._skill_source_paths,
+            download_cache_path=self._download_cache_path,
+        )
+        self._sandbox_skills_root = prepare_sandbox_skill_mount(
+            self._workspace,
+            self._skill_source_paths,
+            self._skill_registry,
+        )
         self._execution_runtime: ExecutionRuntime = execution_runtime or SessionExecutionRuntime(
             self._workspace,
             session_dir_resolver=self._session_manager.user_workspace,
@@ -235,6 +229,8 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
         history = self._session_manager.history_store(session_id)
         try:
             sync_builtin_skills(user_workspace)
+            synced_from_sources = sync_session_skills(user_workspace, self._skill_registry)
+            write_session_skill_sources_manifest(self._session_manager.skill_root(session_id), synced_from_sources)
             if template.init_session is not None:
                 template.init_session(user_workspace)
             self._sync_template_skills(user_workspace, template.skill_ids)
@@ -301,11 +297,7 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
         )
 
     def delete_session(self, session_id: str) -> bool:
-        """同步删除 session，并执行完整的 runtime/sandbox 清理。
-
-        在同步上下文中直接运行异步清理链路；在已有事件循环中要求调用方改用
-        ``delete_session_async()``，避免保留一条语义不完整的旧路径。
-        """
+        """同步删除 session；已有事件循环时要求调用方改用 ``delete_session_async()``。"""
         try:
             asyncio.get_running_loop()
         except RuntimeError:
@@ -330,12 +322,7 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
         self._session_event_handlers.pop(session_id, None)
 
     def _rollback_session(self, session_id: str) -> None:
-        """Best-effort session cleanup for create_session rollback.
-
-        Works in both sync and async contexts: uses the sync drop_session path
-        (background stop + fire-and-forget sandbox cleanup) so it never raises
-        RuntimeError under a running event loop.
-        """
+        """Best-effort cleanup for create_session rollback in sync or async contexts."""
         self._cleanup_session_state(session_id)
         self._execution_runtime.drop_session(session_id)
         self._session_manager.delete_session(session_id)
@@ -812,7 +799,7 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
         return DockerSandboxProvider(
             root or self._workspace,
             bg_logs_dir=self._session_manager.bg_logs_dir(session_id) if session_id else None,
-            skills_root=self._skills_path,
+            skills_root=self._sandbox_skills_root,
             image=self._config.sandbox_image,
             event_handler=self._event_handler,
             session_id=session_id,

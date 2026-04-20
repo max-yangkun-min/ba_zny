@@ -9,11 +9,21 @@ from pathlib import Path
 from typing import Any
 
 from blade_agent.host import Engine, EngineConfig
+from blade_agent.host.skills.source_paths import resolve_skill_source_paths
 
 from .app import AgentApp
 from .event_bridge import TextualEventBridge
 from .event_logger import EventFileLogger, MultiEventHandler
 from .stdout_display import StdoutDisplay
+
+
+def _find_repo_root() -> Path:
+    current = Path(__file__).resolve().parent
+    while current != current.parent:
+        if (current / ".git").exists():
+            return current
+        current = current.parent
+    return Path.cwd().resolve()
 
 
 async def _run_once(
@@ -50,7 +60,7 @@ def main() -> None:
 
     parser = argparse.ArgumentParser(description="Agent CLI")
     parser.add_argument("--workspace", default="./workspace", help="Workspace directory")
-    parser.add_argument("--skills", default="./agent_env/skills", help="Skills directory")
+    parser.add_argument("--skills", default=None, help="Skills directory")
     parser.add_argument(
         "--model",
         default=None,
@@ -92,6 +102,14 @@ def main() -> None:
         )
 
     config = EngineConfig(**{"model": args.model} if args.model else {})
+    skill_config = resolve_skill_source_paths(
+        cli_paths=[Path(args.skills)] if args.skills else (),
+        env_multi=os.environ.get("BLADE_SKILL_PATHS"),
+        env_single=os.environ.get("SKILLS_PATH"),
+        env_download_cache=os.environ.get("BLADE_SKILL_DOWNLOAD_CACHE"),
+        default_relative=Path("agent_env/skills"),
+        repo_root=_find_repo_root(),
+    )
 
     if args.prompt:
         display = StdoutDisplay(verbose=verbose)
@@ -100,18 +118,20 @@ def main() -> None:
         else:
             handler = display
         engine = Engine(
-            skills_path=Path(args.skills),
+            skill_source_paths=skill_config.source_paths,
             workspace_path=Path(args.workspace),
             config=config,
+            download_cache_path=skill_config.download_cache_path,
             event_handler=handler,
         )
         asyncio.run(_run_once(engine, args.prompt, display=display))
         return
 
     engine = Engine(
-        skills_path=Path(args.skills),
+        skill_source_paths=skill_config.source_paths,
         workspace_path=Path(args.workspace),
         config=config,
+        download_cache_path=skill_config.download_cache_path,
     )
     app = AgentApp(engine=engine, verbose=verbose)
     event_bridge = TextualEventBridge(app)

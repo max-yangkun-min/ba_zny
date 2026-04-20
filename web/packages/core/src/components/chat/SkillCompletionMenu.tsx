@@ -61,38 +61,88 @@ export const SkillCompletionMenu = forwardRef<SkillCompletionMenuRef, SkillCompl
       [handleSelect, items, selectedIndex],
     )
 
+    const commandItems = items.filter((item) => item.type === "command")
+    const skillItems = items.filter((item) => item.type === "skill")
+
     return (
       <div className="max-h-64 overflow-y-auto rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 shadow-lg">
         {items.length === 0 ? (
           <div className="px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">
-            没有匹配的技能
+            没有匹配的命令或技能
           </div>
         ) : (
-          items.map((item, index) => (
-            <button
-              key={item.skillId}
-              ref={(element) => {
-                if (element && index === selectedIndex) {
-                  element.scrollIntoView({ block: "nearest" })
-                }
-              }}
-              type="button"
-              onMouseDown={(event) => {
-                event.preventDefault()
-                handleSelect(item)
-              }}
-              className={`flex w-full flex-col gap-0.5 px-3 py-1.5 text-left transition-colors ${
-                index === selectedIndex
-                  ? "bg-[hsl(var(--accent))] text-[hsl(var(--accent-foreground))]"
-                  : "text-[hsl(var(--popover-foreground))] hover:bg-[hsl(var(--accent))]"
-              }`}
-            >
-              <span className="text-sm font-medium">{item.skillId}</span>
-              <span className="text-xs text-[hsl(var(--muted-foreground))]">
-                {item.description}
-              </span>
-            </button>
-          ))
+          <div>
+            {commandItems.length > 0 ? (
+              <div className="px-2 pb-1 pt-1">
+                <div className="px-1 pb-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-[hsl(var(--muted-foreground))]">
+                  命令
+                </div>
+                {commandItems.map((item, index) => (
+                  <button
+                    key={item.id}
+                    ref={(element) => {
+                      if (element && index === selectedIndex) {
+                        element.scrollIntoView({ block: "nearest" })
+                      }
+                    }}
+                    type="button"
+                    onMouseDown={(event) => {
+                      event.preventDefault()
+                      handleSelect(item)
+                    }}
+                    className={`flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors ${
+                      index === selectedIndex
+                        ? "bg-[hsl(var(--accent))] text-[hsl(var(--accent-foreground))]"
+                        : "text-[hsl(var(--popover-foreground))] hover:bg-[hsl(var(--accent))]"
+                    }`}
+                  >
+                    <span className="pt-0.5 text-sm">↻</span>
+                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <span className="text-sm font-medium">{item.label}</span>
+                      <span className="text-xs text-[hsl(var(--muted-foreground))]">
+                        {item.description}
+                      </span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            {skillItems.length > 0 ? (
+              <div className="px-2 pb-1 pt-1">
+                <div className="px-1 pb-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-[hsl(var(--muted-foreground))]">
+                  技能
+                </div>
+                {skillItems.map((item, skillIndex) => {
+                  const index = commandItems.length + skillIndex
+                  return (
+                    <button
+                      key={item.skillId}
+                      ref={(element) => {
+                        if (element && index === selectedIndex) {
+                          element.scrollIntoView({ block: "nearest" })
+                        }
+                      }}
+                      type="button"
+                      onMouseDown={(event) => {
+                        event.preventDefault()
+                        handleSelect(item)
+                      }}
+                      className={`flex w-full flex-col gap-0.5 rounded-lg px-2 py-1.5 text-left transition-colors ${
+                        index === selectedIndex
+                          ? "bg-[hsl(var(--accent))] text-[hsl(var(--accent-foreground))]"
+                          : "text-[hsl(var(--popover-foreground))] hover:bg-[hsl(var(--accent))]"
+                      }`}
+                    >
+                      <span className="text-sm font-medium">{item.skillId}</span>
+                      <span className="text-xs text-[hsl(var(--muted-foreground))]">
+                        {item.description}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+            ) : null}
+          </div>
         )}
       </div>
     )

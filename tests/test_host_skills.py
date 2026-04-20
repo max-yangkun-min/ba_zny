@@ -5,7 +5,14 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-from blade_agent.host.skills import SkillRegistry, canonical_to_disk, get_skill_metadata_with_resources
+import pytest
+
+from blade_agent.host.skills import (
+    SkillPathConflictError,
+    SkillRegistry,
+    canonical_to_disk,
+    get_skill_metadata_with_resources,
+)
 
 
 def _write_skill_doc(skills_dir: Path, dir_name: str, title: str, description: str) -> None:
@@ -125,3 +132,38 @@ def test_get_session_skills_prefers_skill_id_file(tmp_path: Path) -> None:
 
     assert [item.skill_id for item in session_skills] == ["custom/demo"]
     assert session_skills[0].display_name == "友好展示名"
+
+
+def test_skill_registry_merges_multiple_source_roots(tmp_path: Path) -> None:
+    source_a = tmp_path / "skills-a"
+    source_b = tmp_path / "skills-b"
+    _write_skill_doc(source_a, "finance____ops", "finance/ops", "财务流程")
+    _write_skill_doc(source_b, "legal____review", "legal/review", "法务流程")
+
+    registry = SkillRegistry([source_a, source_b], registry_url="")
+
+    assert registry.names() == ["finance/ops", "legal/review"]
+    metas = {meta.skill_id: meta for meta in registry.all_unique()}
+    assert metas["finance/ops"].source_root == source_a.resolve()
+    assert metas["finance/ops"].source_dir == (source_a / "finance____ops").resolve()
+    assert metas["legal/review"].source_root == source_b.resolve()
+    assert metas["legal/review"].source_dir == (source_b / "legal____review").resolve()
+
+
+def test_skill_registry_raises_on_cross_root_alias_conflict(tmp_path: Path) -> None:
+    source_a = tmp_path / "skills-a"
+    source_b = tmp_path / "skills-b"
+    _write_skill_doc(source_a, "finance____ops", "finance/ops", "财务流程")
+    _write_skill_doc(source_b, "other____ops", "finance/ops", "重复 skill_id")
+
+    with pytest.raises(SkillPathConflictError, match="finance/ops"):
+        SkillRegistry([source_a, source_b], registry_url="")
+
+
+def test_skill_registry_raises_on_same_root_alias_conflict(tmp_path: Path) -> None:
+    source_root = tmp_path / "skills"
+    _write_skill_doc(source_root, "alpha", "共享显示名", "A")
+    _write_skill_doc(source_root, "beta", "共享显示名", "B")
+
+    with pytest.raises(SkillPathConflictError, match="共享显示名"):
+        SkillRegistry(source_root, registry_url="")

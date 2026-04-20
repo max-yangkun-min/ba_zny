@@ -6,11 +6,33 @@ export interface SkillMentionAttrs {
   description: string
 }
 
-export interface SkillSuggestionItem {
+export interface SkillOnlySuggestionItem {
   skillId: string
   description: string
   local?: boolean
 }
+
+export interface SkillCommandSuggestionItem {
+  type: "command"
+  id: string
+  label: string
+  description: string
+}
+
+export interface SkillSuggestionSkillItem extends SkillOnlySuggestionItem {
+  type: "skill"
+}
+
+export type SkillSuggestionItem = SkillSuggestionSkillItem | SkillCommandSuggestionItem
+
+export const COMMANDS: SkillCommandSuggestionItem[] = [
+  {
+    type: "command",
+    id: "resync",
+    label: "同步技能",
+    description: "从配置的技能目录拉取最新内容",
+  },
+]
 
 export const skillMentionSuggestionKey = new PluginKey("skillMentionSuggestion")
 

@@ -13,13 +13,14 @@ def _make_engine(tmp_path: Path) -> Engine:
     skills_path.mkdir()
     workspace = tmp_path / "workspace"
     return Engine(
-        skills_path=skills_path,
+        skill_source_paths=[skills_path],
         workspace_path=workspace,
         config=EngineConfig(
             model="test-model",
             api_key="test-key",
             base_url="http://example.com",
         ),
+        download_cache_path=skills_path,
     )
 
 

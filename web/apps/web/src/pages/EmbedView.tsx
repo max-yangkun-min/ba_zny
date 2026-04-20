@@ -1,6 +1,7 @@
 import { useSessionStore } from "@agent/core"
 import { ChatView } from "@agent/core/chat"
 import { useEffect, useState } from "react"
+import { useResyncSessionSkills } from "../components/session/useResyncSessionSkills"
 
 /**
  * Minimal embed view: chat-only, no session management UI.
@@ -8,6 +9,7 @@ import { useEffect, useState } from "react"
  */
 export function EmbedView({ sessionId: initialSessionId }: { sessionId: string | null }) {
   const [sessionId, setSessionId] = useState(initialSessionId)
+  const { isResyncing, resync } = useResyncSessionSkills(sessionId)
 
   useEffect(() => {
     if (sessionId) {
@@ -21,7 +23,16 @@ export function EmbedView({ sessionId: initialSessionId }: { sessionId: string |
 
   return (
     <div className="flex h-screen flex-col">
-      <ChatView sessionId={sessionId} />
+      <ChatView
+        sessionId={sessionId}
+        onResyncSkills={() => void resync()}
+        isResyncingSkills={isResyncing}
+        onCommand={(commandId) => {
+          if (commandId === "resync") {
+            void resync()
+          }
+        }}
+      />
     </div>
   )
 }

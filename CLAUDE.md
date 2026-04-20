@@ -21,9 +21,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 # Python 依赖安装 (UV workspace, Python 3.12+)
 uv sync
 
-# TUI 交互模式（通过远程 Skill Registry 获取技能）
+# TUI 交互模式（`--skills` 可选；未传时按 `.env` 的 `BLADE_SKILL_PATHS` / `SKILLS_PATH` / 默认 `agent_env/skills` 解析）
 python -m blade_agent.tui --workspace ./workspace
-# TUI 交互模式（加载本地技能目录）
+# TUI 交互模式（可选：显式追加一个本地技能目录）
 python -m blade_agent.tui --workspace ./workspace --skills ./agent_env/skills
 # 单次 prompt 模式
 python -m blade_agent.tui --prompt "your prompt here"
@@ -101,6 +101,7 @@ web  (React 19 + Vite, pnpm monorepo)
 
 - Python namespace packages: `core/src/blade_agent/core/`, `host/src/blade_agent/host/`, `tui/src/blade_agent/tui/`, `server/src/blade_agent/server/` -- `blade_agent/` 下无 `__init__.py`
 - `.env` 从项目根目录加载 (config.py 向上遍历至 `.git` 所在目录)
+- `skill_source_paths` 是统一的多技能源模型；运行环境通过 `.env` 的 `BLADE_SKILL_PATHS` 注入多个技能源目录（多个路径以 `os.pathsep` 分隔）；新 Session 会自动快照到 `skill_root`；运行期用 resync 刷新
 - Hatchling 作为 Python build backend
 - Web 端: Biome (line width 100, double quotes, no semicolons), Vite dev server 代理后端
 - `SessionTemplate` ID 和 `ModeSpec` ID 使用 `StrEnum`

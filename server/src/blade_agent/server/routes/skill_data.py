@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from blade_agent.host.skills.registry_url import normalized_registry_url, registry_enabled
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.deps import get_current_auth, get_current_user_id, get_engine
 
@@ -136,7 +137,11 @@ def skill_add_resource(
     body: SkillAddResourceRequest,
     user_id: str = Depends(get_current_user_id),
 ) -> dict:
-    from blade_agent.host.skills import SKILL_REGISTRY_URL, add_skill_resource
+    from blade_agent.host.skills import add_skill_resource
+
+    registry_url = normalized_registry_url()
+    if not registry_enabled(registry_url):
+        raise HTTPException(503, "skill registry disabled")
 
     engine = get_engine()
     _get_owned_session(engine, session_id, user_id)
@@ -151,7 +156,7 @@ def skill_add_resource(
             skill_data_dir,
             body.model_dump(),
             skill_registry=engine.skill_registry,
-            registry_url=SKILL_REGISTRY_URL,
+            registry_url=registry_url,
             sandbox_path=sandbox,
         )
         if result["success"]:
@@ -414,7 +419,11 @@ async def skill_publish(
 
     import httpx
 
-    from blade_agent.host.skills import SKILL_REGISTRY_URL, parse_skill_markdown
+    from blade_agent.host.skills import parse_skill_markdown
+
+    registry_url = normalized_registry_url()
+    if not registry_enabled(registry_url):
+        raise HTTPException(503, "skill registry disabled")
 
     engine = get_engine()
     _get_owned_session(engine, session_id, auth_user.user_id)
@@ -449,7 +458,7 @@ async def skill_publish(
     buf.seek(0)
 
     upload_url = (
-        f"{SKILL_REGISTRY_URL.rstrip('/')}/api/skills"
+        f"{registry_url}/api/skills"
         f"/{body.org}/{skill_name}/versions/{body.version}"
     )
     request_headers = _build_registry_auth_headers(auth_user)

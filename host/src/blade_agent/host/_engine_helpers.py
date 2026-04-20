@@ -7,6 +7,7 @@ import re
 import shutil
 import string
 import uuid
+import json
 import logging
 import asyncio
 from datetime import datetime, timezone
@@ -78,6 +79,96 @@ def sync_builtin_skills(user_workspace: Path) -> None:
             if dest.exists():
                 shutil.rmtree(dest)
             shutil.copytree(entry, dest)
+
+
+def sync_session_skills(user_workspace: Path, registry: Any) -> list[str]:
+    """Copy registered skill sources into the session skill directory."""
+    target_dir = user_workspace / ".agent" / "skills"
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    written: list[str] = []
+    copied_src: set[Path] = set()
+    for meta in registry.all_unique():
+        src_dir = getattr(meta, "source_dir", None)
+        if src_dir is None:
+            continue
+        src = Path(src_dir).resolve()
+        if not src.is_dir() or src in copied_src:
+            continue
+        dest = target_dir / meta.dir_name
+        if dest.exists():
+            shutil.rmtree(dest)
+        shutil.copytree(src, dest)
+        written.append(meta.dir_name)
+        copied_src.add(src)
+    return written
+
+
+def write_session_skill_sources_manifest(skill_root: Path, synced_from_sources: list[str]) -> None:
+    manifest = {
+        "version": 1,
+        "synced_from_sources": synced_from_sources,
+        "last_sync": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace(
+            "+00:00", "Z"
+        ),
+    }
+    (skill_root / ".sources.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
+def read_session_skill_sources_manifest(skill_root: Path) -> set[str]:
+    manifest_path = skill_root / ".sources.json"
+    if not manifest_path.is_file():
+        return set()
+    try:
+        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        logger.warning("failed to read session skill manifest: %s", manifest_path, exc_info=True)
+        return set()
+
+    entries = payload.get("synced_from_sources")
+    if not isinstance(entries, list):
+        return set()
+    return {
+        item.strip()
+        for item in entries
+        if isinstance(item, str) and item.strip()
+    }
+
+
+def prepare_sandbox_skill_mount(
+    workspace_root: Path,
+    skill_source_paths: tuple[Path, ...],
+    registry: Any,
+) -> Path | None:
+    if not skill_source_paths:
+        return None
+    if len(skill_source_paths) == 1:
+        return skill_source_paths[0]
+
+    mount_root = workspace_root / ".sandbox-skill-sources"
+    if mount_root.exists():
+        shutil.rmtree(mount_root)
+    mount_root.mkdir(parents=True, exist_ok=True)
+    copied_src: set[Path] = set()
+    for meta in registry.all_unique():
+        src_dir = getattr(meta, "source_dir", None)
+        if src_dir is None:
+            continue
+        src = Path(src_dir).resolve()
+        if src in copied_src:
+            continue
+        dest = mount_root / meta.dir_name
+        if dest.exists():
+            continue
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        # Always copy: Docker sandbox only mounts mount_root, so absolute
+        # symlinks to host paths become dangling inside the container.
+        shutil.copytree(src, dest)
+        copied_src.add(src)
+    return mount_root
 
 
 def short_session_id() -> str:
@@ -336,6 +427,96 @@ class EngineHelperMixin:
             "tokens_used": estimate_tokens(messages, history_entries=history_entries),
             "context_window": context_window,
             "compaction_ratio": self._config.compaction_ratio,
+        }
+
+    def resync_session_skills(self, session_id: str) -> dict[str, int]:
+        self._get_existing_modern_session(session_id)
+        skill_root = self._session_manager.skill_root(session_id)
+        skill_root.parent.mkdir(parents=True, exist_ok=True)
+
+        synced_from_sources = read_session_skill_sources_manifest(skill_root)
+        preserved_dirs: list[Path] = []
+        removed = 0
+        if skill_root.is_dir():
+            for entry in sorted(skill_root.iterdir(), key=lambda item: item.name):
+                if entry.name == ".sources.json" or not entry.is_dir():
+                    continue
+                if entry.name in synced_from_sources:
+                    removed += 1
+                else:
+                    preserved_dirs.append(entry)
+
+        if not self._skill_source_paths:
+            return {
+                "copied": 0,
+                "removed": 0,
+                "preserved": len(preserved_dirs),
+            }
+
+        copied_dirs: list[tuple[Path, str]] = []
+        copied_src: set[Path] = set()
+        for meta in self._skill_registry.all_unique():
+            src_dir = getattr(meta, "source_dir", None)
+            if src_dir is None:
+                continue
+            src = Path(src_dir).resolve()
+            if not src.is_dir() or src in copied_src:
+                continue
+            copied_dirs.append((src, meta.dir_name))
+            copied_src.add(src)
+
+        if not copied_dirs and not preserved_dirs and not removed:
+            return {"copied": 0, "removed": 0, "preserved": 0}
+
+        temp_root = skill_root.with_name(f"{skill_root.name}.new")
+        backup_root = skill_root.with_name(f"{skill_root.name}.old")
+        if temp_root.exists():
+            shutil.rmtree(temp_root, ignore_errors=True)
+        if backup_root.exists():
+            shutil.rmtree(backup_root, ignore_errors=True)
+
+        temp_root.mkdir(parents=True, exist_ok=False)
+        try:
+            for preserved_dir in preserved_dirs:
+                shutil.copytree(preserved_dir, temp_root / preserved_dir.name)
+            synced_dir_names: list[str] = []
+            for src_dir, dir_name in copied_dirs:
+                shutil.copytree(src_dir, temp_root / dir_name)
+                synced_dir_names.append(dir_name)
+            write_session_skill_sources_manifest(temp_root, synced_dir_names)
+        except Exception:
+            shutil.rmtree(temp_root, ignore_errors=True)
+            raise
+
+        backup_created = False
+        try:
+            if skill_root.exists():
+                skill_root.rename(backup_root)
+                backup_created = True
+            temp_root.rename(skill_root)
+        except Exception:
+            if temp_root.exists():
+                shutil.rmtree(temp_root, ignore_errors=True)
+            if backup_created and backup_root.exists() and not skill_root.exists():
+                try:
+                    backup_root.rename(skill_root)
+                except Exception:
+                    logger.exception(
+                        "failed to restore skill root after resync rollback: %s",
+                        skill_root,
+                    )
+            raise
+
+        if backup_root.exists():
+            try:
+                shutil.rmtree(backup_root)
+            except Exception:
+                logger.warning("failed to remove resync backup directory: %s", backup_root)
+
+        return {
+            "copied": len(copied_dirs),
+            "removed": removed,
+            "preserved": len(preserved_dirs),
         }
 
     def _queue_post_chat_tasks(

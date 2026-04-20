@@ -255,6 +255,7 @@ export function HomeInput({ onSend, value, onValueChange, isAppDevMode = false, 
             try {
               const results = await skillsApi.searchSkills(query, 10)
               return results.map((item) => ({
+                type: "skill" as const,
                 skillId: item.skill_id,
                 description: item.description,
                 local: item.local,
@@ -265,6 +266,9 @@ export function HomeInput({ onSend, value, onValueChange, isAppDevMode = false, 
           },
           command: ({ editor: suggestionEditor, props, range }) => {
             const item = props as unknown as SkillSuggestionItem
+            if (item.type !== "skill") {
+              return
+            }
             suggestionEditor
               .chain()
               .focus()

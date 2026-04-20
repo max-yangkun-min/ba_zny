@@ -80,6 +80,12 @@ function invalidateSkillStats(sessionId: string) {
   void queryClient.invalidateQueries({ queryKey: ["skill-stats", sessionId] })
 }
 
+function invalidateSessionSkills(sessionId: string) {
+  const queryClient = (globalThis as { __agentQueryClient?: QueryClientLike }).__agentQueryClient
+  if (!queryClient) return
+  void queryClient.invalidateQueries({ queryKey: ["session-skills", sessionId] })
+}
+
 function invalidateContextStats(sessionId: string) {
   const queryClient = (globalThis as { __agentQueryClient?: QueryClientLike }).__agentQueryClient
   if (!queryClient) return
@@ -431,6 +437,7 @@ class AgentSocket {
       const sessionId = this._resolveSessionId(data)
       if (!sessionId) return
       invalidateSkillStats(sessionId)
+      invalidateSessionSkills(sessionId)
     })
     s.on("artifact:updated", (data: ArtifactEvent) => {
       const sessionId = this._resolveSessionId(data)

@@ -21,6 +21,7 @@ from .loader import ToolDef, ToolLoader
 from .mcp import McpClient, McpRegistry
 from .registry import (
     SkillMeta,
+    SkillPathConflictError,
     SkillRegistry,
     SKILL_REGISTRY_URL,
     _extract_skill_meta_from_content,
@@ -49,6 +50,7 @@ __all__ = [
     "SKILL_ID_FILENAME",
     "SKILL_REGISTRY_URL",
     "SkillMeta",
+    "SkillPathConflictError",
     "SkillRegistry",
     "should_auto_search",
     "ToolDef",

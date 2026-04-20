@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 from dataclasses import replace
 from pathlib import Path
@@ -12,19 +13,66 @@ from blade_agent.host.sessions import SessionIndex, TemplateId
 from blade_agent.host.sessions.templates import coerce_template_id, template_prefix_from_legacy
 
 
+def _write_skill_doc(skills_dir: Path, dir_name: str, title: str, description: str) -> None:
+    skill_dir = skills_dir / dir_name
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    (skill_dir / "SKILL.md").write_text(
+        f"---\nname: {title}\ndescription: {description}\n---\nbody\n",
+        encoding="utf-8",
+    )
+
+
 def _make_engine(tmp_path: Path) -> Engine:
     skills_path = tmp_path / "skills"
     skills_path.mkdir()
     workspace = tmp_path / "workspace"
     return Engine(
-        skills_path=skills_path,
+        skill_source_paths=[skills_path],
         workspace_path=workspace,
         config=EngineConfig(
             model="test-model",
             api_key="test-key",
             base_url="http://example.com",
         ),
+        download_cache_path=skills_path,
     )
+
+
+def test_engine_create_session_syncs_registered_skill_sources_and_manifest(tmp_path: Path) -> None:
+    source_a = tmp_path / "skills-a"
+    source_b = tmp_path / "skills-b"
+    source_a.mkdir()
+    source_b.mkdir()
+    _write_skill_doc(source_a, "finance____close-books", "finance/close-books", "关账流程")
+    _write_skill_doc(source_b, "legal____review", "legal/review", "法务审阅")
+    (source_b / "ignored").mkdir(parents=True, exist_ok=True)
+    (source_b / "ignored" / "README.md").write_text("no frontmatter", encoding="utf-8")
+
+    engine = Engine(
+        skill_source_paths=[source_a, source_b],
+        workspace_path=tmp_path / "workspace",
+        config=EngineConfig(
+            model="test-model",
+            api_key="test-key",
+            base_url="http://example.com",
+        ),
+        download_cache_path=source_a,
+    )
+
+    session_id = engine.create_session("demo")
+    skill_root = engine.session_manager.skill_root(session_id)
+
+    assert (skill_root / "finance____close-books" / "SKILL.md").is_file()
+    assert (skill_root / "legal____review" / "SKILL.md").is_file()
+    assert not (skill_root / "ignored").exists()
+
+    manifest = json.loads((skill_root / ".sources.json").read_text(encoding="utf-8"))
+    assert manifest["version"] == 1
+    assert manifest["synced_from_sources"] == [
+        "finance____close-books",
+        "legal____review",
+    ]
+    assert manifest["last_sync"].endswith("Z")
 
 
 def test_session_index_migrates_entry_type_column(tmp_path: Path):

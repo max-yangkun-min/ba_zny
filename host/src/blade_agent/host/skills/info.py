@@ -14,6 +14,7 @@ import httpx
 import yaml
 
 from .loader import _extract_schema, load_langchain_tools
+from .registry_url import normalized_registry_url, registry_enabled
 
 if TYPE_CHECKING:
     from .registry import SkillRegistry
@@ -414,10 +415,8 @@ def _fetch_resource_detail(
     """Fetch full resource detail (with plaintext config) from skill_registry."""
     if not resource_id:
         return None
-    from .registry import SKILL_REGISTRY_URL
-
-    url = registry_url or SKILL_REGISTRY_URL
-    if not url:
+    url = normalized_registry_url(registry_url)
+    if not registry_enabled(url):
         return None
     try:
         resp = httpx.get(f"{url.rstrip('/')}/api/resources/{resource_id}", timeout=10)

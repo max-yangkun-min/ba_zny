@@ -49,7 +49,9 @@ import {
   fileMentionSuggestionKey,
 } from "./extensions/file-mention"
 import {
+  COMMANDS,
   SkillMention,
+  type SkillSuggestionSkillItem,
   type SkillSuggestionItem,
   skillMentionSuggestionKey,
 } from "./extensions/skill-mention"
@@ -70,6 +72,7 @@ interface Props {
    * whatever the global activeSessionId is at that moment.
    */
   ensureSession?: (draftText: string) => Promise<string>
+  onCommand?: (commandId: string) => void | Promise<void>
 }
 
 interface EditorJSON {
@@ -337,7 +340,7 @@ function scanLeadingSkillMention(
 async function getSkillSuggestionItems(
   sessionId: string | null,
   query: string,
-): Promise<SkillSuggestionItem[]> {
+): Promise<SkillSuggestionSkillItem[]> {
   const loadSessionSkills = async () => {
     if (!sessionId) {
       return []
@@ -352,6 +355,7 @@ async function getSkillSuggestionItems(
   if (!query) {
     const source = await loadSessionSkills()
     return source.map((s) => ({
+      type: "skill" as const,
       skillId: s.skill_id,
       description: s.description,
       local: s.local,
@@ -367,6 +371,7 @@ async function getSkillSuggestionItems(
         s.description.toLowerCase().includes(q),
     )
     .map((s) => ({
+      type: "skill" as const,
       skillId: s.skill_id,
       description: s.description,
       local: s.local,
@@ -378,6 +383,7 @@ async function getSkillSuggestionItems(
     const dedupedRemote = remoteResults
       .filter((r) => !seen.has(r.skill_id))
       .map((r) => ({
+        type: "skill" as const,
         skillId: r.skill_id,
         description: r.description,
         local: r.local,
@@ -422,6 +428,7 @@ export function ChatInput({
   renderAttachments,
   onBeforeSend,
   ensureSession,
+  onCommand,
 }: Props) {
   const [input, setInput] = useState("")
   const [composerAttachments, setComposerAttachments] = useState<ComposerAttachment[]>([])
@@ -453,7 +460,25 @@ export function ChatInput({
   const connectionStatus = useConnectionStore((state) => state.status)
   const inputHistory = useInputHistory(activeSessionId)
   const getSessionId = useEffectEvent(() => activeSessionId)
+  const handleSlashCommand = useEffectEvent((commandId: string) => onCommand?.(commandId))
   const [localImageUrls, setLocalImageUrls] = useState<Record<string, string>>({})
+
+  const getMentionSuggestionItems = useEffectEvent(
+    async (query: string): Promise<SkillSuggestionItem[]> => {
+      const normalizedQuery = query.trim().toLowerCase()
+      const commandItems = COMMANDS.filter((item) => {
+        if (!normalizedQuery) {
+          return true
+        }
+        return (
+          item.id.toLowerCase().startsWith(normalizedQuery) ||
+          item.label.toLowerCase().startsWith(normalizedQuery)
+        )
+      })
+      const skillItems = await getSkillSuggestionItems(getSessionId(), query)
+      return [...commandItems, ...skillItems]
+    },
+  )
 
   const appendFiles = async (files: FileList | File[]) => {
     const nextFiles = Array.from(files).filter((file) => file.size <= FILE_SIZE_LIMIT_BYTES)
@@ -606,9 +631,14 @@ export function ChatInput({
         suggestion: {
           char: "/",
           pluginKey: skillMentionSuggestionKey,
-          items: async ({ query }) => getSkillSuggestionItems(getSessionId(), query),
+          items: ({ query }) => getMentionSuggestionItems(query),
           command: ({ editor: suggestionEditor, props, range }) => {
             const item = props as unknown as SkillSuggestionItem
+            if (item.type === "command") {
+              suggestionEditor.chain().focus().deleteRange(range).run()
+              void handleSlashCommand(item.id)
+              return
+            }
             suggestionEditor
               .chain()
               .focus()

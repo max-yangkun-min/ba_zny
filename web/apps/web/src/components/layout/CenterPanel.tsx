@@ -3,6 +3,7 @@ import { ChatView } from "@agent/core/chat"
 import { Loader2, MessageSquare, Scissors } from "lucide-react"
 import type { ReactNode } from "react"
 import { toast } from "sonner"
+import { useResyncSessionSkills } from "../session/useResyncSessionSkills"
 
 interface CenterPanelProps {
   renderAttachments?: () => ReactNode
@@ -21,6 +22,7 @@ export function CenterPanel({
   const isStreaming = useChatStore((s) =>
     activeSessionId ? (s.isStreaming[activeSessionId] ?? false) : false,
   )
+  const { isResyncing, resync } = useResyncSessionSkills(activeSessionId)
 
   if (!activeSessionId) {
     return (
@@ -83,6 +85,13 @@ export function CenterPanel({
         sessionId={activeSessionId}
         renderAttachments={renderAttachments}
         onBeforeSend={onBeforeSend}
+        onResyncSkills={() => void resync()}
+        isResyncingSkills={isResyncing}
+        onCommand={(commandId) => {
+          if (commandId === "resync") {
+            void resync()
+          }
+        }}
       />
     </div>
   )

@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
 from blade_agent.host.sessions import LegacySessionLayoutError
+from blade_agent.host.skills.source_paths import resolve_skill_source_paths
 from blade_agent.host.tool_host._document_reader_config import describe_document_reader_config
 
 from .auth import JWT_SECRET, validate_casdoor_configuration
@@ -165,16 +166,19 @@ def create_app(
             os.environ.get("WORKSPACE_PATH"),
             default_relative="workspace",
         )
-    if skills_path is None:
-        skills_path = _resolve_repo_relative_path(
-            os.environ.get("SKILLS_PATH"),
-            default_relative="agent_env/skills",
-        )
+    skill_config = resolve_skill_source_paths(
+        cli_paths=[skills_path] if skills_path is not None else (),
+        env_multi=os.environ.get("BLADE_SKILL_PATHS"),
+        env_single=os.environ.get("SKILLS_PATH"),
+        env_download_cache=os.environ.get("BLADE_SKILL_DOWNLOAD_CACHE"),
+        default_relative=Path("agent_env/skills"),
+        repo_root=_resolve_repo_root(),
+    )
 
     validate_casdoor_configuration()
 
     # Initialize shared deps
-    init_deps(workspace, skills_path)
+    init_deps(workspace, skill_config)
 
     # Socket.IO server
     sio = socketio.AsyncServer(

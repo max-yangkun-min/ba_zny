@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import logging
-import os
 import re
 import shutil
+import warnings
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
@@ -15,10 +16,11 @@ import yaml
 
 from ..llm.config import get_ssl_verify
 from .info import read_skill_id
+from .registry_url import normalized_registry_url, registry_enabled
 
 logger = logging.getLogger(__name__)
 
-SKILL_REGISTRY_URL = os.environ.get("SKILL_REGISTRY_URL", "http://localhost:8010")
+SKILL_REGISTRY_URL = normalized_registry_url()
 _DISK_SEP = "____"
 _AUTO_SKILL_SEARCH_RESULT_LIMIT = 5
 _AUTO_SKILL_SEARCH_MIN_LENGTH = 18
@@ -82,6 +84,8 @@ class SkillMeta:
     sandbox_type: str = "default"
     agent: str = ""
     _parsed_name: str = ""
+    source_root: Path | None = None
+    source_dir: Path | None = None
 
     def aliases(self) -> tuple[str, ...]:
         seen: set[str] = set()
@@ -92,6 +96,16 @@ class SkillMeta:
             seen.add(value)
             ordered.append(value)
         return tuple(ordered)
+
+
+class SkillPathConflictError(ValueError):
+    """Raised when two different skill directories claim the same alias."""
+
+    def __init__(self, alias: str, existing_dir: Path, new_dir: Path) -> None:
+        self.alias = alias
+        self.existing_dir = existing_dir
+        self.new_dir = new_dir
+        super().__init__(f"skill alias conflict '{alias}': {existing_dir} <-> {new_dir}")
 
 
 def _parse_frontmatter(text: str) -> dict[str, str]:
@@ -207,29 +221,44 @@ class SkillRegistry:
 
     def __init__(
         self,
-        skills_path: Path | None = None,
+        source_paths: Sequence[Path] | Path = (),
         *,
+        download_cache_path: Path | None = None,
         registry_url: str | None = None,
+        skills_path: Path | None = None,
     ) -> None:
-        self._skills_path = skills_path
-        self._registry_url = registry_url if registry_url is not None else SKILL_REGISTRY_URL
+        if skills_path is not None:
+            warnings.warn(
+                "SkillRegistry(skills_path=...) is deprecated; use source_paths=[...]",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            if source_paths not in ((), []):
+                raise ValueError("source_paths and skills_path cannot be used together")
+            source_paths = (skills_path,)
+        elif isinstance(source_paths, Path):
+            source_paths = (source_paths,)
+
+        self._source_paths = tuple(Path(path).resolve() for path in source_paths)
+        self._download_cache_path = (
+            Path(download_cache_path).resolve() if download_cache_path is not None else None
+        )
+        self._registry_url = normalized_registry_url(registry_url)
         self._skills: dict[str, SkillMeta] = {}
         self._body_cache: dict[str, str] = {}
-        if skills_path:
-            self._scan(skills_path)
+        for root in self._source_paths:
+            self._scan(root)
 
     def _scan(self, root: Path) -> None:
-        def register(alias: str, meta: SkillMeta, *, conflict_label: str) -> None:
+        def register(alias: str, meta: SkillMeta) -> None:
             if not alias:
                 return
             existing = self._skills.get(alias)
-            if existing is not None and id(existing) != id(meta):
-                logger.warning(
-                    "%s conflict: '%s' from %s overwrites %s",
-                    conflict_label,
+            if existing is not None and existing.source_dir != meta.source_dir:
+                raise SkillPathConflictError(
                     alias,
-                    md_file,
-                    existing.md_path,
+                    existing.source_dir or Path(existing.md_path).parent,
+                    meta.source_dir or Path(meta.md_path).parent,
                 )
             self._skills[alias] = meta
 
@@ -264,14 +293,16 @@ class SkillRegistry:
                 sandbox_type=sandbox_type,
                 agent=agent,
                 _parsed_name=parsed_name or "",
+                source_root=root,
+                source_dir=(root / dir_name).resolve(),
             )
-            for alias, label in (
-                (skill_id, "Skill ID"),
-                (dir_name, "Skill alias"),
-                (meta.display_name, "Skill display name"),
-                (meta._parsed_name, "Skill parsed name"),
+            for alias in (
+                skill_id,
+                dir_name,
+                meta.display_name,
+                meta._parsed_name,
             ):
-                register(alias, meta, conflict_label=label)
+                register(alias, meta)
 
     @property
     def count(self) -> int:
@@ -484,7 +515,7 @@ class SkillRegistry:
         Returns: ``(query_ok, installed_count)``。query_ok=False 表示未配置
         registry、缺少 token 或远程拒绝，count 恒为 0。
         """
-        if not self._registry_url or not token:
+        if not registry_enabled(self._registry_url) or not token:
             return False, 0
         try:
             response = httpx.get(
@@ -553,6 +584,8 @@ class SkillRegistry:
                     sandbox_type=sandbox_type,
                     agent=agent,
                     _parsed_name=name or "",
+                    source_root=skills_dir.resolve(),
+                    source_dir=dir_path.resolve(),
                 )
             )
         return skills
@@ -598,7 +631,7 @@ class SkillRegistry:
 
         # Remote 搜索需要 Casdoor token 以走 installed_only 语义；没有 token 时
         # 直接跳过，避免把全局结果回给未授权用户、违反"已安装范围"契约。
-        if self._registry_url and registry_token:
+        if registry_enabled(self._registry_url) and registry_token:
             try:
                 response = httpx.get(
                     f"{self._registry_url}/api/skills/search",
@@ -652,7 +685,7 @@ class SkillRegistry:
         )
 
     def fetch_remote_content(self, remote_id: str) -> str | None:
-        if not self._registry_url:
+        if not registry_enabled(self._registry_url):
             return None
         for candidate in self._id_candidates(remote_id):
             try:
@@ -669,9 +702,15 @@ class SkillRegistry:
         logger.warning("Failed to fetch skill '%s'", remote_id)
         return None
 
-    def download_skill(self, skill_name: str, dest_dir: Path) -> SkillMeta | None:
-        if not self._registry_url:
+    def download_skill(self, skill_name: str, dest_dir: Path | None = None) -> SkillMeta | None:
+        if not registry_enabled(self._registry_url):
             return None
+        target_dir = Path(dest_dir).resolve() if dest_dir is not None else self._download_cache_path
+        if target_dir is None:
+            raise RuntimeError(
+                "no writable skill source; configure a writable BLADE_SKILL_PATHS entry "
+                "or set BLADE_SKILL_DOWNLOAD_CACHE"
+            )
         try:
             import io
             import zipfile
@@ -692,8 +731,9 @@ class SkillRegistry:
             if response is None:
                 raise RuntimeError(f"Download failed for all candidates of '{skill_name}'")
 
+            target_dir.mkdir(parents=True, exist_ok=True)
             flat_name = canonical_to_disk(skill_name)
-            extract_dir = dest_dir / f".tmp_{flat_name}"
+            extract_dir = target_dir / f".tmp_{flat_name}"
             extract_dir.mkdir(parents=True, exist_ok=True)
             with zipfile.ZipFile(io.BytesIO(response.content)) as zf:
                 for member in zf.namelist():
@@ -713,7 +753,7 @@ class SkillRegistry:
                 logger.warning("Downloaded skill '%s' has no SKILL.md/COMMAND.md", skill_name)
                 return None
 
-            canonical_dir = dest_dir / flat_name
+            canonical_dir = target_dir / flat_name
             if canonical_dir.exists():
                 shutil.rmtree(canonical_dir)
             shutil.move(str(md_path.parent), str(canonical_dir))
@@ -739,6 +779,8 @@ class SkillRegistry:
                 sandbox_type=sandbox_type,
                 agent=agent,
                 _parsed_name=parsed_name or "",
+                source_root=target_dir,
+                source_dir=canonical_dir,
             )
         except Exception as exc:
             logger.warning("Failed to download skill '%s': %s", skill_name, exc)
@@ -772,12 +814,14 @@ class SkillRegistry:
                         sandbox_type=sandbox_type,
                         agent=agent,
                         _parsed_name=parsed_name or "",
+                        source_root=dest_dir.resolve(),
+                        source_dir=dest_skill_dir.resolve(),
                     )
 
-        if self.has(skill_name) and self._skills_path:
+        if self.has(skill_name):
             meta = self.get(skill_name)
-            src_dir = self._skills_path / meta.dir_name
-            if src_dir.is_dir():
+            src_dir = meta.source_dir
+            if src_dir is not None and src_dir.is_dir():
                 dest_skill_dir = dest_dir / flat_name
                 shutil.copytree(src_dir, dest_skill_dir, dirs_exist_ok=True)
                 dest_md_path = dest_skill_dir / Path(meta.md_path).relative_to(src_dir)
@@ -790,6 +834,8 @@ class SkillRegistry:
                     sandbox_type=meta.sandbox_type,
                     agent=meta.agent,
                     _parsed_name=meta._parsed_name,
+                    source_root=dest_dir.resolve(),
+                    source_dir=dest_skill_dir.resolve(),
                 )
 
         return self.download_skill(skill_name, dest_dir)

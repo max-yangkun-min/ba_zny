@@ -173,8 +173,9 @@ def test_create_app_initializes_host_engine(tmp_path: Path, monkeypatch) -> None
 
 
 def test_create_app_resolves_default_paths_from_repo_root(monkeypatch) -> None:
-    captured: dict[str, Path] = {}
+    captured: dict[str, object] = {}
     repo_root = Path(__file__).resolve().parents[1]
+    (repo_root / "agent_env" / "skills").mkdir(parents=True, exist_ok=True)
 
     monkeypatch.chdir(repo_root / "web")
     monkeypatch.delenv("WORKSPACE_PATH", raising=False)
@@ -182,8 +183,8 @@ def test_create_app_resolves_default_paths_from_repo_root(monkeypatch) -> None:
     monkeypatch.setattr(
         app_module,
         "init_deps",
-        lambda workspace, skills_path: captured.update(
-            {"workspace": workspace, "skills_path": skills_path}
+        lambda workspace, skill_config: captured.update(
+            {"workspace": workspace, "skill_config": skill_config}
         ),
     )
 
@@ -191,4 +192,4 @@ def test_create_app_resolves_default_paths_from_repo_root(monkeypatch) -> None:
 
     assert app is not None
     assert captured["workspace"] == repo_root / "workspace"
-    assert captured["skills_path"] == repo_root / "agent_env" / "skills"
+    assert captured["skill_config"].source_paths == (repo_root / "agent_env" / "skills",)

@@ -1,4 +1,7 @@
+import { useQuery } from "@tanstack/react-query"
+import { RefreshCw } from "lucide-react"
 import { type ReactNode, useMemo } from "react"
+import { listSessionSkills } from "../../api/skills"
 import { useBackgroundTasks } from "../../hooks/use-background-tasks"
 import { useContextStats } from "../../hooks/use-context-stats"
 import { useSkillStats } from "../../hooks/use-skill-stats"
@@ -79,8 +82,21 @@ function HoverPanel({
   )
 }
 
-export function SkillStatusBar({ sessionId }: { sessionId: string }) {
+export function SkillStatusBar({
+  sessionId,
+  onResync,
+  isResyncing = false,
+}: {
+  sessionId: string
+  onResync?: () => void
+  isResyncing?: boolean
+}) {
   const { data: skillStats, error, loading } = useSkillStats(sessionId)
+  const { data: sessionSkills = [] } = useQuery({
+    queryKey: ["session-skills", sessionId],
+    queryFn: ({ signal }) => listSessionSkills(sessionId, { signal }),
+    enabled: Boolean(sessionId),
+  })
   const { data: contextStats } = useContextStats(sessionId)
   const { data: tasks } = useBackgroundTasks(sessionId)
   const tokenPressure = useTokenPressure(sessionId)
@@ -91,7 +107,7 @@ export function SkillStatusBar({ sessionId }: { sessionId: string }) {
   const runningTasks = runningTaskItems.length
   const statsReady = !loading && !error
   const skillStoreConnected = statsReady && skillStats.remote_connected
-  const loadedSkillNames = skillStats.loaded_skill_names ?? []
+  const loadedSkillNames = sessionSkills.map((skill) => skill.skill_id)
   const connectionMeta = useMemo(
     () =>
       getConnectionMeta(
@@ -219,8 +235,19 @@ export function SkillStatusBar({ sessionId }: { sessionId: string }) {
                   ) : null}
                 </div>
               ) : item.key === "loaded" ? (
-                <div className="group relative">
+                <div className="group relative flex items-center gap-1.5">
                   <span className="cursor-help font-mono">{item.text}</span>
+                  {onResync ? (
+                    <button
+                      type="button"
+                      onClick={onResync}
+                      disabled={isResyncing}
+                      aria-label="同步技能"
+                      className="inline-flex h-5 w-5 items-center justify-center rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--background))] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <RefreshCw size={11} className={isResyncing ? "animate-spin" : ""} />
+                    </button>
+                  ) : null}
                   {statsReady && loadedSkillNames.length > 0 ? (
                     <HoverPanel title="已加载技能">
                       <div className="max-h-40 overflow-y-auto">

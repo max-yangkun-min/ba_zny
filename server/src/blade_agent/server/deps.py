@@ -8,6 +8,7 @@ from pathlib import Path
 from fastapi import HTTPException, Request
 
 from blade_agent.host import Engine, EngineConfig
+from blade_agent.host.skills.source_paths import SkillSourceConfig
 from blade_agent.host.vibe_coding import VibeCodingConfigStore
 
 from .auth import AuthenticatedUser, UserDB, resolve_authenticated_user
@@ -21,11 +22,16 @@ _vibe_coding_store: VibeCodingConfigStore | None = None
 _background_sessions: dict[str, asyncio.Task] = {}
 
 
-def init_deps(workspace: Path, skills_path: Path) -> None:
+def init_deps(workspace: Path, skill_config: SkillSourceConfig) -> None:
     """Initialize singletons. Called once by the app factory."""
     global _engine, _user_db, _vibe_coding_store
     config = EngineConfig()
-    _engine = Engine(skills_path=skills_path, workspace_path=workspace, config=config)
+    _engine = Engine(
+        skill_source_paths=skill_config.source_paths,
+        workspace_path=workspace,
+        config=config,
+        download_cache_path=skill_config.download_cache_path,
+    )
     _user_db = UserDB(workspace / ".sessions.db")
     _vibe_coding_store = VibeCodingConfigStore(workspace / ".sessions.db")
     register_providers()

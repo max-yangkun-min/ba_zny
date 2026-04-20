@@ -18,7 +18,7 @@ COMMAND_META: list[tuple[str, str]] = [
     ("/resume", "Resume a previous session"),
     ("/list", "List all sessions"),
     ("/status", "Show session status"),
-    ("/skills", "List available skills"),
+    ("/skills", "List available skills or resync session skills"),
     ("/skill", "Show skill details"),
     ("/plan", "Enter planning mode"),
     ("/endplan", "Exit planning mode"),
@@ -64,8 +64,20 @@ def cmd_status(engine: Engine, args: str) -> str:
     return "\n".join(lines)
 
 
-def cmd_skills(engine: Engine, _args: str) -> str:
-    """List available skills."""
+def cmd_skills(engine: Engine, args: str, session_id: str = "") -> str:
+    """List available skills or resync session skills."""
+    subcommand = args.strip()
+    if subcommand == "resync":
+        if not session_id:
+            return "Usage: /skills resync"
+        result = engine.resync_session_skills(session_id)
+        detail = (
+            f"Skills resynced. copied={result['copied']} removed={result['removed']} preserved={result['preserved']}"
+        )
+        return detail
+    if subcommand:
+        return "Usage: /skills [resync]"
+
     skills = engine.skill_registry.all_unique()
     lines = [f"{len(skills)} skills available:", ""]
     for s in skills:

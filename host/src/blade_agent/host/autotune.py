@@ -721,9 +721,10 @@ def _read_prompt(prompt_arg: str) -> str:
 async def _run(args: argparse.Namespace) -> int:
     config = EngineConfig(**({"model": args.model} if args.model else {}))
     engine = Engine(
-        skills_path=Path(args.skills),
+        skill_source_paths=[Path(args.skills)],
         workspace_path=Path(args.workspace),
         config=config,
+        download_cache_path=Path(args.skills).resolve(),
     )
 
     if args.list_checkpoints:

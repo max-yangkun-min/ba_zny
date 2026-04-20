@@ -8,7 +8,7 @@ from urllib.parse import urlencode
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from blade_agent.host.skills import SKILL_REGISTRY_URL
+from blade_agent.host.skills.registry_url import normalized_registry_url, registry_enabled
 from blade_agent.server.deps import get_current_user_id
 
 router = APIRouter(tags=["registry"])
@@ -16,7 +16,11 @@ router = APIRouter(tags=["registry"])
 _TIMEOUT_SECONDS = 10
 
 async def _proxy(target: str) -> Any:
-    upstream_url = f"{SKILL_REGISTRY_URL.rstrip('/')}/api/{target}"
+    registry_url = normalized_registry_url()
+    if not registry_enabled(registry_url):
+        raise HTTPException(503, "skill registry disabled")
+
+    upstream_url = f"{registry_url}/api/{target}"
     timeout = httpx.Timeout(_TIMEOUT_SECONDS)
 
     try:

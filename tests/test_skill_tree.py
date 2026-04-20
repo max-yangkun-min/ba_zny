@@ -188,3 +188,15 @@ def test_remote_resolution_falls_back_to_bare_name(monkeypatch):
         "default/任务分析",
         "任务分析",
     ]
+
+
+def test_build_skill_tree_reads_referenced_skills_across_multiple_source_roots(tmp_path: Path):
+    source_a = tmp_path / "skills-a"
+    source_b = tmp_path / "skills-b"
+    _make_skill(source_a, "根", "先执行[[分支]]")
+    _make_skill(source_b, "分支", "包含[[叶子]]")
+    _make_skill(source_b, "叶子", "无引用")
+
+    reg = SkillRegistry([source_a, source_b])
+
+    assert reg.build_skill_tree("根") == "1 分支\n1.1 叶子"

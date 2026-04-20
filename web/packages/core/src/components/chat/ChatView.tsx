@@ -13,12 +13,18 @@ interface ChatViewProps {
   sessionId: string
   renderAttachments?: () => ReactNode
   onBeforeSend?: (content: MessageContent) => MessageContent
+  onCommand?: (commandId: string) => void | Promise<void>
+  onResyncSkills?: () => void
+  isResyncingSkills?: boolean
 }
 
 export function ChatView({
   sessionId,
   renderAttachments,
   onBeforeSend,
+  onCommand,
+  onResyncSkills,
+  isResyncingSkills = false,
 }: ChatViewProps) {
   const {
     messages,
@@ -68,7 +74,13 @@ export function ChatView({
         sessionStatus={sessionStatus}
         onConfirmPlan={isViewer ? undefined : onConfirmPlan}
       />
-      {!isViewer && <SkillStatusBar sessionId={sessionId} />}
+      {!isViewer && (
+        <SkillStatusBar
+          sessionId={sessionId}
+          onResync={onResyncSkills}
+          isResyncing={isResyncingSkills}
+        />
+      )}
       {!isViewer && (
         <ChatInput
           onSend={(msg) => send(msg, mode)}
@@ -78,6 +90,7 @@ export function ChatView({
           onToggleMode={toggleMode}
           renderAttachments={renderAttachments}
           onBeforeSend={onBeforeSend}
+          onCommand={onCommand}
         />
       )}
     </div>

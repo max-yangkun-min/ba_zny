@@ -17,6 +17,16 @@ export async function listSessionSkills(
   return apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/skills`, init)
 }
 
+export async function resyncSkills(
+  sessionId: string,
+  init?: RequestInit,
+): Promise<{ detail?: string; copied: number; removed: number; preserved: number }> {
+  return apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/skills:resync`, {
+    method: "POST",
+    ...init,
+  })
+}
+
 export async function searchSkills(
   query: string,
   limit = 10,

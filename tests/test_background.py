@@ -195,11 +195,12 @@ async def test_delete_session_keeps_background_manager_accessible(
     skills_path.mkdir()
     workspace = tmp_path / "workspace"
     engine = Engine(
-        skills_path=skills_path,
+        skill_source_paths=[skills_path],
         workspace_path=workspace,
         config=EngineConfig(
             model="test-model", api_key="test-key", base_url="http://example.com"
         ),
+        download_cache_path=skills_path,
     )
 
     session_id = engine.create_session("background cleanup")
@@ -224,11 +225,12 @@ async def test_engine_background_managers_are_scoped_per_session(tmp_path: Path)
     skills_path.mkdir()
     workspace = tmp_path / "workspace"
     engine = Engine(
-        skills_path=skills_path,
+        skill_source_paths=[skills_path],
         workspace_path=workspace,
         config=EngineConfig(
             model="test-model", api_key="test-key", base_url="http://example.com"
         ),
+        download_cache_path=skills_path,
     )
 
     session_a = engine.create_session("a")

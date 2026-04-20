@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ from blade_agent.core.runtime.types import ToolCallContext
 from blade_agent.host.execution import LocalExecutionRuntime
 from blade_agent.host.sessions import SessionManager
 from blade_agent.host.skills import SkillRegistry, canonical_to_disk
+from blade_agent.host.skills.source_paths import resolve_skill_source_paths
 from blade_agent.host.tool_host import FileToolProvider, SkillToolProvider
 
 
@@ -149,3 +151,105 @@ async def test_run_skill_tool_injects_session_local_skill_state_dir(tmp_path: Pa
         "session_dir_env": str(user_workspace),
         "skill_state_dir_env": expected_state_dir,
     }
+
+
+def test_resolve_skill_source_paths_uses_default_when_no_explicit_source(tmp_path: Path) -> None:
+    repo_root = tmp_path / "repo"
+    default_skills = repo_root / "agent_env" / "skills"
+    default_skills.mkdir(parents=True, exist_ok=True)
+
+    config = resolve_skill_source_paths(
+        default_relative=Path("agent_env/skills"),
+        repo_root=repo_root,
+    )
+
+    assert config.source_paths == (default_skills.resolve(),)
+    assert config.download_cache_path == default_skills.resolve()
+
+
+def test_resolve_skill_source_paths_supports_env_multi_and_cli_merge(tmp_path: Path) -> None:
+    cli_skills = tmp_path / "cli-skills"
+    env_skills_a = tmp_path / "env-skills-a"
+    env_skills_b = tmp_path / "env-skills-b"
+    for path in (cli_skills, env_skills_a, env_skills_b):
+        path.mkdir(parents=True, exist_ok=True)
+
+    env_multi = os.pathsep.join(
+        [
+            str(env_skills_a),
+            str(cli_skills),
+        ]
+    )
+    config = resolve_skill_source_paths(
+        cli_paths=[cli_skills],
+        env_multi=env_multi,
+        env_single=str(env_skills_b),
+    )
+
+    assert config.source_paths == (
+        cli_skills.resolve(),
+        env_skills_a.resolve(),
+        env_skills_b.resolve(),
+    )
+    assert config.download_cache_path == cli_skills.resolve()
+
+
+def test_resolve_skill_source_paths_supports_env_multi_without_default(tmp_path: Path) -> None:
+    env_skills_a = tmp_path / "skills-a"
+    env_skills_b = tmp_path / "skills-b"
+    for path in (env_skills_a, env_skills_b):
+        path.mkdir(parents=True, exist_ok=True)
+
+    config = resolve_skill_source_paths(
+        env_multi=os.pathsep.join([str(env_skills_a), str(env_skills_b)]),
+        default_relative=Path("agent_env/skills"),
+        repo_root=tmp_path / "repo",
+    )
+
+    assert config.source_paths == (env_skills_a.resolve(), env_skills_b.resolve())
+
+
+def test_resolve_skill_source_paths_raises_for_missing_directory(tmp_path: Path) -> None:
+    missing = tmp_path / "missing-skills"
+
+    with pytest.raises(RuntimeError, match=str(missing.resolve())):
+        resolve_skill_source_paths(cli_paths=[missing])
+
+
+def test_resolve_skill_source_paths_prefers_explicit_download_cache(tmp_path: Path) -> None:
+    repo_root = tmp_path / "repo"
+    skill_source = repo_root / "skills"
+    skill_source.mkdir(parents=True, exist_ok=True)
+
+    config = resolve_skill_source_paths(
+        env_single="skills",
+        env_download_cache="cache/downloads",
+        repo_root=repo_root,
+    )
+
+    assert config.source_paths == (skill_source.resolve(),)
+    assert config.download_cache_path == (repo_root / "cache" / "downloads").resolve()
+
+
+def test_resolve_skill_source_paths_chooses_first_writable_root(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = tmp_path / "skills-first"
+    second = tmp_path / "skills-second"
+    first.mkdir(parents=True, exist_ok=True)
+    second.mkdir(parents=True, exist_ok=True)
+
+    real_access = os.access
+
+    def fake_access(path: str | os.PathLike[str], mode: int) -> bool:
+        resolved = Path(path).resolve()
+        if mode == os.W_OK and resolved == first.resolve():
+            return False
+        return real_access(path, mode)
+
+    monkeypatch.setattr(os, "access", fake_access)
+
+    config = resolve_skill_source_paths(cli_paths=[first, second])
+
+    assert config.download_cache_path == second.resolve()
