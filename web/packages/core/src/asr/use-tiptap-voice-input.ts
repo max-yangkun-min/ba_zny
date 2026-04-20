@@ -30,11 +30,19 @@ export function useTiptapVoiceInput(
 ): UseTiptapVoiceInputResult {
   const { editorRef, workletUrl, onError } = options
   const partialRangeRef = useRef<{ from: number; to: number } | null>(null)
+  // 最近一次 partial 的字符数：豆包 result_type=single 模式下每段话 VAD 结束后
+  // 累积器会归零，下一段 partial 从空开始增长。只要新 partial 比上一次短，就
+  // 说明跨过了句子边界：把之前的内容冻结在原位，为新句子开新 range。
+  const lastPartialLenRef = useRef(0)
 
   const handlePartial = useEffectEvent((text: string) => {
     const ed = editorRef.current
     if (!ed) return
     let range = partialRangeRef.current
+    if (range && text.length < lastPartialLenRef.current) {
+      range = { from: range.to, to: range.to }
+      partialRangeRef.current = range
+    }
     if (!range) {
       const pos = ed.state.selection.from
       range = { from: pos, to: pos }
@@ -44,9 +52,11 @@ export function useTiptapVoiceInput(
     if (text) {
       ed.chain().insertContentAt({ from, to }, text).run()
       partialRangeRef.current = { from, to: from + text.length }
+      lastPartialLenRef.current = text.length
     } else if (to > from) {
       ed.chain().deleteRange({ from, to }).run()
       partialRangeRef.current = { from, to: from }
+      lastPartialLenRef.current = 0
     }
   })
 
@@ -61,10 +71,12 @@ export function useTiptapVoiceInput(
     } else {
       ed.chain().focus("end").insertContent(text).run()
     }
+    lastPartialLenRef.current = 0
   })
 
   const handleError = useEffectEvent((message: string) => {
     partialRangeRef.current = null
+    lastPartialLenRef.current = 0
     onError?.(message)
   })
 
@@ -88,6 +100,7 @@ export function useTiptapVoiceInput(
   useEffect(() => {
     if (voice.status === "idle" || voice.status === "error") {
       partialRangeRef.current = null
+      lastPartialLenRef.current = 0
     }
   }, [voice.status])
 
