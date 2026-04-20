@@ -477,7 +477,6 @@ class ChatOrchestrator:
         current_skill: str | None = None
         if self._memory_store is not None:
             current_skill = detect_latest_skill_for_injection(llm_history)
-
         prompt, injection_result = self._build_prompt(
             message=request.message,
             template=template,
@@ -843,6 +842,7 @@ class ChatOrchestrator:
             memory=memories_text,
             auto_search_skills=remote_auto_search,
             cwd=cwd_display,
+            user_workspace=Path(session_dir),
             sandbox_enabled=self._sandbox_enabled,
             compaction_enabled=self._compaction_enabled,
         )

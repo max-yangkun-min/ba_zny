@@ -19,6 +19,7 @@ from blade_agent.core.runtime.types import (ToolCallContext, ToolResult,
 
 from ..memory import MemoryInjectionCoordinator, MemoryStore
 from ..skills import SkillMeta, SkillRegistry, canonical_to_disk
+from .file_ops import _scrub_host_path
 from .langchain import LangChainToolAdapter
 
 if TYPE_CHECKING:
@@ -224,7 +225,10 @@ class SkillToolProvider:
                     tools = await self._list_tools_via_sandbox(meta, skill_dir, rt)
                 except Exception as exc:
                     logger.warning("ListSkillTools 沙盒读取失败: skill=%s, error=%s", skill_id, exc)
-                    return _json_error(f"技能工具读取失败: {exc}")
+                    return _json_error(
+                        f"技能工具读取失败: "
+                        f"{self._scrub_sandbox_error(str(exc), session_workspace, rt)}"
+                    )
             else:
                 adapter = self._adapter_for(skill_dir)
                 tools = adapter.list_tools()
@@ -267,7 +271,10 @@ class SkillToolProvider:
                 await self._install_skill_deps(meta, skill_dir, rt)
             except Exception as exc:
                 logger.warning("skill 依赖安装失败: skill=%s, error=%s", skill_id, exc)
-                return _json_error(f"技能依赖安装失败: {exc}")
+                return _json_error(
+                    f"技能依赖安装失败: "
+                    f"{self._scrub_sandbox_error(str(exc), session_workspace, rt)}"
+                )
 
             adapter = self._adapter_for(skill_dir)
             skill_state_dir = self._skill_state_dir(
@@ -287,6 +294,12 @@ class SkillToolProvider:
                 context=context,
                 injections=skill_injections,
             )
+            if rt is not None and rt.sandbox.supports_deps_install():
+                result = ToolResult(
+                    output=self._scrub_sandbox_error(result.output, session_workspace, rt),
+                    is_error=result.is_error,
+                    metadata=result.metadata,
+                )
             parsed_output: Any
             try:
                 parsed_output = json.loads(result.output)
@@ -429,6 +442,16 @@ class SkillToolProvider:
         if self._runtime_resolver is None:
             return None
         return self._runtime_resolver(session_id)
+
+    @staticmethod
+    def _scrub_sandbox_error(
+        message: str,
+        session_workspace: Path,
+        rt: "LocalExecutionRuntime | None",
+    ) -> str:
+        if rt is None or not rt.sandbox.supports_deps_install():
+            return message
+        return _scrub_host_path(message, str(session_workspace), True)
 
     @staticmethod
     def _deps_cache_key(

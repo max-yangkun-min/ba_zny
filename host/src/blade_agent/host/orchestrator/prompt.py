@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from html import escape
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Sequence
 
 from blade_agent.core.runtime.types import BUILTIN_PROVIDERS, ToolSpec
@@ -79,6 +80,7 @@ class PromptBuilder:
         today: date | None = None,
         auto_search_skills: Sequence[SkillMeta] = (),
         cwd: str | None = None,
+        user_workspace: Path | None = None,
         sandbox_enabled: bool = False,
         compaction_enabled: bool = False,
     ) -> PromptBuildResult:
@@ -86,7 +88,11 @@ class PromptBuilder:
             base_prompt,
             template.prompt,
             mode.prompt,
-            self._build_skills_prompt(skills),
+            self._build_skills_prompt(
+                skills,
+                user_workspace=user_workspace,
+                sandbox_enabled=sandbox_enabled,
+            ),
             _COMPACTION_ARCHIVE_HINT if compaction_enabled else None,
             memory,
             self._build_cwd_info(cwd, sandbox_enabled=sandbox_enabled),
@@ -166,9 +172,15 @@ class PromptBuilder:
         return name
 
     @staticmethod
-    def _build_skills_prompt(skills: Sequence[SkillMeta]) -> str:
+    def _build_skills_prompt(
+        skills: Sequence[SkillMeta],
+        *,
+        user_workspace: Path | None = None,
+        sandbox_enabled: bool = False,
+    ) -> str:
         if not skills:
             return ""
+        workspace_root = user_workspace.resolve() if user_workspace is not None else None
         lines = [
             "<available_skills>",
             "Use GetSkillContent(skill_id=<skill_id>) to load a skill's full content when the task matches its description.",
@@ -176,14 +188,38 @@ class PromptBuilder:
         for skill in skills:
             skill_id = escape(skill.skill_id, quote=True)
             description = escape(str(skill.description or ""), quote=False)
-            path = escape(str(skill.md_path), quote=True)
-            lines.append(f'  <skill id="{skill_id}" path="{path}">{description}</skill>')
+            path_attr = ""
+            raw_md_path = str(skill.md_path or "").strip()
+            if raw_md_path:
+                raw_path = Path(raw_md_path)
+                if sandbox_enabled and workspace_root is not None and raw_path.is_absolute():
+                    try:
+                        rel_path = raw_path.resolve().relative_to(workspace_root)
+                    except (OSError, RuntimeError, ValueError):
+                        path_attr = ""
+                    else:
+                        sandbox_path = PurePosixPath("/workspace") / PurePosixPath(
+                            rel_path.as_posix()
+                        )
+                        path_attr = f' path="{escape(str(sandbox_path), quote=True)}"'
+                elif not sandbox_enabled:
+                    path_attr = f' path="{escape(raw_md_path, quote=True)}"'
+            lines.append(f'  <skill id="{skill_id}"{path_attr}>{description}</skill>')
         lines.append("</available_skills>")
         return "\n".join(lines)
 
     @staticmethod
-    def build_skills_prompt(skills: Sequence[SkillMeta]) -> str:
-        return PromptBuilder._build_skills_prompt(skills)
+    def build_skills_prompt(
+        skills: Sequence[SkillMeta],
+        *,
+        user_workspace: Path | None = None,
+        sandbox_enabled: bool = False,
+    ) -> str:
+        return PromptBuilder._build_skills_prompt(
+            skills,
+            user_workspace=user_workspace,
+            sandbox_enabled=sandbox_enabled,
+        )
 
     @staticmethod
     def _build_cwd_info(cwd: str | None, *, sandbox_enabled: bool = False) -> str:

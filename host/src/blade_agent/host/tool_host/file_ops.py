@@ -19,6 +19,7 @@ from blade_agent.host.paths import (
     PathOutsideWorkspaceError,
     ResolvedWorkspacePath,
     resolve_tool_path,
+    to_display_cwd,
 )
 
 from ._document_readers import detect_document_kind, read_document
@@ -84,6 +85,33 @@ def _normalize_artifact_path(file_path: Path, cwd: str) -> str:
 
 def _json_error(message: str) -> ToolResult:
     return ToolResult(output=json.dumps({"error": message}, ensure_ascii=False), is_error=True)
+
+
+def _scrub_host_path(msg: str, cwd: str, sandbox_enabled: bool) -> str:
+    if not sandbox_enabled or not msg:
+        return msg
+
+    boundary = r"(?=$|[\\/:\s'\"`\)\]\}\>,.;!?])"
+    candidates: list[str] = []
+    seen: set[str] = set()
+    for value in (cwd, os.path.abspath(cwd), os.path.realpath(cwd)):
+        if not value:
+            continue
+        for candidate in (value, value.rstrip("/\\")):
+            if not candidate or candidate in seen:
+                continue
+            seen.add(candidate)
+            candidates.append(candidate)
+
+    scrubbed = msg
+    for candidate in sorted(candidates, key=len, reverse=True):
+        scrubbed = re.sub(
+            re.escape(candidate) + boundary,
+            "/workspace",
+            scrubbed,
+            flags=re.IGNORECASE,
+        )
+    return scrubbed
 
 
 def _format_lines_with_numbers(lines: list[str], start_line: int = 1) -> str:
@@ -184,11 +212,12 @@ def _validate_planning_write_path(
 ) -> tuple[ResolvedWorkspacePath | None, str | None]:
     basename = Path(file_path).name
     workspace_root = Path(os.path.realpath(cwd))
+    display_plan_path = to_display_cwd(cwd, sandbox_enabled=sandbox_enabled, rel="PLAN.yaml")
     if basename not in _PLANNING_WRITE_ALLOWLIST:
         allowlist = ", ".join(sorted(_PLANNING_WRITE_ALLOWLIST))
         return None, (
             f"规划模式下只能写入 {allowlist}，不允许写入: {file_path}。"
-            f"请使用路径: {workspace_root / 'PLAN.yaml'}"
+            f"请使用路径: {display_plan_path}"
         )
 
     try:
@@ -200,12 +229,12 @@ def _validate_planning_write_path(
     except PathOutsideWorkspaceError:
         return None, (
             f"规划模式下不允许写入工作区外的文件: {file_path}。"
-            f"可写路径: {workspace_root / 'PLAN.yaml'}"
+            f"可写路径: {display_plan_path}"
         )
     if resolved_path.as_host_path().parent != workspace_root:
         return None, (
             f"PLAN.yaml 必须位于工作区根目录，不允许写入: {file_path}。"
-            f"请使用路径: {workspace_root / 'PLAN.yaml'}"
+            f"请使用路径: {display_plan_path}"
         )
     return resolved_path, None
 
@@ -456,17 +485,21 @@ class FileToolProvider:
                     sandbox_enabled=self._sandbox_enabled,
                 )
             except Exception as exc:
-                return _json_error(str(exc))
+                return _json_error(_scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
             resolved_host_path = resolved_path.as_host_path()
 
             if detect_document_kind(resolved_host_path):
                 document_path = resolved_host_path
                 if not document_path.exists():
-                    return _json_error(f"文件未找到: {document_path}")
+                    return _json_error(
+                        f"文件未找到: {resolved_path.as_display(sandbox=self._sandbox_enabled)}"
+                    )
                 try:
                     content, metadata = read_document(document_path, pages=pages)
                 except Exception as exc:
-                    return _json_error(str(exc))
+                    return _json_error(
+                        _scrub_host_path(str(exc), context.cwd, self._sandbox_enabled)
+                    )
                 document_lines = content.splitlines()
                 total_document_lines = len(document_lines)
                 document_lines = document_lines[start:]
@@ -494,7 +527,7 @@ class FileToolProvider:
                 result.metadata = {
                     **(result.metadata or {}),
                     **metadata,
-                    "path": str(document_path),
+                    "path": resolved_path.as_display(sandbox=self._sandbox_enabled),
                     "readonly": True,
                 }
                 return result
@@ -507,7 +540,7 @@ class FileToolProvider:
                         limit=limit,
                     )
             except Exception as exc:
-                return _json_error(str(exc))
+                return _json_error(_scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
             return _format_read_output(
                 result.content,
                 start_line=start + 1,
@@ -523,15 +556,6 @@ class FileToolProvider:
                 return _json_error("file_path 参数必填")
             if not isinstance(content, str):
                 return _json_error("content 必须是字符串")
-            try:
-                resolved = _resolve_path(
-                    file_path,
-                    context.cwd,
-                    sandbox_enabled=self._sandbox_enabled,
-                )
-            except Exception as exc:
-                return _json_error(str(exc))
-            resolved_host_path = resolved.as_host_path()
             if context.mode == "planning":
                 resolved_path_obj, error = _validate_planning_write_path(
                     file_path,
@@ -541,7 +565,21 @@ class FileToolProvider:
                 if error is not None:
                     return _json_error(error)
                 assert resolved_path_obj is not None
-                if resolved_path_obj.as_host_path().name == "PLAN.yaml":
+                resolved = resolved_path_obj
+            else:
+                try:
+                    resolved = _resolve_path(
+                        file_path,
+                        context.cwd,
+                        sandbox_enabled=self._sandbox_enabled,
+                    )
+                except Exception as exc:
+                    return _json_error(
+                        _scrub_host_path(str(exc), context.cwd, self._sandbox_enabled)
+                    )
+            resolved_host_path = resolved.as_host_path()
+            if context.mode == "planning":
+                if resolved.as_host_path().name == "PLAN.yaml":
                     normalized_content, error = _normalize_plan_yaml(content)
                     if error is not None:
                         return _json_error(error)
@@ -556,7 +594,7 @@ class FileToolProvider:
                 with activation_scope(self._file_system, context.session_id):
                     result = await self._file_system.write_file(str(resolved_host_path), content)
             except Exception as exc:
-                return _json_error(str(exc))
+                return _json_error(_scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
             _rpath = Path(result.path)
             actual_path = (_rpath if _rpath.is_absolute() else Path(context.cwd) / _rpath).resolve()
             if actual_path.name != "PLAN.yaml":
@@ -570,7 +608,10 @@ class FileToolProvider:
                     title=actual_path.name,
                     content="" if _is_binary_artifact(actual_path, content_type) else content,
                 )
-            output = f"已写入 {result.chars_written} 字符到 {result.path}"
+            output = (
+                f"已写入 {result.chars_written} 字符到 "
+                f"{resolved.as_display(sandbox=self._sandbox_enabled)}"
+            )
             if context.mode == "planning" and resolved_host_path.name == "PLAN.yaml":
                 output = f"{output}\n\n{_format_plan_parse_feedback(content)}"
             elif skill_feedback is not None:
@@ -602,14 +643,14 @@ class FileToolProvider:
                     sandbox_enabled=self._sandbox_enabled,
                 )
             except Exception as exc:
-                return _json_error(str(exc))
+                return _json_error(_scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
             resolved_host_path = resolved_path.as_host_path()
 
             try:
                 with activation_scope(self._file_system, context.session_id):
                     current = await self._file_system.read_file(str(resolved_host_path))
             except Exception as exc:
-                return _json_error(str(exc))
+                return _json_error(_scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
             if current.checksum != expected_checksum:
                 return _json_error("文件自上次读取后已被修改，请重新调用 Read 获取最新 checksum。")
 
@@ -630,14 +671,20 @@ class FileToolProvider:
                     )
                     updated = await self._file_system.read_file(str(resolved_host_path))
             except Exception as exc:
-                return _json_error(str(exc))
+                return _json_error(_scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
 
             async def _rollback_edit(message: str) -> ToolResult:
                 try:
                     with activation_scope(self._file_system, context.session_id):
                         await self._file_system.write_file(str(resolved_host_path), current.content)
                 except Exception as rollback_exc:
-                    return _json_error(f"{message}\n回滚失败: {rollback_exc}")
+                    return _json_error(
+                        _scrub_host_path(
+                            f"{message}\n回滚失败: {rollback_exc}",
+                            context.cwd,
+                            self._sandbox_enabled,
+                        )
+                    )
                 return _json_error(f"{message}\n已回滚本次编辑。")
 
             skill_feedback: str | None = None
@@ -691,12 +738,12 @@ class FileToolProvider:
                     sandbox_enabled=self._sandbox_enabled,
                 )
             except Exception as exc:
-                return _json_error(str(exc))
+                return _json_error(_scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
             try:
                 with activation_scope(self._file_system, context.session_id):
                     entries = await self._file_system.list_directory(str(path.as_host_path()))
             except Exception as exc:
-                return _json_error(str(exc))
+                return _json_error(_scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
             payload = [
                 {"name": entry.name, "is_dir": entry.is_dir, "size": entry.size}
                 for entry in entries
@@ -715,7 +762,7 @@ class FileToolProvider:
                     sandbox_enabled=self._sandbox_enabled,
                 )
             except Exception as exc:
-                return _json_error(str(exc))
+                return _json_error(_scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
             include = arguments.get("include")
             include_value = None if include in (None, "") else str(include)
             try:
@@ -726,7 +773,7 @@ class FileToolProvider:
                         include=include_value,
                     )
             except Exception as exc:
-                return _json_error(str(exc))
+                return _json_error(_scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
             payload = [
                 {
                     "path": match.path,

@@ -304,6 +304,7 @@ async def spawn_fork_agent(
         tools=request.tool_registry.list_tools(),
         memory=memories_text,
         cwd=to_display_cwd(user_workspace, sandbox_enabled=sandbox_enabled),
+        user_workspace=user_workspace,
         sandbox_enabled=sandbox_enabled,
     )
     system_prompt = prompt.system_prompt
