@@ -304,6 +304,7 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
   // 组件卸载时停止录音与正在进行的 start 流程，避免 MediaStream / AudioContext /
   // socket listener / 后端 bridge 泄漏
   useEffect(() => {
+    unmountedRef.current = false
     return () => {
       unmountedRef.current = true
       const s = sessionRef.current
