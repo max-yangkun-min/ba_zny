@@ -257,7 +257,7 @@ def _snapshot_to_release(session_dir: Path, session_id: str, version: str) -> Pa
 def _deploy_workspace_mount(session_dir: Path, session_id: str, version: str) -> str:
     volume_prefix = _settings().volume_prefix
     if volume_prefix == ".":
-        volume_prefix = str(session_dir.parent)
+        volume_prefix = str(session_dir.parent.parent)
     return f"{volume_prefix}/vibe_coding_release/{session_id}@{version}"
 
 
