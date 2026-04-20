@@ -47,9 +47,10 @@ class _FakeEngine:
         message: object,
         *,
         askuser_answer: dict[str, object] | None = None,
+        registry_token: str | None = None,
         event_handler=None,
     ) -> None:
-        del event_handler
+        del event_handler, registry_token
         self.call_order.append("chat")
         self.chat_calls.append(
             {

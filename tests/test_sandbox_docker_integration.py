@@ -650,11 +650,11 @@ async def test_real_engine_delete_session_async_removes_containers(tmp_path: Pat
         llm_client=_StubLLM(),
     )
     session_id = engine.create_session("docker cleanup")
-    session_dir = engine.session_manager.session_dir(session_id)
+    user_workspace = engine.session_manager.user_workspace(session_id)
 
     runtime = engine._execution_runtime.runtime_for_session(session_id)
     try:
-        result = await runtime.run_command("echo cleanup-ok", cwd=str(session_dir))
+        result = await runtime.run_command("echo cleanup-ok", cwd=str(user_workspace))
         assert result.exit_code == 0
         assert _session_containers(client, session_id)
 

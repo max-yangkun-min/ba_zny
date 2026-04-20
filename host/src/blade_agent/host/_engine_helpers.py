@@ -29,6 +29,7 @@ from .memory import (
 )
 from .orchestrator import load_tasks_from_plan_yaml
 from .orchestrator.prompt import DEFAULT_BASE_PROMPT
+from .paths import to_display_cwd
 from .sandbox import SandboxConfig
 from .sessions import TEMPLATES, TemplateId
 from .sessions.compaction.token_budget import estimate_tokens
@@ -211,7 +212,7 @@ async def spawn_fork_agent(
         base_prompt=DEFAULT_BASE_PROMPT,
         tools=request.tool_registry.list_tools(),
         memory=memories_text,
-        cwd="/workspace" if sandbox_enabled else str(user_workspace),
+        cwd=to_display_cwd(user_workspace, sandbox_enabled=sandbox_enabled),
         sandbox_enabled=sandbox_enabled,
     )
     system_prompt = prompt.system_prompt

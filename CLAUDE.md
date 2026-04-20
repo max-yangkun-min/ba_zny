@@ -112,6 +112,7 @@ web  (React 19 + Vite, pnpm monorepo)
 - `entry_type` 已废弃，统一改用 `template_id`
 - **LLM 工具参数中的长度限制必须用"词数"而非"字数"**：LLM 通过 tokenizer 理解文本，token 没有字数概念，只有词数。例如 `description` 参数应写"5 词以内"而非"10 字以内"
 - **单个 Python 文件不超过 900 行（CI 强制检查）**：Release 构建使用 PyArmor 试用版加密 core/host，试用版无法处理大文件。超过时需拆分到辅助模块
+- **`host/tool_host/` 下禁止直接 IO/进程调用**：禁止 `import subprocess`、调用内建 `open()`、`Path.read_*/write_*`、`asyncio.create_subprocess_*` 等。路径解析必须通过 `host/paths.py` 的 `resolve_tool_path()`（返回 `ResolvedWorkspacePath`），文件读写通过 `ctx.runtime.file_system`，命令执行通过 `ctx.runtime.command_runner`。`_document_readers.py` 因调用 LibreOffice/antiword 是临时例外，后续应迁移到 `command_runner`
 - 禁止直接推送到 main 分支，必须通过 PR 来更新 main 分支的代码
 
 ### Git 操作与提交信息

@@ -213,6 +213,9 @@ class _RecordingSessionManager:
         assert session_id == "session-1"
         return self._session_dir
 
+    def user_workspace(self, session_id: str) -> Path:
+        return self.session_dir(session_id)
+
     def get_session_config(self, session_id: str) -> SessionConfig:
         assert session_id == "session-1"
         return SessionConfig(model="session-model", enable_thinking=True)

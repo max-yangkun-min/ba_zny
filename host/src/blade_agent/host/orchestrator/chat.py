@@ -26,6 +26,7 @@ from .._tool_bridge_meta import extract_tool_bridge_payload
 from ..llm import ContextLengthExceeded, OpenAICompatLLMClient
 from .._tool_ui_meta import extract_tool_ui_payload
 from ..memory import InjectionResult, MemoryInjectionCoordinator, MemoryStore, detect_latest_skill_for_injection
+from ..paths import to_display_cwd
 from ..sessions import (
     ModeId,
     ModeManager,
@@ -829,7 +830,10 @@ class ChatOrchestrator:
             else []
         )
         remote_auto_search = [item for item in auto_search_results if not item.local]
-        cwd_display = "/workspace" if self._sandbox_enabled else str(session_dir)
+        cwd_display = to_display_cwd(
+            session_dir,
+            sandbox_enabled=self._sandbox_enabled,
+        )
         prompt = self._prompt_builder.build_prompt(
             template=template,
             mode=mode,

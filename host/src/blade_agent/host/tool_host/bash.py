@@ -4,16 +4,14 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from collections.abc import Callable, Mapping
-from pathlib import Path
 from typing import Any
 
 from blade_agent.core.events import emit
 from blade_agent.core.protocols.execution import CommandRunner
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
+from blade_agent.host.paths import ResolvedWorkspacePath, resolve_tool_path
 
-from ._path_resolution import _resolve_user_path
 from ._util import activation_scope
 
 logger = logging.getLogger(__name__)
@@ -40,23 +38,18 @@ def _coerce_env(value: Any) -> Mapping[str, str] | None:
     return {str(key): str(item) for key, item in value.items()}
 
 
-def _resolve_cwd(value: Any, context: ToolCallContext, *, sandbox_enabled: bool = False) -> str:
+def _resolve_cwd(
+    value: Any,
+    context: ToolCallContext,
+    *,
+    sandbox_enabled: bool = False,
+) -> ResolvedWorkspacePath:
     raw = str(value or context.cwd or ".")
-    return str(
-        _resolve_user_path(
-            raw,
-            user_workspace=context.cwd,
-            sandbox_enabled=sandbox_enabled,
-        )
+    return resolve_tool_path(
+        raw,
+        user_workspace=context.cwd,
+        sandbox_enabled=sandbox_enabled,
     )
-
-
-def _cwd_differs(resolved_cwd: str, context_cwd: str) -> bool:
-    """Return True when the resolved cwd differs from the session workspace root."""
-    try:
-        return Path(resolved_cwd).resolve() != Path(context_cwd).resolve()
-    except (OSError, ValueError):
-        return resolved_cwd != context_cwd
 
 
 def _coerce_description(value: Any) -> str:
@@ -75,25 +68,10 @@ class BashToolProvider:
         *,
         on_bg_complete: Callable[[str, dict[str, Any]], None] | None = None,
         sandbox_enabled: bool = False,
-        sandbox_workspace_path: str = "/workspace",
     ) -> None:
         self._command_runner = command_runner
         self._on_bg_complete = on_bg_complete
         self._sandbox_enabled = sandbox_enabled
-        self._sandbox_workspace_path = sandbox_workspace_path.rstrip("/") or "/"
-
-    def _display_cwd(self, resolved_cwd: str, session_root: str) -> str:
-        """沙盒启用时，把宿主路径映射为容器内的 /workspace[/rel]，便于 UI 和 LLM 看。"""
-        if not self._sandbox_enabled:
-            return resolved_cwd
-        try:
-            rel = Path(os.path.realpath(resolved_cwd)).relative_to(Path(os.path.realpath(session_root)))
-        except (ValueError, OSError):
-            return resolved_cwd
-        rel_str = rel.as_posix()
-        if rel_str in ("", "."):
-            return self._sandbox_workspace_path
-        return f"{self._sandbox_workspace_path}/{rel_str}"
 
     async def _get_background_status(self, task_id: str) -> dict[str, Any] | None:
         getter = getattr(self._command_runner, "get_background_status", None)
@@ -184,6 +162,11 @@ class BashToolProvider:
 
         try:
             cwd = _resolve_cwd(arguments.get("cwd"), context, sandbox_enabled=self._sandbox_enabled)
+            root_cwd = resolve_tool_path(
+                context.cwd,
+                user_workspace=context.cwd,
+                sandbox_enabled=self._sandbox_enabled,
+            )
             env = _coerce_env(arguments.get("env"))
         except (TypeError, ValueError) as exc:
             return _json_error(str(exc))
@@ -193,15 +176,15 @@ class BashToolProvider:
                 with activation_scope(self._command_runner, context.session_id):
                     result = await self._command_runner.run_command(
                         command,
-                        cwd=cwd,
+                        cwd=str(cwd.as_host_path()),
                         timeout=_coerce_timeout_ms(arguments.get("timeout")),
                         env=env,
                     )
             except Exception as exc:
                 logger.exception("Failed to execute foreground command: %s", command)
                 return _json_error(str(exc))
-            display_cwd = self._display_cwd(cwd, context.cwd)
-            display_root = self._display_cwd(context.cwd, context.cwd)
+            display_cwd = cwd.as_display(sandbox=self._sandbox_enabled)
+            display_root = root_cwd.as_display(sandbox=self._sandbox_enabled)
             payload: dict[str, Any] = {
                 "command": command,
                 "cwd": display_cwd,
@@ -210,7 +193,7 @@ class BashToolProvider:
                 "truncated": result.truncated,
                 "timed_out": result.timed_out,
             }
-            if _cwd_differs(cwd, context.cwd):
+            if cwd.differs_from(root_cwd):
                 payload["cwd_reset"] = display_root
                 payload["cwd_reset_note"] = (
                     f"工作目录已恢复为 {display_root}"
@@ -255,7 +238,7 @@ class BashToolProvider:
                 with activation_scope(self._command_runner, context.session_id):
                     task_id = await self._command_runner.run_background(
                         command,
-                        cwd=cwd,
+                        cwd=str(cwd.as_host_path()),
                         task_id=task_id_value,
                         description=description,
                         on_complete=_emit_completed,
@@ -272,8 +255,8 @@ class BashToolProvider:
                 command=command,
                 description=description,
             )
-            display_cwd = self._display_cwd(cwd, context.cwd)
-            display_root = self._display_cwd(context.cwd, context.cwd)
+            display_cwd = cwd.as_display(sandbox=self._sandbox_enabled)
+            display_root = root_cwd.as_display(sandbox=self._sandbox_enabled)
             bg_payload: dict[str, Any] = {
                 "task_id": task_id,
                 "command": command,
@@ -283,7 +266,7 @@ class BashToolProvider:
             background_status = await self._get_background_status(task_id)
             if background_status is not None and background_status.get("log_path") is not None:
                 bg_payload["log_path"] = background_status["log_path"]
-            if _cwd_differs(cwd, context.cwd):
+            if cwd.differs_from(root_cwd):
                 bg_payload["cwd_reset"] = display_root
                 bg_payload["cwd_reset_note"] = (
                     f"工作目录已恢复为 {display_root}"

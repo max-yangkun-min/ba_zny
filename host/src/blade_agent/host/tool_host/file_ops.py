@@ -15,9 +15,13 @@ import yaml
 from blade_agent.core.events import emit
 from blade_agent.core.protocols.execution import FileSystem
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
+from blade_agent.host.paths import (
+    PathOutsideWorkspaceError,
+    ResolvedWorkspacePath,
+    resolve_tool_path,
+)
 
 from ._document_readers import detect_document_kind, read_document
-from ._path_resolution import _resolve_user_path
 from ._util import activation_scope
 
 
@@ -92,8 +96,8 @@ def _format_lines_with_numbers(lines: list[str], start_line: int = 1) -> str:
     return "\n".join(formatted)
 
 
-def _resolve_path(path: str, cwd: str, *, sandbox_enabled: bool = False) -> str:
-    return str(_resolve_user_path(path, user_workspace=cwd, sandbox_enabled=sandbox_enabled))
+def _resolve_path(path: str, cwd: str, *, sandbox_enabled: bool = False) -> ResolvedWorkspacePath:
+    return resolve_tool_path(path, user_workspace=cwd, sandbox_enabled=sandbox_enabled)
 
 
 def _format_read_output(
@@ -177,7 +181,7 @@ def _format_plan_parse_feedback(content: str) -> str:
 
 def _validate_planning_write_path(
     file_path: str, cwd: str, *, sandbox_enabled: bool = False,
-) -> tuple[Path | None, str | None]:
+) -> tuple[ResolvedWorkspacePath | None, str | None]:
     basename = Path(file_path).name
     workspace_root = Path(os.path.realpath(cwd))
     if basename not in _PLANNING_WRITE_ALLOWLIST:
@@ -188,17 +192,17 @@ def _validate_planning_write_path(
         )
 
     try:
-        resolved_path = _resolve_user_path(
+        resolved_path = resolve_tool_path(
             file_path,
             user_workspace=cwd,
             sandbox_enabled=sandbox_enabled,
         )
-    except ValueError:
+    except PathOutsideWorkspaceError:
         return None, (
             f"规划模式下不允许写入工作区外的文件: {file_path}。"
             f"可写路径: {workspace_root / 'PLAN.yaml'}"
         )
-    if resolved_path.parent != workspace_root:
+    if resolved_path.as_host_path().parent != workspace_root:
         return None, (
             f"PLAN.yaml 必须位于工作区根目录，不允许写入: {file_path}。"
             f"请使用路径: {workspace_root / 'PLAN.yaml'}"
@@ -443,18 +447,17 @@ class FileToolProvider:
             start = max(offset - 1, 0)
 
             try:
-                resolved_path = Path(
-                    _resolve_path(
-                        file_path,
-                        context.cwd,
-                        sandbox_enabled=self._sandbox_enabled,
-                    )
+                resolved_path = _resolve_path(
+                    file_path,
+                    context.cwd,
+                    sandbox_enabled=self._sandbox_enabled,
                 )
             except Exception as exc:
                 return _json_error(str(exc))
+            resolved_host_path = resolved_path.as_host_path()
 
-            if detect_document_kind(resolved_path):
-                document_path = resolved_path
+            if detect_document_kind(resolved_host_path):
+                document_path = resolved_host_path
                 if not document_path.exists():
                     return _json_error(f"文件未找到: {document_path}")
                 try:
@@ -481,7 +484,7 @@ class FileToolProvider:
             try:
                 with activation_scope(self._file_system, context.session_id):
                     result = await self._file_system.read_file(
-                        str(resolved_path),
+                        str(resolved_host_path),
                         offset=start,
                         limit=limit,
                     )
@@ -503,15 +506,14 @@ class FileToolProvider:
             if not isinstance(content, str):
                 return _json_error("content 必须是字符串")
             try:
-                resolved = Path(
-                    _resolve_path(
-                        file_path,
-                        context.cwd,
-                        sandbox_enabled=self._sandbox_enabled,
-                    )
+                resolved = _resolve_path(
+                    file_path,
+                    context.cwd,
+                    sandbox_enabled=self._sandbox_enabled,
                 )
             except Exception as exc:
                 return _json_error(str(exc))
+            resolved_host_path = resolved.as_host_path()
             if context.mode == "planning":
                 resolved_path_obj, error = _validate_planning_write_path(
                     file_path,
@@ -521,20 +523,20 @@ class FileToolProvider:
                 if error is not None:
                     return _json_error(error)
                 assert resolved_path_obj is not None
-                if resolved_path_obj.name == "PLAN.yaml":
+                if resolved_path_obj.as_host_path().name == "PLAN.yaml":
                     normalized_content, error = _normalize_plan_yaml(content)
                     if error is not None:
                         return _json_error(error)
                     assert normalized_content is not None
                     content = normalized_content
             skill_feedback: str | None = None
-            if _is_skill_md_path(resolved):
+            if _is_skill_md_path(resolved_host_path):
                 skill_feedback, error = _validate_skill_md(content)
                 if error is not None:
                     return _json_error(error)
             try:
                 with activation_scope(self._file_system, context.session_id):
-                    result = await self._file_system.write_file(str(resolved), content)
+                    result = await self._file_system.write_file(str(resolved_host_path), content)
             except Exception as exc:
                 return _json_error(str(exc))
             _rpath = Path(result.path)
@@ -551,7 +553,7 @@ class FileToolProvider:
                     content="" if _is_binary_artifact(actual_path, content_type) else content,
                 )
             output = f"已写入 {result.chars_written} 字符到 {result.path}"
-            if context.mode == "planning" and resolved.name == "PLAN.yaml":
+            if context.mode == "planning" and resolved_host_path.name == "PLAN.yaml":
                 output = f"{output}\n\n{_format_plan_parse_feedback(content)}"
             elif skill_feedback is not None:
                 output = f"{output}\n\n{skill_feedback}"
@@ -576,19 +578,18 @@ class FileToolProvider:
             if not expected_checksum:
                 return _json_error("expected_checksum 参数必填")
             try:
-                resolved_path = Path(
-                    _resolve_path(
-                        file_path,
-                        context.cwd,
-                        sandbox_enabled=self._sandbox_enabled,
-                    )
+                resolved_path = _resolve_path(
+                    file_path,
+                    context.cwd,
+                    sandbox_enabled=self._sandbox_enabled,
                 )
             except Exception as exc:
                 return _json_error(str(exc))
+            resolved_host_path = resolved_path.as_host_path()
 
             try:
                 with activation_scope(self._file_system, context.session_id):
-                    current = await self._file_system.read_file(str(resolved_path))
+                    current = await self._file_system.read_file(str(resolved_host_path))
             except Exception as exc:
                 return _json_error(str(exc))
             if current.checksum != expected_checksum:
@@ -605,24 +606,24 @@ class FileToolProvider:
             try:
                 with activation_scope(self._file_system, context.session_id):
                     result = await self._file_system.edit_file(
-                        str(resolved_path),
+                        str(resolved_host_path),
                         old_string,
                         new_string,
                     )
-                    updated = await self._file_system.read_file(str(resolved_path))
+                    updated = await self._file_system.read_file(str(resolved_host_path))
             except Exception as exc:
                 return _json_error(str(exc))
 
             async def _rollback_edit(message: str) -> ToolResult:
                 try:
                     with activation_scope(self._file_system, context.session_id):
-                        await self._file_system.write_file(str(resolved_path), current.content)
+                        await self._file_system.write_file(str(resolved_host_path), current.content)
                 except Exception as rollback_exc:
                     return _json_error(f"{message}\n回滚失败: {rollback_exc}")
                 return _json_error(f"{message}\n已回滚本次编辑。")
 
             skill_feedback: str | None = None
-            if context.mode == "planning" and resolved_path.name == "PLAN.yaml":
+            if context.mode == "planning" and resolved_host_path.name == "PLAN.yaml":
                 from blade_agent.host.orchestrator.tasks import (
                     _check_no_circular_refs,
                     validate_plan_yaml,
@@ -646,7 +647,7 @@ class FileToolProvider:
                         "PLAN.yaml 校验失败:\n- "
                         + "\n- ".join(errors)
                     )
-            elif _is_skill_md_path(resolved_path):
+            elif _is_skill_md_path(resolved_host_path):
                 skill_feedback, error = _validate_skill_md(updated.content)
                 if error is not None:
                     return await _rollback_edit(error)
@@ -675,7 +676,7 @@ class FileToolProvider:
                 return _json_error(str(exc))
             try:
                 with activation_scope(self._file_system, context.session_id):
-                    entries = await self._file_system.list_directory(path)
+                    entries = await self._file_system.list_directory(str(path.as_host_path()))
             except Exception as exc:
                 return _json_error(str(exc))
             payload = [
@@ -703,7 +704,7 @@ class FileToolProvider:
                 with activation_scope(self._file_system, context.session_id):
                     matches = await self._file_system.grep(
                         pattern,
-                        path=path,
+                        path=str(path.as_host_path()),
                         include=include_value,
                     )
             except Exception as exc:

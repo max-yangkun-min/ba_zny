@@ -166,6 +166,7 @@ async def test_spawn_fork_agent_uses_request_max_turns_and_propagates_finish_rea
     session_manager = SimpleNamespace(
         index=SimpleNamespace(get=lambda session_id: session_info if session_id == "session-1" else None),
         get_session_config=lambda session_id: SimpleNamespace(model="session-model", enable_thinking=True),
+        user_workspace=lambda session_id: tmp_path,
         context_builder=lambda session_id: SimpleNamespace(build_llm_context=lambda: []),
         mode_manager=SimpleNamespace(
             get_spec=lambda mode: SimpleNamespace(id=mode, title="执行模式", prompt="", tool_filter=None)
@@ -419,9 +420,9 @@ async def test_engine_exit_planning_mode_emits_task_sync_and_persists_plan_statu
         event_handler=handler,
     )
     session_id = engine.create_session("intent")
-    session_dir = engine.session_manager.session_dir(session_id)
-    session_dir.mkdir(parents=True, exist_ok=True)
-    (session_dir / "PLAN.yaml").write_text(
+    user_workspace = engine.session_manager.user_workspace(session_id)
+    user_workspace.mkdir(parents=True, exist_ok=True)
+    (user_workspace / "PLAN.yaml").write_text(
         "title: demo\nobjective: ship it\nsteps:\n  - label: first step\n",
         encoding="utf-8",
     )
@@ -600,7 +601,7 @@ def test_engine_create_session_syncs_builtin_skills(
     )
 
     session_id = engine.create_session("intent")
-    session_skills_dir = engine.session_manager.session_dir(session_id) / ".agent" / "skills"
+    session_skills_dir = engine.session_manager.user_workspace(session_id) / ".agent" / "skills"
 
     assert (session_skills_dir / "builtin____demo" / "SKILL.md").is_file()
     assert not (session_skills_dir / ".hidden-skill").exists()
@@ -640,7 +641,7 @@ def test_engine_skill_stats_and_session_skills_use_skill_id(
     )
     session_id = engine.create_session("intent")
     session_skill_path = (
-        engine.session_manager.session_dir(session_id)
+        engine.session_manager.user_workspace(session_id)
         / ".agent"
         / "skills"
         / "builtin____skill-registry"
@@ -730,7 +731,7 @@ async def test_engine_chat_does_not_resync_builtin_skills_for_existing_session(
     )
     session_id = engine.create_session("intent")
     session_skill_file = (
-        engine.session_manager.session_dir(session_id)
+        engine.session_manager.user_workspace(session_id)
         / ".agent"
         / "skills"
         / "builtin____demo"
