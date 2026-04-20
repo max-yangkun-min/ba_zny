@@ -231,7 +231,7 @@ def _normalize_bump(value: str | None) -> Literal["major", "minor", "patch"]:
 
 
 def _release_dir(session_dir: Path, session_id: str, version: str) -> Path:
-    return session_dir.parent / "vibe_coding_release" / f"{session_id}@{version}"
+    return session_dir.parent.parent / "vibe_coding_release" / f"{session_id}@{version}"
 
 
 def _snapshot_to_release(session_dir: Path, session_id: str, version: str) -> Path:
@@ -257,7 +257,7 @@ def _snapshot_to_release(session_dir: Path, session_id: str, version: str) -> Pa
 def _deploy_workspace_mount(session_dir: Path, session_id: str, version: str) -> str:
     volume_prefix = _settings().volume_prefix
     if volume_prefix == ".":
-        volume_prefix = str(session_dir.parent)
+        volume_prefix = str(session_dir.parent.parent)
     return f"{volume_prefix}/vibe_coding_release/{session_id}@{version}"
 
 
@@ -464,7 +464,7 @@ def create_vibe_coding_session(
 
     volume_prefix = "."
     if _settings().volume_prefix != ".":
-        volume_prefix = _settings().volume_prefix + "/" + session_id
+        volume_prefix = _settings().volume_prefix + "/" + session_id + "/workspace"
     tmpl_cfg = _get_template_config(body.coding_template)
     compose_content = _DOCKER_COMPOSE_TEMPLATE.format(
         debug_service_name=debug_service,
