@@ -21,6 +21,52 @@ export function GisSessionRoute() {
   return <GisRouteBridge sessionId={sessionId} />
 }
 
+export function GisLandingRoute() {
+  const createSession = useSessionStore((state) => state.createSession)
+  const [creating, setCreating] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [, navigate] = useLocation()
+
+  const handleCreateSession = async () => {
+    setCreating(true)
+    setError(null)
+    try {
+      const createdSessionId = await createSession("GIS 工作台")
+      navigate(`/gis/${createdSessionId}`)
+    } catch (err) {
+      setError((err as Error)?.message || "创建会话失败")
+    } finally {
+      setCreating(false)
+    }
+  }
+
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-[hsl(var(--background))] px-6 text-[hsl(var(--foreground))]">
+      <div className="w-full max-w-md rounded-3xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-8 text-center shadow-sm">
+        <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-[hsl(var(--accent))] text-[hsl(var(--muted-foreground))]">
+          <MapPinned size={24} />
+        </div>
+        <h1 className="text-lg font-semibold">GIS 工作台</h1>
+        <p className="mt-3 text-sm leading-6 text-[hsl(var(--muted-foreground))]">
+          新建一个会话，在地图上协同处理空间数据。
+        </p>
+        <button
+          type="button"
+          onClick={handleCreateSession}
+          disabled={creating}
+          className="mt-6 inline-flex items-center gap-2 rounded-xl bg-[hsl(var(--primary))] px-4 py-2.5 text-sm font-medium text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90 disabled:opacity-60"
+        >
+          {creating ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} />}
+          新建 GIS 会话
+        </button>
+        {error ? (
+          <p className="mt-4 text-xs text-[hsl(var(--destructive))]">{error}</p>
+        ) : null}
+      </div>
+    </div>
+  )
+}
+
 function GisRouteBridge({ sessionId }: GisRouteBridgeProps) {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const createSession = useSessionStore((state) => state.createSession)

@@ -102,6 +102,28 @@ export function TextArtifactView({ target, state, onStateChange }: TextArtifactV
       return
     }
 
+    const root = editorContainerRef.current
+    const selection = typeof window !== "undefined" ? window.getSelection() : null
+    if (root && selection && selection.rangeCount > 0 && !selection.isCollapsed) {
+      const { anchorNode, focusNode } = selection
+      if (
+        anchorNode &&
+        focusNode &&
+        root.contains(anchorNode) &&
+        root.contains(focusNode)
+      ) {
+        const selectedText = selection.toString().trim()
+        if (selectedText) {
+          addPendingContext(activeSessionId, {
+            label: `${fileName} · 选段`,
+            content: selectedText,
+          })
+          selection.removeAllRanges()
+          return
+        }
+      }
+    }
+
     addPendingContext(activeSessionId, {
       label: fileName,
       content: stateRef.current.draftContent,
@@ -190,71 +212,73 @@ export function TextArtifactView({ target, state, onStateChange }: TextArtifactV
     return () => window.removeEventListener("keydown", handleKeyDown)
   }, [handleSave])
 
-  return (
-    <div className="flex h-full min-h-0 flex-col bg-[hsl(var(--background))]">
-      <div className="flex items-center justify-between gap-3 border-b border-[hsl(var(--border))] bg-black/20 px-4 py-2">
-        <div className="min-w-0 text-xs text-[hsl(var(--muted-foreground))]">
-          <span className="truncate">{filePath}</span>
-          {state.isDirty ? <span className="ml-2 text-emerald-400">未保存</span> : null}
-        </div>
-        <div className="flex items-center gap-2">
-          {state.saveStatus === "saved" ? (
-            <span className="text-xs text-emerald-400">已保存</span>
-          ) : null}
-          <button
-            type="button"
-            onClick={() =>
-              onStateChange({
-                ...stateRef.current,
-                isEditing: !stateRef.current.isEditing,
-              })
-            }
-            disabled={!canEdit}
-            title={editDisabledReason}
-            className="rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {state.isEditing ? "只读" : "编辑"}
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleSave()}
-            disabled={!target.key || !activeSessionId || !state.isDirty || state.saveStatus === "saving"}
-            title={target.key ? quoteDisabledReason : editDisabledReason}
-            className="inline-flex items-center gap-1 rounded-md bg-[hsl(var(--studio-primary))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--studio-primary-fg))] transition-colors hover:bg-[hsl(265_70%_50%)] disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <Save size={14} />
-            {state.saveStatus === "saving" ? "保存中..." : "保存"}
-          </button>
-          <button
-            type="button"
-            onClick={handleQuoteFile}
-            disabled={!canQuote}
-            title={quoteDisabledReason}
-            className="rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            引用到对话
-          </button>
-        </div>
-      </div>
+  const headerStatus = (
+    <>
+      {state.isDirty ? <span className="text-emerald-400">未保存</span> : null}
+      {state.saveStatus === "saved" ? (
+        <span className="text-emerald-400">已保存</span>
+      ) : null}
+    </>
+  )
 
-      <div ref={editorContainerRef} className="relative min-h-0 flex-1">
-        <CollabEditor
-          content={currentContent}
-          onChange={handleContentChange}
+  const headerActions = (
+    <>
+      <button
+        type="button"
+        onClick={() =>
+          onStateChange({
+            ...stateRef.current,
+            isEditing: !stateRef.current.isEditing,
+          })
+        }
+        disabled={!canEdit}
+        title={editDisabledReason}
+        className="rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        {state.isEditing ? "只读" : "编辑"}
+      </button>
+      <button
+        type="button"
+        onClick={() => void handleSave()}
+        disabled={!target.key || !activeSessionId || !state.isDirty || state.saveStatus === "saving"}
+        title={target.key ? quoteDisabledReason : editDisabledReason}
+        className="inline-flex items-center gap-1 rounded-md bg-[hsl(var(--studio-primary))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--studio-primary-fg))] transition-colors hover:bg-[hsl(265_70%_50%)] disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        <Save size={14} />
+        {state.saveStatus === "saving" ? "保存中..." : "保存"}
+      </button>
+      <button
+        type="button"
+        onClick={handleQuoteFile}
+        disabled={!canQuote}
+        title={quoteDisabledReason}
+        className="rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        引用到对话
+      </button>
+    </>
+  )
+
+  return (
+    <div ref={editorContainerRef} className="relative flex h-full min-h-0 flex-col bg-[hsl(var(--background))]">
+      <CollabEditor
+        content={currentContent}
+        onChange={handleContentChange}
+        filePath={filePath}
+        readOnly={!state.isEditing}
+        placeholder="文件内容为空"
+        onQuote={handleQuoteSelection}
+        onBaselineNormalized={handleBaselineNormalized}
+        headerStatus={headerStatus}
+        headerActions={headerActions}
+      />
+      {canQuote ? (
+        <SelectionQuoteButton
+          containerRef={editorContainerRef}
           filePath={filePath}
-          readOnly={!state.isEditing}
-          placeholder="文件内容为空"
           onQuote={handleQuoteSelection}
-          onBaselineNormalized={handleBaselineNormalized}
         />
-        {canQuote ? (
-          <SelectionQuoteButton
-            containerRef={editorContainerRef}
-            filePath={filePath}
-            onQuote={handleQuoteSelection}
-          />
-        ) : null}
-      </div>
+      ) : null}
     </div>
   )
 }
