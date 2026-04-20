@@ -89,9 +89,10 @@ function PreviewBrowser({ sessionId, baseUrl }: { sessionId: string; baseUrl: st
   const [fullscreen, setFullscreen] = useState(false)
 
   // 服务端代理探测，避免浏览器 CORS 限制
+  const probeUrl = `${baseUrl}/`
   const { data: probeResult, isLoading: probing } = useQuery({
-    queryKey: ["vibe-coding-probe", sessionId],
-    queryFn: () => probeVibeCodingService(sessionId),
+    queryKey: ["vibe-coding-probe", sessionId, probeUrl],
+    queryFn: () => probeVibeCodingService(sessionId, probeUrl),
     refetchInterval: 5_000,
     retry: false,
   })
