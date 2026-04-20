@@ -503,7 +503,10 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         if incoming_request_id is not None and incoming_request_id != current_request_id:
             # 旧录音的延迟 stop，忽略以免误杀新会话
             return
-        _asr_bridges.pop(sid, None)
+        # 不提前 pop：保留 entry 以便 stop 等待 closed 期间到达的 audio 能在
+        # bridge.send_audio 内部的 _closing 检查下静默丢弃，而不会触发
+        # asr_audio 里"bridge 不存在"的 error 分支。bridge.on_closed 回调里会
+        # 负责从 _asr_bridges 移除自己。
         try:
             await bridge.stop()
         except Exception as exc:

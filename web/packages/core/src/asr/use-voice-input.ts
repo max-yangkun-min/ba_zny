@@ -47,6 +47,7 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
   const sessionRef = useRef<Session | null>(null)
   const startingRef = useRef(false)
   const stoppingRef = useRef(false)
+  const unmountedRef = useRef(false)
   const optionsRef = useRef(options)
   optionsRef.current = options
 
@@ -131,7 +132,14 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
   }, [disposeSession])
 
   const start = useCallback(async () => {
-    if (sessionRef.current || startingRef.current || stoppingRef.current) return
+    if (
+      sessionRef.current ||
+      startingRef.current ||
+      stoppingRef.current ||
+      unmountedRef.current
+    ) {
+      return
+    }
     startingRef.current = true
     setError(null)
     setStatus("starting")
@@ -176,6 +184,18 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
       }
     }
 
+    const checkCancelled = (): boolean => {
+      if (unmountedRef.current) {
+        cleanupPartial()
+        // 若已经对后端发过 asr:start，补发 asr:stop 让服务端释放 bridge
+        try {
+          getSocket().emit("asr:stop", { request_id: requestId })
+        } catch {}
+        return true
+      }
+      return false
+    }
+
     try {
       stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -186,11 +206,13 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
           autoGainControl: true,
         },
       })
+      if (checkCancelled()) return
       const AudioCtx: typeof AudioContext =
         window.AudioContext ??
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext!
       ctx = new AudioCtx({ sampleRate: 16000 })
       await ctx.audioWorklet.addModule(optionsRef.current.workletUrl)
+      if (checkCancelled()) return
       source = ctx.createMediaStreamSource(stream)
       workletNode = new AudioWorkletNode(ctx, "pcm-processor")
 
@@ -218,6 +240,7 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
         socket.on("asr:error", onEarlyError)
         socket.emit("asr:start", { request_id: requestId })
       })
+      if (checkCancelled()) return
 
       // 订阅运行期事件（按 request_id 过滤）
       const onPartial = (data: unknown) => {
@@ -278,11 +301,11 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
     }
   }, [reportError, disposeSession])
 
-  // 组件卸载时停止录音，避免 MediaStream/AudioContext/socket listener/后端 bridge 泄漏
-  const stopRef = useRef(stop)
-  stopRef.current = stop
+  // 组件卸载时停止录音与正在进行的 start 流程，避免 MediaStream / AudioContext /
+  // socket listener / 后端 bridge 泄漏
   useEffect(() => {
     return () => {
+      unmountedRef.current = true
       const s = sessionRef.current
       if (s) {
         sessionRef.current = null
