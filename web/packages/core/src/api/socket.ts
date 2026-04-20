@@ -135,8 +135,8 @@ function normalizeSocketUrl(backendUrl: string) {
 }
 
 function hasAuthenticatedSession() {
-  const { token, user } = useAuthStore.getState()
-  return Boolean(token || user)
+  const { token, socketAuthToken, user } = useAuthStore.getState()
+  return Boolean(token || socketAuthToken || user)
 }
 
 function resolveArtifactType(contentType: string): PreviewTarget["type"] {
@@ -218,8 +218,9 @@ class AgentSocket {
       autoConnect: false,
       withCredentials: true,
       auth: (cb) => {
-        const token = useAuthStore.getState().token
-        cb(token ? { token } : {})
+        const { token, socketAuthToken } = useAuthStore.getState()
+        const authToken = token ?? socketAuthToken
+        cb(authToken ? { token: authToken } : {})
       },
     })
     this._bindStoreHandlers()
