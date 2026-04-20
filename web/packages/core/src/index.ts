@@ -13,6 +13,7 @@ export {
 export type * from "./api/client"
 export * as licensesApi from "./api/licenses"
 export * as memoriesApi from "./api/memories"
+export * as gisApi from "./api/gis-api"
 export type { Memory, MemoryListParams, MemoryListResponse } from "./api/memories"
 export * as partnerSkillApi from "./api/partner-skill"
 export * as sessionsApi from "./api/sessions"
@@ -29,6 +30,7 @@ export {
 // Hooks
 export { useChat } from "./hooks/use-chat"
 export { useBackgroundTasks } from "./hooks/use-background-tasks"
+export { useGisState, useRuntimeConfig } from "./hooks/use-gis"
 export { useCheckSkillFile } from "./hooks/use-check-skill-file"
 export { useGlobalSkillStats } from "./hooks/use-global-skill-stats"
 export { useInputHistory } from "./hooks/use-input-history"
@@ -105,6 +107,15 @@ export type {
 } from "./schemas/partner-skill"
 export type { SkillDetail, SkillSearchResult, SkillSummary } from "./schemas/skill"
 export { Task, TaskStatus } from "./schemas/task"
+export type {
+  GisGoal,
+  GisGoalStatus,
+  GisMapCommand,
+  GisResource,
+  GisState,
+  GisTarget,
+  RuntimeConfig,
+} from "./schemas/gis"
 // Card system
 export { cardRegistry, CardJSON } from "./lib/card-registry"
 export type { Card, CardComponent, CardComponentProps } from "./lib/card-registry"
@@ -118,6 +129,7 @@ export { useChatStore } from "./stores/chat-store"
 export { type ConnectionStatus, useConnectionStore } from "./stores/connection-store"
 export { type RuntimeEvent, useRuntimeStore } from "./stores/runtime-store"
 export { useSessionStore } from "./stores/session-store"
+export { useGisStore } from "./stores/gis-store"
 export { useTaskStore } from "./stores/task-store"
 export { useUiBridgeStore } from "./stores/ui-bridge-store"
 export {

@@ -22,6 +22,7 @@ const ChatRouteBridge = lazyNamed(
 )
 const ChatDevPage = lazyNamed(() => import("./pages/ChatDevPage"), "ChatDevPage")
 const EmbedView = lazyNamed(() => import("./pages/EmbedView"), "EmbedView")
+const GisSessionRouteComponent = lazyNamed(() => import("./pages/GisPage"), "GisSessionRoute")
 const HomePage = lazyNamed(() => import("./pages/HomePage"), "HomePage")
 const LicenseView = lazyNamed(() => import("./pages/LicenseView"), "LicenseView")
 const LoginPage = lazyNamed(() => import("./pages/LoginPage"), "LoginPage")
@@ -98,6 +99,7 @@ function MainApp() {
       <Route path="/ship-attack" component={ShipAttackPage} />
       <Route path="/skill_test" component={SkillTestPage} />
       <Route path="/license" component={LicenseView} />
+      <Route path="/gis/:sessionId" component={GisSessionRoute} />
       <Route path="/chat/:sessionId" component={ChatSessionRoute} />
       <Route path="/chat" component={HomePage} />
       <Route>
@@ -116,6 +118,17 @@ function ChatSessionRoute() {
   }
 
   return <ChatRouteBridge sessionId={sessionId} />
+}
+
+function GisSessionRoute() {
+  const [matched, params] = useRoute("/gis/:sessionId")
+  const sessionId = matched ? params?.sessionId : null
+
+  if (!sessionId) {
+    return <Redirect to="/chat" />
+  }
+
+  return <GisSessionRouteComponent />
 }
 
 function AppLoading() {
