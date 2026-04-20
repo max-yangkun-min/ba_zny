@@ -16,6 +16,6 @@ class VibeCodingSettings(BaseSettings):
         validation_alias=AliasChoices("VIBE_CODING_VOLUME_PREFIX"),
     )
     sandbox_image: str = Field(
-        default="registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:default-17",
+        default="registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:default-53",
         validation_alias=AliasChoices("VIBE_CODING_SANDBOX_IMAGE", "SANDBOX_IMAGE"),
     )

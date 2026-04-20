@@ -35,11 +35,8 @@ _DEBUG_SERVICE_PREFIX = "debug"
 _DEPLOY_SERVICE_PREFIX = "deploy"
 _VERSION_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 
-_DEFAULT_SANDBOX_IMAGE = "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:default-17"
-
 _CODING_TEMPLATE_CONFIGS: dict[str, dict[str, str]] = {
     "basic-app": {
-        "image": _DEFAULT_SANDBOX_IMAGE,
         "debug_command": (
             'bash -c "'
             "cd /vibe_coding_workspace/backend && python -m pip install -r requirements.txt && python -m uvicorn app:app --port 80 --reload --host 0.0.0.0 &\n"
@@ -56,7 +53,6 @@ _CODING_TEMPLATE_CONFIGS: dict[str, dict[str, str]] = {
         ),
     },
     "electron-app": {
-        "image": _DEFAULT_SANDBOX_IMAGE,
         "debug_command": (
             'bash -c "'
             "cd /vibe_coding_workspace && npm install && npm run dev -- --port 5173 --host 0.0.0.0\n"
@@ -73,7 +69,10 @@ _CODING_TEMPLATE_CONFIGS: dict[str, dict[str, str]] = {
 
 def _get_template_config(coding_template: str) -> dict[str, str]:
     """Return the template config for a coding_template, falling back to basic-app."""
-    return _CODING_TEMPLATE_CONFIGS.get(coding_template, _CODING_TEMPLATE_CONFIGS["basic-app"])
+    cfg = _CODING_TEMPLATE_CONFIGS.get(coding_template, _CODING_TEMPLATE_CONFIGS["basic-app"])
+    if "image" not in cfg:
+        cfg = {**cfg, "image": _settings().sandbox_image}
+    return cfg
 
 
 _DOCKER_COMPOSE_TEMPLATE = """\
