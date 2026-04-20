@@ -17,6 +17,7 @@ export interface SkillSearchResult {
 export interface SkillStats {
   loaded_skill_count: number
   loaded_skill_names: string[]
+  remote_configured: boolean
   remote_connected: boolean
   installed_skill_count: number
 }

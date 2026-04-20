@@ -95,6 +95,7 @@ class EngineSkillMixin:
         return {
             "loaded_skill_count": len(session_skills),
             "loaded_skill_names": [skill.skill_id for skill in session_skills],
+            "remote_configured": self._skill_registry.remote_configured,
             "remote_connected": remote_connected,
             "installed_skill_count": installed_skill_count,
         }
@@ -104,6 +105,7 @@ class EngineSkillMixin:
             registry_token
         )
         return {
+            "remote_configured": self._skill_registry.remote_configured,
             "remote_connected": remote_connected,
             "installed_skill_count": installed_skill_count,
         }

@@ -136,7 +136,7 @@ export function SkillStatusBar({
         ? `已安装 ${skillStats.installed_skill_count} 个技能`
         : "尚未登录技能商店",
     },
-  ]
+  ].filter((item) => item.key !== "total" || skillStats.remote_configured)
 
   const tokenSummary = useMemo(() => {
     return {

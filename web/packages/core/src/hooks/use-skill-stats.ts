@@ -5,6 +5,7 @@ import type { SkillStats } from "../schemas/skill"
 const EMPTY_SKILL_STATS: SkillStats = {
   loaded_skill_count: 0,
   loaded_skill_names: [],
+  remote_configured: false,
   remote_connected: false,
   installed_skill_count: 0,
 }

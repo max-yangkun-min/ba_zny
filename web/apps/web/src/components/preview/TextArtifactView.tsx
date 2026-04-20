@@ -1,0 +1,260 @@
+import { CollabEditor, SelectionQuoteButton, type QuotePayload } from "@agent/collab-editor"
+import { apiFetch, type PreviewTarget, useSessionStore, useUiBridgeStore, useUiStore } from "@agent/core"
+import { Save } from "lucide-react"
+import { useEffect, useEffectEvent, useRef } from "react"
+import { toast } from "sonner"
+
+export interface TextArtifactDraftState {
+  draftContent: string
+  baselineContent: string
+  isDirty: boolean
+  isEditing: boolean
+  saveStatus: "idle" | "saving" | "saved"
+}
+
+interface TextArtifactViewProps {
+  target: PreviewTarget
+  state: TextArtifactDraftState
+  onStateChange: (nextState: TextArtifactDraftState) => void
+}
+
+function getFileName(target: PreviewTarget, filePath: string) {
+  return target.title?.trim() || filePath.split("/").pop() || filePath
+}
+
+export function TextArtifactView({ target, state, onStateChange }: TextArtifactViewProps) {
+  const activeSessionId = useSessionStore((sessionState) => sessionState.activeSessionId)
+  const addPendingContext = useUiBridgeStore((bridgeState) => bridgeState.addPendingContext)
+  const upsertArtifact = useUiStore((uiState) => uiState.upsertArtifact)
+  const editorContainerRef = useRef<HTMLDivElement>(null)
+  const saveResetTimerRef = useRef<number | null>(null)
+  const stateRef = useRef(state)
+
+  const filePath = target.key ?? target.title ?? "未命名文件"
+  const fileName = getFileName(target, filePath)
+  const canEdit = Boolean(target.key)
+  const canQuote = Boolean(activeSessionId)
+  const currentContent = state.draftContent
+  const editDisabledReason = canEdit ? undefined : "当前预览未关联工作区文件，无法编辑或保存"
+  const quoteDisabledReason = canQuote ? undefined : "当前没有活跃会话，无法引用到对话"
+
+  useEffect(() => {
+    stateRef.current = state
+  }, [state])
+
+  useEffect(() => {
+    return () => {
+      if (saveResetTimerRef.current !== null) {
+        window.clearTimeout(saveResetTimerRef.current)
+      }
+    }
+  }, [])
+
+  const clearSaveResetTimer = useEffectEvent(() => {
+    if (saveResetTimerRef.current !== null) {
+      window.clearTimeout(saveResetTimerRef.current)
+      saveResetTimerRef.current = null
+    }
+  })
+
+  const scheduleSaveReset = useEffectEvent(() => {
+    clearSaveResetTimer()
+    saveResetTimerRef.current = window.setTimeout(() => {
+      const latestState = stateRef.current
+      if (latestState.saveStatus !== "saved") {
+        return
+      }
+      onStateChange({
+        ...latestState,
+        saveStatus: "idle",
+      })
+    }, 2000)
+  })
+
+  const handleContentChange = useEffectEvent((nextContent: string) => {
+    const latestState = stateRef.current
+    clearSaveResetTimer()
+    onStateChange({
+      ...latestState,
+      draftContent: nextContent,
+      isDirty: nextContent !== latestState.baselineContent,
+      saveStatus: latestState.saveStatus === "saving" ? "saving" : "idle",
+    })
+  })
+
+  const handleBaselineNormalized = useEffectEvent((normalizedContent: string) => {
+    const latestState = stateRef.current
+    if (latestState.isDirty) {
+      return
+    }
+
+    const shouldSyncDraft = latestState.draftContent === latestState.baselineContent
+    onStateChange({
+      ...latestState,
+      draftContent: shouldSyncDraft ? normalizedContent : latestState.draftContent,
+      baselineContent: normalizedContent,
+      isDirty: false,
+    })
+  })
+
+  const handleQuoteFile = useEffectEvent(() => {
+    if (!activeSessionId) {
+      return
+    }
+
+    addPendingContext(activeSessionId, {
+      label: fileName,
+      content: stateRef.current.draftContent,
+    })
+  })
+
+  const handleQuoteSelection = useEffectEvent((payload: QuotePayload) => {
+    if (!activeSessionId) {
+      return
+    }
+
+    addPendingContext(activeSessionId, {
+      label: `${fileName} · 选段`,
+      content: payload.text,
+    })
+  })
+
+  const handleSave = useEffectEvent(async () => {
+    if (!activeSessionId || !target.key) {
+      return
+    }
+
+    const savingSnapshot = stateRef.current
+    if (!savingSnapshot.isDirty || savingSnapshot.saveStatus === "saving") {
+      return
+    }
+
+    clearSaveResetTimer()
+    onStateChange({
+      ...savingSnapshot,
+      saveStatus: "saving",
+    })
+
+    const savedContent = savingSnapshot.draftContent
+
+    try {
+      await apiFetch(
+        `/api/sessions/${encodeURIComponent(activeSessionId)}/files/${encodeURIComponent(target.key)}`,
+        {
+          method: "PUT",
+          body: JSON.stringify({ content: savedContent }),
+        },
+      )
+
+      upsertArtifact(
+        {
+          ...target,
+          content: savedContent,
+        },
+        { reveal: false, activate: false },
+      )
+
+      const latestState = stateRef.current
+      const saveCompleted = latestState.draftContent === savedContent
+      const nextState: TextArtifactDraftState = {
+        ...latestState,
+        baselineContent: savedContent,
+        isDirty: !saveCompleted,
+        saveStatus: saveCompleted ? "saved" : "idle",
+      }
+
+      onStateChange(nextState)
+
+      if (saveCompleted) {
+        scheduleSaveReset()
+      }
+    } catch (error) {
+      console.error("Failed to save preview file:", error)
+      toast.error((error as Error).message || "保存失败")
+      onStateChange({
+        ...stateRef.current,
+        saveStatus: "idle",
+      })
+    }
+  })
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+        event.preventDefault()
+        void handleSave()
+      }
+    }
+
+    window.addEventListener("keydown", handleKeyDown)
+    return () => window.removeEventListener("keydown", handleKeyDown)
+  }, [handleSave])
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-[hsl(var(--background))]">
+      <div className="flex items-center justify-between gap-3 border-b border-[hsl(var(--border))] bg-black/20 px-4 py-2">
+        <div className="min-w-0 text-xs text-[hsl(var(--muted-foreground))]">
+          <span className="truncate">{filePath}</span>
+          {state.isDirty ? <span className="ml-2 text-emerald-400">未保存</span> : null}
+        </div>
+        <div className="flex items-center gap-2">
+          {state.saveStatus === "saved" ? (
+            <span className="text-xs text-emerald-400">已保存</span>
+          ) : null}
+          <button
+            type="button"
+            onClick={() =>
+              onStateChange({
+                ...stateRef.current,
+                isEditing: !stateRef.current.isEditing,
+              })
+            }
+            disabled={!canEdit}
+            title={editDisabledReason}
+            className="rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {state.isEditing ? "只读" : "编辑"}
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleSave()}
+            disabled={!target.key || !activeSessionId || !state.isDirty || state.saveStatus === "saving"}
+            title={target.key ? quoteDisabledReason : editDisabledReason}
+            className="inline-flex items-center gap-1 rounded-md bg-[hsl(var(--studio-primary))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--studio-primary-fg))] transition-colors hover:bg-[hsl(265_70%_50%)] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Save size={14} />
+            {state.saveStatus === "saving" ? "保存中..." : "保存"}
+          </button>
+          <button
+            type="button"
+            onClick={handleQuoteFile}
+            disabled={!canQuote}
+            title={quoteDisabledReason}
+            className="rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            引用到对话
+          </button>
+        </div>
+      </div>
+
+      <div ref={editorContainerRef} className="relative min-h-0 flex-1">
+        <CollabEditor
+          content={currentContent}
+          onChange={handleContentChange}
+          filePath={filePath}
+          readOnly={!state.isEditing}
+          placeholder="文件内容为空"
+          onQuote={handleQuoteSelection}
+          onBaselineNormalized={handleBaselineNormalized}
+        />
+        {canQuote ? (
+          <SelectionQuoteButton
+            containerRef={editorContainerRef}
+            filePath={filePath}
+            onQuote={handleQuoteSelection}
+          />
+        ) : null}
+      </div>
+    </div>
+  )
+}
