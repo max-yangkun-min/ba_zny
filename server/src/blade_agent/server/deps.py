@@ -12,6 +12,7 @@ from blade_agent.host.skills.source_paths import SkillSourceConfig
 from blade_agent.host.vibe_coding import VibeCodingConfigStore
 
 from .auth import AuthenticatedUser, UserDB, resolve_authenticated_user
+from .auth_cookies import TOKEN_COOKIE_NAME
 from .oauth.consumer.providers import register_providers
 
 # -- Singletons (populated by app factory) --
@@ -63,8 +64,10 @@ def _extract_token(request: Request, *, allow_query_token: bool = False) -> str 
         return token or None
     if allow_query_token:
         token = request.query_params.get("token", "").strip()
-        return token or None
-    return None
+        if token:
+            return token
+    token = request.cookies.get(TOKEN_COOKIE_NAME, "").strip()
+    return token or None
 
 
 def _resolve_request_auth(

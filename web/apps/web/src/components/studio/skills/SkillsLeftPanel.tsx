@@ -1,4 +1,11 @@
-import { apiFetch, sessionsApi, skillsApi, type SkillSearchResult, useSessionStore } from "@agent/core"
+import {
+  apiFetch,
+  sessionsApi,
+  skillDisplayName,
+  skillsApi,
+  type SkillSearchResult,
+  useSessionStore,
+} from "@agent/core"
 import { useQuery } from "@tanstack/react-query"
 import {
   ChevronDown,
@@ -19,7 +26,7 @@ interface SkillsLeftPanelProps {
 }
 
 function skillLabel(skill: SkillSearchResult) {
-  return skill.skill_id
+  return skillDisplayName(skill)
 }
 
 export function SkillsLeftPanel({ selectedSkill, onSelectSkill, onCreateSkill }: SkillsLeftPanelProps) {
@@ -49,7 +56,7 @@ export function SkillsLeftPanel({ selectedSkill, onSelectSkill, onCreateSkill }:
     if (!skills) return []
     const groups: Record<string, SkillSearchResult[]> = {}
     for (const skill of skills) {
-      const parts = skillLabel(skill).split("/")
+      const parts = skill.skill_id.split("/")
       const org = parts.length > 1 ? parts[0] : "default"
       if (!groups[org]) groups[org] = []
       groups[org].push(skill)
@@ -80,16 +87,16 @@ export function SkillsLeftPanel({ selectedSkill, onSelectSkill, onCreateSkill }:
     e.stopPropagation()
     if (creatingSkill) return
 
-    const skillId = skillLabel(skill)
+    const skillId = skill.skill_id
     setCreatingSkill(skillId)
     try {
       // Create a new session
-      const response = await sessionsApi.createSession(`SKILL Dev: ${skillId}`)
+      const response = await sessionsApi.createSession(`SKILL Dev: ${skillLabel(skill)}`)
       const sessionId = response.session_id
       const now = new Date().toISOString()
       useSessionStore.getState().registerCreatedSession({
         id: sessionId,
-        intent: `SKILL Dev: ${skillId}`,
+        intent: `SKILL Dev: ${skillLabel(skill)}`,
         status: "created",
         created_at: now,
         updated_at: now,
@@ -181,11 +188,11 @@ export function SkillsLeftPanel({ selectedSkill, onSelectSkill, onCreateSkill }:
                 <div className="ml-4 space-y-0.5">
                   {group.skills.map((skill) => {
                     const displayName = skillLabel(skill)
-                    const isSelected = selectedSkill === displayName
-                    const isCreating = creatingSkill === displayName
+                    const isSelected = selectedSkill === skill.skill_id
+                    const isCreating = creatingSkill === skill.skill_id
                     return (
                       <div
-                        key={displayName}
+                        key={skill.skill_id}
                         className={`group flex w-full items-center gap-2 px-2 py-1.5 rounded text-left transition-colors ${
                           isSelected
                             ? "bg-[hsl(var(--studio-primary))] text-[hsl(var(--studio-primary-fg))]"
@@ -194,7 +201,7 @@ export function SkillsLeftPanel({ selectedSkill, onSelectSkill, onCreateSkill }:
                       >
                         <button
                           type="button"
-                          onClick={() => onSelectSkill(displayName)}
+                          onClick={() => onSelectSkill(skill.skill_id)}
                           className="flex flex-1 items-center gap-2 min-w-0"
                         >
                           <FileText size={14} className={isSelected ? "" : "text-[hsl(var(--muted-foreground))]"} />

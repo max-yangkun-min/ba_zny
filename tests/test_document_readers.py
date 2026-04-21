@@ -250,7 +250,8 @@ def test_read_pdf_light_auto_paginates_without_frontend_error(monkeypatch, tmp_p
         def __init__(self, index: int) -> None:
             self.index = index
 
-        def get_text(self) -> str:
+        def get_text(self, *, sort: bool = False) -> str:
+            assert sort is True
             return f"content-{self.index + 1}"
 
     class _FakeDoc:

@@ -1,6 +1,7 @@
+import { useConfigStore } from "@/stores/config-store"
 import { useAuthStore } from "@agent/core"
 import type { ComponentType } from "react"
-import { Suspense, lazy } from "react"
+import { Suspense, lazy, useEffect, useRef, useState } from "react"
 import { Redirect, Route, Switch, useRoute } from "wouter"
 
 const params = new URLSearchParams(location.search)
@@ -21,6 +22,8 @@ const ChatRouteBridge = lazyNamed(
 )
 const ChatDevPage = lazyNamed(() => import("./pages/ChatDevPage"), "ChatDevPage")
 const EmbedView = lazyNamed(() => import("./pages/EmbedView"), "EmbedView")
+const GisSessionRouteComponent = lazyNamed(() => import("./pages/GisPage"), "GisSessionRoute")
+const GisLandingRouteComponent = lazyNamed(() => import("./pages/GisPage"), "GisLandingRoute")
 const HomePage = lazyNamed(() => import("./pages/HomePage"), "HomePage")
 const LicenseView = lazyNamed(() => import("./pages/LicenseView"), "LicenseView")
 const LoginPage = lazyNamed(() => import("./pages/LoginPage"), "LoginPage")
@@ -40,6 +43,31 @@ const SkillCreatorPage = lazyNamed(() => import("./pages/SkillCreatorPage"), "Sk
 const SkillTestPage = lazyNamed(() => import("./pages/SkillTestPage"), "SkillTestPage")
 
 export function App() {
+  const configInitialized = useConfigStore((s) => s.initialized)
+  const hydrateFromCookie = useAuthStore((s) => s.hydrateFromCookie)
+  const [bootstrapped, setBootstrapped] = useState(false)
+  const bootStartedRef = useRef(false)
+
+  useEffect(() => {
+    if (!configInitialized || bootStartedRef.current) {
+      return
+    }
+    bootStartedRef.current = true
+    let active = true
+    void hydrateFromCookie().finally(() => {
+      if (active) {
+        setBootstrapped(true)
+      }
+    })
+    return () => {
+      active = false
+    }
+  }, [configInitialized, hydrateFromCookie])
+
+  if (!bootstrapped) {
+    return <AppLoading />
+  }
+
   return (
     <Suspense fallback={<AppLoading />}>
       <Switch>
@@ -56,9 +84,9 @@ export function App() {
 }
 
 function MainApp() {
-  const token = useAuthStore((s) => s.token)
+  const user = useAuthStore((s) => s.user)
 
-  if (!token) {
+  if (!user) {
     return <LoginPage />
   }
 
@@ -72,6 +100,8 @@ function MainApp() {
       <Route path="/ship-attack" component={ShipAttackPage} />
       <Route path="/skill_test" component={SkillTestPage} />
       <Route path="/license" component={LicenseView} />
+      <Route path="/gis/:sessionId" component={GisSessionRoute} />
+      <Route path="/gis" component={GisLandingRouteComponent} />
       <Route path="/chat/:sessionId" component={ChatSessionRoute} />
       <Route path="/chat" component={HomePage} />
       <Route>
@@ -90,6 +120,17 @@ function ChatSessionRoute() {
   }
 
   return <ChatRouteBridge sessionId={sessionId} />
+}
+
+function GisSessionRoute() {
+  const [matched, params] = useRoute("/gis/:sessionId")
+  const sessionId = matched ? params?.sessionId : null
+
+  if (!sessionId) {
+    return <Redirect to="/chat" />
+  }
+
+  return <GisSessionRouteComponent />
 }
 
 function AppLoading() {

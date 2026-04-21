@@ -10,6 +10,7 @@ interface WorkspaceFilesPanelProps {
   enableEditor?: boolean
   className?: string
   treeContainerClassName?: string
+  title?: string
 }
 
 export function WorkspaceFilesPanel({
@@ -17,6 +18,7 @@ export function WorkspaceFilesPanel({
   enableEditor = false,
   className,
   treeContainerClassName,
+  title = "工作区",
 }: WorkspaceFilesPanelProps) {
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set())
   const [isUploading, setIsUploading] = useState(false)
@@ -83,7 +85,7 @@ export function WorkspaceFilesPanel({
       <div className="mb-2 flex shrink-0 items-center justify-between gap-2 text-[10px] font-medium tracking-[0.18em] text-[hsl(var(--muted-foreground))] uppercase">
         <div className="flex items-center gap-2">
           <FolderTree size={12} />
-          工作区
+          {title}
         </div>
         <div className="flex items-center gap-1">
           <button

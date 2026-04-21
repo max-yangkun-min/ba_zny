@@ -21,6 +21,20 @@ function getSkillId(payload: { skill_id?: string; name?: string } | null | undef
   return ""
 }
 
+function getSkillDisplayName(
+  payload: { display_name?: string; skill_id?: string; name?: string } | null | undefined,
+): string | undefined {
+  if (!payload || typeof payload.display_name !== "string") {
+    return undefined
+  }
+  const displayName = payload.display_name.trim()
+  if (!displayName) {
+    return undefined
+  }
+  const skillId = getSkillId(payload)
+  return displayName === skillId ? undefined : displayName
+}
+
 function parseModeChange(message: ChatMessage): { from: string; to: string } | null {
   if (message.kind !== "mode_change" || typeof message.content !== "string") {
     return null
@@ -126,12 +140,21 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
       if ((tc.name === "search_skills" || tc.name === "SearchSkills") && tc.result) {
         try {
           const parsed = JSON.parse(tc.result)
-          const results: Array<{ skill_id?: string; name?: string; description?: string }> =
+          const results: Array<{
+            skill_id?: string
+            name?: string
+            display_name?: string
+            description?: string
+          }> =
             Array.isArray(parsed) ? parsed : Array.isArray(parsed?.results) ? parsed.results : []
           for (const r of results) {
             const skillId = getSkillId(r)
             if (!skillId || searchMap.has(skillId)) continue
-            const skill: SkillInfo = { skillId, description: r.description ?? "" }
+            const skill: SkillInfo = {
+              skillId,
+              displayName: getSkillDisplayName(r),
+              description: r.description ?? "",
+            }
             searchMap.set(skillId, skill)
             searchResults.push(skill)
           }
@@ -145,6 +168,7 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
           const data = JSON.parse(tc.result) as {
             skill_id?: string
             name?: string
+            display_name?: string
             description?: string
             content?: string
           }
@@ -153,10 +177,15 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
           let existing = searchMap.get(skillId)
           if (!existing) {
             // Skill fetched directly without prior search — auto-add to searchResults
-            existing = { skillId, description: data.description ?? "" }
+            existing = {
+              skillId,
+              displayName: getSkillDisplayName(data),
+              description: data.description ?? "",
+            }
             searchMap.set(skillId, existing)
             searchResults.push(existing)
           }
+          existing.displayName ??= getSkillDisplayName(data)
           existing.content = data.content
           existing.references = extractRefs(data.content ?? "")
           selectedSkills.push(existing)

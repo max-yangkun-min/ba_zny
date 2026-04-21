@@ -8,10 +8,12 @@ import {
   startVibeCodingDeployService,
   stopVibeCodingService,
   stopVibeCodingDeployService,
+  updateVibeCodingDebugService,
+  probeVibeCodingService,
 } from "@agent/core/api/vibe-coding"
-import { getSocket } from "@agent/core"
+import { getSocket, useRuntimeConfig } from "@agent/core"
 import { useQuery } from "@tanstack/react-query"
-import { CheckCircle2, ExternalLink, Loader2, ScrollText, Square, Triangle, Trash2, X } from "lucide-react"
+import { CheckCircle2, Download, ExternalLink, Loader2, ScrollText, Square, Triangle, Trash2, Wrench, X } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
 
@@ -26,6 +28,7 @@ export function VibeCodingServicePanel({ sessionId }: VibeCodingServicePanelProp
   const [deletingVersion, setDeletingVersion] = useState<string | null>(null)
   const [showVersionList, setShowVersionList] = useState(false)
   const [logView, setLogView] = useState<"test" | "deploy" | null>(null)
+  const [repairing, setRepairing] = useState(false)
 
   const { data: sessionInfos = [], isLoading: isSessionInfosLoading, refetch: refetchSessionInfos } = useQuery({
     queryKey: ["vibe-coding-sessions"],
@@ -65,6 +68,21 @@ export function VibeCodingServicePanel({ sessionId }: VibeCodingServicePanelProp
   })
   const isFetchingVersions = isVersionsLoading || isVersionsFetching
 
+  const { data: runtimeConfig } = useRuntimeConfig()
+  const bladeOsPath = runtimeConfig.bladeOsPath
+  const testPort = sessionInfo?.test_port
+  const testBaseUrl = testPort ? `http://${window.location.hostname}:${testPort}` : ""
+  const { data: _probeResult } = useQuery({
+    queryKey: ["vibe-coding-probe", sessionId, testBaseUrl],
+    queryFn: () => probeVibeCodingService(sessionId, `${testBaseUrl}/`),
+    refetchInterval: 5_000,
+    retry: false,
+    enabled: Boolean(testBaseUrl && bladeOsPath),
+  })
+  const bladeOsInstallUrl =
+    bladeOsPath && testBaseUrl ? `${bladeOsPath.replace(/\/$/, "")}/#install-app?name=${encodeURIComponent(`${sessionInfo?.name ?? sessionId}-预览版`)}&url=${encodeURIComponent(testBaseUrl)}&icon=agent&openIn=window`
+      : undefined
+  console.log(bladeOsInstallUrl)
   useEffect(() => {
     if (!deployStatus) return
     if (!deployVersions || deployVersions.length === 0) {
@@ -106,6 +124,19 @@ export function VibeCodingServicePanel({ sessionId }: VibeCodingServicePanelProp
       toast.error((err as Error).message || "操作失败")
     } finally {
       setToggling(false)
+    }
+  }
+
+  async function handleRepairService() {
+    setRepairing(true)
+    try {
+      await updateVibeCodingDebugService(sessionId)
+      toast.success("服务修复成功")
+      void Promise.all([refetchSessionInfos(), refetchDebugStatus()])
+    } catch (err) {
+      toast.error(`修复失败: ${(err as Error).message}`)
+    } finally {
+      setRepairing(false)
     }
   }
 
@@ -281,6 +312,21 @@ export function VibeCodingServicePanel({ sessionId }: VibeCodingServicePanelProp
                 {running ? "停止服务" : "启动服务"}
               </button>
             )}
+            {!running && isDebugStatusReady && (
+              <button
+                type="button"
+                disabled={repairing}
+                onClick={handleRepairService}
+                className="flex items-center gap-1.5 rounded-lg bg-[hsl(var(--muted))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))]/80 hover:text-[hsl(var(--foreground))] disabled:opacity-50"
+              >
+                {repairing ? (
+                  <Loader2 size={12} className="animate-spin" />
+                ) : (
+                  <Wrench size={12} />
+                )}
+                修复服务
+              </button>
+            )}
             {running && sessionInfo.test_port && (
               <a
                 href={`http://${window.location.hostname}:${sessionInfo.test_port}`}
@@ -306,6 +352,17 @@ export function VibeCodingServicePanel({ sessionId }: VibeCodingServicePanelProp
                 <ScrollText size={12} />
                 日志
               </button>
+            )}
+            {running && bladeOsInstallUrl && (
+              <a
+                href={bladeOsInstallUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center gap-1.5 rounded-lg bg-[hsl(var(--muted))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))]/80 hover:text-[hsl(var(--foreground))]"
+              >
+                <Download size={12} />
+                安装到BladeOS
+              </a>
             )}
           </div>
         </div>

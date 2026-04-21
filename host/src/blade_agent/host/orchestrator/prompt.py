@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from html import escape
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Sequence
 
 from blade_agent.core.runtime.types import BUILTIN_PROVIDERS, ToolSpec
@@ -22,6 +23,7 @@ DEFAULT_BASE_PROMPT = """\
 
 - 不要在开场时调用任何工具来"检查状态"，只在确实需要信息时才调用
 - 禁止编造数据，所有数值和分析结论必须来自工具调用
+- **回复用户时优先使用 `AskUserQuestion` 工具**：当需要用户在多个方案间抉择、确认方向、澄清需求或做任何非显然的决定时，都用 `AskUserQuestion` 列出候选项让用户选择，而不是用长段文字描述。只有当用户的消息明显不需要选择题时（例如简单问好、明确的一次性指令、任务执行完成后的结果汇报），才用纯文字回复。
 
 ## 工作流程
 
@@ -78,6 +80,7 @@ class PromptBuilder:
         today: date | None = None,
         auto_search_skills: Sequence[SkillMeta] = (),
         cwd: str | None = None,
+        user_workspace: Path | None = None,
         sandbox_enabled: bool = False,
         compaction_enabled: bool = False,
     ) -> PromptBuildResult:
@@ -85,7 +88,11 @@ class PromptBuilder:
             base_prompt,
             template.prompt,
             mode.prompt,
-            self._build_skills_prompt(skills),
+            self._build_skills_prompt(
+                skills,
+                user_workspace=user_workspace,
+                sandbox_enabled=sandbox_enabled,
+            ),
             _COMPACTION_ARCHIVE_HINT if compaction_enabled else None,
             memory,
             self._build_cwd_info(cwd, sandbox_enabled=sandbox_enabled),
@@ -138,7 +145,7 @@ class PromptBuilder:
             lines.extend(
                 [
                     "- 查看文件内容时，优先使用 `Read` 而非 `Bash`。",
-                    "- PDF、Word、Excel 文件直接用 `Read` 读取，不要生成临时脚本来解析。",
+                    '- 读取 PDF、Word、Excel（如发票、合同、报表）直接用 `Read(file_path="xxx.pdf")`，工具会自动抽取文本，不要写 python 脚本调用 pymupdf/openpyxl 等库。PDF 篇幅很长时可用 `pages="1-3"` 指定页码范围（最多 20 页）。',
                     "- 仅在 `Read` 无法处理该格式、或需要对读取结果做自定义计算时，才回退到 `Bash`。",
                 ]
             )
@@ -165,9 +172,15 @@ class PromptBuilder:
         return name
 
     @staticmethod
-    def _build_skills_prompt(skills: Sequence[SkillMeta]) -> str:
+    def _build_skills_prompt(
+        skills: Sequence[SkillMeta],
+        *,
+        user_workspace: Path | None = None,
+        sandbox_enabled: bool = False,
+    ) -> str:
         if not skills:
             return ""
+        workspace_root = user_workspace.resolve() if user_workspace is not None else None
         lines = [
             "<available_skills>",
             "Use GetSkillContent(skill_id=<skill_id>) to load a skill's full content when the task matches its description.",
@@ -175,14 +188,38 @@ class PromptBuilder:
         for skill in skills:
             skill_id = escape(skill.skill_id, quote=True)
             description = escape(str(skill.description or ""), quote=False)
-            path = escape(str(skill.md_path), quote=True)
-            lines.append(f'  <skill id="{skill_id}" path="{path}">{description}</skill>')
+            path_attr = ""
+            raw_md_path = str(skill.md_path or "").strip()
+            if raw_md_path:
+                raw_path = Path(raw_md_path)
+                if sandbox_enabled and workspace_root is not None and raw_path.is_absolute():
+                    try:
+                        rel_path = raw_path.resolve().relative_to(workspace_root)
+                    except (OSError, RuntimeError, ValueError):
+                        path_attr = ""
+                    else:
+                        sandbox_path = PurePosixPath("/workspace") / PurePosixPath(
+                            rel_path.as_posix()
+                        )
+                        path_attr = f' path="{escape(str(sandbox_path), quote=True)}"'
+                elif not sandbox_enabled:
+                    path_attr = f' path="{escape(raw_md_path, quote=True)}"'
+            lines.append(f'  <skill id="{skill_id}"{path_attr}>{description}</skill>')
         lines.append("</available_skills>")
         return "\n".join(lines)
 
     @staticmethod
-    def build_skills_prompt(skills: Sequence[SkillMeta]) -> str:
-        return PromptBuilder._build_skills_prompt(skills)
+    def build_skills_prompt(
+        skills: Sequence[SkillMeta],
+        *,
+        user_workspace: Path | None = None,
+        sandbox_enabled: bool = False,
+    ) -> str:
+        return PromptBuilder._build_skills_prompt(
+            skills,
+            user_workspace=user_workspace,
+            sandbox_enabled=sandbox_enabled,
+        )
 
     @staticmethod
     def _build_cwd_info(cwd: str | None, *, sandbox_enabled: bool = False) -> str:

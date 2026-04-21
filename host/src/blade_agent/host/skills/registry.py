@@ -293,6 +293,10 @@ class SkillRegistry:
     def count(self) -> int:
         return len({id(meta) for meta in self._skills.values()})
 
+    @property
+    def remote_configured(self) -> bool:
+        return registry_enabled(self._registry_url)
+
     def _id_candidates(self, skill_name: str) -> list[str]:
         candidates = [skill_name]
         if "/" not in skill_name:

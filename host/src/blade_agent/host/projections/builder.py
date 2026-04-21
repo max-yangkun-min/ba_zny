@@ -11,6 +11,17 @@ from blade_agent.core.events import Event
 from blade_agent.core.protocols.history import HistoryStore
 
 from ._compaction import build_compaction_turn as _build_compaction_turn
+from ._builder_helpers import (
+    apply_pause_tool_payload as _apply_pause_tool_payload,
+    apply_tool_result as _apply_tool_result,
+    attach_tool_result_to_projection as _attach_tool_result_to_projection,
+    emit_marker as _emit_marker_helper,
+    finalize_turn as _finalize_turn,
+    history_marker as _history_marker_helper,
+    projection_from_assistant_message as _projection_from_assistant_message,
+    source_loop_for as _source_loop_for,
+    sync_patch as _sync_patch_helper,
+)
 from ._notifications import build_system_notification_block as _build_system_notification_block, build_system_notification_turn as _build_system_notification_turn
 from ._state import (
     PAUSE_TOOL_NAMES as _PAUSE_TOOL_NAMES,
@@ -39,6 +50,7 @@ class ProjectionBuilder:
         self._display_name_resolver = display_name_resolver or (lambda name: name)
         self._synthetic_counter = 0
         self._active_compactions: dict[str, dict[str, Any]] = {}
+        self._loop_descriptions: dict[str, str] = {}
         # Keyed by loop_id: (turn_id, refs) bind to the next assistant turn
         # in the same loop. turn_id comes from the memory:inject:done event
         # and overrides the synthetic turn_id so the turn is precisely
@@ -124,6 +136,9 @@ class ProjectionBuilder:
         if event_type == "workspace:changed":
             return self._workspace_changed_patch(loop_id, payload)
         if event_type == "agent:start":
+            description = self._as_optional_str(payload.get("description"))
+            if description:
+                self._loop_descriptions[loop_id] = description
             return _build_system_notification_turn(
                 sequence=self._next_sequence(),
                 turn_id=self._next_turn_id("agent:start"),
@@ -303,6 +318,18 @@ class ProjectionBuilder:
 
         if event_type == "chat:end":
             status = str(payload.get("status") or "completed")
+            pause_tool_data = payload.get("pause_tool_data")
+            if isinstance(pause_tool_data, dict):
+                source_loop = pause_tool_data.get("source_loop")
+                if isinstance(source_loop, dict):
+                    source_loop_name = str(source_loop.get("name") or "")
+                    source_loop_description = self._as_optional_str(source_loop.get("description"))
+                    if source_loop_name and source_loop_description:
+                        self._loop_descriptions[source_loop_name] = source_loop_description
+                    if status == "paused" and source_loop_name and source_loop_name in self._active_turns:
+                        child_state = self._active_turns.get(source_loop_name)
+                        if child_state is not None:
+                            self._apply_pause_tool_payload(child_state, pause_tool_data)
             final_status = {
                 "completed": "completed",
                 "paused": "paused",
@@ -436,6 +463,21 @@ class ProjectionBuilder:
                 )
                 continue
 
+            if kind == "tool_result":
+                data = entry.get("data")
+                if not isinstance(data, dict):
+                    continue
+                projection = last_assistant_by_loop.get(str(entry.get("loop_name") or "root"))
+                if projection is None:
+                    continue
+                self._attach_tool_result_to_projection(
+                    projection,
+                    str(data.get("tool_call_id") or ""),
+                    str(data.get("content") or ""),
+                    None,
+                )
+                continue
+
             if kind == "tool_ui":
                 _apply_history_tool_ui_entry(projections, entry)
                 continue
@@ -545,34 +587,14 @@ class ProjectionBuilder:
         message: dict[str, Any],
         sequence: int,
     ) -> TurnProjection:
-        tool_calls = [
-            ToolCallProjection(
-                id=str(tool_call.get("id") or ""),
-                tool_name=str((tool_call.get("function") or {}).get("name") or ""),
-                display_name=self._display_name(
-                    str((tool_call.get("function") or {}).get("name") or "")
-                ),
-                arguments=str((tool_call.get("function") or {}).get("arguments") or ""),
-                status="pending",
-                result=None,
-            )
-            for tool_call in message.get("tool_calls", []) or []
-            if isinstance(tool_call, dict)
-        ]
-
-        blocks = self._blocks_from_history_message(message)
-        return TurnProjection(
-            id=entry_id,
-            sequence=sequence,
-            turn_id=entry_id,
+        return _projection_from_assistant_message(
+            entry_id=entry_id,
             loop_id=loop_id,
-            role="assistant",
-            status="completed",
-            blocks=blocks,
-            tool_calls=tool_calls,
-            model=self._as_optional_str(message.get("_model")),
-            usage=message.get("_usage") if isinstance(message.get("_usage"), dict) else None,
-            duration_ms=0,
+            message=message,
+            sequence=sequence,
+            display_name=self._display_name,
+            blocks_from_history_message=self._blocks_from_history_message,
+            as_optional_str=self._as_optional_str,
         )
 
     def _blocks_from_history_message(self, message: dict[str, Any]) -> list[ContentBlock]:
@@ -585,30 +607,12 @@ class ProjectionBuilder:
         result: str,
         duration_ms: int | None = None,
     ) -> None:
-        status = _tool_status_from_result(result)
-        for index, tool_call in enumerate(projection.tool_calls):
-            if tool_call.id != tool_call_id:
-                continue
-            update: dict[str, Any] = {"status": status, "result": result}
-            if duration_ms is not None:
-                update["duration_ms"] = duration_ms
-            projection.tool_calls[index] = tool_call.model_copy(update=update)
-            break
-        tool_name = ""
-        display_name = ""
-        for tool_call in projection.tool_calls:
-            if tool_call.id == tool_call_id:
-                tool_name = tool_call.tool_name
-                display_name = tool_call.display_name
-                break
-        projection.blocks.append(
-            ContentBlock(
-                type="tool_result",
-                content=result,
-                tool_call_id=tool_call_id,
-                tool_name=tool_name or None,
-                display_name=display_name or None,
-            )
+        _attach_tool_result_to_projection(
+            projection,
+            tool_call_id,
+            result,
+            duration_ms=duration_ms,
+            source_loop=self._source_loop_for(projection.loop_id),
         )
 
     def _apply_response_payload(self, state: _TurnState, payload: dict[str, Any]) -> None:
@@ -634,26 +638,13 @@ class ProjectionBuilder:
         status: str,
         duration_ms: int | None = None,
     ) -> None:
-        tool_name = ""
-        display_name = ""
-        for index, tool_call in enumerate(state.tool_calls):
-            if tool_call.id != tool_call_id:
-                continue
-            update: dict[str, Any] = {"status": status, "result": result}
-            if duration_ms is not None:
-                update["duration_ms"] = duration_ms
-            state.tool_calls[index] = tool_call.model_copy(update=update)
-            tool_name = tool_call.tool_name
-            display_name = tool_call.display_name
-            break
-        state.blocks.append(
-            ContentBlock(
-                type="tool_result",
-                content=result,
-                tool_call_id=tool_call_id,
-                tool_name=tool_name or None,
-                display_name=display_name or None,
-            )
+        _apply_tool_result(
+            state,
+            tool_call_id,
+            result,
+            status,
+            duration_ms=duration_ms,
+            source_loop=self._source_loop_for(state.loop_id),
         )
 
     def _upsert_tool_call(
@@ -738,13 +729,14 @@ class ProjectionBuilder:
         finished_at: datetime,
     ) -> TurnProjection | None:
         state = self._active_turns.pop(loop_id, None)
-        if state is None:
-            return None
-        projection = state.snapshot(
+        projection = _finalize_turn(
+            state,
             sequence=self._next_sequence(),
             status=status,
             finished_at=finished_at,
         )
+        if projection is None:
+            return None
         self._last_turn_ids[loop_id] = projection.turn_id
         return projection
 
@@ -756,19 +748,14 @@ class ProjectionBuilder:
         *,
         content: Any = "",
     ) -> TurnProjection:
+        del timestamp
         turn_id = self._next_turn_id(block_type)
-        return TurnProjection(
-            id=turn_id,
-            sequence=self._next_sequence(),
+        return _emit_marker_helper(
             turn_id=turn_id,
+            sequence=self._next_sequence(),
             loop_id=loop_id,
-            role="assistant",
-            status="completed",
-            blocks=[ContentBlock(type=block_type, content=content)],
-            tool_calls=[],
-            model=None,
-            usage=None,
-            duration_ms=0,
+            block_type=block_type,
+            content=content,
         )
 
     def _history_marker(
@@ -780,24 +767,12 @@ class ProjectionBuilder:
         content: Any = "",
         tool_call_id: str | None = None,
     ) -> TurnProjection:
-        return TurnProjection(
-            id=turn_id,
-            sequence=0,
+        return _history_marker_helper(
             turn_id=turn_id,
             loop_id=loop_id,
-            role="assistant",
-            status="completed",
-            blocks=[
-                ContentBlock(
-                    type=block_type,
-                    content=content,
-                    tool_call_id=tool_call_id,
-                )
-            ],
-            tool_calls=[],
-            model=None,
-            usage=None,
-            duration_ms=0,
+            block_type=block_type,
+            content=content,
+            tool_call_id=tool_call_id,
         )
 
     @staticmethod
@@ -811,14 +786,14 @@ class ProjectionBuilder:
 
     def _sync_patch(self, state: _TurnState) -> PatchEnvelope:
         sequence = self._next_sequence()
-        turn = state.snapshot(sequence=sequence, status="streaming")
-        self._last_turn_ids[state.loop_id] = turn.turn_id
+        turn = _sync_patch_helper(state, sequence=sequence).data["turn"]
+        self._last_turn_ids[state.loop_id] = turn["turn_id"]
         return PatchEnvelope(
             sequence=sequence,
             turn_id=state.turn_id,
             loop_id=state.loop_id,
             patch_type="sync",
-            data={"turn": turn.model_dump(mode="json")},
+            data={"turn": turn},
         )
 
     def _workspace_changed_patch(
@@ -847,6 +822,22 @@ class ProjectionBuilder:
             patch_type="workspace_changed",
             data=data,
         )
+
+    def _apply_pause_tool_payload(
+        self,
+        state: _TurnState,
+        pause_tool_data: dict[str, Any],
+    ) -> None:
+        _apply_pause_tool_payload(
+            state,
+            pause_tool_data,
+            upsert_tool_call=self._upsert_tool_call,
+            apply_tool_result_fn=self._apply_tool_result,
+            source_loop=self._source_loop_for(state.loop_id),
+        )
+
+    def _source_loop_for(self, loop_id: str) -> dict[str, str] | None:
+        return _source_loop_for(loop_id, self._loop_descriptions)
 
     def _next_sequence(self) -> int:
         self._sequence += 1

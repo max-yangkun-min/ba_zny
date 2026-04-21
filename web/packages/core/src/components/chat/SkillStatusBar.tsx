@@ -7,6 +7,7 @@ import { useContextStats } from "../../hooks/use-context-stats"
 import { useSkillStats } from "../../hooks/use-skill-stats"
 import { useTokenPressure } from "../../hooks/use-token-pressure"
 import { cn } from "../../lib/utils"
+import { skillDisplayName } from "../../schemas/skill"
 import { useConnectionStore } from "../../stores/connection-store"
 import { ProgressCircle } from "./ProgressCircle"
 
@@ -107,7 +108,6 @@ export function SkillStatusBar({
   const runningTasks = runningTaskItems.length
   const statsReady = !loading && !error
   const skillStoreConnected = statsReady && skillStats.remote_connected
-  const loadedSkillNames = sessionSkills.map((skill) => skill.skill_id)
   const connectionMeta = useMemo(
     () =>
       getConnectionMeta(
@@ -136,7 +136,7 @@ export function SkillStatusBar({
         ? `已安装 ${skillStats.installed_skill_count} 个技能`
         : "尚未登录技能商店",
     },
-  ]
+  ].filter((item) => item.key !== "total" || skillStats.remote_configured)
 
   const tokenSummary = useMemo(() => {
     return {
@@ -248,16 +248,16 @@ export function SkillStatusBar({
                       <RefreshCw size={11} className={isResyncing ? "animate-spin" : ""} />
                     </button>
                   ) : null}
-                  {statsReady && loadedSkillNames.length > 0 ? (
+                  {statsReady && sessionSkills.length > 0 ? (
                     <HoverPanel title="已加载技能">
                       <div className="max-h-40 overflow-y-auto">
-                        {loadedSkillNames.map((skillName) => (
+                        {sessionSkills.map((skill) => (
                           <div
-                            key={skillName}
+                            key={skill.skill_id}
                             className="flex items-start gap-2 py-1 leading-relaxed"
                           >
                             <span className="mt-1.5 inline-block h-2 w-2 shrink-0 rounded-full border border-emerald-300 bg-transparent" />
-                            <span className="break-words">{skillName}</span>
+                            <span className="break-words">{skillDisplayName(skill)}</span>
                           </div>
                         ))}
                       </div>

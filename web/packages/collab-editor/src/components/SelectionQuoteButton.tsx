@@ -105,10 +105,10 @@ export function SelectionQuoteButton({
         top: selectionState.top,
         left: selectionState.left,
       }}
-      aria-label="引用到输入框"
-      title="引用到输入框"
+      aria-label="引用选中"
+      title="引用选中"
     >
-      引用到输入框
+      引用选中
     </button>
   )
 }

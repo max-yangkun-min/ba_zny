@@ -1,9 +1,13 @@
 import {
   SkillCompletionMenu,
   SkillMention,
+  skillDisplayName,
   skillMentionSuggestionKey,
   skillsApi,
   transformSlashCommand,
+  useRuntimeFeaturesStore,
+  useTiptapVoiceInput,
+  VoiceWaveform,
   type SkillCompletionMenuRef,
   type SkillSuggestionItem,
   useInputHistory,
@@ -16,9 +20,10 @@ import {
   type SuggestionProps,
   exitSuggestion,
 } from "@tiptap/suggestion"
-import { ArrowUp, Code2, Lightbulb, Paperclip, Sparkles, X } from "lucide-react"
+import { ArrowUp, Code2, Lightbulb, Mic, MicOff, Paperclip, Sparkles, X } from "lucide-react"
 import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
+import { toast } from "sonner"
 
 interface HomeInputProps {
   onSend: (
@@ -257,6 +262,7 @@ export function HomeInput({ onSend, value, onValueChange, isAppDevMode = false, 
               return results.map((item) => ({
                 type: "skill" as const,
                 skillId: item.skill_id,
+                displayName: item.display_name,
                 description: item.description,
                 local: item.local,
               }))
@@ -277,6 +283,7 @@ export function HomeInput({ onSend, value, onValueChange, isAppDevMode = false, 
                   type: "skillMention",
                   attrs: {
                     skillId: item.skillId,
+                    displayName: skillDisplayName(item),
                     description: item.description,
                   },
                 },
@@ -425,6 +432,18 @@ export function HomeInput({ onSend, value, onValueChange, isAppDevMode = false, 
     }
   }, [editor, isControlled, value])
 
+  // ASR 语音输入
+  const viteEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {}
+  const asrEnabled = useRuntimeFeaturesStore((s) => s.asrEnabled)
+  const voice = useTiptapVoiceInput({
+    editorRef,
+    workletUrl: `${viteEnv.BASE_URL ?? "/"}asr/pcm-worklet.js`,
+    onError: (message) => toast.error(`语音识别失败: ${message}`),
+  })
+  const { isRecording, level: voiceLevel } = voice
+  const handleMicDisabledClick = () =>
+    toast.info("语音输入功能未开启，请在后端 .env 配置 ASR_API_KEY")
+
   const handleSend = async () => {
     if (isSubmitting) {
       return
@@ -457,7 +476,13 @@ export function HomeInput({ onSend, value, onValueChange, isAppDevMode = false, 
 
   return (
     <div className="flex w-full flex-col gap-3">
-      <div className="flex w-full flex-col gap-2.5 rounded-[20px] border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-[18px] py-[14px]">
+      <div
+        className={`flex w-full flex-col gap-2.5 rounded-[20px] border bg-[hsl(var(--background))] px-[18px] py-[14px] transition-[box-shadow,border-color] duration-300 ${
+          isRecording
+            ? "border-emerald-400/70! shadow-[0_0_0_3px_rgba(52,211,153,0.18),0_0_24px_rgba(52,211,153,0.28)]"
+            : "border-[hsl(var(--border))]"
+        }`}
+      >
         {attachments.length > 0 && (
           <div className="flex flex-wrap gap-2 border-b border-[hsl(var(--border))] pb-3">
             {attachments.map((attachment) => (
@@ -552,8 +577,32 @@ export function HomeInput({ onSend, value, onValueChange, isAppDevMode = false, 
 
             <button
               type="button"
+              onClick={asrEnabled ? voice.toggle : handleMicDisabledClick}
+              disabled={isSubmitting}
+              aria-label={
+                !asrEnabled ? "语音输入未开启" : isRecording ? "停止语音输入" : "开始语音输入"
+              }
+              title={!asrEnabled ? "语音输入未开启" : isRecording ? "停止语音输入" : "语音输入"}
+              className={`flex items-center justify-center rounded-full border transition-[width,height,border-color,background-color,color,box-shadow] duration-300 disabled:cursor-not-allowed disabled:opacity-50 ${
+                !asrEnabled
+                  ? "h-[34px] w-[34px] border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))]/50 hover:text-[hsl(var(--muted-foreground))]"
+                  : isRecording
+                    ? "h-11 w-11 border-emerald-400/80! bg-emerald-400/15 text-emerald-400 shadow-[0_0_0_3px_rgba(52,211,153,0.2),0_0_16px_rgba(52,211,153,0.35)]"
+                    : "h-[34px] w-[34px] border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))]"
+              }`}
+            >
+              {!asrEnabled ? (
+                <MicOff size={16} aria-hidden="true" />
+              ) : isRecording ? (
+                <VoiceWaveform level={voiceLevel} size={22} />
+              ) : (
+                <Mic size={16} aria-hidden="true" />
+              )}
+            </button>
+            <button
+              type="button"
               onClick={() => void handleSend()}
-              disabled={(!draft.trim() && attachments.length === 0) || isSubmitting}
+              disabled={(!draft.trim() && attachments.length === 0) || isSubmitting || isRecording}
               className="flex h-[34px] w-[34px] items-center justify-center rounded-full bg-[#A855F7] text-[hsl(var(--background))] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <ArrowUp size={18} aria-hidden="true" />
@@ -565,7 +614,7 @@ export function HomeInput({ onSend, value, onValueChange, isAppDevMode = false, 
       <div className="flex w-full flex-wrap items-center justify-center gap-x-4 gap-y-2">
         <ShortcutHint trigger="Enter" label="发送" />
         <ShortcutHint trigger="@" label="引用文件" />
-        <ShortcutHint trigger="/" label="技能" />
+        <ShortcutHint trigger="/" label="调用技能" />
       </div>
     </div>
   )

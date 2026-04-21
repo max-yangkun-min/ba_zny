@@ -1,5 +1,5 @@
 import type { Editor } from "@tiptap/react"
-import type { RefObject } from "react"
+import type { ReactNode, RefObject } from "react"
 
 export type CollabEditorMode = "preview" | "source" | "wysiwyg"
 export type CoEditDiffStatus = "idle" | "sending"
@@ -25,6 +25,10 @@ export interface CollabEditorProps {
   onQuote?: (payload: QuotePayload) => void
   /** WYSIWYG 初始化完成后回调，传出 TipTap 序列化后的内容，用于更新 baseline */
   onBaselineNormalized?: (normalizedContent: string) => void
+  /** 额外放入内置 header 右侧的操作按钮 */
+  headerActions?: ReactNode
+  /** 额外放入内置 header 左侧（文件路径旁）的状态标签 */
+  headerStatus?: ReactNode
 }
 
 export interface EditorToolbarProps {

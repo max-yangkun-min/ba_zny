@@ -7,7 +7,7 @@ import {
   useSessionStore,
   useUiStore,
 } from "@agent/core"
-import { extractLatestPlanMessages } from "@agent/core/plan"
+import { extractLatestPlanMessages, type SkillCatalogItem } from "@agent/core/plan"
 import { FileText, GitBranch, PanelRightOpen, TestTube2 } from "lucide-react"
 import type { ComponentType } from "react"
 import { Suspense, lazy, useCallback, useMemo } from "react"
@@ -157,7 +157,7 @@ function PlanPanel({ sessionId }: { sessionId: string }) {
   const mode = useSessionStore((state) => state.modes[sessionId] ?? "planning")
   const isStreaming = useChatStore((state) => state.isStreaming[sessionId] ?? false)
   const planMessages = useMemo(() => extractLatestPlanMessages(messages), [messages])
-  const allSkillNames: string[] = []
+  const allSkillNames: SkillCatalogItem[] = []
   const onAnswer = useCallback(
     (message: string, toolCallId: string, answerData: Record<string, unknown>) => {
       getSocket().send(sessionId, message, mode, { tool_call_id: toolCallId, ...answerData })

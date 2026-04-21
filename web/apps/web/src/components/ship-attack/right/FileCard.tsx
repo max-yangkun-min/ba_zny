@@ -252,9 +252,11 @@ function ImageCard({
   const { data: blobUrl } = useQuery({
     queryKey: ["session-image", sessionId, file.path],
     queryFn: async ({ signal }) => {
+      const token = useAuthStore.getState().token
       const res = await fetch(`${getBaseUrl()}${apiPath}`, {
+        credentials: "include",
         signal,
-        headers: { Authorization: `Bearer ${useAuthStore.getState().token ?? ""}` },
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
       })
       if (!res.ok) throw new Error("Failed to fetch image")
       const blob = await res.blob()
@@ -496,9 +498,11 @@ export function FigurePairCarousel({
       queryKey: ["session-image", sessionId, p.figure.path] as const,
       queryFn: async ({ signal }: { signal: AbortSignal }) => {
         const apiPath = `/api/sessions/${sessionId}/files/${encodeURIComponent(p.figure.path)}`
+        const token = useAuthStore.getState().token
         const res = await fetch(`${getBaseUrl()}${apiPath}`, {
+          credentials: "include",
           signal,
-          headers: { Authorization: `Bearer ${useAuthStore.getState().token ?? ""}` },
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
         })
         if (!res.ok) throw new Error("Failed to fetch image")
         const blob = await res.blob()

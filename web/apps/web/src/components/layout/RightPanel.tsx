@@ -462,7 +462,7 @@ function PlanPanel({ sessionId }: { sessionId: string }) {
 
   const planMessages = useMemo(() => extractLatestPlanMessages(messages), [messages])
   const allSkillNames = useMemo(
-    () => allSkills.map((skill) => skill.skill_id),
+    () => allSkills.map((skill) => ({ skillId: skill.skill_id, displayName: skill.display_name })),
     [allSkills],
   )
   const onAnswer = useCallback(

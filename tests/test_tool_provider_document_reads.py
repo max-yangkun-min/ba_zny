@@ -155,6 +155,7 @@ async def test_file_tool_provider_reads_docx_in_light_mode(
     assert "?1 | ?2" in result.output
     assert result.metadata == {
         "total_lines": 5,
+        "offset": 1,
         "parser": "light",
         "document_kind": "docx",
         "path": str(target.resolve()),
@@ -192,6 +193,7 @@ async def test_file_tool_provider_reads_xlsx_in_light_mode(
     assert "row 2: ??A | 120" in result.output
     assert result.metadata == {
         "total_lines": 4,
+        "offset": 1,
         "parser": "light",
         "document_kind": "xlsx",
         "path": str(target.resolve()),
@@ -228,6 +230,7 @@ async def test_file_tool_provider_reads_xls_via_legacy_reader(
     assert "??docling" not in result.output
     assert result.metadata == {
         "total_lines": 3,
+        "offset": 1,
         "parser": "legacy",
         "document_kind": "xls",
         "path": str(target.resolve()),
@@ -263,6 +266,7 @@ async def test_file_tool_provider_reads_pdf_with_pages_via_document_reader(
     assert "selected via 2" in result.output
     assert result.metadata == {
         "total_lines": 2,
+        "offset": 1,
         "parser": "light",
         "document_kind": "pdf",
         "path": str(target.resolve()),
@@ -298,6 +302,7 @@ async def test_file_tool_provider_prefers_docling_when_available(
     assert "Heavy line 1" in result.output
     assert result.metadata == {
         "total_lines": 2,
+        "offset": 1,
         "parser": "docling",
         "document_kind": "docx",
         "path": str(target.resolve()),
@@ -333,6 +338,7 @@ async def test_file_tool_provider_reads_doc_via_legacy_reader(
     assert "legacy doc body" in result.output
     assert result.metadata == {
         "total_lines": 1,
+        "offset": 1,
         "parser": "legacy",
         "document_kind": "doc",
         "path": str(target.resolve()),

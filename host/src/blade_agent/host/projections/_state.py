@@ -23,6 +23,7 @@ VISIBLE_HISTORY_KINDS = frozenset(
         "compaction",
         "ask_user_answer",
         "memory_inject",
+        "tool_result",
     }
 )
 

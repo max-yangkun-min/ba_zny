@@ -2,6 +2,7 @@ import type { SkillDetail, SkillSearchResult, SkillStats, SkillSummary } from ".
 import { apiFetch } from "./client"
 
 export interface GlobalSkillStats {
+  remote_configured: boolean
   remote_connected: boolean
   installed_skill_count: number
 }

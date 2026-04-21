@@ -2,8 +2,9 @@ import type { PreviewTarget } from "@agent/core"
 import { useUiStore } from "@agent/core"
 import { X } from "lucide-react"
 import type { ComponentType } from "react"
-import { Suspense, lazy } from "react"
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react"
 import { cn } from "../../lib/utils"
+import type { TextArtifactDraftState } from "./TextArtifactView"
 
 // biome-ignore lint/suspicious/noExplicitAny: ComponentType generic requires any for dynamic module loading
 function lazyNamed<TModule extends Record<string, ComponentType<any>>, TName extends keyof TModule>(
@@ -22,18 +23,81 @@ const HtmlPreview = lazyNamed(() => import("./HtmlPreview"), "HtmlPreview")
 const IframePreview = lazyNamed(() => import("./IframePreview"), "IframePreview")
 const ImagePreview = lazyNamed(() => import("./ImagePreview"), "ImagePreview")
 const ExcelPreview = lazyNamed(() => import("./ExcelPreview"), "ExcelPreview")
-const MarkdownPreview = lazyNamed(() => import("./MarkdownPreview"), "MarkdownPreview")
 const PdfPreview = lazyNamed(() => import("./PdfPreview"), "PdfPreview")
 const ResourceHtmlPreview = lazyNamed(() => import("./ResourceHtmlPreview"), "ResourceHtmlPreview")
 const ResourceUriPreview = lazyNamed(() => import("./ResourceUriPreview"), "ResourceUriPreview")
+const TextArtifactView = lazyNamed(() => import("./TextArtifactView"), "TextArtifactView")
 
-function PreviewContent({ target }: { target: PreviewTarget }) {
+function isTextArtifact(target: PreviewTarget) {
+  return target.type === "file" || target.type === "markdown"
+}
+
+function getArtifactId(target: PreviewTarget) {
+  return target.key ?? target.title ?? target.type
+}
+
+function getDefaultTextArtifactState(target: PreviewTarget): TextArtifactDraftState {
+  return {
+    draftContent: target.content,
+    baselineContent: target.content,
+    isDirty: false,
+    isEditing: false,
+    saveStatus: "idle",
+  }
+}
+
+function resolveTextArtifactState(
+  target: PreviewTarget,
+  state?: TextArtifactDraftState,
+): TextArtifactDraftState {
+  if (!state) {
+    return getDefaultTextArtifactState(target)
+  }
+
+  if (state.isDirty) {
+    return state
+  }
+
+  if (state.draftContent === target.content && state.baselineContent === target.content) {
+    return state
+  }
+
+  return {
+    ...state,
+    draftContent: target.content,
+    baselineContent: target.content,
+    isDirty: false,
+    saveStatus: state.saveStatus === "saving" ? "idle" : state.saveStatus,
+  }
+}
+
+function PreviewContent({
+  target,
+  textState,
+  onTextStateChange,
+}: {
+  target: PreviewTarget
+  textState?: TextArtifactDraftState
+  onTextStateChange: (target: PreviewTarget, nextState: TextArtifactDraftState) => void
+}) {
   const content = (() => {
     switch (target.type) {
       case "file":
-        return <FilePreview content={target.content} title={target.title} />
+        return (
+          <TextArtifactView
+            target={target}
+            state={resolveTextArtifactState(target, textState)}
+            onStateChange={(nextState) => onTextStateChange(target, nextState)}
+          />
+        )
       case "markdown":
-        return <MarkdownPreview content={target.content} />
+        return (
+          <TextArtifactView
+            target={target}
+            state={resolveTextArtifactState(target, textState)}
+            onStateChange={(nextState) => onTextStateChange(target, nextState)}
+          />
+        )
       case "image":
         return <ImagePreview src={target.content} />
       case "url":
@@ -87,8 +151,72 @@ export function PreviewPanel({ artifacts, activeIndex }: Props) {
   const setActive = useUiStore((s) => s.setActiveArtifact)
   const closeArtifact = useUiStore((s) => s.closeArtifact)
   const clearAll = useUiStore((s) => s.clearArtifacts)
+  const [textArtifactStates, setTextArtifactStates] = useState<Record<string, TextArtifactDraftState>>({})
 
   const active = artifacts[activeIndex]
+  const activeArtifactId = active ? getArtifactId(active) : null
+  const activeTextState = activeArtifactId ? textArtifactStates[activeArtifactId] : undefined
+
+  const handleTextStateChange = useCallback(
+    (target: PreviewTarget, nextState: TextArtifactDraftState) => {
+      const artifactId = getArtifactId(target)
+      setTextArtifactStates((currentStates) => ({
+        ...currentStates,
+        [artifactId]: nextState,
+      }))
+    },
+    [],
+  )
+
+  const closeArtifactWithState = useCallback(
+    (index: number) => {
+      const artifact = artifacts[index]
+      if (artifact && isTextArtifact(artifact)) {
+        const artifactId = getArtifactId(artifact)
+        setTextArtifactStates((currentStates) => {
+          if (!(artifactId in currentStates)) {
+            return currentStates
+          }
+
+          const nextStates = { ...currentStates }
+          delete nextStates[artifactId]
+          return nextStates
+        })
+      }
+      closeArtifact(index)
+    },
+    [artifacts, closeArtifact],
+  )
+
+  const handleClearAll = useCallback(() => {
+    setTextArtifactStates({})
+    clearAll()
+  }, [clearAll])
+
+  useEffect(() => {
+    const openArtifactIds = new Set(artifacts.filter(isTextArtifact).map((artifact) => getArtifactId(artifact)))
+    setTextArtifactStates((currentStates) => {
+      const nextEntries = Object.entries(currentStates).filter(([artifactId]) => openArtifactIds.has(artifactId))
+      if (nextEntries.length === Object.keys(currentStates).length) {
+        return currentStates
+      }
+      return Object.fromEntries(nextEntries)
+    })
+  }, [artifacts])
+
+  const tabTitles = useMemo(
+    () =>
+      artifacts.map((artifact) => {
+        const artifactId = getArtifactId(artifact)
+        const textState = isTextArtifact(artifact)
+          ? resolveTextArtifactState(artifact, textArtifactStates[artifactId])
+          : null
+        const baseTitle = artifact.title ?? artifact.type
+
+        return textState?.isDirty ? `• ${baseTitle}` : baseTitle
+      }),
+    [artifacts, textArtifactStates],
+  )
 
   return (
     <div className="flex h-full flex-col">
@@ -112,12 +240,12 @@ export function PreviewPanel({ artifacts, activeIndex }: Props) {
                     : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))]",
                 )}
               >
-                <span className="truncate max-w-[120px]">{art.title ?? art.type}</span>
+                <span className="truncate max-w-[120px]">{tabTitles[i]}</span>
                 <button
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation()
-                    closeArtifact(i)
+                    closeArtifactWithState(i)
                   }}
                   className="ml-1 rounded p-0.5 opacity-0 group-hover:opacity-100 hover:bg-[hsl(var(--accent))] transition-opacity"
                 >
@@ -131,7 +259,7 @@ export function PreviewPanel({ artifacts, activeIndex }: Props) {
         </div>
         <button
           type="button"
-          onClick={clearAll}
+          onClick={handleClearAll}
           disabled={artifacts.length === 0}
           className="shrink-0 p-1.5 hover:bg-[hsl(var(--accent))] rounded"
           title="关闭全部"
@@ -143,7 +271,11 @@ export function PreviewPanel({ artifacts, activeIndex }: Props) {
       <div className="relative min-h-0 flex-1">
         <div className="h-full overflow-auto">
           {active ? (
-            <PreviewContent target={active} />
+            <PreviewContent
+              target={active}
+              textState={activeTextState}
+              onTextStateChange={handleTextStateChange}
+            />
           ) : (
             <div className="flex h-full items-center justify-center px-6 text-sm text-[hsl(var(--muted-foreground))]">
               <p>暂无预览</p>

@@ -1,3 +1,4 @@
+import { skillDisplayName } from "../../schemas/skill"
 import { forwardRef, useCallback, useImperativeHandle, useState } from "react"
 import type { SkillSuggestionItem } from "./extensions/skill-mention"
 
@@ -133,7 +134,7 @@ export const SkillCompletionMenu = forwardRef<SkillCompletionMenuRef, SkillCompl
                           : "text-[hsl(var(--popover-foreground))] hover:bg-[hsl(var(--accent))]"
                       }`}
                     >
-                      <span className="text-sm font-medium">{item.skillId}</span>
+                      <span className="text-sm font-medium">{skillDisplayName(item)}</span>
                       <span className="text-xs text-[hsl(var(--muted-foreground))]">
                         {item.description}
                       </span>

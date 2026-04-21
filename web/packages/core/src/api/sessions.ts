@@ -68,6 +68,7 @@ export async function listSessionsPaginated(params: {
 export interface SkillDevSession {
   session: SessionInfo
   skill_id: string
+  display_name: string
   skill_description: string
 }
 
@@ -232,6 +233,7 @@ export async function uploadFiles(
     `${getBaseUrl()}/api/sessions/${sessionId}/upload/${encodeURIComponent(dirPath)}`,
     {
       method: "POST",
+      credentials: "include",
       headers,
       body: formData,
     },

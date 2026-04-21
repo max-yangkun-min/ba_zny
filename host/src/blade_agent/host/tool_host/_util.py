@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import re
 from contextlib import nullcontext
 from typing import Any
 
@@ -12,3 +14,31 @@ def activation_scope(runtime_like: Any, session_id: str):
     if callable(activate):
         return activate(session_id)
     return nullcontext()
+
+
+def scrub_host_path(msg: str, cwd: str, sandbox_enabled: bool) -> str:
+    """Replace occurrences of the host workspace path with /workspace in sandbox mode."""
+    if not sandbox_enabled or not msg:
+        return msg
+
+    boundary = r"(?=$|[\\/:\s'\"`\)\]\}\>,.;!?])"
+    candidates: list[str] = []
+    seen: set[str] = set()
+    for value in (cwd, os.path.abspath(cwd), os.path.realpath(cwd)):
+        if not value:
+            continue
+        for candidate in (value, value.rstrip("/\\")):
+            if not candidate or candidate in seen:
+                continue
+            seen.add(candidate)
+            candidates.append(candidate)
+
+    scrubbed = msg
+    for candidate in sorted(candidates, key=len, reverse=True):
+        scrubbed = re.sub(
+            re.escape(candidate) + boundary,
+            "/workspace",
+            scrubbed,
+            flags=re.IGNORECASE,
+        )
+    return scrubbed

@@ -12,7 +12,7 @@ import logging
 import asyncio
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from blade_agent.core.events import EventHandler, emit
 from blade_agent.core.protocols.llm import LLMClient as LLMClientProtocol
@@ -21,6 +21,7 @@ from blade_agent.core.runtime.loop import agent_loop
 from blade_agent.core.runtime.types import LLMRequestConfig, ToolCallContext, ToolResult
 from blade_agent.core.tracing import build_trace_headers, extract_trace_context
 
+from .fork_pause import ChildPauseState
 from .memory import (
     MemoryInjectionCoordinator,
     MemoryStore,
@@ -258,6 +259,9 @@ async def spawn_fork_agent(
     sandbox_enabled: bool = False,
     tracing_provider: TracingProvider | None = None,
     memory_store: MemoryStore | None = None,
+    on_entry: Callable[[str, dict[str, Any]], None] | None = None,
+    on_child_pause: Callable[[ChildPauseState], None] | None = None,
+    tool_registry_token: str | None = None,
 ) -> ToolResult:
     """Run a fork agent loop — extracted from Engine for file-size reasons."""
     if request.tool_registry is None:
@@ -304,6 +308,7 @@ async def spawn_fork_agent(
         tools=request.tool_registry.list_tools(),
         memory=memories_text,
         cwd=to_display_cwd(user_workspace, sandbox_enabled=sandbox_enabled),
+        user_workspace=user_workspace,
         sandbox_enabled=sandbox_enabled,
     )
     system_prompt = prompt.system_prompt
@@ -316,6 +321,19 @@ async def spawn_fork_agent(
             user_prompt = f"{prefix}\n\n{request.prompt}"
 
     handler = request.context.event_handler or event_handler
+    ok = True
+    error: str | None = None
+    _, parent_chat_run_id, _ = extract_trace_context(request.context.trace_context)
+    child_trace_context = (
+        build_trace_headers(session_id, parent_chat_run_id, loop_name)
+        if parent_chat_run_id
+        else None
+    )
+    llm_config = LLMRequestConfig(
+        model=session_config.model,
+        enable_thinking=session_config.enable_thinking,
+        extra_headers=child_trace_context,
+    )
     emit(
         handler,
         "agent:start",
@@ -325,23 +343,10 @@ async def spawn_fork_agent(
         description=request.description,
         prompt=request.prompt,
     )
-
-    ok = True
-    error: str | None = None
-    _, parent_chat_run_id, _ = extract_trace_context(request.context.trace_context)
-    child_trace_context = (
-        build_trace_headers(session_id, parent_chat_run_id, loop_name)
-        if parent_chat_run_id
-        else None
-    )
     try:
         result = await agent_loop(
             llm=llm,
-            llm_config=LLMRequestConfig(
-                model=session_config.model,
-                enable_thinking=session_config.enable_thinking,
-                extra_headers=child_trace_context,
-            ),
+            llm_config=llm_config,
             system_prompt=system_prompt,
             history=[*llm_history, {"role": "user", "content": user_prompt}],
             tool_specs=request.tool_registry.to_llm_schema(),
@@ -359,11 +364,57 @@ async def spawn_fork_agent(
                 drain_background_tasks=request.context.drain_background_tasks,
                 on_background_task_completed=request.context.on_background_task_completed,
             ),
+            pause_on_tools={"builtin:AskUserQuestion"},
             max_turns=request.max_turns,
             event_handler=handler,
+            on_entry=(lambda entry: on_entry(loop_name, entry)) if on_entry is not None else None,
             plan_progress_tracker=request.plan_progress_tracker,
             tracing_provider=tracing_provider,
         )
+        if result.finish_reason == "paused" and result.pause_tool is not None:
+            child_pause_tool = dict(result.pause_tool)
+            child_pause_tool_call_id = str(child_pause_tool.get("tool_call_id") or "")
+            if child_pause_tool_call_id and on_child_pause is not None:
+                on_child_pause(
+                    ChildPauseState(
+                        session_id=session_id,
+                        child_loop_name=loop_name,
+                        child_pause_tool_call_id=child_pause_tool_call_id,
+                        parent_loop_name=request.context.loop_name,
+                        parent_tool_call_id=str(request.parent_tool_call_id or ""),
+                        description=request.description,
+                        skill_id=request.skill_id,
+                        system_prompt=system_prompt,
+                        tool_registry_token=tool_registry_token,
+                        llm_config=llm_config,
+                        mode=request.context.mode,
+                        cwd=str(user_workspace),
+                        max_turns_remaining=max(request.max_turns - result.turns_used, 0),
+                        parent_trace_context=(
+                            dict(request.context.trace_context)
+                            if request.context.trace_context is not None
+                            else None
+                        ),
+                        initial_user_prompt=request.prompt,
+                        parent_llm_history_snapshot=[dict(message) for message in llm_history],
+                        pause_tool=child_pause_tool,
+                        runtime_tool_names=frozenset(request.tool_registry.list_runtime_names()),
+                        include_providers=request.include_providers,
+                        exclude_tools=request.exclude_tools,
+                    )
+                )
+            pause_payload = {
+                **child_pause_tool,
+                "source_loop": {
+                    "name": loop_name,
+                    "description": request.description,
+                },
+            }
+            return ToolResult(
+                output=result.output,
+                metadata={"finish_reason": result.finish_reason},
+                pause=pause_payload,
+            )
         metadata: dict[str, Any] | None = None
         if result.finish_reason != "completed":
             metadata = {"finish_reason": result.finish_reason}
@@ -611,6 +662,42 @@ class EngineHelperMixin:
         if event_handler is None:
             return
         self._session_event_handlers[session_id] = event_handler
+
+    def _record_fork_entry(
+        self,
+        session_id: str,
+        loop_name: str,
+        entry: dict[str, Any],
+    ) -> str:
+        history_store = self._session_manager.history_store(session_id)
+        if isinstance(entry.get("kind"), str):
+            payload = dict(entry)
+            payload["loop_name"] = loop_name
+        else:
+            payload = {
+                "kind": "message",
+                "loop_name": loop_name,
+                "message": dict(entry),
+            }
+        return history_store.append(payload)
+
+    def _set_fork_pause_state(self, state: ChildPauseState) -> None:
+        self._fork_pause_registry[state.child_pause_tool_call_id] = state
+
+    def _get_fork_pause_state(self, tool_call_id: str) -> ChildPauseState | None:
+        return self._fork_pause_registry.get(tool_call_id)
+
+    def _pop_fork_pause_state(self, tool_call_id: str) -> ChildPauseState | None:
+        return self._fork_pause_registry.pop(tool_call_id, None)
+
+    def _clear_fork_pause_states(self, session_id: str) -> None:
+        stale_ids = [
+            tool_call_id
+            for tool_call_id, state in self._fork_pause_registry.items()
+            if state.session_id == session_id
+        ]
+        for tool_call_id in stale_ids:
+            self._fork_pause_registry.pop(tool_call_id, None)
 
     async def finalize_planning(
         self,

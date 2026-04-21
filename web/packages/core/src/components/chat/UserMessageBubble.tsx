@@ -48,7 +48,7 @@ function buildSessionFileUrl(sessionId: string, filePath: string): string {
 
 export function UserMessageBubble({ message }: UserMessageProps) {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
-  const textContent = getTextContent(message.content)
+  const _textContent = getTextContent(message.content)
   const fileParts = getFileParts(message.content)
   const imageParts = getImageParts(message.content)
   const {
@@ -232,7 +232,7 @@ export function UserMessageBubble({ message }: UserMessageProps) {
         )}
         {trimmedClean && (
           <MessageActions
-            content={textContent}
+            content={trimmedClean}
             className="opacity-0 transition-opacity group-hover:opacity-100"
           />
         )}
@@ -242,10 +242,15 @@ export function UserMessageBubble({ message }: UserMessageProps) {
 }
 
 export function ErrorMessageBlock({ message }: { message: ErrorChatMessage }) {
+  const text = getTextContent(message.content)
+  const looksLikeModelUnavailable = /no source matches this model|404/i.test(text)
   return (
     <div className="flex justify-center">
       <div className="max-w-[85%] border-l-[3px] border-[hsl(var(--destructive))] px-4 py-1 text-sm leading-7 text-[hsl(var(--destructive))]">
-        {getTextContent(message.content)}
+        {text}
+        {looksLikeModelUnavailable ? (
+          <div className="mt-1 opacity-80">模型可能未启动，请稍后重试。</div>
+        ) : null}
       </div>
     </div>
   )

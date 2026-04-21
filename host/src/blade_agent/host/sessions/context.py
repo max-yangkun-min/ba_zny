@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from blade_agent.core.protocols.history import HistoryStore
 
 from .mode_helpers import is_planning_enter, is_planning_exit
 
-LLM_CONTEXT_KINDS = frozenset({"message", "planning_summary", "compaction"})
+LLM_CONTEXT_KINDS = frozenset(
+    {"message", "planning_summary", "compaction", "ask_user_answer", "tool_result"}
+)
 
 # Prefix injected into content of deprecated entries (R5.9). Kept as a Chinese
 # tag so the LLM gets an unambiguous cue that these messages should be ignored
@@ -27,7 +30,7 @@ class ContextBuilder:
         *,
         branch_tip: str | None = None,
     ) -> list[dict[str, Any]]:
-        return self._collect_messages(
+        return self._entries_to_messages(
             self.build_llm_context_entries(branch_tip=branch_tip),
             deprecated_ids=self._deprecated_ids(),
         )
@@ -58,6 +61,32 @@ class ContextBuilder:
 
         intermediate = self._apply_planning_folding(entries)
         return self._apply_compaction_folding(intermediate)
+
+    def build_child_llm_context(
+        self,
+        *,
+        child_loop_name: str,
+        parent_history_snapshot: list[dict[str, Any]],
+        initial_user_prompt: str,
+    ) -> list[dict[str, Any]]:
+        all_entries = getattr(self._store, "all_entries", None)
+        raw_entries = (
+            all_entries()
+            if callable(all_entries)
+            else self._store.entries()
+        )
+        child_entries = [
+            entry
+            for entry in raw_entries
+            if str(entry.get("loop_name") or "root") == child_loop_name
+            and str(entry.get("kind") or "message") in LLM_CONTEXT_KINDS
+        ]
+        child_messages = self._entries_to_messages(child_entries)
+        return [
+            *[dict(message) for message in parent_history_snapshot],
+            {"role": "user", "content": initial_user_prompt},
+            *child_messages,
+        ]
 
     def _apply_planning_folding(
         self,
@@ -158,22 +187,53 @@ class ContextBuilder:
             return None
         return start_entry_id, end_entry_id
 
-    @staticmethod
-    def _collect_messages(
+    @classmethod
+    def _entries_to_messages(
+        cls,
         entries: list[dict[str, Any]],
         *,
         deprecated_ids: frozenset[str] = frozenset(),
     ) -> list[dict[str, Any]]:
+        """Convert history entries into LLM-visible messages.
+
+        Two jobs layered together:
+        1. message entries → copied dict; if the entry id is in
+           ``deprecated_ids`` (what-if rerun marker), prefix the content with
+           ``DEPRECATED_PREFIX`` so the LLM treats the stale turn as context
+           rather than authoritative conclusion.
+        2. ``ask_user_answer`` / ``tool_result`` entries → synthetic
+           tool-role message tied to the original ``tool_call_id`` (upstream
+           from main: needed to realize user answers + tool outputs into the
+           LLM turn). Deprecation prefix does not apply here — tool results
+           are the concrete facts, not the "old conclusions" we want the LLM
+           to ignore.
+        """
         result: list[dict[str, Any]] = []
         for entry in entries:
             message = entry.get("message")
-            if not isinstance(message, dict):
+            if isinstance(message, dict):
+                copied = dict(message)
+                entry_id = entry.get("id")
+                if isinstance(entry_id, str) and entry_id in deprecated_ids:
+                    copied["content"] = cls._prefix_deprecated(copied.get("content"))
+                result.append(copied)
                 continue
-            copied = dict(message)
-            entry_id = entry.get("id")
-            if isinstance(entry_id, str) and entry_id in deprecated_ids:
-                copied["content"] = ContextBuilder._prefix_deprecated(copied.get("content"))
-            result.append(copied)
+
+            kind = str(entry.get("kind") or "message")
+            if kind not in {"ask_user_answer", "tool_result"}:
+                continue
+            payload = entry.get("data")
+            if not isinstance(payload, dict):
+                continue
+            tool_call_id = payload.get("tool_call_id")
+            if not isinstance(tool_call_id, str) or not tool_call_id:
+                continue
+            content = cls._tool_result_content(kind, payload)
+            cls._apply_synthetic_tool_result(
+                result,
+                tool_call_id=tool_call_id,
+                content=content,
+            )
         return result
 
     @staticmethod
@@ -202,6 +262,47 @@ class ContextBuilder:
                 new_content.insert(0, {"type": "text", "text": DEPRECATED_PREFIX.strip()})
             return new_content
         return DEPRECATED_PREFIX + str(content)
+
+    @staticmethod
+    def _tool_result_content(kind: str, payload: dict[str, Any]) -> str:
+        if kind == "tool_result":
+            return str(payload.get("content") or "")
+        answer = payload.get("answer")
+        if isinstance(answer, str) and answer.strip():
+            return answer
+        return json.dumps(
+            {
+                key: value
+                for key, value in payload.items()
+                if key != "tool_call_id"
+            },
+            ensure_ascii=False,
+        )
+
+    @staticmethod
+    def _apply_synthetic_tool_result(
+        messages: list[dict[str, Any]],
+        *,
+        tool_call_id: str,
+        content: str,
+    ) -> None:
+        for index in range(len(messages) - 1, -1, -1):
+            message = messages[index]
+            if message.get("role") != "tool":
+                continue
+            if str(message.get("tool_call_id") or "") != tool_call_id:
+                continue
+            updated = dict(message)
+            updated["content"] = content
+            messages[index] = updated
+            return
+        messages.append(
+            {
+                "role": "tool",
+                "tool_call_id": tool_call_id,
+                "content": content,
+            }
+        )
 
     def has_marker(self, marker: str, *, branch_tip: str | None = None) -> bool:
         return self.scan_markers([marker], branch_tip=branch_tip).get(marker, False)

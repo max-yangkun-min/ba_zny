@@ -1,4 +1,5 @@
-import { apiFetch } from "./client"
+import { apiFetch, getBaseUrl } from "./client"
+import { useAuthStore } from "../stores/auth-store"
 
 export interface PortMapping {
   host_port: number
@@ -104,6 +105,12 @@ export async function stopVibeCodingService(
   return apiFetch(`/api/vibe-coding/sessions/${sessionId}/stop`, { method: "POST" })
 }
 
+export async function updateVibeCodingDebugService(
+  sessionId: string,
+): Promise<{ ok: boolean; session_id: string }> {
+  return apiFetch(`/api/vibe-coding/sessions/${sessionId}/update_debug_service`, { method: "POST" })
+}
+
 export async function deployVibeCodingSession(
   sessionId: string,
   note?: string,
@@ -165,6 +172,69 @@ export async function deleteVibeCodingSession(sessionId: string): Promise<{ ok: 
   return apiFetch(`/api/vibe-coding/sessions/${sessionId}`, { method: "DELETE" })
 }
 
-export async function probeVibeCodingService(sessionId: string): Promise<{ reachable: boolean }> {
-  return apiFetch(`/api/vibe-coding/sessions/${sessionId}/probe`)
+export async function probeVibeCodingService(sessionId: string, url: string): Promise<{ reachable: boolean }> {
+  return apiFetch(`/api/vibe-coding/sessions/${sessionId}/probe?url=${encodeURIComponent(url)}`)
+}
+
+export async function exportVibeCodingSession(sessionId: string): Promise<void> {
+  const token = useAuthStore.getState().token
+  const headers: Record<string, string> = {}
+  if (token) {
+    headers.Authorization = `Bearer ${token}`
+  }
+  const res = await fetch(`${getBaseUrl()}/api/vibe-coding/sessions/${sessionId}/export`, {
+    credentials: "include",
+    headers,
+  })
+  if (!res.ok) {
+    const body = await res.text()
+    let detail: string | undefined
+    try {
+      detail = JSON.parse(body).detail
+    } catch { /* not JSON */ }
+    throw new Error(detail || `API ${res.status}: ${body}`)
+  }
+  const disposition = res.headers.get("Content-Disposition") || ""
+  const match = disposition.match(/filename="?(.+?)"?$/i)
+  const filename = match?.[1] || `${sessionId}.zip`
+  const blob = await res.blob()
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement("a")
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  URL.revokeObjectURL(url)
+}
+
+export async function importVibeCodingSession(
+  file: File,
+  name?: string,
+  codingTemplate?: string,
+): Promise<CreateVibeCodingSessionResult> {
+  const token = useAuthStore.getState().token
+  const headers: Record<string, string> = {}
+  if (token) {
+    headers.Authorization = `Bearer ${token}`
+  }
+  const form = new FormData()
+  form.append("file", file)
+  if (name) form.append("name", name)
+  if (codingTemplate) form.append("coding_template", codingTemplate)
+  const res = await fetch(`${getBaseUrl()}/api/vibe-coding/sessions/import`, {
+    method: "POST",
+    credentials: "include",
+    headers,
+    body: form,
+  })
+  if (!res.ok) {
+    const body = await res.text()
+    let detail: string | undefined
+    try {
+      detail = JSON.parse(body).detail
+    } catch { /* not JSON */ }
+    throw new Error(detail || `API ${res.status}: ${body}`)
+  }
+  return res.json()
 }

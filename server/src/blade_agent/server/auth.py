@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import json
+import logging
 import os
 import secrets
 import sqlite3
@@ -27,12 +28,17 @@ JWT_SECRET = os.environ.get("JWT_SECRET", "agent-dev-secret-change-me-32bytes")
 JWT_ALGORITHM = "HS256"
 JWT_EXPIRY_HOURS = 24 * 7
 
+logger = logging.getLogger(__name__)
+
 _CASDOOR_VERIFIER_LOCK = threading.Lock()
 _casdoor_token_verifier: CasdoorTokenVerifier | None = None
 _casdoor_token_verifier_signature: tuple[str, ...] | None = None
 
 
 def _is_password_auth_disabled() -> bool:
+    # 默认允许密码登录，保证 blade-agent 裸启动（未配 Casdoor）仍能工作。
+    # 生产部署的"默认关闭密码登录"由配置层（box-configs config.yaml.example 的
+    # disable_password_auth: true）显式下发 DISABLE_PASSWORD_AUTH=true 来实现。
     return os.environ.get("DISABLE_PASSWORD_AUTH", "").strip().lower() == "true"
 
 
@@ -539,14 +545,20 @@ def create_token(
     auth_type: Literal["local", "casdoor"] = "local",
     provider_token: str | None = None,
 ) -> str:
+    # 跨 app SSO 约定（见 box-configs docs/specs/260420-cross-app-sso）：
+    # blade_token cookie 由三方共享，payload 至少包含 {sub, username, exp}。
+    # type="login" 表示这是一个 session token（对应其他应用的 create_token），
+    # 避免 upstream 的 verify 端 type 白名单把跨 app 场景卡住。
+    # provider / provider_token 是 blade-agent 内部识别 casdoor 登录的私有字段，
+    # 其他应用 verify 时忽略即可，不在协议层面做约束。
     now = datetime.now(timezone.utc)
     payload: dict[str, Any] = {
         "sub": user.id,
         "username": user.username,
+        "type": "login",
         "exp": now + timedelta(hours=JWT_EXPIRY_HOURS),
     }
     if auth_type == "casdoor":
-        payload["type"] = "provider"
         payload["provider"] = "casdoor"
         payload["provider_token"] = provider_token or ""
     return jwt.encode(
@@ -558,7 +570,12 @@ def create_token(
 
 def verify_token(token: str) -> dict[str, Any] | None:
     try:
-        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        payload = jwt.decode(
+            token,
+            JWT_SECRET,
+            algorithms=[JWT_ALGORITHM],
+            options={"verify_aud": False},
+        )
     except jwt.InvalidTokenError:
         return None
     return payload if isinstance(payload, dict) else None
@@ -581,12 +598,10 @@ class CasdoorTokenVerifier:
         self,
         *,
         issuer_url: str,
-        audience: str,
         cache_ttl_seconds: int = 300,
         timeout_seconds: float = 5.0,
     ) -> None:
         self._issuer_url = issuer_url.rstrip("/")
-        self._audience = audience
         self._cache_ttl_seconds = cache_ttl_seconds
         self._timeout_seconds = timeout_seconds
         self._lock = threading.Lock()
@@ -621,8 +636,7 @@ class CasdoorTokenVerifier:
             key,  # type: ignore[arg-type]  # RSAAlgorithm.from_jwk returns AllowedRSAKeys
             algorithms=["RS256"],
             issuer=self._get_discovery()["issuer"],
-            audience=self._audience,
-            options={"require": ["exp", "nbf", "iss", "sub", "aud"]},
+            options={"require": ["exp", "nbf", "iss", "sub"], "verify_aud": False},
         )
         return payload if isinstance(payload, dict) else None
 
@@ -713,7 +727,6 @@ def get_casdoor_token_verifier() -> CasdoorTokenVerifier | None:
 
     signature = (
         os.environ.get("CASDOOR_ISSUER_URL", "").strip(),
-        os.environ.get("CASDOOR_CLIENT_ID", "").strip(),
         str(_casdoor_cache_ttl_seconds()),
     )
 
@@ -721,8 +734,7 @@ def get_casdoor_token_verifier() -> CasdoorTokenVerifier | None:
         if _casdoor_token_verifier is None or _casdoor_token_verifier_signature != signature:
             _casdoor_token_verifier = CasdoorTokenVerifier(
                 issuer_url=signature[0],
-                audience=signature[1],
-                cache_ttl_seconds=int(signature[2]),
+                cache_ttl_seconds=int(signature[1]),
             )
             _casdoor_token_verifier_signature = signature
         return _casdoor_token_verifier
@@ -753,27 +765,99 @@ def ensure_casdoor_user(
     return user_db.ensure_casdoor_user(casdoor_sub, username, avatar_url)
 
 
+def ensure_local_user_by_id(
+    user_db: UserDB,
+    user_id: str,
+    username: str,
+    avatar_url: str | None = None,
+) -> User | None:
+    user = user_db.get_by_id(user_id)
+    if user is not None:
+        return user
+
+    try:
+        return user_db.create_oauth_user(username, avatar_url, user_id=user_id)
+    except Exception as exc:
+        message = str(exc).lower()
+        if not (
+            isinstance(exc, sqlite3.IntegrityError)
+            or "unique" in message
+            or "duplicate" in message
+            or "already exists" in message
+        ):
+            raise
+
+        user = user_db.get_by_id(user_id)
+        if user is not None:
+            return user
+
+        logger.warning(
+            "local user auto-provision conflict: user_id=%s username=%s avatar_url=%s error=%s",
+            user_id,
+            username,
+            avatar_url,
+            exc,
+        )
+        return None
+
+
+def _wrap_casdoor_context_if_present(
+    user: User,
+    payload: dict[str, Any],
+) -> AuthenticatedUser | None:
+    # 用 provider 字段识别 casdoor 登录（不再依赖 type——type 在跨 app 协议里
+    # 统一为 "login"）。没有 provider_token 也视为不是 casdoor 上下文。
+    if (
+        payload.get("provider") != "casdoor"
+        or not isinstance(payload.get("provider_token"), str)
+    ):
+        return None
+
+    provider_token = payload["provider_token"].strip()
+    if not provider_token:
+        return None
+
+    return AuthenticatedUser(
+        user_id=user.id,
+        username=user.username,
+        avatar_url=user.avatar_url,
+        auth_type="casdoor",
+        token=provider_token,
+        claims=payload,
+    )
+
+
 def resolve_authenticated_user(token: str, user_db: UserDB) -> AuthenticatedUser | None:
     payload = verify_token(token)
     if payload is not None:
         user_id = payload.get("sub")
-        if isinstance(user_id, str) and user_id:
-            user = user_db.get_by_id(user_id)
-            if user is not None:
-                if (
-                    payload.get("type") == "provider"
-                    and payload.get("provider") == "casdoor"
-                    and isinstance(payload.get("provider_token"), str)
-                    and payload["provider_token"].strip()
-                ):
-                    return AuthenticatedUser(
-                        user_id=user.id,
-                        username=user.username,
-                        avatar_url=user.avatar_url,
-                        auth_type="casdoor",
-                        token=payload["provider_token"].strip(),
-                        claims=payload,
+        if isinstance(user_id, str) and user_id.strip():
+            normalized_user_id = user_id.strip()
+            user = user_db.get_by_id(normalized_user_id)
+            if user is None:
+                username = payload.get("username")
+                if isinstance(username, str) and username.strip():
+                    user = ensure_local_user_by_id(
+                        user_db,
+                        normalized_user_id,
+                        username.strip(),
                     )
+                    if user is not None:
+                        wrapped_auth = _wrap_casdoor_context_if_present(user, payload)
+                        if wrapped_auth is not None:
+                            return wrapped_auth
+                        return AuthenticatedUser(
+                            user_id=user.id,
+                            username=user.username,
+                            avatar_url=user.avatar_url,
+                            auth_type="local",
+                            token=token,
+                            claims=payload,
+                        )
+            if user is not None:
+                wrapped_auth = _wrap_casdoor_context_if_present(user, payload)
+                if wrapped_auth is not None:
+                    return wrapped_auth
                 return AuthenticatedUser(
                     user_id=user.id,
                     username=user.username,

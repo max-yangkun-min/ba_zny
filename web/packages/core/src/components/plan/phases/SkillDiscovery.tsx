@@ -1,13 +1,13 @@
 import { CheckCircle2, Search, Sparkles } from "lucide-react"
 import { useMemo } from "react"
 import { cn } from "../../../lib/utils"
-import type { SkillInfo } from "../types"
+import type { SkillCatalogItem, SkillInfo } from "../types"
 
 interface Props {
   intent: string
   searchResults: SkillInfo[]
   selectedSkills: SkillInfo[]
-  allSkillNames: string[]
+  allSkillNames: SkillCatalogItem[]
   active: boolean
 }
 
@@ -16,6 +16,10 @@ function sizeClass(name: string): string {
   const hash = name.split("").reduce((acc, c) => acc + c.charCodeAt(0), 0)
   const sizes = ["text-xs", "text-sm", "text-[15px]"]
   return sizes[hash % sizes.length]
+}
+
+function planSkillDisplayName(skill: { skillId: string; displayName?: string }) {
+  return skill.displayName?.trim() || skill.skillId
 }
 
 export function SkillDiscovery({
@@ -33,10 +37,15 @@ export function SkillDiscovery({
 
   const cloudItems = useMemo(() => {
     const bgItems = allSkillNames
-      .filter((name) => !searchNames.has(name))
-      .map((name) => ({ name, key: `bg:${name}`, isSearch: false, isSelected: false }))
+      .filter((skill) => !searchNames.has(skill.skillId))
+      .map((skill) => ({
+        name: planSkillDisplayName(skill),
+        key: `bg:${skill.skillId}`,
+        isSearch: false,
+        isSelected: false,
+      }))
     const searchItems = searchResults.map((s) => ({
-      name: s.skillId,
+      name: planSkillDisplayName(s),
       key: `search:${s.skillId}`,
       isSearch: true,
       isSelected: selectedNames.has(s.skillId),

@@ -20,7 +20,7 @@ session_skills_router = APIRouter(prefix="/api/sessions", tags=["skills"])
 
 
 def _registry_token(auth: AuthenticatedUser) -> str | None:
-    return auth.token if auth.auth_type == "casdoor" else None
+    return auth.token or None
 
 
 @router.get("")

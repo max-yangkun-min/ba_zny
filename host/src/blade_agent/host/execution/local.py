@@ -29,6 +29,7 @@ from blade_agent.host.sandbox._background_ids import validate_background_id
 from blade_agent.host.sandbox.protocol import BackgroundProvider
 
 from ..sandbox import LocalSandboxProvider, Sandbox, SandboxProvider
+from ..tool_host.file_ops import scrub_host_path
 
 from .background import BackgroundManager
 from .sandbox_bg import SandboxBgTracker
@@ -220,9 +221,19 @@ class LocalExecutionRuntime(ExecutionRuntime):
     ) -> ToolResult:
         tool_path = skill_dir / "tools.py"
         if not tool_path.exists():
+            display_tool_path = str(tool_path)
+            if self._is_docker_mode:
+                scrubbed_tool_path = scrub_host_path(
+                    display_tool_path,
+                    str(self.workspace_root),
+                    True,
+                )
+                display_tool_path = (
+                    tool_path.name if scrubbed_tool_path == display_tool_path else scrubbed_tool_path
+                )
             return ToolResult(
                 output=json.dumps(
-                    {"error": f"Tool file not found: {tool_path}"},
+                    {"error": f"Tool file not found: {display_tool_path}"},
                     ensure_ascii=False,
                 ),
                 is_error=True,

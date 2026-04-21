@@ -259,6 +259,8 @@ export function CollabEditor({
   isLoading = false,
   placeholder = "开始编写...",
   onBaselineNormalized,
+  headerActions,
+  headerStatus,
 }: CollabEditorProps) {
   const markdownFile = useMemo(() => isMarkdownFile(filePath), [filePath])
   const contentSize = useMemo(() => getContentSize(content), [content])
@@ -307,7 +309,9 @@ export function CollabEditor({
               大文件已禁用 WYSIWYG
             </span>
           )}
+          {headerStatus}
         </div>
+        <div className="flex items-center gap-2">
         <div className="flex items-center gap-1 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))/0.7] p-1">
           {availableModes.map((nextMode) => {
             const active = effectiveMode === nextMode
@@ -328,6 +332,8 @@ export function CollabEditor({
               </button>
             )
           })}
+        </div>
+        {headerActions}
         </div>
       </div>
 

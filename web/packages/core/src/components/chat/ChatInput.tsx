@@ -14,6 +14,8 @@ import {
   FolderUp,
   Lightbulb,
   Loader2,
+  Mic,
+  MicOff,
   Music,
   Paperclip,
   Send,
@@ -23,12 +25,17 @@ import {
 import { useQueryClient } from "@tanstack/react-query"
 import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react"
 import { createRoot } from "react-dom/client"
+import { toast } from "sonner"
+import { useTiptapVoiceInput } from "../../asr/use-tiptap-voice-input"
+import { VoiceWaveform } from "../../asr/VoiceWaveform"
+import { useRuntimeFeaturesStore } from "../../stores/runtime-features-store"
 import { getAuthedUrl } from "../../api/client"
 import { uploadFiles } from "../../api/sessions"
 import { listSessionSkills, searchSkills } from "../../api/skills"
 import { useInputHistory } from "../../hooks/use-input-history"
 import { buildMessageContent, transformSlashCommand } from "../../lib/chat"
 import type { MessageContent, MessageContentPart } from "../../schemas/message"
+import { skillDisplayName } from "../../schemas/skill"
 import { useConnectionStore } from "../../stores/connection-store"
 import type { SessionMode } from "../../stores/session-store"
 import { useSessionStore } from "../../stores/session-store"
@@ -384,6 +391,7 @@ async function getSkillSuggestionItems(
     return source.map((s) => ({
       type: "skill" as const,
       skillId: s.skill_id,
+      displayName: s.display_name,
       description: s.description,
       local: s.local,
     }))
@@ -400,6 +408,7 @@ async function getSkillSuggestionItems(
     .map((s) => ({
       type: "skill" as const,
       skillId: s.skill_id,
+      displayName: s.display_name,
       description: s.description,
       local: s.local,
     }))
@@ -412,6 +421,7 @@ async function getSkillSuggestionItems(
       .map((r) => ({
         type: "skill" as const,
         skillId: r.skill_id,
+        displayName: r.display_name,
         description: r.description,
         local: r.local,
       }))
@@ -743,6 +753,7 @@ export function ChatInput({
                   type: "skillMention",
                   attrs: {
                     skillId: item.skillId,
+                    displayName: skillDisplayName(item),
                     description: item.description,
                   },
                 },
@@ -993,6 +1004,38 @@ export function ChatInput({
     applySendRequests()
   }, [applySendRequests, sendRequests])
 
+  // ASR 语音输入：partial 实时替换、final 落定；录音中锁定编辑器
+  const viteEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {}
+  const asrEnabled = useRuntimeFeaturesStore((s) => s.asrEnabled)
+  const voice = useTiptapVoiceInput({
+    editorRef,
+    workletUrl: `${viteEnv.BASE_URL ?? "/"}asr/pcm-worklet.js`,
+    onError: (message) => toast.error(`语音识别失败: ${message}`),
+  })
+  const { isRecording, level: voiceLevel } = voice
+  const handleMicDisabledClick = () =>
+    toast.info("语音输入功能未开启，请在后端 .env 配置 ASR_API_KEY")
+
+  // 流式中 / session 切换 时强制停录音，避免回调打到错会话
+  const voiceStopRef = useRef(voice.stop)
+  voiceStopRef.current = voice.stop
+
+  useEffect(() => {
+    if (isStreaming && isRecording) {
+      void voiceStopRef.current()
+    }
+  }, [isStreaming, isRecording])
+
+  const prevSessionIdRef = useRef(activeSessionId)
+  useEffect(() => {
+    if (prevSessionIdRef.current !== activeSessionId) {
+      prevSessionIdRef.current = activeSessionId
+      if (isRecording) {
+        void voiceStopRef.current()
+      }
+    }
+  }, [activeSessionId, isRecording])
+
   const handleSubmit = async () => {
     if (isStreaming || connectionStatus !== "connected") {
       return
@@ -1151,18 +1194,20 @@ export function ChatInput({
           }}
         >
           <div
-            className={`overflow-hidden rounded-2xl border bg-[hsl(var(--card))] transition-colors ${
-              dragging
-                ? isPlanning
-                  ? "border-amber-400/60"
-                  : "border-[hsl(var(--primary)/0.6)]"
-                : isEditorFocused
+            className={`overflow-hidden rounded-2xl border bg-[hsl(var(--card))] transition-[box-shadow,border-color] duration-300 ${
+              isRecording
+                ? "border-emerald-400/70! shadow-[0_0_0_3px_rgba(52,211,153,0.18),0_0_24px_rgba(52,211,153,0.28)]"
+                : dragging
                   ? isPlanning
                     ? "border-amber-400/60"
                     : "border-[hsl(var(--primary)/0.6)]"
-                  : isPlanning
-                    ? "border-amber-400/30"
-                    : "border-[hsl(var(--border))]"
+                  : isEditorFocused
+                    ? isPlanning
+                      ? "border-amber-400/60"
+                      : "border-[hsl(var(--primary)/0.6)]"
+                    : isPlanning
+                      ? "border-amber-400/30"
+                      : "border-[hsl(var(--border))]"
             }`}
           >
             {composerAttachments.length > 0 && (
@@ -1303,26 +1348,54 @@ export function ChatInput({
                   Enter 发送 · Shift+Enter 换行 · / 调用技能 · @ 引用文件
                 </span>
               </div>
-              {isStreaming ? (
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={onStop}
-                  aria-label="停止生成"
-                  className="flex h-7 w-7 items-center justify-center rounded-lg bg-[hsl(var(--destructive))] text-[hsl(var(--destructive-foreground))] transition-opacity hover:opacity-80"
+                  onClick={asrEnabled ? voice.toggle : handleMicDisabledClick}
+                  disabled={isStreaming}
+                  aria-label={
+                    !asrEnabled ? "语音输入未开启" : isRecording ? "停止语音输入" : "开始语音输入"
+                  }
+                  title={
+                    !asrEnabled ? "语音输入未开启" : isRecording ? "停止语音输入" : "语音输入"
+                  }
+                  className={`flex items-center justify-center rounded-lg border transition-[width,height,border-color,background-color,color,box-shadow] duration-300 disabled:opacity-40 ${
+                    !asrEnabled
+                      ? "h-7 w-7 border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))]/50 hover:text-[hsl(var(--muted-foreground))]"
+                      : isRecording
+                        ? "h-9 w-9 border-emerald-400/80! bg-emerald-400/15 text-emerald-400 shadow-[0_0_0_2px_rgba(52,211,153,0.2),0_0_12px_rgba(52,211,153,0.35)]"
+                        : "h-7 w-7 border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))]"
+                  }`}
                 >
-                  <Square size={13} />
+                  {!asrEnabled ? (
+                    <MicOff size={13} />
+                  ) : isRecording ? (
+                    <VoiceWaveform level={voiceLevel} size={18} />
+                  ) : (
+                    <Mic size={13} />
+                  )}
                 </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handleSubmit}
-                  disabled={isSendDisabled}
-                  aria-label="发送消息"
-                  className="flex h-7 w-7 items-center justify-center rounded-lg bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-80 disabled:opacity-25"
-                >
-                  <Send size={13} />
-                </button>
-              )}
+                {isStreaming ? (
+                  <button
+                    type="button"
+                    onClick={onStop}
+                    aria-label="停止生成"
+                    className="flex h-7 w-7 items-center justify-center rounded-lg bg-[hsl(var(--destructive))] text-[hsl(var(--destructive-foreground))] transition-opacity hover:opacity-80"
+                  >
+                    <Square size={13} />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleSubmit}
+                    disabled={isSendDisabled || isRecording}
+                    aria-label="发送消息"
+                    className="flex h-7 w-7 items-center justify-center rounded-lg bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-80 disabled:opacity-25"
+                  >
+                    <Send size={13} />
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </div>
