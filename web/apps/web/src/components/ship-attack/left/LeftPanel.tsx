@@ -26,8 +26,16 @@ interface LeftPanelProps {
 }
 
 export function LeftPanel({ onEnterFullscreen }: LeftPanelProps = {}) {
-  const { sessionId, mode, toggleMode, handleSend, ensureSessionForUpload, isStreaming, stop } =
-    useShipAttackSend()
+  const {
+    sessionId,
+    draftKey,
+    mode,
+    toggleMode,
+    handleSend,
+    ensureSessionForUpload,
+    isStreaming,
+    stop,
+  } = useShipAttackSend()
   const effectiveSessionId = sessionId ?? ""
   const { messages, send } = useChat(effectiveSessionId)
 
@@ -48,9 +56,7 @@ export function LeftPanel({ onEnterFullscreen }: LeftPanelProps = {}) {
   const latestEvent = events[events.length - 1]
 
   // Draft/attachments 共享：R3.8 跨三栏 ↔ 全屏一致。
-  // 没有 session 时退回"仅本实例"的 state（存在 "__draft" 虚拟 key），避免在
-  // 未登录/未选会话时也乱写 store。
-  const draftKey = sessionId ?? "__draft__"
+  // `draftKey` 由 useShipAttackSend 统一管理（避免在 createSession 过程中跳变）。
   const draftValue = useChatDraftStore((s) => s.drafts[draftKey] ?? "")
   const attachmentsValue = useChatDraftStore(
     (s) => s.attachments[draftKey] ?? EMPTY_ATTACHMENTS,

@@ -468,13 +468,25 @@ export function ChatInput({
   })
   // Reverse sync: when external value changes from the outside (e.g. a sibling
   // ChatInput wrote to the shared store), pull it back into both this instance's
-  // input state AND the tiptap editor. Skipped when the external value already
-  // matches our current input (prevents ping-pong with the mirror in setInput).
+  // input state AND the tiptap editor.
+  //
+  // Guards (in order):
+  // 1. No-op when external and current are already equal (prevents ping-pong
+  //    with the mirror in setInput).
+  // 2. If current is non-empty but external went back to empty, **ignore** the
+  //    external update. This protects against the scenario where the consumer
+  //    switches the store key mid-send (e.g. ship-attack's "__draft__" → new
+  //    session migration during ensureSession → createSession → setActiveSession
+  //    → external briefly observes drafts[newId] === undefined → "" before the
+  //    migrate action lands). Losing a draft mid-upload is much worse than
+  //    missing an outside clear; real user-initiated clears go through
+  //    setInput("") which short-circuits via guard 1.
   const externalDraftValue = externalDraft?.value
   useEffect(() => {
     if (externalDraftValue == null) return
     setInputInternal((current) => {
       if (current === externalDraftValue) return current
+      if (current.length > 0 && externalDraftValue.length === 0) return current
       // Editor ref is available only after `useEditor` has initialized; the
       // effect runs again on later changes, so a stale null is fine here.
       if (editorRef.current) {
@@ -503,13 +515,17 @@ export function ChatInput({
       })
     },
   )
-  // Reverse sync for attachments (same semantics).
+  // Reverse sync for attachments (same semantics + same "non-empty → empty"
+  // guard as the draft reverse sync above; losing pending/uploading attachments
+  // mid-flight is the worst-case we want to avoid).
   const externalAttachmentsValue = externalAttachments?.value
   useEffect(() => {
     if (externalAttachmentsValue == null) return
-    setComposerAttachmentsInternal((current) =>
-      current === externalAttachmentsValue ? current : externalAttachmentsValue,
-    )
+    setComposerAttachmentsInternal((current) => {
+      if (current === externalAttachmentsValue) return current
+      if (current.length > 0 && externalAttachmentsValue.length === 0) return current
+      return externalAttachmentsValue
+    })
   }, [externalAttachmentsValue])
   const [dragging, setDragging] = useState(false)
   const [isEditorFocused, setIsEditorFocused] = useState(false)

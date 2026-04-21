@@ -25,8 +25,16 @@ interface Props {
  * ChatInput 的草稿/附件通过 `useChatDraftStore` 与左栏 LeftPanel 共享（R3.8）。
  */
 export function FullscreenChatView({ onExit }: Props) {
-  const { sessionId, mode, toggleMode, handleSend, ensureSessionForUpload, isStreaming, stop } =
-    useShipAttackSend()
+  const {
+    sessionId,
+    draftKey,
+    mode,
+    toggleMode,
+    handleSend,
+    ensureSessionForUpload,
+    isStreaming,
+    stop,
+  } = useShipAttackSend()
   const effectiveSessionId = sessionId ?? ""
   const { messages, send } = useChat(effectiveSessionId)
 
@@ -36,7 +44,6 @@ export function FullscreenChatView({ onExit }: Props) {
     sessionId ? s.sessions.find((ss) => ss.id === sessionId) : undefined,
   )
 
-  const draftKey = sessionId ?? "__draft__"
   const draftValue = useChatDraftStore((s) => s.drafts[draftKey] ?? "")
   const attachmentsValue = useChatDraftStore(
     (s) => s.attachments[draftKey] ?? EMPTY_ATTACHMENTS,
