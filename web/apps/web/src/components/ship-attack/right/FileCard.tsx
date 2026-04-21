@@ -11,7 +11,7 @@ import {
   FileText,
 } from "lucide-react"
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
-import { ImageLightbox } from "./ImageLightbox"
+import { ImageLightbox } from "@agent/core/chat"
 
 const BASE_DISPLAY_NAME: Record<string, string> = {
   summary: "阶段总结",

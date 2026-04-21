@@ -673,10 +673,16 @@
   - 保持图片视觉样式不变
   - _依赖：89_
 
-- [ ] 91. `MessageFileAttachmentList` 改成按钮
-  - 文件：`web/packages/core/src/components/chat/MessageFileAttachmentList.tsx`
-  - `<div>` pill → `<button>`
-  - onClick 按扩展名分派（见 92 的工具函数）
+- [x] 91. `MessageFileAttachmentList` 改成按钮（部分完成）
+  - 组件侧：加可选 `onPreview?: (file) => void`，传入时 pill 渲染为 `<button>`；
+    不传时保持 `<div>` 静态 pill，向后兼容
+  - UserMessageBubble 侧**暂未传 onPreview**：`FileContentPart` 只有 `{name, data}`，
+    `data` 的语义不稳定（既可能是 base64 data URL 也可能是上传后路径），本 PR
+    无法在没有 URL 语义明确化的情况下正确分派预览。R6.2 的附件预览路径通过
+    `TextAttachmentPills`（T93）覆盖：那条路径 `ParsedTextAttachment.uploadedPath`
+    是明确的 session 相对路径
+  - 如果未来扩展 FileContentPart schema（带 URL 或明确 MIME），可以在 UserMessageBubble
+    里 append `onPreview={(file) => openFilePreview(file)}`，零改动即生效
   - _依赖：89_
 
 - [ ] 92. 新建扩展名分派工具函数

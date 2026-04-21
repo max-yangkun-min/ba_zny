@@ -1,8 +1,12 @@
+import { useState } from "react"
 import { getAuthedUrl } from "../../api/client"
 import { extractTextAttachments, getFileParts, getImageParts, getTextContent } from "../../lib/chat"
+import { dispatchPreview } from "../../lib/preview-dispatch"
 import type { ChatMessage } from "../../schemas/message"
 import { useSessionStore } from "../../stores/session-store"
 import { MarkdownContent } from "../markdown/MarkdownContent"
+import { AttachmentPreviewDialog } from "./AttachmentPreviewDialog"
+import { ImageLightbox } from "./ImageLightbox"
 import { MessageContextPills } from "./MessageContextPills"
 import { MessageFileAttachmentList } from "./MessageFileAttachmentList"
 import { MessageActions } from "./MessageActions"
@@ -68,31 +72,105 @@ export function UserMessageBubble({ message }: UserMessageProps) {
       !attachment.uploadedPath || !isImageTextAttachment(attachment.name, attachment.uploadedPath),
   )
 
+  // R6：把两批图片合并成 lightbox 能直接消费的列表，点击任一图片在原位置
+  // 打开 lightbox 并定位到对应 index。组合顺序必须和下面渲染的 DOM 一致，
+  // 否则 index 会错位。
+  const lightboxImages = [
+    ...imageParts.map((part) => ({
+      src: part.image_url.url,
+      alt: "用户上传的图片",
+    })),
+    ...imageTextAttachments.map((attachment) => ({
+      src: attachment.url,
+      alt: attachment.name || "用户上传的图片",
+    })),
+  ]
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
+
+  // R6：文本/未知附件预览 state
+  const [preview, setPreview] = useState<{
+    filename: string
+    url: string
+    mode: "markdown" | "text" | "default"
+  } | null>(null)
+  const handleTextAttachmentPreview = (
+    attachment: { name: string; uploadedPath?: string },
+  ) => {
+    if (!activeSessionId || !attachment.uploadedPath) return
+    const url = buildSessionFileUrl(activeSessionId, attachment.uploadedPath)
+    const kind = dispatchPreview(attachment.name, url).kind
+    // image 由上游 imageTextAttachments 已单独渲染为 <img>（走 ImageLightbox），
+    // 这里只处理 text / default
+    if (kind === "image") return
+    const lower = attachment.name.toLowerCase()
+    const mode: "markdown" | "text" | "default" =
+      kind === "text" ? (lower.endsWith(".md") ? "markdown" : "text") : "default"
+    setPreview({ filename: attachment.name, url, mode })
+  }
+
   return (
     <div className="flex justify-end">
       <div className="group flex max-w-[72%] flex-col items-end gap-3">
         {(imageParts.length > 0 || imageTextAttachments.length > 0) && (
           <div className="grid gap-2">
-            {imageParts.map((part) => (
-              <img
+            {imageParts.map((part, idx) => (
+              <button
+                type="button"
                 key={part.image_url.url}
-                src={part.image_url.url}
-                alt="用户上传的图片"
-                className="max-h-64 rounded-xl border border-[hsl(var(--user-msg-border))] object-cover"
-              />
+                onClick={() => setLightboxIndex(idx)}
+                className="cursor-zoom-in"
+                title="查看大图"
+              >
+                <img
+                  src={part.image_url.url}
+                  alt="用户上传的图片"
+                  className="max-h-64 rounded-xl border border-[hsl(var(--user-msg-border))] object-cover"
+                />
+              </button>
             ))}
-            {imageTextAttachments.map((attachment) => (
-              <img
+            {imageTextAttachments.map((attachment, idx) => (
+              <button
+                type="button"
                 key={`${attachment.uploadedPath}:${attachment.name}`}
-                src={attachment.url}
-                alt={attachment.name || "用户上传的图片"}
-                className="max-h-64 rounded-xl border border-[hsl(var(--user-msg-border))] object-cover"
-              />
+                onClick={() => setLightboxIndex(imageParts.length + idx)}
+                className="cursor-zoom-in"
+                title="查看大图"
+              >
+                <img
+                  src={attachment.url}
+                  alt={attachment.name || "用户上传的图片"}
+                  className="max-h-64 rounded-xl border border-[hsl(var(--user-msg-border))] object-cover"
+                />
+              </button>
             ))}
           </div>
         )}
+        {lightboxImages.length > 0 && (
+          <ImageLightbox
+            open={lightboxIndex != null}
+            onOpenChange={(open) => {
+              if (!open) setLightboxIndex(null)
+            }}
+            images={lightboxImages}
+            initialIndex={lightboxIndex ?? 0}
+          />
+        )}
         <MessageFileAttachmentList files={fileParts} />
-        <TextAttachmentPills attachments={nonImageTextAttachments} />
+        <TextAttachmentPills
+          attachments={nonImageTextAttachments}
+          onPreview={handleTextAttachmentPreview}
+        />
+        {preview && (
+          <AttachmentPreviewDialog
+            open={preview != null}
+            onOpenChange={(open) => {
+              if (!open) setPreview(null)
+            }}
+            filename={preview.filename}
+            url={preview.url}
+            mode={preview.mode}
+          />
+        )}
         <MessageContextPills contexts={textContexts} />
         {trimmedClean && (
           <div className="rounded-2xl border border-[hsl(var(--user-msg-border))] bg-[hsl(var(--user-msg-bg))] px-4 py-2.5 text-sm leading-relaxed text-[hsl(var(--user-msg-fg))] shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">

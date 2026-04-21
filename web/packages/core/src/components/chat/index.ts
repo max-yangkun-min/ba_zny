@@ -1,5 +1,7 @@
 export { ChatView } from "./ChatView"
+export { AttachmentPreviewDialog } from "./AttachmentPreviewDialog"
 export { ChatInput, type FileComposerAttachment } from "./ChatInput"
+export { ImageLightbox } from "./ImageLightbox"
 export { CompactionCard } from "./CompactionCard"
 export { ContextPressureBar } from "./ContextPressureBar"
 export { MessageList } from "./MessageList"
