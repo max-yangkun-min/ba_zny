@@ -470,26 +470,24 @@ export function ChatInput({
     externalDraft?.setValue(value)
   })
   // Reverse sync: when external value changes from the outside (e.g. a sibling
-  // ChatInput wrote to the shared store), pull it back into both this instance's
-  // input state AND the tiptap editor.
+  // ChatInput wrote to the shared store, or the user switched to a session with
+  // a different saved draft), pull it back into both this instance's input state
+  // AND the tiptap editor.
   //
-  // Guards (in order):
-  // 1. No-op when external and current are already equal (prevents ping-pong
-  //    with the mirror in setInput).
-  // 2. If current is non-empty but external went back to empty, **ignore** the
-  //    external update. This protects against the scenario where the consumer
-  //    switches the store key mid-send (e.g. ship-attack's "__draft__" → new
-  //    session migration during ensureSession → createSession → setActiveSession
-  //    → external briefly observes drafts[newId] === undefined → "" before the
-  //    migrate action lands). Losing a draft mid-upload is much worse than
-  //    missing an outside clear; real user-initiated clears go through
-  //    setInput("") which short-circuits via guard 1.
+  // No "non-empty → empty" guard: it used to be here to paper over a race where
+  // ship-attack's draft store briefly observed `drafts[newId] === undefined`
+  // during createSession → setActiveSession before migrateDraftKey landed. But
+  // migrateDraftKey is now invoked synchronously right after setActiveSession
+  // in the same React commit, so the race can't happen. Keeping the guard would
+  // *break* the legitimate "user switches to a session with no saved draft"
+  // case: external goes to "" and the composer would stubbornly keep the
+  // previous session's text — which then gets posted into the wrong session on
+  // next send, since `send` resolves against the new active session id.
   const externalDraftValue = externalDraft?.value
   useEffect(() => {
     if (externalDraftValue == null) return
     setInputInternal((current) => {
       if (current === externalDraftValue) return current
-      if (current.length > 0 && externalDraftValue.length === 0) return current
       // Editor ref is available only after `useEditor` has initialized; the
       // effect runs again on later changes, so a stale null is fine here.
       if (editorRef.current) {
@@ -518,15 +516,15 @@ export function ChatInput({
       })
     },
   )
-  // Reverse sync for attachments (same semantics + same "non-empty → empty"
-  // guard as the draft reverse sync above; losing pending/uploading attachments
-  // mid-flight is the worst-case we want to avoid).
+  // Reverse sync for attachments — same reasoning as the draft channel above:
+  // no "non-empty → empty" guard, because session switching legitimately needs
+  // to clear the previous session's attachments and the migrate path never
+  // actually goes through an empty intermediate.
   const externalAttachmentsValue = externalAttachments?.value
   useEffect(() => {
     if (externalAttachmentsValue == null) return
     setComposerAttachmentsInternal((current) => {
       if (current === externalAttachmentsValue) return current
-      if (current.length > 0 && externalAttachmentsValue.length === 0) return current
       return externalAttachmentsValue
     })
   }, [externalAttachmentsValue])
