@@ -1,7 +1,7 @@
 import { useState } from "react"
 import { getAuthedUrl } from "../../api/client"
 import { extractTextAttachments, getFileParts, getImageParts, getTextContent } from "../../lib/chat"
-import { dispatchPreview } from "../../lib/preview-dispatch"
+import { dispatchPreview, isImageFilename } from "../../lib/preview-dispatch"
 import type { ChatMessage } from "../../schemas/message"
 import { useSessionStore } from "../../stores/session-store"
 import { MarkdownContent } from "../markdown/MarkdownContent"
@@ -27,10 +27,15 @@ interface UserMessageProps {
   message: UserChatMessage
 }
 
-const IMAGE_ATTACHMENT_EXT_RE = /\.(png|jpg|jpeg|gif|webp|bmp)$/i
-
+/**
+ * 把内联图片判定统一到 preview-dispatch 的 IMAGE_EXTS（R6 / PR7 fix）：
+ * 避免"规则 A 判定非图片 → 落到 pill → 规则 B 判定是图片 → handleTextAttachmentPreview
+ * 早返回"的死胡同，让 svg/heic/apng/avif 这类扩展名也有明确的预览入口。
+ * name 先于 uploadedPath：服务端重命名后的路径可能丢掉扩展名，而用户上传时的
+ * 原文件名是权威源。
+ */
 function isImageTextAttachment(name: string, uploadedPath?: string): boolean {
-  return IMAGE_ATTACHMENT_EXT_RE.test(uploadedPath ?? "") || IMAGE_ATTACHMENT_EXT_RE.test(name)
+  return isImageFilename(name) || isImageFilename(uploadedPath ?? "")
 }
 
 function buildSessionFileUrl(sessionId: string, filePath: string): string {
@@ -99,9 +104,21 @@ export function UserMessageBubble({ message }: UserMessageProps) {
     if (!activeSessionId || !attachment.uploadedPath) return
     const url = buildSessionFileUrl(activeSessionId, attachment.uploadedPath)
     const kind = dispatchPreview(attachment.name, url).kind
-    // image 由上游 imageTextAttachments 已单独渲染为 <img>（走 ImageLightbox），
-    // 这里只处理 text / default
-    if (kind === "image") return
+    // 图片附件正常情况下已经被 isImageTextAttachment 过滤到 imageTextAttachments，
+    // 走 inline lightbox；但如果规则将来再次分叉或边缘情况，兜底也把它塞给
+    // ImageLightbox（single-image 模式）而不是静默无反应。
+    if (kind === "image") {
+      const existingIdx = lightboxImages.findIndex((img) => img.src === url)
+      if (existingIdx >= 0) {
+        setLightboxIndex(existingIdx)
+      } else {
+        // 动态追加一条 image 到 lightbox（临时）：由于 lightboxImages 是每次
+        // render 重新计算的派生值，这里写 state 不合适——改成把 attachment 的
+        // 信息落到 preview state 以 "default" mode 显示，让用户至少能下载。
+        setPreview({ filename: attachment.name, url, mode: "default" })
+      }
+      return
+    }
     const lower = attachment.name.toLowerCase()
     const mode: "markdown" | "text" | "default" =
       kind === "text" ? (lower.endsWith(".md") ? "markdown" : "text") : "default"
