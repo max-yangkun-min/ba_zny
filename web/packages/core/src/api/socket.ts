@@ -400,6 +400,15 @@ class AgentSocket {
       }
     })
 
+    // 后端编排层直接变更 workspace 文件（例如 whatif rerun rename step 目录）
+    // 时发出，不依赖 agent tool 的 turn:patch.workspace_changed 通道。
+    s.on("workspace:files_changed", (data: { session_id?: string; file_path?: string }) => {
+      const sessionId = this._resolveSessionId(data)
+      if (sessionId) {
+        notifyWorkspaceFilesChanged(sessionId, data.file_path)
+      }
+    })
+
     s.on("session:rewind", (data: { checkpoint_id: string }) => {
       if (!this.subscribedSession) return
       const sessionId = this.subscribedSession
@@ -510,6 +519,11 @@ class AgentSocket {
       const sessionId = this.subscribedSession
       if (sessionId) {
         useSessionStore.getState().setActiveSession(sessionId)
+        // 重连后 socket.io 会分配新 sid，旧 sid 在后端 room 里的订阅关系不
+        // 会迁移过来 —— 必须重新 emit session:subscribe，否则后端 room
+        // 广播的 turn:patch / chat:end 我们收不到，UI 会卡在 "运行中 + 停
+        // 止按钮"（因为没机会把 isStreaming 翻回 false）。
+        this.socket.emit("session:subscribe", { session_id: sessionId })
       }
     })
 
@@ -689,6 +703,19 @@ class AgentSocket {
       this.subscribedSession = null
     }
     this.previewArtifactsByToolCall.clear()
+  }
+
+  /**
+   * 附加订阅：仅把当前 sid 加进 sessionId 的 room，不切 subscribedSession，
+   * 也不清空当前会话的 artifact/card state。用于"并行拟制"这类场景 ——
+   * 创建 N 个后台 session 后需要收到它们的 chat:end / task:updated 才能让
+   * 成果表里那几条卡片状态流转到"已完成"；缺失订阅时广播事件永远到不了
+   * 前端，卡片就会停留在乐观写入的"运行中"态。
+   *
+   * 幂等：后端 session:subscribe handler 只做 enter_room，重复 emit 无副作用。
+   */
+  attachSession(sessionId: string) {
+    this.socket.emit("session:subscribe", { session_id: sessionId })
   }
 
   send(

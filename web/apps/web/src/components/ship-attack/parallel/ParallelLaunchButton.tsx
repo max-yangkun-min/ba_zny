@@ -71,40 +71,54 @@ export function ParallelLaunchButton({ variant = "parallel" }: Props = {}) {
     const trimmedBase = baseText.trim() || `使用 ${skillName} 规划一套方案`
     const sessionStore = useSessionStore.getState()
 
-    for (const mode of picks) {
-      const intent = `${mode.name}方案`
-      try {
-        // 直接走 raw API，避免 useSessionStore.createSession 自动 setActiveSession
-        // （会把最后一个并行 session 变成 active，打断用户当前会话的上下文）。
-        // v2：带上 primary_skill_id，保证并行 session 的 ship-attack 页面骨架一致
-        const { session_id } = await sessionsApi.createSession(
-          intent,
-          templateId,
-          primarySkillId,
-        )
-        const now = new Date().toISOString()
-        // 手动注册到 SessionStore，让成果表 ResultList 立刻看到新 session
-        sessionStore.registerCreatedSession({
-          id: session_id,
-          intent,
-          status: "created",
-          created_at: now,
-          updated_at: now,
-          template_id: templateId ?? null,
-          primary_skill_id: primarySkillId,
-        })
-        const message = `${mode.prompt_hint}\n\n${trimmedBase}`
-        getSocket().send(session_id, message, "executing")
-      } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error)
-        // 单次失败不回滚其他方案，保持已创建的 session；非阻塞 toast 让循环继续。
-        toast.error(`启动 ${mode.name} 方案失败`, { description: reason })
-      }
-    }
+    // Dialog 立刻关闭：让用户感觉响应快，创建过程在后台串行/并发执行。
+    // 成果表会在每条 session 创建成功后被 registerCreatedSession 实时追加。
+    setOpen(false)
+
+    // 后端 create_session 会做 workspace 初始化（复制 skill、索引等），单条
+    // 可能数十秒。改串行 await 为 Promise.all：N 条 session 并发创建，总耗时
+    // 贴近单条耗时，避免 UI 在等最后一条返回时整体卡分钟级。
+    await Promise.all(
+      picks.map(async (mode) => {
+        const intent = `${mode.name}方案`
+        try {
+          // 直接走 raw API，避免 useSessionStore.createSession 自动 setActiveSession
+          // （会把最后一个并行 session 变成 active，打断用户当前会话的上下文）。
+          // v2：带上 primary_skill_id，保证并行 session 的 ship-attack 页面骨架一致
+          const { session_id } = await sessionsApi.createSession(
+            intent,
+            templateId,
+            primarySkillId,
+          )
+          const now = new Date().toISOString()
+          // 手动注册到 SessionStore，让成果表 ResultList 立刻看到新 session
+          sessionStore.registerCreatedSession({
+            id: session_id,
+            intent,
+            status: "created",
+            created_at: now,
+            updated_at: now,
+            template_id: templateId ?? null,
+            primary_skill_id: primarySkillId,
+          })
+          const socket = getSocket()
+          // 并行创建的 session 不会成为 active 订阅（用户当前视图不变），
+          // 必须 attachSession 把 sid 也加进新 session 的 room，否则后端
+          // 广播的 chat:start/chat:end/task:updated 在这个 client 收不到，
+          // 成果表里这几条卡片会卡在"进行中"。
+          socket.attachSession(session_id)
+          const message = `${mode.prompt_hint}\n\n${trimmedBase}`
+          socket.send(session_id, message, "executing")
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error)
+          // 单次失败不影响其他方案；非阻塞 toast 提示。
+          toast.error(`启动 ${mode.name} 方案失败`, { description: reason })
+        }
+      }),
+    )
 
     // 并行创建完成后异步拉服务器最新列表，让可能的服务端字段（plan_summary 等）就位
     sessionStore.fetchSessions().catch(() => {})
-    setOpen(false)
   }
 
   const isSingle = variant === "single"

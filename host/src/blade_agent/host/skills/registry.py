@@ -831,6 +831,11 @@ class SkillRegistry:
                     _parsed_name=meta._parsed_name,
                     source_root=dest_dir.resolve(),
                     source_dir=dest_skill_dir.resolve(),
+                    # 透传 frontmatter 声明，否则首次拷贝到 session 的 skill 会丢
+                    # stages/parallel_modes，ensure_primary_skill_ready 写出的
+                    # primary-skill.json 骨架为空，ship-attack v2 页面失效。
+                    stages=meta.stages,
+                    parallel_modes=meta.parallel_modes,
                 )
 
         return self.download_skill(skill_name, dest_dir)

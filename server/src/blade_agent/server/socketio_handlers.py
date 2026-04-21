@@ -208,9 +208,11 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         current_mode = engine.get_mode(session_id)
         has_resume_payload = isinstance(askuser_answer, dict) and bool(askuser_answer)
 
-        # R5: 若 payload 含 whatif 字段，先运行准备阶段（history 作废 + step 目录
-        # 改名 + 组装 prompt），然后把组装后的 prompt 作为新 user message 走正常
-        # chat 路径。这样 event 桥接、registry token、mode switch 全部免改。
+        # R5: 解析 whatif 入参。实际的 prepare（history 作废 + step 目录改名）放到
+        # _run() 的 try 块里最前面执行 —— 如果之后 switch_mode/engine.chat 失败，
+        # 走统一的 except 分支 emit system:error + chat:end(failed)，前端能明确
+        # 看到失败，不会留下"rename 已完成但没新结果"的静默失效态。
+        whatif_prepare: dict[str, Any] | None = None
         if isinstance(whatif, dict):
             try:
                 from_step = int(whatif.get("from_step", 0))
@@ -226,21 +228,13 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             )
             user_text, carry_parts = _extract_text_from_message(message)
             if from_step >= 1:
-                whatif_service = WhatIfRerunService(session_manager=engine.session_manager)
-                composed_prompt = whatif_service.prepare(
-                    session_id=session_id,
-                    from_step=from_step,
-                    quotes=quotes,
-                    user_text=user_text,
-                    deprecate_entry_ids=deprecate_ids,
-                )
-                # 无多余 parts → 保持 string 形态；有图片/其它 parts → 拼成
-                # multi-part content，让 rerun 同时保留用户原始附件（例如新
-                # 的参考图），避免丢数据。
-                if carry_parts:
-                    message = [{"type": "text", "text": composed_prompt}, *carry_parts]
-                else:
-                    message = composed_prompt
+                whatif_prepare = {
+                    "from_step": from_step,
+                    "quotes": quotes,
+                    "user_text": user_text,
+                    "deprecate_ids": deprecate_ids,
+                    "carry_parts": carry_parts,
+                }
 
         # Set up event bridge for this session
         bridge = SocketBridge(
@@ -256,7 +250,38 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         async def _run() -> None:
             pending_title: dict[str, Any] | None = None
             pending_memory: dict[str, Any] | None = None
+            nonlocal message
             try:
+                # whatif prepare 挪到 try 块里最前面：mark_deprecated + rename 目录
+                # 若失败会被外层 except 捕获，发 system:error + chat:end(failed)，
+                # 前端能明确感知失败 —— 旧做法把 prepare 放 handler 同步段，失败
+                # 后 rename 已 committed 却没启动 rerun，造成静默数据丢失。
+                if whatif_prepare is not None:
+                    whatif_service = WhatIfRerunService(
+                        session_manager=engine.session_manager,
+                    )
+                    composed_prompt = whatif_service.prepare(
+                        session_id=session_id,
+                        from_step=whatif_prepare["from_step"],
+                        quotes=whatif_prepare["quotes"],
+                        user_text=whatif_prepare["user_text"],
+                        deprecate_entry_ids=whatif_prepare["deprecate_ids"],
+                    )
+                    carry_parts = whatif_prepare["carry_parts"]
+                    if carry_parts:
+                        message = [
+                            {"type": "text", "text": composed_prompt},
+                            *carry_parts,
+                        ]
+                    else:
+                        message = composed_prompt
+                    # 广播 workspace_changed 让前端 session-file cache 全部 invalidate。
+                    await sio.emit(
+                        "workspace:files_changed",
+                        {"session_id": session_id},
+                        room=session_id,
+                    )
+
                 if mode in {ModeId.PLANNING.value, ModeId.EXECUTING.value} and current_mode != mode:
                     await engine.switch_mode(session_id, ModeId(mode), event_handler=bridge)
 
