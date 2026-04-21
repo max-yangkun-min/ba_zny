@@ -72,7 +72,7 @@ export function VibeCodingServicePanel({ sessionId }: VibeCodingServicePanelProp
   const bladeOsPath = runtimeConfig.bladeOsPath
   const testPort = sessionInfo?.test_port
   const testBaseUrl = testPort ? `http://${window.location.hostname}:${testPort}` : ""
-  const { data: probeResult } = useQuery({
+  const { data: _probeResult } = useQuery({
     queryKey: ["vibe-coding-probe", sessionId, testBaseUrl],
     queryFn: () => probeVibeCodingService(sessionId, `${testBaseUrl}/`),
     refetchInterval: 5_000,

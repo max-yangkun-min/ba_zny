@@ -37,7 +37,7 @@ function buildSessionFileUrl(sessionId: string, filePath: string): string {
 
 export function UserMessageBubble({ message }: UserMessageProps) {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
-  const textContent = getTextContent(message.content)
+  const _textContent = getTextContent(message.content)
   const fileParts = getFileParts(message.content)
   const imageParts = getImageParts(message.content)
   const {
