@@ -1,4 +1,4 @@
-import { type MessageContent, sessionsApi, useChat, useSessionStore } from "@agent/core"
+import { buildWhatIfPrompt, type MessageContent, sessionsApi, useChat, useSessionStore } from "@agent/core"
 import { useCallback, useEffect, useState } from "react"
 import { DRAFT_PLACEHOLDER_KEY, useChatDraftStore } from "../chat-draft-store"
 
@@ -51,6 +51,40 @@ export interface WhatifExtras {
   from_step: number
   quotes: Array<Record<string, unknown>>
   deprecate_entry_ids: string[]
+}
+
+function buildWhatIfMessageContent(message: MessageContent, whatif: WhatifExtras): MessageContent {
+  const extractText = (content: MessageContent): string => {
+    if (typeof content === "string") return content
+    return content
+      .map((part) => (part.type === "text" && typeof part.text === "string" ? part.text : ""))
+      .filter((text) => text.length > 0)
+      .join("\n")
+  }
+
+  const nonTextParts =
+    typeof message === "string" ? [] : message.filter((part) => part.type !== "text")
+
+  const canonicalPrompt = buildWhatIfPrompt({
+    fromStep: whatif.from_step,
+    quotes: whatif.quotes.map((quote) => ({
+      stepNumber:
+        typeof quote.step_number === "number" && Number.isFinite(quote.step_number)
+          ? quote.step_number
+          : null,
+      label:
+        typeof quote.section_label === "string"
+          ? quote.section_label
+          : typeof quote.section === "string"
+            ? quote.section
+            : "卡片",
+      snapshot: typeof quote.content_snapshot === "string" ? quote.content_snapshot : "",
+    })),
+    userText: extractText(message),
+  })
+
+  if (typeof message === "string") return canonicalPrompt
+  return [{ type: "text", text: canonicalPrompt }, ...nonTextParts]
 }
 
 /**
@@ -144,6 +178,7 @@ export function useShipAttackSend() {
       targetSessionIdHint?: string,
       whatif?: WhatifExtras,
     ) => {
+      const outboundMessage = whatif ? buildWhatIfMessageContent(message, whatif) : message
       // Prefer the session id ChatInput just uploaded attachments into.
       let targetId = targetSessionIdHint ?? useSessionStore.getState().activeSessionId ?? null
       if (!targetId) {
@@ -172,10 +207,10 @@ export function useShipAttackSend() {
       if (targetId === sessionId && !extras) {
         // useChat.send is the optimized in-process path; falls back to socket
         // only when we need to thread extras (whatif) through.
-        send(message, mode)
+        send(outboundMessage, mode)
       } else {
         const { getSocket } = await import("@agent/core")
-        getSocket().send(targetId, message, mode, undefined, extras)
+        getSocket().send(targetId, outboundMessage, mode, undefined, extras)
       }
     },
     [sessionId, send, mode, localMode, migrateToNewSession],

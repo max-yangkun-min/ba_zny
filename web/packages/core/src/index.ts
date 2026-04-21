@@ -50,7 +50,9 @@ export {
   type StepMessageRange,
 } from "./lib/step-ranges"
 export {
+  buildWhatIfPrompt,
   parseWhatIfPrompt,
+  type BuildWhatIfPromptInput,
   type ParsedWhatIfPrompt,
   type WhatIfQuote,
 } from "./lib/whatif-prompt"

@@ -75,6 +75,23 @@ class _FakeEngine:
         del session_id, pending
 
 
+def test_extract_whatif_user_text_from_canonical_prompt() -> None:
+    text = "\n".join(
+        [
+            "以下消息和 step 产物标记为 deprecated_by_rerun，请基于最新用户假设从 step4 开始完整重新推演，不要复用旧结论。",
+            "",
+            "[引用]",
+            "[步骤4 · 核心结论]",
+            "旧内容",
+            "",
+            "[用户输入]",
+            "这里修改攻击轴为4个，重新推演",
+        ]
+    )
+
+    assert socketio_handlers._extract_whatif_user_text(text) == "这里修改攻击轴为4个，重新推演"
+
+
 @pytest.mark.asyncio
 async def test_connect_rejects_provider_token(
     monkeypatch: pytest.MonkeyPatch,

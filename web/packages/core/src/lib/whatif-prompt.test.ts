@@ -1,5 +1,28 @@
 import { describe, expect, it } from "vitest"
-import { parseWhatIfPrompt } from "./whatif-prompt"
+import { buildWhatIfPrompt, parseWhatIfPrompt } from "./whatif-prompt"
+
+describe("buildWhatIfPrompt", () => {
+  it("round-trips through parseWhatIfPrompt", () => {
+    const text = buildWhatIfPrompt({
+      fromStep: 5,
+      quotes: [
+        {
+          stepNumber: 5,
+          label: "核心结论",
+          snapshot: "# 步骤5\n\n- 总弹: 48/48发",
+        },
+      ],
+      userText: "如果不是 48 发，而是 200 发，该如何分配",
+    })
+
+    const parsed = parseWhatIfPrompt(text)
+    expect(parsed).not.toBeNull()
+    expect(parsed?.fromStep).toBe(5)
+    expect(parsed?.quotes[0].label).toBe("核心结论")
+    expect(parsed?.quotes[0].snapshot).toContain("- 总弹: 48/48发")
+    expect(parsed?.userText).toBe("如果不是 48 发，而是 200 发，该如何分配")
+  })
+})
 
 describe("parseWhatIfPrompt", () => {
   it("returns null for non-whatif text", () => {

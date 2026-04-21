@@ -57,6 +57,17 @@ def _extract_text_from_message(message: Any) -> tuple[str, list[Any]]:
         return "\n".join(text_fragments), other_parts
     return "", []
 
+
+def _extract_whatif_user_text(text: str) -> str:
+    """If text is already a canonical what-if prompt, return its user input tail."""
+    marker = "以下消息和 step 产物标记为 deprecated_by_rerun，请基于最新用户假设从 step"
+    if not text.startswith(marker):
+        return text
+    user_tag = "\n[用户输入]\n"
+    if user_tag not in text:
+        return text
+    return text.split(user_tag, 1)[1].strip()
+
 # sid -> asyncio.Task for running log streams
 _log_tasks: dict[str, asyncio.Task] = {}
 
@@ -226,6 +237,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 else []
             )
             user_text, carry_parts = _extract_text_from_message(message)
+            user_text = _extract_whatif_user_text(user_text)
             if from_step >= 1:
                 whatif_prepare = {
                     "from_step": from_step,
@@ -245,6 +257,16 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 (shared_session := engine.get_session(sid)) and shared_session.shared
             ),
         )
+
+        async def _emit_workspace_files_changed() -> None:
+            payload = {"session_id": session_id}
+            await sio.emit("workspace:files_changed", payload, room=session_id)
+            if session.shared:
+                await sio.emit(
+                    "workspace:files_changed",
+                    payload,
+                    room=shared_viewer_room(session_id),
+                )
 
         async def _run() -> None:
             pending_title: dict[str, Any] | None = None
@@ -278,11 +300,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
                 if whatif_tx is not None:
                     whatif_tx.apply()
-                    await sio.emit(
-                        "workspace:files_changed",
-                        {"session_id": session_id},
-                        room=session_id,
-                    )
+                    await _emit_workspace_files_changed()
 
                 socket_session = await sio.get_session(sid)
                 await engine.chat(
@@ -303,11 +321,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                         log.exception("whatif rollback failed for session %s", session_id)
                     else:
                         if rolled_back:
-                            await sio.emit(
-                                "workspace:files_changed",
-                                {"session_id": session_id},
-                                room=session_id,
-                            )
+                            await _emit_workspace_files_changed()
                 await sio.emit(
                     "chat:error",
                     {
@@ -335,11 +349,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                         log.exception("whatif rollback failed for session %s", session_id)
                     else:
                         if rolled_back:
-                            await sio.emit(
-                                "workspace:files_changed",
-                                {"session_id": session_id},
-                                room=session_id,
-                            )
+                            await _emit_workspace_files_changed()
                 await sio.emit(
                     "system:error",
                     {"message": str(e), "session_id": session_id},
