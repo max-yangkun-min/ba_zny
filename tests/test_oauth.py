@@ -142,7 +142,8 @@ def test_create_token_preserves_casdoor_provider_context(user_db: UserDB) -> Non
         options={"verify_exp": False},
     )
 
-    assert payload["type"] == "provider"
+    # 跨 app SSO：type 统一为 "login"，casdoor 上下文用独立字段 provider/provider_token 保留
+    assert payload["type"] == "login"
     assert payload["provider"] == "casdoor"
     assert payload["provider_token"] == "casdoor-access-token-123"
 
@@ -446,8 +447,6 @@ def test_disable_password_auth(
     assert login_response.json() == {"detail": "Password login is disabled"}
 
 
-
-
 def test_consumer_providers_returns_authorize_base_url(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -625,7 +624,7 @@ def test_oauth_callback_returns_local_jwt_after_casdoor_login(
     )
     assert payload["sub"] == "casdoor-sub-9"
     assert payload["username"] == "casdoor-user"
-    assert payload["type"] == "provider"
+    assert payload["type"] == "login"
     assert payload["provider"] == "casdoor"
     assert payload["provider_token"] == "casdoor-access-token-9"
 

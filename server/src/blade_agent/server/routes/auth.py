@@ -22,7 +22,7 @@ class AuthRequest(BaseModel):
 
 
 def _password_auth_disabled() -> bool:
-    return os.environ.get("DISABLE_PASSWORD_AUTH", "").lower() == "true"
+    return os.environ.get("DISABLE_PASSWORD_AUTH", "").strip().lower() == "true"
 
 
 def _request_auth_token(request: Request) -> str | None:

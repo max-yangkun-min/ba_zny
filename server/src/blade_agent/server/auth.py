@@ -36,6 +36,9 @@ _casdoor_token_verifier_signature: tuple[str, ...] | None = None
 
 
 def _is_password_auth_disabled() -> bool:
+    # 默认允许密码登录，保证 blade-agent 裸启动（未配 Casdoor）仍能工作。
+    # 生产部署的"默认关闭密码登录"由配置层（box-configs config.yaml.example 的
+    # disable_password_auth: true）显式下发 DISABLE_PASSWORD_AUTH=true 来实现。
     return os.environ.get("DISABLE_PASSWORD_AUTH", "").strip().lower() == "true"
 
 
@@ -542,14 +545,20 @@ def create_token(
     auth_type: Literal["local", "casdoor"] = "local",
     provider_token: str | None = None,
 ) -> str:
+    # 跨 app SSO 约定（见 box-configs docs/specs/260420-cross-app-sso）：
+    # blade_token cookie 由三方共享，payload 至少包含 {sub, username, exp}。
+    # type="login" 表示这是一个 session token（对应其他应用的 create_token），
+    # 避免 upstream 的 verify 端 type 白名单把跨 app 场景卡住。
+    # provider / provider_token 是 blade-agent 内部识别 casdoor 登录的私有字段，
+    # 其他应用 verify 时忽略即可，不在协议层面做约束。
     now = datetime.now(timezone.utc)
     payload: dict[str, Any] = {
         "sub": user.id,
         "username": user.username,
+        "type": "login",
         "exp": now + timedelta(hours=JWT_EXPIRY_HOURS),
     }
     if auth_type == "casdoor":
-        payload["type"] = "provider"
         payload["provider"] = "casdoor"
         payload["provider_token"] = provider_token or ""
     return jwt.encode(
@@ -796,9 +805,10 @@ def _wrap_casdoor_context_if_present(
     user: User,
     payload: dict[str, Any],
 ) -> AuthenticatedUser | None:
+    # 用 provider 字段识别 casdoor 登录（不再依赖 type——type 在跨 app 协议里
+    # 统一为 "login"）。没有 provider_token 也视为不是 casdoor 上下文。
     if (
-        payload.get("type") != "provider"
-        or payload.get("provider") != "casdoor"
+        payload.get("provider") != "casdoor"
         or not isinstance(payload.get("provider_token"), str)
     ):
         return None
