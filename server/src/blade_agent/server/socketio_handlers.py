@@ -24,6 +24,34 @@ log = logging.getLogger(__name__)
 
 _SESSION_ID_RE = re.compile(r"^[a-z0-9-]{8,64}$")
 
+
+def _extract_text_from_message(message: Any) -> tuple[str, list[Any]]:
+    """Pull the concatenated text out of a chat:send message payload.
+
+    Returns ``(user_text, non_text_parts)``:
+    - ``str`` payload → ``(payload, [])``
+    - ``list`` payload (multi-part content) → concatenated text of all
+      ``{"type": "text"}`` parts, plus the surviving non-text parts (images,
+      etc.) so the caller can re-attach them to the composed prompt.
+    - anything else (dict, None, number) → ``("", [])`` rather than
+      ``str(payload)``; unknown shapes should not be smuggled into the what-if
+      prompt as Python ``repr`` output (the old ``str(message)`` bug).
+    """
+    if isinstance(message, str):
+        return message, []
+    if isinstance(message, list):
+        text_fragments: list[str] = []
+        other_parts: list[Any] = []
+        for part in message:
+            if isinstance(part, dict) and part.get("type") == "text":
+                value = part.get("text")
+                if isinstance(value, str):
+                    text_fragments.append(value)
+                continue
+            other_parts.append(part)
+        return "\n".join(text_fragments), other_parts
+    return "", []
+
 # sid -> asyncio.Task for running log streams
 _log_tasks: dict[str, asyncio.Task] = {}
 
@@ -165,16 +193,23 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 if isinstance(deprecate_ids_raw, list)
                 else []
             )
-            user_text = message if isinstance(message, str) else str(message)
+            user_text, carry_parts = _extract_text_from_message(message)
             if from_step >= 1:
                 whatif_service = WhatIfRerunService(session_manager=engine.session_manager)
-                message = whatif_service.prepare(
+                composed_prompt = whatif_service.prepare(
                     session_id=session_id,
                     from_step=from_step,
                     quotes=quotes,
                     user_text=user_text,
                     deprecate_entry_ids=deprecate_ids,
                 )
+                # 无多余 parts → 保持 string 形态；有图片/其它 parts → 拼成
+                # multi-part content，让 rerun 同时保留用户原始附件（例如新
+                # 的参考图），避免丢数据。
+                if carry_parts:
+                    message = [{"type": "text", "text": composed_prompt}, *carry_parts]
+                else:
+                    message = composed_prompt
 
         # Set up event bridge for this session
         bridge = SocketBridge(
