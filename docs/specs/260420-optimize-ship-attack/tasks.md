@@ -1,8 +1,20 @@
 # 实施任务
 
-按 design.md 的设计细粒度拆分。每个任务保持单文件/单函数级，尽可能可独立实现、独立测试。任务间依赖用 `_依赖：编号_` 标注。
+按 design.md / design-v2.md 的设计细粒度拆分。每个任务保持单文件/单函数级，尽可能可独立实现、独立测试。任务间依赖用 `_依赖：编号_` 标注。
 
-## 总览
+## v2 增量迁移（当前推进的主任务段）
+
+PR1-PR7 已完成（v1 模型）。v2 引入 `SessionInfo.primary_skill_id` + 主 skill 配置快照，以下 PR8-PR10 在已有 UI / 数据层之上**增量替换数据源**，UI 组件结构保留。
+
+| PR | 名称 | 覆盖需求 | 依赖 | 预计大小 |
+|----|------|---------|------|---------|
+| PR8 | 后端 primary_skill_id + snapshot 读写 + API 扩展 | v2 § 4 | PR1 | 大 |
+| PR9 | 前端 useSessionPrimarySkillMeta + 各消费点改读 snapshot | v2 § 5 | PR8 | 中 |
+| PR10 | 创建 session 入口显式绑定 primary_skill_id | v2 § 3.1 / § 5.3 | PR8 | 小 |
+
+**不做**：老 session 自动回填（见 requirements.md 范围前提：v2 不兼容老 session，用户需重新创建）。
+
+## v1 PRs（已完成）
 
 | PR | 名称 | 覆盖需求 | 依赖 | 预计大小 |
 |----|------|---------|------|---------|
@@ -13,6 +25,167 @@
 | PR5 | 引用（R4） | R4 | PR2 + PR3（共享 slotAboveTextarea） | 中 |
 | PR6 | What-if 重跑（含 history 扩展） | R5 | PR5 | 大 |
 | PR7 | 附件预览（共享组件改造，含 <img> 点击） | R6 | 无 | 小 |
+
+---
+
+## v2 · PR8 — 后端 primary_skill_id + snapshot + API
+
+### 数据层
+
+- [ ] v2-1. `SessionInfo` 增加 `primary_skill_id: str | None = None` 字段
+  - 文件：`host/src/blade_agent/host/sessions/models.py`（或定义 SessionInfo 的位置，先 grep 确认）
+  - 同步 `_session_to_dict` / `_dict_to_session`（如果有）序列化
+  - _依赖：无_
+
+- [ ] v2-2. SessionIndex SQLite 迁移：`sessions` 表加 `primary_skill_id TEXT` 列
+  - 文件：`host/src/blade_agent/host/sessions/index.py`
+  - SCHEMA 版本升级：`PRAGMA user_version` + `ALTER TABLE sessions ADD COLUMN primary_skill_id TEXT`
+  - `INSERT` / `SELECT` 语句 / `create()` / `get()` / `list()` 全链路透传
+  - _依赖：v2-1_
+
+- [ ] v2-3. 主 skill 快照辅助方法
+  - 位置：`host/src/blade_agent/host/sessions/manager.py` 新增 `write_primary_skill_snapshot(session_id, snapshot)` / `read_primary_skill_snapshot(session_id) -> dict | None`
+  - 文件路径：`session_root/.blade/primary-skill.json`
+  - 实现：json.dump / json.load；不存在返回 None
+  - _依赖：无_
+
+### Engine / Create session
+
+- [ ] v2-4. `engine.create_session()` 增加 `primary_skill_id` 参数
+  - 文件：`host/src/blade_agent/host/engine.py`（找到 create_session 定义；也可能在 `_engine_sessions.py`）
+  - 传入时：
+    1. resolve skill（`self._skill_registry.get(skill_id)` + 必要时 `resolve_skill` 把 skill 拉到 session workspace）
+    2. skill 不存在 → 抛 `ValueError`（server 侧转 422）
+    3. 写 `SessionInfo.primary_skill_id`
+    4. 从 `SkillMeta` 构造 snapshot 字典（skill_id / title=display_name or skill_id / description / stages（StepSpec 列表） / parallel_modes / captured_at=now ISO）
+    5. 调 `write_primary_skill_snapshot(session_id, snapshot)`
+  - _依赖：v2-2、v2-3_
+
+### REST API
+
+- [ ] v2-5. `POST /api/sessions` 请求体加 `primary_skill_id?: str`
+  - 文件：`server/src/blade_agent/server/routes/sessions.py`（找 `CreateSessionBody` 或等价模型）
+  - skill 不存在时返回 422 + `{"detail": "Skill '{id}' not found"}`
+  - _依赖：v2-4_
+
+- [ ] v2-6. `GET /api/sessions/{session_id}` 返回体加 `primary_skill_id` + `primary_skill_snapshot`
+  - 文件：`server/src/blade_agent/server/routes/sessions.py`（找 session detail 路由）
+  - engine 层加 `get_session_detail(session_id)` 辅助方法（如果不存在）：
+    1. 调 `self._session_manager.get_session_info()` 拿 SessionInfo
+    2. 调 `read_primary_skill_snapshot(session_id)` 拿 snapshot
+    3. 组合返回
+  - _依赖：v2-2、v2-3_
+
+### 约束
+
+- [ ] v2-7. `POST /api/sessions/{id}/skills:resync` 不改 primary_skill_id
+  - 文件：`server/src/blade_agent/server/routes/skills.py`
+  - 代码无需新逻辑，但测试要覆盖"resync 后 primary_skill_id 未变"
+  - _依赖：v2-2_
+
+### 测试
+
+- [ ] v2-8. SessionIndex 迁移单测
+  - 覆盖：旧 db 新开 ALTER TABLE 成功 / create + 回读 / 空 primary_skill_id 可存 NULL
+  - _依赖：v2-2_
+
+- [ ] v2-9. create_session primary_skill_id 集成测试
+  - Case 1：传合法 skill_id → session 有 primary_skill_id，snapshot 文件存在且字段正确
+  - Case 2：传不存在 skill_id → 返回 422
+  - Case 3：不传 → session.primary_skill_id = None，无 snapshot
+  - _依赖：v2-4、v2-5_
+
+- [ ] v2-10. session detail API 测试
+  - 覆盖：返回体含 primary_skill_id + primary_skill_snapshot
+  - 覆盖：无绑定 session 的 snapshot 字段返回 null
+  - _依赖：v2-6_
+
+---
+
+## v2 · PR9 — 前端切换到 snapshot 数据源
+
+- [ ] v2-11. `SessionInfo` / `SessionDetail` schema 加字段
+  - 文件：`web/packages/core/src/schemas/session.ts`
+  - `primary_skill_id?: string | null`
+  - `primary_skill_snapshot?: PrimarySkillSnapshot | null`
+  - 新增 `PrimarySkillSnapshot` interface（字段对齐 v2-4 的 snapshot 结构）
+  - _依赖：v2-6_
+
+- [ ] v2-12. 新 hook `useSessionPrimarySkillMeta`
+  - 位置：`web/apps/web/src/components/ship-attack/hooks/use-session-primary-skill-meta.ts`
+  - 调 `sessionsApi.getSession(sessionId)` 拿 detail，读 `primary_skill_id` + `primary_skill_snapshot`
+  - 返回 `{ snapshot, unsupported: UnsupportedReason | null, isLoading }`，unsupported kind：
+    - `no_primary`：primary_skill_id 为空 → 文案"本会话未绑定作战流程 skill"
+    - `snapshot_missing`：有 id 但 snapshot 为 null → 文案"会话的 skill 配置未初始化完成"
+  - _依赖：v2-11_
+
+- [ ] v2-13. `ShipAttackShell` 改用新 hook
+  - 文件：`web/apps/web/src/components/ship-attack/ShipAttackShell.tsx`
+  - 替换 `useSessionSkillMeta` → `useSessionPrimarySkillMeta`
+  - banner 文案改读新 unsupported
+  - _依赖：v2-12_
+
+- [ ] v2-14. StageStepBar / StageStepBarCompact 改读 snapshot.stages
+  - 文件：`web/apps/web/src/components/ship-attack/stage-bar/StageStepBar.tsx` + Compact
+  - 把 `useSessionSkillMeta().skill?.stages` 替换为 `useSessionPrimarySkillMeta().snapshot?.stages`
+  - _依赖：v2-12_
+
+- [ ] v2-15. `useStepManifestView` 改读 snapshot.stages
+  - 文件：`web/apps/web/src/components/ship-attack/hooks/use-step-manifest-view.ts`
+  - 输入类型 `SkillDetail` → `PrimarySkillSnapshot`（字段结构一致，类型改名）
+  - _依赖：v2-12_
+
+- [ ] v2-16. `ParallelLaunchButton` 改读 snapshot.parallel_modes
+  - 文件：`web/apps/web/src/components/ship-attack/parallel/ParallelLaunchButton.tsx`
+  - 同样把 skill detail 换成 snapshot
+  - _依赖：v2-12_
+
+- [ ] v2-17. 清理 v1 的 `useSessionSkillMeta`
+  - 文件：`web/apps/web/src/components/ship-attack/hooks/use-session-skill-meta.ts`
+  - 确认所有调用方都切到 v2-12 的新 hook 后删除
+  - _依赖：v2-13、v2-14、v2-15、v2-16_
+
+- [ ] v2-18. 验收：typecheck + 手工触发 snapshot 读取
+  - `cd web && pnpm -r typecheck`
+  - 打开绑定了主 skill 的 session，确认 StageStepBar/ParallelLaunchButton 正常
+  - 打开未绑定 session，确认 banner 显示"未绑定作战流程 skill"
+  - _依赖：v2-11 至 v2-17_
+
+---
+
+## v2 · PR10 — 创建 session 入口显式绑定
+
+- [ ] v2-19. `sessionsApi.createSession` 签名加 `primary_skill_id` 参数
+  - 文件：`web/packages/core/src/api/sessions.ts`
+  - 参数顺序：`createSession(intent, template_id, primary_skill_id?)` 或改为 options 对象；看现状决定（避免 breaking 其他调用方）
+  - _依赖：v2-5_
+
+- [ ] v2-20. ship-attack 入口创建 session 时传 primary_skill_id
+  - 相关位置（grep 所有 createSession 调用点）：
+    - `useShipAttackSend` 的 `ensureSessionForUpload` / `handleSend`（v1 在这里 lazy create，需要知道"这是 ship-attack 入口"才带 primary_skill_id——可能需要额外 context，见 v2-21）
+    - `ParallelLaunchButton` 的 launch 循环（并行 session 也需要带同一 primary_skill_id）
+  - 关键问题：`useShipAttackSend.ensureSessionForUpload` 在"无 session 状态下发送"时才 create，此时它从哪里拿 primary_skill_id？——从**当前路由 / URL / props** 传入
+  - _依赖：v2-19_
+
+- [ ] v2-21. ship-attack 路由层带 `primary_skill_id` 参数
+  - 方案候选：
+    - A. URL query：`/ship-attack?skill=航母编队多轴反舰饱和打击`
+    - B. 专用路由：`/ship-attack/:skillId`
+    - C. 一个"skill 入口页"选完 skill 再进入，通过 store / context 传递
+  - 推荐 A：URL 可分享，`ShipAttackShell` / `useShipAttackSend` 直接读 URL
+  - 若无 `skill` 参数，ensureSessionForUpload 拒绝创建（banner 引导用户从 skill 入口进入）
+  - _依赖：v2-20_
+
+- [ ] v2-22. 验收：创建新 session 全流程
+  - 从带 `?skill=xxx` 的 URL 进入 → 发消息 → 自动创建 session 且 primary_skill_id 写入 → 页面骨架正常
+  - 多方案并行启动的 N 个 session 都带同一 primary_skill_id
+  - _依赖：v2-19、v2-20、v2-21_
+
+---
+
+## v1 任务（保留供追溯）
+
+以下是 v1 时期的 task 列表。v1 PR 已全部完成，不再执行这些任务，但文字保留以便追溯当时的决策和实现路径。若 v2 迁移过程中对某个 v1 组件做了语义替换，相关 task 会在上面的 v2 段落显式覆盖。
 
 ---
 

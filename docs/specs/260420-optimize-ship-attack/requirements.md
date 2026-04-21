@@ -6,16 +6,25 @@
 
 本次需求以 `agent_env/skills/航母编队多轴反舰饱和打击` 为典型 skill，所有能力均以"skill 自描述驱动"为原则——SKILL.md frontmatter 有声明则显示/启用，未声明则自动隐藏，保持页面对其他 skill 的普适性。
 
-### 范围前提
+### 范围前提（v2：主 skill 显式绑定）
 
-- **当前阶段 `/ship-attack` 页面只服务于 `agent_env/skills/` 下的本地 skill**
-- **"专用单-skill session" 是 ship-attack 页面的唯一支持场景**（本期范围限制）
-  - 辅助 skill、依赖 skill、template 预加载多 skill 的 session 属于**本期预期拒绝**（非系统异常）
-  - 后续版本若要支持多 skill session，需引入主 skill 标记机制（例如 `SessionInfo.primary_skill_id`），不在本次范围
-- session 的主 skill 元数据通过 `GET /api/sessions/{session_id}/skills` 获取。该接口本质是列出 session 目录下所有 skill，不是"主 skill 查询"专用接口；ship-attack 页面对其返回结果做如下判定：
-  - 列表长度 = 1 → 取唯一那条作为主 skill，进入三栏视图
-  - 长度 = 0 或 > 1 → 整页显示**信息性提示 banner**（而非红色错误样式），文案为友好的"本页面仅支持专用单 skill session"并引导用户新建 session；**不静默取第一条**
-- skill 声明的完整步骤清单（manifest）作为"骨架"存在，运行态的任务和产出往骨架上合成；尚未开始的步骤在 UI 中显示为"未开始"
+**本节已按 design-v2.md 重写。核心变化：不再通过"session 下 skill 数量"推断主 skill，改为在创建 session 时显式绑定 `primary_skill_id` 并生成配置快照。**
+
+- 当前阶段 `/ship-attack` 页面只服务于 `agent_env/skills/` 下的本地 skill
+- **一个 session 可以拥有多个可用 skill，但 ship-attack 页面只消费它的主 skill**
+  - `SessionInfo` 新增字段 `primary_skill_id`，在创建 session 时显式写入
+  - 其他 skill（辅助、依赖、template 预加载的）作为 session 内"可调用能力"存在，不影响页面骨架
+- **主 skill 配置快照**：session 创建时从 skill registry 读取配置，写入 `session_root/.blade/primary-skill.json`
+  - 包含 `skill_id / title / description / stages / parallel_modes / captured_at`
+  - 快照生成后**不再受 SKILL.md 后续变更影响**，保证历史会话的 UI 结构稳定
+  - 重跑、重同步都不改写快照；`primary_skill_id` 创建后也不变
+- **页面骨架的唯一数据源** 是快照，而非 `/api/sessions/{id}/skills` 或 `/api/skills/{id}`
+  - `GET /api/sessions/{id}/skills` 的语义回归"列出 session 可用 skill"，不承担主 skill 判定
+  - ship-attack 的门控规则改为：
+    - `primary_skill_id` 为空 → 显示"该会话未绑定作战流程 skill"提示（引导用户从 skill 入口创建新 session）
+    - `primary_skill_snapshot` 缺失 → 显示"该会话的 skill 配置未初始化完成"
+    - 不再因为"session 里有多个 skill"拒绝进入
+- **不兼容老 session**：v1 未设置 `primary_skill_id` 的历史 session 不自动回填；用户需从 skill 入口重新创建新 session 才能使用 ship-attack 页面
 
 ---
 
@@ -180,3 +189,9 @@ parallel_modes:
 - 整份 `stages[]` 展开后的 `steps[].n` 列表作为 **canonical step manifest** 的唯一来源
 - `parallel_modes[].prompt_hint` 在启动并行 session 时作为首条用户消息的附加说明注入
 - 两个字段均为可选，未声明时对应 UI 自动隐藏，保持对其他 skill 的普适性
+
+### v2 读取时机
+
+- **读取时机**：session 创建时一次性从 skill registry 读取 frontmatter，写入 `session_root/.blade/primary-skill.json`
+- **运行态读取**：ship-attack 页面 / StageStepBar / ParallelLaunchButton 等**不再**实时读 `/api/skills/{id}`，统一从 snapshot 读取
+- **变更隔离**：SKILL.md 后续修改（例如增加步骤、改文案）对已有 session 不生效；新 session 才会用新 frontmatter 生成快照

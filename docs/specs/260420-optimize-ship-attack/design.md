@@ -1,4 +1,13 @@
-# 技术设计
+# 技术设计（v1 · 历史版本）
+
+> **⚠️ 已被 design-v2.md 取代**
+>
+> v1 把"session 下 skill 数量"当作门控信号（长度 = 1 才进三栏，否则显示信息性 banner）。
+> v2 把"主 skill"建模成 `SessionInfo.primary_skill_id` + 创建时的配置快照，页面骨架只
+> 读快照，不再依赖 `/api/sessions/:id/skills` 的返回长度。v2 允许一个 session 有多个
+> 可用 skill。
+>
+> 请参考 `design-v2.md`。本文档保留以便追溯 v1 的实现决策；tasks.md 仍驱动剩余工作。
 
 ## 0. 范围与前提
 
