@@ -103,7 +103,14 @@ export type {
   PartnerSkillInstallResult as PartnerSkillInstallResultData,
   PartnerSkillName as PartnerSkillNameData,
 } from "./schemas/partner-skill"
-export type { SkillDetail, SkillSearchResult, SkillSummary } from "./schemas/skill"
+export type {
+  ParallelMode,
+  SkillDetail,
+  SkillSearchResult,
+  SkillSummary,
+  StageSpec,
+  StepSpec,
+} from "./schemas/skill"
 export { Task, TaskStatus } from "./schemas/task"
 // Card system
 export { cardRegistry, CardJSON } from "./lib/card-registry"

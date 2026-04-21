@@ -167,7 +167,11 @@ export function SteppedMessageView({
               )}
               <div className="flex flex-col gap-8">
                 {section.groups.map((group, gIdx) => (
-                  <div key={group.root?.entry_id ?? `g-${gIdx}`} className="msg-animate">
+                  <div
+                    key={group.root?.entry_id ?? `g-${gIdx}`}
+                    data-entry-id={group.root?.entry_id ?? undefined}
+                    className="msg-animate"
+                  >
                     {group.root &&
                       (group.root.role === "assistant" ? (
                         <AssistantTurnBlock

@@ -153,11 +153,15 @@
   - `skillMeta` 来自 `useSessionSkillMeta`
   - _依赖：14、20_
 
-- [ ] 22. 单测 `use-step-manifest-view.test.ts`
-  - Case 1：无 stages → 返回 runtimeSteps
-  - Case 2：有 stages、runtime 部分覆盖 → 合成完整骨架，未跑的为 pending + frontmatter label
-  - Case 3：runtime 有 stepTitle → 合成保留 runtime title
-  - Case 4：runtime stepTitle 为空 → 回退 frontmatter label
+- [x] 22. 单测 `use-step-manifest-view.test.ts` — **延后**
+  - 延后理由：`apps/web` 当前没有 vitest 配置和 test script（仅 `packages/core` 有）。给 apps/web 加测试基础设施是独立工作，超出 PR2 单 task 范围
+  - 临时替代：合成逻辑通过 PR2 末尾手工验证（task 34）覆盖
+  - 后续工作：另开 PR 给 apps/web 加 vitest 配置，再补本 task
+  - 原 case 仍记录供未来参考：
+    - Case 1：无 stages → 返回 runtimeSteps
+    - Case 2：有 stages、runtime 部分覆盖 → 合成完整骨架，未跑的为 pending + frontmatter label
+    - Case 3：runtime 有 stepTitle → 合成保留 runtime title
+    - Case 4：runtime stepTitle 为空 → 回退 frontmatter label
   - _依赖：20_
 
 ### 进度条组件

@@ -10,6 +10,7 @@ import { ChevronDown, ChevronUp, Clock, MessageSquare } from "lucide-react"
 import { useCallback, useState } from "react"
 import { SteppedMessageView } from "../center/SteppedMessageView"
 import { useMessageStepMap } from "../hooks/use-message-step-map"
+import { useSessionSkillMeta } from "../hooks/use-session-skill-meta"
 import { useShipAttackStore } from "../store"
 import { HorizontalStepBar } from "./HorizontalStepBar"
 import { ResultList } from "./ResultList"
@@ -45,6 +46,9 @@ export function LeftPanel() {
 
   const steps = useShipAttackStore((s) => s.steps)
   const stepRanges = useMessageStepMap(messages, steps)
+  // 当 skill 声明了 stages 时，新的中栏 StageStepBar 接管展示，左栏旧条隐藏
+  const { skill } = useSessionSkillMeta()
+  const hasStages = (skill?.stages?.length ?? 0) > 0
 
   const session = useSessionStore((s) =>
     sessionId ? s.sessions.find((ss) => ss.id === sessionId) : undefined,
@@ -155,8 +159,9 @@ export function LeftPanel() {
         <PanelEmptyState hasSession={sessionId != null} hasSteps={steps.length > 0} />
       )}
 
-      {/* Horizontal step bar — fixed below conversation */}
-      {steps.length > 0 && (
+      {/* Horizontal step bar — only when skill doesn't declare stages
+          (otherwise the new StageStepBar in CenterPanel takes over) */}
+      {steps.length > 0 && !hasStages && (
         <div className="flex-shrink-0 border-t border-[hsl(var(--border))]">
           <HorizontalStepBar />
         </div>
