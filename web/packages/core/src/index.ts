@@ -37,6 +37,7 @@ export { useSkills } from "./hooks/use-skills"
 export { useAgents, useDataSources, useKnowledgeBases, useToolProviders } from "./hooks/use-registry"
 // Utilities
 export { cn, copyToClipboard } from "./lib/utils"
+export { deriveDeprecateEntryIds, type StepMessageRange } from "./lib/step-ranges"
 export {
   buildMessageContent,
   getTextContent,

@@ -1,11 +1,8 @@
-import type { ChatMessage } from "@agent/core"
+import type { ChatMessage, StepMessageRange } from "@agent/core"
 import { useMemo } from "react"
 import type { StepInfo } from "../store"
 
-export interface StepMessageRange {
-  stepNumber: number
-  startIndex: number
-}
+export type { StepMessageRange }
 
 // Strategy 1: file-path pattern — matches step1_xxx/, step2/ etc.
 const STEP_PATH_PATTERN = /step(\d+)[_\/]/g
@@ -129,41 +126,74 @@ export function useMessageStepMap(messages: ChatMessage[], steps: StepInfo[]): S
     // Pre-pass: build tool_name → step_number mapping
     const toolStepMap = buildToolStepMap(messages, sortedStepNumbers)
 
-    const ranges: StepMessageRange[] = []
-    const seen = new Set<number>()
+    // Pre-pass: tag each message with its step (if any), so we can reuse the
+    // result both for "first occurrence scan" and for "last tagged index" lookup.
+    const perMessageStep: (number | null)[] = messages.map((m) =>
+      findStepInMessage(m, toolStepMap),
+    )
+
+    // Build ranges by sequentially detecting "step transitions". We no longer
+    // dedupe by stepNumber — the same step can legitimately appear multiple
+    // times across what-if reruns ({3,10},{4,15},{3,25},{4,28} is valid).
+    const ranges: Omit<StepMessageRange, "endIndex">[] = []
+    let prevStep: number | null = null
 
     for (let i = 0; i < messages.length; i++) {
-      const stepNum = findStepInMessage(messages[i], toolStepMap)
-      if (stepNum != null && stepNumbers.has(stepNum) && !seen.has(stepNum)) {
-        seen.add(stepNum)
-        // Walk backwards to include the preceding Q&A turn (question + user answer)
-        // that logically belongs to this step but doesn't contain the step pattern.
-        const prevBound = ranges.length > 0 ? ranges[ranges.length - 1].startIndex + 1 : 0
-        let start = i
-        let foundUser = false
-        for (let j = i - 1; j >= prevBound; j--) {
-          const msg = messages[j]
-          // Stop if this message explicitly belongs to a different step
-          const msgStep = findStepInMessage(msg, toolStepMap)
-          if (msgStep != null && msgStep !== stepNum) break
-          if (msg.role === "user") {
-            start = j
-            foundUser = true
-            continue
-          }
-          // Only include the preceding assistant question if a user reply was found,
-          // otherwise this assistant message belongs to the previous step.
-          if (msg.role === "assistant" && foundUser) {
-            start = j
-            break
-          }
+      const stepNum = perMessageStep[i]
+      if (stepNum == null || !stepNumbers.has(stepNum)) continue
+      // Only treat this message as a "new segment boundary" when the step
+      // differs from the previous tagged message. Consecutive tags of the
+      // same step stay in the current segment.
+      if (stepNum === prevStep) continue
+      prevStep = stepNum
+      // Walk backwards to include the preceding Q&A turn (question + user answer)
+      // that logically belongs to this step but doesn't contain the step pattern.
+      const prevBound = ranges.length > 0 ? ranges[ranges.length - 1].startIndex + 1 : 0
+      let start = i
+      let foundUser = false
+      for (let j = i - 1; j >= prevBound; j--) {
+        const msg = messages[j]
+        const msgStep = perMessageStep[j]
+        if (msgStep != null && msgStep !== stepNum) break
+        if (msg.role === "user") {
+          start = j
+          foundUser = true
+          continue
+        }
+        if (msg.role === "assistant" && foundUser) {
+          start = j
           break
         }
-        ranges.push({ stepNumber: stepNum, startIndex: start })
+        break
       }
+      ranges.push({ stepNumber: stepNum, startIndex: start })
     }
 
     ranges.sort((a, b) => a.startIndex - b.startIndex)
-    return ranges
+
+    // Compute endIndex per range:
+    // - intermediate: next range's startIndex (absorbs the trailing assistant
+    //   summary of this step into this range, not the next)
+    // - last: one past the last message still tagged as this stepNumber
+    //   (prevents a trailing free-form chat tail from being folded in)
+    const result: StepMessageRange[] = []
+    for (let i = 0; i < ranges.length; i++) {
+      const r = ranges[i]
+      let end: number
+      if (i + 1 < ranges.length) {
+        end = ranges[i + 1].startIndex
+      } else {
+        let lastTagged = r.startIndex
+        for (let j = messages.length - 1; j >= r.startIndex; j--) {
+          if (perMessageStep[j] === r.stepNumber) {
+            lastTagged = j
+            break
+          }
+        }
+        end = lastTagged + 1
+      }
+      result.push({ stepNumber: r.stepNumber, startIndex: r.startIndex, endIndex: end })
+    }
+    return result
   }, [messages, steps])
 }
