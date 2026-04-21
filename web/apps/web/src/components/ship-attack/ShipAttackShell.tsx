@@ -1,6 +1,7 @@
 import { useSessionStore } from "@agent/core"
+import { WhatIfQuoteProvider } from "@agent/core/chat"
 import { Info } from "lucide-react"
-import { useState } from "react"
+import { useCallback, useState } from "react"
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels"
 import { Link, useSearch } from "wouter"
 import { CenterPanel } from "./center/CenterPanel"
@@ -9,6 +10,7 @@ import { useSessionSkillMeta } from "./hooks/use-session-skill-meta"
 import { LeftPanel } from "./left/LeftPanel"
 import { RightPanel } from "./right/RightPanel"
 import { SkillPicker } from "./SkillPicker"
+import { useShipAttackStore } from "./store"
 
 export function ShipAttackShell() {
   const { unsupported, isLoading } = useSessionSkillMeta()
@@ -16,6 +18,20 @@ export function ShipAttackShell() {
   const searchString = useSearch()
   const hasSkillQuery = new URLSearchParams(searchString).has("skill")
   const [fullscreen, setFullscreen] = useState(false)
+
+  // what-if 引用 chip 点击 → 滚动到对应 step 卡片
+  const steps = useShipAttackStore((s) => s.steps)
+  const selectStep = useShipAttackStore((s) => s.selectStep)
+  const requestScrollToStep = useShipAttackStore((s) => s.requestScrollToStep)
+  const handleJumpToStep = useCallback(
+    (stepNumber: number) => {
+      const idx = steps.findIndex((s) => s.stepNumber === stepNumber)
+      if (idx < 0) return
+      selectStep(idx)
+      requestScrollToStep(idx)
+    },
+    [steps, selectStep, requestScrollToStep],
+  )
 
   // v2 入口判定：无 activeSession + 无 ?skill= URL 参数时，展示 skill 选择页。
   // 选完跳 /ship-attack?skill=xxx 进入正常流程（发消息 → lazy create 绑定 session）
@@ -32,7 +48,7 @@ export function ShipAttackShell() {
   // 重挂载导致滚动位置、流式状态、tiptap editor 丢失（R3.6）。
   // 草稿/附件通过 useChatDraftStore 跨实例共享（R3.8）。
   return (
-    <>
+    <WhatIfQuoteProvider onJumpToStep={handleJumpToStep}>
       <div
         style={{ display: fullscreen ? "none" : "block" }}
         className="h-full"
@@ -57,7 +73,7 @@ export function ShipAttackShell() {
       >
         <FullscreenChatView onExit={() => setFullscreen(false)} />
       </div>
-    </>
+    </WhatIfQuoteProvider>
   )
 }
 

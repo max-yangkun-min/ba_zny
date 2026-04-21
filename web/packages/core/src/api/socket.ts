@@ -17,7 +17,11 @@ import { type PreviewTarget, useUiStore } from "../stores/ui-store"
 import { getAuthedUrl } from "./client"
 
 type QueryClientLike = {
-  invalidateQueries: (options: { queryKey: readonly unknown[] }) => Promise<unknown>
+  invalidateQueries: (
+    options:
+      | { queryKey: readonly unknown[] }
+      | { predicate: (query: { queryKey: readonly unknown[] }) => boolean },
+  ) => Promise<unknown>
 }
 
 type WorkspaceFilesChangedEvent = {
@@ -100,8 +104,30 @@ export function setOnWorkspaceFilesChanged(
   onWorkspaceFilesChanged = fn
 }
 
+function invalidateSessionFiles(sessionId: string, filePath?: string) {
+  const queryClient = (globalThis as { __agentQueryClient?: QueryClientLike }).__agentQueryClient
+  if (!queryClient) return
+  // 单个文件已知就精确 invalidate；否则 predicate 匹配该 session 下所有 session-file
+  // 查询，覆盖 ExplanationContent / FilePreviewDialog / QuoteButton 等共享同一 cache 的场景。
+  if (filePath) {
+    void queryClient.invalidateQueries({ queryKey: ["session-file", sessionId, filePath] })
+    void queryClient.invalidateQueries({ queryKey: ["session-image", sessionId, filePath] })
+    return
+  }
+  void queryClient.invalidateQueries({
+    predicate: (query) => {
+      const [root, sid] = query.queryKey as unknown[]
+      return (
+        (root === "session-file" || root === "session-image") &&
+        sid === sessionId
+      )
+    },
+  })
+}
+
 function notifyWorkspaceFilesChanged(sessionId: string, filePath?: string) {
   invalidateFileTree(sessionId)
+  invalidateSessionFiles(sessionId, filePath)
   onWorkspaceFilesChanged?.({ sessionId, filePath })
 }
 

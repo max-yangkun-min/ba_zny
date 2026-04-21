@@ -184,9 +184,9 @@ export function AskUserQuestionBlock({
           type="button"
           onClick={handleSubmit}
           disabled={!allAnswered}
-          className="w-full rounded-lg bg-[hsl(var(--primary))] px-4 py-2 text-xs font-semibold text-[hsl(var(--primary-foreground))] transition-opacity disabled:opacity-25 hover:opacity-90"
+          className="w-full rounded-lg bg-[hsl(var(--primary))] px-4 py-2 text-xs font-semibold text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
         >
-          确认
+          {allAnswered ? "确认" : "请先选择一个选项"}
         </button>
       )}
 

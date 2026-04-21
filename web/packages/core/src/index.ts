@@ -39,6 +39,11 @@ export { useAgents, useDataSources, useKnowledgeBases, useToolProviders } from "
 export { cn, copyToClipboard } from "./lib/utils"
 export { deriveDeprecateEntryIds, type StepMessageRange } from "./lib/step-ranges"
 export {
+  parseWhatIfPrompt,
+  type ParsedWhatIfPrompt,
+  type WhatIfQuote,
+} from "./lib/whatif-prompt"
+export {
   buildMessageContent,
   getTextContent,
   groupMessagesByLoop,

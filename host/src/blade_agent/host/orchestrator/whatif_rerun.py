@@ -157,6 +157,10 @@ class WhatIfRerunService:
                 lines.append(f"[步骤{step_num} · {label}]")
                 lines.append(str(snapshot))
         if user_text:
+            # 用显式标签分隔：前端解析 whatif prompt 时能准确定位 userText 起点，
+            # 不会被 snapshot 内部的 markdown 空行误导（markdown 段落之间就有空行，
+            # 不能用空行判边界）。
             lines.append("")
+            lines.append("[用户输入]")
             lines.append(user_text)
         return "\n".join(lines)

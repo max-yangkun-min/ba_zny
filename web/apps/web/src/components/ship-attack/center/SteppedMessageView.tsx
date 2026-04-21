@@ -62,15 +62,26 @@ export function SteppedMessageView({
       })
     }
 
+    // 用 range.endIndex 作为 section 上界（在 useMessageStepMap 里已精确算成
+    // "最后一条带该 step tag 的消息 + 1"）。否则尾部无 tag 的自由对话会被
+    // 塞进最后一个 step section，顺序看起来就错乱。
     for (let i = 0; i < sorted.length; i++) {
       const start = sorted[i].startIndex
-      const end = i + 1 < sorted.length ? sorted[i + 1].startIndex : messages.length
+      const nextStart = i + 1 < sorted.length ? sorted[i + 1].startIndex : messages.length
+      const end = Math.min(sorted[i].endIndex ?? nextStart, nextStart)
       const stepIdx = steps.findIndex((s) => s.stepNumber === sorted[i].stepNumber)
       result.push({
         stepIndex: stepIdx >= 0 ? stepIdx : null,
         stepNumber: sorted[i].stepNumber,
         messages: messages.slice(start, end),
       })
+      if (end < nextStart) {
+        result.push({
+          stepIndex: null,
+          stepNumber: null,
+          messages: messages.slice(end, nextStart),
+        })
+      }
     }
 
     return result
@@ -152,7 +163,13 @@ export function SteppedMessageView({
         <div ref={contentRef} className="mx-auto flex max-w-3xl flex-col gap-8">
           {renderedSections.map((section, sIdx) => (
             <SectionBlock
-              key={section.stepNumber != null ? `step-${section.stepNumber}` : `pre-${sIdx}`}
+              // 同 stepNumber 可能出现多次（what-if 重跑后），key 必须带位置
+              // 信息，否则 React 会复用 DOM 节点导致消息错位到别的 section。
+              key={
+                section.stepNumber != null
+                  ? `step-${section.stepNumber}-${sIdx}`
+                  : `pre-${sIdx}`
+              }
               stepIndex={section.stepIndex}
               sectionRefs={sectionRefs}
             >

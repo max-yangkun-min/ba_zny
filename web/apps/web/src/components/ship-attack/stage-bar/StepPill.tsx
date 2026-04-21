@@ -60,7 +60,7 @@ export const StepPill = forwardRef<HTMLButtonElement, StepPillProps>(function St
       type="button"
       onClick={onClick}
       className={`flex shrink-0 items-center gap-1 rounded-full ${padding} ${fontSize} font-medium transition-all ${colors.bg} ${
-        selected ? `ring-2 ${colors.ring} shadow-sm` : "hover:opacity-80"
+        selected ? `ring-1 ring-inset ${colors.ring} shadow-sm` : "hover:opacity-80"
       }`}
     >
       <StatusIcon status={step.status} rerunning={rerunning} size={iconSize} />

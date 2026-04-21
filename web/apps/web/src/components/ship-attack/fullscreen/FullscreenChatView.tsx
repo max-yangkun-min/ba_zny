@@ -2,7 +2,6 @@ import { deriveDeprecateEntryIds, type MessageContent, useChat, useSessionStore 
 import { ChatInput, type FileComposerAttachment } from "@agent/core/chat"
 import { ArrowLeft, MessageSquare } from "lucide-react"
 import { useCallback } from "react"
-import { SteppedMessageView } from "../center/SteppedMessageView"
 import { useChatDraftStore } from "../chat-draft-store"
 import { useMessageStepMap } from "../hooks/use-message-step-map"
 import { useShipAttackSend } from "../hooks/use-ship-attack-send"
@@ -10,6 +9,9 @@ import { useQuoteDraftStore } from "../quote/quote-store"
 import { QuoteChipList } from "../quote/QuoteChipList"
 import { useShipAttackStore } from "../store"
 import { StageStepBarCompact } from "../stage-bar/StageStepBarCompact"
+import { useFontScaleStore } from "./font-scale-store"
+import { FontScaleControl } from "./FontScaleControl"
+import { FullscreenSteppedView } from "./FullscreenSteppedView"
 
 const EMPTY_ATTACHMENTS: FileComposerAttachment[] = []
 
@@ -85,11 +87,13 @@ export function FullscreenChatView({ onExit }: Props) {
     [handleSend, markRerunning, messages, sessionId, stepRanges, steps],
   )
 
+  const fontScale = useFontScaleStore((s) => s.scale)
+
   return (
     <div className="flex h-full flex-col overflow-hidden bg-[hsl(var(--background))]">
-      {/* 顶栏：返回键 + 标题 */}
+      {/* 顶栏：返回键 + 标题 + 字号调节 */}
       <div className="flex-shrink-0 border-b border-[hsl(var(--border))] bg-background">
-        <div className="mx-auto flex max-w-5xl items-center gap-3 px-4 py-3">
+        <div className="mx-auto flex max-w-4xl items-center gap-3 px-4 py-3">
           <button
             type="button"
             onClick={onExit}
@@ -100,18 +104,25 @@ export function FullscreenChatView({ onExit }: Props) {
           </button>
           <div className="h-5 w-px bg-[hsl(var(--border))]" />
           <h3 className="font-semibold text-sm">对话窗 · 全屏</h3>
+          <div className="flex-1" />
+          <FontScaleControl />
         </div>
       </div>
 
-      {/* 阶段+步骤进度条（缩略版） */}
+      {/* 阶段+步骤进度条（缩略版，不缩放） */}
       <div className="flex-shrink-0">
         <StageStepBarCompact />
       </div>
 
-      {/* 消息区 */}
+      {/* 消息 + 卡片区（跟随字号缩放。用 zoom 而非 em，因为 Tailwind 的
+          text-xs/sm/base 单位是 rem，相对根节点而不是父级。zoom 会连布局
+          一起按比例放大，视觉效果更贴合"字号调节"的直觉）。 */}
       {mode === "executing" && sessionId ? (
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          <SteppedMessageView
+        <div
+          className="flex min-h-0 flex-1 flex-col overflow-hidden"
+          style={{ zoom: fontScale }}
+        >
+          <FullscreenSteppedView
             sessionId={sessionId}
             messages={messages}
             stepRanges={stepRanges}
@@ -136,7 +147,7 @@ export function FullscreenChatView({ onExit }: Props) {
         </div>
       )}
 
-      {/* 输入区（和三栏完全一致） */}
+      {/* 输入区（和顶栏、主区同宽，不缩放） */}
       <div className="flex-shrink-0 border-t border-[hsl(var(--border))]">
         <ChatInput
           onSend={handleSendWithWhatif}
@@ -151,6 +162,7 @@ export function FullscreenChatView({ onExit }: Props) {
             setValue: setAttachmentsValue,
           }}
           slotAboveTextarea={sessionId ? <QuoteChipList sessionId={sessionId} /> : null}
+          maxWidthClassName="max-w-4xl"
         />
       </div>
     </div>

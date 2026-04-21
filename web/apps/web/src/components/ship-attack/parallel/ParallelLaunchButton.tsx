@@ -6,7 +6,7 @@ import {
   useSessionStore,
 } from "@agent/core"
 import { useQuery } from "@tanstack/react-query"
-import { GitBranch } from "lucide-react"
+import { GitBranch, Sparkles } from "lucide-react"
 import { useMemo, useState } from "react"
 import { useSearch } from "wouter"
 import { useChatDraftStore } from "../chat-draft-store"
@@ -14,23 +14,23 @@ import { useSessionSkillMeta } from "../hooks/use-session-skill-meta"
 import { ParallelLaunchDialog } from "./ParallelLaunchDialog"
 
 /**
- * 左栏"对话窗"标题右侧的"多方案并行"按钮（R2）。
+ * 成果表标题右侧的"方案拟制 / 并行拟制"按钮组（R2）。
+ *
+ * variant:
+ * - "single"   → 方案拟制（单选 1 个维度，新建 1 个 session）
+ * - "parallel" → 并行拟制（多选 N 个维度，新建 N 个 session）
  *
  * 可见性（v2 修复）：
  * - 已绑定 session → 从 useSessionSkillMeta 的 snapshot 读 parallel_modes
  * - 还没有 session，但 URL 带 `?skill=xxx`（用户刚从 SkillPicker 进来） → 直接
- *   拉 /api/skills/{id} 拿 parallel_modes；按钮在"等待输入"页面也可见，
- *   让用户一上来就能选并行模式而不必先发一条单方案消息
+ *   拉 /api/skills/{id} 拿 parallel_modes；按钮在"等待输入"页面也可见
  * - 两者都没有 → return null
- *
- * 启动逻辑：
- * 1. 解析权威的 skill_id + parallel_modes（snapshot 优先，URL 回退）
- * 2. 打开 Dialog，initialText 从 useChatDraftStore 读当前会话草稿
- * 3. 勾选 N 个维度 + 确认 → 循环 sessionsApi.createSession(intent, template_id, primary_skill_id)
- * 4. 对每个新 session 立即 getSocket().send(prompt_hint + baseText, "executing")
- * 5. 某个 session 创建失败 → toast + 继续后续；不回滚已成功的
  */
-export function ParallelLaunchButton() {
+interface Props {
+  variant?: "single" | "parallel"
+}
+
+export function ParallelLaunchButton({ variant = "parallel" }: Props = {}) {
   const { snapshot } = useSessionSkillMeta()
   const [open, setOpen] = useState(false)
 
@@ -106,16 +106,20 @@ export function ParallelLaunchButton() {
     setOpen(false)
   }
 
+  const isSingle = variant === "single"
+  const label = isSingle ? "方案拟制" : "并行拟制"
+  const Icon = isSingle ? Sparkles : GitBranch
+
   return (
     <>
       <button
         type="button"
         onClick={() => setOpen(true)}
-        title="多方案并行"
+        title={label}
         className="flex h-6 items-center gap-1 rounded-md border border-[hsl(var(--border))] px-1.5 text-[10px] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring)/0.5)] hover:text-[hsl(var(--foreground))]"
       >
-        <GitBranch size={11} />
-        <span>多方案并行</span>
+        <Icon size={11} />
+        <span>{label}</span>
       </button>
       {open && (
         <ParallelLaunchDialog
@@ -123,6 +127,7 @@ export function ParallelLaunchButton() {
           initialText={initialText}
           onLaunch={handleLaunch}
           onClose={() => setOpen(false)}
+          singleSelect={isSingle}
         />
       )}
     </>

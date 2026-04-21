@@ -12,13 +12,26 @@ interface Props {
    */
   onLaunch: (picks: ParallelMode[], baseText: string) => void | Promise<void>
   onClose: () => void
+  /** 单选模式（方案拟制）。默认 false = 多选（并行拟制）。 */
+  singleSelect?: boolean
+  /** 标题与按钮文案覆盖。 */
+  title?: string
 }
 
 /**
- * 多方案并行浮层（R2）。
- * 维度多选 + 基准任务文本框 + 启动按钮。按钮文案随选中数量变化。
+ * 方案生成浮层（R2）。
+ * 维度选择 + 基准任务文本框 + 启动按钮。
+ * - singleSelect=false（默认）：多选 → 并行拟制多个 session
+ * - singleSelect=true：单选 → 方案拟制 1 个 session
  */
-export function ParallelLaunchDialog({ modes, initialText, onLaunch, onClose }: Props) {
+export function ParallelLaunchDialog({
+  modes,
+  initialText,
+  onLaunch,
+  onClose,
+  singleSelect = false,
+  title,
+}: Props) {
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [baseText, setBaseText] = useState(initialText)
   const [isLaunching, setIsLaunching] = useState(false)
@@ -30,6 +43,9 @@ export function ParallelLaunchDialog({ modes, initialText, onLaunch, onClose }: 
 
   const toggle = (id: string) => {
     setSelected((prev) => {
+      if (singleSelect) {
+        return prev.has(id) ? new Set() : new Set([id])
+      }
       const next = new Set(prev)
       if (next.has(id)) next.delete(id)
       else next.add(id)
@@ -52,7 +68,9 @@ export function ParallelLaunchDialog({ modes, initialText, onLaunch, onClose }: 
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4">
       <div className="w-full max-w-md overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-lg">
         <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-4 py-3">
-          <h3 className="text-sm font-semibold text-[hsl(var(--foreground))]">多方案并行生成</h3>
+          <h3 className="text-sm font-semibold text-[hsl(var(--foreground))]">
+            {title ?? (singleSelect ? "方案拟制" : "并行拟制")}
+          </h3>
           <button
             type="button"
             onClick={onClose}
@@ -65,7 +83,7 @@ export function ParallelLaunchDialog({ modes, initialText, onLaunch, onClose }: 
         <div className="flex flex-col gap-4 p-4">
           <div>
             <div className="mb-2 text-xs font-medium text-[hsl(var(--foreground))]">
-              选择权重维度（可多选）
+              {singleSelect ? "选择权重维度" : "选择权重维度（可多选）"}
             </div>
             <div className="flex flex-col gap-2">
               {modes.map((mode) => {
@@ -80,7 +98,8 @@ export function ParallelLaunchDialog({ modes, initialText, onLaunch, onClose }: 
                     }`}
                   >
                     <input
-                      type="checkbox"
+                      type={singleSelect ? "radio" : "checkbox"}
+                      name={singleSelect ? "mode-pick" : undefined}
                       checked={isChecked}
                       onChange={() => toggle(mode.id)}
                       className="mt-0.5 shrink-0"
@@ -131,7 +150,11 @@ export function ParallelLaunchDialog({ modes, initialText, onLaunch, onClose }: 
             disabled={selected.size === 0 || isLaunching}
             className="rounded-md bg-[hsl(var(--primary))] px-4 py-1.5 text-xs font-semibold text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90 disabled:opacity-40"
           >
-            {isLaunching ? "启动中..." : `启动 ${selected.size} 个方案`}
+            {isLaunching
+              ? "启动中..."
+              : singleSelect
+                ? "启动方案"
+                : `启动 ${selected.size} 个方案`}
           </button>
         </div>
       </div>

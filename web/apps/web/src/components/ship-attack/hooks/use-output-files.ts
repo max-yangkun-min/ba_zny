@@ -3,8 +3,9 @@ import { useQuery } from "@tanstack/react-query"
 
 const POLL_INTERVAL = 3_000
 
-/** "step1_situation" → 1 */
+/** "step1_situation" → 1；名字含 `.deprecated` 后缀（what-if 重跑失效版本）时返回 null 忽略。 */
 function parseStepNumber(dirName: string): number | null {
+  if (dirName.includes(".deprecated")) return null
   const m = dirName.match(/^step(\d+)/)
   return m ? Number.parseInt(m[1], 10) : null
 }

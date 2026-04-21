@@ -98,6 +98,8 @@ interface Props {
     value: FileComposerAttachment[]
     setValue: (a: FileComposerAttachment[]) => void
   }
+  /** Tailwind class for the inner max-width wrapper. Defaults to `max-w-3xl`. */
+  maxWidthClassName?: string
 }
 
 interface EditorJSON {
@@ -457,6 +459,7 @@ export function ChatInput({
   slotAboveTextarea,
   externalDraft,
   externalAttachments,
+  maxWidthClassName = "max-w-3xl",
 }: Props) {
   const [input, setInputInternal] = useState(externalDraft?.value ?? "")
   // Mirror every setInput into the optional external channel so the caller
@@ -1135,7 +1138,7 @@ export function ChatInput({
 
   return (
     <div className="bg-[hsl(var(--background))] px-5 py-3">
-      <div className="mx-auto max-w-3xl">
+      <div className={`mx-auto ${maxWidthClassName}`}>
         <div
           className="relative"
           onDragOver={(event) => {

@@ -94,7 +94,27 @@ function buildToolStepMap(messages: ChatMessage[], sortedStepNumbers: number[]):
   return map
 }
 
+// what-if 重跑的用户消息 prompt 头，backend 在 _compose_whatif_prompt 里拼的固定串。
+// 这条消息里的 snapshot 会顺带包含上游 stepN 的文件路径，会被 STEP_PATH_PATTERN 扫中
+// 误 tag 到那个 step，从而在全屏/三栏分步视图里被吸进上一个 step 卡片的对话区中间。
+// 它是"从 step N 开始重跑"的新段起点，不应归属任何既有 step — 返回 null 让它落在
+// 卡片之间的 gap section 独立显示。
+const WHATIF_HEADER_MARK = "deprecated_by_rerun，请基于最新用户假设从 step"
+
+function isWhatIfUserMessage(msg: ChatMessage): boolean {
+  if (msg.role !== "user") return false
+  const content = msg.content
+  if (typeof content === "string") return content.includes(WHATIF_HEADER_MARK)
+  if (Array.isArray(content)) {
+    for (const part of content) {
+      if (part.type === "text" && part.text.includes(WHATIF_HEADER_MARK)) return true
+    }
+  }
+  return false
+}
+
 function findStepInMessage(msg: ChatMessage, toolStepMap: Map<string, number>): number | null {
+  if (isWhatIfUserMessage(msg)) return null
   const fragments = collectFragments(msg)
 
   // Strategy 1: file-path pattern (highest confidence)
@@ -155,6 +175,10 @@ export function useMessageStepMap(messages: ChatMessage[], steps: StepInfo[]): S
         const msg = messages[j]
         const msgStep = perMessageStep[j]
         if (msgStep != null && msgStep !== stepNum) break
+        // what-if 重跑用户气泡是"从 step N 开始重跑"的边界消息，绝不能被吸进
+        // 紧跟其后的 step N 对话区（那样在全屏卡片里它会变成卡片中间一条
+        // 来历不明的 user 气泡）。遇到就停。
+        if (msg.role === "user" && isWhatIfUserMessage(msg)) break
         if (msg.role === "user") {
           start = j
           foundUser = true

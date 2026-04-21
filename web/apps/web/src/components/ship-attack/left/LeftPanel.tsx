@@ -104,23 +104,29 @@ export function LeftPanel({ onEnterFullscreen }: LeftPanelProps = {}) {
     <div className="flex h-full flex-col overflow-hidden">
       {/* Session list — collapsible */}
       <div className="flex-shrink-0 border-b border-[hsl(var(--border))] bg-secondary/30">
-        <div className="flex items-center gap-2 border-b border-[hsl(var(--border))] bg-background px-4 py-3">
-          <h3 className="font-semibold text-sm">成果表</h3>
-          <button
-            type="button"
-            onClick={() => setResultListCollapsed(!resultListCollapsed)}
-            className={
-              "flex h-5 w-5 items-center justify-center rounded-md " +
-              "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] " +
-              "hover:text-[hsl(var(--foreground))]"
-            }
-          >
-            {resultListCollapsed ? (
-              <ChevronDown className="w-3 h-3" />
-            ) : (
-              <ChevronUp className="w-3 h-3" />
-            )}
-          </button>
+        <div className="flex items-center justify-between gap-2 border-b border-[hsl(var(--border))] bg-background px-4 py-3">
+          <div className="flex items-center gap-2">
+            <h3 className="font-semibold text-sm">成果表</h3>
+            <button
+              type="button"
+              onClick={() => setResultListCollapsed(!resultListCollapsed)}
+              className={
+                "flex h-5 w-5 items-center justify-center rounded-md " +
+                "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] " +
+                "hover:text-[hsl(var(--foreground))]"
+              }
+            >
+              {resultListCollapsed ? (
+                <ChevronDown className="w-3 h-3" />
+              ) : (
+                <ChevronUp className="w-3 h-3" />
+              )}
+            </button>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <ParallelLaunchButton variant="single" />
+            <ParallelLaunchButton variant="parallel" />
+          </div>
         </div>
         {!resultListCollapsed && (
           <div className="max-h-[200px] overflow-auto px-4 pb-4 pt-2">
@@ -134,10 +140,7 @@ export function LeftPanel({ onEnterFullscreen }: LeftPanelProps = {}) {
       {/* Section title */}
       <div className="flex-shrink-0 border-b border-[hsl(var(--border))]">
         <div className="flex items-center justify-between gap-2 bg-background px-4 py-3">
-          <div className="flex items-center gap-2">
-            <h3 className="font-semibold text-sm">对话窗</h3>
-            <ParallelLaunchButton />
-          </div>
+          <h3 className="font-semibold text-sm">对话窗</h3>
           {onEnterFullscreen && (
             <button
               type="button"

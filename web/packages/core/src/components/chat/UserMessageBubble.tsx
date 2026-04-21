@@ -2,6 +2,7 @@ import { useState } from "react"
 import { getAuthedUrl } from "../../api/client"
 import { extractTextAttachments, getFileParts, getImageParts, getTextContent } from "../../lib/chat"
 import { dispatchPreview, isImageFilename } from "../../lib/preview-dispatch"
+import { parseWhatIfPrompt } from "../../lib/whatif-prompt"
 import type { ChatMessage } from "../../schemas/message"
 import { useSessionStore } from "../../stores/session-store"
 import { MarkdownContent } from "../markdown/MarkdownContent"
@@ -11,6 +12,7 @@ import { MessageContextPills } from "./MessageContextPills"
 import { MessageFileAttachmentList } from "./MessageFileAttachmentList"
 import { MessageActions } from "./MessageActions"
 import { TextAttachmentPills } from "./TextAttachmentPills"
+import { WhatIfUserBubble } from "./WhatIfUserBubble"
 
 export type UserChatMessage = ChatMessage & { role: "user" }
 export type ErrorChatMessage = ChatMessage & { role: "error" }
@@ -55,26 +57,51 @@ export function UserMessageBubble({ message }: UserMessageProps) {
     contexts: textContexts,
   } = extractTextAttachments(message.content)
   const trimmedClean = cleanText.trim()
+
+  // what-if 重跑 prompt：压成小徽章 + 步骤跳转 chip + 用户真正输入气泡。
+  // 只有在没有附件/图片时走这条快路——有附件说明是混合消息，保留完整渲染。
+  const whatifParsed =
+    trimmedClean &&
+    imageParts.length === 0 &&
+    fileParts.length === 0 &&
+    textAttachments.length === 0
+      ? parseWhatIfPrompt(cleanText)
+      : null
+  if (whatifParsed) {
+    return (
+      <div className="flex justify-end">
+        <div className="group flex max-w-[72%] flex-col items-end gap-2">
+          <WhatIfUserBubble parsed={whatifParsed} />
+          {whatifParsed.userText && (
+            <MessageActions
+              content={whatifParsed.userText}
+              className="opacity-0 transition-opacity group-hover:opacity-100"
+            />
+          )}
+        </div>
+      </div>
+    )
+  }
+  // uploadedPath 缺失兜底：历史消息里有些用户上传的附件没有回写 path
+  // （早期上传链路 bug），但文件实际上已经落到 session workspace 根目录，
+  // 用文件名当路径即可。图片判定靠文件名扩展名，比扫 uploadedPath 更稳。
   const imageTextAttachments = activeSessionId
     ? textAttachments
         .flatMap((attachment) => {
-          if (
-            typeof attachment.uploadedPath !== "string" ||
-            !isImageTextAttachment(attachment.name, attachment.uploadedPath)
-          ) {
+          if (!isImageTextAttachment(attachment.name, attachment.uploadedPath)) {
             return []
           }
+          const pathForUrl = attachment.uploadedPath ?? attachment.name
           return [
             {
               ...attachment,
-              url: buildSessionFileUrl(activeSessionId, attachment.uploadedPath),
+              url: buildSessionFileUrl(activeSessionId, pathForUrl),
             },
           ]
         })
     : []
   const nonImageTextAttachments = textAttachments.filter(
-    (attachment) =>
-      !attachment.uploadedPath || !isImageTextAttachment(attachment.name, attachment.uploadedPath),
+    (attachment) => !isImageTextAttachment(attachment.name, attachment.uploadedPath),
   )
 
   // R6：把两批图片合并成 lightbox 能直接消费的列表，点击任一图片在原位置
@@ -101,8 +128,12 @@ export function UserMessageBubble({ message }: UserMessageProps) {
   const handleTextAttachmentPreview = (
     attachment: { name: string; uploadedPath?: string },
   ) => {
-    if (!activeSessionId || !attachment.uploadedPath) return
-    const url = buildSessionFileUrl(activeSessionId, attachment.uploadedPath)
+    if (!activeSessionId) return
+    // uploadedPath 缺失兜底：历史会话里 [附件: xxx] 行没有附带"已上传到工作区路径"
+    // 后缀时，前端的 extractTextAttachments 拿不到 uploadedPath。但文件实际落在
+    // session workspace 根目录，用原文件名当路径即可。和图片附件的兜底策略保持一致。
+    const pathForUrl = attachment.uploadedPath ?? attachment.name
+    const url = buildSessionFileUrl(activeSessionId, pathForUrl)
     const kind = dispatchPreview(attachment.name, url).kind
     // 图片附件正常情况下已经被 isImageTextAttachment 过滤到 imageTextAttachments，
     // 走 inline lightbox；但如果规则将来再次分叉或边缘情况，兜底也把它塞给

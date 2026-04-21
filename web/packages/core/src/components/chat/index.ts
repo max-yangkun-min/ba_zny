@@ -15,3 +15,5 @@ export {
 } from "./UserMessageBubble"
 export { ToolCallBlock } from "./ToolCallBlock"
 export { AskUserQuestionBlock } from "./AskUserQuestionBlock"
+export { WhatIfUserBubble } from "./WhatIfUserBubble"
+export { WhatIfQuoteProvider, useWhatIfQuoteContext } from "./whatif-quote-context"
