@@ -1,4 +1,5 @@
 import { installPartnerSkill } from "../api/partner-skill"
+import { tapBridgeEvent } from "../devtools/bridge-devtools/tap"
 import { parsePartnerSkillInstallPayload } from "../schemas/partner-skill"
 import { resourceBridgeDispatch, type ResourceBridgeAction } from "./resource-bridge"
 
@@ -92,6 +93,14 @@ export function postToParent(envelope: BladeBridgeEnvelope) {
     return
   }
 
+  tapBridgeEvent({
+    side: "agent",
+    direction: "agent-to-host",
+    action: envelope.action,
+    payload: envelope.payload,
+    meta: envelope.meta as Record<string, unknown> | undefined,
+  })
+
   try {
     window.parent.postMessage(envelope, "*")
   } catch (error) {
@@ -111,7 +120,21 @@ export function attachHostBridgeListener(getState: () => HostBridgeStateSnapshot
     }
 
     const { sessionId, activeSessionId, isStreaming } = getState()
+
+    const tap = (note: string | undefined, rejected: boolean) => {
+      tapBridgeEvent({
+        side: "agent",
+        direction: envelope.direction ?? "host-to-agent",
+        action: envelope.action,
+        payload: envelope.payload,
+        meta: { canonical: envelope.canonical, sessionId: sessionId ?? null },
+        note,
+        rejected,
+      })
+    }
+
     if (!sessionId) {
+      tap("ignored: no active session", true)
       return
     }
 
@@ -124,11 +147,16 @@ export function attachHostBridgeListener(getState: () => HostBridgeStateSnapshot
         //  - 内嵌 _meta.ui 卡片通过标准 envelope 推送 → 允许
         //  - 任何 legacy __resourceBridge 或缺失 direction 的消息 → 拒绝
         if (!envelope.canonical || envelope.direction !== "host-to-agent") {
+          tap(
+            "installSkill rejected: requires __bladeBridge envelope with direction=host-to-agent",
+            true,
+          )
           console.warn(
             "[parent-bridge] installSkill rejected: requires __bladeBridge envelope with direction=host-to-agent",
           )
           return
         }
+        tap(undefined, false)
         try {
           const payload = parsePartnerSkillInstallPayload(envelope.payload)
           void installPartnerSkill(sessionId, payload)
@@ -144,8 +172,10 @@ export function attachHostBridgeListener(getState: () => HostBridgeStateSnapshot
         return
       default:
         if (!isAllowedBridgeAction(envelope.action)) {
+          tap(`rejected: action not in allowlist [${HOST_BRIDGE_ACTIONS.join(", ")}]`, true)
           return
         }
+        tap(undefined, false)
     }
 
     resourceBridgeDispatch({

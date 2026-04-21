@@ -11,7 +11,8 @@
     "./api/vibe-coding": "./src/api/vibe-coding.ts",
     "./chat": "./src/components/chat/index.ts",
     "./plan": "./src/components/plan/index.ts",
-    "./cards/register": "./src/components/card/register.ts"
+    "./cards/register": "./src/components/card/register.ts",
+    "./devtools/bridge-devtools": "./src/devtools/bridge-devtools/index.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

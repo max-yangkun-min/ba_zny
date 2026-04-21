@@ -141,3 +141,9 @@ createRoot(document.getElementById("root")!).render(
     </QueryClientProvider>
   </StrictMode>,
 )
+
+if (import.meta.env.DEV) {
+  void import("@agent/core/devtools/bridge-devtools").then((m) => {
+    m.mountBridgeDevtools()
+  })
+}

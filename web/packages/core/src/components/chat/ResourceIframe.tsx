@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useRef } from "react"
+import { registerBridgeIframe, tapBridgeEvent } from "../../devtools/bridge-devtools/tap"
 import { resourceBridgeDispatch } from "../../lib/resource-bridge"
 import type { UiMeta } from "../../lib/ui-meta"
 import { useChatStore } from "../../stores/chat-store"
@@ -18,9 +19,13 @@ function isResourceBridgeMessage(
 
 export function ResourceIframe({ ui, sessionId }: { ui: UiMeta; sessionId: string }) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
+  const iframeKeyRef = useRef<string>(
+    `iframe-${Math.random().toString(36).slice(2, 10)}`,
+  )
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const isStreaming = useChatStore((state) => state.isStreaming[sessionId] ?? false)
   const theme = useUiStore((state) => state.theme)
+  const iframeLabel = ui.title ?? ui.resourceUri ?? "工具界面"
 
   const effectiveTheme =
     theme === "system"
@@ -39,6 +44,15 @@ export function ResourceIframe({ ui, sessionId }: { ui: UiMeta; sessionId: strin
     if (!isResourceBridgeMessage(event.data)) {
       return
     }
+
+    tapBridgeEvent({
+      side: "host",
+      direction: "iframe-to-host",
+      action: event.data.action,
+      payload: event.data.payload,
+      iframeKey: iframeKeyRef.current,
+      iframeLabel,
+    })
 
     resourceBridgeDispatch({
       sessionId,
@@ -73,7 +87,24 @@ export function ResourceIframe({ ui, sessionId }: { ui: UiMeta; sessionId: strin
       },
       "*",
     )
+    tapBridgeEvent({
+      side: "host",
+      direction: "host-to-iframe",
+      action: "theme",
+      payload: { theme: themeValue },
+      iframeKey: iframeKeyRef.current,
+      iframeLabel,
+    })
   })
+
+  useEffect(() => {
+    const key = iframeKeyRef.current
+    return registerBridgeIframe({
+      key,
+      label: iframeLabel,
+      getContentWindow: () => iframeRef.current?.contentWindow ?? null,
+    })
+  }, [iframeLabel])
 
   useEffect(() => {
     postTheme(effectiveTheme)
