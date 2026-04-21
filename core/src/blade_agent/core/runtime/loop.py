@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import time
+from dataclasses import replace
 from typing import Any, Callable
 
 from ..events import EventHandler, emit
@@ -730,7 +731,7 @@ async def agent_loop(
                             tool_result = await call_tool(
                                 resolved_tool_name,
                                 exec_arguments,
-                                context=context,
+                                context=replace(context, tool_call_id=tool_call_id),
                             )
                         except Exception as exc:
                             tool_result = _error_result(str(exc))
@@ -752,6 +753,7 @@ async def agent_loop(
                                     output=post_result.tool_result,
                                     is_error=tool_result.is_error,
                                     metadata=tool_result.metadata,
+                                    pause=tool_result.pause,
                                 )
                         if tracing_provider is not None and trace_chat_run_id:
                             try:
@@ -803,6 +805,14 @@ async def agent_loop(
                         loop_name=context.loop_name,
                         tool_call_id=tool_call_id,
                         function={"name": resolved_tool_name or llm_tool_name},
+                    )
+                if tool_result.pause is not None and not tool_result.is_error:
+                    final_output = last_output
+                    return AgentLoopResult(
+                        output=last_output,
+                        turns_used=turns_used,
+                        pause_tool=dict(tool_result.pause),
+                        finish_reason="paused",
                     )
 
                 if (

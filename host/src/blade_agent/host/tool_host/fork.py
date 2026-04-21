@@ -21,6 +21,9 @@ class ForkRequest:
     tool_registry: ToolRegistry | None
     plan_progress_tracker: Any | None = None
     max_turns: int = 100
+    parent_tool_call_id: str | None = None
+    include_providers: frozenset[str] | None = None
+    exclude_tools: frozenset[str] = frozenset()
 
 
 SpawnAgentFn = Callable[[ForkRequest], Awaitable[ToolResult] | ToolResult | str]
@@ -92,6 +95,13 @@ class ForkToolProvider:
             return ToolResult(output="description 参数必填", is_error=True)
         if not prompt:
             return ToolResult(output="prompt 参数必填", is_error=True)
+        source_registry = context.tool_registry or self._tool_registry
+        scope_include: frozenset[str] | None = None
+        scope_exclude = frozenset()
+        if source_registry is not None:
+            include, exclude = self._child_registry_scope(source_registry)
+            scope_include = frozenset(include) if include is not None else None
+            scope_exclude = frozenset(exclude)
 
         request = ForkRequest(
             description=description,
@@ -105,6 +115,9 @@ class ForkToolProvider:
                 else None
             ),
             max_turns=context.max_turns if context.max_turns is not None else 100,
+            parent_tool_call_id=context.tool_call_id,
+            include_providers=scope_include,
+            exclude_tools=scope_exclude,
         )
         result = self._spawn_agent(request)
         if inspect.isawaitable(result):
@@ -117,6 +130,16 @@ class ForkToolProvider:
         source_registry = context.tool_registry or self._tool_registry
         if source_registry is None:
             return None
+        include, exclude = self._child_registry_scope(source_registry)
+        return source_registry.subset(
+            include_providers=include,
+            exclude_tools=exclude,
+        )
+
+    def _child_registry_scope(
+        self,
+        source_registry: ToolRegistry,
+    ) -> tuple[set[str] | None, set[str]]:
         include = (
             set(source_registry.provider_names())
             if self._include_providers is None
@@ -129,7 +152,4 @@ class ForkToolProvider:
             for runtime_name in source_registry.list_runtime_names()
             if runtime_name.startswith(f"{self.name}:")
         )
-        return source_registry.subset(
-            include_providers=include,
-            exclude_tools=exclude,
-        )
+        return include, exclude

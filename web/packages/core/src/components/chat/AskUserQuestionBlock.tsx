@@ -13,8 +13,14 @@ interface QuestionItem {
   multiSelect?: boolean
 }
 
+interface SourceLoopInfo {
+  loop_name: string
+  description: string
+}
+
 interface AskUserQuestionData {
   questions: QuestionItem[]
+  source_loop?: SourceLoopInfo | null
 }
 
 export type AskUserAnswerData = {
@@ -164,6 +170,11 @@ export function AskUserQuestionBlock({
 
   return (
     <div className="ml-4 max-w-lg space-y-5 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 text-sm">
+      {data.source_loop?.description && (
+        <div className="rounded-lg bg-[hsl(var(--muted)/0.35)] px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">
+          子智能体「{data.source_loop.description}」在等待你的回答
+        </div>
+      )}
       {data.questions.map((q, qIdx) => (
         <QuestionCard
           key={q.question}

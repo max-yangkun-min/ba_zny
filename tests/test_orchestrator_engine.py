@@ -151,6 +151,7 @@ async def test_spawn_fork_agent_uses_request_max_turns_and_propagates_finish_rea
     tmp_path: Path,
 ) -> None:
     captured: dict[str, Any] = {}
+    child_entries: list[tuple[str, dict[str, Any]]] = []
 
     async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
         captured.update(kwargs)
@@ -203,12 +204,16 @@ async def test_spawn_fork_agent_uses_request_max_turns_and_propagates_finish_rea
         prompt_builder=prompt_builder,
         llm=_StubLLM(),
         event_handler=None,
+        on_entry=lambda loop_name, entry: child_entries.append((loop_name, entry)),
     )
 
     assert captured["max_turns"] == 9
     assert captured["context"].max_turns == 9
+    assert captured["pause_on_tools"] == {"builtin:AskUserQuestion"}
+    assert captured["on_entry"] is not None
     assert result.output == "child summary"
     assert result.metadata == {"finish_reason": "max_turns"}
+    assert child_entries == []
 
 
 @pytest.mark.asyncio

@@ -839,6 +839,11 @@ async def test_chat_orchestrator_emits_pause_tool_name_on_chat_end(
         "status": "paused",
         "duration_ms": handler.events[-1].payload["duration_ms"],
         "pause_tool": "AskUserQuestion",
+        "pause_tool_data": {
+            "name": "AskUserQuestion",
+            "arguments": {"questions": [{"question": "继续吗？"}]},
+            "tool_call_id": "call-1",
+        },
     }
 
 
