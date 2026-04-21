@@ -135,3 +135,50 @@ def test_rename_step_dirs_no_clobber_on_repeated_rerun(tmp_path: Path) -> None:
     )
     # Both renames must have landed; second one gets _1 suffix
     assert len(deprecated) == 2
+
+
+def test_plan_apply_and_rollback_restores_history_and_dirs(tmp_path: Path) -> None:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "step3_demo").mkdir()
+
+    class FakeStore:
+        def __init__(self) -> None:
+            self.marked: list[str] = []
+
+        def mark_deprecated(self, entry_ids, reason):
+            self.marked.extend(str(item) for item in entry_ids)
+            return list(entry_ids)
+
+        def restore_deprecated(self, entry_ids, reason):
+            for item in entry_ids:
+                if item in self.marked:
+                    self.marked.remove(item)
+            return list(entry_ids)
+
+    store = FakeStore()
+    session_manager = SimpleNamespace(
+        history_store=lambda sid: store,
+        user_workspace=lambda sid: workspace,
+    )
+    service = _make_service(session_manager)
+
+    txn = service.plan(
+        session_id="s1",
+        from_step=3,
+        quotes=[],
+        user_text="如果目标换成 B 呢？",
+        deprecate_entry_ids=["e1", "e2"],
+    )
+    txn.apply()
+
+    assert store.marked == ["e1", "e2"]
+    assert not (workspace / "step3_demo").exists()
+    deprecated_dir = next(workspace.iterdir())
+    assert ".deprecated_" in deprecated_dir.name
+
+    rolled_back = txn.rollback()
+
+    assert rolled_back is True
+    assert store.marked == []
+    assert (workspace / "step3_demo").is_dir()

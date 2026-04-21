@@ -47,8 +47,14 @@ class HistoryStore(Protocol):
         """
         ...
 
-    def deprecated_ids(self) -> frozenset[str]:
-        """Return the set of entry ids currently flagged as deprecated."""
+    def deprecated_ids(self, *, branch_tip: str | None = None) -> frozenset[str]:
+        """Return the set of entry ids currently flagged as deprecated.
+
+        When `branch_tip` is provided, only `mark_deprecated` events reachable
+        from that tip contribute to the returned set (branch-scoped view).
+        Without it, implementations should return the global accumulated set
+        for backward compatibility with legacy callers.
+        """
         ...
 
     @property

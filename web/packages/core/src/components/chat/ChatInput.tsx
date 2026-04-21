@@ -494,17 +494,18 @@ export function ChatInput({
   // previous session's text — which then gets posted into the wrong session on
   // next send, since `send` resolves against the new active session id.
   const externalDraftValue = externalDraft?.value
+  const inputRef = useRef(input)
+  inputRef.current = input
   useEffect(() => {
     if (externalDraftValue == null) return
-    setInputInternal((current) => {
-      if (current === externalDraftValue) return current
-      // Editor ref is available only after `useEditor` has initialized; the
-      // effect runs again on later changes, so a stale null is fine here.
-      if (editorRef.current) {
-        replaceEditorText(editorRef.current, externalDraftValue)
-      }
-      return externalDraftValue
-    })
+    // inputRef 读当前 internal 值；updater callback 里做 diff 是 render-phase
+    // 副作用，React 19 的 useEffectEvent 检查会把之后同步触发的 editor.onUpdate
+    // 判为 "被 render 调用"，这里改成 effect 体内直接 diff + 写。
+    if (inputRef.current === externalDraftValue) return
+    if (editorRef.current) {
+      replaceEditorText(editorRef.current, externalDraftValue)
+    }
+    setInputInternal(externalDraftValue)
   }, [externalDraftValue])
 
   const [composerAttachments, setComposerAttachmentsInternal] = useState<ComposerAttachment[]>(
@@ -531,12 +532,12 @@ export function ChatInput({
   // to clear the previous session's attachments and the migrate path never
   // actually goes through an empty intermediate.
   const externalAttachmentsValue = externalAttachments?.value
+  const composerAttachmentsRef = useRef(composerAttachments)
+  composerAttachmentsRef.current = composerAttachments
   useEffect(() => {
     if (externalAttachmentsValue == null) return
-    setComposerAttachmentsInternal((current) => {
-      if (current === externalAttachmentsValue) return current
-      return externalAttachmentsValue
-    })
+    if (composerAttachmentsRef.current === externalAttachmentsValue) return
+    setComposerAttachmentsInternal(externalAttachmentsValue)
   }, [externalAttachmentsValue])
   const [dragging, setDragging] = useState(false)
   const [isEditorFocused, setIsEditorFocused] = useState(false)

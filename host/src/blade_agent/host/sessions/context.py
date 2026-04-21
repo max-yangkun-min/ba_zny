@@ -32,22 +32,31 @@ class ContextBuilder:
     ) -> list[dict[str, Any]]:
         return self._entries_to_messages(
             self.build_llm_context_entries(branch_tip=branch_tip),
-            deprecated_ids=self._deprecated_ids(),
+            # 按 branch_tip 过滤 deprecated：rewind 到 what-if rerun 之前的
+            # checkpoint 时，rerun 当时的 mark_deprecated 事件不在新分支祖先
+            # 链里，不应用其 ids —— 让 LLM 看到用户刻意回到的原始时间线。
+            deprecated_ids=self._deprecated_ids(branch_tip=branch_tip),
         )
 
-    def _deprecated_ids(self) -> frozenset[str]:
+    def _deprecated_ids(self, *, branch_tip: str | None = None) -> frozenset[str]:
         """Read deprecated set via the optional HistoryStore.deprecated_ids() hook.
 
         Older store implementations without the method are treated as having no
-        deprecated entries.
+        deprecated entries. Stores that don't yet accept `branch_tip` fall back
+        to the global set (legacy behavior preserved).
         """
         hook = getattr(self._store, "deprecated_ids", None)
-        if callable(hook):
+        if not callable(hook):
+            return frozenset()
+        try:
+            result = hook(branch_tip=branch_tip)
+        except TypeError:
+            # Legacy signature without branch_tip — call without kwarg.
             result = hook()
-            if isinstance(result, frozenset):
-                return result
-            if isinstance(result, (set, list, tuple)):
-                return frozenset(x for x in result if isinstance(x, str))
+        if isinstance(result, frozenset):
+            return result
+        if isinstance(result, (set, list, tuple)):
+            return frozenset(x for x in result if isinstance(x, str))
         return frozenset()
 
     def build_llm_context_entries(

@@ -71,7 +71,7 @@ def _session_to_dict(
         "template_id": session.template_id,
         "shared": session.shared,
         # v2：列表视图里轻量字段就够了，snapshot 只在 session detail 里附加
-        "primary_skill_id": session.primary_skill_id,
+        "primary_skill_id": getattr(session, "primary_skill_id", None),
     }
     if viewer_user_id is not None:
         d["viewer_role"] = "owner" if is_owner else "viewer"

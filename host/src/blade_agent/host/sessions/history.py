@@ -290,7 +290,7 @@ class JsonlHistoryStore(HistoryStore):
         if self._session_root.exists():
             shutil.rmtree(self._session_root)
 
-    def mark_deprecated(self, entry_ids: Sequence[str], reason: str) -> None:
+    def mark_deprecated(self, entry_ids: Sequence[str], reason: str) -> list[str]:
         """Append a `mark_deprecated` event; callers pre-filter to valid ids.
 
         The event records only ids we actually recognize (and haven't been
@@ -303,7 +303,7 @@ class JsonlHistoryStore(HistoryStore):
             if isinstance(eid, str) and eid in self._by_id and eid not in self._deprecated_ids
         ]
         if not new_ids:
-            return
+            return []
         event = {
             "kind": "mark_deprecated",
             "entry_ids": new_ids,
@@ -311,12 +311,67 @@ class JsonlHistoryStore(HistoryStore):
         }
         normalized = self._normalize_entry(event)
         self._persist_raw(normalized)
-        # Apply locally; _apply_loaded_entry would also do this but we skip a
-        # reload round-trip by mutating directly.
-        self._deprecated_ids.update(new_ids)
+        # 走 _apply_loaded_entry 统一路径：除了更新 _deprecated_ids，还会把
+        # 这条事件塞进 _by_id、推进 _active_branch，使后续消息的 parent_id
+        # 链到 mark 事件上，deprecated_ids(branch_tip=...) 才能通过反向追溯
+        # 判断 mark 是否作用于当前分支。
+        self._apply_loaded_entry(normalized)
+        return new_ids
 
-    def deprecated_ids(self) -> frozenset[str]:
-        return frozenset(self._deprecated_ids)
+    def restore_deprecated(self, entry_ids: Sequence[str], reason: str) -> list[str]:
+        """Append a `restore_deprecated` event to undo a previous mark."""
+        restored_ids = [
+            eid
+            for eid in entry_ids
+            if isinstance(eid, str) and eid in self._deprecated_ids
+        ]
+        if not restored_ids:
+            return []
+        event = {
+            "kind": "restore_deprecated",
+            "entry_ids": restored_ids,
+            "reason": str(reason),
+        }
+        normalized = self._normalize_entry(event)
+        self._persist_raw(normalized)
+        self._apply_loaded_entry(normalized)
+        return restored_ids
+
+    def deprecated_ids(self, *, branch_tip: str | None = None) -> frozenset[str]:
+        """返回"在指定分支上生效"的 deprecated id 集合。
+
+        不传 branch_tip 时返回全局累积集（保留旧行为，供历史查询/诊断用）。
+        传 branch_tip 时从 tip 反向走 parent_id 链，仅应用链上那些
+        `kind="mark_deprecated"` / `kind="restore_deprecated"` 事件的净效果
+        —— 这样 rewind 到 what-if rerun 之前的 checkpoint 后，rerun 当时
+        append 的作废/恢复事件不在新分支的祖先链里，其效果不会被应用。
+        """
+        if branch_tip is None:
+            return frozenset(self._deprecated_ids)
+        collected: set[str] = set()
+        restored: set[str] = set()
+        visited: set[str] = set()
+        current: str | None = branch_tip
+        while current and current not in visited:
+            visited.add(current)
+            entry = self._by_id.get(current)
+            if entry is None:
+                break
+            if entry.get("kind") == "restore_deprecated":
+                ids = entry.get("entry_ids")
+                if isinstance(ids, list):
+                    for item in ids:
+                        if isinstance(item, str):
+                            restored.add(item)
+            elif entry.get("kind") == "mark_deprecated":
+                ids = entry.get("entry_ids")
+                if isinstance(ids, list):
+                    for item in ids:
+                        if isinstance(item, str) and item not in restored:
+                            collected.add(item)
+            parent_id = entry.get("parent_id")
+            current = parent_id if isinstance(parent_id, str) else None
+        return frozenset(collected)
 
     def resolve_message_content(self, message: dict[str, Any]) -> dict[str, Any]:
         return self._maybe_internalize_message(message)
@@ -328,11 +383,16 @@ class JsonlHistoryStore(HistoryStore):
         branch_tip: str | None = None,
     ) -> dict[str, Any]:
         kind = str(raw.get("kind", "message"))
-        if kind in {"session_header", "rewind_marker", "mark_deprecated"}:
+        if kind in {"session_header", "rewind_marker"}:
             raw.setdefault("timestamp", _now_iso())
             if kind == "session_header" and raw.get("id") is None:
                 raw["id"] = _generate_id(set(self._by_id))
             return raw
+        # mark/restore_deprecated 需要 id + parent_id 才能参与 branch chain：
+        # deprecated_ids(branch_tip=...) 靠从 tip 反向走 parent_id 来判断
+        # 这条事件是否在分支祖先链里；如果不在链上（例如用户 rewind 到
+        # rerun 之前的 checkpoint），其效果不应被应用。
+        # 下方通用 id/parent_id 分支会统一处理。
 
         entry_id = raw.get("id")
         if not isinstance(entry_id, str) or not entry_id:
@@ -371,6 +431,29 @@ class JsonlHistoryStore(HistoryStore):
                 for item in ids:
                     if isinstance(item, str):
                         self._deprecated_ids.add(item)
+            # 作为 branch-chain 上的一条 entry 持久化，且推进 _active_branch ——
+            # 这样下一条消息的 parent_id 会指向本条 mark_deprecated，从后续
+            # tip 用 branch_tip 反向追溯时能经过这条 mark 事件，按分支作用
+            # 范围判断 deprecated_ids 的归属。
+            # checkpoint 列表在 USER_MESSAGE/TOOL_CALL granularity 下会用
+            # `_is_checkpoint` 把它过滤掉，不会被当作可 rewind 的位置。
+            entry_id = raw.get("id")
+            if isinstance(entry_id, str):
+                self._by_id[entry_id] = raw
+                self._ordered_ids.append(entry_id)
+                self._active_branch = entry_id
+            return
+        if kind == "restore_deprecated":
+            ids = raw.get("entry_ids")
+            if isinstance(ids, list):
+                for item in ids:
+                    if isinstance(item, str):
+                        self._deprecated_ids.discard(item)
+            entry_id = raw.get("id")
+            if isinstance(entry_id, str):
+                self._by_id[entry_id] = raw
+                self._ordered_ids.append(entry_id)
+                self._active_branch = entry_id
             return
         entry_id = raw.get("id")
         if not isinstance(entry_id, str):

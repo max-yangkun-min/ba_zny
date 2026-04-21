@@ -44,7 +44,10 @@ export function AttachmentPreviewDialog({ open, onOpenChange, filename, url, mod
     queryKey: ["attachment-preview", url, mode],
     queryFn: async ({ signal }) => {
       if (!url) return null
-      const res = await fetch(url, { signal })
+      const res = await fetch(url, {
+        signal,
+        credentials: "include",
+      })
       if (!res.ok) {
         const body = await res.text().catch(() => "")
         throw new Error(`加载失败（HTTP ${res.status}）${body ? `：${body.slice(0, 200)}` : ""}`)

@@ -27,6 +27,8 @@ import logging
 import re
 import time
 from collections.abc import Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 logger = logging.getLogger(__name__)
@@ -44,6 +46,28 @@ class WhatIfRerunService:
     def __init__(self, *, session_manager: SessionManager) -> None:
         self._session_manager = session_manager
 
+    def plan(
+        self,
+        *,
+        session_id: str,
+        from_step: int,
+        quotes: Sequence[dict[str, Any]],
+        user_text: str,
+        deprecate_entry_ids: Sequence[str],
+    ) -> WhatIfRerunTransaction:
+        """Build a rerun transaction without mutating session state yet."""
+        return WhatIfRerunTransaction(
+            service=self,
+            session_id=session_id,
+            from_step=from_step,
+            deprecate_entry_ids=tuple(
+                entry_id
+                for entry_id in deprecate_entry_ids
+                if isinstance(entry_id, str)
+            ),
+            prompt=self._compose_whatif_prompt(from_step, quotes, user_text),
+        )
+
     def prepare(
         self,
         *,
@@ -53,15 +77,16 @@ class WhatIfRerunService:
         user_text: str,
         deprecate_entry_ids: Sequence[str],
     ) -> str:
-        """Run the three prep steps; return the composed prompt.
-
-        Side effects are committed eagerly (history mark + dir renames) so
-        that by the time the caller invokes the regular chat path, the agent
-        loop sees the "deprecated" state for step[N..END].
-        """
-        self._mark_history_deprecated(session_id, deprecate_entry_ids)
-        self._rename_step_dirs_deprecated(session_id, from_step)
-        return self._compose_whatif_prompt(from_step, quotes, user_text)
+        """Backward-compatible helper: apply immediately and return the prompt."""
+        txn = self.plan(
+            session_id=session_id,
+            from_step=from_step,
+            quotes=quotes,
+            user_text=user_text,
+            deprecate_entry_ids=deprecate_entry_ids,
+        )
+        txn.apply()
+        return txn.prompt
 
     # ------------------------------------------------------------------
     # Step 1: logical deprecation of history entries
@@ -70,7 +95,7 @@ class WhatIfRerunService:
         self,
         session_id: str,
         entry_ids: Sequence[str],
-    ) -> None:
+    ) -> list[str]:
         """Call HistoryStore.mark_deprecated with caller-provided ids.
 
         Ids are not derived on the server side (that'd require reimplementing
@@ -78,15 +103,39 @@ class WhatIfRerunService:
         unknown ids itself, so we pass through as-is.
         """
         if not entry_ids:
-            return
+            return []
         store = self._session_manager.history_store(session_id)
         hook = getattr(store, "mark_deprecated", None)
         if not callable(hook):
             logger.warning(
                 "history store for %s has no mark_deprecated; skipping", session_id
             )
-            return
-        hook(list(entry_ids), "whatif_rerun")
+            return []
+        result = hook(list(entry_ids), "whatif_rerun")
+        if isinstance(result, list):
+            return [item for item in result if isinstance(item, str)]
+        return []
+
+    def _restore_history_deprecated(
+        self,
+        session_id: str,
+        entry_ids: Sequence[str],
+    ) -> list[str]:
+        """Undo a previous mark_deprecated best-effort during rollback."""
+        if not entry_ids:
+            return []
+        store = self._session_manager.history_store(session_id)
+        hook = getattr(store, "restore_deprecated", None)
+        if not callable(hook):
+            logger.warning(
+                "history store for %s has no restore_deprecated; skipping rollback",
+                session_id,
+            )
+            return []
+        result = hook(list(entry_ids), "whatif_rerun_failed")
+        if isinstance(result, list):
+            return [item for item in result if isinstance(item, str)]
+        return []
 
     # ------------------------------------------------------------------
     # Step 2: rename stale artifact directories
@@ -95,7 +144,7 @@ class WhatIfRerunService:
         self,
         session_id: str,
         from_step: int,
-    ) -> None:
+    ) -> list[tuple[Path, Path]]:
         """Rename step{N}_*/ → step{N}_*.deprecated_{ts}/ for N >= from_step.
 
         Non-fatal: logs and continues on any rename failure so a partial
@@ -103,8 +152,9 @@ class WhatIfRerunService:
         """
         workspace = self._session_manager.user_workspace(session_id)
         if not workspace.is_dir():
-            return
+            return []
         ts = int(time.time())
+        renamed: list[tuple[Path, Path]] = []
         for entry in workspace.iterdir():
             if not entry.is_dir():
                 continue
@@ -125,6 +175,7 @@ class WhatIfRerunService:
                 target = entry.with_name(f"{entry.name}.deprecated_{ts}_{suffix}")
             try:
                 entry.rename(target)
+                renamed.append((entry, target))
             except OSError as exc:
                 logger.warning(
                     "failed to rename %s → %s during whatif rerun: %s",
@@ -132,6 +183,28 @@ class WhatIfRerunService:
                     target,
                     exc,
                 )
+        return renamed
+
+    def _restore_step_dirs(
+        self,
+        renamed_dirs: Sequence[tuple[Path, Path]],
+    ) -> bool:
+        """Best-effort rename rollback for directories moved by what-if apply."""
+        restored_any = False
+        for original, deprecated in reversed(renamed_dirs):
+            if original.exists() or not deprecated.exists():
+                continue
+            try:
+                deprecated.rename(original)
+                restored_any = True
+            except OSError as exc:
+                logger.warning(
+                    "failed to restore %s → %s during whatif rollback: %s",
+                    deprecated,
+                    original,
+                    exc,
+                )
+        return restored_any
 
     # ------------------------------------------------------------------
     # Step 3: compose the prompt
@@ -164,3 +237,47 @@ class WhatIfRerunService:
             lines.append("[用户输入]")
             lines.append(user_text)
         return "\n".join(lines)
+
+
+@dataclass(slots=True)
+class WhatIfRerunTransaction:
+    """Deferred what-if mutation set with best-effort rollback."""
+
+    service: WhatIfRerunService
+    session_id: str
+    from_step: int
+    deprecate_entry_ids: tuple[str, ...]
+    prompt: str
+    applied_deprecated_ids: tuple[str, ...] = ()
+    renamed_dirs: list[tuple[Path, Path]] = field(default_factory=list)
+    applied: bool = False
+
+    def apply(self) -> None:
+        if self.applied:
+            return
+        try:
+            self.applied_deprecated_ids = tuple(
+                self.service._mark_history_deprecated(
+                    self.session_id,
+                    self.deprecate_entry_ids,
+                )
+            )
+            self.renamed_dirs = self.service._rename_step_dirs_deprecated(
+                self.session_id,
+                self.from_step,
+            )
+            self.applied = True
+        except Exception:
+            self.rollback()
+            raise
+
+    def rollback(self) -> bool:
+        restored_any = self.service._restore_step_dirs(self.renamed_dirs)
+        restored_ids = self.service._restore_history_deprecated(
+            self.session_id,
+            self.applied_deprecated_ids,
+        )
+        self.renamed_dirs = []
+        self.applied_deprecated_ids = ()
+        self.applied = False
+        return restored_any or bool(restored_ids)

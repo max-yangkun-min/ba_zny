@@ -208,10 +208,9 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         current_mode = engine.get_mode(session_id)
         has_resume_payload = isinstance(askuser_answer, dict) and bool(askuser_answer)
 
-        # R5: 解析 whatif 入参。实际的 prepare（history 作废 + step 目录改名）放到
-        # _run() 的 try 块里最前面执行 —— 如果之后 switch_mode/engine.chat 失败，
-        # 走统一的 except 分支 emit system:error + chat:end(failed)，前端能明确
-        # 看到失败，不会留下"rename 已完成但没新结果"的静默失效态。
+        # R5: 解析 whatif 入参。真正的 history/workspace 变更会延后到 _run()
+        # 内部、且在 switch_mode 成功之后才 apply；如果后续启动失败，再走
+        # rollback，避免留下"旧尾部已被作废/改名，但 rerun 没真正起来"的脏态。
         whatif_prepare: dict[str, Any] | None = None
         if isinstance(whatif, dict):
             try:
@@ -251,22 +250,20 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             pending_title: dict[str, Any] | None = None
             pending_memory: dict[str, Any] | None = None
             nonlocal message
+            whatif_tx = None
             try:
-                # whatif prepare 挪到 try 块里最前面：mark_deprecated + rename 目录
-                # 若失败会被外层 except 捕获，发 system:error + chat:end(failed)，
-                # 前端能明确感知失败 —— 旧做法把 prepare 放 handler 同步段，失败
-                # 后 rename 已 committed 却没启动 rerun，造成静默数据丢失。
                 if whatif_prepare is not None:
                     whatif_service = WhatIfRerunService(
                         session_manager=engine.session_manager,
                     )
-                    composed_prompt = whatif_service.prepare(
+                    whatif_tx = whatif_service.plan(
                         session_id=session_id,
                         from_step=whatif_prepare["from_step"],
                         quotes=whatif_prepare["quotes"],
                         user_text=whatif_prepare["user_text"],
                         deprecate_entry_ids=whatif_prepare["deprecate_ids"],
                     )
+                    composed_prompt = whatif_tx.prompt
                     carry_parts = whatif_prepare["carry_parts"]
                     if carry_parts:
                         message = [
@@ -275,15 +272,17 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                         ]
                     else:
                         message = composed_prompt
-                    # 广播 workspace_changed 让前端 session-file cache 全部 invalidate。
+
+                if mode in {ModeId.PLANNING.value, ModeId.EXECUTING.value} and current_mode != mode:
+                    await engine.switch_mode(session_id, ModeId(mode), event_handler=bridge)
+
+                if whatif_tx is not None:
+                    whatif_tx.apply()
                     await sio.emit(
                         "workspace:files_changed",
                         {"session_id": session_id},
                         room=session_id,
                     )
-
-                if mode in {ModeId.PLANNING.value, ModeId.EXECUTING.value} and current_mode != mode:
-                    await engine.switch_mode(session_id, ModeId(mode), event_handler=bridge)
 
                 socket_session = await sio.get_session(sid)
                 await engine.chat(
@@ -297,6 +296,18 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 pending_memory = engine.take_pending_memory_extraction(session_id)
             except LegacySessionLayoutError:
                 log.warning("legacy session layout rejected for session %s", session_id)
+                if whatif_tx is not None and whatif_tx.applied:
+                    try:
+                        rolled_back = whatif_tx.rollback()
+                    except Exception:
+                        log.exception("whatif rollback failed for session %s", session_id)
+                    else:
+                        if rolled_back:
+                            await sio.emit(
+                                "workspace:files_changed",
+                                {"session_id": session_id},
+                                room=session_id,
+                            )
                 await sio.emit(
                     "chat:error",
                     {
@@ -317,6 +328,18 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                     )
             except Exception as e:
                 log.exception("engine.chat failed for session %s", session_id)
+                if whatif_tx is not None and whatif_tx.applied:
+                    try:
+                        rolled_back = whatif_tx.rollback()
+                    except Exception:
+                        log.exception("whatif rollback failed for session %s", session_id)
+                    else:
+                        if rolled_back:
+                            await sio.emit(
+                                "workspace:files_changed",
+                                {"session_id": session_id},
+                                room=session_id,
+                            )
                 await sio.emit(
                     "system:error",
                     {"message": str(e), "session_id": session_id},
