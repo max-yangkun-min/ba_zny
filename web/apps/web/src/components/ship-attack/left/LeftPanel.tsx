@@ -7,6 +7,7 @@ import { useChatDraftStore } from "../chat-draft-store"
 import { useMessageStepMap } from "../hooks/use-message-step-map"
 import { useSessionSkillMeta } from "../hooks/use-session-skill-meta"
 import { useShipAttackSend } from "../hooks/use-ship-attack-send"
+import { ParallelLaunchButton } from "../parallel/ParallelLaunchButton"
 import { useShipAttackStore } from "../store"
 import { HorizontalStepBar } from "./HorizontalStepBar"
 import { ResultList } from "./ResultList"
@@ -98,8 +99,11 @@ export function LeftPanel({ onEnterFullscreen }: LeftPanelProps = {}) {
 
       {/* Section title */}
       <div className="flex-shrink-0 border-b border-[hsl(var(--border))]">
-        <div className="flex items-center justify-between bg-background px-4 py-3">
-          <h3 className="font-semibold text-sm">对话窗</h3>
+        <div className="flex items-center justify-between gap-2 bg-background px-4 py-3">
+          <div className="flex items-center gap-2">
+            <h3 className="font-semibold text-sm">对话窗</h3>
+            <ParallelLaunchButton />
+          </div>
           {onEnterFullscreen && (
             <button
               type="button"
