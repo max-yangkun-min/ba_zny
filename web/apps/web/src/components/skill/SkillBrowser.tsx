@@ -1,7 +1,8 @@
 import { skillsApi, useSkills } from "@agent/core"
 import { useQuery } from "@tanstack/react-query"
-import { Loader2 } from "lucide-react"
+import { Loader2, Play } from "lucide-react"
 import { useMemo, useState } from "react"
+import { Link } from "wouter"
 
 export function SkillBrowser() {
   const { data: skills, loading: skillsLoading, error: skillsError } = useSkills()
@@ -63,13 +64,27 @@ export function SkillBrowser() {
       <div className="overflow-y-auto px-3 py-3">
         {activeSkill && (
           <div className="space-y-3">
-            <div>
-              <h3 className="text-sm font-semibold text-[hsl(var(--foreground))]">
-                {activeSkill.skill_id}
-              </h3>
-              <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
-                {activeSkill.description || "暂无描述"}
-              </p>
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <h3 className="text-sm font-semibold text-[hsl(var(--foreground))]">
+                  {activeSkill.skill_id}
+                </h3>
+                <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
+                  {activeSkill.description || "暂无描述"}
+                </p>
+              </div>
+              {/* v2：只有声明了 stages 的 skill 才支持 ship-attack 页面；
+                  点击跳到 /ship-attack?skill=xxx，进入后发第一条消息时 lazy
+                  create 一个绑定了这个 skill 的 session */}
+              {(activeSkill.stages?.length ?? 0) > 0 && (
+                <Link
+                  href={`/ship-attack?skill=${encodeURIComponent(activeSkill.skill_id)}`}
+                  className="flex shrink-0 items-center gap-1 rounded-md bg-[hsl(var(--primary))] px-2.5 py-1 text-[11px] text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90"
+                >
+                  <Play size={11} />
+                  <span>在 ship-attack 中新建会话</span>
+                </Link>
+              )}
             </div>
             <div className="flex flex-wrap gap-2 text-[10px] text-[hsl(var(--muted-foreground))]">
               <span className="rounded-full bg-[hsl(var(--accent))] px-2 py-1">

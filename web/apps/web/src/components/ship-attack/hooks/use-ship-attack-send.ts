@@ -120,8 +120,16 @@ export function useShipAttackSend() {
     async (draftText: string) => {
       const existing = useSessionStore.getState().activeSessionId
       if (existing) return existing
-      const intent = draftText.trim() || "新对话"
       const primarySkillId = readPrimarySkillIdFromUrl()
+      // v2：ship-attack 不接受未绑定主 skill 的 session。无 ?skill= 入口参数时
+      // 直接拒绝创建，引导用户从 skill 列表进入。避免"先创建未绑定 session、
+      // 再落入 unsupported banner"的反复观感
+      if (!primarySkillId) {
+        throw new Error(
+          "请从 skill 列表进入 ship-attack（URL 带 ?skill=xxx）；当前会话未绑定作战流程 skill",
+        )
+      }
+      const intent = draftText.trim() || "新对话"
       const created = await createShipAttackSession(intent, primarySkillId)
       useSessionStore.getState().setMode(created, localMode)
       migrateToNewSession(created)
@@ -139,10 +147,15 @@ export function useShipAttackSend() {
       // Prefer the session id ChatInput just uploaded attachments into.
       let targetId = targetSessionIdHint ?? useSessionStore.getState().activeSessionId ?? null
       if (!targetId) {
+        const primarySkillId = readPrimarySkillIdFromUrl()
+        // v2：同 ensureSessionForUpload，未带 ?skill= 时拒绝创建
+        if (!primarySkillId) {
+          alert("请从 skill 列表进入 ship-attack 页面（URL 带 ?skill=xxx）")
+          return
+        }
         setCreating(true)
         try {
           const text = typeof message === "string" ? message : "新对话"
-          const primarySkillId = readPrimarySkillIdFromUrl()
           targetId = await createShipAttackSession(text, primarySkillId)
           useSessionStore.getState().setMode(targetId, localMode)
           migrateToNewSession(targetId)
