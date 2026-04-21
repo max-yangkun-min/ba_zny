@@ -15,6 +15,8 @@ export interface UseTiptapVoiceInputResult {
   status: VoiceInputStatus
   isRecording: boolean
   error: string | null
+  /** 当前音频 RMS 幅度，0..1，仅在 recording 期间有意义，用于驱动波形动画 */
+  level: number
   toggle: () => void
   stop: () => Promise<void>
 }
@@ -116,6 +118,7 @@ export function useTiptapVoiceInput(
     status: voice.status,
     isRecording,
     error: voice.error,
+    level: voice.level,
     toggle,
     stop: voice.stop,
   }

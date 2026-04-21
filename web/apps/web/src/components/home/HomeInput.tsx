@@ -6,6 +6,7 @@ import {
   transformSlashCommand,
   useRuntimeFeaturesStore,
   useTiptapVoiceInput,
+  VoiceWaveform,
   type SkillCompletionMenuRef,
   type SkillSuggestionItem,
   useInputHistory,
@@ -436,7 +437,7 @@ export function HomeInput({ onSend, value, onValueChange, isAppDevMode = false, 
     workletUrl: `${viteEnv.BASE_URL ?? "/"}asr/pcm-worklet.js`,
     onError: (message) => toast.error(`语音识别失败: ${message}`),
   })
-  const { isRecording } = voice
+  const { isRecording, level: voiceLevel } = voice
   const handleMicDisabledClick = () =>
     toast.info("语音输入功能未开启，请在后端 .env 配置 ASR_API_KEY")
 
@@ -472,7 +473,13 @@ export function HomeInput({ onSend, value, onValueChange, isAppDevMode = false, 
 
   return (
     <div className="flex w-full flex-col gap-3">
-      <div className="flex w-full flex-col gap-2.5 rounded-[20px] border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-[18px] py-[14px]">
+      <div
+        className={`flex w-full flex-col gap-2.5 rounded-[20px] border bg-[hsl(var(--background))] px-[18px] py-[14px] transition-[box-shadow,border-color] duration-300 ${
+          isRecording
+            ? "border-emerald-400/70! shadow-[0_0_0_3px_rgba(52,211,153,0.18),0_0_24px_rgba(52,211,153,0.28)]"
+            : "border-[hsl(var(--border))]"
+        }`}
+      >
         {attachments.length > 0 && (
           <div className="flex flex-wrap gap-2 border-b border-[hsl(var(--border))] pb-3">
             {attachments.map((attachment) => (
@@ -573,18 +580,20 @@ export function HomeInput({ onSend, value, onValueChange, isAppDevMode = false, 
                 !asrEnabled ? "语音输入未开启" : isRecording ? "停止语音输入" : "开始语音输入"
               }
               title={!asrEnabled ? "语音输入未开启" : isRecording ? "停止语音输入" : "语音输入"}
-              className={`flex h-[34px] w-[34px] items-center justify-center rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+              className={`flex items-center justify-center rounded-full border transition-[width,height,border-color,background-color,color,box-shadow] duration-300 disabled:cursor-not-allowed disabled:opacity-50 ${
                 !asrEnabled
-                  ? "border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))]/50 hover:text-[hsl(var(--muted-foreground))]"
+                  ? "h-[34px] w-[34px] border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))]/50 hover:text-[hsl(var(--muted-foreground))]"
                   : isRecording
-                    ? "animate-pulse border-red-500/60 bg-red-500/15 text-red-500"
-                    : "border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))]"
+                    ? "h-11 w-11 border-emerald-400/80! bg-emerald-400/15 text-emerald-400 shadow-[0_0_0_3px_rgba(52,211,153,0.2),0_0_16px_rgba(52,211,153,0.35)]"
+                    : "h-[34px] w-[34px] border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))]"
               }`}
             >
-              {asrEnabled ? (
-                <Mic size={16} aria-hidden="true" />
-              ) : (
+              {!asrEnabled ? (
                 <MicOff size={16} aria-hidden="true" />
+              ) : isRecording ? (
+                <VoiceWaveform level={voiceLevel} size={22} />
+              ) : (
+                <Mic size={16} aria-hidden="true" />
               )}
             </button>
             <button

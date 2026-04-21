@@ -27,6 +27,7 @@ import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "rea
 import { createRoot } from "react-dom/client"
 import { toast } from "sonner"
 import { useTiptapVoiceInput } from "../../asr/use-tiptap-voice-input"
+import { VoiceWaveform } from "../../asr/VoiceWaveform"
 import { useRuntimeFeaturesStore } from "../../stores/runtime-features-store"
 import { getAuthedUrl } from "../../api/client"
 import { uploadFiles } from "../../api/sessions"
@@ -910,7 +911,7 @@ export function ChatInput({
     workletUrl: `${viteEnv.BASE_URL ?? "/"}asr/pcm-worklet.js`,
     onError: (message) => toast.error(`语音识别失败: ${message}`),
   })
-  const { isRecording } = voice
+  const { isRecording, level: voiceLevel } = voice
   const handleMicDisabledClick = () =>
     toast.info("语音输入功能未开启，请在后端 .env 配置 ASR_API_KEY")
 
@@ -1092,18 +1093,20 @@ export function ChatInput({
           }}
         >
           <div
-            className={`overflow-hidden rounded-2xl border bg-[hsl(var(--card))] transition-colors ${
-              dragging
-                ? isPlanning
-                  ? "border-amber-400/60"
-                  : "border-[hsl(var(--primary)/0.6)]"
-                : isEditorFocused
+            className={`overflow-hidden rounded-2xl border bg-[hsl(var(--card))] transition-[box-shadow,border-color] duration-300 ${
+              isRecording
+                ? "border-emerald-400/70! shadow-[0_0_0_3px_rgba(52,211,153,0.18),0_0_24px_rgba(52,211,153,0.28)]"
+                : dragging
                   ? isPlanning
                     ? "border-amber-400/60"
                     : "border-[hsl(var(--primary)/0.6)]"
-                  : isPlanning
-                    ? "border-amber-400/30"
-                    : "border-[hsl(var(--border))]"
+                  : isEditorFocused
+                    ? isPlanning
+                      ? "border-amber-400/60"
+                      : "border-[hsl(var(--primary)/0.6)]"
+                    : isPlanning
+                      ? "border-amber-400/30"
+                      : "border-[hsl(var(--border))]"
             }`}
           >
             {composerAttachments.length > 0 && (
@@ -1250,15 +1253,21 @@ export function ChatInput({
                   title={
                     !asrEnabled ? "语音输入未开启" : isRecording ? "停止语音输入" : "语音输入"
                   }
-                  className={`flex h-7 w-7 items-center justify-center rounded-lg border transition-colors disabled:opacity-40 ${
+                  className={`flex items-center justify-center rounded-lg border transition-[width,height,border-color,background-color,color,box-shadow] duration-300 disabled:opacity-40 ${
                     !asrEnabled
-                      ? "border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))]/50 hover:text-[hsl(var(--muted-foreground))]"
+                      ? "h-7 w-7 border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))]/50 hover:text-[hsl(var(--muted-foreground))]"
                       : isRecording
-                        ? "animate-pulse border-red-500/60 bg-red-500/15 text-red-500"
-                        : "border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))]"
+                        ? "h-9 w-9 border-emerald-400/80! bg-emerald-400/15 text-emerald-400 shadow-[0_0_0_2px_rgba(52,211,153,0.2),0_0_12px_rgba(52,211,153,0.35)]"
+                        : "h-7 w-7 border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))]"
                   }`}
                 >
-                  {asrEnabled ? <Mic size={13} /> : <MicOff size={13} />}
+                  {!asrEnabled ? (
+                    <MicOff size={13} />
+                  ) : isRecording ? (
+                    <VoiceWaveform level={voiceLevel} size={18} />
+                  ) : (
+                    <Mic size={13} />
+                  )}
                 </button>
                 {isStreaming ? (
                   <button

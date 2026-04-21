@@ -16,8 +16,9 @@ class PCMProcessor extends AudioWorkletProcessor {
 
   flush() {
     if (this.buffer.length === 0) return
+    const level = this.rms(this.buffer)
     const pcm = this.floatToInt16(this.buffer)
-    this.port.postMessage(pcm.buffer, [pcm.buffer])
+    this.port.postMessage({ type: "audio", pcm: pcm.buffer, level }, [pcm.buffer])
     this.buffer = new Float32Array(0)
   }
 
@@ -28,6 +29,15 @@ class PCMProcessor extends AudioWorkletProcessor {
       pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff
     }
     return pcm
+  }
+
+  rms(samples) {
+    if (samples.length === 0) return 0
+    let sum = 0
+    for (let i = 0; i < samples.length; i += 1) {
+      sum += samples[i] * samples[i]
+    }
+    return Math.sqrt(sum / samples.length)
   }
 
   process(inputs) {
@@ -43,8 +53,9 @@ class PCMProcessor extends AudioWorkletProcessor {
 
     while (this.buffer.length >= this.targetSamples) {
       const chunk = this.buffer.slice(0, this.targetSamples)
+      const level = this.rms(chunk)
       const pcm = this.floatToInt16(chunk)
-      this.port.postMessage(pcm.buffer, [pcm.buffer])
+      this.port.postMessage({ type: "audio", pcm: pcm.buffer, level }, [pcm.buffer])
       this.buffer = this.buffer.slice(this.targetSamples)
     }
 
