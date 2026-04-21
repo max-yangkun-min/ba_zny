@@ -12,9 +12,29 @@ from pathlib import Path
 from urllib.parse import quote
 
 import httpx
-import yaml
 
 from ..llm.config import get_ssl_verify
+# Re-exported (see `tests/test_skill_registry_stages.py`, `skills/__init__.py`
+# and `_engine_skills.py` — they still import these privates from `registry`).
+from ._types import ParallelMode, StageSpec, StepSpec  # noqa: F401
+from .frontmatter import (
+    extract_parallel_modes as _extract_parallel_modes,  # noqa: F401
+)
+from .frontmatter import (
+    extract_skill_attrs_from_content as _extract_skill_attrs_from_content,
+)
+from .frontmatter import (
+    extract_skill_meta_from_content as _extract_skill_meta_from_content,  # noqa: F401
+)
+from .frontmatter import (
+    extract_stages as _extract_stages,  # noqa: F401
+)
+from .frontmatter import (
+    parse_frontmatter as _parse_frontmatter,  # noqa: F401
+)
+from .frontmatter import (
+    warn_unknown_stage_steps as _warn_unknown_stage_steps,
+)
 from .info import read_skill_id
 from .registry_url import normalized_registry_url, registry_enabled
 
@@ -86,6 +106,8 @@ class SkillMeta:
     _parsed_name: str = ""
     source_root: Path | None = None
     source_dir: Path | None = None
+    stages: tuple[StageSpec, ...] = ()
+    parallel_modes: tuple[ParallelMode, ...] = ()
 
     def aliases(self) -> tuple[str, ...]:
         seen: set[str] = set()
@@ -106,49 +128,6 @@ class SkillPathConflictError(ValueError):
         self.existing_dir = existing_dir
         self.new_dir = new_dir
         super().__init__(f"skill alias conflict '{alias}': {existing_dir} <-> {new_dir}")
-
-
-def _parse_frontmatter(text: str) -> dict[str, str]:
-    try:
-        data = yaml.safe_load(text) or {}
-    except Exception:
-        return {}
-    if not isinstance(data, dict):
-        return {}
-
-    result: dict[str, str] = {}
-    for key, value in data.items():
-        if key == "sandbox" and isinstance(value, dict):
-            sandbox_type = value.get("type")
-            if sandbox_type is not None:
-                result["sandbox.type"] = str(sandbox_type)
-            continue
-        if value is not None:
-            result[str(key)] = str(value)
-    return result
-
-
-def _extract_skill_attrs_from_content(
-    content: str,
-    fallback_name: str = "",
-) -> tuple[str, str, str, str]:
-    fm_match = re.match(r"^---\n(.*?)\n---\n", content, re.DOTALL)
-    if not fm_match:
-        return fallback_name, "", "default", ""
-    frontmatter = _parse_frontmatter(fm_match.group(1))
-    name = str(frontmatter.get("name", fallback_name)).strip()
-    description = str(frontmatter.get("description", "")).strip()
-    sandbox_type = (
-        str(frontmatter.get("sandbox.type", frontmatter.get("sandbox_type", "default"))).strip()
-        or "default"
-    )
-    agent = str(frontmatter.get("agent", "")).strip()
-    return name, description, sandbox_type, agent
-
-
-def _extract_skill_meta_from_content(content: str, fallback_name: str = "") -> tuple[str, str]:
-    name, description, _, _ = _extract_skill_attrs_from_content(content, fallback_name)
-    return name, description
 
 
 def _extract_message_text(message: object) -> str:
@@ -275,15 +254,19 @@ class SkillRegistry:
                 dir_name = md_file.parent.name
             content = md_file.read_text(encoding="utf-8")
             if md_file.name not in {"SKILL.md", "COMMAND.md"}:
-                parsed_name, description, sandbox_type, agent = _extract_skill_attrs_from_content(content)
+                parsed_name, description, sandbox_type, agent, stages, parallel_modes = (
+                    _extract_skill_attrs_from_content(content)
+                )
                 if not parsed_name:
                     continue
             else:
-                parsed_name, description, sandbox_type, agent = _extract_skill_attrs_from_content(
-                    content,
-                    dir_name,
+                parsed_name, description, sandbox_type, agent, stages, parallel_modes = (
+                    _extract_skill_attrs_from_content(content, dir_name)
                 )
             skill_id = disk_to_canonical(dir_name)
+            source_dir = (root / dir_name).resolve()
+            if stages:
+                _warn_unknown_stage_steps(source_dir, stages)
             meta = SkillMeta(
                 skill_id=skill_id,
                 display_name=parsed_name if parsed_name and parsed_name != skill_id else "",
@@ -294,7 +277,9 @@ class SkillRegistry:
                 agent=agent,
                 _parsed_name=parsed_name or "",
                 source_root=root,
-                source_dir=(root / dir_name).resolve(),
+                source_dir=source_dir,
+                stages=stages,
+                parallel_modes=parallel_modes,
             )
             for alias in (
                 skill_id,
@@ -573,9 +558,11 @@ class SkillRegistry:
             if md_path is None:
                 continue
             content = md_path.read_text(encoding="utf-8")
-            name, description, sandbox_type, agent = _extract_skill_attrs_from_content(
-                content,
-                fallback_name=disk_to_canonical(dir_path.name),
+            name, description, sandbox_type, agent, stages, parallel_modes = (
+                _extract_skill_attrs_from_content(
+                    content,
+                    fallback_name=disk_to_canonical(dir_path.name),
+                )
             )
             skill_id = read_skill_id(dir_path) or disk_to_canonical(dir_path.name)
             skills.append(
@@ -590,6 +577,8 @@ class SkillRegistry:
                     _parsed_name=name or "",
                     source_root=skills_dir.resolve(),
                     source_dir=dir_path.resolve(),
+                    stages=stages,
+                    parallel_modes=parallel_modes,
                 )
             )
         return skills
@@ -765,9 +754,8 @@ class SkillRegistry:
 
             final_md = canonical_dir / md_path.name
             content = final_md.read_text(encoding="utf-8")
-            parsed_name, description, sandbox_type, agent = _extract_skill_attrs_from_content(
-                content,
-                skill_name,
+            parsed_name, description, sandbox_type, agent, stages, parallel_modes = (
+                _extract_skill_attrs_from_content(content, skill_name)
             )
             return SkillMeta(
                 skill_id=disk_to_canonical(flat_name),
@@ -785,6 +773,8 @@ class SkillRegistry:
                 _parsed_name=parsed_name or "",
                 source_root=target_dir,
                 source_dir=canonical_dir,
+                stages=stages,
+                parallel_modes=parallel_modes,
             )
         except Exception as exc:
             logger.warning("Failed to download skill '%s': %s", skill_name, exc)
@@ -798,9 +788,8 @@ class SkillRegistry:
                 dest_md = dest_skill_dir / md_name
                 if dest_md.exists():
                     content = dest_md.read_text(encoding="utf-8")
-                    parsed_name, description, sandbox_type, agent = _extract_skill_attrs_from_content(
-                        content,
-                        skill_name,
+                    parsed_name, description, sandbox_type, agent, stages, parallel_modes = (
+                        _extract_skill_attrs_from_content(content, skill_name)
                     )
                     resolved_skill_id = read_skill_id(dest_skill_dir) or disk_to_canonical(
                         candidate_dir_name
@@ -820,6 +809,8 @@ class SkillRegistry:
                         _parsed_name=parsed_name or "",
                         source_root=dest_dir.resolve(),
                         source_dir=dest_skill_dir.resolve(),
+                        stages=stages,
+                        parallel_modes=parallel_modes,
                     )
 
         if self.has(skill_name):
@@ -840,6 +831,11 @@ class SkillRegistry:
                     _parsed_name=meta._parsed_name,
                     source_root=dest_dir.resolve(),
                     source_dir=dest_skill_dir.resolve(),
+                    # 透传 frontmatter 声明，否则首次拷贝到 session 的 skill 会丢
+                    # stages/parallel_modes，ensure_primary_skill_ready 写出的
+                    # primary-skill.json 骨架为空，ship-attack v2 页面失效。
+                    stages=meta.stages,
+                    parallel_modes=meta.parallel_modes,
                 )
 
         return self.download_skill(skill_name, dest_dir)

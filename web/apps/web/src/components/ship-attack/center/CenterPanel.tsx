@@ -2,6 +2,7 @@ import { type ChatMessage, getSocket, useChatStore, useSessionStore, useSkills }
 import { PlanVisualization, extractLatestPlanMessages } from "@agent/core/plan"
 import { BrainCircuit, Layers, MessageSquare } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef } from "react"
+import { StageStepBar } from "../stage-bar/StageStepBar"
 import { useShipAttackStore } from "../store"
 import { StageCard } from "./StageCard"
 
@@ -18,6 +19,13 @@ export function CenterPanel() {
           <h3 className="font-semibold text-sm">成果详情</h3>
         </div>
       </div>
+      {/* Stage+step 进度条：仅在执行模式且 skill 声明了 stages 时显示
+          （组件内部已对 stages 做 null-check，未声明时 return null） */}
+      {sessionId && mode === "executing" && (
+        <div className="flex-shrink-0">
+          <StageStepBar />
+        </div>
+      )}
       <div className="min-h-0 flex-1">
         {!sessionId ? (
           <CenteredEmptyState

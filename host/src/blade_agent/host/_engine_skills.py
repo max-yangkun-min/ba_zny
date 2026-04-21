@@ -203,4 +203,20 @@ class EngineSkillMixin:
     def _skill_detail(self, meta: SkillMeta, content: str) -> dict[str, Any]:
         detail = self._skill_summary(meta)
         detail["content"] = content
+        detail["stages"] = [
+            {
+                "id": stage.id,
+                "name": stage.name,
+                "steps": [{"n": step.n, "label": step.label} for step in stage.steps],
+            }
+            for stage in meta.stages
+        ]
+        detail["parallel_modes"] = [
+            {
+                "id": mode.id,
+                "name": mode.name,
+                "prompt_hint": mode.prompt_hint,
+            }
+            for mode in meta.parallel_modes
+        ]
         return detail

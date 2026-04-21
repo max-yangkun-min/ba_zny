@@ -1,20 +1,21 @@
-import {
-  type MessageContent,
-  type RuntimeEvent,
-  useChat,
-  useRuntimeStore,
-  useSessionStore,
-} from "@agent/core"
-import { ChatInput } from "@agent/core/chat"
-import { ChevronDown, ChevronUp, Clock, MessageSquare } from "lucide-react"
+import { deriveDeprecateEntryIds, type MessageContent, type RuntimeEvent, useChat, useRuntimeStore, useSessionStore } from "@agent/core"
+import { ChatInput, type FileComposerAttachment } from "@agent/core/chat"
+import { ChevronDown, ChevronUp, Clock, Maximize2, MessageSquare } from "lucide-react"
 import { useCallback, useState } from "react"
 import { SteppedMessageView } from "../center/SteppedMessageView"
+import { useChatDraftStore } from "../chat-draft-store"
 import { useMessageStepMap } from "../hooks/use-message-step-map"
+import { useSessionSkillMeta } from "../hooks/use-session-skill-meta"
+import { useShipAttackSend } from "../hooks/use-ship-attack-send"
+import { ParallelLaunchButton } from "../parallel/ParallelLaunchButton"
+import { useQuoteDraftStore } from "../quote/quote-store"
+import { QuoteChipList } from "../quote/QuoteChipList"
 import { useShipAttackStore } from "../store"
 import { HorizontalStepBar } from "./HorizontalStepBar"
 import { ResultList } from "./ResultList"
 
 const EMPTY_EVENTS: RuntimeEvent[] = []
+const EMPTY_ATTACHMENTS: FileComposerAttachment[] = []
 const STATUS_LABELS: Record<string, string> = {
   info: "信息",
   running: "运行中",
@@ -22,105 +23,110 @@ const STATUS_LABELS: Record<string, string> = {
   error: "错误",
 }
 
-export function LeftPanel() {
-  const sessionId = useSessionStore((s) => s.activeSessionId)
-  const createSession = useSessionStore((s) => s.createSession)
-  const storeMode = useSessionStore((s) => (sessionId ? (s.modes[sessionId] ?? null) : null))
-  const [localMode, setLocalMode] = useState<"planning" | "executing">("executing")
-  const mode = storeMode ?? localMode
+interface LeftPanelProps {
+  onEnterFullscreen?: () => void
+}
 
-  const toggleMode = useCallback(() => {
-    if (sessionId) {
-      useSessionStore.getState().togglePlanningMode(sessionId)
-    } else {
-      setLocalMode((prev) => (prev === "planning" ? "executing" : "planning"))
-    }
-  }, [sessionId])
+export function LeftPanel({ onEnterFullscreen }: LeftPanelProps = {}) {
+  const {
+    sessionId,
+    draftKey,
+    mode,
+    toggleMode,
+    handleSend,
+    ensureSessionForUpload,
+    isStreaming,
+    stop,
+  } = useShipAttackSend()
+  const effectiveSessionId = sessionId ?? ""
+  const { messages, send } = useChat(effectiveSessionId)
 
   const [resultListCollapsed, setResultListCollapsed] = useState(false)
-  const [creating, setCreating] = useState(false)
-
-  const effectiveSessionId = sessionId ?? ""
-  const { messages, isStreaming, send, stop } = useChat(effectiveSessionId)
 
   const steps = useShipAttackStore((s) => s.steps)
   const stepRanges = useMessageStepMap(messages, steps)
+  // 当主 skill 快照声明了 stages 时，新的中栏 StageStepBar 接管展示，左栏旧条隐藏
+  const { snapshot } = useSessionSkillMeta()
+  const hasStages = (snapshot?.stages?.length ?? 0) > 0
 
   const session = useSessionStore((s) =>
     sessionId ? s.sessions.find((ss) => ss.id === sessionId) : undefined,
   )
-
   const events = useRuntimeStore((s) =>
     sessionId ? (s.events[sessionId] ?? EMPTY_EVENTS) : EMPTY_EVENTS,
   )
   const latestEvent = events[events.length - 1]
 
-  const handleSend = useCallback(
-    async (message: MessageContent, targetSessionIdHint?: string) => {
-      // Prefer the session id ChatInput just uploaded attachments into. Fall back
-      // to the store's activeSessionId (which may have been updated elsewhere),
-      // and only create a brand-new session as a last resort (text-only path
-      // where nothing has been ensured yet).
-      let targetId =
-        targetSessionIdHint ?? useSessionStore.getState().activeSessionId ?? null
-      if (!targetId) {
-        setCreating(true)
-        try {
-          const text = typeof message === "string" ? message : "新对话"
-          targetId = await createSession(text)
-          useSessionStore.getState().setMode(targetId, localMode)
-        } catch (error) {
-          const reason = error instanceof Error ? error.message : String(error)
-          alert(`创建对话失败: ${reason}`)
-          setCreating(false)
-          return
-        } finally {
-          setCreating(false)
-        }
-      }
-      if (targetId === sessionId) {
-        send(message, mode)
-      } else {
-        const { getSocket } = await import("@agent/core")
-        getSocket().send(targetId, message, mode)
-      }
-    },
-    [sessionId, createSession, send, mode, localMode],
+  // Draft/attachments 共享：R3.8 跨三栏 ↔ 全屏一致。
+  // `draftKey` 由 useShipAttackSend 统一管理（避免在 createSession 过程中跳变）。
+  const draftValue = useChatDraftStore((s) => s.drafts[draftKey] ?? "")
+  const attachmentsValue = useChatDraftStore(
+    (s) => s.attachments[draftKey] ?? EMPTY_ATTACHMENTS,
+  )
+  const setDraft = useChatDraftStore((s) => s.setDraft)
+  const setAttachments = useChatDraftStore((s) => s.setAttachments)
+  const setDraftValue = useCallback(
+    (value: string) => setDraft(draftKey, value),
+    [setDraft, draftKey],
+  )
+  const setAttachmentsValue = useCallback(
+    (value: FileComposerAttachment[]) => setAttachments(draftKey, value),
+    [setAttachments, draftKey],
   )
 
-  const ensureSessionForUpload = useCallback(
-    async (draftText: string) => {
-      const existing = useSessionStore.getState().activeSessionId
-      if (existing) return existing
-      const intent = draftText.trim() || "新对话"
-      const created = await createSession(intent)
-      useSessionStore.getState().setMode(created, localMode)
-      return created
+  // R5 whatif wrapper：发送前检查 quote-store 里是否挂了引用 chip，非空就包装
+  // 成 whatif extras 传给 handleSend；同时本地标记 rerunningSteps 以启动视觉态。
+  // 发送后清空 session 的 quote drafts。
+  const markRerunning = useShipAttackStore((s) => s.markRerunning)
+  const handleSendWithWhatif = useCallback(
+    async (message: MessageContent, targetSessionIdHint?: string) => {
+      const sid = targetSessionIdHint ?? sessionId
+      const quotes = sid ? useQuoteDraftStore.getState().drafts[sid] : undefined
+      if (!quotes || quotes.length === 0) {
+        await handleSend(message, targetSessionIdHint)
+        return
+      }
+      const fromStep = Math.min(...quotes.map((q) => q.step_number))
+      const lastStep = steps.length > 0 ? steps[steps.length - 1].stepNumber : fromStep
+      const deprecateEntryIds = deriveDeprecateEntryIds(stepRanges, messages, fromStep)
+      markRerunning(fromStep, lastStep)
+      await handleSend(message, targetSessionIdHint, {
+        from_step: fromStep,
+        quotes: quotes.map((q) => ({ ...q })),
+        deprecate_entry_ids: deprecateEntryIds,
+      })
+      if (sid) useQuoteDraftStore.getState().clear(sid)
     },
-    [createSession, localMode],
+    [handleSend, markRerunning, messages, sessionId, stepRanges, steps],
   )
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Session list — collapsible */}
       <div className="flex-shrink-0 border-b border-[hsl(var(--border))] bg-secondary/30">
-        <div className="flex items-center gap-2 border-b border-[hsl(var(--border))] bg-background px-4 py-3">
-          <h3 className="font-semibold text-sm">成果表</h3>
-          <button
-            type="button"
-            onClick={() => setResultListCollapsed(!resultListCollapsed)}
-            className={
-              "flex h-5 w-5 items-center justify-center rounded-md " +
-              "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] " +
-              "hover:text-[hsl(var(--foreground))]"
-            }
-          >
-            {resultListCollapsed ? (
-              <ChevronDown className="w-3 h-3" />
-            ) : (
-              <ChevronUp className="w-3 h-3" />
-            )}
-          </button>
+        <div className="flex items-center justify-between gap-2 border-b border-[hsl(var(--border))] bg-background px-4 py-3">
+          <div className="flex items-center gap-2">
+            <h3 className="font-semibold text-sm">成果表</h3>
+            <button
+              type="button"
+              onClick={() => setResultListCollapsed(!resultListCollapsed)}
+              className={
+                "flex h-5 w-5 items-center justify-center rounded-md " +
+                "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] " +
+                "hover:text-[hsl(var(--foreground))]"
+              }
+            >
+              {resultListCollapsed ? (
+                <ChevronDown className="w-3 h-3" />
+              ) : (
+                <ChevronUp className="w-3 h-3" />
+              )}
+            </button>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <ParallelLaunchButton variant="single" />
+            <ParallelLaunchButton variant="parallel" />
+          </div>
         </div>
         {!resultListCollapsed && (
           <div className="max-h-[200px] overflow-auto px-4 pb-4 pt-2">
@@ -133,8 +139,18 @@ export function LeftPanel() {
 
       {/* Section title */}
       <div className="flex-shrink-0 border-b border-[hsl(var(--border))]">
-        <div className="flex items-center gap-2 bg-background px-4 py-3">
+        <div className="flex items-center justify-between gap-2 bg-background px-4 py-3">
           <h3 className="font-semibold text-sm">对话窗</h3>
+          {onEnterFullscreen && (
+            <button
+              type="button"
+              onClick={onEnterFullscreen}
+              title="全屏"
+              className="flex h-6 w-6 items-center justify-center rounded-md text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+            >
+              <Maximize2 size={14} />
+            </button>
+          )}
         </div>
       </div>
 
@@ -147,7 +163,9 @@ export function LeftPanel() {
             stepRanges={stepRanges}
             steps={steps}
             isStreaming={isStreaming}
-            onAnswer={(msg, toolCallId, answerData) => send(msg, mode, { tool_call_id: toolCallId, ...answerData })}
+            onAnswer={(msg, toolCallId, answerData) =>
+              send(msg, mode, { tool_call_id: toolCallId, ...answerData })
+            }
             sessionStatus={session?.status}
           />
         </div>
@@ -155,8 +173,9 @@ export function LeftPanel() {
         <PanelEmptyState hasSession={sessionId != null} hasSteps={steps.length > 0} />
       )}
 
-      {/* Horizontal step bar — fixed below conversation */}
-      {steps.length > 0 && (
+      {/* Horizontal step bar — only when skill doesn't declare stages
+          (otherwise the new StageStepBar in CenterPanel takes over) */}
+      {steps.length > 0 && !hasStages && (
         <div className="flex-shrink-0 border-t border-[hsl(var(--border))]">
           <HorizontalStepBar />
         </div>
@@ -179,12 +198,18 @@ export function LeftPanel() {
       {/* Chat input */}
       <div className="flex-shrink-0 border-t border-[hsl(var(--border))]">
         <ChatInput
-          onSend={handleSend}
+          onSend={handleSendWithWhatif}
           onStop={stop}
-          isStreaming={isStreaming || creating}
+          isStreaming={isStreaming}
           mode={mode}
           onToggleMode={toggleMode}
           ensureSession={ensureSessionForUpload}
+          externalDraft={{ value: draftValue, setValue: setDraftValue }}
+          externalAttachments={{
+            value: attachmentsValue,
+            setValue: setAttachmentsValue,
+          }}
+          slotAboveTextarea={sessionId ? <QuoteChipList sessionId={sessionId} /> : null}
         />
       </div>
     </div>

@@ -24,9 +24,51 @@ export const SessionInfo = type({
   "viewer_role?": "'owner' | 'viewer'",
   "template_id?": "string | null",
   "plan_summary?": "string | null",
+  "primary_skill_id?": "string | null",
 })
 export type SessionInfo = Omit<typeof SessionInfo.infer, "template_id"> & {
   shared?: boolean
   viewer_role?: "owner" | "viewer"
   template_id?: TemplateId | null
+  primary_skill_id?: string | null
+}
+
+/**
+ * 主 skill 配置快照（v2）。创建 session 时从 SKILL.md frontmatter 抽出并
+ * 固化到 session_root/.blade/primary-skill.json；ship-attack 页面骨架的唯
+ * 一数据源。
+ */
+export interface PrimarySkillStepSpec {
+  n: number
+  label: string
+}
+
+export interface PrimarySkillStageSpec {
+  id: string
+  name: string
+  steps: PrimarySkillStepSpec[]
+}
+
+export interface PrimarySkillParallelMode {
+  id: string
+  name: string
+  prompt_hint: string
+}
+
+export interface PrimarySkillSnapshot {
+  version: number
+  skill_id: string
+  title: string
+  description: string
+  stages: PrimarySkillStageSpec[]
+  parallel_modes: PrimarySkillParallelMode[]
+  captured_at: string
+}
+
+/**
+ * 单 session detail（GET /api/sessions/:id）。列表接口返回 SessionInfo，
+ * detail 在此基础上附加 primary_skill_snapshot。
+ */
+export interface SessionDetail extends SessionInfo {
+  primary_skill_snapshot?: PrimarySkillSnapshot | null
 }

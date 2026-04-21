@@ -1,6 +1,6 @@
 import type { BackgroundTask } from "../schemas/background"
 import type { TurnProjection } from "../schemas/projection"
-import type { SessionInfo, TemplateId } from "../schemas/session"
+import type { SessionDetail, SessionInfo, TemplateId } from "../schemas/session"
 import type { Task } from "../schemas/task"
 import { apiFetch, getAuthedUrl, getBaseUrl } from "./client"
 import { useAuthStore } from "../stores/auth-store"
@@ -79,15 +79,24 @@ export async function listSessionsWithSkillData(): Promise<SkillDevSession[]> {
 export async function createSession(
   intent?: string,
   template_id?: TemplateId,
+  primary_skill_id?: string | null,
 ): Promise<{ session_id: string }> {
   return apiFetch("/api/sessions", {
     method: "POST",
-    body: JSON.stringify({ intent: intent ?? "", template_id }),
+    body: JSON.stringify({
+      intent: intent ?? "",
+      template_id,
+      // primary_skill_id undefined/null 都让后端当成"未绑定"处理
+      primary_skill_id: primary_skill_id ?? null,
+    }),
   })
 }
 
-export async function getSession(sessionId: string): Promise<SessionInfo> {
-  return apiFetch(`/api/sessions/${sessionId}`)
+export async function getSession(
+  sessionId: string,
+  init?: RequestInit,
+): Promise<SessionDetail> {
+  return apiFetch(`/api/sessions/${sessionId}`, init)
 }
 
 export async function updateSharing(

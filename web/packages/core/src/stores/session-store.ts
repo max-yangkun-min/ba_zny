@@ -298,6 +298,19 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   setActiveSession: (id) => {
     set({ activeSessionId: id })
     onSessionChange?.(id)
+    // 切换 session 时后端可能已经走完了一轮对话但前端没订阅，sessions 列表里的
+    // status 还停留在旧值（running/waiting_for_input 混乱）。异步拉一次 detail
+    // 合回 sessions 数组，保证 AskUser 卡片的 answered 判定正确。
+    sessionsApi
+      .getSession(id)
+      .then((detail) => {
+        set((state) => ({
+          sessions: state.sessions.map((s) =>
+            s.id === id ? { ...s, status: detail.status, updated_at: detail.updated_at } : s,
+          ),
+        }))
+      })
+      .catch(() => {})
     const tasksPromise = sessionsApi.getSessionTasks(id).catch(() => null)
     Promise.all([sessionsApi.getSessionTurns(id), tasksPromise])
       .then(([turns, tasks]) => {

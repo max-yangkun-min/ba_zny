@@ -48,13 +48,17 @@ class SessionInfo:
     template_id: str = TemplateId.DEFAULT
     shared: bool = False
     legacy: bool = False
+    # v2：ship-attack 页面骨架来源。创建 session 时显式写入后不再变更；
+    # 配置快照存在 session_root/.blade/primary-skill.json（见 SessionManager）。
+    primary_skill_id: str | None = None
 
 
 class SessionIndex:
     """SQLite session index stored at ``workspace/.sessions.db``."""
 
     _SELECT_COLUMNS = (
-        "id, intent, status, created_at, updated_at, plan_summary, user_id, template_id, shared"
+        "id, intent, status, created_at, updated_at, plan_summary, user_id, "
+        "template_id, shared, primary_skill_id"
     )
 
     def __init__(
@@ -103,6 +107,7 @@ class SessionIndex:
         self._ensure_column("template_id", "TEXT")
         self._ensure_column("entry_type", "TEXT")
         self._ensure_column("shared", "INTEGER NOT NULL DEFAULT 0")
+        self._ensure_column("primary_skill_id", "TEXT")
         self._migrate_entry_type_to_template_id()
         self._backfill_entry_type_from_template_id()
         self._conn.commit()
@@ -150,6 +155,7 @@ class SessionIndex:
         intent: str,
         user_id: str | None = None,
         template_id: str | None = None,
+        primary_skill_id: str | None = None,
     ) -> SessionInfo:
         now = _now()
         now_str = now.isoformat()
@@ -158,8 +164,9 @@ class SessionIndex:
         with self._lock:
             self._conn.execute(
                 "INSERT INTO sessions "
-                "(id, intent, status, created_at, updated_at, user_id, template_id, entry_type) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "(id, intent, status, created_at, updated_at, user_id, "
+                "template_id, entry_type, primary_skill_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     session_id,
                     intent,
@@ -169,6 +176,7 @@ class SessionIndex:
                     user_id,
                     resolved_template_id,
                     legacy_entry_type,
+                    primary_skill_id,
                 ),
             )
             self._conn.commit()
@@ -180,6 +188,7 @@ class SessionIndex:
             updated_at=now,
             user_id=user_id,
             template_id=resolved_template_id,
+            primary_skill_id=primary_skill_id,
         )
 
     def update_status(
@@ -308,7 +317,18 @@ class SessionIndex:
         self._conn.close()
 
     def _row_to_info(self, row: tuple[object, ...]) -> SessionInfo:
-        sid, intent, status, created, updated, summary, uid, template_id, shared = row
+        (
+            sid,
+            intent,
+            status,
+            created,
+            updated,
+            summary,
+            uid,
+            template_id,
+            shared,
+            primary_skill_id,
+        ) = row
         session_id = str(sid)
         return SessionInfo(
             id=session_id,
@@ -321,4 +341,5 @@ class SessionIndex:
             template_id=coerce_template_id(template_id).value,
             shared=bool(shared) if shared is not None else False,
             legacy=self._legacy_checker(session_id) if self._legacy_checker is not None else False,
+            primary_skill_id=None if primary_skill_id is None else str(primary_skill_id),
         )

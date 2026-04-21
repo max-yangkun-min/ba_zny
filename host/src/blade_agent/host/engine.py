@@ -47,6 +47,7 @@ from .projections import ProjectionBuilder
 from .sandbox import DockerSandboxProvider, SandboxProvider
 from .sessions import ModeId, SessionInfo, SessionManager, TEMPLATES, TemplateId
 from .sessions.templates import coerce_template_id
+from ._engine_primary_skill import ensure_primary_skill_ready
 from .skills import SkillRegistry
 from .tool_host import (
     BashToolProvider, BuiltinToolProvider, FileToolProvider, ForkRequest, ForkToolProvider,
@@ -214,9 +215,14 @@ class Engine(ForkResumeMixin, EngineSkillMixin, EngineHelperMixin):
         user_id: str | None = None,
         model: str | None = None,
         template_id: TemplateId | str = TemplateId.DEFAULT,
+        primary_skill_id: str | None = None,
     ) -> str:
         resolved_template_id = coerce_template_id(template_id)
         template = TEMPLATES[resolved_template_id]
+        # v2 预校验：主 skill 必须在 registry 中存在，不存在立刻抛错而不是
+        # 创建半途再回滚（失败时调用方拿到的错误更清晰）。
+        if primary_skill_id is not None and not self._skill_registry.has(primary_skill_id):
+            raise ValueError(f"Primary skill '{primary_skill_id}' not found in registry")
         session_id = short_session_id()
         self._session_manager.create_session(
             session_id,
@@ -224,6 +230,7 @@ class Engine(ForkResumeMixin, EngineSkillMixin, EngineHelperMixin):
             user_id=user_id,
             model=model,
             template_id=resolved_template_id.value,
+            primary_skill_id=primary_skill_id,
         )
         user_workspace = self._session_manager.user_workspace(session_id)
         history = self._session_manager.history_store(session_id)
@@ -234,6 +241,9 @@ class Engine(ForkResumeMixin, EngineSkillMixin, EngineHelperMixin):
             if template.init_session is not None:
                 template.init_session(user_workspace)
             self._sync_template_skills(user_workspace, template.skill_ids)
+            # v2 主 skill 快照：创建后读 registry 里的 meta，快照一份到 session 目录
+            if primary_skill_id is not None:
+                ensure_primary_skill_ready(session_id=session_id, primary_skill_id=primary_skill_id, user_workspace=user_workspace, session_manager=self._session_manager, skill_registry=self._skill_registry)
             if template.default_mode != ModeId.EXECUTING:
                 history.append(
                     {
@@ -249,6 +259,7 @@ class Engine(ForkResumeMixin, EngineSkillMixin, EngineHelperMixin):
             self._rollback_session(session_id)
             raise
         return session_id
+
 
     def _sync_template_skills(self, user_workspace: Path, skill_ids: tuple[str, ...]) -> None:
         if not skill_ids:

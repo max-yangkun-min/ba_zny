@@ -80,6 +80,33 @@ interface Props {
    */
   ensureSession?: (draftText: string) => Promise<string>
   onCommand?: (commandId: string) => void | Promise<void>
+  /**
+   * Optional slot rendered directly above the textarea (below any file-pill
+   * bar). ship-attack uses this to mount QuoteChipList for R4.
+   */
+  slotAboveTextarea?: ReactNode
+  /**
+   * Optional external draft channel. When provided, the composer initializes
+   * from `value` on mount and mirrors every internal `setInput` call into
+   * `setValue`. Intended for ship-attack's cross-view draft sharing (R3.8),
+   * not full controlled-input semantics — the tiptap editor remains the
+   * source of truth, this is a persistence side-channel.
+   */
+  externalDraft?: {
+    value: string
+    setValue: (v: string) => void
+  }
+  /**
+   * Optional external attachments channel. Same mirror semantics as
+   * externalDraft. Upload state (pending/uploading/...) is carried on
+   * `FileComposerAttachment.status`, so sharing the array is enough.
+   */
+  externalAttachments?: {
+    value: FileComposerAttachment[]
+    setValue: (a: FileComposerAttachment[]) => void
+  }
+  /** Tailwind class for the inner max-width wrapper. Defaults to `max-w-3xl`. */
+  maxWidthClassName?: string
 }
 
 interface EditorJSON {
@@ -89,7 +116,7 @@ interface EditorJSON {
   content?: EditorJSON[]
 }
 
-type FileComposerAttachment = {
+export type FileComposerAttachment = {
   id: string
   kind: "file"
   name: string
@@ -439,9 +466,79 @@ export function ChatInput({
   onBeforeSend,
   ensureSession,
   onCommand,
+  slotAboveTextarea,
+  externalDraft,
+  externalAttachments,
+  maxWidthClassName = "max-w-3xl",
 }: Props) {
-  const [input, setInput] = useState("")
-  const [composerAttachments, setComposerAttachments] = useState<ComposerAttachment[]>([])
+  const [input, setInputInternal] = useState(externalDraft?.value ?? "")
+  // Mirror every setInput into the optional external channel so the caller
+  // (e.g. ship-attack's chat-draft-store) can persist the draft across view
+  // switches. The internal useState stays the source of truth for tiptap.
+  const setInput = useEffectEvent((value: string) => {
+    setInputInternal(value)
+    externalDraft?.setValue(value)
+  })
+  // Reverse sync: when external value changes from the outside (e.g. a sibling
+  // ChatInput wrote to the shared store, or the user switched to a session with
+  // a different saved draft), pull it back into both this instance's input state
+  // AND the tiptap editor.
+  //
+  // No "non-empty → empty" guard: it used to be here to paper over a race where
+  // ship-attack's draft store briefly observed `drafts[newId] === undefined`
+  // during createSession → setActiveSession before migrateDraftKey landed. But
+  // migrateDraftKey is now invoked synchronously right after setActiveSession
+  // in the same React commit, so the race can't happen. Keeping the guard would
+  // *break* the legitimate "user switches to a session with no saved draft"
+  // case: external goes to "" and the composer would stubbornly keep the
+  // previous session's text — which then gets posted into the wrong session on
+  // next send, since `send` resolves against the new active session id.
+  const externalDraftValue = externalDraft?.value
+  const inputRef = useRef(input)
+  inputRef.current = input
+  useEffect(() => {
+    if (externalDraftValue == null) return
+    // inputRef 读当前 internal 值；updater callback 里做 diff 是 render-phase
+    // 副作用，React 19 的 useEffectEvent 检查会把之后同步触发的 editor.onUpdate
+    // 判为 "被 render 调用"，这里改成 effect 体内直接 diff + 写。
+    if (inputRef.current === externalDraftValue) return
+    if (editorRef.current) {
+      replaceEditorText(editorRef.current, externalDraftValue)
+    }
+    setInputInternal(externalDraftValue)
+  }, [externalDraftValue])
+
+  const [composerAttachments, setComposerAttachmentsInternal] = useState<ComposerAttachment[]>(
+    externalAttachments?.value ?? [],
+  )
+  const setComposerAttachments = useEffectEvent(
+    (
+      valueOrUpdater:
+        | ComposerAttachment[]
+        | ((prev: ComposerAttachment[]) => ComposerAttachment[]),
+    ) => {
+      setComposerAttachmentsInternal((prev) => {
+        const next =
+          typeof valueOrUpdater === "function"
+            ? (valueOrUpdater as (p: ComposerAttachment[]) => ComposerAttachment[])(prev)
+            : valueOrUpdater
+        externalAttachments?.setValue(next)
+        return next
+      })
+    },
+  )
+  // Reverse sync for attachments — same reasoning as the draft channel above:
+  // no "non-empty → empty" guard, because session switching legitimately needs
+  // to clear the previous session's attachments and the migrate path never
+  // actually goes through an empty intermediate.
+  const externalAttachmentsValue = externalAttachments?.value
+  const composerAttachmentsRef = useRef(composerAttachments)
+  composerAttachmentsRef.current = composerAttachments
+  useEffect(() => {
+    if (externalAttachmentsValue == null) return
+    if (composerAttachmentsRef.current === externalAttachmentsValue) return
+    setComposerAttachmentsInternal(externalAttachmentsValue)
+  }, [externalAttachmentsValue])
   const [dragging, setDragging] = useState(false)
   const [isEditorFocused, setIsEditorFocused] = useState(false)
   const queryClient = useQueryClient()
@@ -1083,7 +1180,7 @@ export function ChatInput({
 
   return (
     <div className="bg-[hsl(var(--background))] px-5 py-3">
-      <div className="mx-auto max-w-3xl">
+      <div className={`mx-auto ${maxWidthClassName}`}>
         <div
           className="relative"
           onDragOver={(event) => {
@@ -1173,6 +1270,11 @@ export function ChatInput({
             {attachments ? (
               <div className="border-b border-[hsl(var(--border))] px-3 py-3">
                 {attachments}
+              </div>
+            ) : null}
+            {slotAboveTextarea ? (
+              <div className="border-b border-[hsl(var(--border))] px-3 py-2">
+                {slotAboveTextarea}
               </div>
             ) : null}
             <div className="relative">

@@ -45,6 +45,18 @@ export { useAgents, useDataSources, useKnowledgeBases, useToolProviders } from "
 // Utilities
 export { cn, copyToClipboard } from "./lib/utils"
 export {
+  buildStepRanges,
+  deriveDeprecateEntryIds,
+  type StepMessageRange,
+} from "./lib/step-ranges"
+export {
+  buildWhatIfPrompt,
+  parseWhatIfPrompt,
+  type BuildWhatIfPromptInput,
+  type ParsedWhatIfPrompt,
+  type WhatIfQuote,
+} from "./lib/whatif-prompt"
+export {
   buildMessageContent,
   getTextContent,
   groupMessagesByLoop,
@@ -90,7 +102,16 @@ export type {
   ToolCallInfo,
 } from "./schemas/message"
 export { SessionInfo, SessionStatus } from "./schemas/session"
-export type { ModeId, SkillEditorTemplateId, TemplateId } from "./schemas/session"
+export type {
+  ModeId,
+  PrimarySkillParallelMode,
+  PrimarySkillSnapshot,
+  PrimarySkillStageSpec,
+  PrimarySkillStepSpec,
+  SessionDetail,
+  SkillEditorTemplateId,
+  TemplateId,
+} from "./schemas/session"
 export * from "./schemas/studio/resource-base"
 export * from "./schemas/studio/database"
 export * from "./schemas/studio/tool"
@@ -111,7 +132,14 @@ export type {
   PartnerSkillName as PartnerSkillNameData,
 } from "./schemas/partner-skill"
 export { skillDisplayName } from "./schemas/skill"
-export type { SkillDetail, SkillSearchResult, SkillSummary } from "./schemas/skill"
+export type {
+  ParallelMode,
+  SkillDetail,
+  SkillSearchResult,
+  SkillSummary,
+  StageSpec,
+  StepSpec,
+} from "./schemas/skill"
 export { Task, TaskStatus } from "./schemas/task"
 export type {
   GisGoal,

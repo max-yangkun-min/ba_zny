@@ -39,6 +39,25 @@ export interface SkillStats {
   installed_skill_count: number
 }
 
+export interface StepSpec {
+  n: number
+  label: string
+}
+
+export interface StageSpec {
+  id: string
+  name: string
+  steps: StepSpec[]
+}
+
+export interface ParallelMode {
+  id: string
+  name: string
+  prompt_hint: string
+}
+
 export interface SkillDetail extends SkillSummary {
   content: string
+  stages?: StageSpec[]
+  parallel_modes?: ParallelMode[]
 }

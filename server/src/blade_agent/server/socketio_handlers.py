@@ -17,6 +17,7 @@ import socketio
 from blade_agent.host.sessions import ModeId
 from blade_agent.host.sessions import LegacySessionLayoutError
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
+from blade_agent.host.orchestrator.whatif_rerun import WhatIfRerunService
 from blade_agent.server.asr_bridge import AsrBridge, AsrBridgeConfig
 from blade_agent.server.auth import resolve_authenticated_user
 from blade_agent.server.auth_cookies import TOKEN_COOKIE_NAME
@@ -27,6 +28,45 @@ from blade_agent.host import ProjectionBuilder
 log = logging.getLogger(__name__)
 
 _SESSION_ID_RE = re.compile(r"^[a-z0-9-]{8,64}$")
+
+
+def _extract_text_from_message(message: Any) -> tuple[str, list[Any]]:
+    """Pull the concatenated text out of a chat:send message payload.
+
+    Returns ``(user_text, non_text_parts)``:
+    - ``str`` payload → ``(payload, [])``
+    - ``list`` payload (multi-part content) → concatenated text of all
+      ``{"type": "text"}`` parts, plus the surviving non-text parts (images,
+      etc.) so the caller can re-attach them to the composed prompt.
+    - anything else (dict, None, number) → ``("", [])`` rather than
+      ``str(payload)``; unknown shapes should not be smuggled into the what-if
+      prompt as Python ``repr`` output (the old ``str(message)`` bug).
+    """
+    if isinstance(message, str):
+        return message, []
+    if isinstance(message, list):
+        text_fragments: list[str] = []
+        other_parts: list[Any] = []
+        for part in message:
+            if isinstance(part, dict) and part.get("type") == "text":
+                value = part.get("text")
+                if isinstance(value, str):
+                    text_fragments.append(value)
+                continue
+            other_parts.append(part)
+        return "\n".join(text_fragments), other_parts
+    return "", []
+
+
+def _extract_whatif_user_text(text: str) -> str:
+    """If text is already a canonical what-if prompt, return its user input tail."""
+    marker = "以下消息和 step 产物标记为 deprecated_by_rerun，请基于最新用户假设从 step"
+    if not text.startswith(marker):
+        return text
+    user_tag = "\n[用户输入]\n"
+    if user_tag not in text:
+        return text
+    return text.split(user_tag, 1)[1].strip()
 
 # sid -> asyncio.Task for running log streams
 _log_tasks: dict[str, asyncio.Task] = {}
@@ -151,6 +191,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         message = data.get("message", "")
         askuser_answer = data.get("askuser_answer")
         mode = data.get("mode")  # optional: "planning" | "executing"
+        whatif = data.get("whatif")  # optional: {from_step, quotes, deprecate_entry_ids}
         if not session_id or message in ("", None, []):
             await sio.emit("system:error", {"message": "Missing session_id or message"}, to=sid)
             return
@@ -178,6 +219,34 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         current_mode = engine.get_mode(session_id)
         has_resume_payload = isinstance(askuser_answer, dict) and bool(askuser_answer)
 
+        # R5: 解析 whatif 入参。真正的 history/workspace 变更会延后到 _run()
+        # 内部、且在 switch_mode 成功之后才 apply；如果后续启动失败，再走
+        # rollback，避免留下"旧尾部已被作废/改名，但 rerun 没真正起来"的脏态。
+        whatif_prepare: dict[str, Any] | None = None
+        if isinstance(whatif, dict):
+            try:
+                from_step = int(whatif.get("from_step", 0))
+            except (TypeError, ValueError):
+                from_step = 0
+            quotes_raw = whatif.get("quotes")
+            quotes = list(quotes_raw) if isinstance(quotes_raw, list) else []
+            deprecate_ids_raw = whatif.get("deprecate_entry_ids")
+            deprecate_ids = (
+                [x for x in deprecate_ids_raw if isinstance(x, str)]
+                if isinstance(deprecate_ids_raw, list)
+                else []
+            )
+            user_text, carry_parts = _extract_text_from_message(message)
+            user_text = _extract_whatif_user_text(user_text)
+            if from_step >= 1:
+                whatif_prepare = {
+                    "from_step": from_step,
+                    "quotes": quotes,
+                    "user_text": user_text,
+                    "deprecate_ids": deprecate_ids,
+                    "carry_parts": carry_parts,
+                }
+
         # Set up event bridge for this session
         bridge = SocketBridge(
             sio,
@@ -189,12 +258,49 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             ),
         )
 
+        async def _emit_workspace_files_changed() -> None:
+            payload = {"session_id": session_id}
+            await sio.emit("workspace:files_changed", payload, room=session_id)
+            if session.shared:
+                await sio.emit(
+                    "workspace:files_changed",
+                    payload,
+                    room=shared_viewer_room(session_id),
+                )
+
         async def _run() -> None:
             pending_title: dict[str, Any] | None = None
             pending_memory: dict[str, Any] | None = None
+            nonlocal message
+            whatif_tx = None
             try:
+                if whatif_prepare is not None:
+                    whatif_service = WhatIfRerunService(
+                        session_manager=engine.session_manager,
+                    )
+                    whatif_tx = whatif_service.plan(
+                        session_id=session_id,
+                        from_step=whatif_prepare["from_step"],
+                        quotes=whatif_prepare["quotes"],
+                        user_text=whatif_prepare["user_text"],
+                        deprecate_entry_ids=whatif_prepare["deprecate_ids"],
+                    )
+                    composed_prompt = whatif_tx.prompt
+                    carry_parts = whatif_prepare["carry_parts"]
+                    if carry_parts:
+                        message = [
+                            {"type": "text", "text": composed_prompt},
+                            *carry_parts,
+                        ]
+                    else:
+                        message = composed_prompt
+
                 if mode in {ModeId.PLANNING.value, ModeId.EXECUTING.value} and current_mode != mode:
                     await engine.switch_mode(session_id, ModeId(mode), event_handler=bridge)
+
+                if whatif_tx is not None:
+                    whatif_tx.apply()
+                    await _emit_workspace_files_changed()
 
                 socket_session = await sio.get_session(sid)
                 await engine.chat(
@@ -208,6 +314,14 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 pending_memory = engine.take_pending_memory_extraction(session_id)
             except LegacySessionLayoutError:
                 log.warning("legacy session layout rejected for session %s", session_id)
+                if whatif_tx is not None and whatif_tx.applied:
+                    try:
+                        rolled_back = whatif_tx.rollback()
+                    except Exception:
+                        log.exception("whatif rollback failed for session %s", session_id)
+                    else:
+                        if rolled_back:
+                            await _emit_workspace_files_changed()
                 await sio.emit(
                     "chat:error",
                     {
@@ -228,6 +342,14 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                     )
             except Exception as e:
                 log.exception("engine.chat failed for session %s", session_id)
+                if whatif_tx is not None and whatif_tx.applied:
+                    try:
+                        rolled_back = whatif_tx.rollback()
+                    except Exception:
+                        log.exception("whatif rollback failed for session %s", session_id)
+                    else:
+                        if rolled_back:
+                            await _emit_workspace_files_changed()
                 await sio.emit(
                     "system:error",
                     {"message": str(e), "session_id": session_id},
