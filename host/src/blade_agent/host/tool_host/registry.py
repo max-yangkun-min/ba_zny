@@ -184,6 +184,7 @@ class ToolRegistry:
         self,
         *,
         include_providers: set[str] | None = None,
+        include_tools: set[str] | None = None,
         exclude_tools: set[str] | None = None,
     ) -> ToolRegistry:
         subset = ToolRegistry()
@@ -193,7 +194,8 @@ class ToolRegistry:
             filtered_specs = [
                 entry.spec
                 for entry in self._provider_tools.get(provider_name, [])
-                if exclude_tools is None or entry.runtime_name not in exclude_tools
+                if (include_tools is None or entry.runtime_name in include_tools)
+                and (exclude_tools is None or entry.runtime_name not in exclude_tools)
             ]
             if not filtered_specs:
                 continue

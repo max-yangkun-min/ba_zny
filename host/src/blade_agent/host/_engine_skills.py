@@ -72,6 +72,7 @@ class EngineSkillMixin:
             return None
         return {
             "skill_id": skill_name,
+            "display_name": "",
             "dir_name": canonical_to_disk(skill_name),
             "description": "",
             "path": "",
@@ -181,6 +182,7 @@ class EngineSkillMixin:
     def _skill_search_result(self, meta: SkillMeta) -> dict[str, Any]:
         return {
             "skill_id": meta.skill_id,
+            "display_name": meta.display_name or meta._parsed_name or "",
             "dir_name": meta.dir_name,
             "description": meta.description,
             "local": meta.local,
@@ -190,6 +192,7 @@ class EngineSkillMixin:
         content = Path(meta.md_path).read_text(encoding="utf-8") if meta.md_path else ""
         return {
             "skill_id": meta.skill_id,
+            "display_name": meta.display_name or meta._parsed_name or "",
             "dir_name": meta.dir_name,
             "description": meta.description,
             "path": meta.md_path,

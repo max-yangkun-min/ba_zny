@@ -52,9 +52,12 @@ RUN pip install --no-cache-dir \
 
 # 应用侧常改依赖放后面，尽量不影响前面的重依赖缓存。
 RUN pip install --no-cache-dir \
+    Pillow \
+    emoji \
     httpx \
     langchain \
     langchain-core \
+    pillow-heif \
     pydantic \
     python-docx \
     python-pptx \

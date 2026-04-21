@@ -1,6 +1,7 @@
 import {
   SkillCompletionMenu,
   SkillMention,
+  skillDisplayName,
   skillMentionSuggestionKey,
   skillsApi,
   transformSlashCommand,
@@ -261,6 +262,7 @@ export function HomeInput({ onSend, value, onValueChange, isAppDevMode = false, 
               return results.map((item) => ({
                 type: "skill" as const,
                 skillId: item.skill_id,
+                displayName: item.display_name,
                 description: item.description,
                 local: item.local,
               }))
@@ -281,6 +283,7 @@ export function HomeInput({ onSend, value, onValueChange, isAppDevMode = false, 
                   type: "skillMention",
                   attrs: {
                     skillId: item.skillId,
+                    displayName: skillDisplayName(item),
                     description: item.description,
                   },
                 },
@@ -611,7 +614,7 @@ export function HomeInput({ onSend, value, onValueChange, isAppDevMode = false, 
       <div className="flex w-full flex-wrap items-center justify-center gap-x-4 gap-y-2">
         <ShortcutHint trigger="Enter" label="发送" />
         <ShortcutHint trigger="@" label="引用文件" />
-        <ShortcutHint trigger="/" label="技能" />
+        <ShortcutHint trigger="/" label="调用技能" />
       </div>
     </div>
   )

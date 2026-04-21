@@ -1,4 +1,4 @@
-import { apiFetch, type ResourceBase } from "@agent/core"
+import { apiFetch, skillDisplayName, type ResourceBase } from "@agent/core"
 import { useQuery } from "@tanstack/react-query"
 import { ArrowUpRight, BookOpen, Database, Loader2, Settings, Wrench } from "lucide-react"
 import { useCallback, useEffect, useMemo, useState } from "react"
@@ -35,6 +35,7 @@ type SkillInfoResourceItem = {
 
 type SkillInfoResponse = {
   skill_id?: string | null
+  display_name?: string | null
   description?: string | null
   skill_md?: string
   resources?: {
@@ -221,7 +222,11 @@ export function FlowView({ sessionId, onSelectResource }: FlowViewProps) {
       type: "skill",
       data: {
         kind: "skill",
-        title: skillInfo?.skill_id?.trim() || "未命名技能",
+        title:
+          skillDisplayName({
+            skill_id: skillInfo?.skill_id,
+            display_name: skillInfo?.display_name,
+          }) || "未命名技能",
         sessionId,
       },
       position: { x: 0, y: 0 },
@@ -265,7 +270,7 @@ export function FlowView({ sessionId, onSelectResource }: FlowViewProps) {
         return resourceNode
       }),
     ]
-  }, [skillInfo?.skill_id, resources, sessionId])
+  }, [skillInfo?.display_name, skillInfo?.skill_id, resources, sessionId])
 
   const edgesFromResources: Edge[] = useMemo(
     () =>

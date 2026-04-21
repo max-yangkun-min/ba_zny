@@ -30,7 +30,7 @@ const MOCK_ALL_SKILLS = [
   "用户权限审计",
   "项目初始化",
   "技术方案评审",
-]
+].map((name) => ({ skillId: name, displayName: name }))
 
 export function PlanDevPage() {
   return (

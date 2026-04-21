@@ -33,6 +33,7 @@ class ToolResult:
     output: str
     is_error: bool = False
     metadata: dict[str, Any] | None = None
+    pause: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,11 +43,13 @@ class ToolCallContext:
     session_id: str
     loop_name: str
     cwd: str
+    tool_call_id: str | None = None
     max_turns: int | None = None
     trace_context: dict[str, str] | None = None
     event_handler: EventHandler | None = None
     mode: str = "executing"
     tool_registry: ToolRegistry | None = None
+    persist_entry: Callable[[str, Entry], str] | None = None
     drain_background_tasks: Callable[[], list[dict[str, Any]]] | None = None
     on_background_task_completed: Callable[[str, dict[str, Any]], None] | None = None
 

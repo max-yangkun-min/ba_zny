@@ -1,4 +1,4 @@
-import { type SessionInfo, sessionsApi, useSessionStore } from "@agent/core"
+import { skillDisplayName, type SessionInfo, sessionsApi, useSessionStore } from "@agent/core"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   ArrowRight,
@@ -110,7 +110,12 @@ async function loadDevelopingSkills(): Promise<DevelopingSkillItem[]> {
     const existing = merged.get(item.session.id)
     merged.set(item.session.id, {
       id: item.session.id,
-      title: getSessionTitle(item.session, item.skill_id || existing?.title),
+      title:
+        getSessionTitle(
+          item.session,
+          skillDisplayName({ skill_id: item.skill_id, display_name: item.display_name }) ||
+            existing?.title,
+        ),
       createdAt: item.session.created_at,
       updatedAt: item.session.updated_at,
     })

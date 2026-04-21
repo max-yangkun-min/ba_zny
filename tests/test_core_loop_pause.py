@@ -1,0 +1,315 @@
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from blade_agent.core.protocols.tool_host import ApprovalDecision, ApprovalResult
+from blade_agent.core.runtime.loop import agent_loop
+from blade_agent.core.runtime.types import ToolResult
+
+from _core_loop_helpers import (
+    _FakeLLM,
+    _PostRewriteHookRunner,
+    _StaticApproval,
+    _ToolCaller,
+    _context,
+    _tool_call,
+)
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_stops_on_max_turns() -> None:
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_tool_call("Echo", {"text": "loop"})],
+            }
+        ]
+    )
+    caller = _ToolCaller(lambda _tool_name, _arguments: ToolResult(output="ok"))
+
+    result = await agent_loop(
+        llm=llm,
+        llm_config=None,
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "继续"}],
+        tool_specs=[{"type": "function", "function": {"name": "Echo"}}],
+        call_tool=caller,
+        resolve_tool_name=lambda name: name,
+        context=_context(),
+        max_turns=1,
+    )
+
+    assert "⚠️ 因达到 1 轮执行上限，智能体被中断。" in result.output
+    assert "共记录 1 次工具调用。" in result.output
+    assert "1. Echo - text=loop" in result.output
+    assert result.turns_used == 1
+    assert result.pause_tool is None
+    assert result.finish_reason == "max_turns"
+    assert len(caller.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_pauses_on_configured_tool() -> None:
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_tool_call("AskUserQuestion", {"question": "确认?"})],
+            }
+        ]
+    )
+    caller = _ToolCaller(lambda _tool_name, _arguments: ToolResult(output="已提问"))
+
+    result = await agent_loop(
+        llm=llm,
+        llm_config=None,
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "需要确认"}],
+        tool_specs=[{"type": "function", "function": {"name": "AskUserQuestion"}}],
+        call_tool=caller,
+        resolve_tool_name=lambda name: name,
+        context=_context(),
+        pause_on_tools={"AskUserQuestion"},
+    )
+
+    assert result.output == ""
+    assert result.turns_used == 1
+    assert result.finish_reason == "paused"
+    assert result.pause_tool is not None
+    assert result.pause_tool["name"] == "AskUserQuestion"
+    assert result.pause_tool["arguments"] == {"question": "确认?"}
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_pauses_when_tool_returns_pause_payload() -> None:
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_tool_call("Fork", {"task": "需要用户回答"}, tool_call_id="fork-1")],
+            }
+        ]
+    )
+    caller = _ToolCaller(
+        lambda _tool_name, _arguments: ToolResult(
+            output="child waiting",
+            pause={
+                "name": "AskUserQuestion",
+                "arguments": {"question": "确认?"},
+                "tool_call_id": "ask-1",
+                "source_loop": {"name": "agent:child", "description": "子任务"},
+            },
+        )
+    )
+
+    result = await agent_loop(
+        llm=llm,
+        llm_config=None,
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "需要确认"}],
+        tool_specs=[{"type": "function", "function": {"name": "Fork"}}],
+        call_tool=caller,
+        resolve_tool_name=lambda name: name,
+        context=_context(),
+    )
+
+    assert result.output == ""
+    assert result.turns_used == 1
+    assert result.finish_reason == "paused"
+    assert result.pause_tool == {
+        "name": "AskUserQuestion",
+        "arguments": {"question": "确认?"},
+        "tool_call_id": "ask-1",
+        "source_loop": {"name": "agent:child", "description": "子任务"},
+    }
+    assert caller.calls[0][2].tool_call_id == "fork-1"
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_preserves_pause_when_post_tool_hook_rewrites_output() -> None:
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_tool_call("Fork", {"task": "需要用户回答"}, tool_call_id="fork-1")],
+            }
+        ]
+    )
+    caller = _ToolCaller(
+        lambda _tool_name, _arguments: ToolResult(
+            output="child waiting",
+            pause={
+                "name": "AskUserQuestion",
+                "arguments": {"question": "确认?"},
+                "tool_call_id": "ask-1",
+            },
+        )
+    )
+
+    result = await agent_loop(
+        llm=llm,
+        llm_config=None,
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "需要确认"}],
+        tool_specs=[{"type": "function", "function": {"name": "Fork"}}],
+        call_tool=caller,
+        resolve_tool_name=lambda name: name,
+        context=_context(),
+        hook_runner=_PostRewriteHookRunner(),
+    )
+
+    assert result.finish_reason == "paused"
+    assert result.pause_tool == {
+        "name": "AskUserQuestion",
+        "arguments": {"question": "确认?"},
+        "tool_call_id": "ask-1",
+    }
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_propagates_cancelled_error() -> None:
+    llm = _FakeLLM([asyncio.CancelledError()])
+    caller = _ToolCaller(lambda _tool_name, _arguments: ToolResult(output="unused"))
+
+    with pytest.raises(asyncio.CancelledError):
+        await agent_loop(
+            llm=llm,
+            llm_config=None,
+            system_prompt="system prompt",
+            history=[{"role": "user", "content": "取消"}],
+            tool_specs=[],
+            call_tool=caller,
+            resolve_tool_name=lambda name: name,
+            context=_context(),
+        )
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_turns_tool_approval_deny_into_tool_error() -> None:
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_tool_call("Write", {"path": "a.txt"})],
+            },
+            lambda messages: {
+                "role": "assistant",
+                "content": messages[-1]["content"],
+            },
+        ]
+    )
+    caller = _ToolCaller(lambda _tool_name, _arguments: ToolResult(output="should-not-run"))
+    approval = _StaticApproval(
+        ApprovalResult(
+            decision=ApprovalDecision.DENY,
+            reason="write denied",
+        )
+    )
+
+    result = await agent_loop(
+        llm=llm,
+        llm_config=None,
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "写文件"}],
+        tool_specs=[{"type": "function", "function": {"name": "Write"}}],
+        call_tool=caller,
+        resolve_tool_name=lambda name: name,
+        context=_context(),
+        tool_approval=approval,
+        max_turns=2,
+    )
+
+    assert result.finish_reason == "completed"
+    assert "write denied" in result.output
+    assert not caller.calls
+    assert len(approval.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_pauses_when_tool_approval_requires_user() -> None:
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_tool_call("Write", {"path": "a.txt"})],
+            }
+        ]
+    )
+    caller = _ToolCaller(lambda _tool_name, _arguments: ToolResult(output="should-not-run"))
+    approval = _StaticApproval(
+        ApprovalResult(
+            decision=ApprovalDecision.ASK_USER,
+            reason="需要用户确认",
+            modified_arguments={"path": "confirmed.txt"},
+        )
+    )
+
+    result = await agent_loop(
+        llm=llm,
+        llm_config=None,
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "写文件"}],
+        tool_specs=[{"type": "function", "function": {"name": "Write"}}],
+        call_tool=caller,
+        resolve_tool_name=lambda name: name,
+        context=_context(),
+        tool_approval=approval,
+    )
+
+    assert result.output == ""
+    assert result.turns_used == 1
+    assert result.finish_reason == "approval_required"
+    assert result.pause_tool is not None
+    assert result.pause_tool["name"] == "Write"
+    assert result.pause_tool["arguments"] == {"path": "confirmed.txt"}
+    assert result.pause_tool["reason"] == "需要用户确认"
+    assert not caller.calls
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_turns_argument_parse_failure_into_tool_error() -> None:
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "tool-1",
+                        "type": "function",
+                        "function": {"name": "Write", "arguments": "{invalid json"},
+                    }
+                ],
+            },
+            lambda messages: {
+                "role": "assistant",
+                "content": messages[-1]["content"],
+            },
+        ]
+    )
+    caller = _ToolCaller(lambda _tool_name, _arguments: ToolResult(output="should-not-run"))
+
+    result = await agent_loop(
+        llm=llm,
+        llm_config=None,
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "写文件"}],
+        tool_specs=[{"type": "function", "function": {"name": "Write"}}],
+        call_tool=caller,
+        resolve_tool_name=lambda name: name,
+        context=_context(),
+        max_turns=2,
+    )
+
+    assert result.finish_reason == "completed"
+    assert "Invalid arguments for tool 'Write'" in result.output
+    assert not caller.calls

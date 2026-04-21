@@ -151,6 +151,7 @@ async def test_spawn_fork_agent_uses_request_max_turns_and_propagates_finish_rea
     tmp_path: Path,
 ) -> None:
     captured: dict[str, Any] = {}
+    child_entries: list[tuple[str, dict[str, Any]]] = []
 
     async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
         captured.update(kwargs)
@@ -203,12 +204,16 @@ async def test_spawn_fork_agent_uses_request_max_turns_and_propagates_finish_rea
         prompt_builder=prompt_builder,
         llm=_StubLLM(),
         event_handler=None,
+        on_entry=lambda loop_name, entry: child_entries.append((loop_name, entry)),
     )
 
     assert captured["max_turns"] == 9
     assert captured["context"].max_turns == 9
+    assert captured["pause_on_tools"] == {"builtin:AskUserQuestion"}
+    assert captured["on_entry"] is not None
     assert result.output == "child summary"
     assert result.metadata == {"finish_reason": "max_turns"}
+    assert child_entries == []
 
 
 @pytest.mark.asyncio
@@ -659,6 +664,7 @@ def test_engine_skill_stats_and_session_skills_use_skill_id(
     assert engine.list_session_skills(session_id) == [
         {
             "skill_id": "builtin/skill-registry",
+            "display_name": "Skill Registry 探索指南",
             "dir_name": "builtin____skill-registry",
             "description": "内置技能",
             "path": str(session_skill_path),
@@ -669,6 +675,7 @@ def test_engine_skill_stats_and_session_skills_use_skill_id(
     assert engine.list_skills() == [
         {
             "skill_id": "builtin/skill-registry",
+            "display_name": "Skill Registry 探索指南",
             "dir_name": "builtin____skill-registry",
             "description": "内置技能",
             "path": str(local_skill_path),
@@ -679,6 +686,7 @@ def test_engine_skill_stats_and_session_skills_use_skill_id(
     assert engine.search_skills("builtin/skill-registry") == [
         {
             "skill_id": "builtin/skill-registry",
+            "display_name": "Skill Registry 探索指南",
             "dir_name": "builtin____skill-registry",
             "description": "内置技能",
             "local": True,

@@ -1,8 +1,14 @@
 export interface SkillInfo {
   skillId: string
+  displayName?: string
   description: string
   content?: string
   references?: string[] // [[skill_id]] links found in content
+}
+
+export interface SkillCatalogItem {
+  skillId: string
+  displayName?: string
 }
 
 export interface PlanNode {

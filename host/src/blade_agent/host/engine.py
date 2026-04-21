@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import os
 from collections.abc import Sequence
@@ -34,12 +33,12 @@ from ._engine_helpers import (
 from ._engine_skills import EngineSkillMixin
 
 from .execution import SessionExecutionRuntime
+from .fork_pause import ChildPauseState
+from .fork_resume import ForkResumeMixin
 from .llm import EngineConfig, OpenAICompatLLMClient
 from .memory import MemoryStore, dedupe_memories, extract_memories
 from .orchestrator import (
     ChatOrchestrator,
-    ChatRequest,
-    ChatResult,
     PromptBuilder,
     extract_plan_yaml_from_history_entries,
     load_tasks_from_plan_yaml,
@@ -58,7 +57,7 @@ from .tracing import create_tracing_provider
 logger = logging.getLogger(__name__)
 
 
-class Engine(EngineSkillMixin, EngineHelperMixin):
+class Engine(ForkResumeMixin, EngineSkillMixin, EngineHelperMixin):
     """Compose host services and expose a small public API."""
 
     def __init__(
@@ -120,6 +119,7 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
         )
         self._plan_trackers: dict[str, Any] = {}
         self._active_registry_tokens: dict[str, str] = {}
+        self._fork_pause_registry: dict[str, ChildPauseState] = {}
         self._tool_registry = tool_registry or ToolRegistry()
         self._memory_store = memory_store
         if self._memory_store is None and config.enable_memory:
@@ -320,6 +320,7 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
         if wakeup_task is not None and not wakeup_task.done():
             wakeup_task.cancel()
         self._session_event_handlers.pop(session_id, None)
+        self._clear_fork_pause_states(session_id)
 
     def _rollback_session(self, session_id: str) -> None:
         """Best-effort cleanup for create_session rollback in sync or async contexts."""
@@ -352,65 +353,6 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
             session_id,
             event_handler=event_handler,
         )
-
-    async def _chat(
-        self,
-        session_id: str,
-        message: Any,
-        *,
-        model_override: str | None = None,
-        thinking_override: bool | None = None,
-        branch_tip: str | None = None,
-        event_handler: EventHandler | None = None,
-        askuser_answer: dict[str, Any] | None = None,
-        registry_token: str | None = None,
-    ) -> ChatResult:
-        session = self._get_existing_modern_session(session_id)
-        self._remember_session_event_handler(session_id, event_handler)
-        next_branch_tip = branch_tip
-        if askuser_answer is not None:
-            history = self._session_manager.history_store(session_id)
-            next_branch_tip = history.append(
-                {
-                    "kind": "ask_user_answer",
-                    "loop_name": "root",
-                    "data": dict(askuser_answer),
-                },
-                branch_tip=branch_tip,
-            )
-        pre_history_entries = self._session_manager.history_store(session_id).entries(
-            branch_tip=next_branch_tip
-        )
-        interaction_start = len(pre_history_entries)
-        should_generate_title = (
-            not any(entry.get("kind") == "message" for entry in pre_history_entries)
-            and not (session.intent if session is not None else "")
-        )
-        # Activate session context so SessionExecutionRuntime routes
-        # by session_id rather than parsing paths.
-        activate = getattr(self._execution_runtime, "activate_session", None)
-        ctx = activate(session_id) if activate is not None else contextlib.nullcontext()
-        with ctx, self._scoped_registry_token(session_id, registry_token):
-            result = await self._chat_orchestrator.chat(
-                ChatRequest(
-                    session_id=session_id,
-                    message=message,
-                    model_override=model_override,
-                    thinking_override=thinking_override,
-                    branch_tip=next_branch_tip,
-                    registry_token=registry_token,
-                ),
-                event_handler=event_handler,
-            )
-            self._queue_post_chat_tasks(
-                session_id,
-                message=message,
-                interaction_start=interaction_start,
-                should_generate_title=should_generate_title,
-                interaction_messages=result.interaction_messages,
-                trace_context=result.trace_context,
-            )
-            return result
 
     def answer_agent_question(self, session_id: str, agent_id: str, answer: str) -> None:
         self._get_existing_modern_session(session_id)
@@ -615,13 +557,16 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
         position: str,
     ) -> dict[str, Any]:
         store = self._session_manager.history_store(session_id)
-        return store.checkout(checkpoint_id, position)
+        result = store.checkout(checkpoint_id, position)
+        self._clear_fork_pause_states(session_id)
+        return result
 
     async def switch_branch(self, session_id: str, checkpoint_id: str) -> dict[str, Any]:
         store = self._session_manager.history_store(session_id)
         if checkpoint_id not in set(store.branches):
             raise ValueError(f"Branch tip '{checkpoint_id}' not found")
         store.checkout(checkpoint_id, "turn_end")
+        self._clear_fork_pause_states(session_id)
         return {"id": checkpoint_id, "leaf_id": checkpoint_id}
 
     def list_resumable_sessions(self) -> list[SessionInfo]:
@@ -817,6 +762,17 @@ class Engine(EngineSkillMixin, EngineHelperMixin):
             sandbox_enabled=self._config.sandbox_enabled,
             tracing_provider=self._tracing_provider,
             memory_store=self._memory_store,
+            on_entry=lambda loop_name, entry: (
+                request.context.persist_entry(loop_name, entry)
+                if request.context.persist_entry is not None
+                else self._record_fork_entry(
+                    request.context.session_id,
+                    loop_name,
+                    entry,
+                )
+            ),
+            on_child_pause=self._set_fork_pause_state,
+            tool_registry_token=self._resolve_session_registry_token(request.context.session_id),
         )
 
     def _event_handler_for_session(self, session_id: str) -> EventHandler | None:

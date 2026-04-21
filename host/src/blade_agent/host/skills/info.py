@@ -258,6 +258,7 @@ def get_skill_metadata_with_resources(skill_data_path: str | Path) -> dict[str, 
     resources = get_skill_info(skill_data_path)
     return {
         "skill_id": skill_id,
+        "display_name": metadata.get("_parsed_name") or "",
         "description": metadata.get("description"),
         "resources": resources,
         "tools_by_skill": _load_tools_by_skill(skill_data_path),

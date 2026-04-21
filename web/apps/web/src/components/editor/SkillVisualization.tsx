@@ -1,4 +1,4 @@
-import { apiFetchText } from "@agent/core"
+import { apiFetchText, skillDisplayName } from "@agent/core"
 import { useQuery } from "@tanstack/react-query"
 import {
   AlertTriangle,
@@ -40,6 +40,7 @@ interface ToolBySkill {
 
 interface SkillInfo {
   skill_id: string | null
+  display_name?: string | null
   description: string | null
   resources: {
     datasource: ResourceItem[]
@@ -573,7 +574,10 @@ export function SkillVisualization({ sessionId, hideResources = false }: SkillVi
           </div>
           <div>
             <h1 className="text-lg font-semibold text-white">
-              {skillInfo?.skill_id || parsed.name || "未命名技能"}
+              {skillDisplayName({
+                skill_id: skillInfo?.skill_id,
+                display_name: skillInfo?.display_name,
+              }) || parsed.name || "未命名技能"}
             </h1>
             {parsed.description && (
               <p className="text-xs text-white/60">{parsed.description}</p>

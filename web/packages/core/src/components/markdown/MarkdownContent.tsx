@@ -1,3 +1,4 @@
+import { mermaid } from "@streamdown/mermaid"
 import { Check, Copy, Download } from "lucide-react"
 import { type ComponentProps, type ComponentPropsWithRef, useEffect, useRef, useState } from "react"
 import { type ExtraProps, Streamdown } from "streamdown"
@@ -5,6 +6,8 @@ import { cn, copyToClipboard } from "../../lib/utils"
 import { CardCodeBlock } from "../card/CardCodeBlock"
 
 type StreamdownProps = ComponentProps<typeof Streamdown>
+
+const STREAMDOWN_PLUGINS = { mermaid } satisfies NonNullable<StreamdownProps["plugins"]>
 
 const SYSTEM_REMINDER_TAG = "system-reminder"
 const HIDDEN_SYSTEM_REMINDER_TAGS: NonNullable<StreamdownProps["allowedTags"]> = {
@@ -82,7 +85,13 @@ function CodeBlockPre({ children, node: _node, ...props }: PreProps) {
   )
 }
 
-export function MarkdownContent({ allowedTags, components, mode, ...props }: StreamdownProps) {
+export function MarkdownContent({
+  allowedTags,
+  components,
+  mode,
+  plugins,
+  ...props
+}: StreamdownProps) {
   return (
     <Streamdown
       {...props}
@@ -96,6 +105,10 @@ export function MarkdownContent({ allowedTags, components, mode, ...props }: Str
         pre: CodeBlockPre,
         ...(components ?? {}),
         ...HIDDEN_SYSTEM_REMINDER_COMPONENTS,
+      }}
+      plugins={{
+        ...STREAMDOWN_PLUGINS,
+        ...(plugins ?? {}),
       }}
     />
   )

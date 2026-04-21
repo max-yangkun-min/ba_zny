@@ -106,7 +106,7 @@ export function UserMessageBubble({ message }: UserMessageProps) {
         )}
         {trimmedClean && (
           <MessageActions
-            content={textContent}
+            content={trimmedClean}
             className="opacity-0 transition-opacity group-hover:opacity-100"
           />
         )}

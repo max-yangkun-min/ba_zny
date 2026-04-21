@@ -110,6 +110,7 @@ export type {
   PartnerSkillInstallResult as PartnerSkillInstallResultData,
   PartnerSkillName as PartnerSkillNameData,
 } from "./schemas/partner-skill"
+export { skillDisplayName } from "./schemas/skill"
 export type { SkillDetail, SkillSearchResult, SkillSummary } from "./schemas/skill"
 export { Task, TaskStatus } from "./schemas/task"
 export type {
