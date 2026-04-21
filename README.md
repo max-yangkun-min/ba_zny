@@ -53,6 +53,33 @@ uv run uvicorn blade_agent.server.app:create_app --factory --port 8020
 cd web && pnpm install && pnpm dev
 ```
 
+### 语音输入（ASR）的 HTTPS 要求
+
+浏览器对 `getUserMedia`（麦克风）强制要求 **secure context**（HTTPS 或 `localhost` / `127.0.0.1`），这是 W3C Secure Contexts 规范，所有主流浏览器都遵守——不是 Chrome 独有的限制。
+
+**会中招的场景**：用局域网 IP 访问 HTTP 部署（`http://192.168.x.x:5927`、`http://内网域名:8020` 等），点麦克风按钮时 console 报 `NotAllowedError: getUserMedia ... only allowed in secure contexts`。
+
+**本地复现（不需要公网服务器）**：
+
+```bash
+# 前端绑到所有网卡
+cd web && pnpm dev --host
+# 浏览器改用 LAN IP 访问，而不是 localhost
+# Mac: ipconfig getifaddr en0  → http://<LAN_IP>:5927
+```
+
+**公网/生产部署的正解**：上 HTTPS。推荐 Caddy 一把梭（自动 Let's Encrypt）：
+
+```caddy
+yourdomain.com {
+  reverse_proxy localhost:8020
+}
+```
+
+内网有域名但无公网出口可以走 Let's Encrypt DNS-01 challenge；完全没有域名只能走 mkcert 自签 + 在每台客户端装根证书。
+
+**临时调试 workaround（仅自用，别给终端用户）**：Chrome 打开 `chrome://flags/#unsafely-treat-insecure-origin-as-secure`，把需要的 origin（如 `http://192.168.1.10:5927`）加进白名单，重启浏览器即可。只对这台 Chrome 生效。
+
 ## Docker 镜像
 
 生产环境使用单镜像方案，前端构建产物会被后端直接托管：
