@@ -70,6 +70,8 @@ def _session_to_dict(
         "user_id": session.user_id if is_owner else None,
         "template_id": session.template_id,
         "shared": session.shared,
+        # v2：列表视图里轻量字段就够了，snapshot 只在 session detail 里附加
+        "primary_skill_id": session.primary_skill_id,
     }
     if viewer_user_id is not None:
         d["viewer_role"] = "owner" if is_owner else "viewer"
@@ -218,6 +220,7 @@ def _safe_copy_tree(source: Path, target: Path) -> None:
 class CreateSessionRequest(BaseModel):
     intent: str = ""
     template_id: TemplateId | None = None
+    primary_skill_id: str | None = None
 
 
 class RewindRequest(BaseModel):
@@ -299,11 +302,16 @@ def create_session(
             raise HTTPException(500, "License无效  " + result.get("message", ""))
 
     engine = get_engine()
-    session_id = engine.create_session(
-        body.intent,
-        user_id=user_id,
-        template_id=body.template_id or TemplateId.DEFAULT,
-    )
+    try:
+        session_id = engine.create_session(
+            body.intent,
+            user_id=user_id,
+            template_id=body.template_id or TemplateId.DEFAULT,
+            primary_skill_id=body.primary_skill_id,
+        )
+    except ValueError as exc:
+        # engine 抛 ValueError 主要场景：primary_skill_id 不在 registry
+        raise HTTPException(422, str(exc)) from exc
     return {"session_id": session_id}
 
 
@@ -311,7 +319,12 @@ def create_session(
 def get_session(session_id: str, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
     session = _get_readable_session(engine, session_id, user_id)
-    return _session_to_dict(session, user_id)
+    detail = _session_to_dict(session, user_id)
+    # v2：单个 session detail 带上主 skill 快照，供 ship-attack 页面渲染骨架使用
+    detail["primary_skill_snapshot"] = engine.session_manager.read_primary_skill_snapshot(
+        session_id,
+    )
+    return detail
 
 
 @router.delete("/{session_id}")

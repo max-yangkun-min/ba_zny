@@ -5,6 +5,7 @@ from __future__ import annotations
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from .context import ContextBuilder
 from .history import JsonlHistoryStore
@@ -124,6 +125,7 @@ class SessionManager:
         user_id: str | None = None,
         model: str | None = None,
         template_id: str | None = None,
+        primary_skill_id: str | None = None,
     ) -> tuple[SessionInfo, JsonlHistoryStore]:
         self.heal_session_layout(session_id)
         info = self._index.create(
@@ -131,6 +133,7 @@ class SessionManager:
             intent,
             user_id=user_id,
             template_id=template_id,
+            primary_skill_id=primary_skill_id,
         )
         history = self.history_store(session_id)
         history.create_header(
@@ -139,6 +142,44 @@ class SessionManager:
             intent=intent,
         )
         return info, history
+
+    # ------------------------------------------------------------------
+    # v2: 主 skill 配置快照（ship-attack 页面骨架的真相源）
+    # ------------------------------------------------------------------
+    def _primary_skill_snapshot_path(self, session_id: str) -> Path:
+        return self.blade_meta_dir(session_id) / "primary-skill.json"
+
+    def write_primary_skill_snapshot(
+        self,
+        session_id: str,
+        snapshot: dict[str, Any],
+    ) -> None:
+        """把主 skill 配置快照持久化到 session_root/.blade/primary-skill.json。
+
+        不存在路径会被 mkdir 创建；已存在时覆盖。json 采用 UTF-8 + indent=2
+        方便人工查看，性能不敏感（每个 session 只写一次）。
+        """
+        import json as _json
+
+        path = self._primary_skill_snapshot_path(session_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            _json.dumps(snapshot, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+    def read_primary_skill_snapshot(self, session_id: str) -> dict[str, Any] | None:
+        """读取 session 的主 skill 快照；不存在或损坏返回 None（由调用方回退）。"""
+        import json as _json
+
+        path = self._primary_skill_snapshot_path(session_id)
+        if not path.exists():
+            return None
+        try:
+            loaded = _json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return loaded if isinstance(loaded, dict) else None
 
     def get_mode(self, session_id: str, *, branch_tip: str | None = None) -> str:
         return self._mode_manager.get_mode(self.history_store(session_id), branch_tip)
