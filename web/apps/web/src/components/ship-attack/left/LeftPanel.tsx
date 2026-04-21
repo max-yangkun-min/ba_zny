@@ -8,6 +8,7 @@ import { useMessageStepMap } from "../hooks/use-message-step-map"
 import { useSessionSkillMeta } from "../hooks/use-session-skill-meta"
 import { useShipAttackSend } from "../hooks/use-ship-attack-send"
 import { ParallelLaunchButton } from "../parallel/ParallelLaunchButton"
+import { QuoteChipList } from "../quote/QuoteChipList"
 import { useShipAttackStore } from "../store"
 import { HorizontalStepBar } from "./HorizontalStepBar"
 import { ResultList } from "./ResultList"
@@ -178,6 +179,7 @@ export function LeftPanel({ onEnterFullscreen }: LeftPanelProps = {}) {
             value: attachmentsValue,
             setValue: setAttachmentsValue,
           }}
+          slotAboveTextarea={sessionId ? <QuoteChipList sessionId={sessionId} /> : null}
         />
       </div>
     </div>

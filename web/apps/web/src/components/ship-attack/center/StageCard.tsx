@@ -4,6 +4,7 @@ import { ChevronDown, ChevronRight, FileText, Layers } from "lucide-react"
 import { useState } from "react"
 import type { TaskGroupStatus } from "../../task/task-hierarchy"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../../ui/collapsible"
+import { QuoteButton } from "../quote/QuoteButton"
 import {
   type FigurePair,
   getDisplayNameWithExt,
@@ -138,6 +139,12 @@ export function StageCard({ step, stepIndex, sessionId }: StageCardProps) {
         <span className="flex-1 truncate text-sm font-medium text-[hsl(var(--foreground))]">
           {step.stepTitle}
         </span>
+        <QuoteButton
+          stepNumber={step.stepNumber}
+          cardTitle={step.stepTitle}
+          section="whole_card"
+          summaryFilePath={summaryFile?.path}
+        />
         <span
           className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${statusCfg.className}`}
         >
@@ -160,10 +167,20 @@ export function StageCard({ step, stepIndex, sessionId }: StageCardProps) {
 
       {/* File list */}
       <div className="px-4 py-3">
-        <h4 className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-[hsl(var(--muted-foreground))]">
-          <FileText size={12} />
-          关键输出
-        </h4>
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <h4 className="flex items-center gap-1.5 text-xs font-semibold text-[hsl(var(--muted-foreground))]">
+            <FileText size={12} />
+            关键输出
+          </h4>
+          {hasKeyOutputs && (
+            <QuoteButton
+              stepNumber={step.stepNumber}
+              cardTitle={step.stepTitle}
+              section="key_outputs"
+              files={step.files}
+            />
+          )}
+        </div>
         {!hasKeyOutputs ? (
           <span className="text-xs text-[hsl(var(--muted-foreground))]">暂无关键输出</span>
         ) : (

@@ -6,6 +6,7 @@ import { SteppedMessageView } from "../center/SteppedMessageView"
 import { useChatDraftStore } from "../chat-draft-store"
 import { useMessageStepMap } from "../hooks/use-message-step-map"
 import { useShipAttackSend } from "../hooks/use-ship-attack-send"
+import { QuoteChipList } from "../quote/QuoteChipList"
 import { useShipAttackStore } from "../store"
 import { StageStepBarCompact } from "../stage-bar/StageStepBarCompact"
 
@@ -124,6 +125,7 @@ export function FullscreenChatView({ onExit }: Props) {
             value: attachmentsValue,
             setValue: setAttachmentsValue,
           }}
+          slotAboveTextarea={sessionId ? <QuoteChipList sessionId={sessionId} /> : null}
         />
       </div>
     </div>
