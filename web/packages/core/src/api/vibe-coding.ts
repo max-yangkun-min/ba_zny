@@ -105,6 +105,12 @@ export async function stopVibeCodingService(
   return apiFetch(`/api/vibe-coding/sessions/${sessionId}/stop`, { method: "POST" })
 }
 
+export async function updateVibeCodingDebugService(
+  sessionId: string,
+): Promise<{ ok: boolean; session_id: string }> {
+  return apiFetch(`/api/vibe-coding/sessions/${sessionId}/update_debug_service`, { method: "POST" })
+}
+
 export async function deployVibeCodingSession(
   sessionId: string,
   note?: string,
