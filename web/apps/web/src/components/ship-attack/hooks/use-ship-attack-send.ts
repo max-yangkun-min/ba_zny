@@ -1,8 +1,51 @@
-import { type MessageContent, useChat, useSessionStore } from "@agent/core"
+import { type MessageContent, sessionsApi, useChat, useSessionStore } from "@agent/core"
 import { useCallback, useEffect, useState } from "react"
 import { DRAFT_PLACEHOLDER_KEY, useChatDraftStore } from "../chat-draft-store"
 
 type SessionMode = "planning" | "executing"
+
+/**
+ * 从 URL query 读 ship-attack 入口传入的 primary_skill_id（v2）。
+ * 进入页面时用 `/ship-attack?skill=xxx` 形式带参；lazy create 的 session 绑到
+ * 这个 skill 上。URL 无此参数时返回 null，ShipAttackShell 会在 unsupported
+ * 态引导用户从 skill 入口新建会话。
+ */
+function readPrimarySkillIdFromUrl(): string | null {
+  if (typeof window === "undefined") return null
+  const raw = new URLSearchParams(window.location.search).get("skill")
+  if (raw == null) return null
+  const trimmed = raw.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+/**
+ * 在 ship-attack hook 内部创建 session 时统一走这条路径：
+ * - 走 sessionsApi.createSession 直接传 primary_skill_id
+ * - 手动 registerCreatedSession + setActiveSession（替代 useSessionStore.createSession，
+ *   后者目前签名没 primary_skill_id，避免改核心 store）
+ */
+async function createShipAttackSession(
+  intent: string,
+  primarySkillId: string | null,
+): Promise<string> {
+  const { session_id } = await sessionsApi.createSession(
+    intent,
+    undefined,
+    primarySkillId,
+  )
+  const now = new Date().toISOString()
+  const store = useSessionStore.getState()
+  store.registerCreatedSession({
+    id: session_id,
+    intent,
+    status: "created" as const,
+    created_at: now,
+    updated_at: now,
+    primary_skill_id: primarySkillId,
+  })
+  store.setActiveSession(session_id)
+  return session_id
+}
 
 export interface WhatifExtras {
   from_step: number
@@ -33,7 +76,6 @@ export interface WhatifExtras {
 export function useShipAttackSend() {
   const sessionId = useSessionStore((s) => s.activeSessionId)
   const storeMode = useSessionStore((s) => (sessionId ? (s.modes[sessionId] ?? null) : null))
-  const createSession = useSessionStore((s) => s.createSession)
   const migrateDraftKey = useChatDraftStore((s) => s.migrateDraftKey)
   const setDraftKey = useChatDraftStore((s) => s.setDraftKey)
   const draftKey = useChatDraftStore((s) => s.draftKey)
@@ -79,12 +121,13 @@ export function useShipAttackSend() {
       const existing = useSessionStore.getState().activeSessionId
       if (existing) return existing
       const intent = draftText.trim() || "新对话"
-      const created = await createSession(intent)
+      const primarySkillId = readPrimarySkillIdFromUrl()
+      const created = await createShipAttackSession(intent, primarySkillId)
       useSessionStore.getState().setMode(created, localMode)
       migrateToNewSession(created)
       return created
     },
-    [createSession, localMode, migrateToNewSession],
+    [localMode, migrateToNewSession],
   )
 
   const handleSend = useCallback(
@@ -99,7 +142,8 @@ export function useShipAttackSend() {
         setCreating(true)
         try {
           const text = typeof message === "string" ? message : "新对话"
-          targetId = await createSession(text)
+          const primarySkillId = readPrimarySkillIdFromUrl()
+          targetId = await createShipAttackSession(text, primarySkillId)
           useSessionStore.getState().setMode(targetId, localMode)
           migrateToNewSession(targetId)
         } catch (error) {
@@ -121,7 +165,7 @@ export function useShipAttackSend() {
         getSocket().send(targetId, message, mode, undefined, extras)
       }
     },
-    [sessionId, createSession, send, mode, localMode, migrateToNewSession],
+    [sessionId, send, mode, localMode, migrateToNewSession],
   )
 
   return {

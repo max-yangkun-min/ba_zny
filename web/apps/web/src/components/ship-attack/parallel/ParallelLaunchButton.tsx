@@ -1,6 +1,6 @@
 import {
   getSocket,
-  type ParallelMode,
+  type PrimarySkillParallelMode,
   sessionsApi,
   useSessionStore,
 } from "@agent/core"
@@ -13,18 +13,18 @@ import { ParallelLaunchDialog } from "./ParallelLaunchDialog"
 /**
  * 左栏"对话窗"标题右侧的"多方案并行"按钮（R2）。
  *
- * 可见性：skill.parallel_modes 非空才渲染，为空时整段 null，不影响布局。
+ * 可见性：主 skill 快照的 parallel_modes 非空才渲染。
  *
- * 启动逻辑：
- * 1. 读 useSessionSkillMeta 拿 skill.parallel_modes
+ * 启动逻辑（v2）：
+ * 1. 读 useSessionSkillMeta 拿 snapshot.parallel_modes + skill_id
  * 2. 打开 Dialog，initialText 从 useChatDraftStore 读当前会话草稿
- * 3. 勾选 N 个维度 + 确认 → 循环 sessionsApi.createSession(intent, template_id)
- *    每个新 session 继承当前 session 的 template_id
+ * 3. 勾选 N 个维度 + 确认 → 循环 sessionsApi.createSession(intent, template_id, primary_skill_id)
+ *    每个新 session 继承当前主 skill 和 template_id，保证 ship-attack 页面的骨架一致
  * 4. 对每个新 session 立即 getSocket().send(prompt_hint + baseText, "executing")
  * 5. 某个 session 创建失败 → toast + 继续后续；不回滚已成功的
  */
 export function ParallelLaunchButton() {
-  const { skill } = useSessionSkillMeta()
+  const { snapshot } = useSessionSkillMeta()
   const [open, setOpen] = useState(false)
 
   const activeSessionId = useSessionStore((s) => s.activeSessionId)
@@ -36,14 +36,15 @@ export function ParallelLaunchButton() {
   const draftKey = activeSessionId ?? "__draft__"
   const initialText = useChatDraftStore((s) => s.drafts[draftKey] ?? "")
 
-  const modes = skill?.parallel_modes
+  const modes = snapshot?.parallel_modes
   if (!modes || modes.length === 0) {
     return null
   }
 
-  const skillName = skill.skill_id || "skill"
+  const skillName = snapshot.skill_id || "skill"
+  const primarySkillId = snapshot.skill_id
 
-  const handleLaunch = async (picks: ParallelMode[], baseText: string) => {
+  const handleLaunch = async (picks: PrimarySkillParallelMode[], baseText: string) => {
     const trimmedBase = baseText.trim() || `使用 ${skillName} 规划一套方案`
     const sessionStore = useSessionStore.getState()
 
@@ -51,8 +52,13 @@ export function ParallelLaunchButton() {
       const intent = `${mode.name}方案`
       try {
         // 直接走 raw API，避免 useSessionStore.createSession 自动 setActiveSession
-        // （会把最后一个并行 session 变成 active，打断用户当前会话的上下文）
-        const { session_id } = await sessionsApi.createSession(intent, templateId)
+        // （会把最后一个并行 session 变成 active，打断用户当前会话的上下文）。
+        // v2：带上 primary_skill_id，保证并行 session 的 ship-attack 页面骨架一致
+        const { session_id } = await sessionsApi.createSession(
+          intent,
+          templateId,
+          primarySkillId,
+        )
         const now = new Date().toISOString()
         // 手动注册到 SessionStore，让成果表 ResultList 立刻看到新 session
         sessionStore.registerCreatedSession({
@@ -62,6 +68,7 @@ export function ParallelLaunchButton() {
           created_at: now,
           updated_at: now,
           template_id: templateId ?? null,
+          primary_skill_id: primarySkillId,
         })
         const message = `${mode.prompt_hint}\n\n${trimmedBase}`
         getSocket().send(session_id, message, "executing")

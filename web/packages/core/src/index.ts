@@ -84,7 +84,16 @@ export type {
   ToolCallInfo,
 } from "./schemas/message"
 export { SessionInfo, SessionStatus } from "./schemas/session"
-export type { ModeId, SkillEditorTemplateId, TemplateId } from "./schemas/session"
+export type {
+  ModeId,
+  PrimarySkillParallelMode,
+  PrimarySkillSnapshot,
+  PrimarySkillStageSpec,
+  PrimarySkillStepSpec,
+  SessionDetail,
+  SkillEditorTemplateId,
+  TemplateId,
+} from "./schemas/session"
 export * from "./schemas/studio/resource-base"
 export * from "./schemas/studio/database"
 export * from "./schemas/studio/tool"

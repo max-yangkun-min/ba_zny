@@ -10,7 +10,7 @@ import { type StageGroup, useStageGroups } from "./use-stage-groups"
  * 只是视觉更紧凑（单行、更小字号）、不显示阶段详情比例。
  */
 export function StageStepBarCompact() {
-  const { skill } = useSessionSkillMeta()
+  const { snapshot } = useSessionSkillMeta()
   const steps = useShipAttackStore((s) => s.steps)
   const selectedStepIndex = useShipAttackStore((s) => s.selectedStepIndex)
   const selectedStageId = useShipAttackStore((s) => s.selectedStageId)
@@ -19,7 +19,7 @@ export function StageStepBarCompact() {
   const requestScrollToStep = useShipAttackStore((s) => s.requestScrollToStep)
 
   const rerunningSteps = useShipAttackStore((s) => s.rerunningSteps)
-  const stageGroups = useStageGroups(steps, skill?.stages)
+  const stageGroups = useStageGroups(steps, snapshot?.stages)
 
   if (!stageGroups || stageGroups.length === 0 || steps.length === 0) {
     return null

@@ -45,9 +45,9 @@ export function LeftPanel({ onEnterFullscreen }: LeftPanelProps = {}) {
 
   const steps = useShipAttackStore((s) => s.steps)
   const stepRanges = useMessageStepMap(messages, steps)
-  // 当 skill 声明了 stages 时，新的中栏 StageStepBar 接管展示，左栏旧条隐藏
-  const { skill } = useSessionSkillMeta()
-  const hasStages = (skill?.stages?.length ?? 0) > 0
+  // 当主 skill 快照声明了 stages 时，新的中栏 StageStepBar 接管展示，左栏旧条隐藏
+  const { snapshot } = useSessionSkillMeta()
+  const hasStages = (snapshot?.stages?.length ?? 0) > 0
 
   const session = useSessionStore((s) =>
     sessionId ? s.sessions.find((ss) => ss.id === sessionId) : undefined,

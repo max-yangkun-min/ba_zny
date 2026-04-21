@@ -57,7 +57,7 @@ function StageBadge({ group, selected, onClick }: StageBadgeProps) {
  * - 下行：所有步骤的细粒度 pill，复用 StepPill 组件
  */
 export function StageStepBar() {
-  const { skill } = useSessionSkillMeta()
+  const { snapshot } = useSessionSkillMeta()
   const steps = useShipAttackStore((s) => s.steps)
   const selectedStepIndex = useShipAttackStore((s) => s.selectedStepIndex)
   const selectedStageId = useShipAttackStore((s) => s.selectedStageId)
@@ -66,7 +66,7 @@ export function StageStepBar() {
   const requestScrollToStep = useShipAttackStore((s) => s.requestScrollToStep)
 
   const rerunningSteps = useShipAttackStore((s) => s.rerunningSteps)
-  const stageGroups = useStageGroups(steps, skill?.stages)
+  const stageGroups = useStageGroups(steps, snapshot?.stages)
 
   if (!stageGroups || stageGroups.length === 0) {
     return null

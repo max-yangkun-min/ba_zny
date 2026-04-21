@@ -94,8 +94,8 @@ export function useShipAttackStore<T>(selector: (state: ShipAttackState) => T): 
     sessionId ? (state.tasks[sessionId] ?? EMPTY_TASKS) : EMPTY_TASKS,
   )
   const outputFiles = useOutputFiles(sessionId)
-  const { skill } = useSessionSkillMeta()
-  const steps = useStepManifestView(skill, tasks, outputFiles)
+  const { snapshot } = useSessionSkillMeta()
+  const steps = useStepManifestView(snapshot, tasks, outputFiles)
   const uiState = useShipAttackUIStore()
 
   // R5 PR6: 收到任一 step 的 in_progress 或 done 状态后清除它的 rerunning 标记。
