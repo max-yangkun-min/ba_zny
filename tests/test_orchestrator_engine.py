@@ -659,6 +659,7 @@ def test_engine_skill_stats_and_session_skills_use_skill_id(
     assert engine.list_session_skills(session_id) == [
         {
             "skill_id": "builtin/skill-registry",
+            "display_name": "Skill Registry 探索指南",
             "dir_name": "builtin____skill-registry",
             "description": "内置技能",
             "path": str(session_skill_path),
@@ -669,6 +670,7 @@ def test_engine_skill_stats_and_session_skills_use_skill_id(
     assert engine.list_skills() == [
         {
             "skill_id": "builtin/skill-registry",
+            "display_name": "Skill Registry 探索指南",
             "dir_name": "builtin____skill-registry",
             "description": "内置技能",
             "path": str(local_skill_path),
@@ -679,6 +681,7 @@ def test_engine_skill_stats_and_session_skills_use_skill_id(
     assert engine.search_skills("builtin/skill-registry") == [
         {
             "skill_id": "builtin/skill-registry",
+            "display_name": "Skill Registry 探索指南",
             "dir_name": "builtin____skill-registry",
             "description": "内置技能",
             "local": True,

@@ -1,6 +1,7 @@
 import {
   apiFetch,
   sessionsApi,
+  skillDisplayName,
   useSessionStore,
   useUiStore,
 } from "@agent/core"
@@ -52,11 +53,15 @@ export function SkillTestPage() {
     queryKey: ["sessions", sourceSessionId, "skill-info"],
     queryFn: async () => {
       const response = await apiFetch(`/api/sessions/${encodeURIComponent(sourceSessionId)}/skill-info`)
-      return response as { skill_id?: string; description?: string } | null
+      return response as { skill_id?: string; display_name?: string; description?: string } | null
     },
   })
 
-  const skillName = skillInfo?.skill_id || "SKILL"
+  const skillName =
+    skillDisplayName({
+      skill_id: skillInfo?.skill_id,
+      display_name: skillInfo?.display_name,
+    }) || "SKILL"
 
   // Auto-create session if not already created
   useEffect(() => {

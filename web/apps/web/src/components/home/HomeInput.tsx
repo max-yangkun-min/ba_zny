@@ -1,6 +1,7 @@
 import {
   SkillCompletionMenu,
   SkillMention,
+  skillDisplayName,
   skillMentionSuggestionKey,
   skillsApi,
   transformSlashCommand,
@@ -260,6 +261,7 @@ export function HomeInput({ onSend, value, onValueChange, isAppDevMode = false, 
               return results.map((item) => ({
                 type: "skill" as const,
                 skillId: item.skill_id,
+                displayName: item.display_name,
                 description: item.description,
                 local: item.local,
               }))
@@ -280,6 +282,7 @@ export function HomeInput({ onSend, value, onValueChange, isAppDevMode = false, 
                   type: "skillMention",
                   attrs: {
                     skillId: item.skillId,
+                    displayName: skillDisplayName(item),
                     description: item.description,
                   },
                 },

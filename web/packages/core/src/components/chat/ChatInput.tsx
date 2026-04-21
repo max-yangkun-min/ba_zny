@@ -34,6 +34,7 @@ import { listSessionSkills, searchSkills } from "../../api/skills"
 import { useInputHistory } from "../../hooks/use-input-history"
 import { buildMessageContent, transformSlashCommand } from "../../lib/chat"
 import type { MessageContent, MessageContentPart } from "../../schemas/message"
+import { skillDisplayName } from "../../schemas/skill"
 import { useConnectionStore } from "../../stores/connection-store"
 import type { SessionMode } from "../../stores/session-store"
 import { useSessionStore } from "../../stores/session-store"
@@ -362,6 +363,7 @@ async function getSkillSuggestionItems(
     return source.map((s) => ({
       type: "skill" as const,
       skillId: s.skill_id,
+      displayName: s.display_name,
       description: s.description,
       local: s.local,
     }))
@@ -378,6 +380,7 @@ async function getSkillSuggestionItems(
     .map((s) => ({
       type: "skill" as const,
       skillId: s.skill_id,
+      displayName: s.display_name,
       description: s.description,
       local: s.local,
     }))
@@ -390,6 +393,7 @@ async function getSkillSuggestionItems(
       .map((r) => ({
         type: "skill" as const,
         skillId: r.skill_id,
+        displayName: r.display_name,
         description: r.description,
         local: r.local,
       }))
@@ -652,6 +656,7 @@ export function ChatInput({
                   type: "skillMention",
                   attrs: {
                     skillId: item.skillId,
+                    displayName: skillDisplayName(item),
                     description: item.description,
                   },
                 },

@@ -68,6 +68,7 @@ export async function listSessionsPaginated(params: {
 export interface SkillDevSession {
   session: SessionInfo
   skill_id: string
+  display_name: string
   skill_description: string
 }
 

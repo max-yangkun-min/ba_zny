@@ -1,4 +1,4 @@
-import { skillsApi, useSkills } from "@agent/core"
+import { skillDisplayName, skillsApi, useSkills } from "@agent/core"
 import { useQuery } from "@tanstack/react-query"
 import { Loader2 } from "lucide-react"
 import { useMemo, useState } from "react"
@@ -51,7 +51,7 @@ export function SkillBrowser() {
               }`}
             >
               <div className="text-xs font-medium text-[hsl(var(--foreground))]">
-                {skill.skill_id}
+                {skillDisplayName(skill)}
               </div>
               <div className="mt-1 line-clamp-2 text-[10px] text-[hsl(var(--muted-foreground))]">
                 {skill.description || "暂无描述"}
@@ -65,7 +65,7 @@ export function SkillBrowser() {
           <div className="space-y-3">
             <div>
               <h3 className="text-sm font-semibold text-[hsl(var(--foreground))]">
-                {activeSkill.skill_id}
+                {skillDisplayName(activeSkill)}
               </h3>
               <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
                 {activeSkill.description || "暂无描述"}

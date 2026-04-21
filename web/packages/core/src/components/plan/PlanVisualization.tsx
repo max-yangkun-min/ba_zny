@@ -7,12 +7,12 @@ import { parsePlanMessages } from "./parse-plan-messages"
 import { PlanTree } from "./phases/PlanTree"
 import { SkillAnalysis } from "./phases/SkillAnalysis"
 import { SkillDiscovery } from "./phases/SkillDiscovery"
-import type { Phase, PlanData } from "./types"
+import type { Phase, PlanData, SkillCatalogItem } from "./types"
 
 interface Props {
   messages: ChatMessage[]
   /** All skill names from the registry, used as word cloud background in Phase 1 */
-  allSkillNames?: string[]
+  allSkillNames?: SkillCatalogItem[]
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
   sessionStatus?: string
   isStreaming?: boolean

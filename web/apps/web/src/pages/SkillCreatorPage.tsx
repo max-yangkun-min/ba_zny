@@ -5,6 +5,7 @@ import {
   type MessageContent,
   type MessageContentPart,
   publishSkill,
+  skillDisplayName,
   useAgents,
   useDataSources,
   useKnowledgeBases,
@@ -142,12 +143,16 @@ export function SkillCreatorPage() {
     queryKey: ["sessions", sessionId, "skill-info"],
     queryFn: async () => {
       const response = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId!)}/skill-info`)
-      return response as { skill_id?: string; description?: string } | null
+      return response as { skill_id?: string; display_name?: string; description?: string } | null
     },
     enabled: !!sessionId,
   })
 
-  const skillName = skillInfo?.skill_id || "SKILL"
+  const skillName =
+    skillDisplayName({
+      skill_id: skillInfo?.skill_id,
+      display_name: skillInfo?.display_name,
+    }) || "SKILL"
   const pendingDiffMap = useCoEditStore((state) => state.pendingDiffs)
   const diffStatus = useCoEditStore((state) => state.diffStatus)
   const pendingQuotes = useCoEditStore((state) => state.pendingQuotes)

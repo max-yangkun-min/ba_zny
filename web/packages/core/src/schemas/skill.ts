@@ -1,5 +1,6 @@
 export interface SkillSummary {
   skill_id: string
+  display_name: string
   dir_name: string
   description: string
   path: string
@@ -9,9 +10,25 @@ export interface SkillSummary {
 
 export interface SkillSearchResult {
   skill_id: string
+  display_name: string
   dir_name: string
   description: string
   local: boolean
+}
+
+type SkillDisplayTarget = {
+  skill_id?: string | null
+  display_name?: string | null
+  skillId?: string | null
+  displayName?: string | null
+}
+
+export function skillDisplayName(skill: SkillDisplayTarget): string {
+  const displayName = (skill.display_name ?? skill.displayName ?? "").trim()
+  if (displayName) {
+    return displayName
+  }
+  return (skill.skill_id ?? skill.skillId ?? "").trim()
 }
 
 export interface SkillStats {

@@ -73,12 +73,15 @@ def list_sessions_with_skill_data(user_id: str = Depends(get_current_user_id)):
                     content, fallback_name=""
                 )
                 skill_info["skill_id"] = resolve_skill_id(skill_data_dir, name or "") or ""
+                skill_info["display_name"] = name or ""
                 skill_info["skill_description"] = description
             except Exception:
                 skill_info["skill_id"] = ""
+                skill_info["display_name"] = ""
                 skill_info["skill_description"] = ""
         else:
             skill_info["skill_id"] = ""
+            skill_info["display_name"] = ""
             skill_info["skill_description"] = ""
 
         result.append(skill_info)

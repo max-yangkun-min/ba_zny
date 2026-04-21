@@ -7,6 +7,10 @@ interface Props {
   active: boolean
 }
 
+function planSkillDisplayName(skill: SkillInfo) {
+  return skill.displayName?.trim() || skill.skillId
+}
+
 /** Extract numbered steps from markdown content (e.g. "1. foo\n2. bar") */
 function extractSteps(content: string): string[] {
   return content
@@ -35,7 +39,7 @@ export function SkillAnalysis({ skills, active }: Props) {
               <div className="flex items-center gap-2 px-4 py-3">
                 <BookOpen size={15} className="shrink-0 text-[hsl(var(--primary))]" />
                 <span className="min-w-0 truncate text-[15px] font-semibold text-[hsl(var(--foreground))]">
-                  {skill.skillId}
+                  {planSkillDisplayName(skill)}
                 </span>
               </div>
 
