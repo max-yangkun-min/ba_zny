@@ -45,15 +45,26 @@ export function ParallelLaunchButton() {
 
   const handleLaunch = async (picks: ParallelMode[], baseText: string) => {
     const trimmedBase = baseText.trim() || `使用 ${skillName} 规划一套方案`
-    let firstCreatedSessionId: string | null = null
+    const sessionStore = useSessionStore.getState()
 
     for (const mode of picks) {
       const intent = `${mode.name}方案`
       try {
+        // 直接走 raw API，避免 useSessionStore.createSession 自动 setActiveSession
+        // （会把最后一个并行 session 变成 active，打断用户当前会话的上下文）
         const { session_id } = await sessionsApi.createSession(intent, templateId)
+        const now = new Date().toISOString()
+        // 手动注册到 SessionStore，让成果表 ResultList 立刻看到新 session
+        sessionStore.registerCreatedSession({
+          id: session_id,
+          intent,
+          status: "created",
+          created_at: now,
+          updated_at: now,
+          template_id: templateId ?? null,
+        })
         const message = `${mode.prompt_hint}\n\n${trimmedBase}`
         getSocket().send(session_id, message, "executing")
-        if (firstCreatedSessionId == null) firstCreatedSessionId = session_id
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error)
         // 单次失败不回滚其他方案，保持已创建的 session
@@ -61,6 +72,8 @@ export function ParallelLaunchButton() {
       }
     }
 
+    // 并行创建完成后异步拉服务器最新列表，让可能的服务端字段（plan_summary 等）就位
+    sessionStore.fetchSessions().catch(() => {})
     setOpen(false)
   }
 
