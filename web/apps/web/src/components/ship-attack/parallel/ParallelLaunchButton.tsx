@@ -8,6 +8,7 @@ import {
 import { useQuery } from "@tanstack/react-query"
 import { GitBranch, Sparkles } from "lucide-react"
 import { useMemo, useState } from "react"
+import { toast } from "sonner"
 import { useSearch } from "wouter"
 import { useChatDraftStore } from "../chat-draft-store"
 import { useSessionSkillMeta } from "../hooks/use-session-skill-meta"
@@ -96,8 +97,8 @@ export function ParallelLaunchButton({ variant = "parallel" }: Props = {}) {
         getSocket().send(session_id, message, "executing")
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error)
-        // 单次失败不回滚其他方案，保持已创建的 session
-        alert(`启动 ${mode.name} 方案失败: ${reason}`)
+        // 单次失败不回滚其他方案，保持已创建的 session；非阻塞 toast 让循环继续。
+        toast.error(`启动 ${mode.name} 方案失败`, { description: reason })
       }
     }
 
