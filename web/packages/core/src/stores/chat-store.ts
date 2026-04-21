@@ -271,12 +271,30 @@ function materialize(turns: TurnProjection[]) {
   }
 }
 
+const ERROR_ANCHOR_PREFIX = "error-anchor:"
+
 function updateSessionState(state: ChatState, sessionId: string, turns: TurnProjection[]) {
   const { messages, agentLoops, activeCompaction } = materialize(turns)
   applyPlanningSideEffects(sessionId, turns)
+  // addErrorMessage 注入的 role==="error" 不在 turns 里，默认会被 materialize 抹掉。
+  // 给每条 error 打上 turn_id 锚点（见 addErrorMessage），只保留锚点命中当前最后一个 turn 的 error：
+  //   - upsertTurn/applyTurnPatch 推进同一 turn：锚点仍命中 → 错误气泡保留
+  //   - 用户发新消息（addUserMessage 追加 user turn）：最后一个 turn 变化 → 旧错误自动丢弃
+  //   - session rewind 到更早 checkpoint：锚点的 turn 已不在列表 → 旧错误自动丢弃
+  //   - 重连/reload 同一 session：最后一个 turn 仍是那个 failed turn → 错误气泡保留
+  const lastTurnId = turns[turns.length - 1]?.turn_id ?? null
+  const preservedErrors = lastTurnId
+    ? (state.messages[sessionId] ?? []).filter(
+        (m) =>
+          m.role === "error" &&
+          typeof m.entry_id === "string" &&
+          m.entry_id.startsWith(`${ERROR_ANCHOR_PREFIX}${lastTurnId}:`),
+      )
+    : []
+  const mergedMessages = preservedErrors.length > 0 ? [...messages, ...preservedErrors] : messages
   return {
     turns: { ...state.turns, [sessionId]: turns },
-    messages: { ...state.messages, [sessionId]: messages },
+    messages: { ...state.messages, [sessionId]: mergedMessages },
     agentLoops: { ...state.agentLoops, [sessionId]: agentLoops },
     activeCompactions: { ...state.activeCompactions, [sessionId]: activeCompaction },
   }
@@ -362,15 +380,23 @@ export const useChatStore = create<ChatState>()((set) => ({
   },
 
   addErrorMessage: (sessionId, content) => {
-    set((state) => ({
-      messages: {
-        ...state.messages,
-        [sessionId]: [
-          ...(state.messages[sessionId] ?? []),
-          { role: "error", content, loop_name: "root" },
-        ],
-      },
-    }))
+    set((state) => {
+      const turns = state.turns[sessionId] ?? []
+      const anchorTurnId = turns[turns.length - 1]?.turn_id ?? null
+      // 用 entry_id 携带 turn_id 锚点，updateSessionState 据此决定错误气泡去留
+      const entry_id = anchorTurnId
+        ? `${ERROR_ANCHOR_PREFIX}${anchorTurnId}:${Date.now()}`
+        : undefined
+      return {
+        messages: {
+          ...state.messages,
+          [sessionId]: [
+            ...(state.messages[sessionId] ?? []),
+            { role: "error", content, loop_name: "root", entry_id },
+          ],
+        },
+      }
+    })
   },
 
   markInterrupted: (sessionId) => {
