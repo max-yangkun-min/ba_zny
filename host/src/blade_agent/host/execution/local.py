@@ -29,7 +29,7 @@ from blade_agent.host.sandbox._background_ids import validate_background_id
 from blade_agent.host.sandbox.protocol import BackgroundProvider
 
 from ..sandbox import LocalSandboxProvider, Sandbox, SandboxProvider
-from ..tool_host.file_ops import _scrub_host_path
+from ..tool_host.file_ops import scrub_host_path
 
 from .background import BackgroundManager
 from .sandbox_bg import SandboxBgTracker
@@ -223,7 +223,7 @@ class LocalExecutionRuntime(ExecutionRuntime):
         if not tool_path.exists():
             display_tool_path = str(tool_path)
             if self._is_docker_mode:
-                scrubbed_tool_path = _scrub_host_path(
+                scrubbed_tool_path = scrub_host_path(
                     display_tool_path,
                     str(self.workspace_root),
                     True,

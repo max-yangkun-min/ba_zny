@@ -95,7 +95,7 @@ export function ToolCallBlock({
   level = 1,
   turnBlocks,
 }: Props) {
-  const [expanded, setExpanded] = useState(toolCall.status === "error")
+  const [expanded, setExpanded] = useState(false)
   const activeSessionId = useSessionStore((s) => s.activeSessionId)
   const pushArtifact = useUiStore((s) => s.pushArtifact)
   const resolvedSessionId = providedSessionId ?? activeSessionId ?? undefined
@@ -132,7 +132,7 @@ export function ToolCallBlock({
   const indentClass = level === 2 ? "ml-3" : "ml-4"
   const toneClass =
     tone === "red"
-      ? "border-l-red-500"
+      ? "border-l-[hsl(var(--muted-foreground)/0.5)]"
       : tone === "amber"
         ? "border-l-amber-400"
         : tone === "blue"
@@ -150,7 +150,7 @@ export function ToolCallBlock({
 
   const statusTextClass =
     tone === "red"
-      ? "text-red-300"
+      ? "text-[hsl(var(--muted-foreground))]"
       : tone === "amber"
         ? "text-amber-300"
         : tone === "blue"
@@ -178,7 +178,10 @@ export function ToolCallBlock({
             {statusIcon}
             <span>{getToolStatusLabel(toolCall.status)}</span>
           </span>
-          <span className="truncate font-medium text-[hsl(var(--foreground))]">{displayName}</span>
+          <span className="truncate font-medium text-[hsl(var(--foreground))]">
+            {displayName}
+            {toolCall.status === "error" ? "（待重试）" : ""}
+          </span>
           {typeof toolCall.duration_ms === "number" && toolCall.duration_ms > 0 && (
             <span className="shrink-0 font-mono text-[10px] text-[hsl(var(--muted-foreground))]">
               {formatToolDuration(toolCall.duration_ms)}
@@ -230,9 +233,7 @@ export function ToolCallBlock({
                   <pre
                     className={cn(
                       "max-h-[400px] overflow-auto whitespace-pre-wrap rounded-md p-2 font-mono text-[11px]",
-                      toolCall.status === "error"
-                        ? "bg-[hsl(var(--destructive)/0.05)] text-[hsl(var(--destructive))]"
-                        : "bg-[hsl(var(--muted))] text-[hsl(var(--foreground))]",
+                      "bg-[hsl(var(--muted))] text-[hsl(var(--foreground))]",
                     )}
                   >
                     {toolCall.result}

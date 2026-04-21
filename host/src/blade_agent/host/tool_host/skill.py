@@ -19,7 +19,7 @@ from blade_agent.core.runtime.types import (ToolCallContext, ToolResult,
 
 from ..memory import MemoryInjectionCoordinator, MemoryStore
 from ..skills import SkillMeta, SkillRegistry, canonical_to_disk
-from .file_ops import _scrub_host_path
+from .file_ops import scrub_host_path
 from .langchain import LangChainToolAdapter
 
 if TYPE_CHECKING:
@@ -451,7 +451,7 @@ class SkillToolProvider:
     ) -> str:
         if rt is None or not rt.sandbox.supports_deps_install():
             return message
-        return _scrub_host_path(message, str(session_workspace), True)
+        return scrub_host_path(message, str(session_workspace), True)
 
     @staticmethod
     def _deps_cache_key(

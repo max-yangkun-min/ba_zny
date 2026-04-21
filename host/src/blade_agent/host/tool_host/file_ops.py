@@ -23,7 +23,8 @@ from blade_agent.host.paths import (
 )
 
 from ._document_readers import detect_document_kind, read_document
-from ._util import activation_scope
+from ._read_fallback import attempt_read_fallback, prepend_read_fallback_notice
+from ._util import activation_scope, scrub_host_path
 
 
 logger = logging.getLogger(__name__)
@@ -85,33 +86,6 @@ def _normalize_artifact_path(file_path: Path, cwd: str) -> str:
 
 def _json_error(message: str) -> ToolResult:
     return ToolResult(output=json.dumps({"error": message}, ensure_ascii=False), is_error=True)
-
-
-def _scrub_host_path(msg: str, cwd: str, sandbox_enabled: bool) -> str:
-    if not sandbox_enabled or not msg:
-        return msg
-
-    boundary = r"(?=$|[\\/:\s'\"`\)\]\}\>,.;!?])"
-    candidates: list[str] = []
-    seen: set[str] = set()
-    for value in (cwd, os.path.abspath(cwd), os.path.realpath(cwd)):
-        if not value:
-            continue
-        for candidate in (value, value.rstrip("/\\")):
-            if not candidate or candidate in seen:
-                continue
-            seen.add(candidate)
-            candidates.append(candidate)
-
-    scrubbed = msg
-    for candidate in sorted(candidates, key=len, reverse=True):
-        scrubbed = re.sub(
-            re.escape(candidate) + boundary,
-            "/workspace",
-            scrubbed,
-            flags=re.IGNORECASE,
-        )
-    return scrubbed
 
 
 def _format_lines_with_numbers(lines: list[str], start_line: int = 1) -> str:
@@ -485,20 +459,50 @@ class FileToolProvider:
                     sandbox_enabled=self._sandbox_enabled,
                 )
             except Exception as exc:
-                return _json_error(_scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
+                return _json_error(scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
             resolved_host_path = resolved_path.as_host_path()
 
+            fallback_used_path: Path | None = None
+            document_display_resolved = resolved_path
             if detect_document_kind(resolved_host_path):
                 document_path = resolved_host_path
                 if not document_path.exists():
-                    return _json_error(
-                        f"文件未找到: {resolved_path.as_display(sandbox=self._sandbox_enabled)}"
+                    fallback_path, fallback_result = attempt_read_fallback(
+                        file_path,
+                        document_path,
+                        cwd=context.cwd,
+                        sandbox_enabled=self._sandbox_enabled,
                     )
+                    if fallback_path is None:
+                        if fallback_result is not None:
+                            return fallback_result
+                        return _json_error(
+                            f"文件未找到: {resolved_path.as_display(sandbox=self._sandbox_enabled)}"
+                        )
+                    try:
+                        fallback_resolved = _resolve_path(
+                            str(fallback_path),
+                            context.cwd,
+                            sandbox_enabled=self._sandbox_enabled,
+                        )
+                    except Exception:
+                        return _json_error(
+                            f"文件未找到: {resolved_path.as_display(sandbox=self._sandbox_enabled)}"
+                        )
+                    fallback_path = fallback_resolved.as_host_path()
+                    if not detect_document_kind(fallback_path):
+                        resolved_host_path = fallback_path
+                        fallback_used_path = fallback_path
+                    else:
+                        document_path = fallback_path
+                        document_display_resolved = fallback_resolved
+
+            if fallback_used_path is None and detect_document_kind(resolved_host_path):
                 try:
                     content, metadata = read_document(document_path, pages=pages)
                 except Exception as exc:
                     return _json_error(
-                        _scrub_host_path(str(exc), context.cwd, self._sandbox_enabled)
+                        scrub_host_path(str(exc), context.cwd, self._sandbox_enabled)
                     )
                 document_lines = content.splitlines()
                 total_document_lines = len(document_lines)
@@ -527,9 +531,11 @@ class FileToolProvider:
                 result.metadata = {
                     **(result.metadata or {}),
                     **metadata,
-                    "path": resolved_path.as_display(sandbox=self._sandbox_enabled),
+                    "path": document_display_resolved.as_display(sandbox=self._sandbox_enabled),
                     "readonly": True,
                 }
+                if document_path != resolved_host_path:
+                    return prepend_read_fallback_notice(result, file_path, document_path)
                 return result
 
             try:
@@ -540,14 +546,91 @@ class FileToolProvider:
                         limit=limit,
                     )
             except Exception as exc:
-                return _json_error(_scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
-            return _format_read_output(
+                should_attempt_fallback = (
+                    "not found" in str(exc).lower() or not resolved_host_path.exists()
+                )
+                if not should_attempt_fallback:
+                    return _json_error(
+                        scrub_host_path(str(exc), context.cwd, self._sandbox_enabled)
+                    )
+                fallback_path, fallback_result = attempt_read_fallback(
+                    file_path,
+                    resolved_host_path,
+                    cwd=context.cwd,
+                    sandbox_enabled=self._sandbox_enabled,
+                )
+                if fallback_path is None:
+                    if fallback_result is not None:
+                        return fallback_result
+                    return _json_error(
+                        scrub_host_path(str(exc), context.cwd, self._sandbox_enabled)
+                    )
+                try:
+                    fallback_resolved = _resolve_path(
+                        str(fallback_path),
+                        context.cwd,
+                        sandbox_enabled=self._sandbox_enabled,
+                    )
+                except Exception:
+                    return _json_error(
+                        scrub_host_path(str(exc), context.cwd, self._sandbox_enabled)
+                    )
+                fallback_path = fallback_resolved.as_host_path()
+                if detect_document_kind(fallback_path):
+                    try:
+                        content, metadata = read_document(fallback_path, pages=pages)
+                    except Exception as fallback_exc:
+                        return _json_error(
+                            scrub_host_path(str(fallback_exc), context.cwd, self._sandbox_enabled)
+                        )
+                    document_lines = content.splitlines()
+                    sliced = "\n".join(document_lines[start:start + limit])
+                    document_result = _format_read_output(
+                        sliced,
+                        start_line=start + 1,
+                        total_lines=len(document_lines),
+                        limit=limit,
+                    )
+                    _log_document_read_strategy(fallback_path, metadata)
+                    document_result.metadata = {
+                        **(document_result.metadata or {}),
+                        **metadata,
+                        "path": fallback_resolved.as_display(sandbox=self._sandbox_enabled),
+                        "readonly": True,
+                    }
+                    return prepend_read_fallback_notice(document_result, file_path, fallback_path)
+                try:
+                    with activation_scope(self._file_system, context.session_id):
+                        result = await self._file_system.read_file(
+                            str(fallback_path),
+                            offset=start,
+                            limit=limit,
+                        )
+                except Exception as fallback_exc:
+                    return _json_error(
+                        scrub_host_path(str(fallback_exc), context.cwd, self._sandbox_enabled)
+                    )
+                return prepend_read_fallback_notice(
+                    _format_read_output(
+                        result.content,
+                        start_line=start + 1,
+                        total_lines=result.total_lines,
+                        limit=limit,
+                        checksum=result.checksum,
+                    ),
+                    file_path,
+                    fallback_path,
+                )
+            final_result = _format_read_output(
                 result.content,
                 start_line=start + 1,
                 total_lines=result.total_lines,
                 limit=limit,
                 checksum=result.checksum,
             )
+            if fallback_used_path is not None:
+                return prepend_read_fallback_notice(final_result, file_path, fallback_used_path)
+            return final_result
 
         if local_name == "Write":
             file_path = str(arguments.get("file_path", "")).strip()
@@ -575,7 +658,7 @@ class FileToolProvider:
                     )
                 except Exception as exc:
                     return _json_error(
-                        _scrub_host_path(str(exc), context.cwd, self._sandbox_enabled)
+                        scrub_host_path(str(exc), context.cwd, self._sandbox_enabled)
                     )
             resolved_host_path = resolved.as_host_path()
             if context.mode == "planning":
@@ -594,7 +677,7 @@ class FileToolProvider:
                 with activation_scope(self._file_system, context.session_id):
                     result = await self._file_system.write_file(str(resolved_host_path), content)
             except Exception as exc:
-                return _json_error(_scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
+                return _json_error(scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
             _rpath = Path(result.path)
             actual_path = (_rpath if _rpath.is_absolute() else Path(context.cwd) / _rpath).resolve()
             if actual_path.name != "PLAN.yaml":
@@ -643,14 +726,14 @@ class FileToolProvider:
                     sandbox_enabled=self._sandbox_enabled,
                 )
             except Exception as exc:
-                return _json_error(_scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
+                return _json_error(scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
             resolved_host_path = resolved_path.as_host_path()
 
             try:
                 with activation_scope(self._file_system, context.session_id):
                     current = await self._file_system.read_file(str(resolved_host_path))
             except Exception as exc:
-                return _json_error(_scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
+                return _json_error(scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
             if current.checksum != expected_checksum:
                 return _json_error("文件自上次读取后已被修改，请重新调用 Read 获取最新 checksum。")
 
@@ -671,7 +754,7 @@ class FileToolProvider:
                     )
                     updated = await self._file_system.read_file(str(resolved_host_path))
             except Exception as exc:
-                return _json_error(_scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
+                return _json_error(scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
 
             async def _rollback_edit(message: str) -> ToolResult:
                 try:
@@ -679,7 +762,7 @@ class FileToolProvider:
                         await self._file_system.write_file(str(resolved_host_path), current.content)
                 except Exception as rollback_exc:
                     return _json_error(
-                        _scrub_host_path(
+                        scrub_host_path(
                             f"{message}\n回滚失败: {rollback_exc}",
                             context.cwd,
                             self._sandbox_enabled,
@@ -738,12 +821,12 @@ class FileToolProvider:
                     sandbox_enabled=self._sandbox_enabled,
                 )
             except Exception as exc:
-                return _json_error(_scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
+                return _json_error(scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
             try:
                 with activation_scope(self._file_system, context.session_id):
                     entries = await self._file_system.list_directory(str(path.as_host_path()))
             except Exception as exc:
-                return _json_error(_scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
+                return _json_error(scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
             payload = [
                 {"name": entry.name, "is_dir": entry.is_dir, "size": entry.size}
                 for entry in entries
@@ -762,7 +845,7 @@ class FileToolProvider:
                     sandbox_enabled=self._sandbox_enabled,
                 )
             except Exception as exc:
-                return _json_error(_scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
+                return _json_error(scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
             include = arguments.get("include")
             include_value = None if include in (None, "") else str(include)
             try:
@@ -773,7 +856,7 @@ class FileToolProvider:
                         include=include_value,
                     )
             except Exception as exc:
-                return _json_error(_scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
+                return _json_error(scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
             payload = [
                 {
                     "path": match.path,

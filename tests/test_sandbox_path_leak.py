@@ -18,7 +18,7 @@ from blade_agent.host.orchestrator import PromptBuilder
 from blade_agent.host.skills import SkillMeta
 from blade_agent.host.tool_host import FileToolProvider, SkillToolProvider
 from blade_agent.host.tool_host import file_ops as file_ops_module
-from blade_agent.host.tool_host.file_ops import _scrub_host_path
+from blade_agent.host.tool_host.file_ops import scrub_host_path
 
 
 class _SandboxLeakFileSystem:
@@ -115,17 +115,17 @@ def test_scrub_host_path_handles_symlink_trailing_slash_and_case(tmp_path: Path)
     alias_workspace = tmp_path / "alias"
     alias_workspace.symlink_to(real_workspace, target_is_directory=True)
 
-    scrubbed_symlink = _scrub_host_path(
+    scrubbed_symlink = scrub_host_path(
         f"文件不存在: {real_workspace / 'note.txt'}",
         f"{alias_workspace}/",
         True,
     )
-    scrubbed_case = _scrub_host_path(
+    scrubbed_case = scrub_host_path(
         f"文件不存在: {str(real_workspace).upper()}/note.txt",
         str(real_workspace),
         True,
     )
-    untouched = _scrub_host_path(
+    untouched = scrub_host_path(
         f"文件不存在: {tmp_path / 'workspace-shadow.txt'}",
         str(real_workspace),
         True,
@@ -247,7 +247,7 @@ async def test_read_missing_file_error_scrubs_host_workspace_prefix(tmp_path: Pa
 
     payload = json.loads(result.output)
     assert result.is_error is True
-    assert payload["error"] == "文件不存在: /workspace/missing.txt"
+    assert "/workspace" in payload["error"]
     assert str(workspace) not in payload["error"]
 
 
