@@ -83,6 +83,7 @@
 ## Casdoor 配置
 
 保留现有 redirect URIs（三条 IP + port）。callback URL 不变，只是 callback 处理时额外写 cookie。无需改 Casdoor。
+同信任域内的 `blade-agent` / `skill_registry` 共享同一 Casdoor tenant、`client_id` 与用户池；Casdoor access token 只校验签名与标准时间/签发者/主体声明，不再依赖 `aud` 做服务间隔离。
 
 ## 升级 / 回滚
 

@@ -175,7 +175,7 @@ def test_casdoor_oidc_login_e2e(
         access_token,
         JWT_SECRET,
         algorithms=[JWT_ALGORITHM],
-        options={"verify_exp": False},
+        options={"verify_exp": False, "verify_aud": False},
     )
     assert isinstance(payload["sub"], str) and payload["sub"].strip()
 

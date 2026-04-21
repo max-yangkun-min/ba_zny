@@ -570,7 +570,12 @@ def create_token(
 
 def verify_token(token: str) -> dict[str, Any] | None:
     try:
-        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        payload = jwt.decode(
+            token,
+            JWT_SECRET,
+            algorithms=[JWT_ALGORITHM],
+            options={"verify_aud": False},
+        )
     except jwt.InvalidTokenError:
         return None
     return payload if isinstance(payload, dict) else None
@@ -593,12 +598,10 @@ class CasdoorTokenVerifier:
         self,
         *,
         issuer_url: str,
-        audience: str,
         cache_ttl_seconds: int = 300,
         timeout_seconds: float = 5.0,
     ) -> None:
         self._issuer_url = issuer_url.rstrip("/")
-        self._audience = audience
         self._cache_ttl_seconds = cache_ttl_seconds
         self._timeout_seconds = timeout_seconds
         self._lock = threading.Lock()
@@ -633,8 +636,7 @@ class CasdoorTokenVerifier:
             key,  # type: ignore[arg-type]  # RSAAlgorithm.from_jwk returns AllowedRSAKeys
             algorithms=["RS256"],
             issuer=self._get_discovery()["issuer"],
-            audience=self._audience,
-            options={"require": ["exp", "nbf", "iss", "sub", "aud"]},
+            options={"require": ["exp", "nbf", "iss", "sub"], "verify_aud": False},
         )
         return payload if isinstance(payload, dict) else None
 
@@ -725,7 +727,6 @@ def get_casdoor_token_verifier() -> CasdoorTokenVerifier | None:
 
     signature = (
         os.environ.get("CASDOOR_ISSUER_URL", "").strip(),
-        os.environ.get("CASDOOR_CLIENT_ID", "").strip(),
         str(_casdoor_cache_ttl_seconds()),
     )
 
@@ -733,8 +734,7 @@ def get_casdoor_token_verifier() -> CasdoorTokenVerifier | None:
         if _casdoor_token_verifier is None or _casdoor_token_verifier_signature != signature:
             _casdoor_token_verifier = CasdoorTokenVerifier(
                 issuer_url=signature[0],
-                audience=signature[1],
-                cache_ttl_seconds=int(signature[2]),
+                cache_ttl_seconds=int(signature[1]),
             )
             _casdoor_token_verifier_signature = signature
         return _casdoor_token_verifier

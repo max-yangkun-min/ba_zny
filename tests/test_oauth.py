@@ -117,7 +117,7 @@ def test_create_token_expires_in_one_week(user_db: UserDB) -> None:
         token,
         auth_module.JWT_SECRET,
         algorithms=[auth_module.JWT_ALGORITHM],
-        options={"verify_exp": False},
+        options={"verify_exp": False, "verify_aud": False},
     )
     after = datetime.now(timezone.utc)
 
@@ -139,7 +139,7 @@ def test_create_token_preserves_casdoor_provider_context(user_db: UserDB) -> Non
         token,
         auth_module.JWT_SECRET,
         algorithms=[auth_module.JWT_ALGORITHM],
-        options={"verify_exp": False},
+        options={"verify_exp": False, "verify_aud": False},
     )
 
     # 跨 app SSO：type 统一为 "login"，casdoor 上下文用独立字段 provider/provider_token 保留
@@ -620,7 +620,7 @@ def test_oauth_callback_returns_local_jwt_after_casdoor_login(
         returned_token,
         auth_module.JWT_SECRET,
         algorithms=[auth_module.JWT_ALGORITHM],
-        options={"verify_exp": False},
+        options={"verify_exp": False, "verify_aud": False},
     )
     assert payload["sub"] == "casdoor-sub-9"
     assert payload["username"] == "casdoor-user"
@@ -823,7 +823,6 @@ def test_resolve_authenticated_user_accepts_provider_wrapped_casdoor_jwt(
     assert auth_user.token == "casdoor-access-token-preserved"
 
 
-
 def test_build_registry_auth_headers_prefers_resolved_casdoor_token() -> None:
     auth_user = auth_module.AuthenticatedUser(
         user_id="u1",
@@ -851,7 +850,7 @@ def test_validate_casdoor_configuration_requires_complete_config(
         auth_module.validate_casdoor_configuration()
 
 
-def test_casdoor_login_enabled_without_resource_audience_env(
+def test_casdoor_login_enabled_without_extra_env(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("CASDOOR_ISSUER_URL", "https://casdoor.example")
