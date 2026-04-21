@@ -1,0 +1,124 @@
+import { useChat, useSessionStore } from "@agent/core"
+import { ChatInput, type FileComposerAttachment } from "@agent/core/chat"
+import { ArrowLeft, MessageSquare } from "lucide-react"
+import { useCallback } from "react"
+import { SteppedMessageView } from "../center/SteppedMessageView"
+import { useChatDraftStore } from "../chat-draft-store"
+import { useMessageStepMap } from "../hooks/use-message-step-map"
+import { useShipAttackSend } from "../hooks/use-ship-attack-send"
+import { useShipAttackStore } from "../store"
+import { StageStepBarCompact } from "../stage-bar/StageStepBarCompact"
+
+const EMPTY_ATTACHMENTS: FileComposerAttachment[] = []
+
+interface Props {
+  onExit: () => void
+}
+
+/**
+ * 对话窗全屏视图（R3）。
+ *
+ * 通过 CSS display 显隐挂载在 ShipAttackShell 中，和三栏共存 DOM，**不用条件
+ * 渲染**——这样 SteppedMessageView 的滚动位置和流式 state 不会因切换而重置
+ * （R3.6）。
+ *
+ * ChatInput 的草稿/附件通过 `useChatDraftStore` 与左栏 LeftPanel 共享（R3.8）。
+ */
+export function FullscreenChatView({ onExit }: Props) {
+  const { sessionId, mode, toggleMode, handleSend, ensureSessionForUpload, isStreaming, stop } =
+    useShipAttackSend()
+  const effectiveSessionId = sessionId ?? ""
+  const { messages, send } = useChat(effectiveSessionId)
+
+  const steps = useShipAttackStore((s) => s.steps)
+  const stepRanges = useMessageStepMap(messages, steps)
+  const session = useSessionStore((s) =>
+    sessionId ? s.sessions.find((ss) => ss.id === sessionId) : undefined,
+  )
+
+  const draftKey = sessionId ?? "__draft__"
+  const draftValue = useChatDraftStore((s) => s.drafts[draftKey] ?? "")
+  const attachmentsValue = useChatDraftStore(
+    (s) => s.attachments[draftKey] ?? EMPTY_ATTACHMENTS,
+  )
+  const setDraft = useChatDraftStore((s) => s.setDraft)
+  const setAttachments = useChatDraftStore((s) => s.setAttachments)
+  const setDraftValue = useCallback(
+    (value: string) => setDraft(draftKey, value),
+    [setDraft, draftKey],
+  )
+  const setAttachmentsValue = useCallback(
+    (value: FileComposerAttachment[]) => setAttachments(draftKey, value),
+    [setAttachments, draftKey],
+  )
+
+  return (
+    <div className="flex h-full flex-col overflow-hidden bg-[hsl(var(--background))]">
+      {/* 顶栏：返回键 + 标题 */}
+      <div className="flex-shrink-0 border-b border-[hsl(var(--border))] bg-background">
+        <div className="mx-auto flex max-w-5xl items-center gap-3 px-4 py-3">
+          <button
+            type="button"
+            onClick={onExit}
+            className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+          >
+            <ArrowLeft size={14} />
+            <span>返回三栏</span>
+          </button>
+          <div className="h-5 w-px bg-[hsl(var(--border))]" />
+          <h3 className="font-semibold text-sm">对话窗 · 全屏</h3>
+        </div>
+      </div>
+
+      {/* 阶段+步骤进度条（缩略版） */}
+      <div className="flex-shrink-0">
+        <StageStepBarCompact />
+      </div>
+
+      {/* 消息区 */}
+      {mode === "executing" && sessionId ? (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <SteppedMessageView
+            sessionId={sessionId}
+            messages={messages}
+            stepRanges={stepRanges}
+            steps={steps}
+            isStreaming={isStreaming}
+            onAnswer={(msg, toolCallId, answerData) =>
+              send(msg, mode, { tool_call_id: toolCallId, ...answerData })
+            }
+            sessionStatus={session?.status}
+          />
+        </div>
+      ) : (
+        <div className="flex min-h-0 flex-1 items-center justify-center px-6">
+          <div className="max-w-sm rounded-2xl border border-dashed border-[hsl(var(--border))] bg-[hsl(var(--card))] px-8 py-10 text-center">
+            <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-2xl bg-[hsl(var(--accent))] text-[hsl(var(--muted-foreground))]">
+              <MessageSquare size={20} />
+            </div>
+            <p className="text-sm font-medium text-[hsl(var(--foreground))]">
+              {sessionId ? "规划阶段暂不显示执行消息" : "请先选择或创建会话"}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* 输入区（和三栏完全一致） */}
+      <div className="flex-shrink-0 border-t border-[hsl(var(--border))]">
+        <ChatInput
+          onSend={handleSend}
+          onStop={stop}
+          isStreaming={isStreaming}
+          mode={mode}
+          onToggleMode={toggleMode}
+          ensureSession={ensureSessionForUpload}
+          externalDraft={{ value: draftValue, setValue: setDraftValue }}
+          externalAttachments={{
+            value: attachmentsValue,
+            setValue: setAttachmentsValue,
+          }}
+        />
+      </div>
+    </div>
+  )
+}

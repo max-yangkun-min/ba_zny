@@ -73,6 +73,31 @@ interface Props {
    */
   ensureSession?: (draftText: string) => Promise<string>
   onCommand?: (commandId: string) => void | Promise<void>
+  /**
+   * Optional slot rendered directly above the textarea (below any file-pill
+   * bar). ship-attack uses this to mount QuoteChipList for R4.
+   */
+  slotAboveTextarea?: ReactNode
+  /**
+   * Optional external draft channel. When provided, the composer initializes
+   * from `value` on mount and mirrors every internal `setInput` call into
+   * `setValue`. Intended for ship-attack's cross-view draft sharing (R3.8),
+   * not full controlled-input semantics — the tiptap editor remains the
+   * source of truth, this is a persistence side-channel.
+   */
+  externalDraft?: {
+    value: string
+    setValue: (v: string) => void
+  }
+  /**
+   * Optional external attachments channel. Same mirror semantics as
+   * externalDraft. Upload state (pending/uploading/...) is carried on
+   * `FileComposerAttachment.status`, so sharing the array is enough.
+   */
+  externalAttachments?: {
+    value: FileComposerAttachment[]
+    setValue: (a: FileComposerAttachment[]) => void
+  }
 }
 
 interface EditorJSON {
@@ -82,7 +107,7 @@ interface EditorJSON {
   content?: EditorJSON[]
 }
 
-type FileComposerAttachment = {
+export type FileComposerAttachment = {
   id: string
   kind: "file"
   name: string
@@ -429,9 +454,63 @@ export function ChatInput({
   onBeforeSend,
   ensureSession,
   onCommand,
+  slotAboveTextarea,
+  externalDraft,
+  externalAttachments,
 }: Props) {
-  const [input, setInput] = useState("")
-  const [composerAttachments, setComposerAttachments] = useState<ComposerAttachment[]>([])
+  const [input, setInputInternal] = useState(externalDraft?.value ?? "")
+  // Mirror every setInput into the optional external channel so the caller
+  // (e.g. ship-attack's chat-draft-store) can persist the draft across view
+  // switches. The internal useState stays the source of truth for tiptap.
+  const setInput = useEffectEvent((value: string) => {
+    setInputInternal(value)
+    externalDraft?.setValue(value)
+  })
+  // Reverse sync: when external value changes from the outside (e.g. a sibling
+  // ChatInput wrote to the shared store), pull it back into both this instance's
+  // input state AND the tiptap editor. Skipped when the external value already
+  // matches our current input (prevents ping-pong with the mirror in setInput).
+  const externalDraftValue = externalDraft?.value
+  useEffect(() => {
+    if (externalDraftValue == null) return
+    setInputInternal((current) => {
+      if (current === externalDraftValue) return current
+      // Editor ref is available only after `useEditor` has initialized; the
+      // effect runs again on later changes, so a stale null is fine here.
+      if (editorRef.current) {
+        replaceEditorText(editorRef.current, externalDraftValue)
+      }
+      return externalDraftValue
+    })
+  }, [externalDraftValue])
+
+  const [composerAttachments, setComposerAttachmentsInternal] = useState<ComposerAttachment[]>(
+    externalAttachments?.value ?? [],
+  )
+  const setComposerAttachments = useEffectEvent(
+    (
+      valueOrUpdater:
+        | ComposerAttachment[]
+        | ((prev: ComposerAttachment[]) => ComposerAttachment[]),
+    ) => {
+      setComposerAttachmentsInternal((prev) => {
+        const next =
+          typeof valueOrUpdater === "function"
+            ? (valueOrUpdater as (p: ComposerAttachment[]) => ComposerAttachment[])(prev)
+            : valueOrUpdater
+        externalAttachments?.setValue(next)
+        return next
+      })
+    },
+  )
+  // Reverse sync for attachments (same semantics).
+  const externalAttachmentsValue = externalAttachments?.value
+  useEffect(() => {
+    if (externalAttachmentsValue == null) return
+    setComposerAttachmentsInternal((current) =>
+      current === externalAttachmentsValue ? current : externalAttachmentsValue,
+    )
+  }, [externalAttachmentsValue])
   const [dragging, setDragging] = useState(false)
   const [isEditorFocused, setIsEditorFocused] = useState(false)
   const queryClient = useQueryClient()
@@ -1128,6 +1207,11 @@ export function ChatInput({
             {attachments ? (
               <div className="border-b border-[hsl(var(--border))] px-3 py-3">
                 {attachments}
+              </div>
+            ) : null}
+            {slotAboveTextarea ? (
+              <div className="border-b border-[hsl(var(--border))] px-3 py-2">
+                {slotAboveTextarea}
               </div>
             ) : null}
             <div className="relative">
