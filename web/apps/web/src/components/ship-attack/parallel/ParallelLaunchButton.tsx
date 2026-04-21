@@ -2,10 +2,13 @@ import {
   getSocket,
   type PrimarySkillParallelMode,
   sessionsApi,
+  skillsApi,
   useSessionStore,
 } from "@agent/core"
+import { useQuery } from "@tanstack/react-query"
 import { GitBranch } from "lucide-react"
-import { useState } from "react"
+import { useMemo, useState } from "react"
+import { useSearch } from "wouter"
 import { useChatDraftStore } from "../chat-draft-store"
 import { useSessionSkillMeta } from "../hooks/use-session-skill-meta"
 import { ParallelLaunchDialog } from "./ParallelLaunchDialog"
@@ -13,13 +16,17 @@ import { ParallelLaunchDialog } from "./ParallelLaunchDialog"
 /**
  * 左栏"对话窗"标题右侧的"多方案并行"按钮（R2）。
  *
- * 可见性：主 skill 快照的 parallel_modes 非空才渲染。
+ * 可见性（v2 修复）：
+ * - 已绑定 session → 从 useSessionSkillMeta 的 snapshot 读 parallel_modes
+ * - 还没有 session，但 URL 带 `?skill=xxx`（用户刚从 SkillPicker 进来） → 直接
+ *   拉 /api/skills/{id} 拿 parallel_modes；按钮在"等待输入"页面也可见，
+ *   让用户一上来就能选并行模式而不必先发一条单方案消息
+ * - 两者都没有 → return null
  *
- * 启动逻辑（v2）：
- * 1. 读 useSessionSkillMeta 拿 snapshot.parallel_modes + skill_id
+ * 启动逻辑：
+ * 1. 解析权威的 skill_id + parallel_modes（snapshot 优先，URL 回退）
  * 2. 打开 Dialog，initialText 从 useChatDraftStore 读当前会话草稿
  * 3. 勾选 N 个维度 + 确认 → 循环 sessionsApi.createSession(intent, template_id, primary_skill_id)
- *    每个新 session 继承当前主 skill 和 template_id，保证 ship-attack 页面的骨架一致
  * 4. 对每个新 session 立即 getSocket().send(prompt_hint + baseText, "executing")
  * 5. 某个 session 创建失败 → toast + 继续后续；不回滚已成功的
  */
@@ -36,13 +43,28 @@ export function ParallelLaunchButton() {
   const draftKey = activeSessionId ?? "__draft__"
   const initialText = useChatDraftStore((s) => s.drafts[draftKey] ?? "")
 
-  const modes = snapshot?.parallel_modes
-  if (!modes || modes.length === 0) {
+  // 无 snapshot 时退回读 URL ?skill=xxx + 直接拉 skill detail。
+  // 注意：listSkills 的 summary 不含 parallel_modes，只有 getSkill 的 detail 才有
+  const searchString = useSearch()
+  const urlSkillId = useMemo(
+    () => new URLSearchParams(searchString).get("skill") ?? null,
+    [searchString],
+  )
+  const needsFallback = !snapshot && urlSkillId !== null
+  const fallbackQuery = useQuery({
+    queryKey: ["skill-detail", urlSkillId],
+    queryFn: ({ signal }) => skillsApi.getSkill(urlSkillId!, { signal }),
+    enabled: needsFallback,
+  })
+
+  const skillId = snapshot?.skill_id ?? fallbackQuery.data?.skill_id ?? null
+  const modes = snapshot?.parallel_modes ?? fallbackQuery.data?.parallel_modes
+  if (!skillId || !modes || modes.length === 0) {
     return null
   }
 
-  const skillName = snapshot.skill_id || "skill"
-  const primarySkillId = snapshot.skill_id
+  const skillName = skillId
+  const primarySkillId = skillId
 
   const handleLaunch = async (picks: PrimarySkillParallelMode[], baseText: string) => {
     const trimmedBase = baseText.trim() || `使用 ${skillName} 规划一套方案`
