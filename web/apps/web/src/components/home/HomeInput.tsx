@@ -605,7 +605,7 @@ export function HomeInput({ onSend, value, onValueChange, isAppDevMode = false, 
       <div className="flex w-full flex-wrap items-center justify-center gap-x-4 gap-y-2">
         <ShortcutHint trigger="Enter" label="发送" />
         <ShortcutHint trigger="@" label="引用文件" />
-        <ShortcutHint trigger="/" label="技能" />
+        <ShortcutHint trigger="/" label="调用技能" />
       </div>
     </div>
   )
