@@ -3,14 +3,16 @@ import {
   type VibeCodingSessionInfo,
   createVibeCodingSession,
   deleteVibeCodingSession,
+  exportVibeCodingSession,
+  importVibeCodingSession,
   listVibeCodingSessionInfos,
   listVibeCodingSessionDebugStatuses,
   getVibeCodingDeployStatus,
 } from "@agent/core/api/vibe-coding"
 import { useMutation, useQuery, useQueryClient, useQueries } from "@tanstack/react-query"
-import { Code2, ExternalLink, Loader2, Plus, Trash2, Triangle } from "lucide-react"
+import { Code2, Download, ExternalLink, Loader2, Plus, Trash2, Triangle, Upload } from "lucide-react"
 import { toast } from "sonner"
-import { type ReactNode, useState } from "react"
+import { type ReactNode, useRef, useState } from "react"
 
 const CODING_TEMPLATES: { id: string; label: string }[] = [
   { id: "basic-app", label: "基本应用" },
@@ -98,6 +100,104 @@ function CreateModal({ onClose, onCreated }: CreateModalProps) {
   )
 }
 
+// -- 导入弹窗 --
+
+interface ImportModalProps {
+  onClose: () => void
+  onImported: () => void
+}
+
+function ImportModal({ onClose, onImported }: ImportModalProps) {
+  const [name, setName] = useState("")
+  const [file, setFile] = useState<File | null>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+
+  const mutation = useMutation({
+    mutationFn: () => {
+      if (!file) throw new Error("请选择文件")
+      return importVibeCodingSession(file, name.trim() || undefined)
+    },
+    onSuccess: () => {
+      onImported()
+      onClose()
+    },
+  })
+
+  function handleSubmit(e: React.FormEvent) {
+    e.preventDefault()
+    if (!file) {
+      toast.error("请选择要导入的 zip 文件")
+      return
+    }
+    mutation.mutate()
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
+      <div className="w-full max-w-sm rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-6 shadow-xl">
+        <h2 className="mb-4 text-base font-semibold text-[hsl(var(--foreground))]">导入项目</h2>
+        <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="import-file" className="text-sm text-[hsl(var(--muted-foreground))]">选择文件</label>
+            <input
+              ref={fileInputRef}
+              id="import-file"
+              type="file"
+              accept=".zip"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0] ?? null
+                setFile(f)
+                if (f && !name) {
+                  setName(f.name.replace(/\.zip$/i, ""))
+                }
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="flex items-center gap-2 rounded-lg border border-dashed border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-3 py-2 text-sm text-[hsl(var(--muted-foreground))] hover:border-[hsl(var(--foreground))]/30"
+            >
+              <Upload size={14} />
+              {file ? file.name : "点击选择 .zip 文件"}
+            </button>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="import-name" className="text-sm text-[hsl(var(--muted-foreground))]">项目名称</label>
+            <input
+              id="import-name"
+              className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-3 py-2 text-sm text-[hsl(var(--foreground))] outline-none focus:ring-1 focus:ring-[hsl(var(--ring))]"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="我的项目"
+            />
+          </div>
+          {mutation.error && (
+            <p className="text-xs text-red-400">{(mutation.error as Error).message}</p>
+          )}
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg px-4 py-2 text-sm text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              disabled={mutation.isPending || !file}
+              className="flex items-center gap-1.5 rounded-lg bg-[hsl(var(--primary))] px-4 py-2 text-sm font-medium text-[hsl(var(--primary-foreground))] hover:opacity-90 disabled:opacity-60"
+            >
+              {mutation.isPending && <Loader2 size={14} className="animate-spin" />}
+              导入
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  )
+}
+
 // -- session 卡片 --
 
 interface SessionCardProps {
@@ -116,6 +216,8 @@ interface SessionCardProps {
     deployStatusLoading: boolean,
   ) => void
   deleting: boolean
+  onExport: (sessionId: string) => void
+  exporting: boolean
 }
 
 interface ServiceRowProps {
@@ -174,6 +276,8 @@ function SessionCard({
   testStatusLoading,
   onDelete,
   deleting,
+  onExport,
+  exporting,
 }: SessionCardProps) {
   return (
     <div className="group flex flex-col gap-2.5 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 transition-shadow hover:shadow-md">
@@ -232,23 +336,35 @@ function SessionCard({
         />
       </div>
 
-      {/* 底部：session_id + 删除按钮 */}
+      {/* 底部：session_id + 操作按钮 */}
       <div className="flex items-center justify-between">
         <p className="font-mono text-[10px] text-[hsl(var(--muted-foreground))]">
           {deployVersion ? `${deployVersion}` : "未发布"}
         </p>
-        <button
-          type="button"
-          disabled={deleting}
-          onClick={() =>
-            onDelete(item.session_id, Boolean(testRunning), deployRunning, Boolean(testStatusLoading), deployStatusLoading)
-          }
-          className="invisible flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))] opacity-0 transition-all hover:bg-red-500/10 hover:text-red-400 disabled:opacity-30 group-hover:visible group-hover:opacity-100"
-          title="删除项目"
-        >
-          {deleting ? <Loader2 size={10} className="animate-spin" /> : <Trash2 size={10} />}
-          删除
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            disabled={exporting}
+            onClick={() => onExport(item.session_id)}
+            className="invisible flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))] opacity-0 transition-all hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))] disabled:opacity-30 group-hover:visible group-hover:opacity-100"
+            title="导出项目"
+          >
+            {exporting ? <Loader2 size={10} className="animate-spin" /> : <Download size={10} />}
+            导出
+          </button>
+          <button
+            type="button"
+            disabled={deleting}
+            onClick={() =>
+              onDelete(item.session_id, Boolean(testRunning), deployRunning, Boolean(testStatusLoading), deployStatusLoading)
+            }
+            className="invisible flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))] opacity-0 transition-all hover:bg-red-500/10 hover:text-red-400 disabled:opacity-30 group-hover:visible group-hover:opacity-100"
+            title="删除项目"
+          >
+            {deleting ? <Loader2 size={10} className="animate-spin" /> : <Trash2 size={10} />}
+            删除
+          </button>
+        </div>
         <p className="font-mono text-[10px] text-[hsl(var(--muted-foreground))]/50">
           {item.session_id}
         </p>
@@ -262,7 +378,9 @@ function SessionCard({
 export function VibeCodingPage() {
   const queryClient = useQueryClient()
   const [showCreate, setShowCreate] = useState(false)
+  const [showImport, setShowImport] = useState(false)
   const [deletingIds, setDeletingIds] = useState<Set<string>>(new Set())
+  const [exportingIds, setExportingIds] = useState<Set<string>>(new Set())
 
   const { data: sessions = [], isLoading: isSessionsLoading } = useQuery({
     queryKey: ["vibe-coding-sessions"],
@@ -335,6 +453,21 @@ export function VibeCodingPage() {
     }
   }
 
+  async function handleExport(sessionId: string) {
+    setExportingIds((prev) => new Set(prev).add(sessionId))
+    try {
+      await exportVibeCodingSession(sessionId)
+    } catch (err) {
+      toast.error(`导出失败: ${(err as Error).message}`)
+    } finally {
+      setExportingIds((prev) => {
+        const next = new Set(prev)
+        next.delete(sessionId)
+        return next
+      })
+    }
+  }
+
   return (
     <div className="flex min-h-screen flex-col bg-[hsl(var(--background))]">
       {/* 顶部栏 */}
@@ -345,14 +478,24 @@ export function VibeCodingPage() {
             管理你的编码项目，一键启动测试服务
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowCreate(true)}
-          className="flex items-center gap-1.5 rounded-lg bg-[hsl(var(--primary))] px-4 py-2 text-sm font-medium text-[hsl(var(--primary-foreground))] hover:opacity-90"
-        >
-          <Plus size={15} />
-          新建项目
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowImport(true)}
+            className="flex items-center gap-1.5 rounded-lg border border-[hsl(var(--border))] px-4 py-2 text-sm font-medium text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))]"
+          >
+            <Upload size={15} />
+            导入项目
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowCreate(true)}
+            className="flex items-center gap-1.5 rounded-lg bg-[hsl(var(--primary))] px-4 py-2 text-sm font-medium text-[hsl(var(--primary-foreground))] hover:opacity-90"
+          >
+            <Plus size={15} />
+            新建项目
+          </button>
+        </div>
       </div>
 
       {/* 内容区 */}
@@ -387,6 +530,8 @@ export function VibeCodingPage() {
                   testStatusLoading={debugStatus === undefined}
                   onDelete={handleDelete}
                   deleting={deletingIds.has(item.session_id)}
+                  onExport={handleExport}
+                  exporting={exportingIds.has(item.session_id)}
                 />
               )
             })}
@@ -396,6 +541,9 @@ export function VibeCodingPage() {
 
       {showCreate && (
         <CreateModal onClose={() => setShowCreate(false)} onCreated={invalidate} />
+      )}
+      {showImport && (
+        <ImportModal onClose={() => setShowImport(false)} onImported={invalidate} />
       )}
     </div>
   )

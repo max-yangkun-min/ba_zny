@@ -2,19 +2,24 @@
 
 from __future__ import annotations
 
+import io
 import logging
 import re
 import shutil
 import time
+import urllib.parse
 import urllib.request
+import zipfile
 from pathlib import Path
 from functools import cache
 from typing import Any, Literal
+from urllib.parse import urlparse
 
 from docker.client import DockerClient as _DockerSDKClient
 from docker.errors import DockerException, ImageNotFound
 from docker.models.containers import Container as _Container
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from python_on_whales import DockerClient
 from python_on_whales.exceptions import DockerException as ComposeException
@@ -87,7 +92,7 @@ services:
       - "{test_port}:5173"
     command: >
       {debug_command}
-"""
+{environment}"""
 
 
 _DOCKER_COMPOSE_DEPLOY_TEMPLATE = """\
@@ -102,7 +107,23 @@ services:
       - "{deploy_port}:5173"
     command: >
       {deploy_command}
-"""
+{environment}"""
+
+
+def _build_sandbox_environment_block() -> str:
+    """Build the docker-compose ``environment:`` block for package registry mirrors."""
+    settings = _settings()
+    env_vars: list[str] = []
+    if settings.sandbox_pip_index_url:
+        env_vars.append(f"      - PIP_INDEX_URL={settings.sandbox_pip_index_url}")
+        host = urlparse(settings.sandbox_pip_index_url).hostname
+        if host:
+            env_vars.append(f"      - PIP_TRUSTED_HOST={host}")
+    if settings.sandbox_npm_config_registry:
+        env_vars.append(f"      - NPM_CONFIG_REGISTRY={settings.sandbox_npm_config_registry}")
+    if not env_vars:
+        return ""
+    return "    environment:\n" + "\n".join(env_vars) + "\n"
 
 
 @cache
@@ -311,6 +332,7 @@ def _write_deploy_compose_file(
         sandbox_image=tmpl_cfg["image"],
         deploy_command=tmpl_cfg["deploy_command"],
         volume_mount=_deploy_workspace_mount(session_dir, session_id, version),
+        environment=_build_sandbox_environment_block(),
     )
     compose_path = release_dir / _DEPLOY_COMPOSE_FILE
     compose_path.write_text(compose_content, encoding="utf-8")
@@ -471,6 +493,7 @@ def create_vibe_coding_session(
         volume_prefix=volume_prefix,
         sandbox_image=tmpl_cfg["image"],
         debug_command=tmpl_cfg["debug_command"],
+        environment=_build_sandbox_environment_block(),
     )
     compose_path = session_dir / ".vibe_coding.docker-compose.yaml"
     compose_path.write_text(compose_content, encoding="utf-8")
@@ -518,6 +541,42 @@ def get_session_debug_status(session_id: str, user_id: str = Depends(get_current
         logger.exception("读取调试服务状态失败: %s", session_id)
         status = {"running": False, "test_running": False, "ports": []}
     return {"session_id": session_id, **status}
+
+
+# -- 更新调试服务 docker-compose 配置 --
+
+
+@router.post("/sessions/{session_id}/update_debug_service")
+def update_debug_service(
+    session_id: str,
+    user_id: str = Depends(get_current_user_id),
+):
+    """根据当前配置重新生成调试服务的 docker-compose 文件。"""
+    session_dir = _require_owned_vibe_session(session_id, user_id)
+    store = get_vibe_coding_store()
+    config = store.get(session_id)
+    if config is None:
+        raise HTTPException(404, "No vibe coding session config")
+
+    debug_service = config.test_service or f"{_DEBUG_SERVICE_PREFIX}-{session_id}"
+    tmpl_cfg = _get_template_config(config.coding_template)
+
+    volume_prefix = "."
+    if _settings().volume_prefix != ".":
+        volume_prefix = _settings().volume_prefix + "/" + session_id + "/workspace"
+
+    compose_content = _DOCKER_COMPOSE_TEMPLATE.format(
+        debug_service_name=debug_service,
+        test_port=config.test_port,
+        volume_prefix=volume_prefix,
+        sandbox_image=tmpl_cfg["image"],
+        debug_command=tmpl_cfg["debug_command"],
+        environment=_build_sandbox_environment_block(),
+    )
+    compose_path = session_dir / _COMPOSE_FILE
+    compose_path.write_text(compose_content, encoding="utf-8")
+
+    return {"ok": True, "session_id": session_id}
 
 
 @router.post("/sessions/{session_id}/deploy")
@@ -757,6 +816,135 @@ def probe_session_service(session_id: str, url: str, user_id: str = Depends(get_
     except Exception:
         reachable = False
     return {"reachable": reachable}
+
+
+# -- 导出 session workspace --
+
+
+@router.get("/sessions/{session_id}/export")
+def export_session(session_id: str, user_id: str = Depends(get_current_user_id)):
+    """将 workspace 目录打包为 zip 导出，过滤 node_modules 等无用文件。"""
+    _require_owned_vibe_session(session_id, user_id)
+    store = get_vibe_coding_store()
+    config = store.get(session_id)
+    if config is None:
+        raise HTTPException(404, "No vibe coding session config")
+
+    engine = get_engine()
+    session_root = engine.get_session_sandbox(session_id).parent
+
+    _IGNORED_DIRS = {"node_modules", ".venv", "__pycache__"}
+    root_name = session_id
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for file_path in sorted(session_root.rglob("*")):
+            rel = file_path.relative_to(session_root)
+            if _IGNORED_DIRS.intersection(rel.parts):
+                continue
+            if file_path.is_file():
+                zf.write(file_path, f"{root_name}/{rel}")
+
+    buf.seek(0)
+    raw_name = config.name or session_id
+    safe_name = raw_name.encode("ascii", "replace").decode("ascii") + ".zip"
+    utf8_name = urllib.parse.quote(raw_name + ".zip")
+    return StreamingResponse(
+        buf,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": (f'attachment; filename="{safe_name}"; ' f"filename*=UTF-8''{utf8_name}"),
+        },
+    )
+
+
+# -- 导入 session workspace --
+
+
+@router.post("/sessions/import")
+def import_session(
+    file: UploadFile = File(...),
+    name: str = Form(""),
+    coding_template: str = Form("basic-app"),
+    user_id: str = Depends(get_current_user_id),
+):
+    """从导出的 zip 创建新 session，重新分配端口。"""
+    if is_license_check_enabled():
+        result = check_license()
+        if not result["validate"]:
+            raise HTTPException(500, "License无效  " + result.get("message", ""))
+
+    content = file.file.read()
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(content))
+    except zipfile.BadZipFile as exc:
+        raise HTTPException(400, f"无效的 zip 文件: {exc}") from exc
+
+    engine = get_engine()
+    session_id = engine.create_session(
+        "",
+        user_id=user_id,
+        template_id=TemplateId.VIBE_CODING,
+    )
+
+    _IGNORED_DIRS = {"node_modules", ".venv", "__pycache__"}
+
+    session_root = engine.get_session_sandbox(session_id).parent
+    session_root.mkdir(parents=True, exist_ok=True)
+
+    try:
+        # 找到 zip 内的根目录名（第一层），解压时去掉这层
+        all_names = zf.namelist()
+        top_dirs = {Path(n).parts[0] for n in all_names if len(Path(n).parts) > 1}
+        strip_prefix = ""
+        if len(top_dirs) == 1:
+            strip_prefix = top_dirs.pop() + "/"
+
+        for member in all_names:
+            rel = member[len(strip_prefix) :] if strip_prefix and member.startswith(strip_prefix) else member
+            if not rel or rel.endswith("/"):
+                continue
+            if _IGNORED_DIRS.intersection(Path(rel).parts):
+                continue
+            target = session_root / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(member) as src, open(target, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+    except Exception as exc:
+        raise HTTPException(500, f"解压失败: {exc}") from exc
+    finally:
+        zf.close()
+
+    store = get_vibe_coding_store()
+    debug_service = f"{_DEBUG_SERVICE_PREFIX}-{session_id}"
+    try:
+        config = store.create(
+            session_id=session_id,
+            name=name.strip() or (file.filename or "").replace(".zip", ""),
+            coding_template=coding_template,
+            test_port=None,
+            test_service=debug_service,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+    volume_prefix = "."
+    if _settings().volume_prefix != ".":
+        volume_prefix = _settings().volume_prefix + "/" + session_id + "/workspace"
+    tmpl_cfg = _get_template_config(coding_template)
+    compose_content = _DOCKER_COMPOSE_TEMPLATE.format(
+        debug_service_name=debug_service,
+        test_port=config.test_port,
+        volume_prefix=volume_prefix,
+        sandbox_image=tmpl_cfg["image"],
+        debug_command=tmpl_cfg["debug_command"],
+        environment=_build_sandbox_environment_block(),
+    )
+    sandbox_dir = engine.get_session_sandbox(session_id)
+    compose_path = sandbox_dir / _COMPOSE_FILE
+    compose_path.write_text(compose_content, encoding="utf-8")
+
+    return {"session_id": session_id, "test_port": config.test_port}
 
 
 # -- 删除 session --
