@@ -1,11 +1,13 @@
-import { useChat, useSessionStore } from "@agent/core"
+import { type MessageContent, useChat, useSessionStore } from "@agent/core"
 import { ChatInput, type FileComposerAttachment } from "@agent/core/chat"
 import { ArrowLeft, MessageSquare } from "lucide-react"
 import { useCallback } from "react"
 import { SteppedMessageView } from "../center/SteppedMessageView"
 import { useChatDraftStore } from "../chat-draft-store"
+import { deriveDeprecateEntryIds } from "../hooks/use-deprecate-entry-ids"
 import { useMessageStepMap } from "../hooks/use-message-step-map"
 import { useShipAttackSend } from "../hooks/use-ship-attack-send"
+import { useQuoteDraftStore } from "../quote/quote-store"
 import { QuoteChipList } from "../quote/QuoteChipList"
 import { useShipAttackStore } from "../store"
 import { StageStepBarCompact } from "../stage-bar/StageStepBarCompact"
@@ -58,6 +60,30 @@ export function FullscreenChatView({ onExit }: Props) {
   const setAttachmentsValue = useCallback(
     (value: FileComposerAttachment[]) => setAttachments(draftKey, value),
     [setAttachments, draftKey],
+  )
+
+  // R5 whatif wrapper（同 LeftPanel，保持两个入口行为一致）
+  const markRerunning = useShipAttackStore((s) => s.markRerunning)
+  const handleSendWithWhatif = useCallback(
+    async (message: MessageContent, targetSessionIdHint?: string) => {
+      const sid = targetSessionIdHint ?? sessionId
+      const quotes = sid ? useQuoteDraftStore.getState().drafts[sid] : undefined
+      if (!quotes || quotes.length === 0) {
+        await handleSend(message, targetSessionIdHint)
+        return
+      }
+      const fromStep = Math.min(...quotes.map((q) => q.step_number))
+      const lastStep = steps.length > 0 ? steps[steps.length - 1].stepNumber : fromStep
+      const deprecateEntryIds = deriveDeprecateEntryIds(stepRanges, messages, fromStep)
+      markRerunning(fromStep, lastStep)
+      await handleSend(message, targetSessionIdHint, {
+        from_step: fromStep,
+        quotes: quotes.map((q) => ({ ...q })),
+        deprecate_entry_ids: deprecateEntryIds,
+      })
+      if (sid) useQuoteDraftStore.getState().clear(sid)
+    },
+    [handleSend, markRerunning, messages, sessionId, stepRanges, steps],
   )
 
   return (
@@ -114,7 +140,7 @@ export function FullscreenChatView({ onExit }: Props) {
       {/* 输入区（和三栏完全一致） */}
       <div className="flex-shrink-0 border-t border-[hsl(var(--border))]">
         <ChatInput
-          onSend={handleSend}
+          onSend={handleSendWithWhatif}
           onStop={stop}
           isStreaming={isStreaming}
           mode={mode}

@@ -18,6 +18,7 @@ export function StageStepBarCompact() {
   const selectStage = useShipAttackStore((s) => s.selectStage)
   const requestScrollToStep = useShipAttackStore((s) => s.requestScrollToStep)
 
+  const rerunningSteps = useShipAttackStore((s) => s.rerunningSteps)
   const stageGroups = useStageGroups(steps, skill?.stages)
 
   if (!stageGroups || stageGroups.length === 0 || steps.length === 0) {
@@ -71,6 +72,7 @@ export function StageStepBarCompact() {
           selected={selectedStepIndex === idx}
           onClick={() => handleStepClick(idx)}
           compact
+          rerunning={rerunningSteps.has(step.stepNumber)}
         />
       ))}
     </div>

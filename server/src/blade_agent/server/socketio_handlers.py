@@ -14,6 +14,7 @@ import socketio
 from blade_agent.host.sessions import ModeId
 from blade_agent.host.sessions import LegacySessionLayoutError
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
+from blade_agent.host.orchestrator.whatif_rerun import WhatIfRerunService
 from blade_agent.server.auth import resolve_authenticated_user
 from blade_agent.server.bridge import SocketBridge, shared_viewer_room
 from blade_agent.server.deps import get_background_sessions, get_engine, get_user_db, get_vibe_coding_store
@@ -120,6 +121,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         message = data.get("message", "")
         askuser_answer = data.get("askuser_answer")
         mode = data.get("mode")  # optional: "planning" | "executing"
+        whatif = data.get("whatif")  # optional: {from_step, quotes, deprecate_entry_ids}
         if not session_id or message in ("", None, []):
             await sio.emit("system:error", {"message": "Missing session_id or message"}, to=sid)
             return
@@ -146,6 +148,33 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
         current_mode = engine.get_mode(session_id)
         has_resume_payload = isinstance(askuser_answer, dict) and bool(askuser_answer)
+
+        # R5: 若 payload 含 whatif 字段，先运行准备阶段（history 作废 + step 目录
+        # 改名 + 组装 prompt），然后把组装后的 prompt 作为新 user message 走正常
+        # chat 路径。这样 event 桥接、registry token、mode switch 全部免改。
+        if isinstance(whatif, dict):
+            try:
+                from_step = int(whatif.get("from_step", 0))
+            except (TypeError, ValueError):
+                from_step = 0
+            quotes_raw = whatif.get("quotes")
+            quotes = list(quotes_raw) if isinstance(quotes_raw, list) else []
+            deprecate_ids_raw = whatif.get("deprecate_entry_ids")
+            deprecate_ids = (
+                [x for x in deprecate_ids_raw if isinstance(x, str)]
+                if isinstance(deprecate_ids_raw, list)
+                else []
+            )
+            user_text = message if isinstance(message, str) else str(message)
+            if from_step >= 1:
+                whatif_service = WhatIfRerunService(session_manager=engine.session_manager)
+                message = whatif_service.prepare(
+                    session_id=session_id,
+                    from_step=from_step,
+                    quotes=quotes,
+                    user_text=user_text,
+                    deprecate_entry_ids=deprecate_ids,
+                )
 
         # Set up event bridge for this session
         bridge = SocketBridge(

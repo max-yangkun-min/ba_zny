@@ -618,6 +618,13 @@ class AgentSocket {
     message: MessageContent,
     mode?: string,
     askuserAnswer?: Record<string, unknown>,
+    extras?: {
+      whatif?: {
+        from_step: number
+        quotes: Array<Record<string, unknown>>
+        deprecate_entry_ids: string[]
+      }
+    },
   ) {
     useChatStore.getState().addUserMessage(sessionId, message)
     useChatStore.getState().setStreaming(sessionId, true)
@@ -642,6 +649,7 @@ class AgentSocket {
       message,
       mode,
       askuser_answer: askuserAnswer,
+      whatif: extras?.whatif,
     })
   }
 

@@ -128,6 +128,10 @@ export function StageCard({ step, stepIndex, sessionId }: StageCardProps) {
   }
 
   const hasKeyOutputs = pairs.length > 0 || standalone.length > 0
+  const keyOutputFiles = [
+    ...standalone,
+    ...pairs.flatMap((pair) => (pair.explanation ? [pair.figure, pair.explanation] : [pair.figure])),
+  ]
 
   return (
     <div className="overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
@@ -177,7 +181,7 @@ export function StageCard({ step, stepIndex, sessionId }: StageCardProps) {
               stepNumber={step.stepNumber}
               cardTitle={step.stepTitle}
               section="key_outputs"
-              files={step.files}
+              files={keyOutputFiles}
             />
           )}
         </div>

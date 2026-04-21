@@ -46,7 +46,7 @@ export function QuoteButton({ stepNumber, cardTitle, section, summaryFilePath, f
     enabled: section === "whole_card" && !!sessionId && !!summaryFilePath,
   })
 
-  const handleClick = useCallback(() => {
+  const handleClick = useCallback(async () => {
     if (!sessionId) return
 
     let content_snapshot = ""
@@ -63,13 +63,32 @@ export function QuoteButton({ stepNumber, cardTitle, section, summaryFilePath, f
           sessionId,
           summaryFilePath,
         ])
-        if (cached != null) content_snapshot = cached
+        if (cached != null) {
+          content_snapshot = cached
+        } else {
+          try {
+            content_snapshot = await queryClient.fetchQuery({
+              queryKey: ["session-file", sessionId, summaryFilePath],
+              queryFn: ({ signal }) =>
+                apiFetchText(
+                  `/api/sessions/${sessionId}/files/${encodeURIComponent(summaryFilePath)}`,
+                  { signal },
+                ),
+            })
+          } catch {
+            return
+          }
+        }
       }
     } else {
       section_label = "关键输出"
       if (files && files.length > 0) {
         content_snapshot = files.map((f) => `- ${f.fileName}`).join("\n")
       }
+    }
+
+    if (!content_snapshot.trim()) {
+      return
     }
 
     const quote: QuoteRef = {

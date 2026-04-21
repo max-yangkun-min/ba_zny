@@ -522,9 +522,18 @@
   - `async def start(*, session_id, from_step, quotes, user_text, deprecate_entry_ids) -> ChatResult`
   - _依赖：无_
 
-- [ ] 72. `_reset_tasks(session_id, from_step)`
-  - task.number 顶层前缀 ≥ from_step 的置 pending
-  - batch emit `task_update` 事件
+- [x] 72. `_reset_tasks(session_id, from_step)` — **不实现**
+  - 原计划：直接改 plan.yaml 里 step≥from_step 的 task 状态为 pending 并 emit
+    `task:updated` 事件
+  - 放弃理由：task 状态实际持久化在 history 里的 plan.yaml entry，更新入口在
+    `PlanProgressTracker`（`host/orchestrator/plan_progress.py`）。手动重置这层状
+    态需要重写 plan.yaml + 发事件，会在 "agent 重跑过程中自然更新" 和 "人为
+    预置 pending" 之间产生语义冲突；同时"让 agent 重跑时自己把每个 step 状态
+    改回 in_progress / done" 本来就是 plan_progress 的现有行为
+  - 替代方案：前端 `useShipAttackStore.rerunningSteps`（T80）做本地"重跑中"
+    视觉态标记，收到第一个 `task:updated(in_progress)` 时清除（T83）。对用户
+    的体验完全一致（step 变黄"重跑中"→ 变蓝"进行中"→ 变绿"已完成"），但后
+    端完全不用动 plan.yaml
   - _依赖：71_
 
 - [ ] 73. `_mark_history_deprecated(session_id, entry_ids)`

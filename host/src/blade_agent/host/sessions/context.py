@@ -10,6 +10,11 @@ from .mode_helpers import is_planning_enter, is_planning_exit
 
 LLM_CONTEXT_KINDS = frozenset({"message", "planning_summary", "compaction"})
 
+# Prefix injected into content of deprecated entries (R5.9). Kept as a Chinese
+# tag so the LLM gets an unambiguous cue that these messages should be ignored
+# and a full rerun is required.
+DEPRECATED_PREFIX = "[已作废 · whatif 重跑] "
+
 
 class ContextBuilder:
     """Build host-level derived context from a pure history store."""
@@ -22,7 +27,25 @@ class ContextBuilder:
         *,
         branch_tip: str | None = None,
     ) -> list[dict[str, Any]]:
-        return self._collect_messages(self.build_llm_context_entries(branch_tip=branch_tip))
+        return self._collect_messages(
+            self.build_llm_context_entries(branch_tip=branch_tip),
+            deprecated_ids=self._deprecated_ids(),
+        )
+
+    def _deprecated_ids(self) -> frozenset[str]:
+        """Read deprecated set via the optional HistoryStore.deprecated_ids() hook.
+
+        Older store implementations without the method are treated as having no
+        deprecated entries.
+        """
+        hook = getattr(self._store, "deprecated_ids", None)
+        if callable(hook):
+            result = hook()
+            if isinstance(result, frozenset):
+                return result
+            if isinstance(result, (set, list, tuple)):
+                return frozenset(x for x in result if isinstance(x, str))
+        return frozenset()
 
     def build_llm_context_entries(
         self,
@@ -136,13 +159,49 @@ class ContextBuilder:
         return start_entry_id, end_entry_id
 
     @staticmethod
-    def _collect_messages(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _collect_messages(
+        entries: list[dict[str, Any]],
+        *,
+        deprecated_ids: frozenset[str] = frozenset(),
+    ) -> list[dict[str, Any]]:
         result: list[dict[str, Any]] = []
         for entry in entries:
             message = entry.get("message")
-            if isinstance(message, dict):
-                result.append(dict(message))
+            if not isinstance(message, dict):
+                continue
+            copied = dict(message)
+            entry_id = entry.get("id")
+            if isinstance(entry_id, str) and entry_id in deprecated_ids:
+                copied["content"] = ContextBuilder._prefix_deprecated(copied.get("content"))
+            result.append(copied)
         return result
+
+    @staticmethod
+    def _prefix_deprecated(content: Any) -> Any:
+        if isinstance(content, str):
+            return DEPRECATED_PREFIX + content
+        if isinstance(content, list):
+            prefixed = False
+            new_content: list[Any] = []
+            for part in content:
+                if (
+                    not prefixed
+                    and isinstance(part, dict)
+                    and part.get("type") == "text"
+                    and isinstance(part.get("text"), str)
+                ):
+                    new_part = dict(part)
+                    new_part["text"] = DEPRECATED_PREFIX + part["text"]
+                    new_content.append(new_part)
+                    prefixed = True
+                    continue
+                new_content.append(part)
+            if not prefixed:
+                # No text part existed — prepend a synthetic one so the LLM
+                # still sees the marker even for multi-modal entries.
+                new_content.insert(0, {"type": "text", "text": DEPRECATED_PREFIX.strip()})
+            return new_content
+        return DEPRECATED_PREFIX + str(content)
 
     def has_marker(self, marker: str, *, branch_tip: str | None = None) -> bool:
         return self.scan_markers([marker], branch_tip=branch_tip).get(marker, False)

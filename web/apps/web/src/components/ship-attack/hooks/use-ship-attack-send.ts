@@ -4,6 +4,12 @@ import { DRAFT_PLACEHOLDER_KEY, useChatDraftStore } from "../chat-draft-store"
 
 type SessionMode = "planning" | "executing"
 
+export interface WhatifExtras {
+  from_step: number
+  quotes: Array<Record<string, unknown>>
+  deprecate_entry_ids: string[]
+}
+
 /**
  * LeftPanel 和 FullscreenChatView 共用的发送逻辑 hook。
  *
@@ -82,7 +88,11 @@ export function useShipAttackSend() {
   )
 
   const handleSend = useCallback(
-    async (message: MessageContent, targetSessionIdHint?: string) => {
+    async (
+      message: MessageContent,
+      targetSessionIdHint?: string,
+      whatif?: WhatifExtras,
+    ) => {
       // Prefer the session id ChatInput just uploaded attachments into.
       let targetId = targetSessionIdHint ?? useSessionStore.getState().activeSessionId ?? null
       if (!targetId) {
@@ -101,11 +111,14 @@ export function useShipAttackSend() {
           setCreating(false)
         }
       }
-      if (targetId === sessionId) {
+      const extras = whatif ? { whatif } : undefined
+      if (targetId === sessionId && !extras) {
+        // useChat.send is the optimized in-process path; falls back to socket
+        // only when we need to thread extras (whatif) through.
         send(message, mode)
       } else {
         const { getSocket } = await import("@agent/core")
-        getSocket().send(targetId, message, mode)
+        getSocket().send(targetId, message, mode, undefined, extras)
       }
     },
     [sessionId, createSession, send, mode, localMode, migrateToNewSession],

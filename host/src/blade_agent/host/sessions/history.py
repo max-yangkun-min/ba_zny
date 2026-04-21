@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -71,6 +72,9 @@ class JsonlHistoryStore(HistoryStore):
         self._by_id: dict[str, dict[str, Any]] = {}
         self._ordered_ids: list[str] = []
         self._active_branch: str | None = None
+        # Set of entry ids flagged by mark_deprecated events (R5 What-if rerun).
+        # Recomputed on load from the jsonl; mutated in-place by mark_deprecated.
+        self._deprecated_ids: set[str] = set()
         self._dir_ensured = False
         self.load()
 
@@ -130,6 +134,7 @@ class JsonlHistoryStore(HistoryStore):
         self._by_id = {}
         self._ordered_ids = []
         self._active_branch = None
+        self._deprecated_ids = set()
         for line in self._session_file.read_text(encoding="utf-8").splitlines():
             line = line.strip()
             if not line:
@@ -285,6 +290,34 @@ class JsonlHistoryStore(HistoryStore):
         if self._session_root.exists():
             shutil.rmtree(self._session_root)
 
+    def mark_deprecated(self, entry_ids: Sequence[str], reason: str) -> None:
+        """Append a `mark_deprecated` event; callers pre-filter to valid ids.
+
+        The event records only ids we actually recognize (and haven't been
+        marked before), keeping the jsonl noise-free on retries. No-op when
+        nothing new to mark, avoiding empty events on repeat calls.
+        """
+        new_ids = [
+            eid
+            for eid in entry_ids
+            if isinstance(eid, str) and eid in self._by_id and eid not in self._deprecated_ids
+        ]
+        if not new_ids:
+            return
+        event = {
+            "kind": "mark_deprecated",
+            "entry_ids": new_ids,
+            "reason": str(reason),
+        }
+        normalized = self._normalize_entry(event)
+        self._persist_raw(normalized)
+        # Apply locally; _apply_loaded_entry would also do this but we skip a
+        # reload round-trip by mutating directly.
+        self._deprecated_ids.update(new_ids)
+
+    def deprecated_ids(self) -> frozenset[str]:
+        return frozenset(self._deprecated_ids)
+
     def resolve_message_content(self, message: dict[str, Any]) -> dict[str, Any]:
         return self._maybe_internalize_message(message)
 
@@ -295,7 +328,7 @@ class JsonlHistoryStore(HistoryStore):
         branch_tip: str | None = None,
     ) -> dict[str, Any]:
         kind = str(raw.get("kind", "message"))
-        if kind in {"session_header", "rewind_marker"}:
+        if kind in {"session_header", "rewind_marker", "mark_deprecated"}:
             raw.setdefault("timestamp", _now_iso())
             if kind == "session_header" and raw.get("id") is None:
                 raw["id"] = _generate_id(set(self._by_id))
@@ -331,6 +364,13 @@ class JsonlHistoryStore(HistoryStore):
             self._active_branch = target if isinstance(target, str) else None
             return
         if kind == "session_header":
+            return
+        if kind == "mark_deprecated":
+            ids = raw.get("entry_ids")
+            if isinstance(ids, list):
+                for item in ids:
+                    if isinstance(item, str):
+                        self._deprecated_ids.add(item)
             return
         entry_id = raw.get("id")
         if not isinstance(entry_id, str):
