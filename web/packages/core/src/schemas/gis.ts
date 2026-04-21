@@ -52,4 +52,5 @@ export interface GisMapCommand {
 export interface RuntimeConfig {
   sentryDsn: string
   gisMapUrl: string
+  bladeOsPath: string
 }

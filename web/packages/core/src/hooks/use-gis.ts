@@ -9,6 +9,7 @@ const EMPTY_TARGETS: GisTarget[] = []
 const EMPTY_RUNTIME_CONFIG: RuntimeConfig = {
   sentryDsn: "",
   gisMapUrl: "",
+  bladeOsPath: "",
 }
 
 export function useGisState(sessionId: string | null | undefined) {
