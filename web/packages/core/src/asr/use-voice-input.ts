@@ -13,6 +13,8 @@ export interface UseVoiceInputOptions {
 export interface UseVoiceInputResult {
   status: VoiceInputStatus
   error: string | null
+  /** 当前音频 RMS 幅度，0..1，仅在 recording 期间有意义，用于驱动波形动画 */
+  level: number
   start: () => Promise<void>
   stop: () => Promise<void>
 }
@@ -44,6 +46,7 @@ function matchesRequest(data: unknown, requestId: string): boolean {
 export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResult {
   const [status, setStatus] = useState<VoiceInputStatus>("idle")
   const [error, setError] = useState<string | null>(null)
+  const [level, setLevel] = useState(0)
   const sessionRef = useRef<Session | null>(null)
   const startingRef = useRef(false)
   const stoppingRef = useRef(false)
@@ -54,6 +57,7 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
   const reportError = useCallback((msg: string) => {
     setError(msg)
     setStatus("error")
+    setLevel(0)
     optionsRef.current.onError?.(msg)
   }, [])
 
@@ -128,6 +132,7 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
       sessionRef.current = null
     }
     stoppingRef.current = false
+    setLevel(0)
     setStatus((prev) => (prev === "error" ? "error" : "idle"))
   }, [disposeSession])
 
@@ -279,14 +284,21 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
       }
 
       workletNode.port.onmessage = (ev) => {
-        if (ev.data && typeof ev.data === "object" && (ev.data as { type?: string }).type === "flushed") {
+        const msg = ev.data as
+          | { type: "flushed" }
+          | { type: "audio"; pcm: ArrayBuffer; level: number }
+          | undefined
+        if (!msg || typeof msg !== "object") return
+        if (msg.type === "flushed") {
           session.flushAck?.()
           session.flushAck = null
           return
         }
-        const buf = ev.data
-        if (!(buf instanceof ArrayBuffer) || buf.byteLength === 0) return
-        socket.emit("asr:audio", { pcm: buf, request_id: requestId })
+        if (msg.type !== "audio") return
+        if (!(msg.pcm instanceof ArrayBuffer) || msg.pcm.byteLength === 0) return
+        // RMS ~ 0..0.3 for typical speech；放大到 0..1 区间给 UI 用
+        setLevel(Math.min(1, msg.level * 4))
+        socket.emit("asr:audio", { pcm: msg.pcm, request_id: requestId })
       }
       source.connect(workletNode)
 
@@ -318,5 +330,5 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
     }
   }, [disposeSession])
 
-  return { status, error, start, stop }
+  return { status, error, level, start, stop }
 }
