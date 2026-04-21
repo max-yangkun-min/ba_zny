@@ -2,7 +2,6 @@ import { Download, X } from "lucide-react"
 import { useEffect } from "react"
 import { createPortal } from "react-dom"
 import { useQuery } from "@tanstack/react-query"
-import { apiFetchText } from "../../api/client"
 import { MarkdownContent } from "../markdown/MarkdownContent"
 
 /**
@@ -13,13 +12,19 @@ import { MarkdownContent } from "../markdown/MarkdownContent"
  * - .json / .txt / .yaml / .yml / 其他文本 → 纯文本等宽展示
  * - 不可在浏览器内渲染的类型 → 下载链接兜底
  *
- * 通过 `apiFetchText` 拉内容；无 URL 时兜底为只显示文件名 + 下载入口。
+ * 无 URL 时兜底为只显示文件名 + 下载入口。
  */
 
 interface Props {
   open: boolean
   onOpenChange: (open: boolean) => void
   filename: string
+  /**
+   * 由调用方用 `getAuthedUrl()` 构造的完整 URL（baseUrl + 路径 + ?token=…）。
+   * 内部 fetch 直接用原串，**不**再走 `apiFetchText` —— 否则会二次拼 baseUrl，
+   * 在独立前后端部署时会得到形如 `http://api.xxxhttp://api.xxx/…` 的非法 URL。
+   * token 靠 query 字符串携带，因此也不需要再挂 Authorization header。
+   */
   url: string | null
   /** text-like 视为"可文本预览"；其他只显示下载按钮。 */
   mode: "markdown" | "text" | "default"
@@ -39,7 +44,12 @@ export function AttachmentPreviewDialog({ open, onOpenChange, filename, url, mod
     queryKey: ["attachment-preview", url, mode],
     queryFn: async ({ signal }) => {
       if (!url) return null
-      return apiFetchText(url, { signal })
+      const res = await fetch(url, { signal })
+      if (!res.ok) {
+        const body = await res.text().catch(() => "")
+        throw new Error(`加载失败（HTTP ${res.status}）${body ? `：${body.slice(0, 200)}` : ""}`)
+      }
+      return res.text()
     },
     enabled: open && url != null && (mode === "markdown" || mode === "text"),
     staleTime: 60_000,
