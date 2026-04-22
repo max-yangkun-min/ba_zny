@@ -12,7 +12,7 @@ import {
 
 function MetaPill({ label }: { label: string }) {
   return (
-    <span className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] text-zinc-300">
+    <span className="rounded-full border border-border bg-muted px-2 py-0.5 text-[10px] text-secondary-foreground">
       {label}
     </span>
   )
@@ -57,23 +57,23 @@ export function BashRenderer({ toolCall }: ToolRendererProps) {
         </div>
       )}
 
-      <div className="overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950">
-        <div className="border-b border-zinc-800 px-3 py-2 text-[10px] uppercase tracking-[0.16em] text-zinc-400">
+      <div className="overflow-hidden rounded-lg border border-border bg-card">
+        <div className="border-b border-border px-3 py-2 text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
           命令
         </div>
-        <pre className="overflow-x-auto px-3 py-3 font-mono text-[11px] leading-5 text-zinc-100">
+        <pre className="overflow-x-auto px-3 py-3 font-mono text-[11px] leading-5 text-foreground">
           <code>{`$ ${command || "（未提供命令）"}`}</code>
         </pre>
       </div>
 
       <div
         className={cn(
-          "overflow-hidden rounded-lg border bg-black/75",
-          hasFailure ? "border-red-500/50" : "border-zinc-800",
+          "overflow-hidden rounded-lg border bg-muted/50",
+          hasFailure ? "border-red-500/50" : "border-border",
         )}
       >
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 px-3 py-2">
-          <div className="text-[10px] uppercase tracking-[0.16em] text-zinc-400">输出</div>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
+          <div className="text-[10px] uppercase tracking-[0.16em] text-muted-foreground">输出</div>
           <div className="flex flex-wrap items-center gap-1.5">
             {taskId ? <MetaPill label={`任务 ${taskId}`} /> : null}
             {exitCode !== null ? <MetaPill label={`退出码 ${exitCode}`} /> : null}
@@ -82,7 +82,7 @@ export function BashRenderer({ toolCall }: ToolRendererProps) {
             {normalizedName === "BgBash" && !taskId ? <MetaPill label="后台任务" /> : null}
           </div>
         </div>
-        <pre className="max-h-[280px] overflow-auto px-3 py-3 font-mono text-[11px] leading-5 text-zinc-100">
+        <pre className="max-h-[280px] overflow-auto px-3 py-3 font-mono text-[11px] leading-5 text-foreground">
           <code className="whitespace-pre-wrap break-words">
             {output?.trim()
               ? output

@@ -11,7 +11,7 @@ import { mergeFrontmatter, splitFrontmatter } from "../utils/markdown"
 const MAX_RICH_TEXT_BYTES = 200 * 1024
 
 const VIEWER_CONTENT_CLASS_NAME =
-  "min-h-[320px] w-full px-4 py-4 text-sm leading-7 text-[hsl(var(--foreground))] [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_p]:my-3 [&_h1]:mt-6 [&_h1]:text-3xl [&_h1]:font-semibold [&_h2]:mt-6 [&_h2]:text-2xl [&_h2]:font-semibold [&_h3]:mt-5 [&_h3]:text-xl [&_h3]:font-semibold [&_ul]:my-3 [&_ul]:list-disc [&_ul]:pl-6 [&_ol]:my-3 [&_ol]:list-decimal [&_ol]:pl-6 [&_blockquote]:my-4 [&_blockquote]:border-l-2 [&_blockquote]:border-[hsl(var(--border))] [&_blockquote]:pl-4 [&_blockquote]:text-[hsl(var(--muted-foreground))] [&_hr]:my-5 [&_hr]:border-[hsl(var(--border))] [&_pre]:my-4 [&_pre]:overflow-x-auto [&_pre]:rounded-xl [&_pre]:border [&_pre]:border-[hsl(var(--border))] [&_pre]:bg-black/30 [&_pre]:p-4 [&_pre]:font-mono [&_pre]:text-xs [&_code]:rounded [&_code]:bg-black/25 [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-[0.9em] [&_pre_code]:bg-transparent [&_pre_code]:p-0"
+  "min-h-[320px] w-full px-4 py-4 text-sm leading-7 text-[hsl(var(--foreground))] [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_p]:my-3 [&_h1]:mt-6 [&_h1]:text-3xl [&_h1]:font-semibold [&_h2]:mt-6 [&_h2]:text-2xl [&_h2]:font-semibold [&_h3]:mt-5 [&_h3]:text-xl [&_h3]:font-semibold [&_ul]:my-3 [&_ul]:list-disc [&_ul]:pl-6 [&_ol]:my-3 [&_ol]:list-decimal [&_ol]:pl-6 [&_blockquote]:my-4 [&_blockquote]:border-l-2 [&_blockquote]:border-[hsl(var(--border))] [&_blockquote]:pl-4 [&_blockquote]:text-[hsl(var(--muted-foreground))] [&_hr]:my-5 [&_hr]:border-[hsl(var(--border))] [&_pre]:my-4 [&_pre]:overflow-x-auto [&_pre]:rounded-xl [&_pre]:border [&_pre]:border-[hsl(var(--border))] [&_pre]:bg-[hsl(var(--muted))] [&_pre]:p-4 [&_pre]:font-mono [&_pre]:text-xs [&_code]:rounded [&_code]:bg-[hsl(var(--muted)/0.6)] [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-[0.9em] [&_pre_code]:bg-transparent [&_pre_code]:p-0"
 
 const EDITOR_CONTENT_CLASS_NAME = `${VIEWER_CONTENT_CLASS_NAME} outline-none [&_.is-editor-empty:first-child::before]:pointer-events-none [&_.is-editor-empty:first-child::before]:float-left [&_.is-editor-empty:first-child::before]:h-0 [&_.is-editor-empty:first-child::before]:text-[hsl(var(--muted-foreground))] [&_.is-editor-empty:first-child::before]:content-[attr(data-placeholder)]`
 
@@ -300,7 +300,7 @@ export function CollabEditor({
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
-      <div className="flex items-center justify-between gap-3 border-b border-[hsl(var(--border))] bg-black/20 px-4 py-2">
+      <div className="flex items-center justify-between gap-3 border-b border-[hsl(var(--border))] bg-muted/50 px-4 py-2">
         <div className="min-w-0 flex items-center gap-2 text-xs text-[hsl(var(--muted-foreground))]">
           <span className="truncate">{filePath}</span>
           {isLoading && <span className="text-[hsl(var(--foreground))]">加载中...</span>}

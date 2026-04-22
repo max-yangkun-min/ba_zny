@@ -1,3 +1,4 @@
+import { resolveEffectiveTheme, useUiStore } from "@agent/core"
 import mermaid from "mermaid"
 import { useEffect, useId, useRef, useState } from "react"
 
@@ -11,13 +12,15 @@ export function MermaidDiagram({ code, className }: MermaidDiagramProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const [state, setState] = useState<"loading" | "rendered" | "error">("loading")
   const [error, setError] = useState("")
+  const theme = useUiStore((s) => s.theme)
+  const effectiveTheme = resolveEffectiveTheme(theme)
 
   useEffect(() => {
     let active = true
     setState("loading")
     mermaid.initialize({
       startOnLoad: false,
-      theme: "dark",
+      theme: effectiveTheme === "light" ? "default" : "dark",
       securityLevel: "strict",
       fontFamily: "inherit",
     })
@@ -38,7 +41,7 @@ export function MermaidDiagram({ code, className }: MermaidDiagramProps) {
     return () => {
       active = false
     }
-  }, [code, rawId])
+  }, [code, rawId, effectiveTheme])
 
   if (state === "error") {
     return (
@@ -51,7 +54,7 @@ export function MermaidDiagram({ code, className }: MermaidDiagramProps) {
 
   return (
     <div className={`flex justify-center ${className ?? ""}`}>
-      {state === "loading" && <span className="py-4 text-xs text-white/40">渲染中…</span>}
+      {state === "loading" && <span className="py-4 text-xs text-muted-foreground">渲染中…</span>}
       <div
         ref={containerRef}
         className="[&>svg]:h-auto [&>svg]:max-h-[640px] [&>svg]:max-w-full"

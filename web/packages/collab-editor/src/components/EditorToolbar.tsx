@@ -132,7 +132,7 @@ export function EditorToolbar({ editor }: EditorToolbarProps) {
   }
 
   return (
-    <div className="flex flex-wrap items-center gap-1 border-b border-[hsl(var(--border))] bg-black/20 px-3 py-2">
+    <div className="flex flex-wrap items-center gap-1 border-b border-[hsl(var(--border))] bg-muted/50 px-3 py-2">
       {ACTIONS.map((action) => {
         const isActive = action.isActive?.(editor) ?? false
         const isDisabled = !editor.isEditable || (action.isDisabled?.(editor) ?? false)

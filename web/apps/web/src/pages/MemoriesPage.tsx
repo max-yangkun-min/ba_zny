@@ -182,25 +182,25 @@ export function MemoriesPage() {
   }
 
   return (
-    <div className="h-[calc(100vh-3.5rem)] overflow-y-auto bg-zinc-950 text-zinc-100">
+    <div className="h-[calc(100vh-3.5rem)] overflow-y-auto bg-background text-foreground">
       <div className="mx-auto max-w-[960px] px-6 py-8">
         {/* Header */}
         <div className="mb-6 flex items-center gap-3">
           <button
             type="button"
             onClick={() => navigate("/chat")}
-            className="rounded-lg p-1.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-white"
+            className="rounded-lg p-1.5 text-muted-foreground transition hover:bg-muted hover:text-foreground"
           >
             <ArrowLeft className="h-5 w-5" />
           </button>
-          <h1 className="text-2xl font-bold text-white">历史经验</h1>
-          <span className="text-sm text-zinc-500">共 {total} 条</span>
+          <h1 className="text-2xl font-bold text-foreground">历史经验</h1>
+          <span className="text-sm text-muted-foreground">共 {total} 条</span>
         </div>
 
         {/* Filters */}
         <div className="mb-4 flex flex-wrap items-center gap-3">
           <div className="relative flex-1">
-            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500" />
+            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <input
               type="text"
               placeholder="搜索经验内容..."
@@ -209,7 +209,7 @@ export function MemoriesPage() {
                 setKeyword(e.target.value)
                 setPage(0)
               }}
-              className="w-full rounded-lg border border-white/10 bg-zinc-900 py-2 pl-9 pr-3 text-sm text-white placeholder:text-zinc-500 focus:border-white/20 focus:outline-none"
+              className="w-full rounded-lg border border-border bg-card py-2 pl-9 pr-3 text-sm text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
             />
           </div>
           <select
@@ -218,7 +218,7 @@ export function MemoriesPage() {
               setTypeFilter(e.target.value)
               setPage(0)
             }}
-            className="rounded-lg border border-white/10 bg-zinc-900 px-3 py-2 text-sm text-white focus:border-white/20 focus:outline-none"
+            className="rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground focus:border-ring focus:outline-none"
           >
             <option value="">全部类型</option>
             <option value="feedback">用户反馈</option>
@@ -230,7 +230,7 @@ export function MemoriesPage() {
               setSkillFilter(e.target.value)
               setPage(0)
             }}
-            className="rounded-lg border border-white/10 bg-zinc-900 px-3 py-2 text-sm text-white focus:border-white/20 focus:outline-none"
+            className="rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground focus:border-ring focus:outline-none"
           >
             <option value={SKILL_FILTER_ALL}>全部技能</option>
             <option value={SKILL_FILTER_GENERAL}>通用经验</option>
@@ -246,7 +246,7 @@ export function MemoriesPage() {
               setStatusFilter(e.target.value)
               setPage(0)
             }}
-            className="rounded-lg border border-white/10 bg-zinc-900 px-3 py-2 text-sm text-white focus:border-white/20 focus:outline-none"
+            className="rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground focus:border-ring focus:outline-none"
           >
             <option value="">全部状态</option>
             <option value="active">活跃</option>
@@ -256,14 +256,14 @@ export function MemoriesPage() {
 
         {/* Batch actions */}
         {selectedIds.size > 0 && (
-          <div className="mb-4 flex items-center gap-2 rounded-lg border border-white/10 bg-zinc-900 px-4 py-2">
-            <span className="text-sm text-zinc-400">已选 {selectedIds.size} 条</span>
+          <div className="mb-4 flex items-center gap-2 rounded-lg border border-border bg-card px-4 py-2">
+            <span className="text-sm text-muted-foreground">已选 {selectedIds.size} 条</span>
             <div className="ml-auto flex gap-2">
               <button
                 type="button"
                 onClick={() => batchMutation.mutate({ action: "disable" })}
                 disabled={batchMutation.isPending}
-                className="rounded-md bg-zinc-700 px-3 py-1 text-xs text-white transition hover:bg-zinc-600"
+                className="rounded-md bg-secondary px-3 py-1 text-xs text-secondary-foreground transition hover:bg-accent"
               >
                 停用
               </button>
@@ -271,7 +271,7 @@ export function MemoriesPage() {
                 type="button"
                 onClick={() => batchMutation.mutate({ action: "enable" })}
                 disabled={batchMutation.isPending}
-                className="rounded-md bg-zinc-700 px-3 py-1 text-xs text-white transition hover:bg-zinc-600"
+                className="rounded-md bg-secondary px-3 py-1 text-xs text-secondary-foreground transition hover:bg-accent"
               >
                 启用
               </button>
@@ -290,43 +290,43 @@ export function MemoriesPage() {
         {/* Table */}
         {isLoading ? (
           <div className="flex items-center justify-center py-20">
-            <Loader2 className="h-6 w-6 animate-spin text-zinc-500" />
+            <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
           </div>
         ) : items.length === 0 ? (
-          <div className="py-20 text-center text-sm text-zinc-500">暂无经验记录</div>
+          <div className="py-20 text-center text-sm text-muted-foreground">暂无经验记录</div>
         ) : (
-          <div className="overflow-hidden rounded-lg border border-white/10">
+          <div className="overflow-hidden rounded-lg border border-border">
             <table className="w-full text-sm">
               <thead>
-                <tr className="border-b border-white/10 bg-zinc-900/50">
+                <tr className="border-b border-border bg-muted/50">
                   <th className="w-10 px-3 py-3">
                     <input
                       type="checkbox"
                       checked={selectedIds.size === items.length && items.length > 0}
                       onChange={toggleSelectAll}
-                      className="rounded border-zinc-600"
+                      className="rounded border-border"
                     />
                   </th>
-                  <th className="px-3 py-3 text-left font-medium text-zinc-400">内容</th>
-                  <th className="w-24 px-3 py-3 text-left font-medium text-zinc-400">类型</th>
-                  <th className="w-28 px-3 py-3 text-left font-medium text-zinc-400">关联技能</th>
-                  <th className="w-36 px-3 py-3 text-left font-medium text-zinc-400">创建时间</th>
-                  <th className="w-36 px-3 py-3 text-left font-medium text-zinc-400">最近使用</th>
-                  <th className="w-28 px-3 py-3 text-right font-medium text-zinc-400">操作</th>
+                  <th className="px-3 py-3 text-left font-medium text-muted-foreground">内容</th>
+                  <th className="w-24 px-3 py-3 text-left font-medium text-muted-foreground">类型</th>
+                  <th className="w-28 px-3 py-3 text-left font-medium text-muted-foreground">关联技能</th>
+                  <th className="w-36 px-3 py-3 text-left font-medium text-muted-foreground">创建时间</th>
+                  <th className="w-36 px-3 py-3 text-left font-medium text-muted-foreground">最近使用</th>
+                  <th className="w-28 px-3 py-3 text-right font-medium text-muted-foreground">操作</th>
                 </tr>
               </thead>
               <tbody>
                 {items.map((mem) => (
                   <tr
                     key={mem.id}
-                    className={`border-b border-white/5 transition hover:bg-zinc-900/50 ${mem.disabled ? "opacity-50" : ""}`}
+                    className={`border-b border-border/50 transition hover:bg-muted/50 ${mem.disabled ? "opacity-50" : ""}`}
                   >
                     <td className="px-3 py-3">
                       <input
                         type="checkbox"
                         checked={selectedIds.has(mem.id)}
                         onChange={() => toggleSelect(mem.id)}
-                        className="rounded border-zinc-600"
+                        className="rounded border-border"
                       />
                     </td>
                     <td className="px-3 py-3">
@@ -337,7 +337,7 @@ export function MemoriesPage() {
                             onChange={(e) => setEditContent(e.target.value)}
                             rows={3}
                             maxLength={500}
-                            className="w-full rounded-md border border-white/15 bg-zinc-800 px-2 py-1.5 text-sm text-white focus:border-white/30 focus:outline-none"
+                            className="w-full rounded-md border border-border bg-muted px-2 py-1.5 text-sm text-foreground focus:border-ring focus:outline-none"
                           />
                           {editContentError && (
                             <p className="text-xs text-red-400">{editContentError}</p>
@@ -348,7 +348,7 @@ export function MemoriesPage() {
                               onChange={(e) =>
                                 setEditType(e.target.value as "feedback" | "experience")
                               }
-                              className="rounded-md border border-white/10 bg-zinc-800 px-2 py-1 text-xs text-white"
+                              className="rounded-md border border-border bg-muted px-2 py-1 text-xs text-foreground"
                             >
                               <option value="feedback">用户反馈</option>
                               <option value="experience">试错经验</option>
@@ -358,9 +358,9 @@ export function MemoriesPage() {
                               placeholder="关联技能（留空为通用经验）"
                               value={editSkillName}
                               onChange={(e) => setEditSkillName(e.target.value)}
-                              className="rounded-md border border-white/10 bg-zinc-800 px-2 py-1 text-xs text-white placeholder:text-zinc-500"
+                              className="rounded-md border border-border bg-muted px-2 py-1 text-xs text-foreground placeholder:text-muted-foreground"
                             />
-                            <span className="text-xs text-zinc-500">
+                            <span className="text-xs text-muted-foreground">
                               {editContent.length}/500
                             </span>
                             <div className="ml-auto flex gap-1">
@@ -376,7 +376,7 @@ export function MemoriesPage() {
                               <button
                                 type="button"
                                 onClick={cancelEdit}
-                                className="rounded-md p-1 text-zinc-400 transition hover:bg-zinc-700"
+                                className="rounded-md p-1 text-muted-foreground transition hover:bg-secondary"
                               >
                                 <X className="h-4 w-4" />
                               </button>
@@ -384,19 +384,19 @@ export function MemoriesPage() {
                           </div>
                         </div>
                       ) : (
-                        <span className="line-clamp-2 text-zinc-200">{mem.content}</span>
+                        <span className="line-clamp-2 text-foreground">{mem.content}</span>
                       )}
                     </td>
-                    <td className="px-3 py-3 text-zinc-400">
+                    <td className="px-3 py-3 text-muted-foreground">
                       {TYPE_LABELS[mem.type] ?? mem.type}
                     </td>
-                    <td className="px-3 py-3 text-zinc-400">
+                    <td className="px-3 py-3 text-muted-foreground">
                       {mem.skill_name ?? "通用经验"}
                     </td>
-                    <td className="px-3 py-3 text-xs text-zinc-500">
+                    <td className="px-3 py-3 text-xs text-muted-foreground">
                       {formatDateTime(mem.created_at)}
                     </td>
-                    <td className="px-3 py-3 text-xs text-zinc-500">
+                    <td className="px-3 py-3 text-xs text-muted-foreground">
                       {formatDateTime(mem.last_hit_at)}
                     </td>
                     <td className="px-3 py-3">
@@ -404,7 +404,7 @@ export function MemoriesPage() {
                         <button
                           type="button"
                           onClick={() => startEdit(mem)}
-                          className="rounded-md p-1.5 text-zinc-500 transition hover:bg-zinc-800 hover:text-white"
+                          className="rounded-md p-1.5 text-muted-foreground transition hover:bg-muted hover:text-foreground"
                           title="编辑"
                         >
                           <Pencil className="h-3.5 w-3.5" />
@@ -414,14 +414,14 @@ export function MemoriesPage() {
                           onClick={() =>
                             patchMutation.mutate({ id: mem.id, disabled: !mem.disabled })
                           }
-                          className="rounded-md px-2 py-1 text-xs text-zinc-500 transition hover:bg-zinc-800 hover:text-white"
+                          className="rounded-md px-2 py-1 text-xs text-muted-foreground transition hover:bg-muted hover:text-foreground"
                         >
                           {mem.disabled ? "启用" : "停用"}
                         </button>
                         <button
                           type="button"
                           onClick={() => deleteMutation.mutate(mem.id)}
-                          className="rounded-md p-1.5 text-zinc-500 transition hover:bg-zinc-800 hover:text-red-400"
+                          className="rounded-md p-1.5 text-muted-foreground transition hover:bg-muted hover:text-red-400"
                           title="删除"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
@@ -442,18 +442,18 @@ export function MemoriesPage() {
               type="button"
               onClick={() => setPage((p) => Math.max(0, p - 1))}
               disabled={page === 0}
-              className="rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-800 disabled:opacity-30"
+              className="rounded-md p-1.5 text-muted-foreground transition hover:bg-muted disabled:opacity-30"
             >
               <ChevronLeft className="h-4 w-4" />
             </button>
-            <span className="text-sm text-zinc-500">
+            <span className="text-sm text-muted-foreground">
               {page + 1} / {totalPages}
             </span>
             <button
               type="button"
               onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
               disabled={page >= totalPages - 1}
-              className="rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-800 disabled:opacity-30"
+              className="rounded-md p-1.5 text-muted-foreground transition hover:bg-muted disabled:opacity-30"
             >
               <ChevronRight className="h-4 w-4" />
             </button>

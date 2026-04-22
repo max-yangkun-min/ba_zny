@@ -101,11 +101,11 @@ export function DiffCard({ card }: CardComponentProps) {
     <div className="rounded-lg border border-white/10 bg-white/5">
       {/* Header */}
       <div className="p-3 border-b border-white/10 flex items-center justify-between">
-        <h3 className="font-semibold text-zinc-100">{card.title || "Diff Viewer"}</h3>
+        <h3 className="font-semibold text-foreground">{card.title || "Diff Viewer"}</h3>
         <button
           type="button"
           onClick={() => setSplitView(!splitView)}
-          className="px-3 py-1 text-sm rounded border border-white/10 text-zinc-300 hover:bg-white/10 transition-colors"
+          className="px-3 py-1 text-sm rounded border border-white/10 text-secondary-foreground hover:bg-white/10 transition-colors"
         >
           {splitView ? "单栏对比" : "双栏对比"}
         </button>
@@ -116,10 +116,10 @@ export function DiffCard({ card }: CardComponentProps) {
           /* Split (side-by-side) view */
           <div className="grid grid-cols-2 divide-x divide-white/10">
             {/* Left header */}
-            <div className="px-3 py-1.5 text-xs font-semibold text-zinc-400 border-b border-white/10 bg-zinc-900">
+            <div className="px-3 py-1.5 text-xs font-semibold text-muted-foreground border-b border-white/10 bg-muted">
               {oldTitle}
             </div>
-            <div className="px-3 py-1.5 text-xs font-semibold text-zinc-400 border-b border-white/10 bg-zinc-900">
+            <div className="px-3 py-1.5 text-xs font-semibold text-muted-foreground border-b border-white/10 bg-muted">
               {newTitle}
             </div>
 
@@ -133,14 +133,14 @@ export function DiffCard({ card }: CardComponentProps) {
                     line.type === "removed" && "bg-red-500/15",
                   )}
                 >
-                  <span className="w-8 shrink-0 text-right pr-2 select-none text-zinc-600">
+                  <span className="w-8 shrink-0 text-right pr-2 select-none text-muted-foreground/60">
                     {line.num ?? ""}
                   </span>
                   <span
                     className={cn(
                       "flex-1 whitespace-pre",
                       line.type === "removed" && "text-red-400",
-                      line.type === "unchanged" && "text-zinc-300",
+                      line.type === "unchanged" && "text-secondary-foreground",
                     )}
                   >
                     {line.type === "removed" ? `- ${line.text}` : `  ${line.text}`}
@@ -159,14 +159,14 @@ export function DiffCard({ card }: CardComponentProps) {
                     line.type === "added" && "bg-emerald-500/15",
                   )}
                 >
-                  <span className="w-8 shrink-0 text-right pr-2 select-none text-zinc-600">
+                  <span className="w-8 shrink-0 text-right pr-2 select-none text-muted-foreground/60">
                     {line.num ?? ""}
                   </span>
                   <span
                     className={cn(
                       "flex-1 whitespace-pre",
                       line.type === "added" && "text-emerald-400",
-                      line.type === "unchanged" && "text-zinc-300",
+                      line.type === "unchanged" && "text-secondary-foreground",
                     )}
                   >
                     {line.type === "added" ? `+ ${line.text}` : `  ${line.text}`}
@@ -194,7 +194,7 @@ export function DiffCard({ card }: CardComponentProps) {
                       "whitespace-pre",
                       change.type === "added" && "text-emerald-400",
                       change.type === "removed" && "text-red-400",
-                      change.type === "unchanged" && "text-zinc-300",
+                      change.type === "unchanged" && "text-secondary-foreground",
                     )}
                   >
                     {prefix}

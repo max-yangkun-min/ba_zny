@@ -241,14 +241,14 @@ export function SkillEditorLanding() {
   }
 
   return (
-    <div className="h-[calc(100vh-3.5rem)] overflow-y-auto bg-[#09090B] text-zinc-100">
+    <div className="h-[calc(100vh-3.5rem)] overflow-y-auto bg-background text-foreground">
       <div className="mx-auto max-w-[980px] px-6 py-14">
         <header className="mb-10 text-center">
-          <h1 className="text-[32px] font-bold tracking-[-0.02em] text-white">创建新技能</h1>
+          <h1 className="text-[32px] font-bold tracking-[-0.02em] text-foreground">创建新技能</h1>
         </header>
 
-        <section className="rounded-[24px] border border-zinc-800 bg-zinc-900 px-7 py-7 shadow-[0_24px_80px_rgba(0,0,0,0.28)]">
-          <div className="mb-6 flex items-center gap-2 text-sm text-zinc-200">
+        <section className="rounded-[24px] border border-border bg-card px-7 py-7 shadow-[0_24px_80px_rgba(0,0,0,0.08)]">
+          <div className="mb-6 flex items-center gap-2 text-sm text-foreground">
             <span className="flex h-6 w-6 items-center justify-center rounded-full bg-violet-500/15">
               <Sparkles className="h-3.5 w-3.5 text-violet-300" />
             </span>
@@ -259,10 +259,10 @@ export function SkillEditorLanding() {
             {MATERIAL_CARDS.map((card) => (
               <article
                 key={card.title}
-                className="overflow-hidden rounded-[18px] border border-zinc-800 bg-zinc-950/60 p-3"
+                className="overflow-hidden rounded-[18px] border border-border bg-muted/60 p-3"
               >
                 <div
-                  className={`relative mb-4 overflow-hidden rounded-[12px] bg-zinc-800 ring-1 ${card.imageRing}`}
+                  className={`relative mb-4 overflow-hidden rounded-[12px] bg-muted ring-1 ${card.imageRing}`}
                 >
                   <div
                     className={`pointer-events-none absolute inset-0 bg-gradient-to-br ${card.accentGlow}`}
@@ -273,25 +273,25 @@ export function SkillEditorLanding() {
                     className="relative h-[120px] w-full object-cover"
                   />
                 </div>
-                <h2 className="text-[17px] font-semibold leading-6 text-white">{card.title}</h2>
-                <p className="mt-2 min-h-[39px] text-[13px] leading-[1.5] text-zinc-400">
+                <h2 className="text-[17px] font-semibold leading-6 text-foreground">{card.title}</h2>
+                <p className="mt-2 min-h-[39px] text-[13px] leading-[1.5] text-muted-foreground">
                   {card.description}
                 </p>
                 <div
                   className={`mt-4 flex min-h-[68px] items-start gap-2 rounded-[10px] px-3 py-3 ${card.tipBackground}`}
                 >
                   <Lightbulb className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${card.accentText}`} />
-                  <p className="text-[12px] leading-[1.5] text-zinc-300">{card.tip}</p>
+                  <p className="text-[12px] leading-[1.5] text-secondary-foreground">{card.tip}</p>
                 </div>
               </article>
             ))}
           </div>
 
           <div
-            className={`mt-6 overflow-hidden rounded-[16px] border border-dashed bg-[#18181B] transition ${
+            className={`mt-6 overflow-hidden rounded-[16px] border border-dashed bg-input transition ${
               isDragOver
                 ? "border-violet-400 bg-violet-500/10"
-                : "border-[#3F3F46]"
+                : "border-border"
             }`}
             onDragEnter={handleFileDragEnter}
             onDragOver={handleFileDragOver}
@@ -302,13 +302,13 @@ export function SkillEditorLanding() {
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="flex h-[120px] w-full cursor-pointer flex-col items-center justify-center px-6 text-center outline-none transition hover:bg-zinc-800/70"
+                className="flex h-[120px] w-full cursor-pointer flex-col items-center justify-center px-6 text-center outline-none transition hover:bg-muted/70"
               >
-                <CloudUpload className="h-6 w-6 text-zinc-300" />
-                <p className="mt-3 text-sm font-medium text-zinc-100">
+                <CloudUpload className="h-6 w-6 text-secondary-foreground" />
+                <p className="mt-3 text-sm font-medium text-foreground">
                   已有资料？拖拽文件到此处，或点击上传
                 </p>
-                <p className="mt-2 text-xs leading-5 text-zinc-500">
+                <p className="mt-2 text-xs leading-5 text-muted-foreground">
                   支持 Word、Excel、PDF、图片等常见格式，AI 自动识别内容类型
                 </p>
               </button>
@@ -318,18 +318,18 @@ export function SkillEditorLanding() {
                   {pendingFiles.map((file, index) => (
                     <div
                       key={`${file.name}-${file.size}-${file.lastModified}`}
-                      className="flex max-w-[260px] items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-950/70 py-1.5 pl-3 pr-1.5"
+                      className="flex max-w-[260px] items-center gap-2 rounded-lg border border-border bg-muted/70 py-1.5 pl-3 pr-1.5"
                     >
-                      <FileText className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
-                      <span className="truncate text-xs text-zinc-200">{file.name}</span>
-                      <span className="shrink-0 text-[10px] text-zinc-500">{formatFileSize(file.size)}</span>
+                      <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                      <span className="truncate text-xs text-foreground">{file.name}</span>
+                      <span className="shrink-0 text-[10px] text-muted-foreground">{formatFileSize(file.size)}</span>
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation()
                           removeFile(index)
                         }}
-                        className="shrink-0 rounded-full p-1 text-zinc-500 transition hover:bg-zinc-700 hover:text-zinc-200"
+                        className="shrink-0 rounded-full p-1 text-muted-foreground transition hover:bg-secondary hover:text-foreground"
                         aria-label={`移除 ${file.name}`}
                       >
                         <X className="h-3 w-3" />
@@ -339,7 +339,7 @@ export function SkillEditorLanding() {
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="flex items-center gap-1.5 rounded-lg border border-dashed border-zinc-700 px-3 py-1.5 text-xs text-zinc-400 transition hover:border-zinc-500 hover:text-zinc-200"
+                    className="flex items-center gap-1.5 rounded-lg border border-dashed border-border px-3 py-1.5 text-xs text-muted-foreground transition hover:border-ring hover:text-foreground"
                   >
                     <CloudUpload className="h-3.5 w-3.5" />
                     添加更多
@@ -377,12 +377,12 @@ export function SkillEditorLanding() {
 
         {!isLoading && !isError && developingSkills && developingSkills.length > 0 && (
           <div className="mt-10">
-            <h2 className="mb-4 text-lg font-semibold text-white">开发中技能</h2>
+            <h2 className="mb-4 text-lg font-semibold text-foreground">开发中技能</h2>
             <div className="space-y-2">
               {developingSkills.map((skill) => (
                 <div
                   key={skill.id}
-                  className="group flex w-full items-center gap-4 rounded-xl border border-white/8 bg-zinc-900 px-5 py-3.5 transition hover:border-white/15 hover:bg-zinc-800/80"
+                  className="group flex w-full items-center gap-4 rounded-xl border border-border bg-card px-5 py-3.5 transition hover:border-ring/30 hover:bg-muted/80"
                 >
                   <button
                     type="button"
@@ -392,14 +392,15 @@ export function SkillEditorLanding() {
                     className="flex min-w-0 flex-1 items-center justify-between gap-4 text-left"
                   >
                     <div className="min-w-0">
-                      <div className="truncate text-sm font-medium text-white">{skill.title}</div>
-                      <div className="mt-1 flex items-center gap-2 text-xs text-zinc-500">
+                      <div className="truncate text-sm font-medium text-foreground">{skill.title}</div>
+                      <div className="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
                         <Clock3 className="h-3.5 w-3.5 shrink-0" />
                         <span className="truncate">创建于 {formatDateTime(skill.createdAt)}</span>
                       </div>
                     </div>
-                    <div className="flex items-center gap-1.5 text-xs text-zinc-500 transition group-hover:text-white">
+                    <div className="flex items-center gap-1.5 text-xs text-muted-foreground transition group-hover:text-foreground">
                       <span className="hidden sm:inline">继续编辑</span>
+
                       <ArrowRight className="h-3.5 w-3.5" />
                     </div>
                   </button>
@@ -421,7 +422,7 @@ export function SkillEditorLanding() {
                       }
                     }}
                     disabled={deletingId === skill.id}
-                    className="shrink-0 rounded-lg p-1.5 text-zinc-600 opacity-0 transition hover:bg-red-500/15 hover:text-red-400 group-hover:opacity-100 disabled:opacity-50"
+                    className="shrink-0 rounded-lg p-1.5 text-muted-foreground opacity-0 transition hover:bg-red-500/15 hover:text-red-400 group-hover:opacity-100 disabled:opacity-50"
                     title="删除"
                   >
                     {deletingId === skill.id ? (
