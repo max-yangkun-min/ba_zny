@@ -25,6 +25,7 @@ from .oauth.consumer import routes as oauth_consumer
 from .routes import (
     auth,
     config,
+    env,
     frontend_config,
     gis,
     health,
@@ -246,6 +247,7 @@ def create_app(
     app.include_router(swagger.router)
     app.include_router(frontend_config.router)
     app.include_router(vide_coding.router)
+    app.include_router(env.router)
 
     app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 
