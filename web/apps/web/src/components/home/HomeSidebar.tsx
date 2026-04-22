@@ -64,9 +64,10 @@ export function HomeSidebar() {
 
   const username = user?.username?.trim() || "未登录"
   const userInitial = username.charAt(0).toUpperCase() || "?"
+  const allLoadedSessions = useMemo(() => data?.pages.flatMap((page) => page.items) ?? [], [data?.pages])
   const sessions = useMemo(
-    () => (data?.pages.flatMap((page) => page.items) ?? []).filter(shouldShowSessionInHistory),
-    [data?.pages],
+    () => allLoadedSessions.filter(shouldShowSessionInHistory),
+    [allLoadedSessions],
   )
   const groupedSessions = useMemo(() => {
     const query = searchQuery.trim().toLowerCase()
@@ -189,7 +190,7 @@ export function HomeSidebar() {
             </div>
           ) : isError ? (
             <div className="px-2 py-2 text-[13px] text-[hsl(var(--muted-foreground))]">历史记录加载失败</div>
-          ) : sessions.length > 0 ? (
+          ) : allLoadedSessions.length > 0 ? (
             <div className="space-y-3">
               {visibleSessionCount === 0 ? (
                 <div className="px-2 py-2 text-[13px] text-[hsl(var(--muted-foreground))]">
