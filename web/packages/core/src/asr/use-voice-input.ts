@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { getSocket } from "../api/socket"
+import {
+  buildVoiceInputUnavailableError,
+  type VoiceInputError,
+} from "./voice-input-support"
 
 export type VoiceInputStatus = "idle" | "starting" | "recording" | "stopping" | "error"
 
@@ -7,7 +11,7 @@ export interface UseVoiceInputOptions {
   workletUrl: string
   onPartial?: (text: string) => void
   onFinal?: (text: string) => void
-  onError?: (message: string) => void
+  onError?: (error: VoiceInputError) => void
 }
 
 export interface UseVoiceInputResult {
@@ -57,11 +61,12 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
   const optionsRef = useRef(options)
   optionsRef.current = options
 
-  const reportError = useCallback((msg: string) => {
-    setError(msg)
+  const reportError = useCallback((err: string | VoiceInputError) => {
+    const payload = typeof err === "string" ? { title: err } : err
+    setError(payload.title)
     setStatus("error")
     setLevel(0)
-    optionsRef.current.onError?.(msg)
+    optionsRef.current.onError?.(payload)
   }, [])
 
   const disposeSession = useCallback((s: Session) => {
@@ -154,7 +159,7 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
 
     if (typeof window === "undefined" || !navigator.mediaDevices?.getUserMedia) {
       startingRef.current = false
-      reportError("当前浏览器不支持麦克风采集")
+      reportError(buildVoiceInputUnavailableError())
       return
     }
 

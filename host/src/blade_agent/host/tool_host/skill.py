@@ -186,7 +186,7 @@ class SkillToolProvider:
                 session_skill_root,
             )
             if meta is None or content is None:
-                return _json_error(f"Skill '{skill_id}' not found")
+                return self._skill_not_found_error(skill_id, session_skill_root)
             if downloaded:
                 emit(
                     context.event_handler,
@@ -216,7 +216,7 @@ class SkillToolProvider:
                 return _json_error("skill_id 参数必填")
             meta = self._resolve_skill(skill_id, session_skill_root)
             if meta is None:
-                return _json_error(f"Skill '{skill_id}' not found")
+                return self._skill_not_found_error(skill_id, session_skill_root)
             skill_dir = Path(meta.md_path).parent
 
             rt = self._resolve_runtime(context.session_id)
@@ -262,7 +262,7 @@ class SkillToolProvider:
                 return _json_error("args 必须是对象")
             meta = self._resolve_skill(skill_id, session_skill_root)
             if meta is None:
-                return _json_error(f"Skill '{skill_id}' not found")
+                return self._skill_not_found_error(skill_id, session_skill_root)
             skill_dir = Path(meta.md_path).parent
 
             # 依赖安装（Docker 模式下）
@@ -386,6 +386,48 @@ class SkillToolProvider:
             if skill_name in meta.aliases():
                 return meta
         return None
+
+    def _skill_not_found_error(
+        self,
+        skill_id: str,
+        session_skill_root: Path,
+    ) -> ToolResult:
+        available_skills = self._available_local_skill_ids(session_skill_root)
+        payload: dict[str, Any] = {
+            "error": f"Skill '{skill_id}' not found",
+        }
+        if available_skills:
+            payload["available_skills"] = available_skills
+            payload["hint"] = (
+                "当前已加载的本地技能见 available_skills。"
+                "如果需要其它技能，请先调用 SearchSkills 搜索，"
+                "再使用返回的 skill_id 调用 GetSkillContent。"
+            )
+        else:
+            payload["hint"] = (
+                "当前没有已加载的本地技能。"
+                "如果需要其它技能，请先调用 SearchSkills 搜索，"
+                "再使用返回的 skill_id 调用 GetSkillContent。"
+            )
+        return ToolResult(output=json.dumps(payload, ensure_ascii=False), is_error=True)
+
+    def _available_local_skill_ids(
+        self,
+        session_skill_root: Path,
+        *,
+        limit: int = 30,
+    ) -> list[str]:
+        skill_ids = {
+            meta.skill_id
+            for meta in self._skill_registry.get_session_skills(session_skill_root)
+            if meta.skill_id
+        }
+        skill_ids.update(
+            meta.skill_id
+            for meta in self._skill_registry.all_unique()
+            if meta.skill_id
+        )
+        return sorted(skill_ids)[:limit]
 
     def _skill_state_dir(
         self,

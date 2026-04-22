@@ -27,6 +27,7 @@ import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "rea
 import { createRoot } from "react-dom/client"
 import { toast } from "sonner"
 import { useTiptapVoiceInput } from "../../asr/use-tiptap-voice-input"
+import type { VoiceInputError } from "../../asr/voice-input-support"
 import { VoiceWaveform } from "../../asr/VoiceWaveform"
 import { useRuntimeFeaturesStore } from "../../stores/runtime-features-store"
 import { getAuthedUrl } from "../../api/client"
@@ -454,6 +455,13 @@ function updateSuggestionPosition(
   element.style.maxHeight = `${rect.top - 16}px`
   element.style.width = `${width}px`
   element.style.zIndex = "60"
+}
+
+function showVoiceInputErrorToast(error: VoiceInputError) {
+  toast.error(error.title, {
+    description: error.description,
+    duration: error.description ? 15000 : undefined,
+  })
 }
 
 export function ChatInput({
@@ -1011,7 +1019,7 @@ export function ChatInput({
   const voice = useTiptapVoiceInput({
     editorRef,
     workletUrl: `${viteEnv.BASE_URL ?? "/"}asr/pcm-worklet.js`,
-    onError: (message) => toast.error(`语音识别失败: ${message}`),
+    onError: showVoiceInputErrorToast,
   })
   const { isRecording, level: voiceLevel } = voice
   const handleMicDisabledClick = () =>

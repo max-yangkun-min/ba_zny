@@ -1,6 +1,7 @@
 import type { Editor as TiptapEditor } from "@tiptap/react"
 import { useCallback, useEffect, useEffectEvent, useRef } from "react"
 import { useVoiceInput, type VoiceInputStatus } from "./use-voice-input"
+import type { VoiceInputError } from "./voice-input-support"
 
 export interface UseTiptapVoiceInputOptions {
   /** Tiptap editor ref；null 时 voice 回调会静默丢弃 */
@@ -8,7 +9,7 @@ export interface UseTiptapVoiceInputOptions {
   /** AudioWorklet processor 文件 URL */
   workletUrl: string
   /** 外部可选回调：识别错误时拿 message */
-  onError?: (message: string) => void
+  onError?: (error: VoiceInputError) => void
 }
 
 export interface UseTiptapVoiceInputResult {
@@ -76,10 +77,10 @@ export function useTiptapVoiceInput(
     lastPartialLenRef.current = 0
   })
 
-  const handleError = useEffectEvent((message: string) => {
+  const handleError = useEffectEvent((error: VoiceInputError) => {
     partialRangeRef.current = null
     lastPartialLenRef.current = 0
-    onError?.(message)
+    onError?.(error)
   })
 
   const voice = useVoiceInput({

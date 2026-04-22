@@ -8,6 +8,7 @@ import {
   useRuntimeFeaturesStore,
   useTiptapVoiceInput,
   VoiceWaveform,
+  type VoiceInputError,
   type SkillCompletionMenuRef,
   type SkillSuggestionItem,
   useInputHistory,
@@ -77,6 +78,13 @@ function formatFileSize(size: number) {
     return `${(size / 1024).toFixed(size >= 100 * 1024 ? 0 : 1)} KB`
   }
   return `${(size / (1024 * 1024)).toFixed(size >= 10 * 1024 * 1024 ? 0 : 1)} MB`
+}
+
+function showVoiceInputErrorToast(error: VoiceInputError) {
+  toast.error(error.title, {
+    description: error.description,
+    duration: error.description ? 15000 : undefined,
+  })
 }
 
 function getUploadFileName(file: File) {
@@ -438,7 +446,7 @@ export function HomeInput({ onSend, value, onValueChange, isAppDevMode = false, 
   const voice = useTiptapVoiceInput({
     editorRef,
     workletUrl: `${viteEnv.BASE_URL ?? "/"}asr/pcm-worklet.js`,
-    onError: (message) => toast.error(`语音识别失败: ${message}`),
+    onError: showVoiceInputErrorToast,
   })
   const { isRecording, level: voiceLevel } = voice
   const handleMicDisabledClick = () =>
