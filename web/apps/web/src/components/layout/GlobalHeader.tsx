@@ -199,7 +199,7 @@ export function GlobalHeader() {
           </span>
           <HeaderActions />
           <Link
-            href="/studio/skills"
+            href="/studio/skill-editor"
             className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
           >
             <PenTool size={12} />
