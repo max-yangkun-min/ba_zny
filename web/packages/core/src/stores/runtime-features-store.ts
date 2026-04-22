@@ -1,8 +1,11 @@
 import { create } from "zustand"
 
+export type AsrProvider = "volcengine" | "qwen"
+
 interface RuntimeFeaturesState {
   asrEnabled: boolean
-  setFeatures: (features: { asrEnabled?: boolean }) => void
+  asrProvider: AsrProvider
+  setFeatures: (features: { asrEnabled?: boolean; asrProvider?: AsrProvider }) => void
 }
 
 /**
@@ -10,8 +13,10 @@ interface RuntimeFeaturesState {
  */
 export const useRuntimeFeaturesStore = create<RuntimeFeaturesState>((set) => ({
   asrEnabled: false,
+  asrProvider: "volcengine",
   setFeatures: (features) =>
     set((prev) => ({
       asrEnabled: features.asrEnabled ?? prev.asrEnabled,
+      asrProvider: features.asrProvider ?? prev.asrProvider,
     })),
 }))
