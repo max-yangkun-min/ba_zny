@@ -180,7 +180,7 @@ def _update(
         payload["message"] = message
     if config:
         payload["config"] = config
-    if status == "fail" and recommendation:
+    if status in {"fail", "warn"} and recommendation:
         payload["recommendation"] = recommendation
     return _sse(payload)
 
