@@ -20,6 +20,15 @@ export function getSessionTimestamp(session: SessionInfo) {
   return Number.isNaN(value) ? 0 : value
 }
 
+export function getSessionLabel(session: SessionInfo, fallback = "未命名对话") {
+  const normalized = session.intent?.trim()
+  return normalized ? normalized : fallback
+}
+
+export function shouldShowSessionInHistory(session: SessionInfo) {
+  return !(session.status === "created" && !session.intent.trim())
+}
+
 export function startOfDay(date: Date) {
   const copy = new Date(date)
   copy.setHours(0, 0, 0, 0)

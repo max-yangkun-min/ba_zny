@@ -54,6 +54,8 @@ if hasattr(os, "O_DIRECTORY"):
     DIRECTORY_OPEN_FLAGS |= os.O_DIRECTORY
 if hasattr(os, "O_NOFOLLOW"):
     DIRECTORY_OPEN_FLAGS |= os.O_NOFOLLOW
+HIDDEN_WORKSPACE_DIR_NAMES = {"__pycache__"}
+HIDDEN_WORKSPACE_FILE_SUFFIXES = {".pyc", ".pyo"}
 
 
 def _session_to_dict(
@@ -85,6 +87,14 @@ def _safe_unlink_file(path: Path) -> None:
             path.unlink()
     except Exception:
         return
+
+
+def _should_hide_workspace_entry(path: Path) -> bool:
+    if path.name.startswith("."):
+        return True
+    if path.name in HIDDEN_WORKSPACE_DIR_NAMES:
+        return True
+    return path.is_file() and path.suffix.lower() in HIDDEN_WORKSPACE_FILE_SUFFIXES
 
 
 def _require_session_sandbox(session_id: str, user_id: str) -> Path:
@@ -479,7 +489,7 @@ def list_dir(
         return []
     entries = []
     for child in sorted(resolved.iterdir()):
-        if child.name.startswith("."):
+        if _should_hide_workspace_entry(child):
             continue
         entries.append(
             {

@@ -17,18 +17,15 @@ import {
   SESSION_GROUP_LABELS,
   SESSION_GROUPS,
   formatRelativeTime,
+  getSessionLabel,
   getSessionGroup,
   getSessionTimestamp,
   getStatusMeta,
+  shouldShowSessionInHistory,
   type SessionGroupKey,
 } from "../session/session-utils"
 
 const SESSION_PAGE_SIZE = 20
-
-function getSessionLabel(intent: string | null | undefined, sessionId: string) {
-  const normalized = intent?.trim()
-  return normalized ? normalized : sessionId.slice(0, 8)
-}
 
 export function HomeSidebar() {
   const user = useAuthStore((state) => state.user)
@@ -67,7 +64,11 @@ export function HomeSidebar() {
 
   const username = user?.username?.trim() || "未登录"
   const userInitial = username.charAt(0).toUpperCase() || "?"
-  const sessions = data?.pages.flatMap((page) => page.items) ?? []
+  const allLoadedSessions = useMemo(() => data?.pages.flatMap((page) => page.items) ?? [], [data?.pages])
+  const sessions = useMemo(
+    () => allLoadedSessions.filter(shouldShowSessionInHistory),
+    [allLoadedSessions],
+  )
   const groupedSessions = useMemo(() => {
     const query = searchQuery.trim().toLowerCase()
     const sortedSessions = [...sessions].sort((left, right) => {
@@ -189,7 +190,7 @@ export function HomeSidebar() {
             </div>
           ) : isError ? (
             <div className="px-2 py-2 text-[13px] text-[hsl(var(--muted-foreground))]">历史记录加载失败</div>
-          ) : sessions.length > 0 ? (
+          ) : allLoadedSessions.length > 0 ? (
             <div className="space-y-3">
               {visibleSessionCount === 0 ? (
                 <div className="px-2 py-2 text-[13px] text-[hsl(var(--muted-foreground))]">
@@ -203,7 +204,7 @@ export function HomeSidebar() {
                     </div>
                     <div className="space-y-1">
                       {group.sessions.map((session) => {
-                        const label = getSessionLabel(session.intent, session.id)
+                        const label = getSessionLabel(session)
                         const statusMeta = getStatusMeta(session.status)
                         const relativeTime = formatRelativeTime(getSessionTimestamp(session))
 
