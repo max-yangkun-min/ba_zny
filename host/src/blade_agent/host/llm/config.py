@@ -6,6 +6,7 @@ import json
 import logging
 import os
 from dataclasses import dataclass, field, replace
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,19 @@ from pydantic_settings import BaseSettings
 from blade_agent.core.runtime.types import LLMRequestConfig
 
 logger = logging.getLogger(__name__)
+
+
+class ToolResultImageMode(StrEnum):
+    """工具结果中图片的呈现方式。"""
+
+    INLINE = "inline"
+    """图片作为 image_url 直接嵌入 tool message content（Anthropic 原生支持）。"""
+
+    USER_MESSAGE = "user_message"
+    """图片作为紧跟 tool message 的 user message 注入（OpenAI 兼容方案）。"""
+
+    DISABLED = "disabled"
+    """不返回图片，仅返回文本占位。"""
 
 
 def _find_env_file() -> Path | None:
@@ -130,7 +144,7 @@ def verify_tool_call(base_url: str, model: str, api_key: str = "") -> bool:
         "model": model,
         "messages": [{"role": "user", "content": "Use AskUserQuestion to ask which task: A, B, or C."}],
         "tools": _TOOL_CALL_CHECK_TOOLS,
-        "tool_choice": {"type": "function", "function": {"name": "AskUserQuestion"}},
+        "tool_choice": "auto",
         "temperature": 0,
     })
 
@@ -179,7 +193,8 @@ class LLMProfile:
     enable_thinking: bool = True
     backend: str = ""
     context_window: int = 0
-    supports_vision: bool | None = None
+    supports_vision: bool = True
+    tool_result_image_mode: str = "user_message"
 
     def with_request(self, config: LLMRequestConfig | None = None) -> LLMProfile:
         if config is None:
@@ -270,10 +285,20 @@ class EngineConfig(BaseSettings):
         description="Context window size in tokens. 0 = auto-detect from model name.",
         validation_alias=AliasChoices("CONTEXT_WINDOW", "context_window"),
     )
-    supports_vision: bool | None = Field(
-        default=None,
-        description="Override image input support. None = auto-detect from model name.",
+    supports_vision: bool = Field(
+        default=True,
+        description="模型是否支持图片输入。默认 true。",
         validation_alias=AliasChoices("SUPPORTS_VISION", "supports_vision"),
+    )
+    tool_result_image_mode: ToolResultImageMode = Field(
+        default=ToolResultImageMode.USER_MESSAGE,
+        description=(
+            "Read 工具读取图片时的处理方式: "
+            "inline=嵌入 tool message, "
+            "user_message=追加 user message（OpenAI 兼容默认值）, "
+            "disabled=仅返回文本占位。"
+        ),
+        validation_alias=AliasChoices("TOOL_RESULT_IMAGE_MODE", "tool_result_image_mode"),
     )
 
     @field_validator("compaction_ratio", mode="before")
@@ -326,6 +351,7 @@ class EngineConfig(BaseSettings):
             backend=backend,
             context_window=self.context_window,
             supports_vision=self.supports_vision,
+            tool_result_image_mode=self.tool_result_image_mode,
         )
 
     def fast_profile(self) -> LLMProfile:
@@ -346,4 +372,5 @@ class EngineConfig(BaseSettings):
             backend=backend,
             context_window=self.context_window,
             supports_vision=self.supports_vision,
+            tool_result_image_mode=self.tool_result_image_mode,
         )
