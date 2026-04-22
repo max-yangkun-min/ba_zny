@@ -776,10 +776,17 @@ async def agent_loop(
                                 )
                             except Exception:
                                 pass
+                if tool_result.extra_content:
+                    tool_content: Any = [
+                        {"type": "text", "text": tool_result.output},
+                        *tool_result.extra_content,
+                    ]
+                else:
+                    tool_content = tool_result.output
                 tool_message: dict[str, Any] = {
                     "role": "tool",
                     "tool_call_id": tool_call_id,
-                    "content": tool_result.output,
+                    "content": tool_content,
                 }
                 if tool_duration_ms is not None:
                     tool_message["_duration_ms"] = round(tool_duration_ms)
@@ -801,7 +808,7 @@ async def agent_loop(
                     loop_name=context.loop_name,
                     tool_call_id=tool_call_id,
                     function={"name": resolved_tool_name or llm_tool_name},
-                    content=tool_result.output,
+                    content=tool_content,
                     is_error=tool_result.is_error,
                     duration_ms=tool_duration_ms,
                 )

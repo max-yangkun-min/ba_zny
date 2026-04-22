@@ -110,8 +110,9 @@ function buildWritePreview(content: string): DiffLine[] {
   }))
 }
 
-function extractChecksum(result?: string | null): string | null {
-  const match = result?.match(/\[checksum:\s*([^\]]+)\]/)
+function extractChecksum(result?: unknown): string | null {
+  const text = typeof result === "string" ? result : null
+  const match = text?.match(/\[checksum:\s*([^\]]+)\]/)
   return match?.[1]?.trim() ?? null
 }
 
@@ -129,7 +130,8 @@ export function FileEditRenderer({ toolCall }: ToolRendererProps) {
   const newString = getStringValue(args, "new_string") ?? ""
   const diffLines =
     normalizedName === "Write" ? buildWritePreview(writeContent) : computeDiff(oldString, newString)
-  const summaryText = toolCall.result?.trim() && !errorMessage ? toolCall.result.trim() : null
+  const resultStr = typeof toolCall.result === "string" ? toolCall.result : null
+  const summaryText = resultStr?.trim() && !errorMessage ? resultStr.trim() : null
 
   return (
     <div className="space-y-3">

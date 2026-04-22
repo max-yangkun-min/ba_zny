@@ -265,7 +265,9 @@ export function AgentLoopBlock({ toolCall, sessionId }: Props) {
             </div>
           ) : toolCall.result ? (
             <pre className="max-h-[400px] overflow-auto px-3 py-2 whitespace-pre-wrap text-[11px] text-[hsl(var(--muted-foreground))]">
-              {toolCall.result}
+              {typeof toolCall.result === "string"
+                ? toolCall.result
+                : JSON.stringify(toolCall.result, null, 2)}
             </pre>
           ) : null}
         </div>
@@ -391,6 +393,6 @@ function getLoopCardStyles(status: LoopStatus) {
 
 function getChildToolCallStatus(toolCall: ToolCallInfo): NonNullable<ToolCallInfo["status"]> {
   if (toolCall.status) return toolCall.status
-  if (toolCall.result != null) return inferToolStatus(toolCall.result)
+  if (toolCall.result != null) return inferToolStatus(typeof toolCall.result === "string" ? toolCall.result : "")
   return "done"
 }

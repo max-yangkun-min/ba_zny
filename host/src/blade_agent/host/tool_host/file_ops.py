@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import io
 import json
 import logging
 import mimetypes
@@ -11,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from PIL import Image
 
 from blade_agent.core.events import emit
 from blade_agent.core.protocols.execution import FileSystem
@@ -36,7 +39,42 @@ _MARKDOWN_EXTENSIONS = frozenset({".md", ".markdown"})
 _EXCEL_EXTENSIONS = frozenset({".xlsx", ".xls", ".xlsm", ".xlsb"})
 _DOC_EXTENSIONS = frozenset({".docx", ".doc"})
 _BINARY_ARTIFACT_EXTENSIONS = _EXCEL_EXTENSIONS | _DOC_EXTENSIONS | frozenset({".pdf"})
+_IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"})
+_IMAGE_MAX_BYTES = 10 * 1024 * 1024
+_IMAGE_MAX_DIMENSION = 1280
 _MERMAID_FLOWCHART_PATTERN = re.compile(r"^flowchart\s+(?:TB|TD|BT|LR|RL)\b")
+
+
+def _resize_image(
+    raw: bytes,
+    file_path: str,
+) -> tuple[bytes, str, tuple[int, int], tuple[int, int]]:
+    """缩放图片使最大边不超过 _IMAGE_MAX_DIMENSION，返回 (bytes, mime, 原始尺寸, 缩放后尺寸)。"""
+    img = Image.open(io.BytesIO(raw))
+    original_size = img.size
+    w, h = original_size
+
+    if w <= _IMAGE_MAX_DIMENSION and h <= _IMAGE_MAX_DIMENSION:
+        # 无需缩放，直接返回原始数据
+        mime = mimetypes.guess_type(file_path)[0] or "image/png"
+        return raw, mime, original_size, original_size
+
+    scale = _IMAGE_MAX_DIMENSION / max(w, h)
+    new_w, new_h = round(w * scale), round(h * scale)
+    img = img.resize((new_w, new_h), Image.LANCZOS)
+
+    # 有透明通道用 PNG，否则用 JPEG 更小
+    buf = io.BytesIO()
+    if img.mode in ("RGBA", "LA", "PA"):
+        img.save(buf, format="PNG", optimize=True)
+        mime = "image/png"
+    else:
+        if img.mode != "RGB":
+            img = img.convert("RGB")
+        img.save(buf, format="JPEG", quality=85)
+        mime = "image/jpeg"
+
+    return buf.getvalue(), mime, original_size, (new_w, new_h)
 
 
 def _infer_content_type(file_path: Path) -> str:
@@ -324,17 +362,25 @@ class FileToolProvider:
         file_system: FileSystem,
         *,
         sandbox_enabled: bool = False,
+        tool_result_image_mode: str = "user_message",
     ) -> None:
         self._file_system = file_system
         self._sandbox_enabled = sandbox_enabled
+        self._tool_result_image_mode = tool_result_image_mode
 
     def list_tools(self) -> list[ToolSpec]:
+        image_desc = (
+            "图片（.png/.jpg/.jpeg/.gif/.webp/.bmp，上限 10MB，返回图片内容供视觉理解）、"
+            if self._tool_result_image_mode != "disabled"
+            else ""
+        )
         return [
             ToolSpec(
                 name="Read",
                 display_name="读取文件",
                 description=(
                     "读取文件内容。支持纯文本（.py/.js/.go/.java/.ts/.c/.cpp/.rs/.sh/.yaml/.json/.toml/.ini/.cfg 等代码和配置文件）、"
+                    f"{image_desc}"
                     "表格数据（.csv/.tsv）、结构化数据（.jsonl/.ndjson/.xml）、"
                     "日志（.log）、SQL（.sql）、Markdown（.md）、HTML（.html）、"
                     "PDF（.pdf）、Word（.docx/.doc）和 Excel（.xlsx/.xls/.xlsb）。"
@@ -461,6 +507,44 @@ class FileToolProvider:
             except Exception as exc:
                 return _json_error(scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
             resolved_host_path = resolved_path.as_host_path()
+
+            # 图片文件：根据 tool_result_image_mode 返回 base64 多模态内容
+            if (
+                self._tool_result_image_mode != "disabled"
+                and resolved_host_path.suffix.lower() in _IMAGE_EXTENSIONS
+                and resolved_host_path.is_file()
+            ):
+                display = resolved_path.as_display(sandbox=self._sandbox_enabled)
+                try:
+                    file_size = resolved_host_path.stat().st_size
+                except OSError:
+                    file_size = 0
+                if file_size > _IMAGE_MAX_BYTES:
+                    return _json_error(f"图片文件过大（{file_size} 字节，上限 10MB）: {display}")
+                try:
+                    raw = resolved_host_path.read_bytes()
+                except OSError as exc:
+                    return _json_error(scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
+                try:
+                    resized_bytes, mime_type, original_size, resized_size = _resize_image(
+                        raw, str(resolved_host_path),
+                    )
+                except Exception as exc:
+                    return _json_error(scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
+                encoded = base64.b64encode(resized_bytes).decode("ascii")
+                output = f"已读取图片: {display}"
+                if original_size != resized_size:
+                    output += (
+                        f" (原始 {original_size[0]}x{original_size[1]},"
+                        f" 缩放至 {resized_size[0]}x{resized_size[1]})"
+                    )
+                return ToolResult(
+                    output=output,
+                    extra_content=[{
+                        "type": "image_url",
+                        "image_url": {"url": f"data:{mime_type};base64,{encoded}"},
+                    }],
+                )
 
             fallback_used_path: Path | None = None
             document_display_resolved = resolved_path

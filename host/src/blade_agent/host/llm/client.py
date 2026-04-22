@@ -124,10 +124,38 @@ def _prepare_messages_for_request(
         converted.pop("_duration_ms", None)
         if converted.get("content") is None:
             converted["content"] = ""
-        if converted.get("role") == "tool" and not isinstance(
-            converted.get("content"), str
+        if converted.get("role") == "tool" and isinstance(
+            converted.get("content"), list
         ):
-            converted["content"] = str(converted.get("content", ""))
+            if compat.supports_image_input and compat.tool_result_image_mode == "inline":
+                pass  # 保留多模态 content list
+            elif compat.supports_image_input and compat.tool_result_image_mode == "user_message":
+                # 提取图片，tool message 只保留文本
+                image_parts = []
+                text_parts = []
+                for part in converted["content"]:
+                    if isinstance(part, dict) and part.get("type") in {"image_url", "image"}:
+                        image_parts.append(part)
+                    elif isinstance(part, dict) and part.get("type") == "text":
+                        text_parts.append(part.get("text", ""))
+                converted["content"] = "\n".join(text_parts) or ""
+                result.append(converted)
+                if image_parts:
+                    result.append({
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": "以上工具返回了图片:"},
+                            *image_parts,
+                        ],
+                    })
+                continue
+            else:
+                # 不支持图片或 disabled：降级为纯文本
+                text_parts = [
+                    p.get("text", "") for p in converted["content"]
+                    if isinstance(p, dict) and p.get("type") == "text"
+                ]
+                converted["content"] = "\n".join(text_parts) or ""
         result.append(converted)
     return result
 
@@ -255,6 +283,7 @@ class OpenAICompatLLMClient(LLMClientProtocol):
             profile.api_base,
             profile.backend,
             supports_vision_override=profile.supports_vision,
+            tool_result_image_mode=profile.tool_result_image_mode,
         )
         return _prepare_messages_for_request(messages, compat)
 
@@ -274,6 +303,7 @@ class OpenAICompatLLMClient(LLMClientProtocol):
             profile.api_base,
             profile.backend,
             supports_vision_override=profile.supports_vision,
+            tool_result_image_mode=profile.tool_result_image_mode,
         )
         prepared_messages = _prepare_messages_for_request(messages, compat)
         kwargs, request_options = _build_request_kwargs(
