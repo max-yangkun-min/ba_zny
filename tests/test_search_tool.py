@@ -272,6 +272,51 @@ async def test_search_tool_returns_error_on_httpx_exception(
 
 
 @pytest.mark.asyncio
+async def test_search_tool_uses_configured_base_url(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    factory = _AsyncClientFactory(
+        [
+            _FakeResponse(
+                {
+                    "web": {
+                        "results": [
+                            {
+                                "title": "Blade Agent",
+                                "url": "https://example.com/blade",
+                                "description": "搜索结果摘要",
+                            }
+                        ]
+                    }
+                },
+                url="https://search-proxy.example.com/res/v1/web/search",
+            )
+        ]
+    )
+    monkeypatch.setattr("blade_agent.host.tool_host.search.httpx.AsyncClient", factory)
+    provider = SearchToolProvider(
+        api_key="brave-key",
+        base_url="https://search-proxy.example.com/",
+    )
+
+    result = await provider.call_tool(
+        "WebSearch",
+        {"query": "blade agent"},
+        context=_context(tmp_path),
+    )
+
+    assert result.is_error is False
+    assert json.loads(result.output)[0]["title"] == "Blade Agent"
+    assert factory.calls == [
+        {
+            "url": "https://search-proxy.example.com/res/v1/web/search",
+            "params": {"q": "blade agent", "count": 5},
+        }
+    ]
+
+
+@pytest.mark.asyncio
 async def test_search_tool_logs_and_falls_back_when_exception_str_is_empty(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -305,6 +350,25 @@ def test_engine_does_not_register_search_provider_without_api_key(
     tmp_path: Path,
 ) -> None:
     monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    monkeypatch.delenv("BRAVE_SEARCH_BASE_URL", raising=False)
+
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_StubLLM(),
+        execution_runtime=_FileOnlyRuntime(),
+    )
+
+    assert "search" not in engine.tool_registry.provider_names()
+
+
+def test_engine_does_not_register_search_provider_with_base_url_only(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    monkeypatch.setenv("BRAVE_SEARCH_BASE_URL", "https://search-proxy.example.com")
 
     engine = Engine(
         tmp_path / "skills",
@@ -332,3 +396,37 @@ def test_engine_registers_search_provider_with_api_key(
     )
 
     assert "search" in engine.tool_registry.provider_names()
+
+
+def test_engine_passes_configured_search_base_url(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    captured: dict[str, str] = {}
+
+    class _FakeSearchToolProvider:
+        name = "search"
+
+        def __init__(self, api_key: str, *, base_url: str) -> None:
+            captured["api_key"] = api_key
+            captured["base_url"] = base_url
+
+        def list_tools(self) -> list[Any]:
+            return []
+
+    monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "brave-key")
+    monkeypatch.setenv("BRAVE_SEARCH_BASE_URL", "https://search-proxy.example.com")
+    monkeypatch.setattr("blade_agent.host.engine.SearchToolProvider", _FakeSearchToolProvider)
+
+    Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_StubLLM(),
+        execution_runtime=_FileOnlyRuntime(),
+    )
+
+    assert captured == {
+        "api_key": "brave-key",
+        "base_url": "https://search-proxy.example.com",
+    }

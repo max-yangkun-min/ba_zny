@@ -13,8 +13,9 @@ from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
 
 logger = logging.getLogger(__name__)
 
-_BRAVE_SEARCH_URL = "https://api.search.brave.com/res/v1/web/search"
-_BRAVE_SUMMARIZER_SEARCH_URL = "https://api.search.brave.com/res/v1/summarizer/search"
+_DEFAULT_BRAVE_BASE_URL = "https://api.search.brave.com"
+_BRAVE_WEB_SEARCH_PATH = "/res/v1/web/search"
+_BRAVE_SUMMARIZER_SEARCH_PATH = "/res/v1/summarizer/search"
 
 
 def _json_error(message: str) -> ToolResult:
@@ -116,8 +117,17 @@ def _extract_summary(payload: dict[str, Any]) -> str | None:
 class SearchToolProvider:
     name = "search"
 
-    def __init__(self, api_key: str) -> None:
+    def __init__(self, api_key: str, *, base_url: str = _DEFAULT_BRAVE_BASE_URL) -> None:
         self._api_key = api_key
+        self._base_url = base_url.rstrip("/") or _DEFAULT_BRAVE_BASE_URL
+
+    @property
+    def _web_search_url(self) -> str:
+        return f"{self._base_url}{_BRAVE_WEB_SEARCH_PATH}"
+
+    @property
+    def _summarizer_search_url(self) -> str:
+        return f"{self._base_url}{_BRAVE_SUMMARIZER_SEARCH_PATH}"
 
     def list_tools(self) -> list[ToolSpec]:
         return [
@@ -183,7 +193,7 @@ class SearchToolProvider:
                     "X-Subscription-Token": self._api_key,
                 },
             ) as client:
-                response = await client.get(_BRAVE_SEARCH_URL, params=params)
+                response = await client.get(self._web_search_url, params=params)
                 response.raise_for_status()
                 payload = response.json()
 
@@ -204,7 +214,7 @@ class SearchToolProvider:
                     )
 
                 summary_response = await client.get(
-                    _BRAVE_SUMMARIZER_SEARCH_URL,
+                    self._summarizer_search_url,
                     params={"key": summary_key},
                 )
                 summary_response.raise_for_status()

@@ -745,7 +745,12 @@ class Engine(ForkResumeMixin, EngineSkillMixin, EngineHelperMixin):
         )
         brave_key = os.environ.get("BRAVE_SEARCH_API_KEY")
         if brave_key:
-            self._tool_registry.register(SearchToolProvider(api_key=brave_key))
+            self._tool_registry.register(
+                SearchToolProvider(
+                    api_key=brave_key,
+                    base_url=os.environ.get("BRAVE_SEARCH_BASE_URL", "https://api.search.brave.com"),
+                )
+            )
 
     def _create_sandbox_provider(
         self, *, root: Path | None = None, session_id: str = "",
