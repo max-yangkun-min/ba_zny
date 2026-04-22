@@ -11,19 +11,12 @@ interface User {
 }
 
 interface AuthState {
-  // Bearer-login token：持久化到 localStorage，用于 REST Authorization / 资源 URL token
   token: string | null
-  // Cookie/SSO 水合出来的 token：仅内存保留，Vite dev proxy 不会把 HttpOnly
-  // blade_token cookie 带到 socket.io 握手，所以需要用这个字段塞进 socket.auth。
-  // REST 继续走 credentials: include 的 cookie 路径，不需要 bearer。
   socketAuthToken: string | null
   user: User | null
   loading: boolean
   error: string | null
 
-  login: (username: string, password: string) => Promise<void>
-  register: (username: string, password: string) => Promise<void>
-  setToken: (token: string) => Promise<void>
   logout: () => void
   checkAuth: () => Promise<void>
   hydrateFromCookie: () => Promise<void>
@@ -108,22 +101,6 @@ function toUser(info: authApi.UserInfo): User {
   }
 }
 
-async function authAction(
-  set: (partial: Partial<AuthState>) => void,
-  apiFn: (username: string, password: string) => Promise<{ token: string; user: User }>,
-  username: string,
-  password: string,
-) {
-  set({ loading: true, error: null })
-  try {
-    const res = await apiFn(username, password)
-    finishAuth(set, res)
-  } catch (e) {
-    set({ loading: false, error: (e as Error).message })
-    throw e
-  }
-}
-
 export const useAuthStore = create<AuthState>()(
   persist(
     (set, get) => ({
@@ -132,20 +109,6 @@ export const useAuthStore = create<AuthState>()(
       user: null,
       loading: false,
       error: null,
-
-      login: (username, password) => authAction(set, authApi.login, username, password),
-      register: (username, password) => authAction(set, authApi.register, username, password),
-      setToken: async (token) => {
-        set({ token, socketAuthToken: null, loading: true, error: null })
-        try {
-          const auth = await authApi.getMe()
-          finishAuth(set, { token: auth.token, user: toUser(auth) })
-        } catch (e) {
-          set({ token: null, socketAuthToken: null, user: null, loading: false, error: (e as Error).message })
-          useSessionStore.getState().reset()
-          throw e
-        }
-      },
 
       logout: () => {
         void authApi.logout().catch(() => {})
@@ -200,9 +163,6 @@ export const useAuthStore = create<AuthState>()(
       name: "agent-auth",
       storage: authStorage,
       partialize: (state) => {
-        // Cookie/SSO 水合出来的会话不往 localStorage 落盘：HttpOnly cookie 是
-        // source of truth，下次加载页面重新水合即可。如果持久化 user 但不持久
-        // token，刷新的一瞬间 UI 会出现"有用户但未登录"的闪现状态。
         if (state.socketAuthToken) {
           return { token: null, user: null }
         }

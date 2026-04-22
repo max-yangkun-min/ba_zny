@@ -1,60 +1,27 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
-
-from cryptography.hazmat.primitives.asymmetric import rsa
-import jwt
 import pytest
 
-import blade_agent.server.auth as auth_module
+from blade_agent.server import auth_setup as auth_setup_module
 
 
-def test_casdoor_token_verifier_accepts_token_with_aud_claim(
+def test_load_auth_config_reads_required_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BLADE_AUTH_CASDOOR_CLIENT_ID", "blade-agent")
+    monkeypatch.setenv("BLADE_AUTH_CASDOOR_CLIENT_SECRET", "blade-secret")
+    monkeypatch.setenv("BLADE_AUTH_INTERNAL_CASDOOR_ENDPOINT", "http://127.0.0.1:19000")
+    monkeypatch.setenv("BLADE_AUTH_PUBLIC_CASDOOR_PORT", "19000")
+
+    config = auth_setup_module.load_auth_config()
+
+    assert config.casdoor_client_id == "blade-agent"
+    assert config.internal_casdoor_endpoint == "http://127.0.0.1:19000"
+    assert config.public_casdoor_port == 19000
+
+
+def test_load_auth_config_rejects_missing_required_values(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    issuer_url = "https://casdoor.example"
-    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    public_key = private_key.public_key()
-    token = jwt.encode(
-        {
-            "sub": "casdoor-user-1",
-            "iss": issuer_url,
-            "aud": "skill-registry",
-            "nbf": datetime.now(timezone.utc) - timedelta(seconds=1),
-            "exp": datetime.now(timezone.utc) + timedelta(minutes=5),
-        },
-        private_key,
-        algorithm="RS256",
-        headers={"kid": "test-kid"},
-    )
-    verifier = auth_module.CasdoorTokenVerifier(issuer_url=issuer_url)
-    monkeypatch.setattr(verifier, "_get_discovery", lambda: {"issuer": issuer_url})
-    monkeypatch.setattr(
-        verifier,
-        "_get_signing_key",
-        lambda kid, force_refresh=False: public_key if kid == "test-kid" else None,
-    )
+    monkeypatch.delenv("BLADE_AUTH_CASDOOR_CLIENT_SECRET", raising=False)
 
-    claims = verifier.verify(token)
-
-    assert claims is not None
-    assert claims["sub"] == "casdoor-user-1"
-    assert claims["aud"] == "skill-registry"
-
-
-def test_get_casdoor_token_verifier_cache_signature_ignores_client_id(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("CASDOOR_ISSUER_URL", "https://casdoor.example")
-    monkeypatch.setenv("CASDOOR_CLIENT_ID", "client-id-1")
-    monkeypatch.setenv("CASDOOR_JWKS_CACHE_TTL_SECONDS", "300")
-    monkeypatch.setattr(auth_module, "_casdoor_token_verifier", None)
-    monkeypatch.setattr(auth_module, "_casdoor_token_verifier_signature", None)
-
-    first = auth_module.get_casdoor_token_verifier()
-
-    monkeypatch.setenv("CASDOOR_CLIENT_ID", "client-id-2")
-    second = auth_module.get_casdoor_token_verifier()
-
-    assert first is not None
-    assert second is first
+    with pytest.raises(ValueError, match="BLADE_AUTH_CASDOOR_CLIENT_SECRET"):
+        auth_setup_module.load_auth_config()

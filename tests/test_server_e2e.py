@@ -15,8 +15,8 @@ import socketio
 import uvicorn
 
 from blade_agent.server.app import create_app
-from blade_agent.server import auth as server_auth
 from blade_agent.server.deps import get_background_sessions, get_engine
+from auth_test_utils import get_current_auth_harness
 
 
 def _free_port() -> int:
@@ -175,7 +175,6 @@ async def _run_server(tmp_path: Path) -> AsyncIterator[str]:
     skills = tmp_path / "skills"
     workspace.mkdir()
     skills.mkdir()
-    server_auth.JWT_SECRET = "e2e-secret-key-with-safe-length-1234"
     app = create_app(workspace=workspace, skills_path=skills)
     engine = get_engine()
     fake_llm = _FakeLLM()
@@ -200,13 +199,9 @@ async def _run_server(tmp_path: Path) -> AsyncIterator[str]:
 
 
 async def _register_user(base_url: str, *, username: str = "e2e-user") -> str:
-    async with httpx.AsyncClient(base_url=base_url, timeout=10, trust_env=False) as client:
-        response = await client.post(
-            "/api/auth/register",
-            json={"username": username, "password": "secret-123"},
-        )
-        response.raise_for_status()
-        return str(response.json()["token"])
+    del base_url
+    harness = get_current_auth_harness()
+    return harness.issue_token(sub=f"user-{username}", preferred_username=username)
 
 
 async def _create_session(

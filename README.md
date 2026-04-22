@@ -203,7 +203,7 @@ git config core.hooksPath .githooks
 | `LANGFUSE_*` | Langfuse 可观测性配置 |
 | `HELICONE_API_KEY` | Helicone 可观测性配置 |
 | `SKILL_REGISTRY_URL` | Skill Registry 地址，默认 `http://localhost:8010` |
-| `JWT_SECRET` | Server 模式 JWT 密钥 |
+| `BLADE_AUTH_*` | blade-auth-client / Casdoor 统一登录配置 |
 | `WORKSPACE_PATH` | Session 工作区目录 |
 | `SKILLS_PATH` | 额外技能目录 |
 | `SANDBOX_ENABLED` | 是否启用 Docker 沙盒 |

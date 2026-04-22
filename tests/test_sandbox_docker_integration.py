@@ -282,6 +282,15 @@ async def test_real_pyproject_install_uses_requested_sandbox_type_only(tmp_path:
     )
 
     try:
+        backend_check = await provider.execute_command(
+            'python3 -c "import setuptools.build_meta"',
+            cwd=".",
+            timeout=30,
+            sandbox_type="python-data",
+        )
+        if backend_check.exit_code != 0:  # pragma: no cover - image dependent
+            pytest.skip("python-data sandbox image is missing setuptools.build_meta")
+
         await provider.install_requirements(
             cache_key="builtin:pkgskill",
             sandbox_type="python-data",
@@ -554,6 +563,15 @@ async def test_real_full_chain_run_skill_tool_installs_requirements_txt(tmp_path
     )
 
     try:
+        backend_check = await provider.execute_command(
+            'python3 -c "import setuptools.build_meta"',
+            cwd=".",
+            timeout=30,
+            sandbox_type="default",
+        )
+        if backend_check.exit_code != 0:  # pragma: no cover - image dependent
+            pytest.skip("default sandbox image is missing setuptools.build_meta")
+
         result = await skill_provider.call_tool(
             "RunSkillTool",
             {"skill_id": "reqskill", "tool_name": "get_value", "args": {}},

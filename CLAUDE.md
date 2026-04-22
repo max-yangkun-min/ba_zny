@@ -87,7 +87,7 @@ web  (React 19 + Vite, pnpm monorepo)
 
 **server** (`blade-agent-server`) -- 依赖 host，传输层 + 投影层
 - `create_app()` 工厂函数，REST routes + Socket.IO 实时流
-- JWT 认证 (`auth.py`)，路由: `/api/auth/*`, `/api/sessions/*`, `/api/tasks/*`, `/api/skills/*`
+- 统一登录由 `blade-auth-client` 装配（`auth_setup.py` + `auth.py` 本地 users 表），路由: `/api/auth/*`, `/api/sessions/*`, `/api/tasks/*`, `/api/skills/*`
 - `SocketBridge`: 将 Engine 事件转换为 turn:start / turn:patch / turn:end 投影事件并广播
 - REST 历史 API 返回 TurnProjection 列表，与流式通道结构一致
 - Socket.IO 事件: `session:subscribe/unsubscribe`, `chat:send` (支持 planning mode), `chat:stop`

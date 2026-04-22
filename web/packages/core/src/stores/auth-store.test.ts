@@ -29,8 +29,6 @@ class MemoryStorage {
 
 type AuthApiMock = {
   getMe: ReturnType<typeof vi.fn>
-  login: ReturnType<typeof vi.fn>
-  register: ReturnType<typeof vi.fn>
   logout: ReturnType<typeof vi.fn>
 }
 
@@ -47,8 +45,6 @@ async function loadAuthStore(options: {
   const resetSessions = options.resetSessions ?? vi.fn()
   const authApi: AuthApiMock = {
     getMe: options.authApi?.getMe ?? vi.fn(),
-    login: options.authApi?.login ?? vi.fn(),
-    register: options.authApi?.register ?? vi.fn(),
     logout: options.authApi?.logout ?? vi.fn(),
   }
 
@@ -94,7 +90,7 @@ describe("auth store", () => {
       username: "cookie-user",
       avatar_url: "https://example.com/cookie.png",
       token: "cookie-token",
-      auth_type: "local",
+      auth_type: "casdoor",
     })
 
     await useAuthStore.getState().hydrateFromCookie()
@@ -110,17 +106,28 @@ describe("auth store", () => {
     expect(fetchSessions).toHaveBeenCalledTimes(1)
   })
 
-  it("still persists explicit bearer login state", async () => {
+  it("keeps persisted bearer state valid via checkAuth", async () => {
     const { useAuthStore, authApi } = await loadAuthStore({})
     authApi.getMe.mockResolvedValue({
       id: "bearer-user-id",
       username: "bearer-user",
       avatar_url: null,
       token: "bearer-token",
-      auth_type: "local",
+      auth_type: "casdoor",
     })
 
-    await useAuthStore.getState().setToken("bearer-token")
+    useAuthStore.setState({
+      token: "bearer-token",
+      socketAuthToken: null,
+      user: {
+        id: "bearer-user-id",
+        username: "bearer-user",
+        avatar_url: null,
+      },
+      loading: false,
+      error: null,
+    })
+    await useAuthStore.getState().checkAuth()
 
     expect(useAuthStore.getState().token).toBe("bearer-token")
     expect(globalThis.localStorage.getItem("agent-auth")).toContain("bearer-token")

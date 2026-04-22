@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 import shutil
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,7 @@ class Archiver:
             if artifacts_root is not None
             else self._session_dir / "archive"
         )
+        self._stable_filenames = artifacts_root is not None
         if artifacts_root is not None:
             self._relative_root = Path(".agent") / "artifacts"
         else:
@@ -37,7 +39,11 @@ class Archiver:
                 continue
             call_id = _resolve_archived_call_id(message)
             tool_name = _sanitize_tool_name(_resolve_archived_tool_name(message, tool_name_by_call_id))
-            filename = _build_archive_filename(call_id, used_filenames)
+            filename = _build_archive_filename(
+                call_id if self._stable_filenames else tool_name,
+                used_filenames,
+                include_nonce=not self._stable_filenames,
+            )
             files.append(
                 ArchivedFile(
                     tool_name=tool_name,
@@ -218,8 +224,15 @@ def _sanitize_archive_stem(raw_value: str) -> str:
     return cleaned.strip("-_") or "tool-call"
 
 
-def _build_archive_filename(call_id: str, used_filenames: set[str]) -> str:
-    base_name = _sanitize_archive_stem(call_id)
+def _build_archive_filename(
+    raw_name: str,
+    used_filenames: set[str],
+    *,
+    include_nonce: bool,
+) -> str:
+    base_name = _sanitize_archive_stem(raw_name)
+    if include_nonce:
+        base_name = f"{base_name}-{secrets.token_hex(3)}"
     filename = f"{base_name}.json"
     suffix = 2
     while filename in used_filenames:

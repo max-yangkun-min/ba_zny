@@ -156,6 +156,13 @@ class _FakeHistoryStore:
     ) -> list[tuple[str, dict[str, object]]]:
         return [("tool-1", {"branch_tip": branch_tip})]
 
+    def mark_deprecated(self, entry_ids, reason: str) -> None:
+        del entry_ids, reason
+
+    def deprecated_ids(self, *, branch_tip: str | None = None) -> frozenset[str]:
+        del branch_tip
+        return frozenset()
+
     @property
     def branches(self) -> list[str]:
         return ["root"]

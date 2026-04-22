@@ -19,11 +19,9 @@ from blade_agent.host.sessions import LegacySessionLayoutError
 from blade_agent.host.skills.source_paths import resolve_skill_source_paths
 from blade_agent.host.tool_host._document_reader_config import describe_document_reader_config
 
-from .auth import JWT_SECRET, validate_casdoor_configuration
+from .auth_setup import get_auth_runtime, load_auth_config
 from .deps import get_engine, init_deps
-from .oauth.consumer import routes as oauth_consumer
 from .routes import (
-    auth,
     config,
     env,
     frontend_config,
@@ -177,10 +175,11 @@ def create_app(
         repo_root=_resolve_repo_root(),
     )
 
-    validate_casdoor_configuration()
+    load_auth_config()
 
     # Initialize shared deps
     init_deps(workspace, skill_config)
+    auth_runtime = get_auth_runtime()
 
     # Socket.IO server
     sio = socketio.AsyncServer(
@@ -224,17 +223,16 @@ def create_app(
     )
     app.add_middleware(
         SessionMiddleware,
-        secret_key=JWT_SECRET,
-        https_only=False,
+        secret_key=auth_runtime.session_secret,
+        https_only=auth_runtime.config.cookie_secure,
         same_site="lax",
         max_age=SESSION_MAX_AGE_SECONDS,
     )
 
     # REST routes
-    app.include_router(oauth_consumer.router)
     app.include_router(config.router)
     app.include_router(health.router)
-    app.include_router(auth.router)
+    app.include_router(auth_runtime.auth_router, prefix="/api/auth")
     app.include_router(gis.router)
     app.include_router(skill_data.router)
     app.include_router(sessions.router)

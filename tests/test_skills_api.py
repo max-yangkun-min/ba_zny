@@ -5,24 +5,16 @@ from __future__ import annotations
 import textwrap
 from pathlib import Path
 
-import jwt
 from fastapi.testclient import TestClient
 
-from blade_agent.server import auth as server_auth
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_user_db
+from auth_test_utils import get_current_auth_harness
 
 
-def _make_token(user_id: str, username: str = "tester") -> str:
-    return jwt.encode(
-        {"sub": user_id, "username": username},
-        server_auth.JWT_SECRET,
-        algorithm=server_auth.JWT_ALGORITHM,
-    )
-
-
-def _auth(user_id: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {_make_token(user_id)}"}
+def _auth(user_id: str, username: str = "tester") -> dict[str, str]:
+    token = get_current_auth_harness().issue_token(sub=user_id, preferred_username=username)
+    return {"Authorization": f"Bearer {token}"}
 
 
 def _make_client(tmp_path: Path) -> tuple[TestClient, str]:

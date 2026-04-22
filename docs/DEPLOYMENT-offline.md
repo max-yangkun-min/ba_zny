@@ -46,12 +46,14 @@ BLADE_SKILL_PATHS=/path/to/skills:/path/to/more-skills
 BLADE_SKILL_DOWNLOAD_CACHE=/path/to/skill-cache
 
 # Server Auth
-JWT_SECRET=please-change-this-to-a-random-secret
-
-# Casdoor 相关字段全部留空，即自动走本地密码登录
-CASDOOR_ISSUER_URL=
-CASDOOR_CLIENT_ID=
-CASDOOR_CLIENT_SECRET=
+BLADE_AUTH_CASDOOR_ENDPOINT=http://localhost:9000
+BLADE_AUTH_CASDOOR_CLIENT_ID=
+BLADE_AUTH_CASDOOR_CLIENT_SECRET=
+BLADE_AUTH_CASDOOR_ORGANIZATION=blade-hq
+BLADE_AUTH_CASDOOR_APPLICATION=blade-agent
+BLADE_AUTH_CALLBACK_BASE_URL=http://localhost:8020
+BLADE_AUTH_ALLOWED_REDIRECT_ORIGINS=http://localhost:5927
+BLADE_AUTH_SESSION_SECRET=please-change-this-to-a-random-secret
 ```
 
 说明：
@@ -59,7 +61,7 @@ CASDOOR_CLIENT_SECRET=
 - `SKILL_REGISTRY_URL` 留空后，系统不会再访问任何 Skill Registry HTTP 接口。
 - `BLADE_SKILL_PATHS` 是离线模式下的核心配置。新建 Session 时，系统会把这里注册成功的技能快照到该 Session 的 `skill_root`。
 - `BLADE_SKILL_DOWNLOAD_CACHE` 是可选项。只有在需要给“远程下载技能”预留缓存目录时才需要设置；纯离线部署通常可以不填。
-- `DISABLE_PASSWORD_AUTH` 不要设为 `true`。保持默认值或留空即可使用本地密码登录。
+- `BLADE_AUTH_*` 是必填项；离线部署也需要本地可达的 Casdoor 服务，不再支持本地用户名/密码登录。
 
 ## 启动步骤
 

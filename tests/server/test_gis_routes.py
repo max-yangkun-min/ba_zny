@@ -3,25 +3,20 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import jwt
 from fastapi.testclient import TestClient
 
 from blade_agent.server.app import create_app
-from blade_agent.server.auth import JWT_ALGORITHM, JWT_SECRET
 from blade_agent.server.deps import get_engine, get_user_db
-
-
-def _make_token(user_id: str = "u1", username: str = "tester") -> str:
-    return jwt.encode(
-        {"sub": user_id, "username": username},
-        JWT_SECRET,
-        algorithm=JWT_ALGORITHM,
-    )
+from auth_test_utils import get_current_auth_harness
 
 
 def _auth(user_id: str = "u1") -> dict[str, str]:
     _ensure_user(user_id)
-    return {"Authorization": f"Bearer {_make_token(user_id)}"}
+    token = get_current_auth_harness().issue_token(
+        sub=user_id,
+        preferred_username=f"user-{user_id}",
+    )
+    return {"Authorization": f"Bearer {token}"}
 
 
 def _make_client(tmp_path: Path) -> TestClient:
@@ -36,7 +31,7 @@ def _make_client(tmp_path: Path) -> TestClient:
 def _ensure_user(user_id: str = "u1", username: str | None = None) -> None:
     user_db = get_user_db()
     if user_db.get_by_id(user_id) is None:
-        user_db.create_oauth_user(username or f"user-{user_id}", user_id=user_id)
+        user_db.ensure_casdoor_user(user_id, username or f"user-{user_id}")
 
 
 def _create_session(user_id: str = "u1") -> tuple[str, Path]:

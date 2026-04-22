@@ -495,6 +495,22 @@ class _RuntimeBackgroundManager:
     def __init__(self, runtime: LocalExecutionRuntime) -> None:
         self._runtime = runtime
 
+    async def run(
+        self,
+        command: str,
+        *,
+        cwd: str | None = None,
+        description: str | None = None,
+        timeout: float | None = None,
+        env: dict[str, str] | None = None,
+    ) -> str:
+        del timeout, env
+        return await self._runtime.run_background(
+            command,
+            cwd=cwd or ".",
+            description=description or "",
+        )
+
     def _manager_for_task(self, task_id: str):
         backend = self._runtime._bg_backends.get(task_id)
         if backend == "sandbox":

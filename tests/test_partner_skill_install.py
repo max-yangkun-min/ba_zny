@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import jwt
 from fastapi.testclient import TestClient
 
 from blade_agent.host.skills import (
@@ -12,20 +11,25 @@ from blade_agent.host.skills import (
     install_partner_skill,
 )
 from blade_agent.server.app import create_app
-from blade_agent.server import auth as server_auth
 from blade_agent.server.deps import get_engine, get_user_db
+from auth_test_utils import get_current_auth_harness
 
 
-def _make_token(user_id: str = "u1", username: str = "tester") -> str:
-    return jwt.encode(
-        {"sub": user_id, "username": username},
-        server_auth.JWT_SECRET,
-        algorithm=server_auth.JWT_ALGORITHM,
-    )
-
-
-def _auth(user_id: str = "u1", username: str = "tester") -> dict[str, str]:
-    return {"Authorization": f"Bearer {_make_token(user_id, username)}"}
+def _auth(
+    auth_harness_or_user_id="u1",
+    user_id: str | None = None,
+    username: str = "tester",
+) -> dict[str, str]:
+    if hasattr(auth_harness_or_user_id, "issue_token"):
+        harness = auth_harness_or_user_id
+        resolved_user_id = user_id or "u1"
+        resolved_username = username
+    else:
+        harness = get_current_auth_harness()
+        resolved_user_id = str(auth_harness_or_user_id)
+        resolved_username = user_id or username
+    token = harness.issue_token(sub=resolved_user_id, preferred_username=resolved_username)
+    return {"Authorization": f"Bearer {token}"}
 
 
 def _make_client(tmp_path: Path) -> TestClient:
@@ -38,7 +42,7 @@ def _make_client(tmp_path: Path) -> TestClient:
 
 
 def _create_user(*, username: str = "tester") -> tuple[str, str]:
-    user = get_user_db().create(username, "secret-123")
+    user = get_user_db().ensure_casdoor_user(username, username)
     return user.id, user.username
 
 

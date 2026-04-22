@@ -15,9 +15,11 @@ from blade_agent.host.tool_host._document_reader_config import DocumentReaderCon
 
 @pytest.fixture(autouse=True)
 def _clear_docling_cache() -> None:
-    readers._docling_available.cache_clear()
+    if hasattr(readers._docling_available, "cache_clear"):
+        readers._docling_available.cache_clear()
     yield
-    readers._docling_available.cache_clear()
+    if hasattr(readers._docling_available, "cache_clear"):
+        readers._docling_available.cache_clear()
 
 
 def test_detect_document_kind() -> None:

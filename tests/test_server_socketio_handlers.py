@@ -5,7 +5,6 @@ from types import SimpleNamespace
 import pytest
 import socketio
 
-from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.bridge import shared_viewer_room
 from blade_agent.server import socketio_handlers
 
@@ -75,6 +74,10 @@ class _FakeEngine:
         del session_id, pending
 
 
+async def _async_result(value):
+    return value
+
+
 def test_extract_whatif_user_text_from_canonical_prompt() -> None:
     text = "\n".join(
         [
@@ -101,11 +104,19 @@ async def test_connect_rejects_provider_token(
 
     saved_sessions: list[tuple[str, dict[str, str]]] = []
 
-    monkeypatch.setattr(socketio_handlers, "get_user_db", lambda: object())
     monkeypatch.setattr(
         socketio_handlers,
-        "resolve_authenticated_user",
-        lambda token, user_db: None,
+        "get_auth_runtime",
+        lambda: SimpleNamespace(
+            verifier=object(),
+            provisioner=object(),
+            config=SimpleNamespace(cookie_name="blade_token"),
+        ),
+    )
+    monkeypatch.setattr(
+        socketio_handlers,
+        "socketio_auth",
+        lambda *args, **kwargs: _async_result((None, None)),
     )
 
     async def fake_save_session(sid: str, session_data: dict[str, str]) -> None:
@@ -191,20 +202,28 @@ async def test_connect_accepts_casdoor_token(
 
     saved_sessions: list[tuple[str, dict[str, str]]] = []
 
-    monkeypatch.setattr(socketio_handlers, "get_user_db", lambda: object())
     monkeypatch.setattr(
         socketio_handlers,
-        "resolve_authenticated_user",
-        lambda token, user_db: AuthenticatedUser(
-            user_id="casdoor-user-1",
-            username="alice",
-            avatar_url="https://example.com/avatar.png",
-            auth_type="casdoor",
-            token=token,
-            claims={"sub": "casdoor-user-1"},
-        )
-        if token == "casdoor-token"
-        else None,
+        "get_auth_runtime",
+        lambda: SimpleNamespace(
+            verifier=object(),
+            provisioner=object(),
+            config=SimpleNamespace(cookie_name="blade_token"),
+        ),
+    )
+    monkeypatch.setattr(
+        socketio_handlers,
+        "socketio_auth",
+        lambda *args, **kwargs: _async_result(
+            (
+                SimpleNamespace(
+                    user_id="casdoor-user-1",
+                    username="alice",
+                    avatar_url="https://example.com/avatar.png",
+                ),
+                "casdoor-token",
+            )
+        ),
     )
 
     async def fake_save_session(sid: str, session_data: dict[str, str]) -> None:
@@ -222,7 +241,11 @@ async def test_connect_accepts_casdoor_token(
     assert saved_sessions == [
         (
             "sid-casdoor",
-            {"user_id": "casdoor-user-1", "username": "alice"},
+            {
+                "user_id": "casdoor-user-1",
+                "username": "alice",
+                "registry_token": "casdoor-token",
+            },
         )
     ]
 

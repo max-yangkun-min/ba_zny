@@ -62,21 +62,15 @@ function getRequestedNextTarget(backendUrl: string) {
 }
 
 export function LoginPage() {
-  const [username, setUsername] = useState("")
-  const [password, setPassword] = useState("")
-  const [isRegister, setIsRegister] = useState(false)
   const [showServerConfig, setShowServerConfig] = useState(false)
-  const [providers, setProviders] = useState<string[]>([])
-  const [passwordEnabled, setPasswordEnabled] = useState(true)
-  const [oauthAuthorizeBaseUrl, setOauthAuthorizeBaseUrl] = useState("")
+  const [providers, setProviders] = useState<Array<{ name: string; authorize_url: string }>>([])
   const [providersLoading, setProvidersLoading] = useState(true)
   const [providersError, setProvidersError] = useState<string | null>(null)
   const configBackendUrl = useConfigStore((s) => s.backendUrl)
   const configInitialized = useConfigStore((s) => s.initialized)
   const [backendUrl, setBackendUrl] = useState(configBackendUrl)
-  const { login, register, loading, error } = useAuthStore()
+  const loading = useAuthStore((s) => s.loading)
 
-  // Sync input when config store finishes loading (e.g. from WebDAV)
   useEffect(() => {
     if (configInitialized) {
       setBackendUrl(configBackendUrl)
@@ -100,16 +94,12 @@ export function LoginPage() {
           return
         }
         setProviders(result.providers)
-        setPasswordEnabled(result.password_enabled)
-        setOauthAuthorizeBaseUrl(result.authorize_base_url)
       })
       .catch((fetchError: Error) => {
         if (cancelled || useConfigStore.getState().backendUrl.trim() !== requestBackendUrl) {
           return
         }
         setProviders([])
-        setPasswordEnabled(true)
-        setOauthAuthorizeBaseUrl("")
         setProvidersError(fetchError.message)
       })
       .finally(() => {
@@ -128,51 +118,19 @@ export function LoginPage() {
   }
 
   const applyDisabled = loading || !configInitialized
-  const showPasswordForm = passwordEnabled
-  const showOauthDivider = showPasswordForm && providers.length > 0
 
-  const handleOAuthLogin = useCallback((provider: string) => {
+  const handleOAuthLogin = useCallback((provider: { name: string; authorize_url: string }) => {
     const resolvedBackendUrl =
-      oauthAuthorizeBaseUrl.trim().replace(/\/$/, "") ||
       configBackendUrl.trim().replace(/\/$/, "") ||
       getBaseUrl().trim().replace(/\/$/, "") ||
       window.location.origin
-    const authorizeUrl = new URL(
-      `${resolvedBackendUrl}/api/auth/oauth/${provider}/authorize`,
-      window.location.origin,
-    )
-    const callbackUrl = new URL(`${window.location.origin}/auth/callback/${provider}`)
+    const authorizeUrl = new URL(provider.authorize_url, resolvedBackendUrl || window.location.origin)
     const next = getRequestedNextTarget(resolvedBackendUrl)
     if (next) {
-      callbackUrl.searchParams.set("next", next)
+      authorizeUrl.searchParams.set("next", next)
     }
-    const authorizeOrigin = new URL(resolvedBackendUrl, window.location.origin).origin
-    if (authorizeOrigin !== window.location.origin) {
-      callbackUrl.searchParams.set("authorize_origin", authorizeOrigin)
-    }
-    authorizeUrl.searchParams.set(
-      "redirect_uri",
-      callbackUrl.toString(),
-    )
     window.location.href = authorizeUrl.toString()
-  }, [configBackendUrl, oauthAuthorizeBaseUrl])
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    const submitAuth = isRegister ? register : login
-    const redirectTarget = getRequestedNextTarget(
-      configBackendUrl.trim().replace(/\/$/, "") || getBaseUrl().trim().replace(/\/$/, ""),
-    )
-
-    try {
-      await submitAuth(username, password)
-      if (redirectTarget) {
-        window.location.href = redirectTarget
-      }
-    } catch {
-      // Error state is already managed by the auth store.
-    }
-  }
+  }, [configBackendUrl])
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-[hsl(var(--background))]">
@@ -181,86 +139,20 @@ export function LoginPage() {
           <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[hsl(var(--primary))]">
             <Zap size={18} className="text-[hsl(var(--primary-foreground))]" fill="currentColor" />
           </div>
-          <h1 className="text-xl font-semibold text-[hsl(var(--foreground))]">
-            {showPasswordForm && isRegister ? "创建账号" : "登录 Blade"}
-          </h1>
+          <h1 className="text-xl font-semibold text-[hsl(var(--foreground))]">登录 Blade</h1>
         </div>
         <div className="flex flex-col gap-4">
-          {showPasswordForm && (
-            <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-              <div className="flex flex-col gap-1.5">
-                <label
-                  htmlFor="username"
-                  className="text-xs font-medium text-[hsl(var(--muted-foreground))]"
-                >
-                  用户名
-                </label>
-                <input
-                  id="username"
-                  type="text"
-                  placeholder="输入用户名"
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--input))] px-3 py-2.5 text-sm text-[hsl(var(--foreground))] placeholder:text-[hsl(var(--muted-foreground))] focus:border-[hsl(var(--ring))] focus:outline-none"
-                  required
-                />
-              </div>
-              <div className="flex flex-col gap-1.5">
-                <label
-                  htmlFor="password"
-                  className="text-xs font-medium text-[hsl(var(--muted-foreground))]"
-                >
-                  密码
-                </label>
-                <input
-                  id="password"
-                  type="password"
-                  placeholder="输入密码"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--input))] px-3 py-2.5 text-sm text-[hsl(var(--foreground))] placeholder:text-[hsl(var(--muted-foreground))] focus:border-[hsl(var(--ring))] focus:outline-none"
-                  required
-                />
-              </div>
-              {error && (
-                <p className="rounded-lg bg-[hsl(var(--destructive)/0.1)] px-3 py-2 text-sm text-[hsl(var(--destructive))]">
-                  {error}
-                </p>
-              )}
-              <button
-                type="submit"
-                disabled={loading}
-                className="rounded-lg bg-[hsl(var(--primary))] px-3 py-2.5 text-sm font-medium text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90 disabled:opacity-50"
-              >
-                {loading ? "处理中..." : isRegister ? "注册" : "登录"}
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsRegister(!isRegister)}
-                className="text-sm text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
-              >
-                {isRegister ? "已有账号？去登录" : "没有账号？去注册"}
-              </button>
-            </form>
-          )}
-
-          {showOauthDivider && (
-            <div className="text-center text-xs text-[hsl(var(--muted-foreground))]">
-              ─── 或 ───
-            </div>
-          )}
-
           {providers.length > 0 && (
             <div className="flex flex-col gap-3">
               {providers.map((provider) => (
                 <button
-                  key={provider}
+                  key={provider.name}
                   type="button"
                   onClick={() => handleOAuthLogin(provider)}
                   disabled={loading || providersLoading || !configInitialized}
                   className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2.5 text-sm font-medium text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  {getProviderLabel(provider)}
+                  {getProviderLabel(provider.name)}
                 </button>
               ))}
             </div>
@@ -272,7 +164,7 @@ export function LoginPage() {
             </p>
           )}
 
-          {!showPasswordForm && !providersLoading && providers.length === 0 && (
+          {!providersLoading && providers.length === 0 && (
             <p className="rounded-lg border border-[hsl(var(--border))] px-3 py-2 text-sm text-[hsl(var(--muted-foreground))]">
               当前服务器未启用可用的登录方式
             </p>

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from http.cookies import SimpleCookie
 import logging
 import re
 import uuid
@@ -12,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import socketio
+from blade_auth_client import socketio_auth
 
 from blade_agent.host.sessions import ModeId
 from blade_agent.host.sessions import LegacySessionLayoutError
@@ -19,11 +19,10 @@ from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConfli
 from blade_agent.host.orchestrator.whatif_rerun import WhatIfRerunService
 from blade_agent.server.asr import AsrBridge, AsrCallbacks, build_asr_bridge
 from blade_agent.server.asr.factory import AsrProviderNotConfigured, resolve_asr_provider
-from blade_agent.server.auth import resolve_authenticated_user
-from blade_agent.server.auth_cookies import TOKEN_COOKIE_NAME
-from blade_agent.server.bridge import SocketBridge, shared_viewer_room
-from blade_agent.server.deps import get_background_sessions, get_engine, get_user_db, get_vibe_coding_store
 from blade_agent.host import ProjectionBuilder
+from blade_agent.server.auth_setup import get_auth_runtime
+from blade_agent.server.bridge import SocketBridge, shared_viewer_room
+from blade_agent.server.deps import get_background_sessions, get_engine, get_vibe_coding_store
 
 log = logging.getLogger(__name__)
 
@@ -78,26 +77,6 @@ _COMPOSE_FILE = ".vibe_coding.docker-compose.yaml"
 _DEPLOY_COMPOSE_FILE = "docker-compose.yaml"
 
 
-def _extract_socket_token(auth: dict | None, environ: dict[str, Any]) -> str | None:
-    if auth and isinstance(auth.get("token"), str):
-        token = auth["token"].strip()
-        if token:
-            return token
-
-    raw_cookie = environ.get("HTTP_COOKIE")
-    if not isinstance(raw_cookie, str) or not raw_cookie.strip():
-        return None
-
-    cookie = SimpleCookie()
-    cookie.load(raw_cookie)
-    morsel = cookie.get(TOKEN_COOKIE_NAME)
-    if morsel is None:
-        return None
-
-    token = morsel.value.strip()
-    return token or None
-
-
 def _stop_log_task(sid: str) -> None:
     task = _log_tasks.pop(sid, None)
     if task and not task.done():
@@ -109,23 +88,36 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
     @sio.event
     async def connect(sid: str, environ: dict, auth: dict | None = None) -> bool | None:
-        """Authenticate on connect via local JWT/Casdoor token or auth cookie."""
-        token = _extract_socket_token(auth, environ)
-        if token is None:
+        """Authenticate on connect via shared auth token or auth cookie."""
+        runtime = get_auth_runtime()
+        try:
+            auth_user, token = await socketio_auth(
+                runtime.verifier,
+                runtime.provisioner,
+                environ,
+                auth=auth,
+                cookie_name=runtime.config.cookie_name,
+            )
+        except Exception:
+            # 过期/失效 token、JWKS 拉取失败、provisioner 抛错等都是"未认证"的
+            # 等价场景，不应抛到 socket 框架外产生噪声日志
+            log.info("socketio connect rejected: auth failed", exc_info=True)
             return False
-        auth_user = await asyncio.to_thread(resolve_authenticated_user, token, get_user_db())
-        if auth_user is None:
+        if auth_user is None or token is None:
             return False
-        registry_token = auth_user.token or None
+        user_id = getattr(auth_user, "user_id", None) or getattr(auth_user, "id", None)
+        username = getattr(auth_user, "username", None) or getattr(auth_user, "name", None)
+        if not isinstance(user_id, str) or not isinstance(username, str):
+            return False
         await sio.save_session(
             sid,
             {
-                "user_id": auth_user.user_id,
-                "username": auth_user.username,
-                "registry_token": registry_token,
+                "user_id": user_id,
+                "username": username,
+                "registry_token": token,
             },
         )
-        log.info("authenticated user=%s sid=%s", auth_user.username, sid)
+        log.info("authenticated user=%s sid=%s", username, sid)
 
     @sio.event
     async def disconnect(sid: str) -> None:
