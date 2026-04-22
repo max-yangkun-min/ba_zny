@@ -110,13 +110,266 @@
   color: hsl(var(--primary));
 }
 
-/* light mode: override hardcoded dark backgrounds */
-[data-theme="light"] .bg-\[\#0D0D12\] {
-  background-color: hsl(220 20% 96%);
+/* ============================================================
+   Light-theme overrides for hardcoded dark utility classes.
+   Centralised here so every component gets the fix for free.
+   ============================================================ */
+
+/* --- backgrounds ------------------------------------------------ */
+[data-theme="light"] .bg-\[\#0D0D12\],
+[data-theme="light"] .bg-\[\#09090B\] {
+  background-color: hsl(var(--background));
+}
+[data-theme="light"] .bg-\[\#18181B\] {
+  background-color: hsl(var(--input));
+}
+[data-theme="light"] .bg-zinc-950,
+[data-theme="light"] .bg-zinc-950\/60,
+[data-theme="light"] .bg-zinc-950\/70 {
+  background-color: hsl(var(--background));
+}
+[data-theme="light"] .bg-zinc-900,
+[data-theme="light"] .bg-zinc-900\/50,
+[data-theme="light"] .bg-zinc-900\/80 {
+  background-color: hsl(var(--card));
+}
+[data-theme="light"] .bg-zinc-800,
+[data-theme="light"] .bg-zinc-800\/70,
+[data-theme="light"] .bg-zinc-800\/80 {
+  background-color: hsl(var(--muted));
+}
+[data-theme="light"] .bg-zinc-700 {
+  background-color: hsl(var(--secondary));
 }
 
+/* black overlays → subtle light surfaces */
+[data-theme="light"] .bg-black\/20,
+[data-theme="light"] .bg-black\/25 {
+  background-color: hsl(var(--muted));
+}
 [data-theme="light"] .bg-black\/30 {
   background-color: hsl(220 14% 92%);
+}
+[data-theme="light"] .bg-black\/50 {
+  background-color: hsl(220 14% 88%);
+}
+[data-theme="light"] .bg-black\/60 {
+  background-color: hsl(0 0% 0% / 0.35);
+}
+[data-theme="light"] .bg-black\/70 {
+  background-color: hsl(0 0% 0% / 0.45);
+}
+[data-theme="light"] .bg-black\/75 {
+  background-color: hsl(220 14% 85%);
+}
+[data-theme="light"] .bg-black\/80 {
+  background-color: hsl(0 0% 0% / 0.55);
+}
+
+/* white-on-dark → card/muted surfaces in light */
+[data-theme="light"] .bg-white\/5,
+[data-theme="light"] .bg-white\/10 {
+  background-color: hsl(var(--card));
+}
+
+/* sky dark tones → light sky pastels */
+[data-theme="light"] .bg-sky-950 {
+  background-color: hsl(201 94% 94%);
+}
+[data-theme="light"] .bg-sky-900 {
+  background-color: hsl(201 80% 90%);
+}
+
+/* gray-900 used in some card components */
+[data-theme="light"] .bg-gray-900,
+[data-theme="light"] .bg-gray-900\/30 {
+  background-color: hsl(var(--muted));
+}
+
+/* --- text ------------------------------------------------------- */
+[data-theme="light"] .text-white {
+  color: hsl(var(--foreground));
+}
+[data-theme="light"] .text-zinc-100 {
+  color: hsl(var(--foreground));
+}
+[data-theme="light"] .text-zinc-200 {
+  color: hsl(var(--foreground));
+}
+[data-theme="light"] .text-zinc-300 {
+  color: hsl(var(--secondary-foreground));
+}
+[data-theme="light"] .text-zinc-400 {
+  color: hsl(var(--muted-foreground));
+}
+[data-theme="light"] .text-zinc-500 {
+  color: hsl(0 0% 45%);
+}
+[data-theme="light"] .text-zinc-600 {
+  color: hsl(0 0% 55%);
+}
+[data-theme="light"] .text-gray-200 {
+  color: hsl(var(--foreground));
+}
+[data-theme="light"] .text-gray-300 {
+  color: hsl(var(--secondary-foreground));
+}
+
+/* white-with-opacity text → foreground with matching opacity */
+[data-theme="light"] .text-white\/40 {
+  color: hsl(var(--foreground) / 0.5);
+}
+[data-theme="light"] .text-white\/50 {
+  color: hsl(var(--foreground) / 0.6);
+}
+[data-theme="light"] .text-white\/60 {
+  color: hsl(var(--foreground) / 0.7);
+}
+[data-theme="light"] .text-white\/70 {
+  color: hsl(var(--foreground) / 0.8);
+}
+[data-theme="light"] .text-white\/80 {
+  color: hsl(var(--foreground) / 0.9);
+}
+
+/* --- borders ---------------------------------------------------- */
+[data-theme="light"] .border-white\/5,
+[data-theme="light"] .border-white\/8,
+[data-theme="light"] .border-white\/10,
+[data-theme="light"] .border-white\/15,
+[data-theme="light"] .border-white\/20 {
+  border-color: hsl(var(--border));
+}
+[data-theme="light"] .border-white\/30 {
+  border-color: hsl(220 15% 80%);
+}
+[data-theme="light"] .border-zinc-800,
+[data-theme="light"] .border-zinc-700,
+[data-theme="light"] .border-zinc-600 {
+  border-color: hsl(var(--border));
+}
+[data-theme="light"] .border-\[\#3F3F46\] {
+  border-color: hsl(var(--border));
+}
+[data-theme="light"] .divide-white\/10 > :not(:first-child) {
+  border-color: hsl(var(--border));
+}
+
+/* --- hover states ----------------------------------------------- */
+[data-theme="light"] .hover\:bg-zinc-800:hover,
+[data-theme="light"] .hover\:bg-zinc-800\/70:hover {
+  background-color: hsl(var(--muted));
+}
+[data-theme="light"] .hover\:bg-zinc-700:hover {
+  background-color: hsl(var(--secondary));
+}
+[data-theme="light"] .hover\:bg-zinc-600:hover {
+  background-color: hsl(var(--accent));
+}
+[data-theme="light"] .hover\:text-white:hover {
+  color: hsl(var(--foreground));
+}
+[data-theme="light"] .hover\:text-zinc-200:hover {
+  color: hsl(var(--foreground));
+}
+[data-theme="light"] .hover\:border-white\/15:hover,
+[data-theme="light"] .hover\:border-white\/20:hover {
+  border-color: hsl(220 15% 80%);
+}
+[data-theme="light"] .hover\:border-zinc-500:hover {
+  border-color: hsl(var(--border));
+}
+[data-theme="light"] .hover\:bg-white\/10:hover {
+  background-color: hsl(var(--muted));
+}
+[data-theme="light"] .focus\:border-white\/20:focus {
+  border-color: hsl(220 15% 80%);
+}
+[data-theme="light"] .focus\:border-white\/30:focus {
+  border-color: hsl(220 15% 75%);
+}
+[data-theme="light"] .group-hover\:text-white:hover,
+[data-theme="light"] .group:hover .group-hover\:text-white {
+  color: hsl(var(--foreground));
+}
+
+/* --- fill/stroke for SVG (radar charts etc.) -------------------- */
+[data-theme="light"] .fill-zinc-300 {
+  fill: hsl(var(--secondary-foreground));
+}
+[data-theme="light"] .text-zinc-700 {
+  color: hsl(var(--border));
+}
+
+/* --- selection colors for light theme --------------------------- */
+[data-theme="light"] ::selection {
+  background: hsl(214 80% 80% / 0.6);
+  color: hsl(0 0% 10%);
+}
+[data-theme="light"] ::-moz-selection {
+  background: hsl(214 80% 80% / 0.6);
+  color: hsl(0 0% 10%);
+}
+
+/* --- Shiki dual-theme: switch color variables by theme ---------- */
+.shiki,
+.shiki span {
+  color: var(--shiki-dark, inherit) !important;
+  background-color: var(--shiki-dark-bg, transparent) !important;
+}
+[data-theme="light"] .shiki,
+[data-theme="light"] .shiki span {
+  color: var(--shiki-light, inherit) !important;
+  background-color: var(--shiki-light-bg, transparent) !important;
+}
+
+/* --- colored *-900 badge backgrounds → lighter pastels ---------- */
+[data-theme="light"] .bg-blue-900 {
+  background-color: hsl(217 91% 92%);
+}
+[data-theme="light"] .bg-green-900 {
+  background-color: hsl(142 76% 92%);
+}
+[data-theme="light"] .bg-purple-900 {
+  background-color: hsl(263 70% 93%);
+}
+[data-theme="light"] .bg-orange-900 {
+  background-color: hsl(24 90% 92%);
+}
+[data-theme="light"] .bg-red-900 {
+  background-color: hsl(0 80% 93%);
+}
+[data-theme="light"] .bg-amber-900 {
+  background-color: hsl(45 93% 91%);
+}
+[data-theme="light"] .bg-pink-900 {
+  background-color: hsl(330 80% 93%);
+}
+[data-theme="light"] .bg-cyan-900 {
+  background-color: hsl(183 80% 91%);
+}
+[data-theme="light"] .text-blue-200 {
+  color: hsl(217 71% 40%);
+}
+[data-theme="light"] .text-green-200 {
+  color: hsl(142 56% 35%);
+}
+[data-theme="light"] .text-purple-200 {
+  color: hsl(263 50% 45%);
+}
+[data-theme="light"] .text-orange-200 {
+  color: hsl(24 70% 40%);
+}
+
+/* --- SkillsPage tip backgrounds (dark hex → light pastels) ------ */
+[data-theme="light"] .bg-\[\#172554\]\/40 {
+  background-color: hsl(220 80% 95%);
+}
+[data-theme="light"] .bg-\[\#3B0764\]\/35 {
+  background-color: hsl(270 70% 95%);
+}
+[data-theme="light"] .bg-\[\#052E16\]\/45 {
+  background-color: hsl(145 60% 94%);
 }
 
 .studio {

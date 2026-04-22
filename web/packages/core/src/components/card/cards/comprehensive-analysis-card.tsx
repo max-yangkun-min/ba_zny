@@ -164,8 +164,8 @@ export function ComprehensiveAnalysisCard({ card }: CardComponentProps) {
       {/* Header */}
       <div className="p-4 border-b border-white/10">
         <div className="flex items-center justify-between">
-          <h3 className="font-semibold text-lg text-zinc-100">{title}</h3>
-          <div className="flex gap-4 text-sm text-zinc-400">
+          <h3 className="font-semibold text-lg text-foreground">{title}</h3>
+          <div className="flex gap-4 text-sm text-muted-foreground">
             <span>方案数: {plans.length}</span>
             {displayRecommendedPlan && (
               <span className="flex items-center gap-1 text-sky-400 font-semibold">
@@ -183,19 +183,19 @@ export function ComprehensiveAnalysisCard({ card }: CardComponentProps) {
           <table className="w-full text-sm border-collapse">
             <thead>
               <tr className="border-b border-white/10">
-                <th className="text-left p-2 text-zinc-300">指标</th>
+                <th className="text-left p-2 text-secondary-foreground">指标</th>
                 {plans.map((plan) => (
-                  <th key={plan.planType} className="text-center p-2 text-zinc-300">
+                  <th key={plan.planType} className="text-center p-2 text-secondary-foreground">
                     {plan.planType}
                   </th>
                 ))}
-                <th className="text-center p-2 text-zinc-300">最优</th>
+                <th className="text-center p-2 text-secondary-foreground">最优</th>
               </tr>
             </thead>
             <tbody>
               <tr className="border-b border-white/10">
-                <td className="p-2 flex items-center gap-2 text-zinc-300">
-                  <Target className="h-4 w-4 text-zinc-500" />
+                <td className="p-2 flex items-center gap-2 text-secondary-foreground">
+                  <Target className="h-4 w-4 text-muted-foreground" />
                   <span>目标达成率</span>
                 </td>
                 {plans.map((plan) => {
@@ -205,19 +205,19 @@ export function ComprehensiveAnalysisCard({ card }: CardComponentProps) {
                       key={plan.planType}
                       className={`text-center p-2 ${isBest ? "bg-sky-950" : ""}`}
                     >
-                      <span className={`font-bold ${isBest ? "text-sky-400" : "text-zinc-200"}`}>
+                      <span className={`font-bold ${isBest ? "text-sky-400" : "text-foreground"}`}>
                         {plan.enemyCasualtyRate.toFixed(1)}%
                       </span>
                     </td>
                   )
                 })}
-                <td className="text-center p-2 font-semibold text-zinc-200">
+                <td className="text-center p-2 font-semibold text-foreground">
                   {bestMetrics.casualty}
                 </td>
               </tr>
               <tr className="border-b border-white/10">
-                <td className="p-2 flex items-center gap-2 text-zinc-300">
-                  <Shield className="h-4 w-4 text-zinc-500" />
+                <td className="p-2 flex items-center gap-2 text-secondary-foreground">
+                  <Shield className="h-4 w-4 text-muted-foreground" />
                   <span>我方损失率</span>
                 </td>
                 {plans.map((plan) => {
@@ -227,19 +227,19 @@ export function ComprehensiveAnalysisCard({ card }: CardComponentProps) {
                       key={plan.planType}
                       className={`text-center p-2 ${isBest ? "bg-sky-950" : ""}`}
                     >
-                      <span className={`font-bold ${isBest ? "text-sky-400" : "text-zinc-200"}`}>
+                      <span className={`font-bold ${isBest ? "text-sky-400" : "text-foreground"}`}>
                         {plan.ourLossRate.toFixed(1)}%
                       </span>
                     </td>
                   )
                 })}
-                <td className="text-center p-2 font-semibold text-zinc-200">
+                <td className="text-center p-2 font-semibold text-foreground">
                   {bestMetrics.loss}
                 </td>
               </tr>
               <tr className="border-b border-white/10">
-                <td className="p-2 flex items-center gap-2 text-zinc-300">
-                  <TrendingUp className="h-4 w-4 text-zinc-500" />
+                <td className="p-2 flex items-center gap-2 text-secondary-foreground">
+                  <TrendingUp className="h-4 w-4 text-muted-foreground" />
                   <span>成本效益比</span>
                 </td>
                 {plans.map((plan) => {
@@ -249,18 +249,18 @@ export function ComprehensiveAnalysisCard({ card }: CardComponentProps) {
                       key={plan.planType}
                       className={`text-center p-2 ${isBest ? "bg-sky-950" : ""}`}
                     >
-                      <span className={`font-bold ${isBest ? "text-sky-400" : "text-zinc-200"}`}>
+                      <span className={`font-bold ${isBest ? "text-sky-400" : "text-foreground"}`}>
                         {plan.costBenefit.toFixed(2)}
                       </span>
                     </td>
                   )
                 })}
-                <td className="text-center p-2 font-semibold text-zinc-200">
+                <td className="text-center p-2 font-semibold text-foreground">
                   {bestMetrics.costBenefit}
                 </td>
               </tr>
               <tr className="border-b border-white/10">
-                <td className="p-2 text-zinc-300">风险等级</td>
+                <td className="p-2 text-secondary-foreground">风险等级</td>
                 {plans.map((plan) => (
                   <td key={plan.planType} className="text-center p-2">
                     <span className={`font-semibold ${levelColors[plan.riskLevel]}`}>
@@ -268,16 +268,16 @@ export function ComprehensiveAnalysisCard({ card }: CardComponentProps) {
                     </span>
                   </td>
                 ))}
-                <td className="text-center p-2 text-zinc-500">-</td>
+                <td className="text-center p-2 text-muted-foreground">-</td>
               </tr>
               <tr className="border-b border-white/10">
-                <td className="p-2 text-zinc-300">可行性</td>
+                <td className="p-2 text-secondary-foreground">可行性</td>
                 {plans.map((plan) => {
                   const fLabel = typeof plan.feasibility === "number"
                     ? `${plan.feasibility}%`
                     : getRiskLabel(plan.feasibility)
                   const fColor = typeof plan.feasibility === "number"
-                    ? "text-zinc-200"
+                    ? "text-foreground"
                     : levelColors[plan.feasibility]
                   return (
                     <td key={plan.planType} className="text-center p-2">
@@ -285,7 +285,7 @@ export function ComprehensiveAnalysisCard({ card }: CardComponentProps) {
                     </td>
                   )
                 })}
-                <td className="text-center p-2 text-zinc-500">-</td>
+                <td className="text-center p-2 text-muted-foreground">-</td>
               </tr>
             </tbody>
           </table>
@@ -300,32 +300,32 @@ export function ComprehensiveAnalysisCard({ card }: CardComponentProps) {
                 <h3 className="text-lg font-bold text-sky-300 mb-2">
                   首选方案：{displayRecommendedPlan}
                 </h3>
-                {analysis && <p className="text-sm text-zinc-400">{analysis}</p>}
+                {analysis && <p className="text-sm text-muted-foreground">{analysis}</p>}
                 {(() => {
                   const plan = plans.find((p) => p.planType === displayRecommendedPlan)
                   if (!plan) return null
                   return (
                     <div className="mt-3 grid grid-cols-4 gap-2 text-sm">
-                      <div className="p-2 bg-zinc-800 rounded">
-                        <div className="text-xs text-zinc-500">达成率</div>
+                      <div className="p-2 bg-muted rounded">
+                        <div className="text-xs text-muted-foreground">达成率</div>
                         <div className="font-bold text-sky-400">
                           {plan.enemyCasualtyRate.toFixed(1)}%
                         </div>
                       </div>
-                      <div className="p-2 bg-zinc-800 rounded">
-                        <div className="text-xs text-zinc-500">损失率</div>
+                      <div className="p-2 bg-muted rounded">
+                        <div className="text-xs text-muted-foreground">损失率</div>
                         <div className="font-bold text-sky-400">
                           {plan.ourLossRate.toFixed(1)}%
                         </div>
                       </div>
-                      <div className="p-2 bg-zinc-800 rounded">
-                        <div className="text-xs text-zinc-500">效益比</div>
+                      <div className="p-2 bg-muted rounded">
+                        <div className="text-xs text-muted-foreground">效益比</div>
                         <div className="font-bold text-sky-400">
                           {plan.costBenefit.toFixed(2)}
                         </div>
                       </div>
-                      <div className="p-2 bg-zinc-800 rounded">
-                        <div className="text-xs text-zinc-500">风险</div>
+                      <div className="p-2 bg-muted rounded">
+                        <div className="text-xs text-muted-foreground">风险</div>
                         <div className="font-bold text-sky-400">
                           {getRiskLabel(plan.riskLevel)}
                         </div>
@@ -341,18 +341,18 @@ export function ComprehensiveAnalysisCard({ card }: CardComponentProps) {
         {/* Alternative Plans */}
         {alternativePlans.length > 0 && (
           <div className="space-y-2">
-            <h4 className="text-sm font-semibold text-zinc-200">备选方案</h4>
+            <h4 className="text-sm font-semibold text-foreground">备选方案</h4>
             {alternativePlans.map((alt, index) => {
               const colors = getAltPlanColor(index)
               return (
                 <div key={index} className={`p-3 rounded-lg border border-white/10 ${colors.light}`}>
                   <div className="flex items-center gap-2 mb-1">
                     <div className={`w-3 h-3 rounded ${colors.bg}`} />
-                    <span className="font-semibold text-zinc-200">{alt.planType ?? alt.name}</span>
+                    <span className="font-semibold text-foreground">{alt.planType ?? alt.name}</span>
                   </div>
-                  <p className="text-sm text-zinc-400">{alt.reason ?? alt.description}</p>
+                  <p className="text-sm text-muted-foreground">{alt.reason ?? alt.description}</p>
                   {alt.advantage && <p className="text-xs text-sky-400 mt-1">优势: {alt.advantage}</p>}
-                  {alt.disadvantage && <p className="text-xs text-zinc-500 mt-0.5">劣势: {alt.disadvantage}</p>}
+                  {alt.disadvantage && <p className="text-xs text-muted-foreground mt-0.5">劣势: {alt.disadvantage}</p>}
                 </div>
               )
             })}
@@ -362,20 +362,20 @@ export function ComprehensiveAnalysisCard({ card }: CardComponentProps) {
         {/* Decision Points */}
         {decisionPoints.length > 0 && (
           <div className="space-y-4">
-            <h4 className="text-sm font-semibold text-zinc-200">关键决策点</h4>
+            <h4 className="text-sm font-semibold text-foreground">关键决策点</h4>
             {decisionPoints.map((point, index) => (
               <div
                 key={index}
-                className="p-4 bg-zinc-900 rounded-lg border border-zinc-800"
+                className="p-4 bg-card rounded-lg border border-border"
               >
-                <h5 className="font-semibold mb-2 text-zinc-200">{point.title ?? point.point}</h5>
-                {point.description && <p className="text-sm text-zinc-400 mb-3">{point.description}</p>}
+                <h5 className="font-semibold mb-2 text-foreground">{point.title ?? point.point}</h5>
+                {point.description && <p className="text-sm text-muted-foreground mb-3">{point.description}</p>}
                 <div className="space-y-1">
-                  <div className="text-xs font-semibold text-zinc-400">权衡考虑：</div>
+                  <div className="text-xs font-semibold text-muted-foreground">权衡考虑：</div>
                   {(point.tradeoffs ?? []).map((tradeoff, i) => (
                     <div key={i} className="flex gap-2 text-sm">
-                      <span className="text-zinc-600">•</span>
-                      <span className="text-zinc-400">{tradeoff}</span>
+                      <span className="text-muted-foreground">•</span>
+                      <span className="text-muted-foreground">{tradeoff}</span>
                     </div>
                   ))}
                 </div>
@@ -386,7 +386,7 @@ export function ComprehensiveAnalysisCard({ card }: CardComponentProps) {
 
         {/* Radar Chart */}
         <div className="p-4 bg-white/5 rounded-lg">
-          <h4 className="text-sm font-semibold mb-3 text-zinc-200">综合能力雷达图</h4>
+          <h4 className="text-sm font-semibold mb-3 text-foreground">综合能力雷达图</h4>
           <div className="flex flex-col items-center">
             <svg
               width={radarSize}
@@ -406,7 +406,7 @@ export function ComprehensiveAnalysisCard({ card }: CardComponentProps) {
                   fill="none"
                   stroke="currentColor"
                   strokeWidth="1"
-                  className="text-zinc-700"
+                  className="text-muted-foreground/30"
                 />
               ))}
 
@@ -424,7 +424,7 @@ export function ComprehensiveAnalysisCard({ card }: CardComponentProps) {
                       y2={endPoint.y}
                       stroke="currentColor"
                       strokeWidth="1"
-                      className="text-zinc-700"
+                      className="text-muted-foreground/30"
                     />
                     <text
                       x={labelPoint.x}
@@ -500,7 +500,7 @@ export function ComprehensiveAnalysisCard({ card }: CardComponentProps) {
                       className="w-4 h-4 rounded"
                       style={{ backgroundColor: colors.primary }}
                     />
-                    <span className="text-sm font-semibold text-zinc-200">{plan.planType}</span>
+                    <span className="text-sm font-semibold text-foreground">{plan.planType}</span>
                   </div>
                 )
               })}

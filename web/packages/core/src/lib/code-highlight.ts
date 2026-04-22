@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react"
 
-const CODE_THEME = "github-dark-default"
+const DARK_THEME = "github-dark-default"
+const LIGHT_THEME = "github-light-default"
 
 const SUPPORTED_LANGUAGES = [
   "python",
@@ -52,7 +53,11 @@ const LANGUAGE_ALIASES: Record<string, SupportedCodeLanguage> = {
 type CodeHighlighter = {
   codeToHtml: (
     code: string,
-    options: { lang: SupportedCodeLanguage; theme: string },
+    options: {
+      lang: SupportedCodeLanguage
+      themes: { light: string; dark: string }
+      defaultColor?: false
+    },
   ) => string
 }
 
@@ -106,7 +111,11 @@ async function highlightCodeToInnerHtml(code: string, language: SupportedCodeLan
 
   const request = loadCodeHighlighter()
     .then((highlighter) => {
-      const html = highlighter.codeToHtml(code, { lang: language, theme: CODE_THEME })
+      const html = highlighter.codeToHtml(code, {
+        lang: language,
+        themes: { light: LIGHT_THEME, dark: DARK_THEME },
+        defaultColor: false,
+      })
       return extractInnerCodeHtml(html)
     })
     .catch(() => {
@@ -141,6 +150,7 @@ async function loadCodeHighlighter(): Promise<CodeHighlighter> {
       import("@shikijs/langs/typescript"),
       import("@shikijs/langs/yaml"),
       import("@shikijs/themes/github-dark-default"),
+      import("@shikijs/themes/github-light-default"),
     ]).then(
       ([
         core,
@@ -158,7 +168,8 @@ async function loadCodeHighlighter(): Promise<CodeHighlighter> {
         tsx,
         typescript,
         yaml,
-        theme,
+        darkTheme,
+        lightTheme,
       ]) =>
         core.createHighlighterCore({
           engine: engine.createJavaScriptRegexEngine(),
@@ -177,7 +188,7 @@ async function loadCodeHighlighter(): Promise<CodeHighlighter> {
             typescript.default,
             yaml.default,
           ],
-          themes: [theme.default],
+          themes: [darkTheme.default, lightTheme.default],
         }),
     ).catch((err) => {
       highlighterPromise = null

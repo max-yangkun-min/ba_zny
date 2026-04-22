@@ -35,7 +35,10 @@ interface Session {
 }
 
 const STARTUP_TIMEOUT_MS = 6000
-const STOP_TIMEOUT_MS = 3000
+// 批式 provider（如 Qwen）要等整段转写跑完才会发 asr:closed，可能 5–10s；
+// 流式 provider（火山）通常 <1s 就到 closed。给一个够宽的兜底，正常路径由
+// asr:closed 事件即时 resolve，不会真的等够这么久。
+const STOP_TIMEOUT_MS = 30000
 const FLUSH_ACK_TIMEOUT_MS = 200
 
 function matchesRequest(data: unknown, requestId: string): boolean {

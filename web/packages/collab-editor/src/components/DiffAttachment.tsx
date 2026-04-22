@@ -102,7 +102,7 @@ function DiffViewer({ diff }: { diff: string }) {
 
   if (!file) {
     return (
-      <pre className="max-h-48 overflow-auto rounded-md border border-[hsl(var(--border))] bg-black/30 px-3 py-2 text-[11px] leading-5 text-[hsl(var(--muted-foreground))]">
+      <pre className="max-h-48 overflow-auto rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-3 py-2 text-[11px] leading-5 text-[hsl(var(--muted-foreground))]">
         {diff}
       </pre>
     )
