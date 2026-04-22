@@ -7,9 +7,11 @@ import {
   SESSION_GROUP_LABELS,
   SESSION_GROUPS,
   formatRelativeTime,
+  getSessionLabel,
   getSessionGroup,
   getSessionTimestamp,
   getStatusMeta,
+  shouldShowSessionInHistory,
   type SessionGroupKey,
 } from "./session-utils"
 
@@ -84,7 +86,8 @@ export function SessionDropdown() {
 
   const groupedSessions = useMemo(() => {
     const query = searchQuery.trim().toLowerCase()
-    const sortedSessions = [...sessions].sort((left, right) => {
+    const visibleSessions = sessions.filter(shouldShowSessionInHistory)
+    const sortedSessions = [...visibleSessions].sort((left, right) => {
       return getSessionTimestamp(right) - getSessionTimestamp(left)
     })
     const filteredSessions = query
@@ -192,7 +195,7 @@ export function SessionDropdown() {
       >
         <span className="flex items-center gap-2 text-sm font-medium text-[hsl(var(--foreground))]">
           {open ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-          <span>历史对话 ({sessions.length})</span>
+          <span>历史对话 ({visibleSessionCount})</span>
         </span>
         {loading ? (
           <Loader2
@@ -241,7 +244,7 @@ export function SessionDropdown() {
               <div className="flex items-center justify-center py-8 text-[hsl(var(--muted-foreground))]">
                 <Loader2 size={16} className="animate-spin" />
               </div>
-            ) : sessions.length === 0 ? (
+            ) : visibleSessionCount === 0 && searchQuery.trim().length === 0 ? (
               <div className="px-3 py-6 text-center text-sm text-[hsl(var(--muted-foreground))]">
                 暂无历史会话
               </div>
@@ -330,7 +333,7 @@ function SessionItem({
     >
       <div className="min-w-0 flex-1">
         <div className="truncate text-[13px] font-medium leading-snug text-[hsl(var(--foreground))]">
-          {session.intent || "新会话"}
+          {getSessionLabel(session)}
         </div>
         <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-[hsl(var(--muted-foreground))]">
           <span

@@ -4,6 +4,7 @@ import { Plus } from "lucide-react"
 import { useState } from "react"
 import { useLocation } from "wouter"
 import { SessionListItem } from "./SessionListItem"
+import { shouldShowSessionInHistory } from "./session-utils"
 
 export function SessionList({ sessions }: { sessions: SessionInfo[] }) {
   const { createSession, activeSessionId } = useSession()
@@ -39,7 +40,7 @@ export function SessionList({ sessions }: { sessions: SessionInfo[] }) {
         </p>
       )}
       <div className="mt-2 flex flex-col gap-0.5 px-1.5">
-        {sessions.map((session) => (
+        {sessions.filter(shouldShowSessionInHistory).map((session) => (
           <SessionListItem
             key={session.id}
             session={session}

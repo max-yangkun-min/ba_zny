@@ -2,6 +2,7 @@ import { cn } from "@/lib/utils"
 import type { SessionInfo } from "@agent/core"
 import { Loader2 } from "lucide-react"
 import { StatusBadge } from "../common/StatusBadge"
+import { getSessionLabel } from "./session-utils"
 
 interface Props {
   session: SessionInfo
@@ -24,7 +25,7 @@ export function SessionListItem({ session, active, onClick }: Props) {
           <Loader2 size={11} className="shrink-0 animate-spin text-blue-400" />
         )}
         <span className="truncate text-[13px] font-medium leading-snug">
-          {session.intent || "新会话"}
+          {getSessionLabel(session)}
         </span>
       </div>
       <div className="flex items-center gap-2">
