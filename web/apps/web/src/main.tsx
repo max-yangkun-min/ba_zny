@@ -77,9 +77,10 @@ async function loadRuntimeConfig(baseUrl: string) {
   try {
     const res = await fetch(`${baseUrl.replace(/\/$/, "")}/api/config`)
     if (!res.ok) return
-    const { sentryDsn, asrEnabled } = (await res.json()) as {
+    const { sentryDsn, asrEnabled, asrProvider } = (await res.json()) as {
       sentryDsn?: string
       asrEnabled?: boolean
+      asrProvider?: "volcengine" | "qwen"
     }
     if (sentryDsn) {
       Sentry.init({
@@ -88,7 +89,10 @@ async function loadRuntimeConfig(baseUrl: string) {
         tracesSampleRate: 0.1,
       })
     }
-    useRuntimeFeaturesStore.getState().setFeatures({ asrEnabled: !!asrEnabled })
+    useRuntimeFeaturesStore.getState().setFeatures({
+      asrEnabled: !!asrEnabled,
+      asrProvider: asrProvider ?? "volcengine",
+    })
   } catch {
     // 配置加载失败不影响主流程
   }

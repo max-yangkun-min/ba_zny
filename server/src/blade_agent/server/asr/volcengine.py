@@ -1,4 +1,4 @@
-"""Volcengine (豆包 seed-ASR) 流式语音识别 WebSocket 桥接。
+"""Volcengine (豆包 Seed-ASR) 流式语音识别 WebSocket 桥接。
 
 浏览器不能在 WebSocket 握手时设 HTTP header，火山网关又只读 header，所以这里用
 服务端持有 API Key 连火山，前端通过 Socket.IO 发 PCM / 收识别事件即可。
@@ -16,10 +16,11 @@ import gzip
 import json
 import logging
 import uuid
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 import websockets
+
+from blade_agent.server.asr.base import AsrCallbacks
 
 log = logging.getLogger(__name__)
 
@@ -44,30 +45,17 @@ def _header(msg_type: int, flags: int, byte2: int) -> bytes:
 
 
 @dataclass(slots=True)
-class AsrBridgeConfig:
+class VolcengineAsrConfig:
     api_key: str
     resource_id: str = "volc.seedasr.sauc.duration"
 
 
-class AsrBridge:
-    """单个识别会话：连一次火山、透传音频、把识别结果回调出去。
+class VolcengineAsrBridge:
+    """单个识别会话：连一次火山、透传音频、把识别结果回调出去。"""
 
-    回调都是 async，由上层协程调度。上层负责 on_error 后停止向 send_audio 推数据。
-    """
-
-    def __init__(
-        self,
-        config: AsrBridgeConfig,
-        on_partial: Callable[[str], Awaitable[None]],
-        on_final: Callable[[str], Awaitable[None]],
-        on_error: Callable[[str], Awaitable[None]],
-        on_closed: Callable[[], Awaitable[None]],
-    ) -> None:
+    def __init__(self, config: VolcengineAsrConfig, callbacks: AsrCallbacks) -> None:
         self._config = config
-        self._on_partial = on_partial
-        self._on_final = on_final
-        self._on_error = on_error
-        self._on_closed = on_closed
+        self._cb = callbacks
         self._ws: websockets.ClientConnection | None = None
         self._seq = 0
         self._reader_task: asyncio.Task[None] | None = None
@@ -75,7 +63,6 @@ class AsrBridge:
         self._closing = False
 
     async def start(self) -> None:
-        """建 WebSocket，发首包配置，启动读循环。"""
         connect_id = str(uuid.uuid4())
         headers = {
             "X-Api-Key": self._config.api_key,
@@ -92,7 +79,6 @@ class AsrBridge:
         self._reader_task = asyncio.create_task(self._reader_loop())
 
     async def send_audio(self, pcm: bytes, is_last: bool) -> None:
-        """把一段 PCM16 发给火山。末帧 is_last=True 必须发一次且仅一次。"""
         if self._ws is None or self._closing:
             return
         if self._last_frame_sent:
@@ -114,13 +100,11 @@ class AsrBridge:
         except websockets.ConnectionClosed as exc:
             if is_last:
                 self._last_frame_sent = True
-            await self._on_error(f"与 ASR 服务的连接已断开: {exc}")
+            await self._cb.on_error(f"与 ASR 服务的连接已断开: {exc}")
 
     async def stop(self) -> None:
-        """发末帧并等服务端 final 返回后关闭；可重入幂等。"""
         if self._closing:
             return
-        # 先发末帧，再标记 closing，避免 send_audio 里的 _closing 提前拒掉末帧
         await self.send_audio(b"", is_last=True)
         self._closing = True
 
@@ -180,12 +164,11 @@ class AsrBridge:
             raise
         except Exception as exc:
             log.exception("asr reader loop error")
-            await self._on_error(f"读 ASR 流失败: {exc}")
+            await self._cb.on_error(f"读 ASR 流失败: {exc}")
         finally:
-            await self._on_closed()
+            await self._cb.on_closed()
 
     async def _handle_frame(self, data: bytes) -> bool:
-        """解析一帧。返回 True 表示对方已发送 last-result，可以停读。"""
         if len(data) < 4:
             return False
         msg_type = (data[1] >> 4) & 0xF
@@ -211,12 +194,12 @@ class AsrBridge:
                     except Exception:
                         log.warning("asr server error: gzip decompress failed")
             message = body.decode(errors="replace") if body else f"服务端错误 code={code}"
-            await self._on_error(message)
+            await self._cb.on_error(message)
             return True
 
         if msg_type == _MSG_FULL_SERVER:
             if offset + 4 > len(data):
-                await self._on_error("协议错误: payload 长度缺失")
+                await self._cb.on_error("协议错误: payload 长度缺失")
                 return True
             size = int.from_bytes(data[offset : offset + 4], "big")
             offset += 4
@@ -225,7 +208,7 @@ class AsrBridge:
                 try:
                     body = gzip.decompress(body)
                 except Exception:
-                    await self._on_error("协议错误: gzip 解压失败")
+                    await self._cb.on_error("协议错误: gzip 解压失败")
                     return True
             text = body.decode(errors="replace")
             is_last = (flags & _FLAG_NEG_SEQ) == _FLAG_NEG_SEQ
@@ -249,6 +232,6 @@ class AsrBridge:
         if not cur:
             return
         if is_last:
-            await self._on_final(cur)
+            await self._cb.on_final(cur)
         else:
-            await self._on_partial(cur)
+            await self._cb.on_partial(cur)

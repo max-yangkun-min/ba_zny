@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 from http.cookies import SimpleCookie
 import logging
-import os
 import re
 import uuid
 from dataclasses import asdict, is_dataclass
@@ -18,7 +17,8 @@ from blade_agent.host.sessions import ModeId
 from blade_agent.host.sessions import LegacySessionLayoutError
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
 from blade_agent.host.orchestrator.whatif_rerun import WhatIfRerunService
-from blade_agent.server.asr_bridge import AsrBridge, AsrBridgeConfig
+from blade_agent.server.asr import AsrBridge, AsrCallbacks, build_asr_bridge
+from blade_agent.server.asr.factory import AsrProviderNotConfigured, resolve_asr_provider
 from blade_agent.server.auth import resolve_authenticated_user
 from blade_agent.server.auth_cookies import TOKEN_COOKIE_NAME
 from blade_agent.server.bridge import SocketBridge, shared_viewer_room
@@ -524,7 +524,6 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
     @sio.on("asr:start")  # type: ignore[misc]
     async def asr_start(sid: str, data: dict[str, Any] | None = None) -> None:
-        api_key = os.environ.get("ASR_API_KEY", "").strip()
         request_id = ""
         if isinstance(data, dict):
             candidate = data.get("request_id")
@@ -533,19 +532,21 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         if not request_id:
             request_id = str(uuid.uuid4())
 
-        if not api_key:
-            await sio.emit("asr:error", {"message": "未配置 ASR_API_KEY", "request_id": request_id}, to=sid)
-            return
+        # provider 只由服务端 env 决定，不接受客户端覆盖（避免绕过部署方配置）
+        provider = resolve_asr_provider()
 
-        # 用户反复点麦克风：关掉旧会话再开新的
+        # 用户反复点麦克风：把旧会话 detach 掉后台清理，不阻塞新会话握手
         existing = _asr_bridges.pop(sid, None)
         if existing is not None:
-            try:
-                await existing[1].stop()
-            except Exception:
-                pass
+            _, old_bridge = existing
 
-        resource_id = os.environ.get("ASR_RESOURCE_ID", "").strip() or "volc.seedasr.sauc.duration"
+            async def _detach_stop(b: AsrBridge = old_bridge) -> None:
+                try:
+                    await b.stop()
+                except Exception:
+                    log.debug("detach asr stop error", exc_info=True)
+
+            asyncio.create_task(_detach_stop())
 
         async def on_partial(text: str) -> None:
             await sio.emit("asr:partial", {"text": text, "request_id": request_id}, to=sid)
@@ -563,17 +564,27 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 _asr_bridges.pop(sid, None)
             await sio.emit("asr:closed", {"request_id": request_id}, to=sid)
 
-        bridge = AsrBridge(
-            AsrBridgeConfig(api_key=api_key, resource_id=resource_id),
-            on_partial,
-            on_final,
-            on_error,
-            on_closed,
-        )
+        try:
+            bridge = build_asr_bridge(
+                AsrCallbacks(
+                    on_partial=on_partial,
+                    on_final=on_final,
+                    on_error=on_error,
+                    on_closed=on_closed,
+                ),
+            )
+        except AsrProviderNotConfigured as exc:
+            await sio.emit(
+                "asr:error",
+                {"message": str(exc), "request_id": request_id},
+                to=sid,
+            )
+            return
+
         try:
             await bridge.start()
         except Exception as exc:
-            log.warning("asr start failed sid=%s: %s", sid, exc)
+            log.warning("asr start failed sid=%s provider=%s: %s", sid, provider, exc)
             await sio.emit(
                 "asr:error",
                 {"message": f"连接语音识别服务失败: {exc}", "request_id": request_id},
@@ -581,7 +592,11 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             )
             return
         _asr_bridges[sid] = (request_id, bridge)
-        await sio.emit("asr:ready", {"request_id": request_id}, to=sid)
+        await sio.emit(
+            "asr:ready",
+            {"request_id": request_id, "provider": provider},
+            to=sid,
+        )
 
     @sio.on("asr:audio")  # type: ignore[misc]
     async def asr_audio(sid: str, data: Any) -> None:
