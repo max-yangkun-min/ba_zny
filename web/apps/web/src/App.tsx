@@ -41,6 +41,7 @@ const PlanDevPage = lazyNamed(() => import("./pages/PlanDevPage"), "PlanDevPage"
 const ShipAttackPage = lazyNamed(() => import("./pages/ShipAttackPage"), "ShipAttackPage")
 const SkillCreatorPage = lazyNamed(() => import("./pages/SkillCreatorPage"), "SkillCreatorPage")
 const SkillTestPage = lazyNamed(() => import("./pages/SkillTestPage"), "SkillTestPage")
+const EnvPage = lazyNamed(() => import("./pages/EnvPage"), "EnvPage")
 
 export function App() {
   const configInitialized = useConfigStore((s) => s.initialized)
@@ -99,6 +100,7 @@ function MainApp() {
       <Route path="/memories" component={MemoriesPage} />
       <Route path="/ship-attack" component={ShipAttackPage} />
       <Route path="/skill_test" component={SkillTestPage} />
+      <Route path="/env" component={EnvPage} />
       <Route path="/license" component={LicenseView} />
       <Route path="/gis/:sessionId" component={GisSessionRoute} />
       <Route path="/gis" component={GisLandingRouteComponent} />
