@@ -30,6 +30,11 @@ logger = logging.getLogger(__name__)
 RuntimeResolver = Callable[[str], "LocalExecutionRuntime | None"]
 PathResolver = Callable[[str], Path]
 
+# ship-attack v2：哪些工具调用算"真正触发 skill"（触发 on_first_skill_use 回调）。
+# 探测性工具（SearchSkills / ListSkillTools）不在此集合——绑定过早会导致 session
+# 被锁定到 LLM 尚未选定的 skill 上。
+_SKILL_TRIGGER_TOOL_NAMES = frozenset({"GetSkillContent", "RunSkillTool"})
+
 
 def _json_error(message: str) -> ToolResult:
     return ToolResult(output=json.dumps({"error": message}, ensure_ascii=False), is_error=True)
@@ -57,6 +62,10 @@ class SkillToolProvider:
         memory_store: MemoryStore | None = None,
         user_id_resolver: Callable[[str], str | None] | None = None,
         registry_token_resolver: Callable[[str], str | None] | None = None,
+        # 回调返回值约定：
+        #   - None = 本次没有发生绑定（已绑定 / 非 ship-attack / skill 未知 / 异常）
+        #   - str  = 本次为首次成功绑定，返回绑定后的 intent（用于 emit session:updated）
+        on_first_skill_use: Callable[[str, str], str | None] | None = None,
     ) -> None:
         self._skill_registry = skill_registry
         self._skill_runner = skill_runner
@@ -68,6 +77,7 @@ class SkillToolProvider:
         self._memory_store = memory_store
         self._user_id_resolver = user_id_resolver
         self._registry_token_resolver = registry_token_resolver
+        self._on_first_skill_use = on_first_skill_use
 
     def list_tools(self) -> list[ToolSpec]:
         return [
@@ -187,6 +197,10 @@ class SkillToolProvider:
             )
             if meta is None or content is None:
                 return self._skill_not_found_error(skill_id, session_skill_root)
+            # ship-attack v2：skill_id 校验 + registry resolve 都通过后，才算
+            # "真正触发 skill"——传 canonical meta.skill_id 而非入参原值，避免
+            # 别名/display_name 污染 DB。
+            self._notify_first_skill_use(context, meta.skill_id)
             if downloaded:
                 emit(
                     context.event_handler,
@@ -263,6 +277,10 @@ class SkillToolProvider:
             meta = self._resolve_skill(skill_id, session_skill_root)
             if meta is None:
                 return self._skill_not_found_error(skill_id, session_skill_root)
+            # ship-attack v2：全部参数校验通过、skill resolve 成功后才触发绑定。
+            # 这样 LLM 发送的"参数不完整的坏调用"不会把 session 锁死到还没真正
+            # 跑起来的 skill；传 canonical meta.skill_id 保证 DB 里的值规范。
+            self._notify_first_skill_use(context, meta.skill_id)
             skill_dir = Path(meta.md_path).parent
 
             # 依赖安装（Docker 模式下）
@@ -324,6 +342,41 @@ class SkillToolProvider:
             )
 
         return _json_error(f"未知工具: {tool_name}")
+
+    def _notify_first_skill_use(
+        self, context: ToolCallContext, canonical_skill_id: str
+    ) -> None:
+        """ship-attack v2：触发 on_first_skill_use 回调。best-effort，任何异常
+        只 warning 不中断工具本身。调用方保证传入的 skill_id 已是 canonical
+        （即 SkillMeta.skill_id），以保证 Engine 里存的值规范。
+
+        若回调返回 True（本次为首次成功绑定），随即 emit `session:updated` 事件
+        通知前端同步 SessionInfo（intent / bound_skill_id）——否则前端 sessions
+        缓存里的旧 intent 直到页面刷新才更新，成果表看不出改名。
+        """
+        if self._on_first_skill_use is None or not canonical_skill_id:
+            return
+        try:
+            new_intent = self._on_first_skill_use(
+                context.session_id, canonical_skill_id
+            )
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.warning(
+                "on_first_skill_use 回调失败: session=%s, skill=%s, error=%s",
+                context.session_id,
+                canonical_skill_id,
+                exc,
+            )
+            return
+        if new_intent is not None:
+            emit(
+                context.event_handler,
+                "session:updated",
+                context.session_id,
+                loop_name=context.loop_name,
+                bound_skill_id=canonical_skill_id,
+                intent=new_intent,
+            )
 
     def _resolve_skill(self, skill_name: str, session_skill_root: Path) -> SkillMeta | None:
         session_skill = self._find_session_skill(skill_name, session_skill_root)

@@ -617,6 +617,8 @@ async def test_server_shared_session_routes_allow_read_only_viewer(tmp_path: Pat
         assert viewer_messages_response.status_code == 200
         assert isinstance(viewer_messages_response.json(), list)
         assert viewer_tasks_response.status_code == 200
+        assert isinstance(viewer_tasks_response.json(), list)
+        assert viewer_tasks_response.json() == []
         assert viewer_share_response.status_code == 403
         assert viewer_delete_response.status_code == 403
 

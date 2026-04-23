@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from ._types import SessionTemplate, TemplateId
 from .default import DEFAULT_TEMPLATE
+from .ship_attack import SHIP_ATTACK_TEMPLATE
 from .skill_editor import SKILL_EDITOR_TEMPLATE
 from .vibe_coding import VIBE_CODING_TEMPLATE
 
@@ -33,6 +34,7 @@ _REGISTERED_TEMPLATES: tuple[SessionTemplate, ...] = (
     DEFAULT_TEMPLATE,
     SKILL_EDITOR_TEMPLATE,
     VIBE_CODING_TEMPLATE,
+    SHIP_ATTACK_TEMPLATE,
 )
 
 TEMPLATES: dict[TemplateId, SessionTemplate] = {

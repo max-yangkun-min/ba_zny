@@ -5,33 +5,21 @@ import { DRAFT_PLACEHOLDER_KEY, useChatDraftStore } from "../chat-draft-store"
 type SessionMode = "planning" | "executing"
 
 /**
- * 从 URL query 读 ship-attack 入口传入的 primary_skill_id（v2）。
- * 进入页面时用 `/ship-attack?skill=xxx` 形式带参；lazy create 的 session 绑到
- * 这个 skill 上。URL 无此参数时返回 null，ShipAttackShell 会在 unsupported
- * 态引导用户从 skill 入口新建会话。
+ * ship-attack v2 PR7：创建 ship-attack session 的统一入口。
+ *
+ * 新建 session 时 **不** 传 primary_skill_id，改为走 template_id="ship_attack"；
+ * 后端 `_maybe_bind_first_skill` 会在用户在对话窗触发首个 skill 时自动写入
+ * `bound_skill_id` + primary-skill.json（PR2）。
+ *
+ * 进入页面不再依赖 URL `?skill=xxx` 参数：
+ * - `/ship-attack` 是一个通用工作区，首次进入三栏空骨架 + 空对话窗
+ * - 首个 skill 由用户通过 `/` 斜杠或 LLM 意图识别触发
  */
-function readPrimarySkillIdFromUrl(): string | null {
-  if (typeof window === "undefined") return null
-  const raw = new URLSearchParams(window.location.search).get("skill")
-  if (raw == null) return null
-  const trimmed = raw.trim()
-  return trimmed.length > 0 ? trimmed : null
-}
-
-/**
- * 在 ship-attack hook 内部创建 session 时统一走这条路径：
- * - 走 sessionsApi.createSession 直接传 primary_skill_id
- * - 手动 registerCreatedSession + setActiveSession（替代 useSessionStore.createSession，
- *   后者目前签名没 primary_skill_id，避免改核心 store）
- */
-async function createShipAttackSession(
-  intent: string,
-  primarySkillId: string | null,
-): Promise<string> {
+async function createShipAttackSession(intent: string): Promise<string> {
   const { session_id } = await sessionsApi.createSession(
     intent,
-    undefined,
-    primarySkillId,
+    "ship_attack",
+    null,
   )
   const now = new Date().toISOString()
   const store = useSessionStore.getState()
@@ -41,7 +29,9 @@ async function createShipAttackSession(
     status: "created" as const,
     created_at: now,
     updated_at: now,
-    primary_skill_id: primarySkillId,
+    template_id: "ship_attack",
+    primary_skill_id: null,
+    bound_skill_id: null,
   })
   store.setActiveSession(session_id)
   return session_id
@@ -154,17 +144,10 @@ export function useShipAttackSend() {
     async (draftText: string) => {
       const existing = useSessionStore.getState().activeSessionId
       if (existing) return existing
-      const primarySkillId = readPrimarySkillIdFromUrl()
-      // v2：ship-attack 不接受未绑定主 skill 的 session。无 ?skill= 入口参数时
-      // 直接拒绝创建，引导用户从 skill 列表进入。避免"先创建未绑定 session、
-      // 再落入 unsupported banner"的反复观感
-      if (!primarySkillId) {
-        throw new Error(
-          "请从 skill 列表进入 ship-attack（URL 带 ?skill=xxx）；当前会话未绑定作战流程 skill",
-        )
-      }
+      // v2 PR7：新建 ship-attack session 不再依赖 URL ?skill= 参数；
+      // skill 的绑定由后端在用户触发首个 skill 工具时自动完成。
       const intent = draftText.trim() || "新对话"
-      const created = await createShipAttackSession(intent, primarySkillId)
+      const created = await createShipAttackSession(intent)
       useSessionStore.getState().setMode(created, localMode)
       migrateToNewSession(created)
       return created
@@ -182,16 +165,10 @@ export function useShipAttackSend() {
       // Prefer the session id ChatInput just uploaded attachments into.
       let targetId = targetSessionIdHint ?? useSessionStore.getState().activeSessionId ?? null
       if (!targetId) {
-        const primarySkillId = readPrimarySkillIdFromUrl()
-        // v2：同 ensureSessionForUpload，未带 ?skill= 时拒绝创建
-        if (!primarySkillId) {
-          alert("请从 skill 列表进入 ship-attack 页面（URL 带 ?skill=xxx）")
-          return
-        }
         setCreating(true)
         try {
           const text = typeof message === "string" ? message : "新对话"
-          targetId = await createShipAttackSession(text, primarySkillId)
+          targetId = await createShipAttackSession(text)
           useSessionStore.getState().setMode(targetId, localMode)
           migrateToNewSession(targetId)
         } catch (error) {

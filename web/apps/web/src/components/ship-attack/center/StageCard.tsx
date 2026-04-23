@@ -1,10 +1,11 @@
 import { MarkdownContent, apiFetchText } from "@agent/core"
 import { useQuery } from "@tanstack/react-query"
 import { ChevronDown, ChevronRight, FileText, Layers } from "lucide-react"
+import type { ReactNode } from "react"
 import { useState } from "react"
 import type { TaskGroupStatus } from "../../task/task-hierarchy"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../../ui/collapsible"
-import { QuoteButton } from "../quote/QuoteButton"
+import { ConclusionQuoteButton, FileQuoteButton } from "../quote/QuoteButton"
 import {
   type FigurePair,
   getDisplayNameWithExt,
@@ -51,31 +52,42 @@ function FileButton({
   file,
   onClick,
   indent = false,
+  quoteButton,
 }: {
   file: FileItem
   onClick: () => void
   indent?: boolean
+  /** ship-attack v2 PR6：R4.4 要求每个文件旁有独立引用按钮 */
+  quoteButton?: ReactNode
 }) {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent)/0.5)] ${
+    <div
+      className={`group flex w-full items-center gap-2 rounded-md pr-1 transition-colors hover:bg-[hsl(var(--accent)/0.5)] ${
         indent ? "pl-6" : ""
       }`}
     >
-      <span className="text-[hsl(var(--primary))]">{getFileIcon(file.fileName)}</span>
-      <span className="truncate">{getDisplayNameWithExt(file.fileName)}</span>
-    </button>
+      <button
+        type="button"
+        onClick={onClick}
+        className="flex flex-1 items-center gap-2 px-2 py-1 text-left text-xs text-[hsl(var(--foreground))]"
+      >
+        <span className="text-[hsl(var(--primary))]">{getFileIcon(file.fileName)}</span>
+        <span className="truncate">{getDisplayNameWithExt(file.fileName)}</span>
+      </button>
+      {quoteButton ? <div className="shrink-0">{quoteButton}</div> : null}
+    </div>
   )
 }
 
 function PairGroup({
   pair,
   onFileClick,
+  renderQuoteButton,
 }: {
   pair: FigurePair
   onFileClick: (file: FileItem) => void
+  /** 每个文件末尾挂一个引用按钮（R4.4）；由父组件根据 stepNumber/cardTitle 构造 */
+  renderQuoteButton: (file: FileItem) => ReactNode
 }) {
   const [open, setOpen] = useState(false)
   const suffix = pair.index > 0 ? ` ${pair.index}` : ""
@@ -94,9 +106,19 @@ function PairGroup({
         <span className="truncate">{groupLabel}</span>
       </CollapsibleTrigger>
       <CollapsibleContent>
-        <FileButton file={pair.figure} onClick={() => onFileClick(pair.figure)} indent />
+        <FileButton
+          file={pair.figure}
+          onClick={() => onFileClick(pair.figure)}
+          indent
+          quoteButton={renderQuoteButton(pair.figure)}
+        />
         {pair.explanation && (
-          <FileButton file={pair.explanation} onClick={() => onFileClick(pair.explanation!)} indent />
+          <FileButton
+            file={pair.explanation}
+            onClick={() => onFileClick(pair.explanation!)}
+            indent
+            quoteButton={renderQuoteButton(pair.explanation)}
+          />
         )}
       </CollapsibleContent>
     </Collapsible>
@@ -128,14 +150,23 @@ export function StageCard({ step, stepIndex, sessionId }: StageCardProps) {
   }
 
   const hasKeyOutputs = pairs.length > 0 || standalone.length > 0
-  const keyOutputFiles = [
-    ...standalone,
-    ...pairs.flatMap((pair) => (pair.explanation ? [pair.figure, pair.explanation] : [pair.figure])),
-  ]
+
+  // ship-attack v2 PR6：每个文件共用一个 render 函数生成独立引用按钮；
+  // R4.4 / R4.5：每个文件旁独立按钮，点击即把文件路径/名作为 kind="file" 入选
+  const renderFileQuoteButton = (file: FileItem) => (
+    <FileQuoteButton
+      stepNumber={step.stepNumber}
+      stageId={step.stageId}
+      cardTitle={step.stepTitle}
+      filePath={file.path}
+      fileName={file.fileName}
+      hidden={step.status === "in_progress"}
+    />
+  )
 
   return (
     <div className="overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
-      {/* Header */}
+      {/* Header —— v2 PR6：R4.1 删除原卡片头整卡引用按钮 */}
       <div className="flex items-center gap-2 border-b border-[hsl(var(--border))] px-4 py-3">
         <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[hsl(var(--primary))] text-xs font-bold text-[hsl(var(--primary-foreground))]">
           {step.stepNumber}
@@ -143,12 +174,6 @@ export function StageCard({ step, stepIndex, sessionId }: StageCardProps) {
         <span className="flex-1 truncate text-sm font-medium text-[hsl(var(--foreground))]">
           {step.stepTitle}
         </span>
-        <QuoteButton
-          stepNumber={step.stepNumber}
-          cardTitle={step.stepTitle}
-          section="whole_card"
-          summaryFilePath={summaryFile?.path}
-        />
         <span
           className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${statusCfg.className}`}
         >
@@ -156,12 +181,23 @@ export function StageCard({ step, stepIndex, sessionId }: StageCardProps) {
         </span>
       </div>
 
-      {/* Explanation */}
+      {/* Explanation —— v2 PR6：R4.2 / R4.3 summary 旁挂"引用结论"按钮 */}
       <div className="border-b border-[hsl(var(--border))] px-4 py-3">
-        <h4 className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-[hsl(var(--muted-foreground))]">
-          <Layers size={12} />
-          阶段总结
-        </h4>
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <h4 className="flex items-center gap-1.5 text-xs font-semibold text-[hsl(var(--muted-foreground))]">
+            <Layers size={12} />
+            阶段总结
+          </h4>
+          {summaryFile && (
+          <ConclusionQuoteButton
+            stepNumber={step.stepNumber}
+            stageId={step.stageId}
+            cardTitle={step.stepTitle}
+            summaryFilePath={summaryFile.path}
+            hidden={step.status === "in_progress"}
+          />
+        )}
+        </div>
         {summaryFile ? (
           <ExplanationContent file={summaryFile} sessionId={sessionId} />
         ) : (
@@ -169,22 +205,12 @@ export function StageCard({ step, stepIndex, sessionId }: StageCardProps) {
         )}
       </div>
 
-      {/* File list */}
+      {/* File list —— v2 PR6：R4.4 / R4.5 每文件独立引用按钮，移除原区域级批量引用 */}
       <div className="px-4 py-3">
-        <div className="mb-2 flex items-center justify-between gap-2">
-          <h4 className="flex items-center gap-1.5 text-xs font-semibold text-[hsl(var(--muted-foreground))]">
-            <FileText size={12} />
-            关键输出
-          </h4>
-          {hasKeyOutputs && (
-            <QuoteButton
-              stepNumber={step.stepNumber}
-              cardTitle={step.stepTitle}
-              section="key_outputs"
-              files={keyOutputFiles}
-            />
-          )}
-        </div>
+        <h4 className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-[hsl(var(--muted-foreground))]">
+          <FileText size={12} />
+          关键输出
+        </h4>
         {!hasKeyOutputs ? (
           <span className="text-xs text-[hsl(var(--muted-foreground))]">暂无关键输出</span>
         ) : (
@@ -194,6 +220,7 @@ export function StageCard({ step, stepIndex, sessionId }: StageCardProps) {
                 key={file.path}
                 file={file}
                 onClick={() => handleFileClick(file)}
+                quoteButton={renderFileQuoteButton(file)}
               />
             ))}
             {pairs.map((pair) => (
@@ -201,6 +228,7 @@ export function StageCard({ step, stepIndex, sessionId }: StageCardProps) {
                 key={pair.figure.path}
                 pair={pair}
                 onFileClick={handleFileClick}
+                renderQuoteButton={renderFileQuoteButton}
               />
             ))}
           </div>

@@ -1,9 +1,10 @@
 import { MarkdownContent, apiFetchText } from "@agent/core"
 import { useQuery } from "@tanstack/react-query"
 import { ChevronRight, FileText } from "lucide-react"
+import type { ReactNode } from "react"
 import { useState } from "react"
 import { FilePreviewDialog } from "../center/FilePreviewDialog"
-import { QuoteButton } from "../quote/QuoteButton"
+import { ConclusionQuoteButton, FileQuoteButton } from "../quote/QuoteButton"
 import {
   type FigurePair,
   getDisplayNameWithExt,
@@ -46,38 +47,53 @@ function ExplanationContent({ file, sessionId }: { file: FileItem; sessionId: st
   )
 }
 
-function FileChip({ file, onClick }: { file: FileItem; onClick: () => void }) {
+function FileChip({
+  file,
+  onClick,
+  quoteButton,
+}: {
+  file: FileItem
+  onClick: () => void
+  /** v2 PR6：R4.4 要求每个文件旁独立引用按钮 */
+  quoteButton?: ReactNode
+}) {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="inline-flex items-center gap-1.5 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-1 text-[11px] text-[hsl(var(--foreground))] transition-colors hover:border-[hsl(var(--ring)/0.5)] hover:bg-[hsl(var(--accent))]"
-    >
-      <span className="text-[hsl(var(--primary))]">{getFileIcon(file.fileName)}</span>
-      <span className="max-w-[12rem] truncate">{getDisplayNameWithExt(file.fileName)}</span>
-    </button>
+    <span className="inline-flex items-center gap-1 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--background))] pr-1 transition-colors hover:border-[hsl(var(--ring)/0.5)]">
+      <button
+        type="button"
+        onClick={onClick}
+        className="inline-flex items-center gap-1.5 px-3 py-1 text-[11px] text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))]"
+      >
+        <span className="text-[hsl(var(--primary))]">{getFileIcon(file.fileName)}</span>
+        <span className="max-w-[12rem] truncate">{getDisplayNameWithExt(file.fileName)}</span>
+      </button>
+      {quoteButton}
+    </span>
   )
 }
 
 function PairChip({
   pair,
   onClick,
+  quoteButton,
 }: {
   pair: FigurePair
   onClick: () => void
+  quoteButton?: ReactNode
 }) {
   const suffix = pair.index > 0 ? ` ${pair.index}` : ""
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="inline-flex items-center gap-1.5 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.35)] px-3 py-1 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))]"
-    >
-      <ChevronRight size={11} />
-      <span className="max-w-[14rem] truncate">
-        分析图 + 战术分析{suffix}
-      </span>
-    </button>
+    <span className="inline-flex items-center gap-1 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.35)] pr-1">
+      <button
+        type="button"
+        onClick={onClick}
+        className="inline-flex items-center gap-1.5 px-3 py-1 text-[11px] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))]"
+      >
+        <ChevronRight size={11} />
+        <span className="max-w-[14rem] truncate">分析图 + 战术分析{suffix}</span>
+      </button>
+      {quoteButton}
+    </span>
   )
 }
 
@@ -103,22 +119,22 @@ export function FullscreenStageCard({ step, stepIndex, sessionId }: Props) {
   }
 
   const hasKeyOutputs = pairs.length > 0 || standalone.length > 0
-  const keyOutputFiles = [
-    ...standalone,
-    ...pairs.flatMap((pair) => (pair.explanation ? [pair.figure, pair.explanation] : [pair.figure])),
-  ]
 
   return (
     <div className="flex flex-col gap-3">
       <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-4">
+        {/* v2 PR6：R4.2 / R4.3 摘要区"引用结论"按钮；只有当存在 summary 时显示 */}
         <div className="mb-2 flex items-center justify-between gap-2">
           <span className="text-xs font-semibold text-[hsl(var(--foreground))]">阶段总结</span>
-          <QuoteButton
+          {summaryFile && (
+          <ConclusionQuoteButton
             stepNumber={step.stepNumber}
+            stageId={step.stageId}
             cardTitle={step.stepTitle}
-            section="whole_card"
-            summaryFilePath={summaryFile?.path}
+            summaryFilePath={summaryFile.path}
+            hidden={step.status === "in_progress"}
           />
+        )}
         </div>
         {summaryFile ? (
           <ExplanationContent file={summaryFile} sessionId={sessionId} />
@@ -127,33 +143,48 @@ export function FullscreenStageCard({ step, stepIndex, sessionId }: Props) {
         )}
       </div>
 
+      {/* v2 PR6：R4.4 / R4.5 每个文件独立引用按钮，移除原区域级批量引用 */}
       <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-4">
-        <div className="mb-2 flex items-center justify-between gap-2">
-          <span className="flex items-center gap-1.5 text-xs font-semibold text-[hsl(var(--foreground))]">
-            <FileText size={12} />
-            关键输出
-          </span>
-          {hasKeyOutputs && (
-            <QuoteButton
-              stepNumber={step.stepNumber}
-              cardTitle={step.stepTitle}
-              section="key_outputs"
-              files={keyOutputFiles}
-            />
-          )}
-        </div>
+        <span className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-[hsl(var(--foreground))]">
+          <FileText size={12} />
+          关键输出
+        </span>
         {!hasKeyOutputs ? (
           <span className="text-xs text-[hsl(var(--muted-foreground))]">暂无关键输出</span>
         ) : (
           <div className="flex flex-wrap gap-2">
             {standalone.map((file) => (
-              <FileChip key={file.path} file={file} onClick={() => handleFileClick(file)} />
+              <FileChip
+                key={file.path}
+                file={file}
+                onClick={() => handleFileClick(file)}
+                quoteButton={
+                  <FileQuoteButton
+                    stepNumber={step.stepNumber}
+                    stageId={step.stageId}
+                    cardTitle={step.stepTitle}
+                    filePath={file.path}
+                    fileName={file.fileName}
+                    hidden={step.status === "in_progress"}
+                  />
+                }
+              />
             ))}
             {pairs.map((pair) => (
               <PairChip
                 key={pair.figure.path}
                 pair={pair}
                 onClick={() => handleFileClick(pair.figure)}
+                quoteButton={
+                  <FileQuoteButton
+                    stepNumber={step.stepNumber}
+                    stageId={step.stageId}
+                    cardTitle={step.stepTitle}
+                    filePath={pair.figure.path}
+                    fileName={pair.figure.fileName}
+                    hidden={step.status === "in_progress"}
+                  />
+                }
               />
             ))}
           </div>

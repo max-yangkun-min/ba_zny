@@ -31,6 +31,12 @@ interface SessionState {
   deleteSession: (id: string) => Promise<void>
   updateSessionStatus: (sessionId: string, status: SessionStatus) => void
   updateSessionIntent: (sessionId: string, intent: string) => void
+  /**
+   * ship-attack v2：通用增量更新 session 字段。用于 session:updated 等事件
+   * 广播"后端刚改了 session 元数据（intent / bound_skill_id / ...）"时，
+   * 前端原地 patch sessions 缓存，而不需要重新拉整个列表。
+   */
+  patchSession: (sessionId: string, patch: Partial<SessionInfo>) => void
   setRewindDraft: (sessionId: string, text: string | null) => void
   setMode: (sessionId: string, mode: SessionMode) => void
   togglePlanningMode: (sessionId: string) => void
@@ -401,6 +407,14 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   updateSessionIntent: (sessionId, intent) => {
     set((state) => ({
       sessions: state.sessions.map((s) => (s.id === sessionId ? { ...s, intent } : s)),
+    }))
+  },
+
+  patchSession: (sessionId, patch) => {
+    set((state) => ({
+      sessions: state.sessions.map((s) =>
+        s.id === sessionId ? { ...s, ...patch } : s,
+      ),
     }))
   },
 

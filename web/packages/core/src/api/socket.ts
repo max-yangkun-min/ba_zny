@@ -426,6 +426,29 @@ class AgentSocket {
       }
     })
 
+    // ship-attack v2：首次触发 skill 自动绑定后后端广播；前端原地 patch
+    // sessions 缓存里的 intent / bound_skill_id，避免成果表改名需要刷新才能看到。
+    s.on(
+      "session:updated",
+      (data: {
+        session_id?: string
+        intent?: string
+        bound_skill_id?: string | null
+      }) => {
+        const sessionId = this._resolveSessionId(data)
+        if (!sessionId) return
+        const patch: {
+          intent?: string
+          bound_skill_id?: string | null
+        } = {}
+        if (typeof data.intent === "string") patch.intent = data.intent
+        if ("bound_skill_id" in data) patch.bound_skill_id = data.bound_skill_id
+        if (Object.keys(patch).length > 0) {
+          useSessionStore.getState().patchSession(sessionId, patch)
+        }
+      },
+    )
+
     s.on("session:rewind", (data: { checkpoint_id: string }) => {
       if (!this.subscribedSession) return
       const sessionId = this.subscribedSession

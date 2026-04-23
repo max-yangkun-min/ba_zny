@@ -74,6 +74,9 @@ def _session_to_dict(
         "shared": session.shared,
         # v2：列表视图里轻量字段就够了，snapshot 只在 session detail 里附加
         "primary_skill_id": getattr(session, "primary_skill_id", None),
+        # ship-attack v2：用户手动新建 session 首次触发 skill 时写入（见
+        # engine.set_bound_skill）。历史 session / 非 ship-attack session 为 null。
+        "bound_skill_id": getattr(session, "bound_skill_id", None),
     }
     if viewer_user_id is not None:
         d["viewer_role"] = "owner" if is_owner else "viewer"

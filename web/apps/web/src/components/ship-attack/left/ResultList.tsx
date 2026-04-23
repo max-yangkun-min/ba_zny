@@ -1,13 +1,35 @@
-import { useSessionStore } from "@agent/core"
+import { type SessionInfo, useSessionStore } from "@agent/core"
 import { MessageSquare } from "lucide-react"
+import { useMemo } from "react"
 import { ResultListItem } from "./ResultListItem"
+
+/**
+ * ship-attack v2 PR7：只展示 ship-attack 相关 session，不再按 `?skill=xxx`
+ * 参数过滤。
+ *
+ * 过滤规则（覆盖 v1→v2 过渡）：
+ * - `template_id === "ship_attack"`：v2 新建的 session（PR7 流程写入）
+ * - `primary_skill_id != null`：v1 已绑定 skill 的老 session（历史兼容）
+ *
+ * 两类合并后按创建时间倒序显示，与全局 sessions 数组一致。
+ */
+function isShipAttackSession(session: SessionInfo): boolean {
+  if (session.template_id === "ship_attack") return true
+  if (session.primary_skill_id != null && session.primary_skill_id !== "") return true
+  return false
+}
 
 export function ResultList() {
   const sessions = useSessionStore((s) => s.sessions)
   const activeSessionId = useSessionStore((s) => s.activeSessionId)
   const setActiveSession = useSessionStore((s) => s.setActiveSession)
 
-  if (sessions.length === 0) {
+  const shipAttackSessions = useMemo(
+    () => sessions.filter(isShipAttackSession),
+    [sessions],
+  )
+
+  if (shipAttackSessions.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center py-8 text-muted-foreground">
         <MessageSquare className="w-8 h-8 mb-2 opacity-50" />
@@ -19,7 +41,7 @@ export function ResultList() {
 
   return (
     <>
-      {sessions.map((s) => (
+      {shipAttackSessions.map((s) => (
         <ResultListItem
           key={s.id}
           session={s}

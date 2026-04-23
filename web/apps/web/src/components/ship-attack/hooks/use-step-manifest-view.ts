@@ -5,15 +5,15 @@ import type { StepInfo } from "../types"
 import type { StepFilesMap } from "./use-output-files"
 
 /**
- * 把主 skill 快照（v2 PrimarySkillSnapshot）声明的"完整步骤骨架"和运行态
- * 推导的 StepInfo 合成一份完整列表。
+ * 把主 skill 快照声明的"步骤清单"和运行态（Task 数组 + 产物文件）合成
+ * 可渲染的 StepInfo 列表。
  *
- * 设计意图（详见 design-v2.md §5.2）：
- * - 无快照或 stages 空：直接返回 runtime 推导结果（例如 session 未绑定主
- *   skill 的兜底；实际上此时 ship-attack 页面会在 ShipAttackShell 层已经
- *   因 unsupported 而不渲染三栏，这里仍兼容做个防御）
- * - 有快照：以 stages.steps[].n 为骨架，未运行 step 显示 pending + label；
- *   已运行 step 优先用 runtime 的 title，runtime title 为空时回退到 label
+ * 合成策略：
+ * - 无快照或 stages 空：直接返回 runtime 推导结果（兜底；ShipAttackShell
+ *   在此之前通常已因 unsupported 不渲染三栏）
+ * - 有快照：以 stages.steps[].n 为骨架；runtime 已出现的 step 用 runtime 状态
+ *   覆盖，未出现的 step 仍保留为 pending 占位，标题用 stage 里的 label
+ * - 顺序：按 step.n 升序（沿用 frontmatter 声明的顺序）
  */
 export function useStepManifestView(
   snapshot: PrimarySkillSnapshot | undefined,
@@ -29,7 +29,7 @@ export function useStepManifestView(
     }
 
     const manifest = stages
-      .flatMap((stage) => stage.steps)
+      .flatMap((stage) => stage.steps.map((step) => ({ ...step, stageId: stage.id })))
       .sort((a, b) => a.n - b.n)
     if (manifest.length === 0) {
       return runtimeSteps
@@ -37,16 +37,18 @@ export function useStepManifestView(
 
     const runtimeByNumber = new Map(runtimeSteps.map((s) => [s.stepNumber, s]))
 
-    return manifest.map(({ n, label }) => {
+    return manifest.map(({ n, label, stageId }) => {
       const existing = runtimeByNumber.get(n)
       if (existing) {
         return {
           ...existing,
+          stageId: existing.stageId ?? stageId,
           stepTitle: existing.stepTitle?.trim() ? existing.stepTitle : label,
         }
       }
       return {
         stepNumber: n,
+        stageId,
         stepTitle: label,
         status: "pending" as const,
         files: [],
