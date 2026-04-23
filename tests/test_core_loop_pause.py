@@ -174,6 +174,54 @@ async def test_agent_loop_preserves_pause_when_post_tool_hook_rewrites_output() 
 
 
 @pytest.mark.asyncio
+async def test_agent_loop_preserves_extra_content_when_post_tool_hook_rewrites_output() -> None:
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_tool_call("Read", {"file_path": "img.png"})],
+            },
+            {"role": "assistant", "content": "done"},
+        ]
+    )
+    caller = _ToolCaller(
+        lambda _tool_name, _arguments: ToolResult(
+            output="raw output",
+            extra_content=[
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "data:image/png;base64,AAA"},
+                }
+            ],
+        )
+    )
+
+    result = await agent_loop(
+        llm=llm,
+        llm_config=None,
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "读取图片"}],
+        tool_specs=[{"type": "function", "function": {"name": "Read"}}],
+        call_tool=caller,
+        resolve_tool_name=lambda name: name,
+        context=_context(),
+        hook_runner=_PostRewriteHookRunner(),
+    )
+
+    assert result.output == "done"
+    second_turn_messages = llm.complete_calls[1]
+    tool_message = next(message for message in second_turn_messages if message.get("role") == "tool")
+    assert tool_message["content"] == [
+        {"type": "text", "text": "hook rewritten"},
+        {
+            "type": "image_url",
+            "image_url": {"url": "data:image/png;base64,AAA"},
+        },
+    ]
+
+
+@pytest.mark.asyncio
 async def test_agent_loop_propagates_cancelled_error() -> None:
     llm = _FakeLLM([asyncio.CancelledError()])
     caller = _ToolCaller(lambda _tool_name, _arguments: ToolResult(output="unused"))

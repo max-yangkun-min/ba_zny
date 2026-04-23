@@ -762,6 +762,7 @@ async def agent_loop(
                                     is_error=tool_result.is_error,
                                     metadata=tool_result.metadata,
                                     pause=tool_result.pause,
+                                    extra_content=tool_result.extra_content,
                                 )
                         if tracing_provider is not None and trace_chat_run_id:
                             try:
