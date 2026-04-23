@@ -211,6 +211,27 @@ def _tracker_conversation(*messages: str) -> list[dict[str, str]]:
     return conversation
 
 
+def test_clip_tool_content_strips_multimodal_image_payloads() -> None:
+    messages = [
+        {
+            "role": "tool",
+            "tool_call_id": "call-1",
+            "content": [
+                {"type": "text", "text": "图片已读取"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}},
+                {"type": "image", "source": {"type": "base64", "data": "BBB"}},
+            ],
+        }
+    ]
+
+    clipped = PlanProgressTracker._clip_tool_content(messages, max_content_len=100)
+
+    assert isinstance(clipped[0]["content"], str)
+    assert "图片已读取" in clipped[0]["content"]
+    assert "[omitted 2 image part(s)]" in clipped[0]["content"]
+    assert "data:image/png;base64" not in clipped[0]["content"]
+
+
 async def _wait_until(predicate, *, timeout: float = 1.0) -> None:
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
