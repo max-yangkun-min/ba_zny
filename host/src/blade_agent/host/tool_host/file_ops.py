@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,7 @@ from ._artifact_helpers import (
     infer_content_type,
     is_binary_artifact,
     normalize_artifact_path,
+    render_pdf_pages_as_data_urls,
     resize_image,
 )
 from ._document_readers import detect_document_kind, read_document
@@ -42,6 +44,7 @@ logger = logging.getLogger(__name__)
 _READ_DEFAULT_LIMIT = 2000
 _IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"})
 _IMAGE_MAX_BYTES = 10 * 1024 * 1024
+_PDF_PAGE_HEADER_PATTERN = re.compile(r"^---\s*Page\s+\d+\s*/\s*\d+\s*---$", re.IGNORECASE)
 
 
 def _json_error(message: str) -> ToolResult:
@@ -96,6 +99,17 @@ def _log_document_read_strategy(document_path: Path, metadata: dict[str, Any]) -
         parser,
         document_kind,
     )
+
+
+def _pdf_text_effectively_empty(content: str) -> bool:
+    normalized = content.strip()
+    if not normalized:
+        return True
+    if normalized == "(No text extracted from PDF)":
+        return True
+    lines = [line.strip() for line in normalized.splitlines() if line.strip()]
+    meaningful_lines = [line for line in lines if not _PDF_PAGE_HEADER_PATTERN.match(line)]
+    return len(meaningful_lines) == 0
 
 
 class FileToolProvider:
@@ -338,6 +352,45 @@ class FileToolProvider:
                     return _json_error(
                         scrub_host_path(str(exc), context.cwd, self._sandbox_enabled)
                     )
+                if (
+                    self._tool_result_image_mode != "disabled"
+                    and str(metadata.get("document_kind")) == "pdf"
+                    and _pdf_text_effectively_empty(content)
+                ):
+                    try:
+                        urls, total_pages = render_pdf_pages_as_data_urls(document_path, pages=pages)
+                    except Exception as exc:
+                        return _json_error(
+                            scrub_host_path(str(exc), context.cwd, self._sandbox_enabled)
+                        )
+                    if urls:
+                        result = ToolResult(
+                            output=(
+                                f"已读取 PDF 图片页面: "
+                                f"{document_display_resolved.as_display(sandbox=self._sandbox_enabled)} "
+                                f"(共 {total_pages} 页，本次返回 {len(urls)} 页图像预览)"
+                            ),
+                            extra_content=[
+                                {"type": "image_url", "image_url": {"url": url}}
+                                for url in urls
+                            ],
+                            metadata={
+                                "total_pages": total_pages,
+                                "preview_pages": len(urls),
+                            },
+                        )
+                        _log_document_read_strategy(document_path, metadata)
+                        result.metadata = {
+                            **(result.metadata or {}),
+                            **metadata,
+                            "path": document_display_resolved.as_display(
+                                sandbox=self._sandbox_enabled
+                            ),
+                            "readonly": True,
+                        }
+                        if document_path != resolved_host_path:
+                            return prepend_read_fallback_notice(result, file_path, document_path)
+                        return result
                 document_lines = content.splitlines()
                 total_document_lines = len(document_lines)
                 document_lines = document_lines[start:]
@@ -417,6 +470,50 @@ class FileToolProvider:
                         return _json_error(
                             scrub_host_path(str(fallback_exc), context.cwd, self._sandbox_enabled)
                         )
+                    if (
+                        self._tool_result_image_mode != "disabled"
+                        and str(metadata.get("document_kind")) == "pdf"
+                        and _pdf_text_effectively_empty(content)
+                    ):
+                        try:
+                            urls, total_pages = render_pdf_pages_as_data_urls(
+                                fallback_path,
+                                pages=pages,
+                            )
+                        except Exception as fallback_exc:
+                            return _json_error(
+                                scrub_host_path(str(fallback_exc), context.cwd, self._sandbox_enabled)
+                            )
+                        if urls:
+                            document_result = ToolResult(
+                                output=(
+                                    f"已读取 PDF 图片页面: "
+                                    f"{fallback_resolved.as_display(sandbox=self._sandbox_enabled)} "
+                                    f"(共 {total_pages} 页，本次返回 {len(urls)} 页图像预览)"
+                                ),
+                                extra_content=[
+                                    {"type": "image_url", "image_url": {"url": url}}
+                                    for url in urls
+                                ],
+                                metadata={
+                                    "total_pages": total_pages,
+                                    "preview_pages": len(urls),
+                                },
+                            )
+                            _log_document_read_strategy(fallback_path, metadata)
+                            document_result.metadata = {
+                                **(document_result.metadata or {}),
+                                **metadata,
+                                "path": fallback_resolved.as_display(
+                                    sandbox=self._sandbox_enabled
+                                ),
+                                "readonly": True,
+                            }
+                            return prepend_read_fallback_notice(
+                                document_result,
+                                file_path,
+                                fallback_path,
+                            )
                     document_lines = content.splitlines()
                     sliced = "\n".join(document_lines[start:start + limit])
                     document_result = _format_read_output(

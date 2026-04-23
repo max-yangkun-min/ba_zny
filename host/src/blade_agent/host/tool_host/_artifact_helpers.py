@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import io
 import mimetypes
 import os
@@ -12,6 +13,7 @@ _EXCEL_EXTENSIONS = frozenset({".xlsx", ".xls", ".xlsm", ".xlsb"})
 _DOC_EXTENSIONS = frozenset({".docx", ".doc"})
 _BINARY_ARTIFACT_EXTENSIONS = _EXCEL_EXTENSIONS | _DOC_EXTENSIONS | frozenset({".pdf"})
 _IMAGE_MAX_DIMENSION = 1280
+_PDF_IMAGE_PREVIEW_MAX_PAGES = 6
 
 
 def resize_image(
@@ -87,3 +89,65 @@ def normalize_artifact_path(file_path: Path, cwd: str) -> str:
         return str(resolved.relative_to(workspace_root))
     except ValueError:
         return str(resolved)
+
+
+def _parse_pdf_page_indices(pages: str | None, *, total_pages: int) -> list[int]:
+    if total_pages <= 0:
+        return []
+    if not pages:
+        return list(range(total_pages))
+
+    indices: list[int] = []
+    for part in pages.split(","):
+        token = part.strip()
+        if not token:
+            continue
+        if "-" in token:
+            start_s, end_s = token.split("-", 1)
+            start = int(start_s.strip())
+            end = int(end_s.strip())
+            if start <= 0 or end < start:
+                raise ValueError("PDF 页码范围无效。")
+            indices.extend(range(start - 1, end))
+        else:
+            page = int(token)
+            if page <= 0:
+                raise ValueError("PDF 页码必须从 1 开始。")
+            indices.append(page - 1)
+
+    deduped = sorted({index for index in indices if 0 <= index < total_pages})
+    if not deduped:
+        raise ValueError("指定的 PDF 页码超出范围。")
+    return deduped
+
+
+def render_pdf_pages_as_data_urls(
+    file_path: Path,
+    *,
+    pages: str | None,
+) -> tuple[list[str], int]:
+    try:
+        import pymupdf
+    except ImportError as exc:  # pragma: no cover
+        raise RuntimeError("读取 PDF 图片预览需要 pymupdf，请安装 blade-agent-core[pdf]。") from exc
+
+    try:
+        doc = pymupdf.open(str(file_path))
+    except Exception as exc:
+        raise ValueError(f"无法打开 PDF 文件: {exc}") from exc
+
+    try:
+        total_pages = len(doc)
+        page_indices = _parse_pdf_page_indices(pages, total_pages=total_pages)
+        page_indices = page_indices[:_PDF_IMAGE_PREVIEW_MAX_PAGES]
+        urls: list[str] = []
+        for index in page_indices:
+            page = doc[index]
+            pix = page.get_pixmap(alpha=False)
+            png_bytes = pix.tobytes("png")
+            resized_bytes, mime_type, _, _ = resize_image(png_bytes, f"{file_path.name}.png")
+            encoded = base64.b64encode(resized_bytes).decode("ascii")
+            urls.append(f"data:{mime_type};base64,{encoded}")
+        return urls, total_pages
+    finally:
+        doc.close()
