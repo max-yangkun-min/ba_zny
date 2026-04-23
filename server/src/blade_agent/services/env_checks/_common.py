@@ -39,6 +39,9 @@ TINY_RED_PNG_B64 = (
     "MOGVHbHSAEEsAROxCnMTAAAAAElFTkSuQmCC"
 )
 
+VISION_CHECK_MAX_TOKENS = 80
+VISION_CHECK_RETRY_MAX_TOKENS = 256
+
 
 def build_chat_url(cfg: EngineConfig) -> str:
     return f"{cfg.base_url.rstrip('/')}/chat/completions"
@@ -115,6 +118,29 @@ def validate_stream_tool_calls(lines: list[str]) -> list[dict]:
 def check_vision_understanding(content: str) -> bool:
     """检查模型回复是否包含 'red'，说明真正理解了图片内容。"""
     return "red" in content.lower()
+
+
+def extract_message_content(data: dict) -> str:
+    """从 Chat Completions 响应中提取首条消息文本内容。"""
+    message = (data.get("choices") or [{}])[0].get("message", {})
+    content = message.get("content", "")
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts: list[str] = []
+        for part in content:
+            if isinstance(part, dict):
+                text = part.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+        return "\n".join(parts).strip()
+    return ""
+
+
+def extract_finish_reason(data: dict) -> str:
+    """提取首条 choice 的 finish_reason。"""
+    reason = (data.get("choices") or [{}])[0].get("finish_reason", "")
+    return reason if isinstance(reason, str) else ""
 
 
 def ssl_verify() -> bool:

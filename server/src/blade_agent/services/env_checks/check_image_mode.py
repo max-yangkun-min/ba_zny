@@ -16,19 +16,32 @@ from ._common import (
     build_auth_headers,
     build_chat_url,
     check_vision_understanding,
+    extract_finish_reason,
+    extract_message_content,
     new_client,
+    VISION_CHECK_MAX_TOKENS,
+    VISION_CHECK_RETRY_MAX_TOKENS,
 )
 
 
 class _ProbeResult:
     """单个图片模式的探测结果。"""
 
-    __slots__ = ("accepted", "understood", "response")
+    __slots__ = ("accepted", "understood", "response", "finish_reason", "used_retry_on_length")
 
-    def __init__(self, accepted: bool, understood: bool, response: str):
+    def __init__(
+        self,
+        accepted: bool,
+        understood: bool,
+        response: str,
+        finish_reason: str = "",
+        used_retry_on_length: bool = False,
+    ):
         self.accepted = accepted
         self.understood = understood
         self.response = response
+        self.finish_reason = finish_reason
+        self.used_retry_on_length = used_retry_on_length
 
 
 def _build_messages(mode: str) -> list[dict]:
@@ -90,25 +103,48 @@ def _build_messages(mode: str) -> list[dict]:
 
 async def _probe(cfg: EngineConfig, mode: str) -> _ProbeResult:
     """尝试用指定模式发送请求，返回详细探测结果。"""
-    payload = {
-        "model": cfg.model,
-        "messages": _build_messages(mode),
-        "tools": SIMPLE_TOOL,
-        "max_tokens": 20,
-        "temperature": 0,
-    }
+    def _payload(max_tokens: int) -> dict[str, object]:
+        return {
+            "model": cfg.model,
+            "messages": _build_messages(mode),
+            "tools": SIMPLE_TOOL,
+            "max_tokens": max_tokens,
+            "temperature": 0,
+        }
+
     try:
+        used_retry = False
         async with new_client() as client:
             resp = await client.post(
                 build_chat_url(cfg),
-                json=payload,
+                json=_payload(VISION_CHECK_MAX_TOKENS),
                 headers=build_auth_headers(cfg),
             )
             resp.raise_for_status()
             data = resp.json()
-        content = (data.get("choices") or [{}])[0].get("message", {}).get("content", "")
+            content = extract_message_content(data)
+            finish_reason = extract_finish_reason(data)
+            understood = check_vision_understanding(content) if content else False
+            if finish_reason == "length" and (not content or not understood):
+                used_retry = True
+                retry_resp = await client.post(
+                    build_chat_url(cfg),
+                    json=_payload(VISION_CHECK_RETRY_MAX_TOKENS),
+                    headers=build_auth_headers(cfg),
+                )
+                retry_resp.raise_for_status()
+                data = retry_resp.json()
+                content = extract_message_content(data)
+                finish_reason = extract_finish_reason(data)
+
         understood = check_vision_understanding(content) if content else False
-        return _ProbeResult(accepted=True, understood=understood, response=content.strip())
+        return _ProbeResult(
+            accepted=True,
+            understood=understood,
+            response=content.strip(),
+            finish_reason=finish_reason,
+            used_retry_on_length=used_retry,
+        )
     except Exception:
         return _ProbeResult(accepted=False, understood=False, response="")
 
@@ -145,6 +181,8 @@ async def run(cfg: EngineConfig) -> CheckResult:
             "accepted": results[m].accepted,
             "understood": results[m].understood,
             "response": results[m].response,
+            "finish_reason": results[m].finish_reason,
+            "used_retry_on_length": results[m].used_retry_on_length,
         }
         for m in modes_to_test
     }
