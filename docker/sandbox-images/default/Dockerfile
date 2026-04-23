@@ -72,7 +72,7 @@ RUN apt-get update && \
         zip \
         p7zip-full \
         xz-utils \
-        unrar \
+        unar \
         rsync \
         openssh-client \
         netcat-openbsd \
@@ -89,7 +89,6 @@ RUN apt-get update && \
         gnupg \
         lsb-release \
         apt-utils \
-        software-properties-common \
     && rm -rf /var/lib/apt/lists/*
 
 # 构建期依赖和更容易调整的语言运行时单独成层，避免频繁打掉前面的基础层缓存。
