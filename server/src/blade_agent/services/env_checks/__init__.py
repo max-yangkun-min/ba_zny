@@ -9,6 +9,7 @@ from blade_agent.host.vibe_coding import VibeCodingSettings
 
 from ._common import CheckResult
 from . import (
+    check_context_window,
     check_image_mode,
     check_local_registry,
     check_model_api,
@@ -28,12 +29,23 @@ CHECK_SPECS: list[tuple[str, str, list[str]]] = [
     ("tool_call_stream", "模型:支持流式工具调用", ["BASE_URL", "API_KEY", "MODEL_ID"]),
     ("vision", "模型:支持多模态", ["BASE_URL", "MODEL_ID", "SUPPORTS_VISION"]),
     ("image_mode", "模型:支持工具结果包含多模态", ["TOOL_RESULT_IMAGE_MODE", "SUPPORTS_VISION"]),
+    ("context_window", "模型:最大上下文长度(手动检测)", ["BASE_URL", "API_KEY", "MODEL_ID", "CONTEXT_WINDOW"]),
     ("sandbox_image", "沙盒:镜像检查", ["SANDBOX_ENABLED", "SANDBOX_IMAGE"]),
     ("local_registry", "沙盒:宿主机源可用性", ["SANDBOX_LOCAL_REGISTRY"]),
     ("sandbox_registries", "沙盒:自定义依赖源检查", ["SANDBOX_PIP_INDEX_URL", "SANDBOX_NPM_CONFIG_REGISTRY"]),
 ]
 
-CHECK_ORDER = [cid for cid, _, _ in CHECK_SPECS]
+# 默认批量环境检查顺序（手动项不放入此列表）
+CHECK_ORDER = [
+    "model_api",
+    "tool_call",
+    "tool_call_stream",
+    "vision",
+    "image_mode",
+    "sandbox_image",
+    "local_registry",
+    "sandbox_registries",
+]
 
 CheckRunner = Callable[[EngineConfig, VibeCodingSettings], Awaitable[CheckResult]]
 
@@ -46,6 +58,7 @@ def make_runners() -> dict[str, CheckRunner]:
         "tool_call_stream": lambda c, _v: check_tool_call_stream.run(c),
         "vision": lambda c, _v: check_vision.run(c),
         "image_mode": lambda c, _v: check_image_mode.run(c),
+        "context_window": lambda c, _v: check_context_window.run(c),
         "sandbox_image": lambda c, _v: check_sandbox_image.run(c),
         "local_registry": lambda c, _v: check_local_registry.run(c),
         "sandbox_registries": lambda _c, v: check_sandbox_registries.run(v),
