@@ -94,7 +94,23 @@ def _prepare_messages_for_request(
         prepared = _strip_images(prepared)
 
     result: list[dict[str, Any]] = []
+    pending_tool_images: list[dict[str, Any]] = []
+
+    def _flush_pending_tool_images() -> None:
+        if not pending_tool_images:
+            return
+        result.append({
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "以上工具返回了图片:"},
+                *pending_tool_images,
+            ],
+        })
+        pending_tool_images.clear()
+
     for message in prepared:
+        if pending_tool_images and message.get("role") != "tool":
+            _flush_pending_tool_images()
         converted = dict(message)
         if message.get("role") == "assistant" and compat.requires_reasoning_replay:
             reasoning = message.get("_reasoning") or message.get("reasoning")
@@ -141,13 +157,7 @@ def _prepare_messages_for_request(
                 converted["content"] = "\n".join(text_parts) or ""
                 result.append(converted)
                 if image_parts:
-                    result.append({
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": "以上工具返回了图片:"},
-                            *image_parts,
-                        ],
-                    })
+                    pending_tool_images.extend(image_parts)
                 continue
             else:
                 # 不支持图片或 disabled：降级为纯文本
@@ -157,6 +167,7 @@ def _prepare_messages_for_request(
                 ]
                 converted["content"] = "\n".join(text_parts) or ""
         result.append(converted)
+    _flush_pending_tool_images()
     return result
 
 
