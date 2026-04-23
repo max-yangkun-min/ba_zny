@@ -22,6 +22,40 @@ const EXT_TO_LANG: Record<string, string> = {
   ".zsh": "bash",
 }
 
+/**
+ * 从工具结果中提取纯文本。如果 result 是多模态 list 则提取 text parts；
+ * 如果是 string 则原样返回。
+ */
+export function getResultText(result: unknown): string | null {
+  if (typeof result === "string") return result
+  if (Array.isArray(result)) {
+    const texts = result
+      .filter(
+        (p): p is { type: "text"; text: string } =>
+          typeof p === "object" && p !== null && p.type === "text" && typeof p.text === "string",
+      )
+      .map((p) => p.text)
+    return texts.length > 0 ? texts.join("\n") : null
+  }
+  return result != null ? String(result) : null
+}
+
+/**
+ * 从工具结果中提取图片 URL 列表（data:image/... base64 或 http URL）。
+ */
+export function getResultImageUrls(result: unknown): string[] {
+  if (!Array.isArray(result)) return []
+  return result
+    .filter(
+      (p): p is { type: "image_url"; image_url: { url: string } } =>
+        typeof p === "object" &&
+        p !== null &&
+        p.type === "image_url" &&
+        typeof p.image_url?.url === "string",
+    )
+    .map((p) => p.image_url.url)
+}
+
 export function parseJsonValue(value?: string | null): unknown {
   if (!value) return null
   try {
@@ -58,9 +92,10 @@ export function getBooleanValue(
   return data?.[key] === true
 }
 
-export function extractErrorMessage(value?: string | null): string | null {
-  if (!value?.trim()) return null
-  const parsed = parseJsonValue(value)
+export function extractErrorMessage(value?: unknown): string | null {
+  const text = typeof value === "string" ? value : getResultText(value)
+  if (!text?.trim()) return null
+  const parsed = parseJsonValue(text)
   if (!isPlainObject(parsed)) return null
   return typeof parsed.error === "string" && parsed.error.trim() ? parsed.error.trim() : null
 }

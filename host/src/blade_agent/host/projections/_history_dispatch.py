@@ -194,10 +194,12 @@ def build_turns_from_history(
             projection = last_assistant_by_loop.get(str(entry.get("loop_name") or "root"))
             if projection is None:
                 continue
+            raw_content = data.get("content")
+            content = raw_content if isinstance(raw_content, list) else str(raw_content or "")
             builder._attach_tool_result_to_projection(
                 projection,
                 str(data.get("tool_call_id") or ""),
-                str(data.get("content") or ""),
+                content,
                 None,
             )
             continue
@@ -249,7 +251,8 @@ def build_turns_from_history(
             if projection is None:
                 continue
             tool_call_id = str(message.get("tool_call_id") or "")
-            result = str(message.get("content", ""))
+            raw_content = message.get("content")
+            result = raw_content if isinstance(raw_content, list) else str(raw_content or "")
             raw_dur = message.get("_duration_ms")
             tool_dur = int(raw_dur) if isinstance(raw_dur, (int, float)) and raw_dur >= 0 else None
             builder._attach_tool_result_to_projection(projection, tool_call_id, result, tool_dur)

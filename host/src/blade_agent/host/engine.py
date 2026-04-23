@@ -735,7 +735,11 @@ class Engine(ForkResumeMixin, EngineSkillMixin, EngineHelperMixin):
             )
         if isinstance(runtime, FileSystem):
             self._tool_registry.register(
-                FileToolProvider(runtime, sandbox_enabled=self._config.sandbox_enabled),
+                FileToolProvider(
+                    runtime,
+                    sandbox_enabled=self._config.sandbox_enabled,
+                    tool_result_image_mode=self._config.tool_result_image_mode,
+                ),
             )
         if isinstance(runtime, SkillRunner):
             sandbox_resolver = None

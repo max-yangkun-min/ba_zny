@@ -34,6 +34,7 @@ class OpenAICompat:
     supports_stream_usage: bool = True
     supports_image_input: bool = False
     allow_data_url: bool = True
+    tool_result_image_mode: str = "user_message"
     requires_reasoning_replay: bool = False
     replay_reasoning_mode: ReplayReasoningMode = "keep"
     normalize_tool_call_id: bool = False
@@ -99,6 +100,7 @@ def resolve_compat(
     backend: str = "",
     *,
     supports_vision_override: bool | None = None,
+    tool_result_image_mode: str = "user_message",
 ) -> OpenAICompat:
     model_lower = model.lower()
     api_base_lower = api_base.lower()
@@ -120,33 +122,10 @@ def resolve_compat(
         elif model_lower.startswith("minimax/"):
             compat = MINIMAX_M2_COMPAT
 
-    supports_image = (
-        supports_vision_override
-        if supports_vision_override is not None
-        else _supports_images(model_lower, compat)
-    )
+    supports_image = supports_vision_override if supports_vision_override is not None else True
     return replace(
         compat,
         supports_image_input=supports_image,
         allow_data_url=supports_image,
+        tool_result_image_mode=tool_result_image_mode,
     )
-
-
-def _supports_images(model_lower: str, compat: OpenAICompat) -> bool:
-    if model_lower.startswith("qwen/qwen3.5-"):
-        return True
-    if "glm-" in model_lower and model_lower.endswith("v"):
-        return True
-    if (
-        "-vl-" in model_lower
-        or "-vision" in model_lower
-        or model_lower.endswith("-vision")
-    ):
-        return True
-    if "qwen3-vl" in model_lower:
-        return True
-    if compat.family == "openrouter" and (
-        "-vl-" in model_lower or "vision" in model_lower or model_lower.endswith("v")
-    ):
-        return True
-    return False

@@ -5,6 +5,7 @@ import type { ToolRendererProps } from "./registry"
 import {
   extractErrorMessage,
   formatBytes,
+  getResultText,
   getStringValue,
   isPlainObject,
   parseJsonValue,
@@ -120,7 +121,8 @@ export function SearchRenderer({ toolCall }: ToolRendererProps) {
   const normalizedName = formatToolName(toolCall.name)
   const argsValue = parseJsonValue(toolCall.arguments)
   const args = isPlainObject(argsValue) ? argsValue : null
-  const errorMessage = extractErrorMessage(toolCall.result)
+  const resultStr = getResultText(toolCall.result)
+  const errorMessage = extractErrorMessage(resultStr)
 
   if (errorMessage) {
     return (
@@ -131,7 +133,7 @@ export function SearchRenderer({ toolCall }: ToolRendererProps) {
   }
 
   if (normalizedName === "Ls" || normalizedName === "Glob") {
-    const items = parseDirectoryItems(toolCall.result)
+    const items = parseDirectoryItems(resultStr)
     const path = getStringValue(args, "path")
 
     return (
@@ -170,7 +172,7 @@ export function SearchRenderer({ toolCall }: ToolRendererProps) {
   }
 
   if (normalizedName === "Grep") {
-    const { matches, searchPath } = parseGrepResult(toolCall.result)
+    const { matches, searchPath } = parseGrepResult(resultStr)
     const pattern = getStringValue(args, "pattern")
 
     return (
@@ -215,8 +217,8 @@ export function SearchRenderer({ toolCall }: ToolRendererProps) {
 
   const { results, summary } =
     normalizedName === "WebFetch"
-      ? parseWebFetchResult(toolCall.result)
-      : { results: parseWebResults(toolCall.result), summary: null }
+      ? parseWebFetchResult(resultStr)
+      : { results: parseWebResults(resultStr), summary: null }
   const query = getStringValue(args, "query")
 
   return (

@@ -94,7 +94,23 @@ def _prepare_messages_for_request(
         prepared = _strip_images(prepared)
 
     result: list[dict[str, Any]] = []
+    pending_tool_images: list[dict[str, Any]] = []
+
+    def _flush_pending_tool_images() -> None:
+        if not pending_tool_images:
+            return
+        result.append({
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "以上工具返回了图片:"},
+                *pending_tool_images,
+            ],
+        })
+        pending_tool_images.clear()
+
     for message in prepared:
+        if pending_tool_images and message.get("role") != "tool":
+            _flush_pending_tool_images()
         converted = dict(message)
         if message.get("role") == "assistant" and compat.requires_reasoning_replay:
             reasoning = message.get("_reasoning") or message.get("reasoning")
@@ -124,11 +140,34 @@ def _prepare_messages_for_request(
         converted.pop("_duration_ms", None)
         if converted.get("content") is None:
             converted["content"] = ""
-        if converted.get("role") == "tool" and not isinstance(
-            converted.get("content"), str
+        if converted.get("role") == "tool" and isinstance(
+            converted.get("content"), list
         ):
-            converted["content"] = str(converted.get("content", ""))
+            if compat.supports_image_input and compat.tool_result_image_mode == "inline":
+                pass  # 保留多模态 content list
+            elif compat.supports_image_input and compat.tool_result_image_mode == "user_message":
+                # 提取图片，tool message 只保留文本
+                image_parts = []
+                text_parts = []
+                for part in converted["content"]:
+                    if isinstance(part, dict) and part.get("type") in {"image_url", "image"}:
+                        image_parts.append(part)
+                    elif isinstance(part, dict) and part.get("type") == "text":
+                        text_parts.append(part.get("text", ""))
+                converted["content"] = "\n".join(text_parts) or ""
+                result.append(converted)
+                if image_parts:
+                    pending_tool_images.extend(image_parts)
+                continue
+            else:
+                # 不支持图片或 disabled：降级为纯文本
+                text_parts = [
+                    p.get("text", "") for p in converted["content"]
+                    if isinstance(p, dict) and p.get("type") == "text"
+                ]
+                converted["content"] = "\n".join(text_parts) or ""
         result.append(converted)
+    _flush_pending_tool_images()
     return result
 
 
@@ -255,6 +294,7 @@ class OpenAICompatLLMClient(LLMClientProtocol):
             profile.api_base,
             profile.backend,
             supports_vision_override=profile.supports_vision,
+            tool_result_image_mode=profile.tool_result_image_mode,
         )
         return _prepare_messages_for_request(messages, compat)
 
@@ -274,6 +314,7 @@ class OpenAICompatLLMClient(LLMClientProtocol):
             profile.api_base,
             profile.backend,
             supports_vision_override=profile.supports_vision,
+            tool_result_image_mode=profile.tool_result_image_mode,
         )
         prepared_messages = _prepare_messages_for_request(messages, compat)
         kwargs, request_options = _build_request_kwargs(

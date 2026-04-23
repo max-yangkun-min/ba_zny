@@ -3,6 +3,11 @@ import { parseAskUserQuestion } from "../chat/AskUserQuestionBlock"
 import { applyPlanStatusesById, parsePlanTreeResult, type PlanStatusMap } from "./parse-plan-tree"
 import type { PlanData, SkillInfo } from "./types"
 
+function resultAsString(result: unknown): string | null {
+  if (typeof result === "string") return result
+  return null
+}
+
 const PAUSE_TOOLS = new Set(["AskUserQuestion", "ExitPlanMode"])
 const READ_FILE_TOOLS = new Set(["Read"])
 const PLAN_WRITE_TOOLS = new Set(["Write"])
@@ -137,9 +142,9 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
     maybeParsePlanStatus(msg)
     if (!msg.tool_calls) continue
     for (const tc of msg.tool_calls) {
-      if ((tc.name === "search_skills" || tc.name === "SearchSkills") && tc.result) {
+      if ((tc.name === "search_skills" || tc.name === "SearchSkills") && resultAsString(tc.result)) {
         try {
-          const parsed = JSON.parse(tc.result)
+          const parsed = JSON.parse(resultAsString(tc.result)!)
           const results: Array<{
             skill_id?: string
             name?: string
@@ -162,10 +167,10 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
       }
       if (
         (tc.name === "get_skill_content" || tc.name === "GetSkillContent") &&
-        tc.result
+        resultAsString(tc.result)
       ) {
         try {
-          const data = JSON.parse(tc.result) as {
+          const data = JSON.parse(resultAsString(tc.result)!) as {
             skill_id?: string
             name?: string
             display_name?: string
@@ -192,8 +197,8 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
           selectedSet.add(skillId)
         } catch {}
       }
-      if (tc.name === "AskUserQuestion" && tc.result) {
-        const data = parseAskUserQuestion(tc.result)
+      if (tc.name === "AskUserQuestion" && resultAsString(tc.result)) {
+        const data = parseAskUserQuestion(resultAsString(tc.result))
         if (data) {
           askQuestions.push({ toolCallId: tc.id, data })
         }
@@ -252,9 +257,9 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
       if (PAUSE_TOOLS.has(tc.name) && tc.status === "done") {
         lastPauseTool = tc.name as PlanData["lastPauseTool"]
       }
-      if (tc.name === "ExitPlanMode" && tc.result) {
+      if (tc.name === "ExitPlanMode" && resultAsString(tc.result)) {
         try {
-          const data = JSON.parse(tc.result) as { plan?: unknown }
+          const data = JSON.parse(resultAsString(tc.result)!) as { plan?: unknown }
           setPlanContent(data.plan, 2)
         } catch {}
       }

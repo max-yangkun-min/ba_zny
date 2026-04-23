@@ -279,9 +279,13 @@ class ProjectionBuilder:
 
         if event_type == "tool:result:done":
             tool_call_id = str(payload.get("tool_call_id") or "")
-            raw_content = str(payload.get("content", ""))
-            content, _ = _extract_tool_ui_payload(raw_content)
-            content = _sanitize_tool_bridge_result_content(content)
+            raw_payload_content = payload.get("content", "")
+            if isinstance(raw_payload_content, list):
+                content: str | list = raw_payload_content
+            else:
+                text_content = str(raw_payload_content)
+                text_content, _ = _extract_tool_ui_payload(text_content)
+                content = _sanitize_tool_bridge_result_content(text_content)
             status = _tool_status_from_result(content)
             raw_duration = payload.get("duration_ms")
             tool_duration_ms = (
@@ -488,7 +492,7 @@ class ProjectionBuilder:
         self,
         projection: TurnProjection,
         tool_call_id: str,
-        result: str,
+        result: str | list,
         duration_ms: int | None = None,
     ) -> None:
         _attach_tool_result_to_projection(
@@ -518,7 +522,7 @@ class ProjectionBuilder:
         self,
         state: _TurnState,
         tool_call_id: str,
-        result: str,
+        result: str | list,
         status: str,
         duration_ms: int | None = None,
     ) -> None:

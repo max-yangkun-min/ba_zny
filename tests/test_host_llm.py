@@ -183,6 +183,46 @@ def test_prepare_messages_strips_images_for_non_vision_models() -> None:
     assert prepared[0]["content"] == [{"type": "text", "text": "describe"}]
 
 
+def test_prepare_messages_user_message_mode_keeps_tool_results_contiguous() -> None:
+    compat = OpenAICompat(
+        supports_image_input=True,
+        tool_result_image_mode="user_message",
+    )
+    messages = [
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "call-1"}, {"id": "call-2"}]},
+        {
+            "role": "tool",
+            "tool_call_id": "call-1",
+            "content": [
+                {"type": "text", "text": "tool-1 done"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}},
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "call-2",
+            "content": [
+                {"type": "text", "text": "tool-2 done"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,BBB"}},
+            ],
+        },
+        {"role": "assistant", "content": "final"},
+    ]
+
+    prepared = _prepare_messages_for_request(messages, compat)
+
+    assert [msg["role"] for msg in prepared] == ["assistant", "tool", "tool", "user", "assistant"]
+    assert prepared[1]["tool_call_id"] == "call-1"
+    assert prepared[1]["content"] == "tool-1 done"
+    assert prepared[2]["tool_call_id"] == "call-2"
+    assert prepared[2]["content"] == "tool-2 done"
+    assert prepared[3]["content"][0] == {"type": "text", "text": "以上工具返回了图片:"}
+    assert [part["image_url"]["url"] for part in prepared[3]["content"][1:]] == [
+        "data:image/png;base64,AAA",
+        "data:image/png;base64,BBB",
+    ]
+
+
 @pytest.mark.asyncio
 async def test_complete_uses_per_request_config_without_cross_session_leak(
     monkeypatch: pytest.MonkeyPatch,
