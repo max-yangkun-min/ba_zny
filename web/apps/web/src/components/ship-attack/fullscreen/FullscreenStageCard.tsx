@@ -75,11 +75,16 @@ function FileChip({
 function PairChip({
   pair,
   onClick,
-  quoteButton,
+  figureQuoteButton,
+  explanationQuoteButton,
 }: {
   pair: FigurePair
   onClick: () => void
-  quoteButton?: ReactNode
+  /** figure 文件的引用按钮 */
+  figureQuoteButton?: ReactNode
+  /** explanation 文件的引用按钮；pair.explanation 存在时传入，与三栏视图
+   *  PairGroup 展开后每文件一个按钮的行为对齐（PR #564 codex review P2） */
+  explanationQuoteButton?: ReactNode
 }) {
   const suffix = pair.index > 0 ? ` ${pair.index}` : ""
   return (
@@ -92,7 +97,8 @@ function PairChip({
         <ChevronRight size={11} />
         <span className="max-w-[14rem] truncate">分析图 + 战术分析{suffix}</span>
       </button>
-      {quoteButton}
+      {figureQuoteButton}
+      {explanationQuoteButton}
     </span>
   )
 }
@@ -175,7 +181,7 @@ export function FullscreenStageCard({ step, stepIndex, sessionId }: Props) {
                 key={pair.figure.path}
                 pair={pair}
                 onClick={() => handleFileClick(pair.figure)}
-                quoteButton={
+                figureQuoteButton={
                   <FileQuoteButton
                     stepNumber={step.stepNumber}
                     stageId={step.stageId}
@@ -184,6 +190,18 @@ export function FullscreenStageCard({ step, stepIndex, sessionId }: Props) {
                     fileName={pair.figure.fileName}
                     hidden={step.status === "in_progress"}
                   />
+                }
+                explanationQuoteButton={
+                  pair.explanation ? (
+                    <FileQuoteButton
+                      stepNumber={step.stepNumber}
+                      stageId={step.stageId}
+                      cardTitle={step.stepTitle}
+                      filePath={pair.explanation.path}
+                      fileName={pair.explanation.fileName}
+                      hidden={step.status === "in_progress"}
+                    />
+                  ) : undefined
                 }
               />
             ))}

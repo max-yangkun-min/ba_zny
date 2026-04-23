@@ -108,6 +108,19 @@ function invalidateSessionSkills(sessionId: string) {
   void queryClient.invalidateQueries({ queryKey: ["session-skills", sessionId] })
 }
 
+/**
+ * ship-attack v2：首次 skill 绑定后，`GET /api/sessions/:id` 返回的
+ * `primary_skill_snapshot` 从 null 变为 skill 配置快照。useSessionSkillMeta
+ * 依赖这份 detail 驱动 StageStepBar / useStepManifestView / 并行控件等；
+ * 仅 patch sessions 列表（名字）而不失效 detail 缓存，前端会看到改名但
+ * 阶段栏/骨架直到下一次 refetch 才出现。此 helper 触发 detail 重新获取。
+ */
+function invalidateSessionDetail(sessionId: string) {
+  const queryClient = (globalThis as { __agentQueryClient?: QueryClientLike }).__agentQueryClient
+  if (!queryClient) return
+  void queryClient.invalidateQueries({ queryKey: ["session-detail", sessionId] })
+}
+
 function invalidateContextStats(sessionId: string) {
   const queryClient = (globalThis as { __agentQueryClient?: QueryClientLike }).__agentQueryClient
   if (!queryClient) return
@@ -446,6 +459,10 @@ class AgentSocket {
         if (Object.keys(patch).length > 0) {
           useSessionStore.getState().patchSession(sessionId, patch)
         }
+        // 同步失效 session detail 缓存：绑定后 primary_skill_snapshot 从 null
+        // 变为 skill 快照，useSessionSkillMeta 需重新拉取才能让中间栏阶段徽章
+        // 和并行控件出现（见 PR #564 codex review P1）。
+        invalidateSessionDetail(sessionId)
       },
     )
 
