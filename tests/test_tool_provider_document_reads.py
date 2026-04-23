@@ -275,6 +275,90 @@ async def test_file_tool_provider_reads_pdf_with_pages_via_document_reader(
 
 
 @pytest.mark.asyncio
+async def test_file_tool_provider_reads_image_pdf_as_multimodal_when_supported(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = FileToolProvider(FakeFileSystem())
+    target = tmp_path / "scan.pdf"
+    target.write_bytes(b"%PDF-1.4")
+
+    monkeypatch.setattr(
+        file_ops_module,
+        "read_document",
+        lambda path, *, pages=None: (
+            "--- Page 1 / 2 ---\n\n--- Page 2 / 2 ---",
+            {"parser": "light", "document_kind": "pdf"},
+        ),
+    )
+    monkeypatch.setattr(
+        file_ops_module,
+        "render_pdf_pages_as_data_urls",
+        lambda path, *, pages=None: (
+            [
+                "data:image/png;base64,AAA",
+                "data:image/png;base64,BBB",
+            ],
+            2,
+        ),
+    )
+
+    result = await provider.call_tool(
+        "Read",
+        {"file_path": "scan.pdf"},
+        context=_context(tmp_path),
+    )
+
+    assert result.is_error is False
+    assert "已读取 PDF 图片页面" in result.output
+    assert result.extra_content == [
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,BBB"}},
+    ]
+    assert result.metadata is not None
+    assert result.metadata["document_kind"] == "pdf"
+    assert result.metadata["preview_pages"] == 2
+    assert result.metadata["readonly"] is True
+
+
+@pytest.mark.asyncio
+async def test_file_tool_provider_keeps_text_for_pdf_with_extractable_text(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = FileToolProvider(FakeFileSystem())
+    target = tmp_path / "text.pdf"
+    target.write_bytes(b"%PDF-1.4")
+    rendered = {"called": False}
+
+    monkeypatch.setattr(
+        file_ops_module,
+        "read_document",
+        lambda path, *, pages=None: (
+            "--- Page 1 / 1 ---\nbusiness text",
+            {"parser": "light", "document_kind": "pdf"},
+        ),
+    )
+
+    def _unexpected_render(path: Path, *, pages: str | None = None) -> tuple[list[str], int]:
+        rendered["called"] = True
+        return (["data:image/png;base64,AAA"], 1)
+
+    monkeypatch.setattr(file_ops_module, "render_pdf_pages_as_data_urls", _unexpected_render)
+
+    result = await provider.call_tool(
+        "Read",
+        {"file_path": "text.pdf"},
+        context=_context(tmp_path),
+    )
+
+    assert result.is_error is False
+    assert "business text" in result.output
+    assert rendered["called"] is False
+    assert result.extra_content is None
+
+
+@pytest.mark.asyncio
 async def test_file_tool_provider_prefers_docling_when_available(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
