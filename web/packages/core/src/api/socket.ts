@@ -79,6 +79,23 @@ function invalidateFileTree(sessionId: string) {
   void queryClient.invalidateQueries({ queryKey: ["file-tree", sessionId] })
 }
 
+function shouldSuppressOptimisticUserMessage(
+  sessionId: string,
+  askuserAnswer?: Record<string, unknown>,
+): boolean {
+  if (askuserAnswer && typeof askuserAnswer.tool_call_id === "string") {
+    return true
+  }
+  const session = useSessionStore.getState().sessions.find((item) => item.id === sessionId)
+  if (session?.status !== "waiting_for_input") {
+    return false
+  }
+  const messages = useChatStore.getState().messages[sessionId] ?? []
+  return messages.some((message) =>
+    (message.tool_calls ?? []).some((toolCall) => toolCall.status === "awaiting_answer"),
+  )
+}
+
 function invalidateSkillStats(sessionId: string) {
   const queryClient = (globalThis as { __agentQueryClient?: QueryClientLike }).__agentQueryClient
   if (!queryClient) return
@@ -731,7 +748,13 @@ class AgentSocket {
       }
     },
   ) {
-    useChatStore.getState().addUserMessage(sessionId, message)
+    const suppressOptimisticUserMessage = shouldSuppressOptimisticUserMessage(
+      sessionId,
+      askuserAnswer,
+    )
+    if (!suppressOptimisticUserMessage) {
+      useChatStore.getState().addUserMessage(sessionId, message)
+    }
     useChatStore.getState().setStreaming(sessionId, true)
     // Optimistically update askAnswers so live multi-turn AskUserQuestion
     // sessions keep previously answered cards in answered state.
@@ -743,12 +766,14 @@ class AgentSocket {
         [tool_call_id]: rest as { selections: Record<number, number[]>; custom: Record<number, string> },
       })
     }
-    useRuntimeStore.getState().addEvent(sessionId, {
-      type: "chat:start",
-      title: "User prompt sent",
-      status: "running",
-      detail: contentPreview(message),
-    })
+    if (!suppressOptimisticUserMessage) {
+      useRuntimeStore.getState().addEvent(sessionId, {
+        type: "chat:start",
+        title: "User prompt sent",
+        status: "running",
+        detail: contentPreview(message),
+      })
+    }
     this.socket.emit("chat:send", {
       session_id: sessionId,
       message,

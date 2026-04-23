@@ -5,7 +5,16 @@ type AuthState = {
   user: { id: string } | null
 }
 
-async function loadSocketModule(authState: AuthState) {
+async function loadSocketModule(
+  authState: AuthState,
+  {
+    sessions = [],
+    messages = {},
+  }: {
+    sessions?: Array<{ id: string; status?: string }>
+    messages?: Record<string, Array<{ tool_calls?: Array<{ status?: string }> }>>
+  } = {},
+) {
   vi.resetModules()
 
   const connect = vi.fn()
@@ -19,6 +28,10 @@ async function loadSocketModule(authState: AuthState) {
   const markConnecting = vi.fn()
   const markDisconnected = vi.fn()
   const setOnSessionChange = vi.fn()
+  const addUserMessage = vi.fn()
+  const setStreaming = vi.fn()
+  const setAskAnswers = vi.fn()
+  const addEvent = vi.fn()
 
   vi.doMock("socket.io-client", () => ({
     io: vi.fn(() => ({
@@ -51,15 +64,19 @@ async function loadSocketModule(authState: AuthState) {
   vi.doMock("../stores/chat-store", () => ({
     useChatStore: {
       getState: () => ({
+        addUserMessage,
+        askAnswers: {},
         applyTurnPatch: vi.fn(),
         appendLegacyToolResult: vi.fn(),
         appendTextDelta: vi.fn(),
         clearPendingMessageId: vi.fn(),
+        messages,
         markStreamingStopped: vi.fn(),
         pushLegacyMessage: vi.fn(),
         removePendingMessage: vi.fn(),
         replaceMessages: vi.fn(),
-        setStreaming: vi.fn(),
+        setAskAnswers,
+        setStreaming,
         upsertTurn: vi.fn(),
       }),
     },
@@ -76,6 +93,7 @@ async function loadSocketModule(authState: AuthState) {
   vi.doMock("../stores/runtime-store", () => ({
     useRuntimeStore: {
       getState: () => ({
+        addEvent,
         appendMessage: vi.fn(),
         endMessage: vi.fn(),
         setSessionStatus: vi.fn(),
@@ -89,6 +107,7 @@ async function loadSocketModule(authState: AuthState) {
       getState: () => ({
         fetchSessions: vi.fn(),
         getSession: vi.fn(),
+        sessions,
         setActiveSession: vi.fn(),
         setMode: vi.fn(),
         setSessionStatus: vi.fn(),
@@ -113,6 +132,10 @@ async function loadSocketModule(authState: AuthState) {
     markDisconnected,
     module,
     setOnSessionChange,
+    addEvent,
+    addUserMessage,
+    setAskAnswers,
+    setStreaming,
   }
 }
 
@@ -130,5 +153,61 @@ describe("socket auth bootstrap", () => {
     expect(markConnecting).toHaveBeenCalledTimes(1)
     expect(connect).toHaveBeenCalledTimes(1)
     expect(markDisconnected).not.toHaveBeenCalled()
+  })
+
+  it("skips optimistic root user message when sending askuser answers", async () => {
+    const {
+      module,
+      addEvent,
+      addUserMessage,
+      setAskAnswers,
+      setStreaming,
+    } = await loadSocketModule(
+      {
+        token: null,
+        user: { id: "cookie-user" },
+      },
+      {
+        sessions: [{ id: "session-1", status: "waiting_for_input" }],
+      },
+    )
+
+    module.initSocket("http://localhost:8020")
+    module.getSocket().send("session-1", "A-001", "executing", {
+      tool_call_id: "ask-1",
+      selections: {},
+      custom: { 0: "A-001" },
+    })
+
+    expect(addUserMessage).not.toHaveBeenCalled()
+    expect(addEvent).not.toHaveBeenCalled()
+    expect(setStreaming).toHaveBeenCalledWith("session-1", true)
+    expect(setAskAnswers).toHaveBeenCalledTimes(1)
+  })
+
+  it("skips optimistic root user message when session is waiting for child answer", async () => {
+    const { module, addEvent, addUserMessage, setStreaming } = await loadSocketModule(
+      {
+        token: null,
+        user: { id: "cookie-user" },
+      },
+      {
+        sessions: [{ id: "session-1", status: "waiting_for_input" }],
+        messages: {
+          "session-1": [
+            {
+              tool_calls: [{ status: "awaiting_answer" }],
+            },
+          ],
+        },
+      },
+    )
+
+    module.initSocket("http://localhost:8020")
+    module.getSocket().send("session-1", "A-001")
+
+    expect(addUserMessage).not.toHaveBeenCalled()
+    expect(addEvent).not.toHaveBeenCalled()
+    expect(setStreaming).toHaveBeenCalledWith("session-1", true)
   })
 })

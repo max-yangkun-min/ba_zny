@@ -45,7 +45,10 @@ export interface PlanData {
     }
   }>
   /** File paths from Read tool calls (with status) */
-  readFiles: Array<{ path: string; status: "pending" | "done" | "error" | "cancelled" }>
+  readFiles: Array<{
+    path: string
+    status: "pending" | "done" | "error" | "cancelled" | "awaiting_answer"
+  }>
   /** The last pause-triggering tool in this phase: determines what UI to show */
   lastPauseTool: "AskUserQuestion" | "ExitPlanMode" | null
 }

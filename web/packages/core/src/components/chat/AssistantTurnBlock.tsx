@@ -86,7 +86,9 @@ export function AssistantTurnBlock({
     (toolCall) => toolCall.status === "error" || toolCall.status === "cancelled",
   )
   const hasQuestionTool = allToolCalls.some(
-    (toolCall) => formatToolName(toolCall.name) === "AskUserQuestion",
+    (toolCall) =>
+      formatToolName(toolCall.name) === "AskUserQuestion" &&
+      toolCall.status === "awaiting_answer",
   )
   const initialExpanded =
     forceExpanded ||

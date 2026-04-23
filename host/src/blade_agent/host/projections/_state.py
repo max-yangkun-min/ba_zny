@@ -22,6 +22,7 @@ VISIBLE_HISTORY_KINDS = frozenset(
         "planning_summary",
         "compaction",
         "ask_user_answer",
+        "child_pause",
         "memory_inject",
         "tool_result",
     }

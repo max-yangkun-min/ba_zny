@@ -23,14 +23,21 @@ export interface ContentBlock {
   display_name?: string | null
 }
 
+export interface PendingQuestionRef {
+  child_loop_name: string
+  child_tool_call_id: string
+  description?: string | null
+}
+
 export interface ToolCallProjection {
   id: string
   tool_name: string
   display_name: string
   arguments: string
-  status: "pending" | "done" | "error" | "cancelled" | string
+  status: "pending" | "done" | "error" | "cancelled" | "awaiting_answer" | string
   result?: string | null
   duration_ms?: number | null
+  pending_question_ref?: PendingQuestionRef | null
 }
 
 export interface MemoryRef {

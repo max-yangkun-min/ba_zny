@@ -48,6 +48,8 @@ _VIEWER_PROJECTION_EVENTS = frozenset(
         "llm:response:done",
         "tool:result:done",
         "tool:approval:required",
+        "loop:child_pause",
+        "loop:ask_user_answer",
         "chat:end",
         *_COMPACTION_EVENTS,
     }
@@ -97,7 +99,7 @@ class SocketBridge(EventHandler):
         if projection is None:
             viewer_projection = None
         else:
-            self._emit_projection(
+            self._emit_projection_result(
                 projection,
                 event,
                 room=self.session_id,
@@ -109,12 +111,24 @@ class SocketBridge(EventHandler):
             viewer_projection = self._viewer_projection_builder.on_event(event)
 
         if viewer_projection is not None and self._is_session_shared(self.session_id):
-            self._emit_projection(
+            self._emit_projection_result(
                 viewer_projection,
                 event,
                 room=shared_viewer_room(self.session_id),
                 as_patch=event.type in _COMPACTION_EVENTS,
             )
+
+    def _emit_projection_result(
+        self,
+        projection: PatchEnvelope | TurnProjection | list[PatchEnvelope | TurnProjection],
+        event: Event,
+        *,
+        room: str,
+        as_patch: bool = False,
+    ) -> None:
+        projections = projection if isinstance(projection, list) else [projection]
+        for item in projections:
+            self._emit_projection(item, event, room=room, as_patch=as_patch)
 
     def _emit_projection(
         self,

@@ -1,10 +1,12 @@
-import { Check, ChevronRight, Loader2, PanelRightOpen, X } from "lucide-react"
+import { Check, ChevronRight, Loader2, MessageSquareMore, PanelRightOpen, X } from "lucide-react"
 import { useMemo, useState } from "react"
 import { apiFetchText, getAuthedUrl } from "../../api/client"
 import { isUiMeta } from "../../lib/ui-meta"
 import { cn } from "../../lib/utils"
 import type { ToolCallInfo } from "../../schemas/message"
 import type { ContentBlock } from "../../schemas/projection"
+import { useAnswerCallbackStore } from "../../stores/answer-callback-store"
+import { useChatStore } from "../../stores/chat-store"
 import { useSessionStore } from "../../stores/session-store"
 import { useUiStore } from "../../stores/ui-store"
 import {
@@ -97,9 +99,23 @@ export function ToolCallBlock({
 }: Props) {
   const [expanded, setExpanded] = useState(false)
   const activeSessionId = useSessionStore((s) => s.activeSessionId)
+  const sessions = useSessionStore((s) => s.sessions)
   const pushArtifact = useUiStore((s) => s.pushArtifact)
   const resolvedSessionId = providedSessionId ?? activeSessionId ?? undefined
+  const storedAnswerData = useChatStore((s) =>
+    resolvedSessionId ? s.askAnswers[resolvedSessionId]?.[toolCall.id] : undefined,
+  )
+  const answerCallback = useAnswerCallbackStore((s) =>
+    resolvedSessionId ? s.callbacks[resolvedSessionId] : undefined,
+  )
   const normalizedName = formatToolName(toolCall.name)
+  const resolvedSessionStatus =
+    sessionStatus ??
+    sessions.find((session) => session.id === resolvedSessionId)?.status
+  const resolvedAnswerData = answerData ?? storedAnswerData
+  const resolvedAnswered =
+    answered ?? (!!resolvedAnswerData && resolvedSessionStatus !== "waiting_for_input")
+  const resolvedOnAnswer = onAnswer ?? answerCallback
   const uiMeta = useMemo(() => {
     const block = turnBlocks?.find(
       (item) => item.type === "tool_ui" && item.tool_call_id === toolCall.id && isUiMeta(item.content),
@@ -108,17 +124,18 @@ export function ToolCallBlock({
   }, [toolCall.id, turnBlocks])
 
   // Special rendering for AskUserQuestion
-  if (normalizedName === "AskUserQuestion" && toolCall.result) {
-    const askData = parseAskUserQuestion(toolCall.result)
-    if (askData && onAnswer && sessionStatus) {
+  if (normalizedName === "AskUserQuestion" && toolCall.status === "awaiting_answer") {
+    const askData =
+      parseAskUserQuestion(toolCall.result) ?? parseAskUserQuestion(buildAskUserPayload(toolCall.arguments))
+    if (askData && resolvedOnAnswer && resolvedSessionStatus) {
       return (
         <AskUserQuestionBlock
           data={askData}
-          answered={!!answered || !!answerData}
+          answered={resolvedAnswered}
           toolCallId={toolCall.id}
-          sessionStatus={sessionStatus}
-          answerData={answerData}
-          onAnswer={onAnswer}
+          sessionStatus={resolvedSessionStatus}
+          answerData={resolvedAnswerData}
+          onAnswer={resolvedOnAnswer}
         />
       )
     }
@@ -142,6 +159,8 @@ export function ToolCallBlock({
   const statusIcon =
     toolCall.status === "pending" ? (
       <Loader2 size={11} className="animate-spin" />
+    ) : toolCall.status === "awaiting_answer" ? (
+      <MessageSquareMore size={11} />
     ) : toolCall.status === "cancelled" || toolCall.status === "error" ? (
       <X size={11} />
     ) : (
@@ -263,4 +282,16 @@ function formatArgs(args: string): string {
   } catch {
     return args
   }
+}
+
+function buildAskUserPayload(argumentsJson: string): string | null {
+  try {
+    const parsed = JSON.parse(argumentsJson)
+    if (parsed && typeof parsed === "object" && Array.isArray((parsed as { questions?: unknown }).questions)) {
+      return JSON.stringify({ questions: (parsed as { questions: unknown[] }).questions })
+    }
+  } catch {
+    return null
+  }
+  return null
 }

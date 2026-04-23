@@ -21,7 +21,7 @@ from blade_agent.core.runtime.loop import agent_loop
 from blade_agent.core.runtime.types import LLMRequestConfig, ToolCallContext, ToolResult
 from blade_agent.core.tracing import build_trace_headers, extract_trace_context
 
-from .fork_pause import ChildPauseState
+from .fork_pause import ChildPauseState, build_child_pause_entry
 from .memory import (
     MemoryInjectionCoordinator,
     MemoryStore,
@@ -45,6 +45,12 @@ _SESSION_TITLE_SYSTEM_PROMPT = (
     "标题的生成要更多地考虑用户输入的内容和意图，而不是助手输出的细节。"
     "只输出标题本身，不要解释，不要换行，不要引号，不要前缀。"
     "标题尽量控制在 25 个中文字符以内。"
+)
+
+_CHILD_AGENT_ASKUSER_INSTRUCTION = (
+    "重要说明：你是一个子智能体。你的文本输出只会作为任务结论返回给父智能体，用户不会直接看到。"
+    "如果你需要向用户提问、确认信息或请求澄清，必须调用 AskUserQuestion 工具；这是你与用户沟通的唯一渠道。"
+    "不要把问题直接写在 assistant 消息里。"
 )
 
 
@@ -196,6 +202,17 @@ def extract_message_text(message: Any) -> str:
     return str(message).strip()
 
 
+def build_loop_turn_id_factory(loop_name: str) -> Callable[[int], str]:
+    first_turn_id = str(uuid.uuid4())
+
+    def _factory(turn_number: int) -> str:
+        if turn_number == 1:
+            return first_turn_id
+        return f"turn:{loop_name}:{turn_number}:{uuid.uuid4().hex}"
+
+    return _factory
+
+
 def fallback_session_title(first_user_input: str) -> str | None:
     title = re.sub(r"\s+", " ", first_user_input).strip()
     title = title[:80].strip()
@@ -315,10 +332,11 @@ async def spawn_fork_agent(
     if skill_layer:
         system_prompt = "\n\n".join(part for part in (system_prompt, skill_layer) if part)
     user_prompt = request.prompt
-    if prompt.user_message_injections:
-        prefix = "\n\n".join(item for item in prompt.user_message_injections if item)
-        if prefix:
-            user_prompt = f"{prefix}\n\n{request.prompt}"
+    prompt_prefix_parts = [item for item in prompt.user_message_injections if item]
+    prompt_prefix_parts.append(_CHILD_AGENT_ASKUSER_INSTRUCTION)
+    prefix = "\n\n".join(item for item in prompt_prefix_parts if item)
+    if prefix:
+        user_prompt = f"{prefix}\n\n{request.prompt}"
 
     handler = request.context.event_handler or event_handler
     ok = True
@@ -334,6 +352,7 @@ async def spawn_fork_agent(
         enable_thinking=session_config.enable_thinking,
         extra_headers=child_trace_context,
     )
+    turn_id_factory = build_loop_turn_id_factory(loop_name)
     emit(
         handler,
         "agent:start",
@@ -361,6 +380,7 @@ async def spawn_fork_agent(
                 event_handler=handler,
                 mode=request.context.mode,
                 tool_registry=request.tool_registry,
+                turn_id_factory=turn_id_factory,
                 drain_background_tasks=request.context.drain_background_tasks,
                 on_background_task_completed=request.context.on_background_task_completed,
             ),
@@ -374,6 +394,18 @@ async def spawn_fork_agent(
         if result.finish_reason == "paused" and result.pause_tool is not None:
             child_pause_tool = dict(result.pause_tool)
             child_pause_tool_call_id = str(child_pause_tool.get("tool_call_id") or "")
+            child_pause_entry = build_child_pause_entry(
+                parent_loop_name=request.context.loop_name,
+                parent_tool_call_id=str(request.parent_tool_call_id or ""),
+                child_loop_name=loop_name,
+                description=request.description,
+                pause_tool_data=child_pause_tool,
+            )
+            if request.context.persist_entry is not None:
+                request.context.persist_entry(request.context.loop_name, child_pause_entry)
+            else:
+                history_store = session_manager.history_store(session_id)
+                history_store.append(child_pause_entry)
             if child_pause_tool_call_id and on_child_pause is not None:
                 on_child_pause(
                     ChildPauseState(
@@ -405,11 +437,24 @@ async def spawn_fork_agent(
                 )
             pause_payload = {
                 **child_pause_tool,
+                "parent_fork_tool_call_id": str(request.parent_tool_call_id or ""),
                 "source_loop": {
                     "name": loop_name,
                     "description": request.description,
                 },
             }
+            emit(
+                handler,
+                "loop:child_pause",
+                session_id,
+                loop_name=loop_name,
+                child_loop_name=loop_name,
+                child_pause_tool_call_id=child_pause_tool_call_id,
+                parent_loop_name=request.context.loop_name,
+                parent_fork_tool_call_id=str(request.parent_tool_call_id or ""),
+                description=request.description,
+                pause_tool_data=pause_payload,
+            )
             return ToolResult(
                 output=result.output,
                 metadata={"finish_reason": result.finish_reason},
@@ -670,15 +715,23 @@ class EngineHelperMixin:
         entry: dict[str, Any],
     ) -> str:
         history_store = self._session_manager.history_store(session_id)
-        if isinstance(entry.get("kind"), str):
-            payload = dict(entry)
+        entry_payload = dict(entry)
+        turn_id = (
+            str(entry_payload.pop("_turn_id"))
+            if isinstance(entry_payload.get("_turn_id"), str)
+            else None
+        )
+        if isinstance(entry_payload.get("kind"), str):
+            payload = dict(entry_payload)
             payload["loop_name"] = loop_name
         else:
             payload = {
                 "kind": "message",
                 "loop_name": loop_name,
-                "message": dict(entry),
+                "message": entry_payload,
             }
+        if turn_id:
+            payload["id"] = turn_id
         return history_store.append(payload)
 
     def _set_fork_pause_state(self, state: ChildPauseState) -> None:

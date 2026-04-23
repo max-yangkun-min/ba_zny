@@ -25,6 +25,7 @@ ContentBlockType = Literal[
 TurnRole = Literal["user", "assistant", "system"]
 TurnStatus = Literal["streaming", "completed", "paused", "failed", "interrupted"]
 CompactionTrigger = Literal["auto", "manual", "forced_retry"]
+ToolCallStatus = Literal["pending", "done", "error", "cancelled", "awaiting_answer"]
 
 
 class TurnKind(StrEnum):
@@ -40,14 +41,21 @@ class ContentBlock(BaseModel):
     display_name: str | None = None
 
 
+class PendingQuestionRef(BaseModel):
+    child_loop_name: str
+    child_tool_call_id: str
+    description: str | None = None
+
+
 class ToolCallProjection(BaseModel):
     id: str
     tool_name: str
     display_name: str
     arguments: str = ""
-    status: str = "pending"
+    status: ToolCallStatus = "pending"
     result: str | None = None
     duration_ms: int | None = None
+    pending_question_ref: PendingQuestionRef | None = None
 
 
 class MemoryRef(BaseModel):

@@ -30,3 +30,30 @@ class ChildPauseState:
     runtime_tool_names: frozenset[str] = frozenset()
     include_providers: frozenset[str] | None = None
     exclude_tools: frozenset[str] = frozenset()
+
+
+def build_child_pause_entry(
+    *,
+    parent_loop_name: str,
+    parent_tool_call_id: str,
+    child_loop_name: str,
+    description: str,
+    pause_tool_data: dict[str, Any],
+) -> dict[str, Any]:
+    pause_payload = dict(pause_tool_data)
+    source_loop = {
+        "name": child_loop_name,
+        "description": description,
+    }
+    pause_payload["source_loop"] = source_loop
+    return {
+        "kind": "child_pause",
+        "loop_name": parent_loop_name,
+        "data": {
+            "child_loop_name": child_loop_name,
+            "child_pause_tool_call_id": str(pause_payload.get("tool_call_id") or ""),
+            "parent_fork_tool_call_id": parent_tool_call_id,
+            "source_loop": source_loop,
+            "pause_tool_data": pause_payload,
+        },
+    }

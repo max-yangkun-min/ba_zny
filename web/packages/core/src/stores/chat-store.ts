@@ -1,5 +1,6 @@
 import { create } from "zustand"
 import type { AskUserAnswerData } from "../components/chat/AskUserQuestionBlock"
+import { formatToolName } from "../components/chat/display-utils"
 import { normalizeMessageContent } from "../lib/chat"
 import type { ChatMessage, CompactionInfo, MessageContent, ToolCallInfo } from "../schemas/message"
 import type { ContentBlock, PatchEnvelope, TurnProjection } from "../schemas/projection"
@@ -14,7 +15,7 @@ export function setChatStoreSessionAccessor(fn: () => string | null) {
 export interface AgentLoopInfo {
   toolCallId: string
   description: string
-  status: "running" | "done" | "error" | "cancelled"
+  status: "running" | "done" | "error" | "cancelled" | "awaiting_answer"
 }
 
 export interface ActiveCompactionState extends CompactionInfo {
@@ -42,19 +43,22 @@ interface ChatState {
   clearMessages: (sessionId: string) => void
 }
 
-function inferAgentLoopStatus(toolCallStatus?: string): AgentLoopInfo["status"] {
-  if (toolCallStatus === "pending") return "running"
-  if (toolCallStatus === "cancelled") return "cancelled"
-  if (toolCallStatus === "error") return "error"
-  return "done"
-}
-
 function parseAgentDescription(argumentsJson: string): string {
   try {
     return JSON.parse(argumentsJson)?.description ?? "子智能体"
   } catch {
     return "子智能体"
   }
+}
+
+function inferLoopStatusFromMessages(messages: ChatMessage[]): AgentLoopInfo["status"] {
+  const toolCalls = messages.flatMap((message) => message.tool_calls ?? [])
+  if (messages.some((message) => message.status === "streaming")) return "running"
+  if (toolCalls.some((toolCall) => toolCall.status === "awaiting_answer")) return "awaiting_answer"
+  if (toolCalls.some((toolCall) => toolCall.status === "error")) return "error"
+  if (toolCalls.some((toolCall) => toolCall.status === "cancelled")) return "cancelled"
+  if (toolCalls.some((toolCall) => toolCall.status === "pending")) return "running"
+  return "done"
 }
 
 function buildMessageContent(turn: TurnProjection): MessageContent {
@@ -173,8 +177,10 @@ function projectionToMessage(turn: TurnProjection): ChatMessage | null {
           display_name: toolCall.display_name,
           arguments: toolCall.arguments,
           result: toolCall.result ?? undefined,
+          pending_question_ref: toolCall.pending_question_ref ?? undefined,
           status:
             toolCall.status === "pending" ||
+            toolCall.status === "awaiting_answer" ||
             toolCall.status === "done" ||
             toolCall.status === "error" ||
             toolCall.status === "cancelled"
@@ -211,15 +217,17 @@ function rebuildAgentLoops(turns: TurnProjection[]): Record<string, AgentLoopInf
   const agentToolCalls = messages
     .filter((message) => message.role === "assistant" && (message.loop_name ?? "root") === "root")
     .flatMap((message) => message.tool_calls ?? [])
-    .filter((toolCall) => toolCall.name === "Agent")
+    .filter((toolCall) => formatToolName(toolCall.name) === "Agent")
 
   const loops: Record<string, AgentLoopInfo> = {}
   for (let index = 0; index < childLoopNames.length && index < agentToolCalls.length; index += 1) {
     const toolCall = agentToolCalls[index]
+    const loopName = childLoopNames[index]
+    const loopMessages = messages.filter((message) => (message.loop_name ?? "root") === loopName)
     loops[childLoopNames[index]] = {
       toolCallId: toolCall.id,
       description: parseAgentDescription(toolCall.arguments),
-      status: inferAgentLoopStatus(toolCall.status),
+      status: inferLoopStatusFromMessages(loopMessages),
     }
   }
   return loops
@@ -407,7 +415,9 @@ export const useChatStore = create<ChatState>()((set) => ({
           ...turn,
           status: "interrupted" as const,
           tool_calls: turn.tool_calls.map((toolCall) =>
-            toolCall.status === "pending" ? { ...toolCall, status: "cancelled" as const } : toolCall,
+            toolCall.status === "pending" || toolCall.status === "awaiting_answer"
+              ? { ...toolCall, status: "cancelled" as const }
+              : toolCall,
           ),
         }
       })
@@ -425,7 +435,9 @@ export const useChatStore = create<ChatState>()((set) => ({
           ...turn,
           status: "failed" as const,
           tool_calls: turn.tool_calls.map((toolCall) =>
-            toolCall.status === "pending" ? { ...toolCall, status: "error" as const } : toolCall,
+            toolCall.status === "pending" || toolCall.status === "awaiting_answer"
+              ? { ...toolCall, status: "error" as const }
+              : toolCall,
           ),
         }
       })

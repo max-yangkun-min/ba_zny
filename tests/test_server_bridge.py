@@ -5,6 +5,7 @@ import asyncio
 import pytest
 
 from blade_agent.core.events import Event
+from blade_agent.host.projections import TurnProjection
 from blade_agent.server.bridge import SocketBridge, shared_viewer_room
 
 
@@ -19,6 +20,27 @@ class _FakeSocketServer:
         room: str | None = None,
     ) -> None:
         self.emitted.append((event, payload, room))
+
+
+class _FakeProjectionBuilder:
+    def __init__(self, result: object) -> None:
+        self._result = result
+
+    def on_event(self, event: Event) -> object:
+        return self._result
+
+
+def _turn_projection(turn_id: str, loop_id: str, *, sequence: int, status: str) -> TurnProjection:
+    return TurnProjection(
+        id=turn_id,
+        sequence=sequence,
+        turn_id=turn_id,
+        loop_id=loop_id,
+        role="assistant",
+        status=status,
+        blocks=[],
+        tool_calls=[],
+    )
 
 
 @pytest.mark.asyncio
@@ -170,3 +192,25 @@ async def test_socket_bridge_emits_compaction_events_as_turn_patches() -> None:
     assert start_payload["data"]["turn"]["status"] == "streaming"
     assert end_payload["data"]["turn"]["status"] == "completed"
     assert end_payload["data"]["turn"]["saved_ratio"] == 0.6
+
+
+@pytest.mark.asyncio
+async def test_socket_bridge_emits_projection_lists() -> None:
+    sio = _FakeSocketServer()
+    bridge = SocketBridge(
+        sio,
+        "session-1",
+        projection_builder=_FakeProjectionBuilder(
+            [
+                _turn_projection("child-turn", "agent:child", sequence=1, status="completed"),
+                _turn_projection("root-turn", "root", sequence=2, status="completed"),
+            ]
+        ),
+    )
+
+    bridge.on_event(Event(type="loop:ask_user_answer", session_id="session-1", payload={"loop_name": "agent:child"}))
+    await asyncio.sleep(0)
+
+    assert [event for event, _, _ in sio.emitted] == ["turn:end", "turn:end"]
+    assert sio.emitted[0][1]["loop_id"] == "agent:child"
+    assert sio.emitted[1][1]["loop_id"] == "root"

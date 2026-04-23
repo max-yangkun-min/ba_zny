@@ -1,4 +1,4 @@
-import type { ContentBlock, ToolBridgeContent } from "./projection"
+import type { ContentBlock, PendingQuestionRef, ToolBridgeContent } from "./projection"
 
 export interface TextContentPart {
   type: "text"
@@ -27,8 +27,9 @@ export interface ToolCallInfo {
   display_name?: string | null
   arguments: string
   result?: string | null
-  status?: "pending" | "done" | "error" | "cancelled"
+  status?: "pending" | "done" | "error" | "cancelled" | "awaiting_answer"
   duration_ms?: number | null
+  pending_question_ref?: PendingQuestionRef | null
 }
 
 export type { ToolBridgeContent }

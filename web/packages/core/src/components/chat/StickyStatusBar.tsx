@@ -61,7 +61,7 @@ function getToolIcon(toolCall: ToolCallInfo): LucideIcon {
 function getLatestPendingTool(messages: ChatMessage[]) {
   const toolCalls = messages.flatMap((message) => message.tool_calls ?? [])
   for (let index = toolCalls.length - 1; index >= 0; index -= 1) {
-    if (toolCalls[index].status === "pending") {
+    if (toolCalls[index].status === "pending" || toolCalls[index].status === "awaiting_answer") {
       return toolCalls[index]
     }
   }
@@ -73,7 +73,10 @@ function getCurrentAction(messages: ChatMessage[]) {
   if (pendingTool) {
     return {
       Icon: getToolIcon(pendingTool),
-      label: `正在${getToolDisplayLabel(pendingTool)}`,
+      label:
+        pendingTool.status === "awaiting_answer"
+          ? `等待你回答：${getToolDisplayLabel(pendingTool)}`
+          : `正在${getToolDisplayLabel(pendingTool)}`,
     }
   }
 

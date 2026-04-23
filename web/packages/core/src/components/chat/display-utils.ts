@@ -249,12 +249,14 @@ export function getToolDisplayLabel(toolCall: ToolCallInfo): string {
 
 export function getToolTone(status?: ToolCallInfo["status"]): ToolTone {
   if (status === "error" || status === "cancelled") return "red"
+  if (status === "awaiting_answer") return "amber"
   if (status === "pending") return "blue"
   return "emerald"
 }
 
 export function getToolStatusLabel(status?: ToolCallInfo["status"]): string {
   if (status === "pending") return "运行中"
+  if (status === "awaiting_answer") return "等待回答"
   if (status === "error") return "错误"
   if (status === "cancelled") return "已取消"
   return "完成"
@@ -265,6 +267,9 @@ export function getAggregateToolTone(toolCalls: ToolCallInfo[]): ToolTone {
     toolCalls.some((toolCall) => toolCall.status === "error" || toolCall.status === "cancelled")
   ) {
     return "red"
+  }
+  if (toolCalls.some((toolCall) => toolCall.status === "awaiting_answer")) {
+    return "amber"
   }
   if (toolCalls.some((toolCall) => toolCall.status === "pending")) {
     return "blue"
@@ -298,6 +303,7 @@ export function getToolOutputTag(toolCall: ToolCallInfo): ToolSummaryTag | null 
 
 export function isSuccessfulToolCall(toolCall: ToolCallInfo): boolean {
   if (toolCall.status === "error" || toolCall.status === "cancelled") return false
+  if (toolCall.status === "awaiting_answer") return false
   if (toolCall.status === "pending") return false
   return toolCall.status === "done" || toolCall.result != null || toolCall.status == null
 }
@@ -307,7 +313,9 @@ export function countSuccessfulToolCalls(toolCalls: ToolCallInfo[]): number {
 }
 
 export function countPendingToolCalls(toolCalls: ToolCallInfo[]): number {
-  return toolCalls.filter((toolCall) => toolCall.status === "pending").length
+  return toolCalls.filter(
+    (toolCall) => toolCall.status === "pending" || toolCall.status === "awaiting_answer",
+  ).length
 }
 
 export function formatToolCallCount(count: number): string {
@@ -447,7 +455,10 @@ export function getCollapsedTurnSegments(messages: ChatMessage[]): {
 
 export function getLatestPendingToolName(toolCalls: ToolCallInfo[]): string | null {
   for (let index = toolCalls.length - 1; index >= 0; index -= 1) {
-    if (toolCalls[index].status === "pending") {
+    if (
+      toolCalls[index].status === "pending" ||
+      toolCalls[index].status === "awaiting_answer"
+    ) {
       return formatToolName(toolCalls[index].name)
     }
   }

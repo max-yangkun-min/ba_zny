@@ -10,7 +10,9 @@ import pytest
 from blade_agent.core.runtime.types import LLMRequestConfig
 import blade_agent.host.fork_resume as fork_resume_module
 from blade_agent.host.engine import Engine
+from blade_agent.host.fork_pause import build_child_pause_entry
 from blade_agent.host.llm import EngineConfig
+from blade_agent.host.projections import ProjectionBuilder
 from blade_agent.core.runtime.types import ToolResult, ToolSpec
 from tests.test_orchestrator_chat import _RecordingEventHandler
 
@@ -220,12 +222,30 @@ async def test_fork_pause_resume_completes_child_then_parent(tmp_path: Path) -> 
         for entry in entries
     )
     assert any(
+        entry.get("kind") == "child_pause"
+        and entry.get("data", {}).get("child_pause_tool_call_id") == "ask-child-1"
+        and entry.get("data", {}).get("parent_fork_tool_call_id") == "fork-call-1"
+        for entry in entries
+    )
+    assert any(
         entry.get("kind") == "tool_result"
         and entry.get("loop_name") == "root"
         and entry.get("data", {}).get("tool_call_id") == "fork-call-1"
         and entry.get("data", {}).get("content") == "child completed"
         for entry in entries
     )
+    visible_entries = engine.session_manager.history_store(session_id).entries()
+    assert any(
+        entry.get("kind") == "ask_user_answer"
+        and entry.get("loop_name") == child_loop_name
+        and entry.get("data", {}).get("tool_call_id") == "ask-child-1"
+        for entry in visible_entries
+    )
+    turns = ProjectionBuilder(engine.display_name_for_tool).from_history(
+        engine.session_manager.history_store(session_id)
+    )
+    child_turn = next(turn for turn in turns if turn.loop_id == child_loop_name)
+    assert child_turn.tool_calls[0].status == "done"
 
 
 @pytest.mark.asyncio
@@ -300,7 +320,164 @@ async def test_fork_pause_resume_supports_multiple_child_questions(tmp_path: Pat
 
 
 @pytest.mark.asyncio
-async def test_fork_pause_resume_rejects_new_chat_while_child_pause_is_pending(tmp_path: Path) -> None:
+async def test_fork_resume_paused_emits_loop_child_pause_event(tmp_path: Path) -> None:
+    answer_1 = "关于需要确认的问题，用户的回答如下：\n- 订单编号是什么？ -> A-001"
+
+    llm = _QueuedLLM(
+        [
+            _fork_call(),
+            _ask_call("ask-child-1"),
+            _ask_call("ask-child-2"),
+        ]
+    )
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=llm,
+        execution_runtime=_FileOnlyRuntime(),
+    )
+    session_id = engine.create_session("intent")
+    handler = _RecordingEventHandler()
+
+    first_pause = await engine.chat(session_id, "开始处理", event_handler=handler)
+    second_pause = await engine.chat(
+        session_id,
+        answer_1,
+        askuser_answer={
+            "tool_call_id": "ask-child-1",
+            "selections": {"0": [0]},
+            "custom": {},
+        },
+        event_handler=handler,
+    )
+
+    assert first_pause.status == "paused"
+    assert second_pause.status == "paused"
+
+    child_loop_name = first_pause.pause_tool["source_loop"]["name"]
+    child_pause_events = [
+        event
+        for event in handler.events
+        if event.type == "loop:child_pause"
+        and event.payload.get("child_loop_name") == child_loop_name
+    ]
+
+    assert [event.payload.get("child_pause_tool_call_id") for event in child_pause_events] == [
+        "ask-child-1",
+        "ask-child-2",
+    ]
+    assert child_pause_events[-1].payload.get("parent_fork_tool_call_id") == "fork-call-1"
+    assert child_pause_events[-1].payload.get("pause_tool_data", {}).get("tool_call_id") == "ask-child-2"
+
+
+@pytest.mark.asyncio
+async def test_fork_pause_resume_converts_plain_text_message_to_answer_payload(tmp_path: Path) -> None:
+    plain_text_answer = "A-001"
+
+    def _parent_complete(messages: list[dict[str, Any]]) -> dict[str, Any]:
+        assert messages[-1]["role"] == "tool"
+        assert messages[-1]["content"] == "child completed"
+        return {"role": "assistant", "content": "parent completed"}
+
+    llm = _QueuedLLM(
+        [
+            _fork_call(),
+            _ask_call("ask-child-1"),
+            {"role": "assistant", "content": "child completed"},
+            _parent_complete,
+        ]
+    )
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=llm,
+        execution_runtime=_FileOnlyRuntime(),
+    )
+    session_id = engine.create_session("intent")
+
+    paused = await engine.chat(session_id, "开始处理")
+    resumed = await engine.chat(session_id, plain_text_answer)
+
+    assert paused.status == "paused"
+    assert resumed.status == "completed"
+    assert resumed.output == "parent completed"
+    assert llm.complete_calls[2][-1]["role"] == "tool"
+    assert llm.complete_calls[2][-1]["content"] == plain_text_answer
+    entries = engine.session_manager.history_store(session_id).all_entries()
+    child_loop_name = paused.pause_tool["source_loop"]["name"]
+    assert any(
+        entry.get("kind") == "ask_user_answer"
+        and entry.get("loop_name") == child_loop_name
+        and entry.get("data", {}).get("tool_call_id") == "ask-child-1"
+        and entry.get("data", {}).get("custom") == {"0": plain_text_answer}
+        and entry.get("data", {}).get("answer") == plain_text_answer
+        for entry in entries
+    )
+
+
+@pytest.mark.asyncio
+async def test_fork_pause_resume_keeps_answer_and_child_result_on_visible_history_branch(
+    tmp_path: Path,
+) -> None:
+    answer_message = "关于需要确认的问题，用户的回答如下：\n- 订单编号是什么？ -> A-001"
+
+    def _parent_complete(messages: list[dict[str, Any]]) -> dict[str, Any]:
+        assert messages[-1]["role"] == "tool"
+        assert messages[-1]["content"] == "child completed"
+        return {"role": "assistant", "content": "parent completed"}
+
+    llm = _QueuedLLM(
+        [
+            _fork_call(),
+            _ask_call("ask-child-1"),
+            {"role": "assistant", "content": "child completed"},
+            _parent_complete,
+        ]
+    )
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=llm,
+        execution_runtime=_FileOnlyRuntime(),
+    )
+    session_id = engine.create_session("intent")
+
+    paused = await engine.chat(session_id, "开始处理")
+    await engine.chat(
+        session_id,
+        answer_message,
+        askuser_answer={
+            "tool_call_id": "ask-child-1",
+            "selections": {"0": [0]},
+            "custom": {},
+        },
+    )
+
+    history_store = engine.session_manager.history_store(session_id)
+    visible_entries = history_store.entries()
+    child_loop_name = paused.pause_tool["source_loop"]["name"]
+    assert any(
+        entry.get("kind") == "ask_user_answer"
+        and entry.get("loop_name") == child_loop_name
+        and entry.get("data", {}).get("tool_call_id") == "ask-child-1"
+        for entry in visible_entries
+    )
+    assert any(
+        entry.get("kind") == "tool_result"
+        and entry.get("loop_name") == "root"
+        and entry.get("data", {}).get("tool_call_id") == "fork-call-1"
+        for entry in visible_entries
+    )
+    turns = ProjectionBuilder(engine.display_name_for_tool).from_history(history_store)
+    child_turn = next(turn for turn in turns if turn.loop_id == child_loop_name)
+    assert child_turn.tool_calls[0].status == "done"
+
+
+@pytest.mark.asyncio
+async def test_fork_pause_resume_rejects_empty_chat_while_child_pause_is_pending(tmp_path: Path) -> None:
     llm = _QueuedLLM([_fork_call(), _ask_call("ask-child-1")])
     engine = Engine(
         tmp_path / "skills",
@@ -315,7 +492,51 @@ async def test_fork_pause_resume_rejects_new_chat_while_child_pause_is_pending(t
 
     assert paused.status == "paused"
     with pytest.raises(RuntimeError, match="子智能体问题待回答"):
-        await engine.chat(session_id, "继续做别的事情")
+        await engine.chat(session_id, [])
+
+
+def test_history_pending_fork_pause_respects_branch_tip(tmp_path: Path) -> None:
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_QueuedLLM([]),
+        execution_runtime=_FileOnlyRuntime(),
+    )
+    session_id = engine.create_session("intent")
+    history_store = engine.session_manager.history_store(session_id)
+
+    base_tip = history_store.append(
+        {
+            "kind": "message",
+            "loop_name": "root",
+            "message": {"role": "assistant", "content": "", "tool_calls": []},
+        }
+    )
+    pause_tip = history_store.append(
+        build_child_pause_entry(
+            parent_loop_name="root",
+            parent_tool_call_id="fork-call-1",
+            child_loop_name="agent:child",
+            description="检查订单数据",
+            pause_tool_data={
+                "name": "builtin:AskUserQuestion",
+                "tool_call_id": "ask-child-1",
+                "arguments": {"questions": [{"question": "订单编号是什么？"}]},
+            },
+        ),
+        branch_tip=base_tip,
+    )
+
+    pending_on_base = engine._history_pending_fork_pause(session_id, branch_tip=base_tip)
+    pending_on_branch = engine._history_pending_fork_pause(session_id, branch_tip=pause_tip)
+    pending_on_active = engine._history_pending_fork_pause(session_id)
+
+    assert pending_on_base is None
+    assert pending_on_branch is not None
+    assert pending_on_branch.child_pause_tool_call_id == "ask-child-1"
+    assert pending_on_active is not None
+    assert pending_on_active.child_pause_tool_call_id == "ask-child-1"
 
 
 @pytest.mark.asyncio
@@ -427,6 +648,29 @@ async def test_fork_pause_resume_rejects_stale_tool_call_id_while_child_pause_is
                 "custom": {},
             },
         )
+
+
+@pytest.mark.asyncio
+async def test_fork_pause_resume_returns_recoverable_error_when_registry_state_is_lost(
+    tmp_path: Path,
+) -> None:
+    llm = _QueuedLLM([_fork_call(), _ask_call("ask-child-1")])
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=llm,
+        execution_runtime=_FileOnlyRuntime(),
+    )
+    session_id = engine.create_session("intent")
+
+    paused = await engine.chat(session_id, "开始处理")
+    assert paused.status == "paused"
+
+    engine._fork_pause_registry.clear()
+
+    with pytest.raises(RuntimeError, match="状态已失效"):
+        await engine.chat(session_id, "继续做别的事情")
 
 
 @pytest.mark.asyncio

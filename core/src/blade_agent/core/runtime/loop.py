@@ -497,6 +497,11 @@ async def agent_loop(
 
         while turn_index < turn_limit:
             turns_used = turn_index + 1
+            current_turn_id = (
+                context.turn_id_factory(turns_used)
+                if context.turn_id_factory is not None
+                else None
+            )
             if context.drain_background_tasks is not None:
                 _append_background_completion_reminder(
                     conversation=conversation,
@@ -509,6 +514,7 @@ async def agent_loop(
                 context.session_id,
                 loop_name=context.loop_name,
                 turn=turns_used,
+                turn_id=current_turn_id,
                 model=llm_config.model if llm_config is not None else None,
                 context_window=llm_config.context_window if llm_config is not None else 0,
             )
@@ -560,6 +566,8 @@ async def agent_loop(
                 )
                 raise
             assistant_message = _normalize_message(raw_response)
+            if current_turn_id is not None:
+                assistant_message["_turn_id"] = current_turn_id
             emit(
                 handler,
                 "llm:content:done",
@@ -835,12 +843,20 @@ async def agent_loop(
             turn_index += 1
 
         final_output = _build_max_turns_summary(tool_call_log, turn_limit, last_output)
+        summary_turn_id = (
+            context.turn_id_factory(turn_limit + 1)
+            if context.turn_id_factory is not None
+            else None
+        )
         summary_message = {"role": "assistant", "content": final_output}
+        if summary_turn_id is not None:
+            summary_message["_turn_id"] = summary_turn_id
         _append_entry(conversation, summary_message, on_entry)
         # Emit events for projection pipeline: loop:turn → delta → response:done
         emit(
             handler, "loop:turn", context.session_id,
             loop_name=context.loop_name, turn=turn_limit + 1,
+            turn_id=summary_turn_id,
             model=llm_config.model if llm_config is not None else None,
             context_window=llm_config.context_window if llm_config is not None else 0,
         )

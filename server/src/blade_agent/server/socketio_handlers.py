@@ -239,12 +239,20 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                     "carry_parts": carry_parts,
                 }
 
+        projection_builder = ProjectionBuilder(engine.display_name_for_tool)
+        viewer_projection_builder = ProjectionBuilder(engine.display_name_for_tool)
+        session_manager = getattr(engine, "session_manager", None)
+        history_store_factory = getattr(session_manager, "history_store", None)
+        if callable(history_store_factory):
+            history_store = history_store_factory(session_id)
+            projection_builder.bootstrap(history_store)
+            viewer_projection_builder.bootstrap(history_store)
         # Set up event bridge for this session
         bridge = SocketBridge(
             sio,
             session_id,
-            projection_builder=ProjectionBuilder(engine.display_name_for_tool),
-            viewer_projection_builder=ProjectionBuilder(engine.display_name_for_tool),
+            projection_builder=projection_builder,
+            viewer_projection_builder=viewer_projection_builder,
             is_session_shared=lambda sid: bool(
                 (shared_session := engine.get_session(sid)) and shared_session.shared
             ),
@@ -392,11 +400,19 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             await sio.emit("system:error", {"message": "Access denied for session"}, to=sid)
             return {"status": "error", "message": "Access denied for session"}
         engine = get_engine()
+        projection_builder = ProjectionBuilder(engine.display_name_for_tool)
+        viewer_projection_builder = ProjectionBuilder(engine.display_name_for_tool)
+        session_manager = getattr(engine, "session_manager", None)
+        history_store_factory = getattr(session_manager, "history_store", None)
+        if callable(history_store_factory):
+            history_store = history_store_factory(session_id)
+            projection_builder.bootstrap(history_store)
+            viewer_projection_builder.bootstrap(history_store)
         bridge = SocketBridge(
             sio,
             session_id,
-            projection_builder=ProjectionBuilder(engine.display_name_for_tool),
-            viewer_projection_builder=ProjectionBuilder(engine.display_name_for_tool),
+            projection_builder=projection_builder,
+            viewer_projection_builder=viewer_projection_builder,
             is_session_shared=lambda sid: bool((shared_session := engine.get_session(sid)) and shared_session.shared),
         )
         try:

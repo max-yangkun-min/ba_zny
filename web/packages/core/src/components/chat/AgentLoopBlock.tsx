@@ -1,5 +1,5 @@
-import { Bot, Check, ChevronRight, Loader2, X } from "lucide-react"
-import { useMemo, useState } from "react"
+import { Bot, Check, ChevronRight, Loader2, MessageSquareMore, X } from "lucide-react"
+import { useEffect, useMemo, useState } from "react"
 import { cn } from "../../lib/utils"
 import { inferToolStatus, type ChatMessage, type ToolCallInfo } from "../../schemas/message"
 import { useChatStore } from "../../stores/chat-store"
@@ -7,19 +7,23 @@ import { Reasoning, ReasoningContent, ReasoningTrigger } from "../ai-elements/re
 import { MarkdownContent } from "../markdown/MarkdownContent"
 import { ToolCallBlock } from "./ToolCallBlock"
 import { type UserChatMessage, UserMessageBubble } from "./UserMessageBubble"
-import { getToolDisplayLabel } from "./display-utils"
+import { formatToolName, getToolDisplayLabel } from "./display-utils"
 
 interface Props {
   toolCall: ToolCallInfo
   sessionId: string
 }
 
-type LoopStatus = "running" | "done" | "error" | "cancelled"
+type LoopStatus = "running" | "done" | "error" | "cancelled" | "awaiting_answer"
 
 const EMPTY_MESSAGES: ChatMessage[] = []
 const EMPTY_AGENT_LOOPS: Record<
   string,
-  { toolCallId: string; description: string; status: "running" | "done" | "error" }
+  {
+    toolCallId: string
+    description: string
+    status: "running" | "done" | "error" | "cancelled" | "awaiting_answer"
+  }
 > = {}
 
 function safeParseDescription(argsStr: string): string {
@@ -31,8 +35,6 @@ function safeParseDescription(argsStr: string): string {
 }
 
 export function AgentLoopBlock({ toolCall, sessionId }: Props) {
-  const [expanded, setExpanded] = useState(false)
-
   const agentLoops = useChatStore((state) => state.agentLoops[sessionId] ?? EMPTY_AGENT_LOOPS)
   const messages = useChatStore((state) => state.messages[sessionId] ?? EMPTY_MESSAGES)
 
@@ -55,24 +57,45 @@ export function AgentLoopBlock({ toolCall, sessionId }: Props) {
     [childMessages],
   )
   const visibleLoopToolCalls = useMemo(
-    () => loopToolCalls.filter((childToolCall) => childToolCall.name !== "Agent"),
+    () => loopToolCalls.filter((childToolCall) => formatToolName(childToolCall.name) !== "Agent"),
     [loopToolCalls],
   )
+  const hasAwaitingAnswer = useMemo(
+    () => visibleLoopToolCalls.some((childToolCall) => childToolCall.status === "awaiting_answer"),
+    [visibleLoopToolCalls],
+  )
+  const [expanded, setExpanded] = useState(hasAwaitingAnswer)
   const completedToolLabels = useMemo(
     () =>
       visibleLoopToolCalls
-        .filter((childToolCall) => childToolCall.status === "done" || (childToolCall.status !== "pending" && childToolCall.status !== "error" && childToolCall.status !== "cancelled"))
+        .filter(
+          (childToolCall) =>
+            childToolCall.status === "done" ||
+            (childToolCall.status !== "pending" &&
+              childToolCall.status !== "awaiting_answer" &&
+              childToolCall.status !== "error" &&
+              childToolCall.status !== "cancelled"),
+        )
         .map((childToolCall) => getToolDisplayLabel(childToolCall)),
     [visibleLoopToolCalls],
   )
+  useEffect(() => {
+    if (hasAwaitingAnswer) {
+      setExpanded(true)
+    }
+  }, [hasAwaitingAnswer])
 
   const description = safeParseDescription(toolCall.arguments)
   const status =
-    loopEntry?.info.status === "error" && toolCall.status === "cancelled"
+    hasAwaitingAnswer
+      ? "awaiting_answer"
+      : loopEntry?.info.status === "error" && toolCall.status === "cancelled"
       ? "cancelled"
       : (loopEntry?.info.status ??
         (toolCall.status === "pending"
           ? "running"
+          : toolCall.status === "awaiting_answer"
+            ? "awaiting_answer"
           : toolCall.status === "cancelled"
             ? "cancelled"
             : toolCall.status === "error"
@@ -92,7 +115,7 @@ export function AgentLoopBlock({ toolCall, sessionId }: Props) {
         aria-expanded={expanded}
         className="w-full text-left"
       >
-        {status === "running" ? (
+        {status === "running" || status === "awaiting_answer" ? (
           <>
             <div
               className={cn(
@@ -101,9 +124,14 @@ export function AgentLoopBlock({ toolCall, sessionId }: Props) {
               )}
             >
               <div className="min-w-0 flex items-center gap-2">
-                <Bot size={14} className="shrink-0 text-blue-500" />
+                {status === "awaiting_answer" ? (
+                  <MessageSquareMore size={14} className="shrink-0 text-amber-500" />
+                ) : (
+                  <Bot size={14} className="shrink-0 text-blue-500" />
+                )}
                 <span className="truncate text-sm font-medium text-[hsl(var(--foreground))]">
                   {description}
+                  {status === "awaiting_answer" ? " — 等待回答" : ""}
                 </span>
               </div>
               <ChevronRight
@@ -126,6 +154,8 @@ export function AgentLoopBlock({ toolCall, sessionId }: Props) {
                     >
                       {childStatus === "pending" ? (
                         <Loader2 size={12} className="shrink-0 animate-spin text-blue-500" />
+                      ) : childStatus === "awaiting_answer" ? (
+                        <MessageSquareMore size={12} className="shrink-0 text-amber-500" />
                       ) : childStatus === "error" ? (
                         <X size={12} className="shrink-0 text-red-500" />
                       ) : childStatus === "cancelled" ? (
@@ -137,6 +167,8 @@ export function AgentLoopBlock({ toolCall, sessionId }: Props) {
                         {getToolDisplayLabel(childToolCall)}
                         {childStatus === "pending"
                           ? "..."
+                          : childStatus === "awaiting_answer"
+                            ? " (等待回答)"
                           : childStatus === "error"
                             ? " (失败)"
                             : childStatus === "cancelled"
@@ -283,7 +315,7 @@ function ExpandedChildAssistantMessage({
       {message.tool_calls && message.tool_calls.length > 0 && (
         <div className="flex flex-col gap-2">
           {message.tool_calls.map((toolCall) =>
-            toolCall.name === "Agent" ? (
+            formatToolName(toolCall.name) === "Agent" ? (
               <AgentLoopBlock key={toolCall.id} toolCall={toolCall} sessionId={sessionId} />
             ) : (
               <ToolCallBlock
@@ -323,6 +355,14 @@ function getLoopCardStyles(status: LoopStatus) {
       borderClass: "border-l-blue-500",
       headerClass: "bg-blue-500/5",
       iconClass: "text-blue-500",
+    }
+  }
+
+  if (status === "awaiting_answer") {
+    return {
+      borderClass: "border-l-amber-500",
+      headerClass: "bg-amber-500/5",
+      iconClass: "text-amber-500",
     }
   }
 

@@ -3,17 +3,26 @@
 from __future__ import annotations
 
 import contextlib
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any
 
 from blade_agent.core.events import emit
 from blade_agent.core.runtime.loop import agent_loop
 from blade_agent.core.runtime.types import ToolCallContext
 
-from ._engine_helpers import extract_message_text
-from .fork_pause import ChildPauseState
+from ._engine_helpers import build_loop_turn_id_factory, extract_message_text
+from .fork_pause import ChildPauseState, build_child_pause_entry
 from .orchestrator import ChatRequest, ChatResult
 from .sessions import SessionStatus
+
+
+@dataclass(frozen=True, slots=True)
+class _PendingHistoryPause:
+    child_loop_name: str
+    child_pause_tool_call_id: str
+    parent_loop_name: str
+    parent_tool_call_id: str
+    description: str
 
 
 class ForkResumeMixin:
@@ -31,8 +40,19 @@ class ForkResumeMixin:
     ) -> ChatResult:
         session = self._get_existing_modern_session(session_id)
         self._remember_session_event_handler(session_id, event_handler)
-        if askuser_answer is None and self._session_has_pending_fork_pause(session_id):
-            raise RuntimeError("当前有子智能体问题待回答，请先回答挂起的问题")
+        pending_history_pause = self._history_pending_fork_pause(
+            session_id,
+            branch_tip=branch_tip,
+        )
+        if askuser_answer is None and pending_history_pause is not None:
+            if self._get_fork_pause_state(pending_history_pause.child_pause_tool_call_id) is None:
+                raise RuntimeError(self._fork_pause_state_lost_message())
+            askuser_answer = self._build_pending_fork_pause_answer(
+                message=message,
+                pending_history_pause=pending_history_pause,
+            )
+            if askuser_answer is None:
+                raise RuntimeError("当前有子智能体问题待回答，请先回答挂起的问题")
 
         normalized_askuser_answer = (
             self._build_askuser_answer_payload(message, askuser_answer)
@@ -40,8 +60,8 @@ class ForkResumeMixin:
             else None
         )
         pending_pause_state = self._pending_fork_pause_state(session_id)
-        if pending_pause_state is not None:
-            pending_tool_call_id = pending_pause_state.child_pause_tool_call_id
+        if pending_history_pause is not None:
+            pending_tool_call_id = pending_history_pause.child_pause_tool_call_id
             answer_tool_call_id = (
                 str(normalized_askuser_answer.get("tool_call_id"))
                 if normalized_askuser_answer is not None
@@ -50,6 +70,8 @@ class ForkResumeMixin:
             )
             if answer_tool_call_id != pending_tool_call_id:
                 raise RuntimeError("请先回答挂起的子智能体问题")
+            if pending_pause_state is None:
+                raise RuntimeError(self._fork_pause_state_lost_message())
         next_branch_tip = branch_tip
         activate = getattr(self._execution_runtime, "activate_session", None)
         ctx = activate(session_id) if activate is not None else contextlib.nullcontext()
@@ -85,6 +107,13 @@ class ForkResumeMixin:
                         "data": dict(normalized_askuser_answer),
                     },
                     branch_tip=branch_tip,
+                )
+                emit(
+                    event_handler or self._event_handler_for_session(session_id),
+                    "loop:ask_user_answer",
+                    session_id,
+                    loop_name=loop_name,
+                    tool_call_id=str(normalized_askuser_answer.get("tool_call_id") or ""),
                 )
 
             pre_history_entries = self._session_manager.history_store(session_id).entries(
@@ -141,6 +170,13 @@ class ForkResumeMixin:
                 "data": dict(askuser_answer),
             }
         )
+        emit(
+            handler,
+            "loop:ask_user_answer",
+            session_id,
+            loop_name=pause_state.child_loop_name,
+            tool_call_id=str(askuser_answer.get("tool_call_id") or ""),
+        )
 
         context_builder = self._session_manager.context_builder(session_id)
         child_history = context_builder.build_child_llm_context(
@@ -150,6 +186,7 @@ class ForkResumeMixin:
         )
         child_tool_registry = self._child_tool_registry_from_pause_state(pause_state)
         child_llm_config = pause_state.llm_config
+        turn_id_factory = build_loop_turn_id_factory(pause_state.child_loop_name)
         if model_override is not None or thinking_override is not None:
             child_llm_config = replace(
                 child_llm_config,
@@ -182,6 +219,7 @@ class ForkResumeMixin:
                     event_handler=handler,
                     mode=pause_state.mode,
                     tool_registry=child_tool_registry,
+                    turn_id_factory=turn_id_factory,
                 ),
                 pause_on_tools={"builtin:AskUserQuestion"},
                 max_turns=pause_state.max_turns_remaining,
@@ -198,6 +236,7 @@ class ForkResumeMixin:
         if child_result.finish_reason == "paused" and child_result.pause_tool is not None:
             new_pause_tool = {
                 **dict(child_result.pause_tool),
+                "parent_fork_tool_call_id": pause_state.parent_tool_call_id,
                 "source_loop": {
                     "name": pause_state.child_loop_name,
                     "description": pause_state.description,
@@ -217,6 +256,27 @@ class ForkResumeMixin:
                         ),
                     )
                 )
+            history_store.append(
+                build_child_pause_entry(
+                    parent_loop_name=pause_state.parent_loop_name,
+                    parent_tool_call_id=pause_state.parent_tool_call_id,
+                    child_loop_name=pause_state.child_loop_name,
+                    description=pause_state.description,
+                    pause_tool_data=dict(child_result.pause_tool),
+                )
+            )
+            emit(
+                handler,
+                "loop:child_pause",
+                session_id,
+                loop_name=pause_state.child_loop_name,
+                child_loop_name=pause_state.child_loop_name,
+                child_pause_tool_call_id=new_tool_call_id,
+                parent_loop_name=pause_state.parent_loop_name,
+                parent_fork_tool_call_id=pause_state.parent_tool_call_id,
+                description=pause_state.description,
+                pause_tool_data=new_pause_tool,
+            )
             self._session_manager.index.update_status(
                 session_id,
                 SessionStatus.WAITING_FOR_INPUT,
@@ -257,19 +317,6 @@ class ForkResumeMixin:
             )
 
         self._pop_fork_pause_state(pause_state.child_pause_tool_call_id)
-        parent_branch_tip = self._lookup_history_entry_id_for_tool_call(
-            session_id,
-            pause_state.parent_tool_call_id,
-            loop_name=pause_state.parent_loop_name,
-            role="tool",
-        )
-        if parent_branch_tip is None:
-            parent_branch_tip = self._lookup_history_entry_id_for_tool_call(
-                session_id,
-                pause_state.parent_tool_call_id,
-                loop_name=pause_state.parent_loop_name,
-                role="assistant",
-            )
         parent_tool_result_entry_id = history_store.append(
             {
                 "kind": "tool_result",
@@ -281,7 +328,6 @@ class ForkResumeMixin:
                     "is_error": False,
                 },
             },
-            branch_tip=parent_branch_tip,
         )
         return await self._chat_orchestrator.chat(
             ChatRequest(
@@ -307,17 +353,79 @@ class ForkResumeMixin:
                 payload["answer"] = answer
         return payload
 
+    @staticmethod
+    def _build_pending_fork_pause_answer(
+        *,
+        message: Any,
+        pending_history_pause: _PendingHistoryPause,
+    ) -> dict[str, Any] | None:
+        answer_text = extract_message_text(message)
+        if not answer_text:
+            return None
+        return {
+            "tool_call_id": pending_history_pause.child_pause_tool_call_id,
+            "selections": {},
+            "custom": {"0": answer_text},
+        }
+
     def _session_has_pending_fork_pause(self, session_id: str) -> bool:
-        return any(
-            state.session_id == session_id
-            for state in self._fork_pause_registry.values()
-        )
+        return self._history_pending_fork_pause(session_id) is not None
 
     def _pending_fork_pause_state(self, session_id: str) -> ChildPauseState | None:
-        for state in self._fork_pause_registry.values():
-            if state.session_id == session_id:
-                return state
+        pending = self._history_pending_fork_pause(session_id)
+        if pending is None:
+            return None
+        return self._get_fork_pause_state(pending.child_pause_tool_call_id)
+
+    def _history_pending_fork_pause(
+        self,
+        session_id: str,
+        *,
+        branch_tip: str | None = None,
+    ) -> _PendingHistoryPause | None:
+        answered_tool_call_ids: set[str] = set()
+        history_store = self._session_manager.history_store(session_id)
+        for entry in reversed(history_store.entries(branch_tip=branch_tip)):
+            kind = str(entry.get("kind") or "message")
+            data = entry.get("data")
+            if not isinstance(data, dict):
+                continue
+            if kind == "ask_user_answer":
+                tool_call_id = str(data.get("tool_call_id") or "")
+                if tool_call_id:
+                    answered_tool_call_ids.add(tool_call_id)
+                continue
+            if kind != "child_pause":
+                continue
+            tool_call_id = str(
+                data.get("child_pause_tool_call_id")
+                or ((data.get("pause_tool_data") or {}).get("tool_call_id") if isinstance(data.get("pause_tool_data"), dict) else "")
+                or ""
+            )
+            if not tool_call_id or tool_call_id in answered_tool_call_ids:
+                continue
+            source_loop = data.get("source_loop")
+            if not isinstance(source_loop, dict):
+                source_loop = ((data.get("pause_tool_data") or {}).get("source_loop") if isinstance(data.get("pause_tool_data"), dict) else None)
+            return _PendingHistoryPause(
+                child_loop_name=str(
+                    data.get("child_loop_name")
+                    or (source_loop.get("name") if isinstance(source_loop, dict) else "")
+                    or ""
+                ),
+                child_pause_tool_call_id=tool_call_id,
+                parent_loop_name=str(entry.get("loop_name") or "root"),
+                parent_tool_call_id=str(data.get("parent_fork_tool_call_id") or ""),
+                description=str(
+                    (source_loop.get("description") if isinstance(source_loop, dict) else "")
+                    or ""
+                ),
+            )
         return None
+
+    @staticmethod
+    def _fork_pause_state_lost_message() -> str:
+        return "上一次等待确认的问题状态已失效，请重新发起该步骤后再继续。"
 
     def _lookup_loop_name_for_tool_call(
         self,

@@ -409,19 +409,27 @@ class ChatOrchestrator:
             *,
             record_interaction: bool = False,
         ) -> str:
-            ui = _sanitize_tool_ui_in_place(entry)
-            bridges = _sanitize_tool_bridge_in_place(entry)
-            if record_interaction and not isinstance(entry.get("kind"), str):
-                interaction_messages.append(dict(entry))
-            if isinstance(entry.get("kind"), str):
-                payload = dict(entry)
+            entry_payload = dict(entry)
+            turn_id = (
+                str(entry_payload.pop("_turn_id"))
+                if isinstance(entry_payload.get("_turn_id"), str)
+                else None
+            )
+            ui = _sanitize_tool_ui_in_place(entry_payload)
+            bridges = _sanitize_tool_bridge_in_place(entry_payload)
+            if record_interaction and not isinstance(entry_payload.get("kind"), str):
+                interaction_messages.append(dict(entry_payload))
+            if isinstance(entry_payload.get("kind"), str):
+                payload = dict(entry_payload)
                 payload["loop_name"] = loop_name
             else:
                 payload = {
                     "kind": "message",
                     "loop_name": loop_name,
-                    "message": entry,
+                    "message": entry_payload,
                 }
+            if turn_id:
+                payload["id"] = turn_id
             entry_id = _persist_runtime_entry(
                 history_store,
                 payload,
@@ -429,7 +437,7 @@ class ChatOrchestrator:
             )
             if ui is not None:
                 _emit_and_persist_tool_ui(
-                    entry,
+                    entry_payload,
                     ui,
                     history_store=history_store,
                     current_branch_tip_ref=current_branch_tip_ref,
@@ -439,7 +447,7 @@ class ChatOrchestrator:
                 )
             if bridges:
                 _emit_and_persist_tool_bridge(
-                    entry,
+                    entry_payload,
                     bridges,
                     history_store=history_store,
                     current_branch_tip_ref=current_branch_tip_ref,
@@ -468,6 +476,11 @@ class ChatOrchestrator:
                     mode=mode.id.value,
                     tool_registry=mode_registry,
                     persist_entry=_persist_shared_entry,
+                    turn_id_factory=lambda turn_number: (
+                        first_turn_id
+                        if turn_number == 1
+                        else f"turn:root:{turn_number}:{uuid.uuid4().hex}"
+                    ),
                     drain_background_tasks=(
                         self._background_task_drainer(request.session_id)
                         if self._background_task_drainer is not None

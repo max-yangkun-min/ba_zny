@@ -95,15 +95,18 @@ class TextualEventBridge:
     def on_event(self, event: Event) -> None:
         try:
             projection = self._projection_builder.on_event(event)
-            if projection is not None:
+            projections = projection if isinstance(projection, list) else [projection]
+            for item in projections:
+                if item is None:
+                    continue
                 kind = (
                     "turn:patch"
-                    if isinstance(projection, PatchEnvelope)
-                    else ("turn:start" if projection.status == "streaming" else "turn:end")
+                    if isinstance(item, PatchEnvelope)
+                    else ("turn:start" if item.status == "streaming" else "turn:end")
                 )
                 self._app.call_from_thread(
                     self._app.post_message,
-                    ProjectionEvent(kind, projection),
+                    ProjectionEvent(kind, item),
                 )
             if event.type in FORWARDED_CONTROL_EVENTS:
                 self._app.call_from_thread(self._app.post_message, ControlEvent(event))

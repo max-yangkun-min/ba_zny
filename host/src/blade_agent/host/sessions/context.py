@@ -32,6 +32,7 @@ class ContextBuilder:
     ) -> list[dict[str, Any]]:
         return self._entries_to_messages(
             self.build_llm_context_entries(branch_tip=branch_tip),
+            include_non_root_synthetic=False,
             # 按 branch_tip 过滤 deprecated：rewind 到 what-if rerun 之前的
             # checkpoint 时，rerun 当时的 mark_deprecated 事件不在新分支祖先
             # 链里，不应用其 ids —— 让 LLM 看到用户刻意回到的原始时间线。
@@ -90,7 +91,10 @@ class ContextBuilder:
             if str(entry.get("loop_name") or "root") == child_loop_name
             and str(entry.get("kind") or "message") in LLM_CONTEXT_KINDS
         ]
-        child_messages = self._entries_to_messages(child_entries)
+        child_messages = self._entries_to_messages(
+            child_entries,
+            include_non_root_synthetic=True,
+        )
         return [
             *[dict(message) for message in parent_history_snapshot],
             {"role": "user", "content": initial_user_prompt},
@@ -201,6 +205,7 @@ class ContextBuilder:
         cls,
         entries: list[dict[str, Any]],
         *,
+        include_non_root_synthetic: bool = False,
         deprecated_ids: frozenset[str] = frozenset(),
     ) -> list[dict[str, Any]]:
         """Convert history entries into LLM-visible messages.
@@ -215,7 +220,8 @@ class ContextBuilder:
            from main: needed to realize user answers + tool outputs into the
            LLM turn). Deprecation prefix does not apply here — tool results
            are the concrete facts, not the "old conclusions" we want the LLM
-           to ignore.
+           to ignore. ``child_pause`` is intentionally excluded from
+           ``LLM_CONTEXT_KINDS`` and never reaches the model.
         """
         result: list[dict[str, Any]] = []
         for entry in entries:
@@ -230,6 +236,8 @@ class ContextBuilder:
 
             kind = str(entry.get("kind") or "message")
             if kind not in {"ask_user_answer", "tool_result"}:
+                continue
+            if not include_non_root_synthetic and str(entry.get("loop_name") or "root") != "root":
                 continue
             payload = entry.get("data")
             if not isinstance(payload, dict):

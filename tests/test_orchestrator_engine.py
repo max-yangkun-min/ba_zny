@@ -211,9 +211,98 @@ async def test_spawn_fork_agent_uses_request_max_turns_and_propagates_finish_rea
     assert captured["context"].max_turns == 9
     assert captured["pause_on_tools"] == {"builtin:AskUserQuestion"}
     assert captured["on_entry"] is not None
+    assert captured["history"][-1]["role"] == "user"
+    assert "你是一个子智能体" in captured["history"][-1]["content"]
+    assert "用户不会直接看到" in captured["history"][-1]["content"]
+    assert "必须调用 AskUserQuestion 工具" in captured["history"][-1]["content"]
+    assert captured["history"][-1]["content"].endswith("处理日志")
     assert result.output == "child summary"
     assert result.metadata == {"finish_reason": "max_turns"}
     assert child_entries == []
+
+
+@pytest.mark.asyncio
+async def test_spawn_fork_agent_appends_child_pause_entry_when_child_pauses(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    history_entries: list[dict[str, Any]] = []
+
+    class _HistoryStore:
+        def append(self, entry: dict[str, Any], *, branch_tip: str | None = None) -> str:
+            del branch_tip
+            history_entries.append(entry)
+            return str(len(history_entries))
+
+    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
+        return AgentLoopResult(
+            output="",
+            turns_used=1,
+            finish_reason="paused",
+            pause_tool={
+                "name": "builtin:AskUserQuestion",
+                "tool_call_id": "ask-child-1",
+                "arguments": {"questions": [{"question": "订单编号是什么？"}]},
+            },
+        )
+
+    monkeypatch.setattr(helpers_module, "agent_loop", fake_agent_loop)
+
+    session_info = SimpleNamespace(template_id="default", user_id="user-1")
+    session_manager = SimpleNamespace(
+        index=SimpleNamespace(get=lambda session_id: session_info if session_id == "session-1" else None),
+        get_session_config=lambda session_id: SimpleNamespace(model="session-model", enable_thinking=True),
+        user_workspace=lambda session_id: tmp_path,
+        context_builder=lambda session_id: SimpleNamespace(build_llm_context=lambda: []),
+        mode_manager=SimpleNamespace(
+            get_spec=lambda mode: SimpleNamespace(id=mode, title="执行模式", prompt="", tool_filter=None)
+        ),
+        history_store=lambda session_id: _HistoryStore(),
+    )
+    prompt_builder = SimpleNamespace(
+        build_prompt=lambda **kwargs: PromptBuildResult(system_prompt="system prompt", user_message_injections=())
+    )
+    tool_registry = SimpleNamespace(
+        to_llm_schema=lambda: [],
+        call_tool=object(),
+        resolve_from_llm=lambda name: name,
+        list_tools=lambda: [],
+        list_runtime_names=lambda: [],
+    )
+    request = ForkRequest(
+        description="子任务",
+        prompt="处理日志",
+        skill_id=None,
+        context=ToolCallContext(
+            session_id="session-1",
+            loop_name="root",
+            cwd=str(tmp_path),
+            mode="executing",
+            max_turns=9,
+        ),
+        tool_registry=tool_registry,
+        max_turns=9,
+        parent_tool_call_id="fork-call-1",
+    )
+
+    result = await helpers_module.spawn_fork_agent(
+        request=request,
+        session_manager=session_manager,
+        skill_registry=SimpleNamespace(get_body=lambda skill_id: ""),
+        prompt_builder=prompt_builder,
+        llm=_StubLLM(),
+        event_handler=None,
+        on_entry=lambda loop_name, entry: None,
+    )
+
+    assert result.pause is not None
+    assert any(
+        entry.get("kind") == "child_pause"
+        and entry.get("loop_name") == "root"
+        and entry.get("data", {}).get("child_pause_tool_call_id") == "ask-child-1"
+        and entry.get("data", {}).get("parent_fork_tool_call_id") == "fork-call-1"
+        for entry in history_entries
+    )
 
 
 @pytest.mark.asyncio

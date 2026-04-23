@@ -170,9 +170,16 @@ async def test_fork_pause_bubbles_child_askuser_and_registers_pause_state(
         entry.get("loop_name") == child_loop_name and entry.get("kind") == "message"
         for entry in active_entries
     )
+    assert any(
+        entry.get("kind") == "child_pause"
+        and entry.get("loop_name") == "root"
+        and entry.get("data", {}).get("child_pause_tool_call_id") == "ask-child-1"
+        and entry.get("data", {}).get("parent_fork_tool_call_id") == "fork-call-1"
+        for entry in entries
+    )
     turns = ProjectionBuilder(engine.display_name_for_tool).from_history(history_store)
     assert any(
         turn.loop_id == child_loop_name
-        and any(tool_call.tool_name == "AskUserQuestion" for tool_call in turn.tool_calls)
+        and any(engine.display_name_for_tool(tool_call.tool_name) == "向用户提问" for tool_call in turn.tool_calls)
         for turn in turns
     )
