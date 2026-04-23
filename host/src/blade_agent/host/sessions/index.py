@@ -51,6 +51,10 @@ class SessionInfo:
     # v2：ship-attack 页面骨架来源。创建 session 时显式写入后不再变更；
     # 配置快照存在 session_root/.blade/primary-skill.json（见 SessionManager）。
     primary_skill_id: str | None = None
+    # ship-attack v2：session 第一次触发某个 skill（斜杠调用或 LLM 自主调用）时
+    # 写入；写入后不再变更。与 primary_skill_id 并列，专用于用户手动新建 session
+    # 的"延后绑定"场景（见 docs/specs/260424-ship-attack-v2/）。
+    bound_skill_id: str | None = None
 
 
 class SessionIndex:
@@ -58,7 +62,7 @@ class SessionIndex:
 
     _SELECT_COLUMNS = (
         "id, intent, status, created_at, updated_at, plan_summary, user_id, "
-        "template_id, shared, primary_skill_id"
+        "template_id, shared, primary_skill_id, bound_skill_id"
     )
 
     def __init__(
@@ -108,6 +112,7 @@ class SessionIndex:
         self._ensure_column("entry_type", "TEXT")
         self._ensure_column("shared", "INTEGER NOT NULL DEFAULT 0")
         self._ensure_column("primary_skill_id", "TEXT")
+        self._ensure_column("bound_skill_id", "TEXT")
         self._migrate_entry_type_to_template_id()
         self._backfill_entry_type_from_template_id()
         self._conn.commit()
@@ -220,6 +225,51 @@ class SessionIndex:
             )
             self._conn.commit()
 
+    def bind_skill_once(
+        self,
+        session_id: str,
+        skill_id: str,
+        intent: str,
+    ) -> bool:
+        """原子地把 bound_skill_id 与 intent 一起写入；仅当当前 bound_skill_id 为 NULL 时生效。
+
+        返回 True 表示本次写入成功（即此调用就是"首次绑定"），False 表示已被其他
+        并发调用先写过一次（竞态下仅一次胜出）。用于 ship-attack v2 的"首次触发 skill
+        即绑定、绑定后不可变"语义。
+        """
+        now_str = _now().isoformat()
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE sessions SET bound_skill_id=?, intent=?, updated_at=? "
+                "WHERE id=? AND bound_skill_id IS NULL",
+                (skill_id, intent, now_str, session_id),
+            )
+            self._conn.commit()
+        return cursor.rowcount > 0
+
+    def release_bound_skill(
+        self,
+        session_id: str,
+        expected_skill_id: str,
+        previous_intent: str,
+    ) -> bool:
+        """回滚一次 `bind_skill_once` 写入。仅当当前 bound_skill_id 仍为 expected_skill_id
+        时才会清空，防止误伤其他并发调用成功写入的绑定。返回 True 表示本调用确实回滚了。
+
+        用于 Engine.set_bound_skill 的 primary-skill.json 落盘失败回滚路径：
+        DB 胜出但文件写失败时，用这个方法把 bound_skill_id 归 NULL、intent 还原，
+        避免留下"DB 已绑定但 snapshot 缺失"的半完成状态。
+        """
+        now_str = _now().isoformat()
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE sessions SET bound_skill_id=NULL, intent=?, updated_at=? "
+                "WHERE id=? AND bound_skill_id=?",
+                (previous_intent, now_str, session_id, expected_skill_id),
+            )
+            self._conn.commit()
+        return cursor.rowcount > 0
+
     def get(self, session_id: str) -> SessionInfo | None:
         with self._lock:
             row = self._conn.execute(
@@ -328,6 +378,7 @@ class SessionIndex:
             template_id,
             shared,
             primary_skill_id,
+            bound_skill_id,
         ) = row
         session_id = str(sid)
         return SessionInfo(
@@ -342,4 +393,5 @@ class SessionIndex:
             shared=bool(shared) if shared is not None else False,
             legacy=self._legacy_checker(session_id) if self._legacy_checker is not None else False,
             primary_skill_id=None if primary_skill_id is None else str(primary_skill_id),
+            bound_skill_id=None if bound_skill_id is None else str(bound_skill_id),
         )

@@ -14,14 +14,18 @@ const EMPTY_TASKS: Task[] = []
 
 interface ShipAttackUIState {
   selectedStepIndex: number | null
-  selectedStageId: string | null
   scrollToStep: number | null
+  /** ship-attack v2 PR4：当前展开步骤下拉的阶段 id；null = 全部收起。
+   *  单开单收：toggleStage 语义确保同一时刻最多一个阶段处于展开态。
+   *  切换 session 时自动归 null。 */
+  expandedStageId: string | null
   /** PR6: step 编号集合，处于"重跑中"视觉态（黄色 + 转圈图标）。
    *  由 whatif 发送瞬间本地 markRerunning；收到 task:updated 含对应 step 的
    *  in_progress 状态时 clearRerunning 单个。 */
   rerunningSteps: ReadonlySet<number>
   selectStep: (index: number | null) => void
-  selectStage: (stageId: string | null, firstStepIndex: number | null) => void
+  setExpandedStageId: (stageId: string | null) => void
+  toggleStage: (stageId: string) => void
   requestScrollToStep: (index: number | null) => void
   clearScrollRequest: () => void
   markRerunning: (fromStep: number, toStep: number) => void
@@ -32,17 +36,16 @@ const EMPTY_RERUN_SET: ReadonlySet<number> = new Set()
 
 const useShipAttackUIStore = create<ShipAttackUIState>()((set) => ({
   selectedStepIndex: null,
-  selectedStageId: null,
   scrollToStep: null,
+  expandedStageId: null,
   rerunningSteps: EMPTY_RERUN_SET,
-  selectStep: (index) => set({ selectedStepIndex: index, selectedStageId: null }),
-  // selectStage 由调用方算好 firstStepIndex 传入；store 不直接知道 stage→step 映射
-  selectStage: (stageId, firstStepIndex) =>
-    set({
-      selectedStageId: stageId,
-      selectedStepIndex: firstStepIndex,
-      scrollToStep: firstStepIndex,
-    }),
+  selectStep: (index) => set({ selectedStepIndex: index }),
+  setExpandedStageId: (stageId) => set({ expandedStageId: stageId }),
+  toggleStage: (stageId) =>
+    set((state) => ({
+      // 单开单收：当前展开该 stage → 置 null；否则替换为新 stage（原有展开自动收起）
+      expandedStageId: state.expandedStageId === stageId ? null : stageId,
+    })),
   requestScrollToStep: (index) => set({ scrollToStep: index }),
   clearScrollRequest: () => set({ scrollToStep: null }),
   markRerunning: (fromStep, toStep) =>
@@ -65,8 +68,9 @@ useSessionStore.subscribe((state, prev) => {
   if (state.activeSessionId !== prev.activeSessionId) {
     useShipAttackUIStore.setState({
       selectedStepIndex: null,
-      selectedStageId: null,
       scrollToStep: null,
+      // v2 PR4：切换 session 时所有阶段默认收起，不保留上一会话的展开状态
+      expandedStageId: null,
       rerunningSteps: EMPTY_RERUN_SET,
     })
   }
@@ -77,11 +81,12 @@ useSessionStore.subscribe((state, prev) => {
 export type ShipAttackState = {
   steps: StepInfo[]
   selectedStepIndex: number | null
-  selectedStageId: string | null
   scrollToStep: number | null
+  expandedStageId: string | null
   rerunningSteps: ReadonlySet<number>
   selectStep: (index: number | null) => void
-  selectStage: (stageId: string | null, firstStepIndex: number | null) => void
+  setExpandedStageId: (stageId: string | null) => void
+  toggleStage: (stageId: string) => void
   requestScrollToStep: (index: number | null) => void
   clearScrollRequest: () => void
   markRerunning: (fromStep: number, toStep: number) => void
@@ -120,11 +125,12 @@ export function useShipAttackStore<T>(selector: (state: ShipAttackState) => T): 
   return selector({
     steps,
     selectedStepIndex,
-    selectedStageId: uiState.selectedStageId,
     scrollToStep: uiState.scrollToStep,
+    expandedStageId: uiState.expandedStageId,
     rerunningSteps: uiState.rerunningSteps,
     selectStep: uiState.selectStep,
-    selectStage: uiState.selectStage,
+    setExpandedStageId: uiState.setExpandedStageId,
+    toggleStage: uiState.toggleStage,
     requestScrollToStep: uiState.requestScrollToStep,
     clearScrollRequest: uiState.clearScrollRequest,
     markRerunning: uiState.markRerunning,

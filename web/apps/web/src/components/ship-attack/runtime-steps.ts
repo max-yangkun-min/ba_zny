@@ -53,6 +53,7 @@ export function deriveRuntimeSteps(tasks: Task[], stepFiles: StepFilesMap): Step
       const entry = stepFiles.get(stepNumber)
       return {
         stepNumber,
+        stageId: null,
         stepTitle: entry ? formatStepLabel(entry.dirName) : group.root.goal,
         status: group.groupStatus,
         files: entry?.files ?? [],
@@ -66,6 +67,7 @@ export function deriveRuntimeSteps(tasks: Task[], stepFiles: StepFilesMap): Step
     .sort(([a], [b]) => a - b)
     .map(([stepNumber, entry]) => ({
       stepNumber,
+      stageId: null,
       stepTitle: formatStepLabel(entry.dirName),
       status: "done" as const,
       files: entry.files,

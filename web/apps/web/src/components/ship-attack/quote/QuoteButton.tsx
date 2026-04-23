@@ -2,117 +2,151 @@ import { apiFetchText, useSessionStore } from "@agent/core"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Quote } from "lucide-react"
 import { useCallback } from "react"
-import { useShipAttackStore } from "../store"
-import { type QuoteRef, useQuoteDraftStore } from "./quote-store"
+import {
+  type ConclusionQuote,
+  type FileQuote,
+  useQuoteDraftStore,
+} from "./quote-store"
 
-interface Props {
-  stepNumber: number
-  cardTitle: string
-  section: "whole_card" | "key_outputs"
-  /** 该 step 的 summary.md 路径（section=whole_card 时必填） */
-  summaryFilePath?: string
-  /** 该 step 的关键输出文件清单（section=key_outputs 时用） */
-  files?: { path: string; fileName: string }[]
+/**
+ * ship-attack v2 PR6（需求 R4）：引用按钮拆成两个独立组件，替代旧的
+ * "整卡 content_snapshot" 单一按钮。
+ */
+
+/** 统一的圆角按钮样式 + 图标文案 */
+function QuoteIconButton({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title="引用到输入框"
+      className="flex h-6 items-center gap-1 rounded-md border border-[hsl(var(--border))] px-1.5 text-[10px] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring)/0.5)] hover:text-[hsl(var(--foreground))]"
+    >
+      <Quote size={10} />
+      <span>{label}</span>
+    </button>
+  )
 }
 
 /**
- * 成果卡片头 / 关键输出 区域的"引用"按钮（R4）。
+ * "引用结论"按钮（R4.2 / R4.3）。挂在阶段总结文案旁；点击即直接把 summary
+ * 正文作为 kind="conclusion" 入选当前 session 的引用 chip 区。
  *
- * 可见性门控（R4.7）：任一 step 还在 in_progress 时隐藏，避免引用不稳定的
- * 中间产出。
- *
- * content_snapshot 来源（R4.5 要求来自结构化数据源，不从 DOM）：
- * - whole_card：通过 useQuery 拉 summary.md 文本（与 StageCard 的 ExplanationContent
- *   共用 ["session-file", sessionId, path] queryKey，走同一份 tanstack cache）
- * - key_outputs：从 props.files 渲染成 markdown list 字符串
+ * summary 文本来自 `summaryFilePath` 对应文件（与 StageCard 的 ExplanationContent
+ * 共用 ["session-file", ...] queryKey 以命中同一 tanstack cache）。
  */
-export function QuoteButton({ stepNumber, cardTitle, section, summaryFilePath, files }: Props) {
+export function ConclusionQuoteButton({
+  stepNumber,
+  stageId,
+  cardTitle,
+  summaryFilePath,
+  hidden = false,
+}: {
+  stepNumber: number
+  stageId: string | null
+  cardTitle: string
+  summaryFilePath: string
+  hidden?: boolean
+}) {
   const sessionId = useSessionStore((s) => s.activeSessionId)
-  const hasInProgress = useShipAttackStore((s) =>
-    s.steps.some((step) => step.status === "in_progress"),
-  )
   const add = useQuoteDraftStore((s) => s.add)
   const queryClient = useQueryClient()
 
-  // 仅在 whole_card 且路径存在时主动拉取（懒触发：按钮 mount 即查，这样
-  // 点击时 snapshot 已缓存；query 失败不阻塞按钮点击，由 handleClick fallback）。
+  // 按钮 mount 即懒拉，点击时 snapshot 大概率已在 cache
   const { data: summaryText } = useQuery({
     queryKey: ["session-file", sessionId, summaryFilePath],
     queryFn: ({ signal }) =>
       apiFetchText(
-        `/api/sessions/${sessionId}/files/${encodeURIComponent(summaryFilePath!)}`,
+        `/api/sessions/${sessionId}/files/${encodeURIComponent(summaryFilePath)}`,
         { signal },
       ),
-    enabled: section === "whole_card" && !!sessionId && !!summaryFilePath,
+    enabled: !!sessionId && !!summaryFilePath,
   })
 
   const handleClick = useCallback(async () => {
     if (!sessionId) return
 
-    let content_snapshot = ""
-    let section_label = ""
-
-    if (section === "whole_card") {
-      section_label = "卡片"
-      // 先用 useQuery 返回值，万一 mount 太短没拿到就从 cache 取
-      if (summaryText != null) {
-        content_snapshot = summaryText
-      } else if (summaryFilePath) {
-        const cached = queryClient.getQueryData<string>([
-          "session-file",
-          sessionId,
-          summaryFilePath,
-        ])
-        if (cached != null) {
-          content_snapshot = cached
-        } else {
-          try {
-            content_snapshot = await queryClient.fetchQuery({
-              queryKey: ["session-file", sessionId, summaryFilePath],
-              queryFn: ({ signal }) =>
-                apiFetchText(
-                  `/api/sessions/${sessionId}/files/${encodeURIComponent(summaryFilePath)}`,
-                  { signal },
-                ),
-            })
-          } catch {
-            return
-          }
+    let content_snapshot = summaryText ?? ""
+    if (!content_snapshot) {
+      const cached = queryClient.getQueryData<string>([
+        "session-file",
+        sessionId,
+        summaryFilePath,
+      ])
+      if (cached != null) {
+        content_snapshot = cached
+      } else {
+        try {
+          content_snapshot = await queryClient.fetchQuery({
+            queryKey: ["session-file", sessionId, summaryFilePath],
+            queryFn: ({ signal }) =>
+              apiFetchText(
+                `/api/sessions/${sessionId}/files/${encodeURIComponent(summaryFilePath)}`,
+                { signal },
+              ),
+          })
+        } catch {
+          return
         }
       }
-    } else {
-      section_label = "关键输出"
-      if (files && files.length > 0) {
-        content_snapshot = files.map((f) => `- ${f.fileName}`).join("\n")
-      }
     }
+    if (!content_snapshot.trim()) return
 
-    if (!content_snapshot.trim()) {
-      return
-    }
-
-    const quote: QuoteRef = {
+    const quote: ConclusionQuote = {
+      kind: "conclusion",
       id: crypto.randomUUID(),
       step_number: stepNumber,
+      stageId,
       card_title: cardTitle,
-      section,
-      section_label,
+      section_label: "结论",
       content_snapshot,
     }
     add(sessionId, quote)
-  }, [add, cardTitle, files, queryClient, section, sessionId, stepNumber, summaryFilePath, summaryText])
+  }, [add, cardTitle, queryClient, sessionId, stageId, stepNumber, summaryFilePath, summaryText])
 
-  if (hasInProgress) return null
+  if (hidden) return null
+  return <QuoteIconButton label="引用结论" onClick={handleClick} />
+}
 
-  return (
-    <button
-      type="button"
-      onClick={handleClick}
-      title="引用到输入框"
-      className="flex h-6 items-center gap-1 rounded-md border border-[hsl(var(--border))] px-1.5 text-[10px] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring)/0.5)] hover:text-[hsl(var(--foreground))]"
-    >
-      <Quote size={10} />
-      <span>引用</span>
-    </button>
-  )
+/**
+ * 单个文件旁的"引用"按钮（R4.4 / R4.5）。点击即把该文件作为 kind="file"
+ * 入选引用 chip 区，payload 包含文件路径和文件名。
+ */
+export function FileQuoteButton({
+  stepNumber,
+  stageId,
+  cardTitle,
+  filePath,
+  fileName,
+  hidden = false,
+}: {
+  stepNumber: number
+  stageId: string | null
+  cardTitle: string
+  filePath: string
+  fileName: string
+  hidden?: boolean
+}) {
+  const sessionId = useSessionStore((s) => s.activeSessionId)
+  const add = useQuoteDraftStore((s) => s.add)
+
+  const handleClick = useCallback(() => {
+    if (!sessionId) return
+    const quote: FileQuote = {
+      kind: "file",
+      id: crypto.randomUUID(),
+      step_number: stepNumber,
+      stageId,
+      card_title: cardTitle,
+      section_label: `文件: ${fileName}`,
+      // 后端 whatif_rerun 读 content_snapshot，用文件名作为最低限度的上下文
+      content_snapshot: `- ${fileName}`,
+      file_path: filePath,
+      file_name: fileName,
+    }
+    add(sessionId, quote)
+  }, [add, cardTitle, fileName, filePath, sessionId, stageId, stepNumber])
+
+  if (hidden) return null
+  return <QuoteIconButton label="引用" onClick={handleClick} />
 }

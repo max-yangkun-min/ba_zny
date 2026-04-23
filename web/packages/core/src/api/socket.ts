@@ -108,6 +108,19 @@ function invalidateSessionSkills(sessionId: string) {
   void queryClient.invalidateQueries({ queryKey: ["session-skills", sessionId] })
 }
 
+/**
+ * ship-attack v2：首次 skill 绑定后，`GET /api/sessions/:id` 返回的
+ * `primary_skill_snapshot` 从 null 变为 skill 配置快照。useSessionSkillMeta
+ * 依赖这份 detail 驱动 StageStepBar / useStepManifestView / 并行控件等；
+ * 仅 patch sessions 列表（名字）而不失效 detail 缓存，前端会看到改名但
+ * 阶段栏/骨架直到下一次 refetch 才出现。此 helper 触发 detail 重新获取。
+ */
+function invalidateSessionDetail(sessionId: string) {
+  const queryClient = (globalThis as { __agentQueryClient?: QueryClientLike }).__agentQueryClient
+  if (!queryClient) return
+  void queryClient.invalidateQueries({ queryKey: ["session-detail", sessionId] })
+}
+
 function invalidateContextStats(sessionId: string) {
   const queryClient = (globalThis as { __agentQueryClient?: QueryClientLike }).__agentQueryClient
   if (!queryClient) return
@@ -425,6 +438,33 @@ class AgentSocket {
         notifyWorkspaceFilesChanged(sessionId, data.file_path)
       }
     })
+
+    // ship-attack v2：首次触发 skill 自动绑定后后端广播；前端原地 patch
+    // sessions 缓存里的 intent / bound_skill_id，避免成果表改名需要刷新才能看到。
+    s.on(
+      "session:updated",
+      (data: {
+        session_id?: string
+        intent?: string
+        bound_skill_id?: string | null
+      }) => {
+        const sessionId = this._resolveSessionId(data)
+        if (!sessionId) return
+        const patch: {
+          intent?: string
+          bound_skill_id?: string | null
+        } = {}
+        if (typeof data.intent === "string") patch.intent = data.intent
+        if ("bound_skill_id" in data) patch.bound_skill_id = data.bound_skill_id
+        if (Object.keys(patch).length > 0) {
+          useSessionStore.getState().patchSession(sessionId, patch)
+        }
+        // 同步失效 session detail 缓存：绑定后 primary_skill_snapshot 从 null
+        // 变为 skill 快照，useSessionSkillMeta 需重新拉取才能让中间栏阶段徽章
+        // 和并行控件出现（见 PR #564 codex review P1）。
+        invalidateSessionDetail(sessionId)
+      },
+    )
 
     s.on("session:rewind", (data: { checkpoint_id: string }) => {
       if (!this.subscribedSession) return

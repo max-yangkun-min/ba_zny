@@ -11,10 +11,19 @@ const STATUS_STYLES: Record<string, { bg: string; text: string; label: string }>
   waiting_for_input: { bg: "bg-violet-100", text: "text-violet-700", label: "等待输入" },
 }
 
-function formatTime(isoStr: string) {
+/**
+ * ship-attack v2 PR7：成果表时间格式统一为 "YYYY-MM-DD HH:mm:ss"（R3.3）。
+ * 旧的 "HH:mm" 丢失日期信息，同天多 session 或跨天 session 无法辨别。
+ */
+function formatTime(isoStr: string): string {
   try {
     const d = new Date(isoStr)
-    return d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })
+    if (Number.isNaN(d.getTime())) return ""
+    const pad = (n: number): string => String(n).padStart(2, "0")
+    return (
+      `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ` +
+      `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+    )
   } catch {
     return ""
   }
