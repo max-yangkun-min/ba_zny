@@ -350,12 +350,17 @@ class DockerSandboxProvider(DockerBackgroundMixin):
         running_in_container = container_id is not None
         try:
             workspace_resolved = safe_resolve_dir(self._root, "workspace")
-            workspace_source = resolve_mount_source(workspace_resolved, current_mounts)
-            if running_in_container and workspace_source is None:
-                raise SandboxCreateError(
-                    f"workspace 路径未出现在当前容器挂载中，拒绝继续创建 sandbox: {workspace_resolved}"
-                )
-            workspace_str = str(workspace_source or workspace_resolved)
+            # 优先使用 BLADE_AGENT_HOST_DIR 显式映射
+            host_remapped = self._remap_to_host(workspace_resolved)
+            if host_remapped is not None:
+                workspace_str = str(host_remapped)
+            else:
+                workspace_source = resolve_mount_source(workspace_resolved, current_mounts)
+                if running_in_container and workspace_source is None:
+                    raise SandboxCreateError(
+                        f"workspace 路径未出现在当前容器挂载中，拒绝继续创建 sandbox: {workspace_resolved}"
+                    )
+                workspace_str = str(workspace_source or workspace_resolved)
         except ValueError as exc:
             raise SandboxCreateError(str(exc)) from exc
         volumes: dict[str, dict[str, str]] = {
@@ -372,13 +377,17 @@ class DockerSandboxProvider(DockerBackgroundMixin):
         if self._skills_root is not None:
             try:
                 skills_resolved = safe_resolve_dir(self._skills_root, "skills_root")
-                skills_source = resolve_mount_source(skills_resolved, current_mounts)
-                if running_in_container and skills_source is None:
-                    raise SandboxCreateError(
-                        "skills_root 路径未出现在当前容器挂载中，拒绝继续创建 sandbox: "
-                        f"{skills_resolved}"
-                    )
-                skills_str = str(skills_source or skills_resolved)
+                skills_host = self._remap_to_host(skills_resolved)
+                if skills_host is not None:
+                    skills_str = str(skills_host)
+                else:
+                    skills_source = resolve_mount_source(skills_resolved, current_mounts)
+                    if running_in_container and skills_source is None:
+                        raise SandboxCreateError(
+                            "skills_root 路径未出现在当前容器挂载中，拒绝继续创建 sandbox: "
+                            f"{skills_resolved}"
+                        )
+                    skills_str = str(skills_source or skills_resolved)
             except ValueError as exc:
                 raise SandboxCreateError(str(exc)) from exc
             volumes[skills_str] = {"bind": SKILLS_MOUNT_PATH, "mode": "ro"}
