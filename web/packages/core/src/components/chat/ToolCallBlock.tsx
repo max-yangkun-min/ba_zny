@@ -126,7 +126,8 @@ export function ToolCallBlock({
   // Special rendering for AskUserQuestion
   if (normalizedName === "AskUserQuestion" && toolCall.status === "awaiting_answer") {
     const askData =
-      parseAskUserQuestion(toolCall.result) ?? parseAskUserQuestion(buildAskUserPayload(toolCall.arguments))
+      parseAskUserQuestion(typeof toolCall.result === "string" ? toolCall.result : null) ??
+      parseAskUserQuestion(buildAskUserPayload(toolCall.arguments))
     if (askData && resolvedOnAnswer && resolvedSessionStatus) {
       return (
         <AskUserQuestionBlock
@@ -255,7 +256,9 @@ export function ToolCallBlock({
                       "bg-[hsl(var(--muted))] text-[hsl(var(--foreground))]",
                     )}
                   >
-                    {toolCall.result}
+                    {typeof toolCall.result === "string"
+                      ? toolCall.result
+                      : JSON.stringify(toolCall.result, null, 2)}
                   </pre>
                 </>
               )}

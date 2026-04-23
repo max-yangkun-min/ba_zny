@@ -281,9 +281,12 @@ class ContextBuilder:
         return DEPRECATED_PREFIX + str(content)
 
     @staticmethod
-    def _tool_result_content(kind: str, payload: dict[str, Any]) -> str:
+    def _tool_result_content(kind: str, payload: dict[str, Any]) -> str | list:
         if kind == "tool_result":
-            return str(payload.get("content") or "")
+            content = payload.get("content")
+            if isinstance(content, list):
+                return content  # 保留多模态结构（text + image_url）
+            return str(content or "")
         answer = payload.get("answer")
         if isinstance(answer, str) and answer.strip():
             return answer
@@ -301,7 +304,7 @@ class ContextBuilder:
         messages: list[dict[str, Any]],
         *,
         tool_call_id: str,
-        content: str,
+        content: str | list,
     ) -> None:
         for index in range(len(messages) - 1, -1, -1):
             message = messages[index]

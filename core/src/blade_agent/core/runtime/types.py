@@ -34,6 +34,7 @@ class ToolResult:
     is_error: bool = False
     metadata: dict[str, Any] | None = None
     pause: dict[str, Any] | None = None
+    extra_content: list[dict[str, Any]] | None = None
 
 
 @dataclass(frozen=True, slots=True)

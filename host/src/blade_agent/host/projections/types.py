@@ -53,7 +53,7 @@ class ToolCallProjection(BaseModel):
     display_name: str
     arguments: str = ""
     status: ToolCallStatus = "pending"
-    result: str | None = None
+    result: Any = None
     duration_ms: int | None = None
     pending_question_ref: PendingQuestionRef | None = None
 

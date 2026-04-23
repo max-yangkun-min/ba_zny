@@ -29,7 +29,20 @@ VISIBLE_HISTORY_KINDS = frozenset(
 )
 
 
-def tool_status_from_result(result_str: str) -> str:
+def _extract_text_from_content(content: Any) -> str:
+    """从可能是 list 的多模态 content 中提取纯文本。"""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(
+            p.get("text", "") for p in content
+            if isinstance(p, dict) and p.get("type") == "text"
+        )
+    return str(content)
+
+
+def tool_status_from_result(result: str | list) -> str:
+    result_str = _extract_text_from_content(result)
     if '"Cancelled by user"' in result_str:
         return "cancelled"
     try:

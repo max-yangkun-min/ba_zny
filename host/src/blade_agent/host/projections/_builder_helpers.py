@@ -54,7 +54,7 @@ def projection_from_assistant_message(
 def attach_tool_result_to_projection(
     projection: TurnProjection,
     tool_call_id: str,
-    result: str,
+    result: str | list,
     *,
     duration_ms: int | None,
     source_loop: dict[str, str] | None,
@@ -63,10 +63,10 @@ def attach_tool_result_to_projection(
     for index, tool_call in enumerate(projection.tool_calls):
         if tool_call.id != tool_call_id:
             continue
-        enriched_result = maybe_enrich_ask_user_result(
-            tool_call.tool_name,
-            result,
-            source_loop,
+        enriched_result: str | list = (
+            maybe_enrich_ask_user_result(tool_call.tool_name, result, source_loop)
+            if isinstance(result, str)
+            else result
         )
         update: dict[str, Any] = {"status": status, "result": enriched_result}
         if duration_ms is not None:
@@ -95,7 +95,7 @@ def attach_tool_result_to_projection(
 def apply_tool_result(
     state: _TurnState,
     tool_call_id: str,
-    result: str,
+    result: str | list,
     status: str,
     *,
     duration_ms: int | None,
@@ -106,10 +106,10 @@ def apply_tool_result(
     for index, tool_call in enumerate(state.tool_calls):
         if tool_call.id != tool_call_id:
             continue
-        enriched_result = maybe_enrich_ask_user_result(
-            tool_call.tool_name,
-            result,
-            source_loop,
+        enriched_result: str | list = (
+            maybe_enrich_ask_user_result(tool_call.tool_name, result, source_loop)
+            if isinstance(result, str)
+            else result
         )
         update: dict[str, Any] = {"status": status, "result": enriched_result}
         if duration_ms is not None:

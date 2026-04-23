@@ -38,7 +38,7 @@ function collectFragments(msg: ChatMessage): string[] {
   if (msg.tool_calls) {
     for (const tc of msg.tool_calls) {
       if (tc.arguments) fragments.push(tc.arguments)
-      if (tc.result) fragments.push(tc.result)
+      if (typeof tc.result === "string") fragments.push(tc.result)
     }
   }
   const content = msg.content

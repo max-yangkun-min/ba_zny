@@ -20,7 +20,8 @@ function MetaPill({ label }: { label: string }) {
 
 export function BashRenderer({ toolCall }: ToolRendererProps) {
   const argsValue = parseJsonValue(toolCall.arguments)
-  const resultValue = parseJsonValue(toolCall.result)
+  const resultStr = typeof toolCall.result === "string" ? toolCall.result : null
+  const resultValue = parseJsonValue(resultStr)
   const args = isPlainObject(argsValue) ? argsValue : null
   const result = isPlainObject(resultValue) ? resultValue : null
   const normalizedName = formatToolName(toolCall.name)
@@ -36,7 +37,7 @@ export function BashRenderer({ toolCall }: ToolRendererProps) {
   const cwdResetNote = getStringValue(result, "cwd_reset_note")
   const errorMessage =
     extractErrorMessage(toolCall.result) ??
-    (toolCall.status === "error" ? toolCall.result?.trim() ?? null : null)
+    (toolCall.status === "error" ? resultStr?.trim() ?? null : null)
   const output =
     (typeof result?.output === "string" ? result.output : null) ??
     errorMessage ??
