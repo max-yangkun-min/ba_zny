@@ -252,13 +252,19 @@ class FileToolProvider:
                 return _json_error(scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
             resolved_host_path = resolved_path.as_host_path()
 
-            # 图片文件：根据 tool_result_image_mode 返回 base64 多模态内容
+            # 图片文件：disabled 时返回文本占位；否则按配置返回多模态内容
             if (
-                self._tool_result_image_mode != "disabled"
-                and resolved_host_path.suffix.lower() in _IMAGE_EXTENSIONS
+                resolved_host_path.suffix.lower() in _IMAGE_EXTENSIONS
                 and resolved_host_path.is_file()
             ):
                 display = resolved_path.as_display(sandbox=self._sandbox_enabled)
+                if self._tool_result_image_mode == "disabled":
+                    return ToolResult(
+                        output=(
+                            f"已读取图片: {display}\n"
+                            "当前配置已禁用图片返回，仅提供文本占位信息。"
+                        )
+                    )
                 try:
                     file_size = resolved_host_path.stat().st_size
                 except OSError:

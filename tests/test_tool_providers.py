@@ -434,6 +434,27 @@ async def test_file_tool_provider_formats_read_and_edits_with_checksum(tmp_path:
 
 
 @pytest.mark.asyncio
+async def test_file_tool_provider_returns_placeholder_for_images_when_disabled(tmp_path: Path) -> None:
+    image_path = tmp_path / "photo.png"
+    image_path.write_bytes(b"\x89PNG\r\n\x1a\nplaceholder")
+    file_system = FakeFileSystem()
+    provider = FileToolProvider(file_system, tool_result_image_mode="disabled")
+
+    result = await provider.call_tool(
+        "Read",
+        {"file_path": "photo.png"},
+        context=_context(tmp_path),
+    )
+
+    assert result.is_error is False
+    assert "已读取图片:" in result.output
+    assert "photo.png" in result.output
+    assert "已禁用图片返回" in result.output
+    assert result.extra_content is None
+    assert file_system.read_calls == []
+
+
+@pytest.mark.asyncio
 async def test_file_tool_provider_write_emits_artifact_created_except_plan_yaml(tmp_path: Path) -> None:
     handler = CollectingHandler()
     provider = FileToolProvider(LocalPathFileSystem())

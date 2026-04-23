@@ -20,10 +20,8 @@ def rough_estimate(messages: list[dict[str, Any]]) -> int:
     if not messages:
         return 0
     text_messages, image_tokens = _strip_images_and_estimate_tokens(messages)
-    print("rough_estimate", text_messages, image_tokens)
     serialized = json.dumps(text_messages, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
     text_tokens = max(1, int(len(serialized) / 4 * SAFETY_FACTOR))
-    print("rough_estimate", text_tokens, image_tokens)
     return text_tokens + image_tokens
 
 
