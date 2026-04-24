@@ -24,7 +24,7 @@ import {
   GraduationCap,
   Hammer,
   Lightbulb,
-  LucideIcon,
+  type LucideIcon,
   Megaphone,
   Palette,
   Plane,
@@ -384,7 +384,7 @@ function CustomScenarioModal({
         <form onSubmit={handleSubmit} className="flex flex-col gap-4">
           <div className="grid gap-1 md:grid-cols-[180px_1fr]">
             <div className="flex flex-col gap-1.5" ref={iconMenuRef}>
-              <label className="text-sm text-[hsl(var(--muted-foreground))]">图标</label>
+              <span className="text-sm text-[hsl(var(--muted-foreground))]">图标</span>
               <div className="relative">
                 <button
                   type="button"
