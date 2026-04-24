@@ -277,6 +277,22 @@ class Engine(ForkResumeMixin, EngineSkillMixin, EngineHelperMixin):
     def update_session_shared(self, session_id: str, shared: bool) -> None:
         self._session_manager.index.update_shared(session_id, shared)
 
+    def set_bound_skill(self, session_id: str, skill_id: str) -> bool:
+        """ship-attack v2：首次绑定 skill 的原子写入入口。实现见
+        `_engine_bound_skill.set_bound_skill`（因行数上限拆出）。
+        """
+        from ._engine_bound_skill import set_bound_skill
+
+        return set_bound_skill(self, session_id, skill_id)
+
+    def _maybe_bind_first_skill(self, session_id: str, skill_id: str) -> str | None:
+        """ship-attack v2：供 SkillToolProvider.on_first_skill_use 回调调用的
+        best-effort 包装。实现见 `_engine_bound_skill.maybe_bind_first_skill`。
+        """
+        from ._engine_bound_skill import maybe_bind_first_skill
+
+        return maybe_bind_first_skill(self, session_id, skill_id)
+
     def _resolve_session_user_id(self, session_id: str) -> str | None:
         info = self._session_manager.index.get(session_id)
         return info.user_id if info is not None else None
@@ -719,7 +735,11 @@ class Engine(ForkResumeMixin, EngineSkillMixin, EngineHelperMixin):
             )
         if isinstance(runtime, FileSystem):
             self._tool_registry.register(
-                FileToolProvider(runtime, sandbox_enabled=self._config.sandbox_enabled),
+                FileToolProvider(
+                    runtime,
+                    sandbox_enabled=self._config.sandbox_enabled,
+                    tool_result_image_mode=self._config.tool_result_image_mode,
+                ),
             )
         if isinstance(runtime, SkillRunner):
             sandbox_resolver = None
@@ -735,6 +755,7 @@ class Engine(ForkResumeMixin, EngineSkillMixin, EngineHelperMixin):
                 memory_store=self._memory_store,
                 user_id_resolver=self._resolve_session_user_id,
                 registry_token_resolver=self._resolve_session_registry_token,
+                on_first_skill_use=self._maybe_bind_first_skill,
             ))
         self._tool_registry.register(
             ForkToolProvider(

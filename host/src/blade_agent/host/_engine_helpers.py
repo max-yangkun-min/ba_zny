@@ -520,7 +520,11 @@ class EngineHelperMixin:
             self._profile.context_window if self._profile.context_window > 0 else 128_000
         )
         return {
-            "tokens_used": estimate_tokens(messages, history_entries=history_entries),
+            "tokens_used": estimate_tokens(
+                messages,
+                history_entries=history_entries,
+                supports_vision=self._profile.supports_vision,
+            ),
             "context_window": context_window,
             "compaction_ratio": self._config.compaction_ratio,
         }

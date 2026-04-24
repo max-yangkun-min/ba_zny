@@ -1,3 +1,5 @@
+import { useState } from "react"
+import { ImageLightbox } from "../ImageLightbox"
 import { extractToolFilePath } from "../display-utils"
 import type { ToolRendererProps } from "./registry"
 import {
@@ -5,6 +7,8 @@ import {
   extractErrorMessage,
   getFileName,
   getNumberValue,
+  getResultImageUrls,
+  getResultText,
   isPlainObject,
   parseJsonValue,
 } from "./shared"
@@ -64,12 +68,20 @@ function formatLineRange(startLine: number | null, endLine: number | null): stri
 }
 
 export function FileReadRenderer({ toolCall }: ToolRendererProps) {
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
+
   const argsValue = parseJsonValue(toolCall.arguments)
   const args = isPlainObject(argsValue) ? argsValue : null
   const filePath = extractToolFilePath(toolCall)
   const fileName = getFileName(filePath)
-  const errorMessage = extractErrorMessage(toolCall.result)
-  const { checksum, content, note, startLine, endLine } = parseReadResult(toolCall.result)
+
+  // 提取文本和图片
+  const resultText = getResultText(toolCall.result)
+  const imageUrls = getResultImageUrls(toolCall.result)
+  const isImageResult = imageUrls.length > 0
+
+  const errorMessage = extractErrorMessage(resultText)
+  const { checksum, content, note, startLine, endLine } = parseReadResult(resultText)
   const fallbackStart = getNumberValue(args, "offset") ?? 1
   const lineCount = content ? content.split("\n").length : 0
   const resolvedStartLine = startLine ?? (lineCount > 0 ? fallbackStart : null)
@@ -110,7 +122,36 @@ export function FileReadRenderer({ toolCall }: ToolRendererProps) {
         </div>
       ) : null}
 
-      {!errorMessage ? (
+      {isImageResult ? (
+        <div className="grid gap-2">
+          {imageUrls.map((url, idx) => (
+            <button
+              type="button"
+              key={url.slice(0, 64)}
+              onClick={() => setLightboxIndex(idx)}
+              className="cursor-zoom-in"
+              title="查看大图"
+            >
+              <img
+                src={url}
+                alt={fileName}
+                className="max-h-64 rounded-lg border border-[hsl(var(--border))] object-contain"
+              />
+            </button>
+          ))}
+          <ImageLightbox
+            open={lightboxIndex != null}
+            onOpenChange={(open) => {
+              if (!open) setLightboxIndex(null)
+            }}
+            images={imageUrls.map((url) => ({ src: url, alt: fileName }))}
+            initialIndex={lightboxIndex ?? 0}
+          />
+          {content ? (
+            <div className="text-[11px] text-[hsl(var(--muted-foreground))]">{content}</div>
+          ) : null}
+        </div>
+      ) : !errorMessage ? (
         <CodePreview content={content} filePath={filePath} className="max-h-[360px]" />
       ) : null}
 

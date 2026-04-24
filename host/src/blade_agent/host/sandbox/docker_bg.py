@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import shutil
 import time
 import uuid
@@ -48,6 +49,23 @@ def _raise_comm_error(message: str, exc: Exception | None = None) -> None:
 class DockerBackgroundMixin:
     _session_id: str
     _session_root: Path
+
+    def _remap_to_host(self, container_path: Path) -> Path | None:
+        """若配置了 BLADE_AGENT_HOST_DIR，将容器内路径映射为宿主机路径。
+
+        BLADE_AGENT_HOST_DIR 表示宿主机上的项目根目录（workspace 所在目录）。
+        当服务运行在容器中、使用宿主机 dockerd 时，挂载路径必须从宿主机视角给出。
+        """
+        host_dir = os.environ.get("BLADE_AGENT_HOST_DIR", "").strip()
+        if not host_dir or host_dir == ".":
+            return None
+        # 容器侧项目根 = 服务启动时的工作目录，与 BLADE_AGENT_HOST_DIR 语义对齐
+        container_project_root = Path.cwd()
+        try:
+            rel = container_path.relative_to(container_project_root)
+        except ValueError:
+            return None
+        return Path(host_dir) / rel
     _bg_logs_root: Path
     _background_run_nonces: dict[str, str]
     _last_known_background_status: dict[str, dict[str, Any] | None]
@@ -97,6 +115,11 @@ class DockerBackgroundMixin:
             resolved = path.resolve(strict=True)
         except FileNotFoundError as exc:
             _raise_create_error(f"{label} 路径不存在: {path}", exc)
+
+        # 优先使用 BLADE_AGENT_HOST_DIR 显式映射
+        host_remapped = self._remap_to_host(resolved)
+        if host_remapped is not None:
+            return host_remapped
 
         source = resolve_mount_source(resolved, current_mounts)
         if running_in_container and source is None:

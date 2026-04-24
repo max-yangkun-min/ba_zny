@@ -1,22 +1,23 @@
-import { useSessionStore } from "@agent/core"
 import { WhatIfQuoteProvider } from "@agent/core/chat"
-import { Info } from "lucide-react"
 import { useCallback, useState } from "react"
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels"
-import { Link, useSearch } from "wouter"
 import { CenterPanel } from "./center/CenterPanel"
 import { FullscreenChatView } from "./fullscreen/FullscreenChatView"
-import { useSessionSkillMeta } from "./hooks/use-session-skill-meta"
 import { LeftPanel } from "./left/LeftPanel"
 import { RightPanel } from "./right/RightPanel"
-import { SkillPicker } from "./SkillPicker"
 import { useShipAttackStore } from "./store"
 
+/**
+ * ship-attack v2 PR7：/ship-attack 是通用工作区，不再依赖 URL ?skill=xxx 区分
+ * 不同 skill 页面。
+ *
+ * - 空 session / 未绑定 skill：三栏渲染空骨架 + 空对话窗（middle/right 由各自
+ *   的组件判空态渲染；empty placeholder 在 CenterPanel / RightPanel 内部）
+ * - 用户在对话窗通过 `/` 斜杠或 LLM 意图识别触发首个 skill → 后端 PR2 自动写
+ *   bound_skill_id + primary-skill.json，中间栏涨出
+ * - SkillPicker 入口和 UnsupportedBanner 跳转链路已删除
+ */
 export function ShipAttackShell() {
-  const { unsupported, isLoading } = useSessionSkillMeta()
-  const activeSessionId = useSessionStore((s) => s.activeSessionId)
-  const searchString = useSearch()
-  const hasSkillQuery = new URLSearchParams(searchString).has("skill")
   const [fullscreen, setFullscreen] = useState(false)
 
   // what-if 引用 chip 点击 → 滚动到对应 step 卡片
@@ -32,17 +33,6 @@ export function ShipAttackShell() {
     },
     [steps, selectStep, requestScrollToStep],
   )
-
-  // v2 入口判定：无 activeSession + 无 ?skill= URL 参数时，展示 skill 选择页。
-  // 选完跳 /ship-attack?skill=xxx 进入正常流程（发消息 → lazy create 绑定 session）
-  if (!activeSessionId && !hasSkillQuery) {
-    return <SkillPicker />
-  }
-
-  // 预期拒绝场景：session 存在但未绑定主 skill（例如老 session 或多 skill）
-  if (!isLoading && unsupported) {
-    return <UnsupportedBanner message={unsupported.message} />
-  }
 
   // 两个视图并存 DOM，CSS 切换显隐——避免 SteppedMessageView 和 ChatInput 在切换时
   // 重挂载导致滚动位置、流式状态、tiptap editor 丢失（R3.6）。
@@ -74,28 +64,5 @@ export function ShipAttackShell() {
         <FullscreenChatView onExit={() => setFullscreen(false)} />
       </div>
     </WhatIfQuoteProvider>
-  )
-}
-
-function UnsupportedBanner({ message }: { message: string }) {
-  return (
-    <div className="flex h-full items-center justify-center bg-[hsl(var(--background))] px-8">
-      <div className="flex max-w-xl items-start gap-3 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.4)] p-5 text-sm text-[hsl(var(--foreground))]">
-        <Info className="mt-0.5 h-5 w-5 shrink-0 text-[hsl(var(--muted-foreground))]" />
-        <div className="flex flex-col gap-3 leading-relaxed">
-          <span>{message}</span>
-          <Link
-            href="/ship-attack"
-            onClick={() => {
-              // 清 activeSession 让 ShipAttackShell 下次 render 走 SkillPicker 分支
-              useSessionStore.getState().clearActiveSession()
-            }}
-            className="inline-flex w-fit items-center gap-1 rounded-md bg-[hsl(var(--primary))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90"
-          >
-            选择 skill 新建会话
-          </Link>
-        </div>
-      </div>
-    </div>
   )
 }

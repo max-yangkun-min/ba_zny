@@ -428,8 +428,32 @@ class PlanProgressTracker:
         for msg in messages:
             if msg.get("role") == "tool":
                 content = msg.get("content", "")
-                if isinstance(content, str) and len(content) > max_content_len:
-                    msg = {**msg, "content": content[:max_content_len] + "\n...(truncated)"}
+                if isinstance(content, str):
+                    if len(content) > max_content_len:
+                        msg = {**msg, "content": content[:max_content_len] + "\n...(truncated)"}
+                elif isinstance(content, list):
+                    text_parts: list[str] = []
+                    omitted_image_parts = 0
+                    for part in content:
+                        if not isinstance(part, dict):
+                            text_parts.append(str(part))
+                            continue
+                        part_type = str(part.get("type") or "")
+                        if part_type in {"image_url", "image"}:
+                            omitted_image_parts += 1
+                            continue
+                        if part_type == "text":
+                            text_parts.append(str(part.get("text") or ""))
+                            continue
+                        text_parts.append(json.dumps(part, ensure_ascii=False, default=str))
+
+                    compacted = "\n".join(text for text in text_parts if text).strip()
+                    if omitted_image_parts > 0:
+                        marker = f"[omitted {omitted_image_parts} image part(s)]"
+                        compacted = f"{compacted}\n{marker}" if compacted else marker
+                    if len(compacted) > max_content_len:
+                        compacted = compacted[:max_content_len] + "\n...(truncated)"
+                    msg = {**msg, "content": compacted}
             elif msg.get("role") == "assistant" and msg.get("tool_calls"):
                 clipped_calls = []
                 for tc in msg["tool_calls"]:

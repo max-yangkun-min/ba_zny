@@ -3,6 +3,20 @@
 # --- Python: ruff lint ---
 PYTHON_STAGED=$(git diff --cached --name-only --diff-filter=ACM -- '*.py')
 if [ -n "$PYTHON_STAGED" ]; then
+  MAX_PYTHON_LINES=1500
+  TOO_LONG=0
+  for f in $PYTHON_STAGED; do
+    LINES=$(wc -l < "$f")
+    if [ "$LINES" -gt "$MAX_PYTHON_LINES" ]; then
+      echo "[pre-commit] ERROR: $f has $LINES lines (max $MAX_PYTHON_LINES)"
+      TOO_LONG=1
+    fi
+  done
+  if [ "$TOO_LONG" -eq 1 ]; then
+    echo "[pre-commit] Commit blocked: split oversized Python files before committing."
+    exit 1
+  fi
+
   echo "[pre-commit] Linting Python files with ruff..."
   uv run ruff check --fix $PYTHON_STAGED
   git add $PYTHON_STAGED

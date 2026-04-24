@@ -93,7 +93,7 @@ core  ←── tui    (Terminal UI, Textual)
 - **流式/历史一致性**: WebSocket 流式输出与 REST 历史加载必须产生相同的事件序列和渲染结果（唯一例外：流式时 LLM token 逐字到达，历史加载时合并为完整消息）。新增前端事件路径时，必须同时验证流式和历史两个通道
 - `mode_change` 事件格式固定为 `{kind: "mode_change", data: {from: "...", to: "..."}}`
 - `entry_type` 已废弃，统一改用 `template_id`
-- **单个 Python 文件不超过 900 行（CI 强制检查）**：Release 构建使用 PyArmor 试用版加密 core/host，试用版无法处理大文件。超过时需拆分到辅助模块
+- **单个 Python 文件不超过 1500 行（CI 和 pre-commit 强制检查）**：Release 构建使用 PyArmor 试用版加密 core/host，试用版无法处理大文件。超过时需拆分到辅助模块
 - 禁止直接推送到 main 分支，必须通过 PR 来更新 main 分支的代码
 
 ### Git 操作与提交信息

@@ -19,7 +19,11 @@ from ._common import (
     build_auth_headers,
     build_chat_url,
     check_vision_understanding,
+    extract_finish_reason,
+    extract_message_content,
     new_client,
+    VISION_CHECK_MAX_TOKENS,
+    VISION_CHECK_RETRY_MAX_TOKENS,
 )
 
 
@@ -33,46 +37,70 @@ async def run(cfg: EngineConfig) -> CheckResult:
     if not cfg.base_url or not cfg.model:
         return ("skip", "BASE_URL 或 MODEL_ID 未配置，跳过", config, "")
 
-    payload = {
-        "model": cfg.model,
-        "messages": [
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "text",
-                        "text": (
-                            "This is a solid color image. "
-                            "What color is it? Answer with ONLY one word: red or green."
-                        ),
-                    },
-                    {
-                        "type": "image_url",
-                        "image_url": {"url": f"data:image/png;base64,{TINY_RED_PNG_B64}"},
-                    },
-                ],
-            }
-        ],
-        "max_tokens": 20,
-        "temperature": 0,
-    }
-    try:
+    def _payload(max_tokens: int) -> dict[str, object]:
+        return {
+            "model": cfg.model,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": (
+                                "This is a solid color image. "
+                                "What color is it? Answer in exactly one lowercase word: red or green."
+                            ),
+                        },
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": f"data:image/png;base64,{TINY_RED_PNG_B64}"},
+                        },
+                    ],
+                }
+            ],
+            "max_tokens": max_tokens,
+            "temperature": 0,
+        }
+
+    async def _request(max_tokens: int) -> dict:
         async with new_client() as client:
             resp = await client.post(
                 build_chat_url(cfg),
-                json=payload,
+                json=_payload(max_tokens),
                 headers=build_auth_headers(cfg),
             )
             resp.raise_for_status()
-            data = resp.json()
-        content = (data.get("choices") or [{}])[0].get("message", {}).get("content", "")
+            return resp.json()
+
+    try:
+        data = await _request(VISION_CHECK_MAX_TOKENS)
+        content = extract_message_content(data)
+        finish_reason = extract_finish_reason(data)
+        used_retry = False
+        if finish_reason == "length" and (not content or not check_vision_understanding(content)):
+            used_retry = True
+            data = await _request(VISION_CHECK_RETRY_MAX_TOKENS)
+            content = extract_message_content(data)
+            finish_reason = extract_finish_reason(data)
+
         config["model_response"] = content
+        config["finish_reason"] = finish_reason
+        config["used_retry_on_length"] = used_retry
+
         if not content:
             return (
-                "fail",
-                "模型返回空内容，可能不支持图片输入",
+                "warn" if finish_reason == "length" else "fail",
+                (
+                    "模型输出被长度限制截断，未返回可判定内容"
+                    if finish_reason == "length"
+                    else "模型返回空内容，可能不支持图片输入"
+                ),
                 config,
-                "设置 SUPPORTS_VISION=false 或更换支持视觉的模型",
+                (
+                    "增大 max_tokens 或降低推理开销后重试；若仍失败再考虑设置 SUPPORTS_VISION=false"
+                    if finish_reason == "length"
+                    else "设置 SUPPORTS_VISION=false 或更换支持视觉的模型"
+                ),
             )
         if check_vision_understanding(content):
             return ("pass", f"模型正确识别图片颜色为红色（回复: {content.strip()}）", config, "")

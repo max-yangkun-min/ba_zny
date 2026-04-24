@@ -34,7 +34,7 @@ async def run(vibe: VibeCodingSettings) -> CheckResult:
             except Exception as exc:
                 errors.append(f"NPM 源 ({npm_url}) 不可达: {exc}")
     if errors:
-        return ("fail", "; ".join(errors), config, "检查包源地址是否正确、服务是否启动")
+        return ("fail", "; ".join(errors), config, "检查设置的包源地址是否可用")
 
     passed = []
     if pip_url:

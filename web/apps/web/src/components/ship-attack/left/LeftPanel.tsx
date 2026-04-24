@@ -1,6 +1,6 @@
-import { deriveDeprecateEntryIds, type MessageContent, type RuntimeEvent, useChat, useRuntimeStore, useSessionStore } from "@agent/core"
+import { deriveDeprecateEntryIds, type MessageContent, type RuntimeEvent, sessionsApi, useChat, useRuntimeStore, useSessionStore } from "@agent/core"
 import { ChatInput, type FileComposerAttachment } from "@agent/core/chat"
-import { ChevronDown, ChevronUp, Clock, Maximize2, MessageSquare } from "lucide-react"
+import { ChevronDown, ChevronUp, Clock, Maximize2, MessageSquare, Plus } from "lucide-react"
 import { useCallback, useState } from "react"
 import { SteppedMessageView } from "../center/SteppedMessageView"
 import { useChatDraftStore } from "../chat-draft-store"
@@ -124,6 +124,7 @@ export function LeftPanel({ onEnterFullscreen }: LeftPanelProps = {}) {
             </button>
           </div>
           <div className="flex items-center gap-1.5">
+            <NewSessionButton />
             <ParallelLaunchButton variant="single" />
             <ParallelLaunchButton variant="parallel" />
           </div>
@@ -246,5 +247,59 @@ function PanelEmptyState({
         <p className="mt-2 text-xs leading-5 text-[hsl(var(--muted-foreground))]">{description}</p>
       </div>
     </div>
+  )
+}
+
+/**
+ * ship-attack v2 PR7：成果表标题栏的"新建 session"按钮。
+ *
+ * 行为（requirements R5.4）：点击后立即创建一个空骨架的 ship-attack session
+ * （template_id="ship_attack"、不传 primary_skill_id），切换到该 session 的
+ * 三栏视图（中栏/右栏空骨架、左栏空对话窗）。skill 绑定由后端在用户通过
+ * `/` 斜杠或意图识别触发首个 skill 工具时自动完成（PR2）。
+ *
+ * 可见性：Chromium 146 snap 上按钮必须正常渲染——样式用原生 button + tailwind
+ * 基础类，不依赖任何需要新 API 的 CSS 特性。
+ */
+function NewSessionButton() {
+  const [busy, setBusy] = useState(false)
+
+  const handleClick = useCallback(async () => {
+    if (busy) return
+    setBusy(true)
+    try {
+      const { session_id } = await sessionsApi.createSession("", "ship_attack", null)
+      const now = new Date().toISOString()
+      const store = useSessionStore.getState()
+      store.registerCreatedSession({
+        id: session_id,
+        intent: "",
+        status: "created",
+        created_at: now,
+        updated_at: now,
+        template_id: "ship_attack",
+        primary_skill_id: null,
+        bound_skill_id: null,
+      })
+      store.setActiveSession(session_id)
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      alert(`创建会话失败: ${reason}`)
+    } finally {
+      setBusy(false)
+    }
+  }, [busy])
+
+  return (
+    <button
+      type="button"
+      onClick={handleClick}
+      disabled={busy}
+      title="新建 ship-attack 会话"
+      className="inline-flex h-7 items-center gap-1 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 text-xs text-[hsl(var(--foreground))] transition-colors hover:border-[hsl(var(--ring)/0.5)] hover:bg-[hsl(var(--accent))] disabled:opacity-60"
+    >
+      <Plus size={12} />
+      <span>新建 session</span>
+    </button>
   )
 }

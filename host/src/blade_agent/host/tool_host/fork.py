@@ -95,6 +95,9 @@ class ForkToolProvider:
             return ToolResult(output="description 参数必填", is_error=True)
         if not prompt:
             return ToolResult(output="prompt 参数必填", is_error=True)
+        # 注：ship-attack v2 的"首次触发 skill 自动绑定"**不**覆盖此处——
+        # Agent 派生的是子 agent，父 session 的绑定不应由子任务的 skill 推荐决定；
+        # 真正的"使用 skill"在子 agent 的 GetSkillContent / RunSkillTool 处才会触发。
         source_registry = context.tool_registry or self._tool_registry
         scope_include: frozenset[str] | None = None
         scope_exclude = frozenset()

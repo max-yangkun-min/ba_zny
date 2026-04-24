@@ -9,6 +9,9 @@ export type TemplateId =
   | "default"
   | "skill_editor"
   | "vibe_coding"
+  // ship-attack v2：用户从 ship-attack 页面点"新建 session"创建的会话。
+  // 后端 _maybe_bind_first_skill 只对此模板触发首次绑定。
+  | "ship_attack"
 
 export type SkillEditorTemplateId = "skill_editor"
 
@@ -25,12 +28,16 @@ export const SessionInfo = type({
   "template_id?": "string | null",
   "plan_summary?": "string | null",
   "primary_skill_id?": "string | null",
+  // ship-attack v2：后端 engine.set_bound_skill 写入的"绑定 skill id"。
+  // 未绑定 / 非 ship-attack session 为 null。
+  "bound_skill_id?": "string | null",
 })
 export type SessionInfo = Omit<typeof SessionInfo.infer, "template_id"> & {
   shared?: boolean
   viewer_role?: "owner" | "viewer"
   template_id?: TemplateId | null
   primary_skill_id?: string | null
+  bound_skill_id?: string | null
 }
 
 /**

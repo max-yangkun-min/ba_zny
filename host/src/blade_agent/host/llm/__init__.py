@@ -2,7 +2,7 @@
 
 from .client import ContextLengthExceeded, LLMError, OpenAICompatLLMClient
 from .compat import OpenAICompat, resolve_compat
-from .config import EngineConfig, LLMProfile, detect_backend, get_ssl_verify, verify_tool_call
+from .config import EngineConfig, LLMProfile, ToolResultImageMode, detect_backend, get_ssl_verify, verify_tool_call
 
 __all__ = [
     "detect_backend",
@@ -15,4 +15,5 @@ __all__ = [
     "OpenAICompat",
     "OpenAICompatLLMClient",
     "resolve_compat",
+    "ToolResultImageMode",
 ]

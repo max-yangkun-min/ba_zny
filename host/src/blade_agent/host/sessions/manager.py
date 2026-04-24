@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import shutil
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -163,10 +165,28 @@ class SessionManager:
 
         path = self._primary_skill_snapshot_path(session_id)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            _json.dumps(snapshot, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=path.parent,
+                prefix=f".{path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp_file:
+                tmp_path = Path(tmp_file.name)
+                tmp_file.write(_json.dumps(snapshot, ensure_ascii=False, indent=2))
+                tmp_file.flush()
+                os.fsync(tmp_file.fileno())
+            os.replace(tmp_path, path)
+        except Exception:
+            if tmp_path is not None and tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
+            raise
 
     def read_primary_skill_snapshot(self, session_id: str) -> dict[str, Any] | None:
         """读取 session 的主 skill 快照；不存在或损坏返回 None（由调用方回退）。"""

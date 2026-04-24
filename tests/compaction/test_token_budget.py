@@ -6,6 +6,7 @@ import pytest
 
 from blade_agent.host.sessions.compaction.token_budget import (
     estimate_tokens,
+    estimate_qwen_image_tokens,
     find_last_usage_baseline,
     rough_estimate,
     should_compact,
@@ -16,6 +17,74 @@ from blade_agent.host.sessions.compaction.types import CompactionConfig
 def test_rough_estimate_handles_empty_and_small_messages() -> None:
     assert rough_estimate([]) == 0
     assert rough_estimate([{"role": "user", "content": "hi"}]) > 0
+
+
+def test_estimate_qwen_image_tokens_uses_32x32_blocks() -> None:
+    assert estimate_qwen_image_tokens(512, 512) == 258
+    assert estimate_qwen_image_tokens(1, 1) == 3
+    assert estimate_qwen_image_tokens(513, 513) == (17 * 17) + 2
+
+
+def test_rough_estimate_ignores_image_base64_length_for_text_budget() -> None:
+    short_payload = "data:image/png;base64,AAAA"
+    long_payload = f"data:image/png;base64,{'A' * 20_000}"
+    short_message = {
+        "role": "tool",
+        "content": [
+            {"type": "text", "text": "已读取图片"},
+            {"type": "image_url", "image_url": {"url": short_payload, "width": 512, "height": 512}},
+        ],
+    }
+    long_message = {
+        "role": "tool",
+        "content": [
+            {"type": "text", "text": "已读取图片"},
+            {"type": "image_url", "image_url": {"url": long_payload, "width": 512, "height": 512}},
+        ],
+    }
+    assert rough_estimate([short_message]) == rough_estimate([long_message])
+
+
+def test_rough_estimate_adds_qwen_image_tokens_from_data_url_size() -> None:
+    one_by_one_png = (
+        "data:image/png;base64,"
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7+X3cAAAAASUVORK5CYII="
+    )
+    message_with_image = {
+        "role": "tool",
+        "content": [
+            {"type": "text", "text": "已读取图片"},
+            {"type": "image_url", "image_url": {"url": one_by_one_png}},
+        ],
+    }
+    message_without_image = {
+        "role": "tool",
+        "content": [{"type": "text", "text": "已读取图片"}],
+    }
+    assert rough_estimate([message_with_image]) == rough_estimate(
+        [message_without_image]
+    ) + estimate_qwen_image_tokens(1, 1)
+
+
+def test_rough_estimate_skips_image_tokens_when_vision_disabled() -> None:
+    message_with_image = {
+        "role": "tool",
+        "content": [
+            {"type": "text", "text": "已读取图片"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA", "width": 512, "height": 512}},
+        ],
+    }
+    message_without_image = {
+        "role": "tool",
+        "content": [{"type": "text", "text": "已读取图片"}],
+    }
+    assert rough_estimate(
+        [message_with_image],
+        supports_vision=False,
+    ) == rough_estimate(
+        [message_without_image],
+        supports_vision=False,
+    )
 
 
 def test_find_last_usage_baseline_reads_latest_assistant_prompt_tokens() -> None:
@@ -83,6 +152,25 @@ def test_should_compact_respects_enabled_flag_and_threshold() -> None:
     llm_messages = [{"role": "user", "content": "x" * 20_000}]
     assert should_compact(llm_messages, CompactionConfig(ratio=0, context_window=80_000)) is False
     assert should_compact(llm_messages, CompactionConfig(ratio=0.1, context_window=20_000)) is True
+
+
+def test_should_compact_does_not_overcount_images_when_vision_disabled() -> None:
+    llm_messages = [
+        {
+            "role": "tool",
+            "content": [
+                {"type": "text", "text": "已读取图片"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA", "width": 512, "height": 512}},
+            ],
+        }
+    ]
+    assert (
+        should_compact(
+            llm_messages,
+            CompactionConfig(ratio=0.1, context_window=800, supports_vision=False),
+        )
+        is False
+    )
 
 
 def test_compaction_config_validation_and_saved_ratio() -> None:

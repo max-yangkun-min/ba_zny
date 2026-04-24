@@ -35,7 +35,7 @@ export interface ToolCallProjection {
   display_name: string
   arguments: string
   status: "pending" | "done" | "error" | "cancelled" | "awaiting_answer" | string
-  result?: string | null
+  result?: unknown
   duration_ms?: number | null
   pending_question_ref?: PendingQuestionRef | null
 }
