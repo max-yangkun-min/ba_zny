@@ -42,6 +42,7 @@ export function FileSizeLimitDialog({
           onOpenChange(false)
         }
       }}
+      // biome-ignore lint/a11y/useSemanticElements: 原生 <dialog> 需要 showModal() + 内置 backdrop，本组件用外层 div 充当点击关闭的 backdrop，不走 modal API。
       role="dialog"
       aria-modal="true"
       aria-labelledby="file-size-limit-dialog-title"
