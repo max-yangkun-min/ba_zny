@@ -96,6 +96,69 @@ def test_skill_registry_auto_search_and_session_skill_listing(tmp_path: Path) ->
     assert skipped == []
 
 
+def test_skill_registry_search_passes_scenario_candidates_to_remote(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    registry = SkillRegistry(tmp_path / "builtin", registry_url="https://skills.example")
+    session_dir = tmp_path / "session"
+    scenario_dir = session_dir / ".agent" / "scenario"
+    scenario_dir.mkdir(parents=True, exist_ok=True)
+    (scenario_dir / "config.json").write_text(
+        '{"skills":["daily/Office文档生成","ops/debug"]}',
+        encoding="utf-8",
+    )
+
+    captured: dict[str, Any] = {}
+
+    class _FakeResponse:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, Any]:
+            return {"results": []}
+
+    def _fake_httpx_get(url: str, *args: Any, **kwargs: Any) -> _FakeResponse:
+        captured["url"] = url
+        captured["params"] = kwargs.get("params")
+        return _FakeResponse()
+
+    monkeypatch.setattr("blade_agent.host.skills.registry.httpx.get", _fake_httpx_get)
+
+    results = registry.search("写文档", session_dir=session_dir, registry_token="token")
+
+    assert results == []
+    assert captured["url"].endswith("/api/skills/search")
+    assert captured["params"]["installed_only"] == "true"
+    assert captured["params"]["candidates"] == ["daily/Office文档生成", "ops/debug"]
+
+
+def test_skill_registry_search_without_scenario_config_skips_candidates(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    registry = SkillRegistry(tmp_path / "builtin", registry_url="https://skills.example")
+    session_dir = tmp_path / "session"
+    session_dir.mkdir(parents=True, exist_ok=True)
+    captured: dict[str, Any] = {}
+
+    class _FakeResponse:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, Any]:
+            return {"results": []}
+
+    def _fake_httpx_get(url: str, *args: Any, **kwargs: Any) -> _FakeResponse:
+        captured["params"] = kwargs.get("params")
+        return _FakeResponse()
+
+    monkeypatch.setattr("blade_agent.host.skills.registry.httpx.get", _fake_httpx_get)
+
+    results = registry.search("写文档", session_dir=session_dir, registry_token="token")
+
+    assert results == []
+    assert "candidates" not in captured["params"]
+
+
 def test_get_skill_metadata_with_resources_prefers_skill_id_file(tmp_path: Path) -> None:
     skill_dir = tmp_path / "skill_data"
     skill_dir.mkdir(parents=True, exist_ok=True)
