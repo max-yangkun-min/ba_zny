@@ -21,13 +21,13 @@ def find_cut_point(messages: list[dict[str, Any]], config: CompactionConfig) -> 
         raise CompactionSkipped("history too short")
 
     turns = _turn_ranges(messages, user_indices)
-    total_before = rough_estimate(messages)
+    total_before = rough_estimate(messages, supports_vision=config.supports_vision)
     kept_ranges: list[tuple[int, int]] = []
     tokens_kept = 0
 
     for start, end in reversed(turns):
         turn_messages = messages[start:end]
-        turn_tokens = rough_estimate(turn_messages)
+        turn_tokens = rough_estimate(turn_messages, supports_vision=config.supports_vision)
         if not kept_ranges:
             kept_ranges.append((start, end))
             tokens_kept += turn_tokens
@@ -41,7 +41,10 @@ def find_cut_point(messages: list[dict[str, Any]], config: CompactionConfig) -> 
     if keep_from_index <= 0:
         raise CompactionSkipped("history too short")
 
-    tokens_to_summarize = rough_estimate(messages[:keep_from_index])
+    tokens_to_summarize = rough_estimate(
+        messages[:keep_from_index],
+        supports_vision=config.supports_vision,
+    )
     return CutPoint(
         keep_from_index=keep_from_index,
         tokens_kept=tokens_kept,

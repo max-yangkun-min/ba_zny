@@ -66,6 +66,27 @@ def test_rough_estimate_adds_qwen_image_tokens_from_data_url_size() -> None:
     ) + estimate_qwen_image_tokens(1, 1)
 
 
+def test_rough_estimate_skips_image_tokens_when_vision_disabled() -> None:
+    message_with_image = {
+        "role": "tool",
+        "content": [
+            {"type": "text", "text": "已读取图片"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA", "width": 512, "height": 512}},
+        ],
+    }
+    message_without_image = {
+        "role": "tool",
+        "content": [{"type": "text", "text": "已读取图片"}],
+    }
+    assert rough_estimate(
+        [message_with_image],
+        supports_vision=False,
+    ) == rough_estimate(
+        [message_without_image],
+        supports_vision=False,
+    )
+
+
 def test_find_last_usage_baseline_reads_latest_assistant_prompt_tokens() -> None:
     entries = [
         {"kind": "message", "message": {"role": "assistant", "content": "old", "_usage": {"prompt_tokens": 111}}},
@@ -131,6 +152,25 @@ def test_should_compact_respects_enabled_flag_and_threshold() -> None:
     llm_messages = [{"role": "user", "content": "x" * 20_000}]
     assert should_compact(llm_messages, CompactionConfig(ratio=0, context_window=80_000)) is False
     assert should_compact(llm_messages, CompactionConfig(ratio=0.1, context_window=20_000)) is True
+
+
+def test_should_compact_does_not_overcount_images_when_vision_disabled() -> None:
+    llm_messages = [
+        {
+            "role": "tool",
+            "content": [
+                {"type": "text", "text": "已读取图片"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA", "width": 512, "height": 512}},
+            ],
+        }
+    ]
+    assert (
+        should_compact(
+            llm_messages,
+            CompactionConfig(ratio=0.1, context_window=800, supports_vision=False),
+        )
+        is False
+    )
 
 
 def test_compaction_config_validation_and_saved_ratio() -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -18,6 +19,7 @@ from pydantic_settings import BaseSettings
 from blade_agent.host.llm.config import EngineConfig
 from blade_agent.host.vibe_coding import VibeCodingSettings
 from blade_agent.services.env_checks import CHECK_ORDER, CHECK_SPECS, make_runners
+from blade_agent.services.env_checks import check_context_window
 
 from ..deps import get_current_user_id, get_engine
 
@@ -186,19 +188,104 @@ def _update(
 
 
 async def _run_checks(cfg: EngineConfig, vibe: VibeCodingSettings) -> AsyncIterator[str]:
-    """依次执行所有检查，先发 init，再逐项 running → result。"""
+    """执行环境检查：模型项串行，其他项并行，结果按完成顺序返回。"""
     yield _build_init_event()
 
     runners = make_runners()
-    for check_id in CHECK_ORDER:
+
+    serial_check_ids = [
+        check_id
+        for check_id in ["model_api", "tool_call", "tool_call_stream", "vision", "image_mode"]
+        if check_id in CHECK_ORDER
+    ]
+    parallel_check_ids = [check_id for check_id in CHECK_ORDER if check_id not in serial_check_ids]
+
+    async def _run_one(check_id: str) -> tuple[str, str, str, dict[str, object], str]:
         runner = runners[check_id]
-        yield _update(check_id, "running")
         try:
             status, message, config, rec = await runner(cfg, vibe)
-            yield _update(check_id, status, message, config, rec)
+            return (check_id, status, message, config, rec)
         except Exception as exc:
             logger.exception("env check unexpected error: %s", check_id)
-            yield _update(check_id, "fail", str(exc))
+            return (check_id, "fail", str(exc), {}, "")
+
+    # 所有自动检查项立即进入 running
+    for check_id in CHECK_ORDER:
+        yield _update(check_id, "running")
+
+    queue: asyncio.Queue[tuple[str, str, str, dict[str, object], str]] = asyncio.Queue()
+
+    async def _run_serial_group() -> None:
+        for check_id in serial_check_ids:
+            await queue.put(await _run_one(check_id))
+
+    async def _run_parallel_one(check_id: str) -> None:
+        await queue.put(await _run_one(check_id))
+
+    serial_task = asyncio.create_task(_run_serial_group())
+    parallel_tasks = [asyncio.create_task(_run_parallel_one(check_id)) for check_id in parallel_check_ids]
+
+    expected_results = len(CHECK_ORDER)
+    emitted_results = 0
+    while emitted_results < expected_results:
+        cid, status, message, config, rec = await queue.get()
+        emitted_results += 1
+        yield _update(cid, status, message, config, rec)
+
+    await serial_task
+    if parallel_tasks:
+        await asyncio.gather(*parallel_tasks)
+    yield "data: [DONE]\n\n"
+
+
+async def _run_context_window_recheck(cfg: EngineConfig) -> AsyncIterator[str]:
+    check_id = "context_window"
+    yield _update(check_id, "running", "开始探测模型最大上下文长度", {"probe_attempts": []})
+
+    queue: asyncio.Queue[str] = asyncio.Queue()
+
+    async def _on_progress(payload: dict[str, object]) -> None:
+        attempts = payload.get("probe_attempts")
+        last = payload.get("probe_attempt")
+        if not isinstance(attempts, list):
+            return
+        if isinstance(last, dict):
+            token_count = (
+                last.get("actual_total_tokens")
+                or last.get("actual_prompt_tokens")
+                or last.get("probe_units")
+                or last.get("probe_tokens")
+            )
+            ok = bool(last.get("ok"))
+            prefix = "通过" if ok else "超限"
+            if last.get("actual_total_tokens") is not None:
+                message = f"已完成 {len(attempts)} 次探测，最新 total_tokens={token_count}：{prefix}"
+            elif last.get("actual_prompt_tokens") is not None:
+                message = f"已完成 {len(attempts)} 次探测，最新 prompt_tokens={token_count}：{prefix}"
+            else:
+                message = f"已完成 {len(attempts)} 次探测，最新探测单元={token_count}：{prefix}"
+        else:
+            message = f"已完成 {len(attempts)} 次探测"
+        await queue.put(_update(check_id, "running", message, {"probe_attempts": attempts}))
+
+    async def _run():
+        return await check_context_window.run(cfg, progress=_on_progress)
+
+    task = asyncio.create_task(_run())
+    try:
+        while True:
+            if task.done() and queue.empty():
+                break
+            try:
+                event = await asyncio.wait_for(queue.get(), timeout=0.2)
+                yield event
+            except TimeoutError:
+                continue
+        status, message, config, rec = await task
+        yield _update(check_id, status, message, config, rec)
+    except Exception as exc:
+        logger.exception("recheck error: %s", check_id)
+        yield _update(check_id, "fail", str(exc))
     yield "data: [DONE]\n\n"
 
 
@@ -215,16 +302,24 @@ async def check_env() -> StreamingResponse:
     )
 
 
-@router.post("/check/{check_id}")
-async def recheck_single(check_id: str) -> dict:
+@router.post("/check/{check_id}", response_model=None)
+async def recheck_single(check_id: str) -> dict | StreamingResponse:
     """重新执行单个检查项，返回结果 JSON。"""
+    engine = get_engine()
+    cfg: EngineConfig = engine._config
+
+    if check_id == "context_window":
+        return StreamingResponse(
+            _run_context_window_recheck(cfg),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
     runners = make_runners()
     runner = runners.get(check_id)
     if runner is None:
         return {"id": check_id, "status": "fail", "message": f"未知检查项: {check_id}"}
 
-    engine = get_engine()
-    cfg: EngineConfig = engine._config
     vibe = VibeCodingSettings()
     try:
         status, message, config, rec = await runner(cfg, vibe)

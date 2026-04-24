@@ -16,12 +16,14 @@ _QWEN_IMAGE_UNKNOWN_TOKENS = 258
 _IMAGE_PART_TYPES = frozenset({"image_url", "image"})
 
 
-def rough_estimate(messages: list[dict[str, Any]]) -> int:
+def rough_estimate(messages: list[dict[str, Any]], *, supports_vision: bool = True) -> int:
     if not messages:
         return 0
     text_messages, image_tokens = _strip_images_and_estimate_tokens(messages)
     serialized = json.dumps(text_messages, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
     text_tokens = max(1, int(len(serialized) / 4 * SAFETY_FACTOR))
+    if not supports_vision:
+        return text_tokens
     return text_tokens + image_tokens
 
 
@@ -55,22 +57,22 @@ def estimate_tokens(
     llm_messages: list[dict[str, Any]],
     *,
     history_entries: list[dict[str, Any]] | None = None,
+    supports_vision: bool = True,
 ) -> int:
     if not llm_messages:
         return 0
     if not history_entries:
-        return rough_estimate(llm_messages)
+        return rough_estimate(llm_messages, supports_vision=supports_vision)
 
     baseline = find_last_usage_baseline(history_entries)
     if baseline is None:
-        return rough_estimate(llm_messages)
+        return rough_estimate(llm_messages, supports_vision=supports_vision)
 
     baseline_tokens, baseline_index = baseline
     delta_messages = _delta_messages_after_baseline(llm_messages, history_entries, baseline_index)
     if delta_messages is None:
-        return rough_estimate(llm_messages)
-    print("estimate_tokens", baseline_tokens, rough_estimate(delta_messages))
-    return baseline_tokens + rough_estimate(delta_messages)
+        return rough_estimate(llm_messages, supports_vision=supports_vision)
+    return baseline_tokens + rough_estimate(delta_messages, supports_vision=supports_vision)
 
 
 def should_compact(
@@ -81,7 +83,14 @@ def should_compact(
 ) -> bool:
     if not config.enabled:
         return False
-    return estimate_tokens(llm_messages, history_entries=history_entries) > config.trigger_threshold
+    return (
+        estimate_tokens(
+            llm_messages,
+            history_entries=history_entries,
+            supports_vision=config.supports_vision,
+        )
+        > config.trigger_threshold
+    )
 
 
 def _delta_messages_after_baseline(

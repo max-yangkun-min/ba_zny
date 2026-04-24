@@ -10,6 +10,7 @@ MIN_KEPT_BUDGET = 20_000
 class CompactionConfig:
     ratio: float = 0.75
     context_window: int = 128_000
+    supports_vision: bool = True
 
     def __post_init__(self) -> None:
         if not 0 <= self.ratio < 1:

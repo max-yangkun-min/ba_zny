@@ -50,6 +50,7 @@ def build_compactor_factory(
     config = CompactionConfig(
         ratio=compaction_ratio,
         context_window=compaction_window,
+        supports_vision=profile.supports_vision,
     )
 
     def _build_compactor(session_id: str) -> Compactor:

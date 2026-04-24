@@ -42,6 +42,25 @@ interface ModeDetail {
   response: string
 }
 
+interface ProbeAttempt {
+  attempt: number
+  probe_tokens?: number
+  probe_units?: number
+  phase?: string
+  ok: boolean
+  overflow?: boolean
+  reason?: string
+  latency_ms?: number
+  latency?: string
+  usage?: {
+    prompt_tokens?: number
+    completion_tokens?: number
+    total_tokens?: number
+  }
+  actual_prompt_tokens?: number
+  actual_total_tokens?: number
+}
+
 interface CheckItem {
   id: string
   name: string
@@ -153,6 +172,72 @@ export function EnvPage() {
           : item,
       ),
     )
+    if (checkId === "context_window") {
+      const token = useAuthStore.getState().token
+      const url = `${getBaseUrl()}/api/env/check/${checkId}`
+      const headers: Record<string, string> = {}
+      if (token) headers.Authorization = `Bearer ${token}`
+      fetch(url, { method: "POST", headers })
+        .then((res) => {
+          if (!res.ok || !res.body) {
+            throw new Error(`请求失败: HTTP ${res.status}`)
+          }
+          const reader = res.body.getReader()
+          const decoder = new TextDecoder()
+          let buffer = ""
+
+          function pump(): Promise<void> {
+            return reader.read().then(({ done, value }) => {
+              if (done) return
+              buffer += decoder.decode(value, { stream: true })
+              const parts = buffer.split("\n\n")
+              buffer = parts.pop() ?? ""
+              for (const part of parts) {
+                for (const line of part.split("\n")) {
+                  if (!line.startsWith("data: ")) continue
+                  const payload = line.slice(6).trim()
+                  if (payload === "[DONE]") return
+                  try {
+                    const evt = JSON.parse(payload)
+                    if (evt.type === "update" && evt.id === checkId) {
+                      setChecks((prev) =>
+                        prev.map((item) =>
+                          item.id === checkId
+                            ? {
+                                ...item,
+                                status: (evt.status ?? item.status) as CheckStatus,
+                                ...(evt.message != null && { message: evt.message }),
+                                ...(evt.config != null && { config: evt.config }),
+                                ...(evt.recommendation != null && {
+                                  recommendation: evt.recommendation,
+                                }),
+                              }
+                            : item,
+                        ),
+                      )
+                    }
+                  } catch {
+                    /* ignore malformed JSON */
+                  }
+                }
+              }
+              return pump()
+            })
+          }
+          return pump()
+        })
+        .catch((err) => {
+          setChecks((prev) =>
+            prev.map((item) =>
+              item.id === checkId
+                ? { ...item, status: "fail" as const, message: String(err) }
+                : item,
+            ),
+          )
+        })
+      return
+    }
+
     apiFetch<CheckItem>(`/api/env/check/${checkId}`, { method: "POST" })
       .then((result) => {
         setChecks((prev) =>
@@ -280,7 +365,7 @@ export function EnvPage() {
       {/* Check Dialog */}
       {dialogOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
-          <div className="w-full max-w-[640px] rounded-xl border border-white/10 bg-zinc-900 shadow-2xl">
+          <div className="w-full max-w-[960px] rounded-xl border border-white/10 bg-zinc-900 shadow-2xl">
             {/* Dialog Header */}
             <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
               <h3 className="text-base font-semibold text-white">环境检查</h3>
@@ -333,6 +418,7 @@ export function EnvPage() {
 // ---------------------------------------------------------------------------
 
 const TERMINAL_STATUSES = new Set<CheckStatus>(["pass", "fail", "skip", "warn"])
+const MANUAL_START_CHECK_IDS = new Set<string>(["context_window"])
 
 function CheckRow({
   item,
@@ -347,12 +433,19 @@ function CheckRow({
   const hasDetails =
     (item.config && Object.keys(item.config).length > 0) || item.recommendation
   const isTerminal = TERMINAL_STATUSES.has(item.status)
-  const canRecheck = isTerminal && !batchRunning
+  const canExpand = hasDetails && (isTerminal || item.status === "running")
+  const isPendingManualStart = item.status === "pending" && MANUAL_START_CHECK_IDS.has(item.id)
+  const canRecheck = !batchRunning && item.status !== "running" && (isTerminal || isPendingManualStart)
 
   // Separate mode_details from other config entries
   const modeDetails = item.config?.mode_details as Record<string, ModeDetail> | undefined
+  const probeAttempts = item.config?.probe_attempts as ProbeAttempt[] | undefined
   const flatConfig = item.config
-    ? Object.fromEntries(Object.entries(item.config).filter(([k]) => k !== "mode_details"))
+    ? Object.fromEntries(
+        Object.entries(item.config).filter(
+          ([k]) => k !== "mode_details" && k !== "probe_attempts",
+        ),
+      )
     : undefined
   const hasFlatConfig = flatConfig && Object.keys(flatConfig).length > 0
 
@@ -362,10 +455,8 @@ function CheckRow({
         <StatusIcon status={item.status} />
         <button
           type="button"
-          onClick={() => hasDetails && isTerminal && setExpanded((v) => !v)}
-          className={`min-w-0 flex-1 text-left ${
-            hasDetails && isTerminal ? "cursor-pointer" : "cursor-default"
-          }`}
+          onClick={() => canExpand && setExpanded((v) => !v)}
+          className={`min-w-0 flex-1 text-left ${canExpand ? "cursor-pointer" : "cursor-default"}`}
         >
           <div className="flex items-center gap-2">
             <span className="text-sm font-medium text-zinc-200">{item.name}</span>
@@ -379,14 +470,18 @@ function CheckRow({
           {canRecheck && (
             <button
               type="button"
-              title="重新检查"
+              title={isPendingManualStart ? "开始检测" : "重新检查"}
               onClick={() => onRecheck(item.id)}
               className="rounded p-1 text-zinc-500 transition hover:bg-zinc-700 hover:text-zinc-300"
             >
-              <RefreshCw className="h-3.5 w-3.5" />
+              {isPendingManualStart ? (
+                <PlayCircle className="h-3.5 w-3.5" />
+              ) : (
+                <RefreshCw className="h-3.5 w-3.5" />
+              )}
             </button>
           )}
-          {hasDetails && isTerminal && (
+          {canExpand && (
             <button
               type="button"
               onClick={() => setExpanded((v) => !v)}
@@ -422,6 +517,10 @@ function CheckRow({
           )}
           {/* Mode details table */}
           {modeDetails && <ModeDetailsTable details={modeDetails} />}
+          {/* Probe attempts */}
+          {Array.isArray(probeAttempts) && probeAttempts.length > 0 && (
+            <ProbeAttemptsTable attempts={probeAttempts} />
+          )}
           {/* Recommendation */}
           {item.recommendation && (
             <div className="rounded-md bg-amber-500/10 px-3 py-2">
@@ -433,6 +532,97 @@ function CheckRow({
           )}
         </div>
       )}
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Context window probe table
+// ---------------------------------------------------------------------------
+
+function ProbeAttemptsTable({ attempts }: { attempts: ProbeAttempt[] }) {
+  const overflowAttempts = attempts.filter((attempt) => attempt.overflow)
+
+  const formatUsage = (attempt: ProbeAttempt): string => {
+    const total = attempt.actual_total_tokens ?? attempt.usage?.total_tokens
+    const prompt = attempt.actual_prompt_tokens ?? attempt.usage?.prompt_tokens
+    const completion = attempt.usage?.completion_tokens
+    if (typeof total === "number") return `total=${total.toLocaleString()}`
+    if (typeof prompt === "number" && typeof completion === "number") {
+      return `prompt=${prompt.toLocaleString()} / completion=${completion.toLocaleString()}`
+    }
+    if (typeof prompt === "number") return `prompt=${prompt.toLocaleString()}`
+    return "-"
+  }
+
+  const formatProbeUnits = (attempt: ProbeAttempt): string => {
+    const units = attempt.probe_units ?? attempt.probe_tokens
+    return typeof units === "number" ? units.toLocaleString() : "-"
+  }
+
+  const formatPhase = (phase?: string): string => {
+    if (phase === "exponential") return "指数探测"
+    if (phase === "target_fast_path") return "偏差快进"
+    if (phase === "binary") return "二分逼近"
+    if (phase === "target_calibration") return "目标校正"
+    return "-"
+  }
+
+  const formatLatency = (attempt: ProbeAttempt): string => {
+    if (typeof attempt.latency === "string" && attempt.latency.trim().length > 0) {
+      return attempt.latency
+    }
+    const latencyMs = attempt.latency_ms
+    if (typeof latencyMs !== "number") return "-"
+    return `${latencyMs.toLocaleString()} ms`
+  }
+
+  return (
+    <div>
+      <p className="mb-1.5 text-[10px] font-medium uppercase tracking-wider text-zinc-500">
+        试探记录
+      </p>
+      {overflowAttempts.length > 0 && (
+        <p className="mb-1.5 text-xs text-amber-300/90">
+          超限轮次:{" "}
+          {overflowAttempts.map((attempt) => `#${attempt.attempt}`).join("、")}
+        </p>
+      )}
+      <div className="overflow-hidden rounded-md border border-white/5">
+        <table className="w-full text-xs">
+          <thead>
+            <tr className="border-b border-white/5 bg-zinc-900/40">
+              <th className="px-3 py-1.5 text-left font-medium text-zinc-500">轮次</th>
+              <th className="px-3 py-1.5 text-left font-medium text-zinc-500">类型</th>
+              <th className="px-3 py-1.5 text-left font-medium text-zinc-500">探测规模</th>
+              <th className="px-3 py-1.5 text-left font-medium text-zinc-500">实际 usage</th>
+              <th className="px-3 py-1.5 text-left font-medium text-zinc-500">耗时</th>
+              <th className="px-3 py-1.5 text-left font-medium text-zinc-500">结果</th>
+              <th className="px-3 py-1.5 text-left font-medium text-zinc-500">说明</th>
+            </tr>
+          </thead>
+          <tbody>
+            {attempts.map((attempt) => (
+              <tr
+                key={`${attempt.attempt}-${attempt.probe_units ?? attempt.probe_tokens ?? "unknown"}`}
+                className="border-b border-white/5 last:border-b-0"
+              >
+                <td className="px-3 py-1.5 font-mono text-zinc-300">{attempt.attempt}</td>
+                <td className="px-3 py-1.5 text-zinc-300">{formatPhase(attempt.phase)}</td>
+                <td className="px-3 py-1.5 font-mono text-zinc-300">{formatProbeUnits(attempt)}</td>
+                <td className="px-3 py-1.5 font-mono text-zinc-300">{formatUsage(attempt)}</td>
+                <td className="px-3 py-1.5 font-mono text-zinc-300">{formatLatency(attempt)}</td>
+                <td className="px-3 py-1.5">
+                  <StatusBadge ok={attempt.ok} />
+                </td>
+                <td className="px-3 py-1.5 text-zinc-400">
+                  {attempt.reason || <span className="text-zinc-600">-</span>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   )
 }

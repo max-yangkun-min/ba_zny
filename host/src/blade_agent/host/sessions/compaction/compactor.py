@@ -97,7 +97,13 @@ class Compactor:
                 cancel_event=cancel_event,
             )
             content = _wrap_summary(summary)
-            tokens_after = rough_estimate([{"role": "user", "content": content}]) + cut.tokens_kept
+            tokens_after = (
+                rough_estimate(
+                    [{"role": "user", "content": content}],
+                    supports_vision=self._config.supports_vision,
+                )
+                + cut.tokens_kept
+            )
             entry = {
                 "kind": "compaction",
                 "loop_name": "root",
@@ -189,7 +195,10 @@ class Compactor:
         )
         txn = self._archiver.write([], [], compaction_id)
         try:
-            tokens_after = rough_estimate([{"role": "user", "content": placeholder}])
+            tokens_after = rough_estimate(
+                [{"role": "user", "content": placeholder}],
+                supports_vision=self._config.supports_vision,
+            )
             new_branch_tip = self._history_store.append(
                 {
                     "kind": "compaction",
