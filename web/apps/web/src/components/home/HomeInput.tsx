@@ -17,6 +17,7 @@ import {
   type SkillCompletionMenuRef,
   type SkillSuggestionItem,
   useInputHistory,
+  type QuickScenario,
 } from "@agent/core"
 import Placeholder from "@tiptap/extension-placeholder"
 import { EditorContent, type Editor as TiptapEditor, useEditor } from "@tiptap/react"
@@ -37,11 +38,14 @@ interface HomeInputProps {
     attachments: HomeAttachment[],
     isPlanningMode: boolean,
     isAppDevMode: boolean,
+    selectedScenario: QuickScenario | null,
   ) => Promise<void> | void
   value?: string
   onValueChange?: (text: string) => void
   isAppDevMode?: boolean
   onClearAppDevMode?: () => void
+  selectedScenario?: QuickScenario | null
+  onClearSelectedScenario?: () => void
 }
 
 type FileAttachment = {
@@ -184,7 +188,15 @@ function isKeyboardComposing(event: KeyboardEvent) {
   return event.isComposing || (event as KeyboardEvent & { keyCode?: number }).keyCode === 229
 }
 
-export function HomeInput({ onSend, value, onValueChange, isAppDevMode = false, onClearAppDevMode }: HomeInputProps) {
+export function HomeInput({
+  onSend,
+  value,
+  onValueChange,
+  isAppDevMode = false,
+  onClearAppDevMode,
+  selectedScenario = null,
+  onClearSelectedScenario,
+}: HomeInputProps) {
   const [uncontrolledValue, setUncontrolledValue] = useState("")
   const [attachments, setAttachments] = useState<HomeAttachment[]>([])
   const [oversizedFiles, setOversizedFiles] = useState<OversizedFileInfo[]>([])
@@ -467,7 +479,7 @@ export function HomeInput({ onSend, value, onValueChange, isAppDevMode = false, 
 
     setIsSubmitting(true)
     try {
-      await onSend(text, attachments, isPlanningMode, isAppDevMode)
+      await onSend(text, attachments, isPlanningMode, isAppDevMode, selectedScenario)
       if (text) {
         inputHistory.addEntry(text)
       }
@@ -570,6 +582,20 @@ export function HomeInput({ onSend, value, onValueChange, isAppDevMode = false, 
                   onClick={onClearAppDevMode}
                   className="ml-0.5 rounded transition-colors hover:text-[#0891b2]"
                   aria-label="取消应用开发模式"
+                >
+                  <X size={11} />
+                </button>
+              </div>
+            )}
+
+            {selectedScenario && (
+              <div className="flex items-center gap-1 rounded-lg bg-[hsl(var(--accent))] px-2.5 py-[5px] text-xs font-medium text-[hsl(var(--foreground))]">
+                <span>{selectedScenario.name}</span>
+                <button
+                  type="button"
+                  onClick={onClearSelectedScenario}
+                  className="ml-0.5 rounded transition-colors hover:text-[hsl(var(--muted-foreground))]"
+                  aria-label="取消自定义场景"
                 >
                   <X size={11} />
                 </button>

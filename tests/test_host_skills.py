@@ -96,6 +96,155 @@ def test_skill_registry_auto_search_and_session_skill_listing(tmp_path: Path) ->
     assert skipped == []
 
 
+def test_skill_registry_search_passes_scenario_candidates_to_remote(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    registry = SkillRegistry(tmp_path / "builtin", registry_url="https://skills.example")
+    session_dir = tmp_path / "session"
+    scenario_dir = session_dir / ".agent" / "scenario"
+    scenario_dir.mkdir(parents=True, exist_ok=True)
+    (scenario_dir / "config.json").write_text(
+        '{"skills":["daily/Office文档生成","ops/debug"]}',
+        encoding="utf-8",
+    )
+
+    captured: dict[str, Any] = {}
+
+    class _FakeResponse:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, Any]:
+            return {"results": []}
+
+    def _fake_httpx_get(url: str, *args: Any, **kwargs: Any) -> _FakeResponse:
+        captured["url"] = url
+        captured["params"] = kwargs.get("params")
+        return _FakeResponse()
+
+    monkeypatch.setattr("blade_agent.host.skills.registry.httpx.get", _fake_httpx_get)
+
+    results = registry.search("写文档", session_dir=session_dir, registry_token="token")
+
+    assert results == []
+    assert captured["url"].endswith("/api/skills/search")
+    assert captured["params"]["installed_only"] == "true"
+    assert captured["params"]["candidates"] == ["daily/Office文档生成", "ops/debug"]
+
+
+def test_skill_registry_search_without_scenario_config_skips_candidates(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    registry = SkillRegistry(tmp_path / "builtin", registry_url="https://skills.example")
+    session_dir = tmp_path / "session"
+    session_dir.mkdir(parents=True, exist_ok=True)
+    captured: dict[str, Any] = {}
+
+    class _FakeResponse:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, Any]:
+            return {"results": []}
+
+    def _fake_httpx_get(url: str, *args: Any, **kwargs: Any) -> _FakeResponse:
+        captured["params"] = kwargs.get("params")
+        return _FakeResponse()
+
+    monkeypatch.setattr("blade_agent.host.skills.registry.httpx.get", _fake_httpx_get)
+
+    results = registry.search("写文档", session_dir=session_dir, registry_token="token")
+
+    assert results == []
+    assert "candidates" not in captured["params"]
+
+
+def test_skill_registry_list_remote_scenario_resources(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    registry = SkillRegistry(tmp_path / "builtin", registry_url="https://skills.example")
+    captured: dict[str, Any] = {}
+
+    class _FakeResponse:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, Any]:
+            return {
+                "items": [
+                    {
+                        "id": "scenario-1",
+                        "name": "写PPT场景",
+                        "description": "自动生成 PPT 初稿",
+                        "config": {
+                            "prompt_template": "请根据输入生成 PPT：{user_input}",
+                            "skills": ["daily/Office文档生成"],
+                            "preview_urls": [{"name": "预览", "url": "https://example.com"}],
+                            "init_script": "echo init",
+                            "icon": "briefcase",
+                        },
+                    }
+                ]
+            }
+
+    def _fake_httpx_get(url: str, *args: Any, **kwargs: Any) -> _FakeResponse:
+        captured["url"] = url
+        captured["params"] = kwargs.get("params")
+        captured["headers"] = kwargs.get("headers")
+        return _FakeResponse()
+
+    monkeypatch.setattr("blade_agent.host.skills.registry.httpx.get", _fake_httpx_get)
+
+    items = registry.list_remote_scenario_resources("token", limit=50)
+
+    assert captured["url"].endswith("/api/me/resources")
+    assert captured["params"]["type"] == "scenario"
+    assert captured["headers"]["Authorization"] == "Bearer token"
+    assert len(items) == 1
+    assert items[0]["name"] == "写PPT场景"
+    assert items[0]["skills"] == ["daily/Office文档生成"]
+    assert items[0]["preview_urls"] == [{"name": "预览", "url": "https://example.com"}]
+
+
+def test_skill_registry_list_remote_scenario_resources_fallback_to_extra_skills(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    registry = SkillRegistry(tmp_path / "builtin", registry_url="https://skills.example")
+
+    class _FakeResponse:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, Any]:
+            return {
+                "items": [
+                    {
+                        "id": "scenario-2",
+                        "name": "日常",
+                        "description": "日常场景",
+                        "config": {},
+                        "extra": {
+                            "skills": [
+                                "daily/Office文档生成",
+                                "daily/PPT演示文稿生成与编辑",
+                            ]
+                        },
+                    }
+                ]
+            }
+
+    def _fake_httpx_get(url: str, *args: Any, **kwargs: Any) -> _FakeResponse:
+        return _FakeResponse()
+
+    monkeypatch.setattr("blade_agent.host.skills.registry.httpx.get", _fake_httpx_get)
+
+    items = registry.list_remote_scenario_resources("token", limit=50)
+
+    assert len(items) == 1
+    assert items[0]["name"] == "日常"
+    assert items[0]["skills"] == ["daily/Office文档生成", "daily/PPT演示文稿生成与编辑"]
+
+
 def test_get_skill_metadata_with_resources_prefers_skill_id_file(tmp_path: Path) -> None:
     skill_dir = tmp_path / "skill_data"
     skill_dir.mkdir(parents=True, exist_ok=True)
