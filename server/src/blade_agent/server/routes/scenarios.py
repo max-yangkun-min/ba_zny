@@ -38,6 +38,15 @@ class CreateQuickScenarioRequest(BaseModel):
     icon: str = Field(default="✨", min_length=1, max_length=16)
 
 
+class UpdateQuickScenarioRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=64)
+    prompt_template: str = Field(default=_DEFAULT_PROMPT_TEMPLATE, min_length=1, max_length=2000)
+    skills: list[str] = Field(default_factory=list, max_length=100)
+    preview_urls: list[PreviewUrl] = Field(default_factory=list, max_length=100)
+    init_script: str = Field(default="", max_length=20000)
+    icon: str = Field(default="✨", min_length=1, max_length=16)
+
+
 def _normalize_skills(items: list[str]) -> list[str]:
     normalized: list[str] = []
     seen: set[str] = set()
@@ -127,3 +136,38 @@ def delete_quick_scenario(
     if not deleted:
         raise HTTPException(404, "Scenario not found")
     return {"ok": True}
+
+
+@router.put("/{scenario_id}", response_model=QuickScenarioResponse)
+def update_quick_scenario(
+    scenario_id: int,
+    body: UpdateQuickScenarioRequest,
+    user_id: str = Depends(get_current_user_id),
+):
+    store = get_quick_scenario_store()
+    prompt_template = body.prompt_template.strip() or _DEFAULT_PROMPT_TEMPLATE
+    init_script = body.init_script.strip()
+    icon = body.icon.strip() or "✨"
+    record = store.update(
+        scenario_id,
+        user_id=user_id,
+        name=body.name.strip(),
+        prompt_template=prompt_template,
+        skills=_normalize_skills(body.skills),
+        preview_urls=_normalize_preview_urls(body.preview_urls),
+        init_script=init_script,
+        icon=icon,
+    )
+    if record is None:
+        raise HTTPException(404, "Scenario not found")
+    return QuickScenarioResponse(
+        id=record.id,
+        name=record.name,
+        prompt_template=record.prompt_template,
+        skills=record.skills,
+        preview_urls=[PreviewUrl(**item) for item in record.preview_urls],
+        init_script=record.init_script,
+        icon=record.icon,
+        created_at=record.created_at,
+        updated_at=record.updated_at,
+    )

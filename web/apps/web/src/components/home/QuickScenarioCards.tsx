@@ -1,8 +1,11 @@
 import {
+  skillsApi,
   scenariosApi,
+  type BladeHubScenarioResource,
   type CreateQuickScenarioPayload,
   type PreviewUrlItem,
   type QuickScenario,
+  type UpdateQuickScenarioPayload,
 } from "@agent/core"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
@@ -32,8 +35,11 @@ import {
   ShieldCheck,
   Sparkles,
   Stethoscope,
+  SquarePen,
+  Download,
   Trash2,
   Wrench,
+  X,
 } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 
@@ -109,31 +115,71 @@ const ICON_BY_VALUE: Record<string, LucideIcon> = Object.fromEntries(
   CUSTOM_ICON_OPTIONS.map((item) => [item.value, item.icon]),
 )
 
-function parseSkills(input: string): string[] {
-  const values = input
-    .split(/\r?\n/g)
-    .map((item) => item.trim())
-    .filter(Boolean)
-
-  return Array.from(new Set(values))
+function normalizeSkillList(items: string[]): string[] {
+  const normalized: string[] = []
+  const seen = new Set<string>()
+  for (const item of items) {
+    const skill = item.trim()
+    if (!skill || seen.has(skill)) continue
+    seen.add(skill)
+    normalized.push(skill)
+  }
+  return normalized
 }
 
-function parsePreviewUrlsJson(input: string): PreviewUrlItem[] {
-  const text = input.trim()
-  if (!text) return []
-  const data = JSON.parse(text)
-  if (!Array.isArray(data)) {
-    throw new Error("预览地址 JSON 必须是数组")
-  }
+function normalizePreviewRows(rows: Array<{ name: string; url: string }>): PreviewUrlItem[] {
   const normalized: PreviewUrlItem[] = []
-  for (const item of data) {
-    if (!item || typeof item !== "object") continue
-    const name = typeof item.name === "string" ? item.name.trim() : ""
-    const url = typeof item.url === "string" ? item.url.trim() : ""
-    if (!name || !url) continue
+  const seen = new Set<string>()
+  for (const row of rows) {
+    const name = row.name.trim()
+    const url = row.url.trim()
+    if (!name && !url) continue
+    if (!name || !url) {
+      throw new Error("预览地址每行都需要同时填写 name 和 url，或整行留空")
+    }
+    const key = `${name}__${url}`
+    if (seen.has(key)) continue
+    seen.add(key)
     normalized.push({ name, url })
   }
   return normalized
+}
+
+function normalizeSkillSearchResults(
+  items: Array<{ skill_id?: string; display_name?: string }>,
+): Array<{ skillId: string; displayName: string }> {
+  const normalized: Array<{ skillId: string; displayName: string }> = []
+  const seen = new Set<string>()
+  for (const item of items) {
+    const skillId = (item.skill_id ?? "").trim()
+    if (!skillId || seen.has(skillId)) continue
+    seen.add(skillId)
+    normalized.push({
+      skillId,
+      displayName: (item.display_name ?? "").trim(),
+    })
+  }
+  return normalized
+}
+
+function filterBladeHubScenarios(
+  items: BladeHubScenarioResource[],
+  query: string,
+): BladeHubScenarioResource[] {
+  const keyword = query.trim().toLowerCase()
+  if (!keyword) return items
+  return items.filter((item) => {
+    const haystack = [
+      item.name,
+      item.resource_name,
+      item.description,
+      item.prompt_template,
+      item.skills.join(" "),
+    ]
+      .join(" ")
+      .toLowerCase()
+    return haystack.includes(keyword)
+  })
 }
 
 function LabelWithTip({ htmlFor, label, tip }: { htmlFor: string; label: string; tip: string }) {
@@ -161,21 +207,38 @@ function CustomScenarioModal({
   onSubmit,
   submitting,
   errorText,
+  initialScenario,
 }: {
   onClose: () => void
-  onSubmit: (payload: CreateQuickScenarioPayload) => void
+  onSubmit: (payload: CreateQuickScenarioPayload | UpdateQuickScenarioPayload) => void
   submitting: boolean
   errorText: string | null
+  initialScenario: QuickScenario | null
 }) {
-  const [name, setName] = useState("")
-  const [promptTemplate, setPromptTemplate] = useState(DEFAULT_PROMPT_TEMPLATE)
-  const [skillsText, setSkillsText] = useState("")
-  const [previewUrlsJson, setPreviewUrlsJson] = useState("")
-  const [initScript, setInitScript] = useState("")
-  const [icon, setIcon] = useState(CUSTOM_ICON_OPTIONS[0]?.value ?? "sparkles")
+  const [name, setName] = useState(initialScenario?.name ?? "")
+  const [promptTemplate, setPromptTemplate] = useState(initialScenario?.prompt_template ?? DEFAULT_PROMPT_TEMPLATE)
+  const [selectedSkills, setSelectedSkills] = useState<string[]>(
+    initialScenario ? normalizeSkillList(initialScenario.skills) : [],
+  )
+  const [skillQuery, setSkillQuery] = useState("")
+  const [skillSearchLoading, setSkillSearchLoading] = useState(false)
+  const [skillOptions, setSkillOptions] = useState<Array<{ skillId: string; displayName: string }>>([])
+  const [previewRows, setPreviewRows] = useState<Array<{ name: string; url: string }>>(
+    initialScenario?.preview_urls.length
+      ? initialScenario.preview_urls.map((item) => ({ name: item.name, url: item.url }))
+      : [{ name: "", url: "" }],
+  )
+  const [initScript, setInitScript] = useState(initialScenario?.init_script ?? "")
+  const [icon, setIcon] = useState(initialScenario?.icon || (CUSTOM_ICON_OPTIONS[0]?.value ?? "sparkles"))
   const [iconMenuOpen, setIconMenuOpen] = useState(false)
   const [localError, setLocalError] = useState<string | null>(null)
   const iconMenuRef = useRef<HTMLDivElement | null>(null)
+  const [hubDialogOpen, setHubDialogOpen] = useState(false)
+  const [hubLoading, setHubLoading] = useState(false)
+  const [hubError, setHubError] = useState<string | null>(null)
+  const [hubSearch, setHubSearch] = useState("")
+  const [hubResources, setHubResources] = useState<BladeHubScenarioResource[]>([])
+  const isEditMode = initialScenario !== null
 
   const selectedIconOption = CUSTOM_ICON_OPTIONS.find((item) => item.value === icon) ?? CUSTOM_ICON_OPTIONS[0]
   const SelectedIcon = selectedIconOption.icon
@@ -194,6 +257,90 @@ function CustomScenarioModal({
     }
   }, [])
 
+  useEffect(() => {
+    const query = skillQuery.trim()
+    if (!query) {
+      setSkillOptions([])
+      setSkillSearchLoading(false)
+      return
+    }
+    let cancelled = false
+    setSkillSearchLoading(true)
+    const timer = window.setTimeout(async () => {
+      try {
+        const results = await skillsApi.searchSkills(query, 8)
+        if (cancelled) return
+        const normalized = normalizeSkillSearchResults(results).filter(
+          (item) => !selectedSkills.includes(item.skillId),
+        )
+        setSkillOptions(normalized)
+      } catch {
+        if (!cancelled) {
+          setSkillOptions([])
+        }
+      } finally {
+        if (!cancelled) {
+          setSkillSearchLoading(false)
+        }
+      }
+    }, 250)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [selectedSkills, skillQuery])
+
+  function addSkill(skillId: string) {
+    const normalized = skillId.trim()
+    if (!normalized) return
+    setSelectedSkills((prev) => normalizeSkillList([...prev, normalized]))
+    setSkillQuery("")
+    setSkillOptions([])
+  }
+
+  function removeSkill(skillId: string) {
+    setSelectedSkills((prev) => prev.filter((item) => item !== skillId))
+  }
+
+  async function openHubDialog() {
+    setHubDialogOpen(true)
+    setHubError(null)
+    setHubSearch("")
+    if (hubResources.length > 0) {
+      return
+    }
+    try {
+      setHubLoading(true)
+      const items = await scenariosApi.listBladeHubScenarioResources(500)
+      setHubResources(items)
+    } catch (error) {
+      setHubError((error as Error).message || "加载 BladeHub 场景失败")
+    } finally {
+      setHubLoading(false)
+    }
+  }
+
+  function importFromBladeHub(item: BladeHubScenarioResource) {
+    setName(item.name || "")
+    setPromptTemplate(item.prompt_template || DEFAULT_PROMPT_TEMPLATE)
+    setSelectedSkills(normalizeSkillList(item.skills))
+    setPreviewRows(
+      item.preview_urls.length > 0
+        ? item.preview_urls.map((preview) => ({ name: preview.name, url: preview.url }))
+        : [{ name: "", url: "" }],
+    )
+    setInitScript(item.init_script || "")
+    if (item.icon.trim()) {
+      setIcon(item.icon.trim())
+    }
+    setHubDialogOpen(false)
+  }
+
+  const filteredHubResources = useMemo(
+    () => filterBladeHubScenarios(hubResources, hubSearch),
+    [hubResources, hubSearch],
+  )
+
   function handleSubmit(event: React.FormEvent) {
     event.preventDefault()
     const trimmedName = name.trim()
@@ -202,7 +349,7 @@ function CustomScenarioModal({
 
     let previewUrls: PreviewUrlItem[] = []
     try {
-      previewUrls = parsePreviewUrlsJson(previewUrlsJson)
+      previewUrls = normalizePreviewRows(previewRows)
     } catch (error) {
       setLocalError((error as Error).message)
       return
@@ -211,7 +358,7 @@ function CustomScenarioModal({
     onSubmit({
       name: trimmedName,
       prompt_template: promptTemplate.trim() || DEFAULT_PROMPT_TEMPLATE,
-      skills: parseSkills(skillsText),
+      skills: selectedSkills,
       preview_urls: previewUrls,
       init_script: initScript.trim(),
       icon,
@@ -221,7 +368,19 @@ function CustomScenarioModal({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
       <div className="w-full max-w-xl rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-6 shadow-xl">
-        <h2 className="mb-4 text-base font-semibold text-[hsl(var(--foreground))]">新增自定义场景</h2>
+        <div className="mb-4 flex items-center justify-between gap-3">
+          <h2 className="text-base font-semibold text-[hsl(var(--foreground))]">
+            {isEditMode ? "编辑自定义场景" : "新增自定义场景"}
+          </h2>
+          <button
+            type="button"
+            onClick={openHubDialog}
+            className="inline-flex items-center gap-1 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1 text-xs text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))]"
+          >
+            <Download size={12} aria-hidden="true" />
+            从BladeHub导入
+          </button>
+        </div>
         <form onSubmit={handleSubmit} className="flex flex-col gap-4">
           <div className="grid gap-1 md:grid-cols-[180px_1fr]">
             <div className="flex flex-col gap-1.5" ref={iconMenuRef}>
@@ -263,7 +422,9 @@ function CustomScenarioModal({
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <label htmlFor="scenario-name" className="text-sm text-[hsl(var(--muted-foreground))]">场景名称</label>
+              <label htmlFor="scenario-name" className="text-sm text-[hsl(var(--muted-foreground))]">
+                场景名称
+              </label>
               <input
                 id="scenario-name"
                 className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-3 py-2 text-sm text-[hsl(var(--foreground))] outline-none focus:ring-1 focus:ring-[hsl(var(--ring))]"
@@ -278,7 +439,7 @@ function CustomScenarioModal({
           <div className="flex flex-col gap-1.5">
             <LabelWithTip
               htmlFor="prompt-template"
-              label="提示词模板"
+              label="上下文模板"
               tip="使用 {user_input} 作为占位符。发送消息时会把用户输入填充到这个模板中。"
             />
             <textarea
@@ -291,29 +452,138 @@ function CustomScenarioModal({
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <label htmlFor="skills" className="text-sm text-[hsl(var(--muted-foreground))]">Skills 列表（每行一个，使用 `\n` 分割）</label>
-            <textarea
-              id="skills"
-              className="min-h-[64px] rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-3 py-2 text-sm text-[hsl(var(--foreground))] outline-none focus:ring-1 focus:ring-[hsl(var(--ring))]"
-              value={skillsText}
-              onChange={(event) => setSkillsText(event.target.value)}
-              placeholder={"skill-a\nskill-b"}
+            <LabelWithTip
+              htmlFor="skill-search"
+              label="场景Skills"
+              tip="输入关键词搜索已安装技能，点击即可加入。下方以标签组展示已选技能。"
             />
+            <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))] p-2">
+              <input
+                id="skill-search"
+                className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm text-[hsl(var(--foreground))] outline-none focus:ring-1 focus:ring-[hsl(var(--ring))]"
+                value={skillQuery}
+                onChange={(event) => setSkillQuery(event.target.value)}
+                placeholder="搜索技能，如：Office文档 / SQL / 调试"
+                onKeyDown={(event) => {
+                  if (event.key !== "Enter") return
+                  event.preventDefault()
+                  if (skillOptions.length > 0) {
+                    addSkill(skillOptions[0]?.skillId ?? "")
+                    return
+                  }
+                  addSkill(skillQuery)
+                }}
+              />
+
+              <div className="relative">
+                {(skillSearchLoading || skillOptions.length > 0) && (
+                  <div className="absolute left-0 right-0 top-1 z-20 max-h-40 overflow-auto rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-lg">
+                    {skillSearchLoading && (
+                      <p className="px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">搜索中...</p>
+                    )}
+                    {!skillSearchLoading &&
+                      skillOptions.map((item) => (
+                        <button
+                          key={item.skillId}
+                          type="button"
+                          className="flex w-full items-center justify-between px-3 py-2 text-left text-sm text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))]"
+                          onClick={() => addSkill(item.skillId)}
+                        >
+                          <span className="truncate">{item.skillId}</span>
+                          {item.displayName ? (
+                            <span className="ml-2 truncate text-xs text-[hsl(var(--muted-foreground))]">
+                              {item.displayName}
+                            </span>
+                          ) : null}
+                        </button>
+                      ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-2 flex min-h-10 flex-wrap gap-2 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-2">
+                {selectedSkills.length === 0 ? (
+                  <span className="text-xs text-[hsl(var(--muted-foreground))]">暂无已选技能</span>
+                ) : (
+                  selectedSkills.map((skillId) => (
+                    <span
+                      key={skillId}
+                      className="inline-flex items-center gap-1 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--accent))] px-2 py-1 text-xs text-[hsl(var(--foreground))]"
+                    >
+                      <span>{skillId}</span>
+                      <button
+                        type="button"
+                        className="rounded-full p-0.5 hover:bg-[hsl(var(--background))]"
+                        onClick={() => removeSkill(skillId)}
+                        aria-label={`移除 ${skillId}`}
+                      >
+                        <X size={12} aria-hidden="true" />
+                      </button>
+                    </span>
+                  ))
+                )}
+              </div>
+            </div>
           </div>
 
           <div className="flex flex-col gap-1.5">
             <LabelWithTip
-              htmlFor="preview-urls-json"
-              label="预览地址 JSON（list: name,url）"
-              tip='填写 JSON 数组，如 [{"name":"预览1","url":"https://example.com"}]。留空表示无预览地址。'
+              htmlFor="preview-url-name-0"
+              label="预览地址"
+              tip="每行填写一组 name 和 url，可新增多行。"
             />
-            <textarea
-              id="preview-urls-json"
-              className="min-h-[72px] rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-3 py-2 text-sm text-[hsl(var(--foreground))] outline-none focus:ring-1 focus:ring-[hsl(var(--ring))]"
-              value={previewUrlsJson}
-              onChange={(event) => setPreviewUrlsJson(event.target.value)}
-              placeholder={'[{"name":"预览1","url":"https://example.com"}]'}
-            />
+            <div className="flex flex-col gap-2 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))] p-2">
+              {previewRows.map((row, index) => (
+                <div key={index} className="grid grid-cols-[1fr_2fr_auto] gap-2">
+                  <input
+                    id={`preview-url-name-${index}`}
+                    className="rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm text-[hsl(var(--foreground))] outline-none focus:ring-1 focus:ring-[hsl(var(--ring))]"
+                    value={row.name}
+                    placeholder="名称"
+                    onChange={(event) => {
+                      const next = [...previewRows]
+                      next[index] = { ...next[index], name: event.target.value }
+                      setPreviewRows(next)
+                    }}
+                  />
+                  <input
+                    className="rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm text-[hsl(var(--foreground))] outline-none focus:ring-1 focus:ring-[hsl(var(--ring))]"
+                    value={row.url}
+                    placeholder="https://example.com"
+                    onChange={(event) => {
+                      const next = [...previewRows]
+                      next[index] = { ...next[index], url: event.target.value }
+                      setPreviewRows(next)
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="inline-flex items-center justify-center rounded-md border border-[hsl(var(--border))] px-2 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))]"
+                    onClick={() => {
+                      if (previewRows.length === 1) {
+                        setPreviewRows([{ name: "", url: "" }])
+                        return
+                      }
+                      setPreviewRows(previewRows.filter((_, rowIndex) => rowIndex !== index))
+                    }}
+                    aria-label="删除预览地址行"
+                  >
+                    <Trash2 size={14} aria-hidden="true" />
+                  </button>
+                </div>
+              ))}
+
+              <div>
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-1 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2.5 py-1.5 text-xs text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))]"
+                  onClick={() => setPreviewRows((prev) => [...prev, { name: "", url: "" }])}
+                >
+                  <Plus size={12} aria-hidden="true" />
+                  添加一行
+                </button>
+              </div>
+            </div>
           </div>
 
           <div className="flex flex-col gap-1.5">
@@ -346,11 +616,72 @@ function CustomScenarioModal({
               disabled={submitting}
               className="rounded-lg bg-[hsl(var(--primary))] px-4 py-2 text-sm font-medium text-[hsl(var(--primary-foreground))] hover:opacity-90 disabled:opacity-60"
             >
-              {submitting ? "提交中..." : "新增场景"}
+              {submitting ? "提交中..." : isEditMode ? "保存修改" : "新增场景"}
             </button>
           </div>
         </form>
       </div>
+
+      {hubDialogOpen && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/55 p-4">
+          <div className="w-full max-w-2xl rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-4 shadow-xl">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-[hsl(var(--foreground))]">从 BladeHub 导入场景</h3>
+              <button
+                type="button"
+                onClick={() => setHubDialogOpen(false)}
+                className="rounded-md p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))]"
+                aria-label="关闭导入弹窗"
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            </div>
+
+            <input
+              className="mb-3 w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-3 py-2 text-sm text-[hsl(var(--foreground))] outline-none focus:ring-1 focus:ring-[hsl(var(--ring))]"
+              value={hubSearch}
+              onChange={(event) => setHubSearch(event.target.value)}
+              placeholder="前端过滤：输入名称、描述或 skill 关键词"
+            />
+
+            <div className="max-h-[360px] overflow-auto rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--muted))/0.45]">
+              {hubLoading ? (
+                <p className="px-3 py-3 text-sm text-[hsl(var(--muted-foreground))]">加载 BladeHub 场景中...</p>
+              ) : hubError ? (
+                <p className="px-3 py-3 text-sm text-red-400">{hubError}</p>
+              ) : filteredHubResources.length === 0 ? (
+                <p className="px-3 py-3 text-sm text-[hsl(var(--muted-foreground))]">暂无可导入场景</p>
+              ) : (
+                filteredHubResources.map((item) => (
+                  <div
+                    key={`${item.resource_id}-${item.name}`}
+                    className="flex items-start justify-between gap-3 border-b border-[hsl(var(--border))] px-3 py-2 last:border-b-0"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium text-[hsl(var(--foreground))]">{item.name}</p>
+                      {item.description ? (
+                        <p className="mt-0.5 line-clamp-2 text-xs text-[hsl(var(--muted-foreground))]">
+                          {item.description}
+                        </p>
+                      ) : null}
+                      <p className="mt-1 text-[11px] text-[hsl(var(--muted-foreground))]">
+                        skills: {item.skills.length > 0 ? item.skills.join(", ") : "无"}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => importFromBladeHub(item)}
+                      className="shrink-0 rounded-md border border-[hsl(var(--border))] px-2 py-1 text-xs text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))]"
+                    >
+                      导入
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
@@ -359,11 +690,13 @@ function CustomScenarioCard({
   scenario,
   onSelect,
   onDelete,
+  onEdit,
   deleting,
 }: {
   scenario: QuickScenario
   onSelect: (scenario: QuickScenario) => void
   onDelete: (scenarioId: number, scenarioName: string) => void
+  onEdit: (scenario: QuickScenario) => void
   deleting: boolean
 }) {
   const Icon = ICON_BY_VALUE[scenario.icon]
@@ -395,6 +728,16 @@ function CustomScenarioCard({
       >
         <Trash2 size={10} aria-hidden="true" />
       </button>
+
+      <button
+        type="button"
+        onClick={() => onEdit(scenario)}
+        disabled={deleting}
+        title="编辑该场景"
+        className="absolute -bottom-1 -right-1 inline-flex h-4 w-4 items-center justify-center rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--background))] text-[hsl(var(--muted-foreground))] opacity-0 transition-opacity hover:bg-[hsl(var(--accent))] group-hover:opacity-100 group-focus-within:opacity-100 disabled:opacity-40"
+      >
+        <SquarePen size={10} aria-hidden="true" />
+      </button>
     </div>
   )
 }
@@ -406,6 +749,7 @@ export function QuickScenarioCards({
 }: QuickScenarioCardsProps) {
   const queryClient = useQueryClient()
   const [showModal, setShowModal] = useState(false)
+  const [editingScenario, setEditingScenario] = useState<QuickScenario | null>(null)
 
   const { data: customScenarios = [] } = useQuery({
     queryKey: ["quick-scenarios"],
@@ -427,11 +771,21 @@ export function QuickScenarioCards({
     },
   })
 
+  const updateMutation = useMutation({
+    mutationFn: ({ scenarioId, payload }: { scenarioId: number; payload: UpdateQuickScenarioPayload }) =>
+      scenariosApi.updateQuickScenario(scenarioId, payload),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["quick-scenarios"] })
+      setShowModal(false)
+      setEditingScenario(null)
+    },
+  })
+
   const errorText = useMemo(() => {
-    const error = createMutation.error ?? deleteMutation.error
+    const error = createMutation.error ?? updateMutation.error ?? deleteMutation.error
     if (!error) return null
     return (error as Error).message
-  }, [createMutation.error, deleteMutation.error])
+  }, [createMutation.error, updateMutation.error, deleteMutation.error])
 
   return (
     <>
@@ -455,6 +809,10 @@ export function QuickScenarioCards({
             key={scenario.id}
             scenario={scenario}
             onSelect={onSelectCustomScenario}
+            onEdit={(target) => {
+              setEditingScenario(target)
+              setShowModal(true)
+            }}
             onDelete={(scenarioId, scenarioName) => {
               const confirmed = window.confirm(`确认删除场景「${scenarioName}」吗？`)
               if (!confirmed) return
@@ -466,7 +824,10 @@ export function QuickScenarioCards({
 
         <button
           type="button"
-          onClick={() => setShowModal(true)}
+          onClick={() => {
+            setEditingScenario(null)
+            setShowModal(true)
+          }}
           className="flex items-center gap-0 rounded-[20px] border border-[hsl(var(--border))] px-4 py-2 transition-colors hover:bg-[hsl(var(--accent))]"
         >
           <Plus size={16} color="hsl(var(--muted-foreground))" aria-hidden="true" />
@@ -485,10 +846,20 @@ export function QuickScenarioCards({
 
       {showModal && (
         <CustomScenarioModal
-          onClose={() => setShowModal(false)}
-          onSubmit={(payload) => createMutation.mutate(payload)}
-          submitting={createMutation.isPending}
+          onClose={() => {
+            setShowModal(false)
+            setEditingScenario(null)
+          }}
+          onSubmit={(payload) => {
+            if (editingScenario) {
+              updateMutation.mutate({ scenarioId: editingScenario.id, payload })
+              return
+            }
+            createMutation.mutate(payload)
+          }}
+          submitting={createMutation.isPending || updateMutation.isPending}
           errorText={errorText}
+          initialScenario={editingScenario}
         />
       )}
     </>

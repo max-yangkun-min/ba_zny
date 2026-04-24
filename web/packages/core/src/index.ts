@@ -150,7 +150,13 @@ export type {
   StageSpec,
   StepSpec,
 } from "./schemas/skill"
-export type { CreateQuickScenarioPayload, PreviewUrlItem, QuickScenario } from "./api/scenarios"
+export type {
+  BladeHubScenarioResource,
+  CreateQuickScenarioPayload,
+  PreviewUrlItem,
+  QuickScenario,
+  UpdateQuickScenarioPayload,
+} from "./api/scenarios"
 export { Task, TaskStatus } from "./schemas/task"
 export type {
   GisGoal,

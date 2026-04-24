@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from blade_agent.server.app import create_app
-from blade_agent.server.deps import get_user_db
+from blade_agent.server.deps import get_engine, get_user_db
 from auth_test_utils import get_current_auth_harness
 
 
@@ -51,7 +51,7 @@ def _make_client(tmp_path: Path) -> tuple[TestClient, str]:
         encoding="utf-8",
     )
     app = create_app(workspace=workspace, skills_path=skills)
-    user = get_user_db().create("tester", "secret-123")
+    user = get_user_db().ensure_casdoor_user("tester", "tester")
     return TestClient(app), user.id
 
 
@@ -99,7 +99,7 @@ def test_get_skill_without_stages_returns_empty_arrays(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     app = create_app(workspace=workspace, skills_path=skills)
-    user = get_user_db().create("tester", "secret-123")
+    user = get_user_db().ensure_casdoor_user("tester", "tester")
     client = TestClient(app)
 
     resp = client.get("/api/skills/demo/plain", headers=_auth(user.id))
@@ -108,3 +108,38 @@ def test_get_skill_without_stages_returns_empty_arrays(tmp_path: Path) -> None:
     # 未声明的 skill：返回空 list 而不是 null 或缺失
     assert body["stages"] == []
     assert body["parallel_modes"] == []
+
+
+def test_list_scenario_resources_from_bladehub(tmp_path: Path, monkeypatch) -> None:
+    client, user_id = _make_client(tmp_path)
+    engine = get_engine()
+
+    def _fake_list_remote_scenario_resources(token: str | None, *, limit: int = 500):
+        assert token
+        assert limit == 20
+        return [
+            {
+                "resource_id": "r-1",
+                "resource_name": "写PPT场景",
+                "name": "写PPT",
+                "description": "自动化生成PPT",
+                "prompt_template": "请生成：{user_input}",
+                "skills": ["daily/Office文档生成"],
+                "preview_urls": [{"name": "预览", "url": "https://example.com"}],
+                "init_script": "echo init",
+                "icon": "briefcase",
+            }
+        ]
+
+    monkeypatch.setattr(
+        engine.skill_registry,
+        "list_remote_scenario_resources",
+        _fake_list_remote_scenario_resources,
+    )
+
+    resp = client.get("/api/skills/scenario-resources?limit=20", headers=_auth(user_id))
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert "items" in body
+    assert len(body["items"]) == 1
+    assert body["items"][0]["name"] == "写PPT"

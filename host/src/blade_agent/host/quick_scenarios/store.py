@@ -149,6 +149,63 @@ class QuickScenarioStore:
                 conn.commit()
                 return cursor.rowcount > 0
 
+    def update(
+        self,
+        scenario_id: int,
+        *,
+        user_id: str,
+        name: str,
+        prompt_template: str,
+        skills: list[str],
+        preview_urls: list[dict[str, str]],
+        init_script: str,
+        icon: str,
+    ) -> QuickScenario | None:
+        now = datetime.now(timezone.utc).isoformat()
+        skills_json = json.dumps(skills, ensure_ascii=False)
+        preview_urls_json = json.dumps(preview_urls, ensure_ascii=False)
+        with self._lock:
+            with self._connection() as conn:
+                cursor = conn.execute(
+                    """
+                    UPDATE quick_scenarios
+                    SET name = ?,
+                        prompt_template = ?,
+                        skills_json = ?,
+                        preview_urls_json = ?,
+                        init_script = ?,
+                        icon = ?,
+                        updated_at = ?
+                    WHERE id = ? AND user_id = ?
+                    """,
+                    (
+                        name,
+                        prompt_template,
+                        skills_json,
+                        preview_urls_json,
+                        init_script,
+                        icon,
+                        now,
+                        scenario_id,
+                        user_id,
+                    ),
+                )
+                conn.commit()
+                if cursor.rowcount <= 0:
+                    return None
+                row = conn.execute(
+                    """
+                    SELECT id, user_id, name, prompt_template, skills_json, preview_urls_json, init_script,
+                           icon, created_at, updated_at
+                    FROM quick_scenarios
+                    WHERE id = ? AND user_id = ?
+                    """,
+                    (scenario_id, user_id),
+                ).fetchone()
+        if row is None:
+            return None
+        return self._row_to_record(row)
+
     def _row_to_record(self, row: tuple[object, ...]) -> QuickScenario:
         raw_skills = row[4]
         raw_preview_urls = row[5]
