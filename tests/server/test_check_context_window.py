@@ -128,10 +128,10 @@ async def test_run_records_real_usage_tokens_from_success_responses(
     status, _message, config, _rec = await check_context_window.run(_make_cfg())
 
     assert status == "pass"
-    assert config["estimated_max_total_tokens"] == 241
-    assert config["estimated_max_prompt_tokens"] == 240
-    assert config["estimated_max_probe_units"] == 6
-    assert config["first_overflow_probe_units"] == 7
+    assert config["estimated_max_total_tokens"] == 161
+    assert config["estimated_max_prompt_tokens"] == 160
+    assert config["estimated_max_probe_units"] == 4
+    assert config["first_overflow_probe_units"] == 8
     attempts = config["probe_attempts"]
     assert isinstance(attempts, list) and attempts
     assert attempts[0]["actual_total_tokens"] == 81
@@ -140,7 +140,7 @@ async def test_run_records_real_usage_tokens_from_success_responses(
 
 
 @pytest.mark.asyncio
-async def test_run_adds_target_calibration_round_and_marks_overflow_attempts(
+async def test_run_stops_immediately_after_first_overflow(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _install_new_client(
@@ -151,15 +151,6 @@ async def test_run_adds_target_calibration_round_and_marks_overflow_attempts(
                 413,
                 {"error": {"message": "prompt is too long", "code": "context_length_exceeded"}},
             ),
-            _response(200, {"usage": {"prompt_tokens": 37_717, "total_tokens": 38_717}, "choices": [{}]}),
-            _response(200, {"usage": {"prompt_tokens": 51_576, "total_tokens": 52_576}, "choices": [{}]}),
-            _response(200, {"usage": {"prompt_tokens": 58_505, "total_tokens": 59_505}, "choices": [{}]}),
-            _response(200, {"usage": {"prompt_tokens": 61_970, "total_tokens": 62_970}, "choices": [{}]}),
-            _response(
-                413,
-                {"error": {"message": "maximum context length exceeded", "code": "context_length_exceeded"}},
-            ),
-            _response(200, {"usage": {"prompt_tokens": 64_534, "total_tokens": 65_535}, "choices": [{}]}),
         ],
     )
     monkeypatch.setattr(check_context_window, "_MIN_PROBE_TOKENS", 10_000)
@@ -175,12 +166,11 @@ async def test_run_adds_target_calibration_round_and_marks_overflow_attempts(
     status, _message, config, _rec = await check_context_window.run(cfg)
 
     assert status == "pass"
-    assert config["target_total_tokens"] == 65_536
-    assert config["estimated_usage_over_probe_units"] == 1_000
-    assert config["estimated_max_total_tokens"] == 65_535
+    assert config["estimated_max_total_tokens"] == 10_100
+    assert config["first_overflow_probe_units"] == 65_435
     attempts = config["probe_attempts"]
-    assert isinstance(attempts, list)
-    assert any(attempt.get("phase") == "target_calibration" for attempt in attempts)
+    assert isinstance(attempts, list) and len(attempts) == 2
+    assert attempts[1]["phase"] == "target_fast_path"
     overflow_attempts = [attempt for attempt in attempts if attempt.get("overflow") is True]
     assert overflow_attempts
 
@@ -217,3 +207,38 @@ async def test_run_uses_target_fast_path_from_second_attempt(
     assert isinstance(attempts, list)
     assert attempts[1]["phase"] == "target_fast_path"
     assert attempts[1]["probe_units"] == 9_999  # 10100 - (10000-9900) - 1
+
+
+@pytest.mark.asyncio
+async def test_run_recalculates_offset_every_success_round(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_new_client(
+        monkeypatch,
+        [
+            _response(200, {"usage": {"prompt_tokens": 9_100, "total_tokens": 9_200}, "choices": [{}]}),
+            _response(200, {"usage": {"prompt_tokens": 9_950, "total_tokens": 10_050}, "choices": [{}]}),
+            _response(
+                413,
+                {"error": {"message": "maximum context length exceeded", "code": "context_length_exceeded"}},
+            ),
+        ],
+    )
+    monkeypatch.setattr(check_context_window, "_MIN_PROBE_TOKENS", 9_000)
+    monkeypatch.setattr(check_context_window, "_MAX_PROBE_TOKENS", 20_000)
+
+    cfg = EngineConfig(
+        model="test-model",
+        base_url="https://api.example.com",
+        api_key="test-key",
+        context_window=10_100,
+    )
+    status, _message, config, _rec = await check_context_window.run(cfg)
+
+    assert status == "pass"
+    attempts = config["probe_attempts"]
+    assert isinstance(attempts, list) and len(attempts) == 3
+    assert attempts[0]["probe_units"] == 9_000
+    assert attempts[1]["probe_units"] == 9_899  # 10100 - (9200-9000) - 1
+    assert attempts[2]["probe_units"] == 9_948  # 10100 - (10050-9899) - 1
+    assert attempts[1]["phase"] == "target_fast_path"

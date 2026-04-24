@@ -304,7 +304,6 @@ async def run(cfg: EngineConfig, progress: ProgressReporter | None = None) -> Ch
     target_total_tokens = _pick_target_total_tokens(cfg.context_window, cfg.context_window)
     non_overflow_failure_reason = ""
     phase = "exponential"
-    fast_path_used = False
 
     # 先指数探测，找到 [low(pass), high(fail)] 区间
     current = _MIN_PROBE_TOKENS
@@ -312,21 +311,20 @@ async def run(cfg: EngineConfig, progress: ProgressReporter | None = None) -> Ch
         ok, reason, usage, overflow = await _run_probe(current, phase=phase)
         if ok:
             low = current
-            if (
-                not fast_path_used
-                and target_total_tokens > 0
-                and usage.get("total_tokens") is not None
-                and phase == "exponential"
-            ):
+            if target_total_tokens > 0 and usage.get("total_tokens") is not None:
                 measured_total = int(usage["total_tokens"])
                 usage_overhead = max(0, measured_total - current)
                 fast_candidate = max(1, target_total_tokens - usage_overhead - _TARGET_MARGIN_TOKENS)
+                if fast_candidate <= current:
+                    # 每轮都按偏差修正；若已逼近目标则小步 +1 持续推进直到触发超限。
+                    fast_candidate = current + 1
                 fast_candidate = min(fast_candidate, _MAX_PROBE_TOKENS)
                 if fast_candidate > current:
                     current = fast_candidate
                     phase = "target_fast_path"
-                    fast_path_used = True
                     continue
+                # 已到探测上限且无法继续推进，按下界返回。
+                break
             current *= 2
             phase = "exponential"
             continue
@@ -364,73 +362,6 @@ async def run(cfg: EngineConfig, progress: ProgressReporter | None = None) -> Ch
             "",
         )
 
-    # 二分收敛上界
-    while high - low > _BINARY_SEARCH_STOP_GAP:
-        mid = (low + high) // 2
-        ok, reason, _usage, overflow = await _run_probe(mid, phase="binary")
-        if ok:
-            low = mid
-            continue
-        if overflow:
-            high = mid
-            overflow_detail = reason or overflow_detail
-            continue
-        non_overflow_failure_reason = reason
-        break
-
-    if non_overflow_failure_reason:
-        config["attempts"] = attempts
-        config["estimated_max_probe_units"] = low
-        config["probe_attempts"] = probe_attempts
-        return ("fail", f"探测中断: {non_overflow_failure_reason}", config, "稍后重试，或检查模型服务日志")
-
-    usage_overhead = _estimate_usage_overhead(probe_attempts)
-    target_total_tokens = _pick_target_total_tokens(cfg.context_window, best_total_tokens)
-    if target_total_tokens > 0 and best_total_tokens > 0:
-        config["target_total_tokens"] = target_total_tokens
-        config["estimated_usage_over_probe_units"] = usage_overhead
-        config["target_margin_tokens"] = _TARGET_MARGIN_TOKENS
-        tried_units = {
-            _safe_int(attempt.get("probe_units"))
-            for attempt in probe_attempts
-            if _safe_int(attempt.get("probe_units")) is not None
-        }
-        candidate = max(1, target_total_tokens - usage_overhead - _TARGET_MARGIN_TOKENS)
-        candidate = min(candidate, _MAX_PROBE_TOKENS)
-        rounds = 0
-        while rounds < _TARGET_PROBE_ROUNDS and candidate not in tried_units:
-            rounds += 1
-            ok, reason, usage, overflow = await _run_probe(candidate, phase="target_calibration")
-            tried_units.add(candidate)
-            if ok:
-                low = max(low, candidate)
-                actual_total = usage.get("total_tokens")
-                if actual_total is None:
-                    break
-                gap = target_total_tokens - actual_total
-                if gap <= _TARGET_MARGIN_TOKENS:
-                    break
-                # 成功后再追一轮，把实际 total_tokens 往目标值再贴近一些。
-                step = max(1, gap - _TARGET_MARGIN_TOKENS)
-                candidate = min(_MAX_PROBE_TOKENS, candidate + step)
-                continue
-            if overflow:
-                high = candidate if high == 0 else min(high, candidate)
-                overflow_detail = reason or overflow_detail
-                # 溢出后后退一格，再补测一轮。
-                candidate = max(low + 1, candidate - max(64, _BINARY_SEARCH_STOP_GAP // 2))
-                if candidate <= low:
-                    break
-                continue
-            non_overflow_failure_reason = reason
-            break
-
-    if non_overflow_failure_reason:
-        config["attempts"] = attempts
-        config["estimated_max_probe_units"] = low
-        config["probe_attempts"] = probe_attempts
-        return ("fail", f"探测中断: {non_overflow_failure_reason}", config, "稍后重试，或检查模型服务日志")
-
     config["attempts"] = attempts
     config["estimated_max_probe_units"] = low
     config["estimated_max_prompt_tokens"] = best_prompt_tokens or low
@@ -443,11 +374,11 @@ async def run(cfg: EngineConfig, progress: ProgressReporter | None = None) -> Ch
         config["overflow_detail"] = overflow_detail
 
     if best_total_tokens > 0:
-        message = f"已验证可通过 total_tokens 约 {best_total_tokens:,}（首次失败探测单元约 {high:,}）"
+        message = f"检测到超限后已停止；当前可通过 total_tokens 约 {best_total_tokens:,}（超限探测单元 {high:,}）"
     elif best_prompt_tokens > 0:
-        message = f"已验证可通过 prompt_tokens 约 {best_prompt_tokens:,}（首次失败探测单元约 {high:,}）"
+        message = f"检测到超限后已停止；当前可通过 prompt_tokens 约 {best_prompt_tokens:,}（超限探测单元 {high:,}）"
     else:
-        message = f"估算模型最大输入长度约为 {low:,} 探测单元（超过约 {high:,} 开始溢出）"
+        message = f"检测到超限后已停止；当前通过探测单元 {low:,}，超限探测单元 {high:,}"
     return (
         "pass",
         message,
