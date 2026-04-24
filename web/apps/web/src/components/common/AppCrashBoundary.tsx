@@ -133,7 +133,7 @@ export class AppCrashBoundary extends Component<
                   <span className="group-open:hidden">展开错误详情</span>
                   <span className="hidden group-open:inline">收起错误详情</span>
                 </summary>
-                <pre className="mt-4 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-[hsl(var(--border))] bg-black/20 p-4 text-xs leading-6 text-[hsl(var(--muted-foreground))]">
+                <pre className="mt-4 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--muted))] p-4 text-xs leading-6 text-[hsl(var(--muted-foreground))]">
                   {buildErrorSummary(error, componentStack)}
                 </pre>
               </details>

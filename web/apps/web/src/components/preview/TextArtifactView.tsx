@@ -242,7 +242,7 @@ export function TextArtifactView({ target, state, onStateChange }: TextArtifactV
         onClick={() => void handleSave()}
         disabled={!target.key || !activeSessionId || !state.isDirty || state.saveStatus === "saving"}
         title={target.key ? quoteDisabledReason : editDisabledReason}
-        className="inline-flex items-center gap-1 rounded-md bg-[hsl(var(--studio-primary))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--studio-primary-fg))] transition-colors hover:bg-[hsl(265_70%_50%)] disabled:cursor-not-allowed disabled:opacity-50"
+        className="inline-flex items-center gap-1 rounded-md bg-[hsl(var(--studio-primary))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--studio-primary-fg))] transition-colors hover:bg-[hsl(var(--studio-primary-hover))] disabled:cursor-not-allowed disabled:opacity-50"
       >
         <Save size={14} />
         {state.saveStatus === "saving" ? "保存中..." : "保存"}

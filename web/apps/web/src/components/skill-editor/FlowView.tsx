@@ -85,7 +85,7 @@ type SkillNode = Node<SkillNodeData, "skill">
 type ResourceNode = Node<ResourceNodeData, "resource">
 type FlowNode = SkillNode | ResourceNode
 
-const EDGE_COLOR = "hsl(265 85% 63%)"
+const EDGE_COLOR = "hsl(var(--ring))"
 
 const resourceMeta: Record<
   ResourceCategory,
@@ -361,7 +361,7 @@ export function FlowView({ sessionId, onSelectResource }: FlowViewProps) {
   }
 
   return (
-    <div className="h-full min-h-0 overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[linear-gradient(160deg,hsl(222 20% 8%),hsl(222 18% 6%))]">
+    <div className="h-full min-h-0 overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[linear-gradient(160deg,hsl(var(--background)),hsl(var(--muted)))]">
       <ReactFlowProvider>
         <FlowCanvas
           nodes={nodes}
@@ -454,7 +454,7 @@ function FlowCanvas({
         variant={BackgroundVariant.Dots}
         gap={26}
         size={1.1}
-        color="hsla(222 20% 34% / 0.6)"
+        color="hsl(var(--border) / 0.8)"
       />
     </ReactFlow>
   )
@@ -487,7 +487,7 @@ const nodeTypes: NodeTypes = {
 function SkillNode({ data }: NodeProps<SkillNode>) {
   return (
     <div
-      className="relative flex w-[540px] flex-col rounded-[16px] border border-purple-500/70 bg-[#171a22] p-2 text-[hsl(var(--foreground))] shadow-[0_24px_55px_-38px_rgba(168,85,247,0.45)]"
+      className="relative flex w-[540px] flex-col rounded-[16px] border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-2 text-[hsl(var(--foreground))] shadow-xl"
     >
       <SkillVisualization sessionId={data.sessionId} hideResources />
     </div>
@@ -502,7 +502,7 @@ function ResourceNode({ data }: NodeProps<ResourceNode>) {
       type="button"
       className={`group relative w-56 rounded-xl border bg-[hsl(var(--card))]/80 px-3.5 py-3 text-left transition-all ${
         style.color.border
-      } ${style.color.glow} hover:border-white`}
+      } ${style.color.glow} hover:border-[hsl(var(--ring))] hover:bg-[hsl(var(--card))]`}
     >
       <div className="flex items-center gap-2">
         <span className={`inline-flex h-7 w-7 items-center justify-center rounded-full ${style.color.badge}`}>

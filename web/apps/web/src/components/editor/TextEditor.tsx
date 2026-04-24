@@ -95,7 +95,7 @@ export function TextEditor({ sessionId }: TextEditorProps) {
   return (
     <div className="flex h-full flex-col bg-[hsl(var(--background))]">
       {/* File tabs */}
-      <div className="flex border-b border-[hsl(var(--border))] bg-black/20 px-3">
+      <div className="flex border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))/0.85] px-3">
         {sessionFiles.map((file) => {
           const fileKey = `${sessionId}:${file.path}`
           const isActive = activeFile === fileKey
@@ -137,7 +137,7 @@ export function TextEditor({ sessionId }: TextEditorProps) {
       </div>
 
       {/* Editor toolbar */}
-      <div className="flex items-center justify-between border-b border-[hsl(var(--border))] bg-black/20 px-4 py-2">
+      <div className="flex items-center justify-between border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))/0.85] px-4 py-2">
         <div className="text-xs text-[hsl(var(--muted-foreground))]">
           {currentFile.path}
           {currentFile.isDirty && <span className="ml-2 text-emerald-400">未保存</span>}
@@ -150,7 +150,7 @@ export function TextEditor({ sessionId }: TextEditorProps) {
             type="button"
             onClick={handleSave}
             disabled={!currentFile.isDirty || saveStatus === "saving"}
-            className="flex items-center gap-1 rounded-md bg-[hsl(var(--studio-primary))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--studio-primary-fg))] transition-colors hover:bg-[hsl(265_70%_50%)] disabled:opacity-50 disabled:cursor-not-allowed"
+            className="flex items-center gap-1 rounded-md bg-[hsl(var(--studio-primary))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--studio-primary-fg))] transition-colors hover:bg-[hsl(var(--studio-primary-hover))] disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Save size={14} />
             {saveStatus === "saving" ? "保存中..." : "保存"}

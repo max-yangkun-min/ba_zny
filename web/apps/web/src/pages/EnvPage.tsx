@@ -266,23 +266,23 @@ export function EnvPage() {
   }, [])
 
   return (
-    <div className="fixed inset-0 overflow-y-auto bg-zinc-950 text-zinc-100">
+    <div className="fixed inset-0 overflow-y-auto bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
       <div className="mx-auto max-w-[1200px] px-6 py-8">
         {/* Header */}
         <div className="mb-6 flex items-center gap-3">
           <button
             type="button"
             onClick={() => navigate("/chat")}
-            className="rounded-lg p-1.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-white"
+            className="rounded-lg p-1.5 text-[hsl(var(--muted-foreground))] transition hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
           >
             <ArrowLeft className="h-5 w-5" />
           </button>
-          <h1 className="text-2xl font-bold text-white">环境配置</h1>
+          <h1 className="text-2xl font-bold text-[hsl(var(--foreground))]">环境配置</h1>
           <button
             type="button"
             onClick={runChecks}
             disabled={checking}
-            className="ml-auto flex items-center gap-1.5 rounded-lg bg-zinc-800 px-4 py-2 text-sm text-zinc-300 transition hover:bg-zinc-700 disabled:opacity-50"
+            className="ml-auto flex items-center gap-1.5 rounded-lg bg-[hsl(var(--secondary))] px-4 py-2 text-sm text-[hsl(var(--secondary-foreground))] transition hover:bg-[hsl(var(--accent))] disabled:opacity-50"
           >
             {checking ? (
               <Loader2 className="h-4 w-4 animate-spin" />
@@ -296,7 +296,7 @@ export function EnvPage() {
         {/* Config Tables */}
         {isLoading ? (
           <div className="flex items-center justify-center py-20">
-            <Loader2 className="h-6 w-6 animate-spin text-zinc-500" />
+            <Loader2 className="h-6 w-6 animate-spin text-[hsl(var(--muted-foreground))]" />
           </div>
         ) : error ? (
           <div className="py-20 text-center text-sm text-red-400">
@@ -306,9 +306,9 @@ export function EnvPage() {
           <div className="space-y-6">
             {data.map((group) => (
               <section key={group.group}>
-                <h2 className="mb-3 text-lg font-semibold text-zinc-200">{group.group}</h2>
+                <h2 className="mb-3 text-lg font-semibold text-[hsl(var(--foreground))]">{group.group}</h2>
                 {group.items.length > 0 ? (
-                  <div className="overflow-hidden rounded-lg border border-white/10">
+                  <div className="overflow-hidden rounded-lg border border-[hsl(var(--border))]">
                     <table className="w-full table-fixed text-sm">
                       <colgroup>
                         <col className="w-[240px]" />
@@ -317,31 +317,31 @@ export function EnvPage() {
                         <col />
                       </colgroup>
                       <thead>
-                        <tr className="border-b border-white/10 bg-zinc-900/50">
-                          <th className="px-4 py-3 text-left font-medium text-zinc-400">
+                        <tr className="border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))/0.85]">
+                          <th className="px-4 py-3 text-left font-medium text-[hsl(var(--muted-foreground))]">
                             环境变量
                           </th>
-                          <th className="px-4 py-3 text-left font-medium text-zinc-400">设置值</th>
-                          <th className="px-4 py-3 text-left font-medium text-zinc-400">默认值</th>
-                          <th className="px-4 py-3 text-left font-medium text-zinc-400">备注</th>
+                          <th className="px-4 py-3 text-left font-medium text-[hsl(var(--muted-foreground))]">设置值</th>
+                          <th className="px-4 py-3 text-left font-medium text-[hsl(var(--muted-foreground))]">默认值</th>
+                          <th className="px-4 py-3 text-left font-medium text-[hsl(var(--muted-foreground))]">备注</th>
                         </tr>
                       </thead>
                       <tbody>
                         {group.items.map((item) => (
                           <tr
                             key={item.env_var}
-                            className="border-b border-white/5 transition hover:bg-zinc-900/50"
+                            className="border-b border-[hsl(var(--border))] transition hover:bg-[hsl(var(--accent))/0.55]"
                           >
-                            <td className="truncate px-4 py-3 font-mono text-xs text-zinc-300">
+                            <td className="truncate px-4 py-3 font-mono text-xs text-[hsl(var(--foreground))]">
                               {item.env_var}
                             </td>
-                            <td className="break-all px-4 py-3 font-mono text-xs text-zinc-400">
+                            <td className="break-all px-4 py-3 font-mono text-xs text-[hsl(var(--muted-foreground))]">
                               {formatValue(item.value)}
                             </td>
-                            <td className="break-all px-4 py-3 font-mono text-xs text-zinc-500">
+                            <td className="break-all px-4 py-3 font-mono text-xs text-[hsl(var(--muted-foreground))]">
                               {formatValue(item.default)}
                             </td>
-                            <td className="px-4 py-3 text-xs text-zinc-500">
+                            <td className="px-4 py-3 text-xs text-[hsl(var(--muted-foreground))]">
                               {item.remark || "-"}
                             </td>
                           </tr>
@@ -350,7 +350,7 @@ export function EnvPage() {
                     </table>
                   </div>
                 ) : (
-                  <div className="rounded-lg border border-white/10 px-4 py-6 text-center text-sm text-zinc-500">
+                  <div className="rounded-lg border border-[hsl(var(--border))] px-4 py-6 text-center text-sm text-[hsl(var(--muted-foreground))]">
                     暂无配置
                   </div>
                 )}
@@ -358,21 +358,21 @@ export function EnvPage() {
             ))}
           </div>
         ) : (
-          <div className="py-20 text-center text-sm text-zinc-500">暂无配置</div>
+          <div className="py-20 text-center text-sm text-[hsl(var(--muted-foreground))]">暂无配置</div>
         )}
       </div>
 
       {/* Check Dialog */}
       {dialogOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
-          <div className="w-full max-w-[960px] rounded-xl border border-white/10 bg-zinc-900 shadow-2xl">
+          <div className="w-full max-w-[960px] rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-2xl">
             {/* Dialog Header */}
-            <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
-              <h3 className="text-base font-semibold text-white">环境检查</h3>
+            <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-5 py-4">
+              <h3 className="text-base font-semibold text-[hsl(var(--foreground))]">环境检查</h3>
               <button
                 type="button"
                 onClick={() => setDialogOpen(false)}
-                className="rounded-lg p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-white"
+                className="rounded-lg p-1 text-[hsl(var(--muted-foreground))] transition hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -382,8 +382,8 @@ export function EnvPage() {
             <div className="max-h-[70vh] overflow-y-auto px-5 py-4">
               {checks.length === 0 && checking && (
                 <div className="flex items-center justify-center py-10">
-                  <Loader2 className="h-5 w-5 animate-spin text-zinc-500" />
-                  <span className="ml-2 text-sm text-zinc-400">正在初始化...</span>
+                  <Loader2 className="h-5 w-5 animate-spin text-[hsl(var(--muted-foreground))]" />
+                  <span className="ml-2 text-sm text-[hsl(var(--muted-foreground))]">正在初始化...</span>
                 </div>
               )}
               {checks.length > 0 && (
@@ -402,7 +402,7 @@ export function EnvPage() {
 
             {/* Dialog Footer */}
             {!checking && checks.length > 0 && (
-              <div className="border-t border-white/10 px-5 py-3">
+              <div className="border-t border-[hsl(var(--border))] px-5 py-3">
                 <CheckSummary checks={checks} />
               </div>
             )}
@@ -450,7 +450,7 @@ function CheckRow({
   const hasFlatConfig = flatConfig && Object.keys(flatConfig).length > 0
 
   return (
-    <div className="rounded-lg border border-white/5 bg-zinc-800/50">
+    <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))/0.78]">
       <div className="flex items-start gap-3 px-4 py-3">
         <StatusIcon status={item.status} />
         <button
@@ -459,12 +459,12 @@ function CheckRow({
           className={`min-w-0 flex-1 text-left ${canExpand ? "cursor-pointer" : "cursor-default"}`}
         >
           <div className="flex items-center gap-2">
-            <span className="text-sm font-medium text-zinc-200">{item.name}</span>
+            <span className="text-sm font-medium text-[hsl(var(--foreground))]">{item.name}</span>
             {item.status === "running" && (
-              <span className="text-[10px] text-zinc-500">检查中...</span>
+              <span className="text-[10px] text-[hsl(var(--muted-foreground))]">检查中...</span>
             )}
           </div>
-          {item.message && <p className="mt-0.5 text-xs text-zinc-400">{item.message}</p>}
+          {item.message && <p className="mt-0.5 text-xs text-[hsl(var(--muted-foreground))]">{item.message}</p>}
         </button>
         <div className="flex shrink-0 items-center gap-1">
           {canRecheck && (
@@ -472,7 +472,7 @@ function CheckRow({
               type="button"
               title={isPendingManualStart ? "开始检测" : "重新检查"}
               onClick={() => onRecheck(item.id)}
-              className="rounded p-1 text-zinc-500 transition hover:bg-zinc-700 hover:text-zinc-300"
+              className="rounded p-1 text-[hsl(var(--muted-foreground))] transition hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
             >
               {isPendingManualStart ? (
                 <PlayCircle className="h-3.5 w-3.5" />
@@ -485,7 +485,7 @@ function CheckRow({
             <button
               type="button"
               onClick={() => setExpanded((v) => !v)}
-              className="rounded p-1 text-zinc-500 transition hover:bg-zinc-700 hover:text-zinc-300"
+              className="rounded p-1 text-[hsl(var(--muted-foreground))] transition hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
             >
               {expanded ? (
                 <ChevronDown className="h-3.5 w-3.5" />
@@ -498,18 +498,18 @@ function CheckRow({
       </div>
 
       {expanded && (
-        <div className="space-y-2 border-t border-white/5 px-4 py-3">
+        <div className="space-y-2 border-t border-[hsl(var(--border))] px-4 py-3">
           {/* Flat config values */}
           {hasFlatConfig && (
             <div>
-              <p className="mb-1 text-[10px] font-medium uppercase tracking-wider text-zinc-500">
+              <p className="mb-1 text-[10px] font-medium uppercase tracking-wider text-[hsl(var(--muted-foreground))]">
                 当前配置
               </p>
               <div className="space-y-0.5">
                 {Object.entries(flatConfig).map(([k, v]) => (
                   <div key={k} className="flex items-baseline gap-2 font-mono text-xs">
-                    <span className="text-zinc-500">{k}</span>
-                    <span className="text-zinc-400">{formatValue(v)}</span>
+                    <span className="text-[hsl(var(--muted-foreground))]">{k}</span>
+                    <span className="text-[hsl(var(--foreground))]">{formatValue(v)}</span>
                   </div>
                 ))}
               </div>
@@ -579,7 +579,7 @@ function ProbeAttemptsTable({ attempts }: { attempts: ProbeAttempt[] }) {
 
   return (
     <div>
-      <p className="mb-1.5 text-[10px] font-medium uppercase tracking-wider text-zinc-500">
+      <p className="mb-1.5 text-[10px] font-medium uppercase tracking-wider text-[hsl(var(--muted-foreground))]">
         试探记录
       </p>
       {overflowAttempts.length > 0 && (
@@ -588,35 +588,35 @@ function ProbeAttemptsTable({ attempts }: { attempts: ProbeAttempt[] }) {
           {overflowAttempts.map((attempt) => `#${attempt.attempt}`).join("、")}
         </p>
       )}
-      <div className="overflow-hidden rounded-md border border-white/5">
+      <div className="overflow-hidden rounded-md border border-[hsl(var(--border))]">
         <table className="w-full text-xs">
           <thead>
-            <tr className="border-b border-white/5 bg-zinc-900/40">
-              <th className="px-3 py-1.5 text-left font-medium text-zinc-500">轮次</th>
-              <th className="px-3 py-1.5 text-left font-medium text-zinc-500">类型</th>
-              <th className="px-3 py-1.5 text-left font-medium text-zinc-500">探测规模</th>
-              <th className="px-3 py-1.5 text-left font-medium text-zinc-500">实际 usage</th>
-              <th className="px-3 py-1.5 text-left font-medium text-zinc-500">耗时</th>
-              <th className="px-3 py-1.5 text-left font-medium text-zinc-500">结果</th>
-              <th className="px-3 py-1.5 text-left font-medium text-zinc-500">说明</th>
+            <tr className="border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))/0.85]">
+              <th className="px-3 py-1.5 text-left font-medium text-[hsl(var(--muted-foreground))]">轮次</th>
+              <th className="px-3 py-1.5 text-left font-medium text-[hsl(var(--muted-foreground))]">类型</th>
+              <th className="px-3 py-1.5 text-left font-medium text-[hsl(var(--muted-foreground))]">探测规模</th>
+              <th className="px-3 py-1.5 text-left font-medium text-[hsl(var(--muted-foreground))]">实际 usage</th>
+              <th className="px-3 py-1.5 text-left font-medium text-[hsl(var(--muted-foreground))]">耗时</th>
+              <th className="px-3 py-1.5 text-left font-medium text-[hsl(var(--muted-foreground))]">结果</th>
+              <th className="px-3 py-1.5 text-left font-medium text-[hsl(var(--muted-foreground))]">说明</th>
             </tr>
           </thead>
           <tbody>
             {attempts.map((attempt) => (
               <tr
                 key={`${attempt.attempt}-${attempt.probe_units ?? attempt.probe_tokens ?? "unknown"}`}
-                className="border-b border-white/5 last:border-b-0"
+                className="border-b border-[hsl(var(--border))] last:border-b-0"
               >
-                <td className="px-3 py-1.5 font-mono text-zinc-300">{attempt.attempt}</td>
-                <td className="px-3 py-1.5 text-zinc-300">{formatPhase(attempt.phase)}</td>
-                <td className="px-3 py-1.5 font-mono text-zinc-300">{formatProbeUnits(attempt)}</td>
-                <td className="px-3 py-1.5 font-mono text-zinc-300">{formatUsage(attempt)}</td>
-                <td className="px-3 py-1.5 font-mono text-zinc-300">{formatLatency(attempt)}</td>
+                <td className="px-3 py-1.5 font-mono text-[hsl(var(--foreground))]">{attempt.attempt}</td>
+                <td className="px-3 py-1.5 text-[hsl(var(--foreground))]">{formatPhase(attempt.phase)}</td>
+                <td className="px-3 py-1.5 font-mono text-[hsl(var(--foreground))]">{formatProbeUnits(attempt)}</td>
+                <td className="px-3 py-1.5 font-mono text-[hsl(var(--foreground))]">{formatUsage(attempt)}</td>
+                <td className="px-3 py-1.5 font-mono text-[hsl(var(--foreground))]">{formatLatency(attempt)}</td>
                 <td className="px-3 py-1.5">
                   <StatusBadge ok={attempt.ok} />
                 </td>
-                <td className="px-3 py-1.5 text-zinc-400">
-                  {attempt.reason || <span className="text-zinc-600">-</span>}
+                <td className="px-3 py-1.5 text-[hsl(var(--muted-foreground))]">
+                  {attempt.reason || <span className="text-[hsl(var(--muted-foreground))]">-</span>}
                 </td>
               </tr>
             ))}
@@ -634,31 +634,31 @@ function ProbeAttemptsTable({ attempts }: { attempts: ProbeAttempt[] }) {
 function ModeDetailsTable({ details }: { details: Record<string, ModeDetail> }) {
   return (
     <div>
-      <p className="mb-1.5 text-[10px] font-medium uppercase tracking-wider text-zinc-500">
+      <p className="mb-1.5 text-[10px] font-medium uppercase tracking-wider text-[hsl(var(--muted-foreground))]">
         各模式检测结果
       </p>
-      <div className="overflow-hidden rounded-md border border-white/5">
+      <div className="overflow-hidden rounded-md border border-[hsl(var(--border))]">
         <table className="w-full text-xs">
           <thead>
-            <tr className="border-b border-white/5 bg-zinc-900/40">
-              <th className="px-3 py-1.5 text-left font-medium text-zinc-500">模式</th>
-              <th className="px-3 py-1.5 text-left font-medium text-zinc-500">API 接受</th>
-              <th className="px-3 py-1.5 text-left font-medium text-zinc-500">图片理解</th>
-              <th className="px-3 py-1.5 text-left font-medium text-zinc-500">模型回复</th>
+            <tr className="border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))/0.85]">
+              <th className="px-3 py-1.5 text-left font-medium text-[hsl(var(--muted-foreground))]">模式</th>
+              <th className="px-3 py-1.5 text-left font-medium text-[hsl(var(--muted-foreground))]">API 接受</th>
+              <th className="px-3 py-1.5 text-left font-medium text-[hsl(var(--muted-foreground))]">图片理解</th>
+              <th className="px-3 py-1.5 text-left font-medium text-[hsl(var(--muted-foreground))]">模型回复</th>
             </tr>
           </thead>
           <tbody>
             {Object.entries(details).map(([mode, d]) => (
-              <tr key={mode} className="border-b border-white/5 last:border-b-0">
-                <td className="px-3 py-1.5 font-mono text-zinc-300">{mode}</td>
+              <tr key={mode} className="border-b border-[hsl(var(--border))] last:border-b-0">
+                <td className="px-3 py-1.5 font-mono text-[hsl(var(--foreground))]">{mode}</td>
                 <td className="px-3 py-1.5">
                   <StatusBadge ok={d.accepted} />
                 </td>
                 <td className="px-3 py-1.5">
-                  {d.accepted ? <StatusBadge ok={d.understood} /> : <span className="text-zinc-600">-</span>}
+                  {d.accepted ? <StatusBadge ok={d.understood} /> : <span className="text-[hsl(var(--muted-foreground))]">-</span>}
                 </td>
-                <td className="px-3 py-1.5 text-zinc-400">
-                  {d.response || <span className="text-zinc-600">-</span>}
+                <td className="px-3 py-1.5 text-[hsl(var(--muted-foreground))]">
+                  {d.response || <span className="text-[hsl(var(--muted-foreground))]">-</span>}
                 </td>
               </tr>
             ))}
@@ -695,7 +695,7 @@ function CheckSummary({ checks }: { checks: CheckItem[] }) {
       <span className="text-emerald-400">{pass} 通过</span>
       {warn > 0 && <span className="text-amber-400">{warn} 警告</span>}
       <span className="text-red-400">{fail} 失败</span>
-      <span className="text-zinc-500">{skip} 跳过</span>
+      <span className="text-[hsl(var(--muted-foreground))]">{skip} 跳过</span>
     </div>
   )
 }
@@ -708,9 +708,9 @@ function StatusIcon({ status }: { status: CheckStatus }) {
     return <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
   if (status === "running")
     return <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-blue-400" />
-  if (status === "skip") return <SkipForward className="mt-0.5 h-4 w-4 shrink-0 text-zinc-500" />
+  if (status === "skip") return <SkipForward className="mt-0.5 h-4 w-4 shrink-0 text-[hsl(var(--muted-foreground))]" />
   // pending
-  return <Circle className="mt-0.5 h-4 w-4 shrink-0 text-zinc-600" />
+  return <Circle className="mt-0.5 h-4 w-4 shrink-0 text-[hsl(var(--muted-foreground))]" />
 }
 
 function formatValue(value: unknown): string {

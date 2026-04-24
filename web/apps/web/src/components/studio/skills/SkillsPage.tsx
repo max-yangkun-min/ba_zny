@@ -41,7 +41,7 @@ const MATERIAL_CARDS: MaterialCard[] = [
     accentText: "text-[#60A5FA]",
     accentGlow: "from-[#3B82F6]/24 via-[#3B82F6]/10 to-transparent",
     imageRing: "ring-[#3B82F6]/30",
-    tipBackground: "bg-[#172554]/40",
+    tipBackground: "bg-blue-500/12",
   },
   {
     title: "流程文档",
@@ -51,7 +51,7 @@ const MATERIAL_CARDS: MaterialCard[] = [
     accentText: "text-[#C084FC]",
     accentGlow: "from-[#A855F7]/24 via-[#A855F7]/10 to-transparent",
     imageRing: "ring-[#A855F7]/30",
-    tipBackground: "bg-[#3B0764]/35",
+    tipBackground: "bg-violet-500/12",
   },
   {
     title: "参考案例",
@@ -61,7 +61,7 @@ const MATERIAL_CARDS: MaterialCard[] = [
     accentText: "text-[#4ADE80]",
     accentGlow: "from-[#22C55E]/24 via-[#22C55E]/10 to-transparent",
     imageRing: "ring-[#22C55E]/30",
-    tipBackground: "bg-[#052E16]/45",
+    tipBackground: "bg-emerald-500/12",
   },
 ]
 
@@ -241,7 +241,7 @@ export function SkillEditorLanding() {
   }
 
   return (
-    <div className="h-[calc(100vh-3.5rem)] overflow-y-auto bg-background text-foreground">
+    <div className="studio h-[calc(100vh-3.5rem)] overflow-y-auto bg-background text-foreground">
       <div className="mx-auto max-w-[980px] px-6 py-14">
         <header className="mb-10 text-center">
           <h1 className="text-[32px] font-bold tracking-[-0.02em] text-foreground">创建新技能</h1>
@@ -362,7 +362,7 @@ export function SkillEditorLanding() {
             type="button"
             onClick={handleCreateSession}
             disabled={isCreating}
-            className="inline-flex h-12 w-[280px] items-center justify-center gap-2 rounded-[12px] bg-gradient-to-r from-[#A855F7] to-[#7C3AED] text-sm font-semibold text-white shadow-[0_16px_40px_rgba(124,58,237,0.38)] transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-70"
+            className="inline-flex h-12 w-[280px] items-center justify-center gap-2 rounded-[12px] bg-[linear-gradient(135deg,hsl(var(--studio-cta-from)),hsl(var(--studio-cta-to)))] text-sm font-semibold text-[hsl(var(--studio-primary-fg))] shadow-lg transition hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-70"
           >
             {isCreating ? (
               <>

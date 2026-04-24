@@ -287,7 +287,7 @@ export function SkillCreatorPage() {
 
   if (!sessionId) {
     return (
-      <div className="flex h-screen items-center justify-center bg-[hsl(var(--background))]">
+      <div className="studio flex h-screen items-center justify-center bg-[hsl(var(--background))]">
         <div className="text-center">
           <p className="text-lg font-medium mb-4">Missing session parameter</p>
           <button
@@ -305,7 +305,7 @@ export function SkillCreatorPage() {
   // In embed mode, only show center panel
   if (embedMode) {
     return (
-      <div className="flex h-screen flex-col bg-[hsl(var(--background))]">
+      <div className="studio flex h-screen flex-col bg-[hsl(var(--background))]">
         <div className="min-h-0 flex-1">
           <CenterPanel
             renderAttachments={renderAttachments}
@@ -317,7 +317,7 @@ export function SkillCreatorPage() {
   }
 
   return (
-    <div className="flex h-screen flex-col bg-[hsl(var(--background))]">
+    <div className="studio flex h-screen flex-col bg-[hsl(var(--background))]">
       <GlobalHeader />
       <div className="min-h-0 flex-1">
         <PanelGroup direction="horizontal" className="h-full">
@@ -819,7 +819,7 @@ function AddResourceConfirmDialog({
                 配置
               </button>
               {configExpanded ? (
-                <pre className="mt-3 overflow-x-auto whitespace-pre-wrap break-all rounded-lg bg-black/20 p-3 text-xs leading-5 text-[hsl(var(--foreground))]">
+                <pre className="mt-3 overflow-x-auto whitespace-pre-wrap break-all rounded-lg bg-[hsl(var(--muted))] p-3 text-xs leading-5 text-[hsl(var(--foreground))]">
                   {hasConfig ? JSON.stringify(resolvedConfig, null, 2) : "无配置"}
                 </pre>
               ) : null}

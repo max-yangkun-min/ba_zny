@@ -166,10 +166,7 @@ export function FilePreviewDialog({ file, sessionId, onClose }: FilePreviewDialo
         </button>
       </div>
 
-      <div
-        data-theme="light"
-        className="max-h-[85vh] min-w-[60vw] max-w-[90vw] overflow-y-auto rounded-xl bg-[hsl(var(--card))] p-6 shadow-2xl"
-      >
+      <div className="max-h-[85vh] min-w-[60vw] max-w-[90vw] overflow-y-auto rounded-xl bg-[hsl(var(--card))] p-6 shadow-2xl">
         <h3 className="mb-4 text-sm font-semibold text-[hsl(var(--foreground))]">
           {getDisplayName(file.fileName)}
         </h3>

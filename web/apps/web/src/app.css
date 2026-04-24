@@ -260,6 +260,18 @@
 [data-theme="light"] .hover\:bg-zinc-800\/70:hover {
   background-color: hsl(var(--muted));
 }
+
+.screen-center-toaster[data-sonner-toaster][data-x-position="center"][data-y-position="top"] {
+  top: 50%;
+  bottom: auto;
+  transform: translate(-50%, -50%);
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .screen-center-toaster[data-sonner-toaster][data-lifted="true"] {
+    transform: translate(-50%, -50%);
+  }
+}
 [data-theme="light"] .hover\:bg-zinc-700:hover {
   background-color: hsl(var(--secondary));
 }
@@ -374,9 +386,22 @@
 
 .studio {
   --studio-primary: 265 70% 55%;
+  --studio-primary-hover: 265 70% 50%;
   --studio-primary-fg: 0 0% 100%;
   --studio-accent: 265 30% 15%;
   --studio-accent-fg: 265 60% 80%;
+  --studio-cta-from: 278 82% 63%;
+  --studio-cta-to: 260 78% 56%;
+}
+
+[data-theme="light"] .studio {
+  --studio-primary: 258 78% 52%;
+  --studio-primary-hover: 258 78% 47%;
+  --studio-primary-fg: 0 0% 100%;
+  --studio-accent: 263 88% 95%;
+  --studio-accent-fg: 263 38% 38%;
+  --studio-cta-from: 266 84% 59%;
+  --studio-cta-to: 247 76% 61%;
 }
 
 /* Register CSS variables as Tailwind theme values (v4)
