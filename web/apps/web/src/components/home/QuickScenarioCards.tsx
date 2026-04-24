@@ -589,7 +589,7 @@ function CustomScenarioModal({
           <div className="flex flex-col gap-1.5">
             <LabelWithTip
               htmlFor="init-script"
-              label="初始化脚本"
+              label="初始化脚本(实验功能,后续可能会关闭)"
               tip="可选字段。用于记录或生成会话初始化脚本内容，支持多行 bash 文本。"
             />
             <textarea
