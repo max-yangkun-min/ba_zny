@@ -29,7 +29,11 @@ CHECK_SPECS: list[tuple[str, str, list[str]]] = [
     ("tool_call_stream", "模型:支持流式工具调用", ["BASE_URL", "API_KEY", "MODEL_ID"]),
     ("vision", "模型:支持多模态", ["BASE_URL", "MODEL_ID", "SUPPORTS_VISION"]),
     ("image_mode", "模型:支持工具结果包含多模态", ["TOOL_RESULT_IMAGE_MODE", "SUPPORTS_VISION"]),
-    ("context_window", "模型:最大上下文长度(手动检测)", ["BASE_URL", "API_KEY", "MODEL_ID", "CONTEXT_WINDOW"]),
+    (
+        "context_window",
+        "模型:最大上下文长度(对模型服务会产生压力，请手动启动检测)",
+        ["BASE_URL", "API_KEY", "MODEL_ID", "CONTEXT_WINDOW"],
+    ),
     ("sandbox_image", "沙盒:镜像检查", ["SANDBOX_ENABLED", "SANDBOX_IMAGE"]),
     ("local_registry", "沙盒:宿主机源可用性", ["SANDBOX_LOCAL_REGISTRY"]),
     ("sandbox_registries", "沙盒:自定义依赖源检查", ["SANDBOX_PIP_INDEX_URL", "SANDBOX_NPM_CONFIG_REGISTRY"]),
