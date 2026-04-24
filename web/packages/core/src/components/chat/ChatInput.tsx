@@ -34,6 +34,11 @@ import { getAuthedUrl } from "../../api/client"
 import { uploadFiles } from "../../api/sessions"
 import { listSessionSkills, searchSkills } from "../../api/skills"
 import { useInputHistory } from "../../hooks/use-input-history"
+import {
+  ATTACHMENT_SIZE_LIMIT_BYTES,
+  splitFilesBySize,
+  type OversizedFileInfo,
+} from "../../lib/attachment-upload"
 import { buildMessageContent, transformSlashCommand } from "../../lib/chat"
 import type { MessageContent, MessageContentPart } from "../../schemas/message"
 import { skillDisplayName } from "../../schemas/skill"
@@ -51,6 +56,7 @@ import {
   SkillCompletionMenu,
   type SkillCompletionMenuRef,
 } from "./SkillCompletionMenu"
+import { FileSizeLimitDialog } from "./FileSizeLimitDialog"
 import {
   FileMention,
   type FileSuggestionItem,
@@ -130,8 +136,6 @@ export type FileComposerAttachment = {
 }
 
 type ComposerAttachment = FileComposerAttachment
-
-const FILE_SIZE_LIMIT_BYTES = 20 * 1024 * 1024
 
 function getEditorText(editor: TiptapEditor | null) {
   return editor?.getText({ blockSeparator: "\n" }) ?? ""
@@ -549,6 +553,7 @@ export function ChatInput({
   }, [externalAttachmentsValue])
   const [dragging, setDragging] = useState(false)
   const [isEditorFocused, setIsEditorFocused] = useState(false)
+  const [oversizedFiles, setOversizedFiles] = useState<OversizedFileInfo[]>([])
   const queryClient = useQueryClient()
   const fileInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
@@ -596,15 +601,20 @@ export function ChatInput({
   )
 
   const appendFiles = async (files: FileList | File[]) => {
-    const nextFiles = Array.from(files).filter((file) => file.size <= FILE_SIZE_LIMIT_BYTES)
-    if (nextFiles.length === 0) {
+    const { accepted, rejected } = splitFilesBySize(files, ATTACHMENT_SIZE_LIMIT_BYTES)
+
+    if (rejected.length > 0) {
+      setOversizedFiles(rejected)
+    }
+
+    if (accepted.length === 0) {
       return
     }
 
     // Files are always staged as `pending` with the raw File handle; upload happens
     // at submit time so that no-active-session hosts (e.g. ship-attack left panel)
     // can create the session via `ensureSession` and still upload to workdir.
-    const pendingFileAttachments: FileComposerAttachment[] = nextFiles.map((file) => {
+    const pendingFileAttachments: FileComposerAttachment[] = accepted.map((file) => {
       const uploadName = getUploadFileName(file)
       const id = `${uploadName}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2)}`
       return {
@@ -1187,38 +1197,39 @@ export function ChatInput({
     (!input.trim() && !hasValidAttachments && !hasRenderedAttachments && !hasPendingContexts)
 
   return (
-    <div className="bg-[hsl(var(--background))] px-5 py-3">
-      <div className={`mx-auto ${maxWidthClassName}`}>
-        <div
-          className="relative"
-          onDragOver={(event) => {
-            event.preventDefault()
-            setDragging(true)
-          }}
-          onDragLeave={() => setDragging(false)}
-          onDrop={(event) => {
-            event.preventDefault()
-            setDragging(false)
-            void stableAppendFiles(event.dataTransfer.files)
-          }}
-        >
+    <>
+      <div className="bg-[hsl(var(--background))] px-5 py-3">
+        <div className={`mx-auto ${maxWidthClassName}`}>
           <div
-            className={`overflow-hidden rounded-2xl border bg-[hsl(var(--card))] transition-[box-shadow,border-color] duration-300 ${
-              isRecording
-                ? "border-emerald-400/70! shadow-[0_0_0_3px_rgba(52,211,153,0.18),0_0_24px_rgba(52,211,153,0.28)]"
-                : dragging
-                  ? isPlanning
-                    ? "border-amber-400/60"
-                    : "border-[hsl(var(--primary)/0.6)]"
-                  : isEditorFocused
+            className="relative"
+            onDragOver={(event) => {
+              event.preventDefault()
+              setDragging(true)
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={(event) => {
+              event.preventDefault()
+              setDragging(false)
+              void stableAppendFiles(event.dataTransfer.files)
+            }}
+          >
+            <div
+              className={`overflow-hidden rounded-2xl border bg-[hsl(var(--card))] transition-[box-shadow,border-color] duration-300 ${
+                isRecording
+                  ? "border-emerald-400/70! shadow-[0_0_0_3px_rgba(52,211,153,0.18),0_0_24px_rgba(52,211,153,0.28)]"
+                  : dragging
                     ? isPlanning
                       ? "border-amber-400/60"
                       : "border-[hsl(var(--primary)/0.6)]"
-                    : isPlanning
-                      ? "border-amber-400/30"
-                      : "border-[hsl(var(--border))]"
-            }`}
-          >
+                    : isEditorFocused
+                      ? isPlanning
+                        ? "border-amber-400/60"
+                        : "border-[hsl(var(--primary)/0.6)]"
+                      : isPlanning
+                        ? "border-amber-400/30"
+                        : "border-[hsl(var(--border))]"
+              }`}
+            >
             {composerAttachments.length > 0 && (
               <div className="flex max-h-40 flex-col gap-2 overflow-y-auto border-b border-[hsl(var(--border))] px-3 py-2">
                 {imageAttachments.length > 0 && (
@@ -1406,9 +1417,20 @@ export function ChatInput({
                 )}
               </div>
             </div>
+            </div>
           </div>
         </div>
       </div>
-    </div>
+      <FileSizeLimitDialog
+        open={oversizedFiles.length > 0}
+        onOpenChange={(open) => {
+          if (!open) {
+            setOversizedFiles([])
+          }
+        }}
+        files={oversizedFiles}
+        limitBytes={ATTACHMENT_SIZE_LIMIT_BYTES}
+      />
+    </>
   )
 }

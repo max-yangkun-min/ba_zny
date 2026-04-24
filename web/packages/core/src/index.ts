@@ -64,6 +64,12 @@ export {
   groupMessagesByLoop,
   transformSlashCommand,
 } from "./lib/chat"
+export {
+  ATTACHMENT_SIZE_LIMIT_BYTES,
+  formatFileSize,
+  splitFilesBySize,
+} from "./lib/attachment-upload"
+export type { OversizedFileInfo } from "./lib/attachment-upload"
 export { normalizeCodeLanguage, useHighlightedCodeHtml } from "./lib/code-highlight"
 export {
   attachHostBridgeListener,
@@ -76,6 +82,7 @@ export { resourceBridgeDispatch } from "./lib/resource-bridge"
 export { MarkdownContent } from "./components/markdown/MarkdownContent"
 export { CardCodeBlock } from "./components/card/CardCodeBlock"
 export { ChatInput, ChatView, MessageList, SkillStatusBar } from "./components/chat"
+export { FileSizeLimitDialog } from "./components/chat/FileSizeLimitDialog"
 export { ResourceIframe } from "./components/chat/ResourceIframe"
 export { SkillCompletionMenu } from "./components/chat/SkillCompletionMenu"
 export type { SkillCompletionMenuRef } from "./components/chat/SkillCompletionMenu"
