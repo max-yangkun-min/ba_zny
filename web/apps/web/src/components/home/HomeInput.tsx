@@ -1,9 +1,14 @@
 import {
+  ATTACHMENT_SIZE_LIMIT_BYTES,
+  FileSizeLimitDialog,
   SkillCompletionMenu,
   SkillMention,
+  formatFileSize,
   skillDisplayName,
   skillMentionSuggestionKey,
+  splitFilesBySize,
   skillsApi,
+  type OversizedFileInfo,
   transformSlashCommand,
   useRuntimeFeaturesStore,
   useTiptapVoiceInput,
@@ -39,8 +44,6 @@ interface HomeInputProps {
   onClearAppDevMode?: () => void
 }
 
-const FILE_SIZE_LIMIT_BYTES = 20 * 1024 * 1024
-
 type FileAttachment = {
   id: string
   kind: "file"
@@ -68,16 +71,6 @@ function ShortcutHint({ trigger, label }: { trigger: string; label: string }) {
       <span>{label}</span>
     </div>
   )
-}
-
-function formatFileSize(size: number) {
-  if (size < 1024) {
-    return `${size} B`
-  }
-  if (size < 1024 * 1024) {
-    return `${(size / 1024).toFixed(size >= 100 * 1024 ? 0 : 1)} KB`
-  }
-  return `${(size / (1024 * 1024)).toFixed(size >= 10 * 1024 * 1024 ? 0 : 1)} MB`
 }
 
 function showVoiceInputErrorToast(error: VoiceInputError) {
@@ -194,6 +187,7 @@ function isKeyboardComposing(event: KeyboardEvent) {
 export function HomeInput({ onSend, value, onValueChange, isAppDevMode = false, onClearAppDevMode }: HomeInputProps) {
   const [uncontrolledValue, setUncontrolledValue] = useState("")
   const [attachments, setAttachments] = useState<HomeAttachment[]>([])
+  const [oversizedFiles, setOversizedFiles] = useState<OversizedFileInfo[]>([])
   const [isPlanningMode, setIsPlanningMode] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -210,12 +204,17 @@ export function HomeInput({ onSend, value, onValueChange, isAppDevMode = false, 
   }
 
   const appendFiles = async (files: FileList | File[]) => {
-    const nextFiles = Array.from(files).filter((file) => file.size <= FILE_SIZE_LIMIT_BYTES)
-    if (nextFiles.length === 0) {
+    const { accepted, rejected } = splitFilesBySize(files, ATTACHMENT_SIZE_LIMIT_BYTES)
+
+    if (rejected.length > 0) {
+      setOversizedFiles(rejected)
+    }
+
+    if (accepted.length === 0) {
       return
     }
 
-    const nextAttachments = nextFiles.map(
+    const nextAttachments = accepted.map(
       (file): HomeAttachment => {
         const name = getUploadFileName(file)
         const id = `${name}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2)}`
@@ -483,14 +482,15 @@ export function HomeInput({ onSend, value, onValueChange, isAppDevMode = false, 
   }
 
   return (
-    <div className="flex w-full flex-col gap-3">
-      <div
-        className={`flex w-full flex-col gap-2.5 rounded-[20px] border bg-[hsl(var(--background))] px-[18px] py-[14px] transition-[box-shadow,border-color] duration-300 ${
-          isRecording
-            ? "border-emerald-400/70! shadow-[0_0_0_3px_rgba(52,211,153,0.18),0_0_24px_rgba(52,211,153,0.28)]"
-            : "border-[hsl(var(--border))]"
-        }`}
-      >
+    <>
+      <div className="flex w-full flex-col gap-3">
+        <div
+          className={`flex w-full flex-col gap-2.5 rounded-[20px] border bg-[hsl(var(--background))] px-[18px] py-[14px] transition-[box-shadow,border-color] duration-300 ${
+            isRecording
+              ? "border-emerald-400/70! shadow-[0_0_0_3px_rgba(52,211,153,0.18),0_0_24px_rgba(52,211,153,0.28)]"
+              : "border-[hsl(var(--border))]"
+          }`}
+        >
         {attachments.length > 0 && (
           <div className="flex flex-wrap gap-2 border-b border-[hsl(var(--border))] pb-3">
             {attachments.map((attachment) => (
@@ -617,13 +617,24 @@ export function HomeInput({ onSend, value, onValueChange, isAppDevMode = false, 
             </button>
           </div>
         </div>
-      </div>
+        </div>
 
-      <div className="flex w-full flex-wrap items-center justify-center gap-x-4 gap-y-2">
-        <ShortcutHint trigger="Enter" label="发送" />
-        <ShortcutHint trigger="@" label="引用文件" />
-        <ShortcutHint trigger="/" label="调用技能" />
+        <div className="flex w-full flex-wrap items-center justify-center gap-x-4 gap-y-2">
+          <ShortcutHint trigger="Enter" label="发送" />
+          <ShortcutHint trigger="@" label="引用文件" />
+          <ShortcutHint trigger="/" label="调用技能" />
+        </div>
       </div>
-    </div>
+      <FileSizeLimitDialog
+        open={oversizedFiles.length > 0}
+        onOpenChange={(open) => {
+          if (!open) {
+            setOversizedFiles([])
+          }
+        }}
+        files={oversizedFiles}
+        limitBytes={ATTACHMENT_SIZE_LIMIT_BYTES}
+      />
+    </>
   )
 }
