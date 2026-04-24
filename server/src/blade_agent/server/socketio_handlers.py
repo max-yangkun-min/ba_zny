@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import re
 import uuid
 from dataclasses import asdict, is_dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +30,9 @@ from blade_agent.server.deps import get_background_sessions, get_engine, get_vib
 log = logging.getLogger(__name__)
 
 _SESSION_ID_RE = re.compile(r"^[a-z0-9-]{8,64}$")
+_SCENARIO_CONFIG_PATH = Path(".agent") / "scenario" / "config.json"
+_SCENARIO_INIT_STATE_PATH = Path(".agent") / "scenario" / "runtime_state.json"
+_INIT_SCRIPT_OUTPUT_LIMIT = 4000
 
 
 def _extract_text_from_message(message: Any) -> tuple[str, list[Any]]:
@@ -66,6 +72,97 @@ def _extract_whatif_user_text(text: str) -> str:
     if user_tag not in text:
         return text
     return text.split(user_tag, 1)[1].strip()
+
+
+def _load_json_dict(path: Path) -> dict[str, Any] | None:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _extract_scenario_init_script(config: dict[str, Any]) -> str:
+    raw_script = config.get("init_script")
+    if not isinstance(raw_script, str):
+        raw_script = config.get("initScript")
+    if not isinstance(raw_script, str):
+        return ""
+    return raw_script.strip()
+
+
+def _extract_error_output(stdout: bytes, stderr: bytes) -> str:
+    text = (stdout + stderr).decode("utf-8", errors="replace").strip()
+    if len(text) <= _INIT_SCRIPT_OUTPUT_LIMIT:
+        return text
+    return text[-_INIT_SCRIPT_OUTPUT_LIMIT:]
+
+
+async def _run_scenario_init_script(
+    script: str,
+    *,
+    workspace: Path,
+    session_id: str,
+) -> None:
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "bash",
+            "-lc",
+            script,
+            cwd=str(workspace),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError("运行环境缺少 bash，无法执行场景初始化脚本") from exc
+
+    stdout, stderr = await proc.communicate()
+    if proc.returncode == 0:
+        return
+
+    output = _extract_error_output(stdout, stderr)
+    detail = f"\n{output}" if output else ""
+    raise RuntimeError(
+        f"场景初始化脚本执行失败（退出码 {proc.returncode}）{detail}"
+    )
+
+
+async def _ensure_scenario_init_script(session_id: str, workspace: Path) -> bool:
+    config = _load_json_dict(workspace / _SCENARIO_CONFIG_PATH)
+    if config is None:
+        return False
+
+    script = _extract_scenario_init_script(config)
+    if not script:
+        return False
+
+    script_hash = hashlib.sha256(script.encode("utf-8")).hexdigest()
+    state_path = workspace / _SCENARIO_INIT_STATE_PATH
+    state = _load_json_dict(state_path) or {}
+    if state.get("last_init_script_sha256") == script_hash:
+        return False
+
+    await _run_scenario_init_script(
+        script,
+        workspace=workspace,
+        session_id=session_id,
+    )
+
+    next_state = {
+        "last_init_script_sha256": script_hash,
+        "last_executed_at": datetime.now(timezone.utc).isoformat(),
+        "last_session_id": session_id,
+    }
+    try:
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        state_path.write_text(
+            json.dumps(next_state, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+    except OSError:
+        log.warning("failed to persist scenario init state: %s", state_path, exc_info=True)
+
+    return True
 
 # sid -> asyncio.Task for running log streams
 _log_tasks: dict[str, asyncio.Task] = {}
@@ -274,6 +371,36 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             nonlocal message
             whatif_tx = None
             try:
+                scenario_workspace = engine.get_session_sandbox(session_id)
+                try:
+                    scenario_workspace_changed = await _ensure_scenario_init_script(
+                        session_id,
+                        scenario_workspace,
+                    )
+                except Exception as exc:
+                    log.warning(
+                        "scenario init script failed for session %s: %s",
+                        session_id,
+                        exc,
+                    )
+                    notification_payload = {
+                        "session_id": session_id,
+                        "notification_type": "scenario:init_script_failed",
+                        "title": "初始化脚本执行失败，已跳过",
+                        "detail": str(exc),
+                        "status": "error",
+                    }
+                    await sio.emit("system:notification", notification_payload, room=session_id)
+                    if session.shared:
+                        await sio.emit(
+                            "system:notification",
+                            notification_payload,
+                            room=shared_viewer_room(session_id),
+                        )
+                else:
+                    if scenario_workspace_changed:
+                        await _emit_workspace_files_changed()
+
                 if whatif_prepare is not None:
                     whatif_service = WhatIfRerunService(
                         session_manager=engine.session_manager,

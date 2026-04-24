@@ -46,6 +46,7 @@ export function HomePage() {
       },
       skills: scenario.skills,
       preview_urls: scenario.preview_urls,
+      init_script: scenario.init_script,
       generated_at: new Date().toISOString(),
     }
     await sessionsApi.writeFile(

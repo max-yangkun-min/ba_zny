@@ -423,6 +423,21 @@ class AgentSocket {
       }
     })
 
+    s.on(
+      "system:notification",
+      (data: {
+        session_id?: string
+        notification_type?: string
+        title?: string
+        detail?: string | null
+        status?: "info" | "running" | "done" | "error" | string
+      }) => {
+        const sessionId = this._resolveSessionId(data)
+        if (!sessionId) return
+        this._applySystemNotification(sessionId, "root", data)
+      },
+    )
+
     s.on("task:synced", (data: { tasks: unknown[]; session_id?: string }) => {
       const sessionId = this._resolveSessionId(data)
       if (sessionId) {
