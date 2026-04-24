@@ -1,4 +1,4 @@
-import { useGlobalSkillStats } from "@agent/core"
+import { type QuickScenario, useGlobalSkillStats } from "@agent/core"
 import { useState } from "react"
 import { GreetingHeader } from "./GreetingHeader"
 import { HomeInput, type HomeAttachment } from "./HomeInput"
@@ -10,12 +10,14 @@ interface HomeContentProps {
     attachments: HomeAttachment[],
     isPlanningMode: boolean,
     isAppDevMode: boolean,
+    selectedScenario: QuickScenario | null,
   ) => Promise<void> | void
 }
 
 export function HomeContent({ onSendMessage }: HomeContentProps) {
   const [draft, setDraft] = useState("")
   const [isAppDevMode, setIsAppDevMode] = useState(false)
+  const [selectedScenario, setSelectedScenario] = useState<QuickScenario | null>(null)
   const { data: stats, loading, error } = useGlobalSkillStats()
 
   const skillStoreStatus = loading
@@ -42,12 +44,28 @@ export function HomeContent({ onSendMessage }: HomeContentProps) {
         onSend={onSendMessage}
         isAppDevMode={isAppDevMode}
         onClearAppDevMode={() => setIsAppDevMode(false)}
+        selectedScenario={selectedScenario}
+        onClearSelectedScenario={() => setSelectedScenario(null)}
       />
       <div className="flex items-center justify-center gap-1.5 text-[11px] text-[hsl(var(--muted-foreground))]">
         <span className={`inline-block h-1.5 w-1.5 rounded-full ${skillStoreStatus.dotClass}`} />
         <span className="font-mono">{skillStoreStatus.text}</span>
       </div>
-      <QuickScenarioCards onSelectScenario={setDraft} onSelectAppDev={() => setIsAppDevMode(true)} />
+      <QuickScenarioCards
+        onSelectScenarioPrompt={(prompt) => {
+          setDraft(prompt)
+          setSelectedScenario(null)
+          setIsAppDevMode(false)
+        }}
+        onSelectCustomScenario={(scenario) => {
+          setSelectedScenario(scenario)
+          setIsAppDevMode(false)
+        }}
+        onSelectAppDev={() => {
+          setIsAppDevMode(true)
+          setSelectedScenario(null)
+        }}
+      />
     </div>
   )
 }

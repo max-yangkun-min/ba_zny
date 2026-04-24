@@ -1,4 +1,11 @@
-import { buildMessageContent, getSocket, uploadFiles, useSessionStore } from "@agent/core"
+import {
+  buildMessageContent,
+  getSocket,
+  sessionsApi,
+  type QuickScenario,
+  uploadFiles,
+  useSessionStore,
+} from "@agent/core"
 import { createVibeCodingSession } from "@agent/core/api/vibe-coding"
 import { useEffect } from "react"
 import { useLocation } from "wouter"
@@ -19,11 +26,41 @@ export function HomePage() {
     clearActiveSession()
   }, [clearActiveSession])
 
+  const renderScenarioPrompt = (scenario: QuickScenario | null, userInput: string): string => {
+    if (!scenario) return userInput
+    const input = userInput.trim()
+    const template = (scenario.prompt_template || "").trim()
+    if (!template) return input
+    if (template.includes("{user_input}")) {
+      return template.replaceAll("{user_input}", input)
+    }
+    return `${template}\n${input}`.trim()
+  }
+
+  const writeSupportedSkillsFile = async (sessionId: string, scenario: QuickScenario) => {
+    const payload = {
+      scenario: {
+        // id: scenario.id,
+        name: scenario.name,
+        // icon: scenario.icon,
+      },
+      skills: scenario.skills,
+      preview_urls: scenario.preview_urls,
+      generated_at: new Date().toISOString(),
+    }
+    await sessionsApi.writeFile(
+      sessionId,
+      ".agent/scenario/config.json",
+      JSON.stringify(payload, null, 2),
+    )
+  }
+
   const handleSend = async (
     text: string,
     attachments: HomeAttachment[],
     isPlanningMode: boolean,
     isAppDevMode: boolean,
+    selectedScenario: QuickScenario | null,
   ) => {
     const rawIntent = text.trim() || "新会话"
     const intent = Array.from(rawIntent).slice(0, 20).join("")
@@ -70,7 +107,14 @@ export function HomePage() {
         )
       }
 
-      const finalText = isAppDevMode ? `阅读当前项目框架内《开发规范》然后开发应用：${text}` : text
+      if (selectedScenario) {
+        await writeSupportedSkillsFile(sessionId, selectedScenario)
+      }
+
+      const scenarioRenderedText = renderScenarioPrompt(selectedScenario, text)
+      const finalText = isAppDevMode
+        ? `阅读当前项目框架内《开发规范》然后开发应用：${scenarioRenderedText}`
+        : scenarioRenderedText
       const message = buildMessageContent(
         finalText,
         attachments.map((attachment) => ({
