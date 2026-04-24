@@ -41,6 +41,19 @@ def search_skills(
     return {"results": results}
 
 
+@router.get("/scenario-resources")
+def list_scenario_resources_from_bladehub(
+    limit: int = Query(500, ge=1, le=2000, description="Maximum number of scenario resources"),
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    engine = get_engine()
+    items = engine.skill_registry.list_remote_scenario_resources(
+        _registry_token(auth),
+        limit=limit,
+    )
+    return {"items": items}
+
+
 @skill_store_router.get("/stats")
 def get_global_skill_stats(auth: AuthenticatedUser = Depends(get_current_auth)):
     engine = get_engine()

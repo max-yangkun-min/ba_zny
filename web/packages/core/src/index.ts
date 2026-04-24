@@ -17,6 +17,7 @@ export * as gisApi from "./api/gis-api"
 export type { Memory, MemoryListParams, MemoryListResponse } from "./api/memories"
 export * as partnerSkillApi from "./api/partner-skill"
 export * as sessionsApi from "./api/sessions"
+export * as scenariosApi from "./api/scenarios"
 export { uploadFiles } from "./api/sessions"
 export * as skillsApi from "./api/skills"
 export * from "./api/registry"
@@ -149,6 +150,13 @@ export type {
   StageSpec,
   StepSpec,
 } from "./schemas/skill"
+export type {
+  BladeHubScenarioResource,
+  CreateQuickScenarioPayload,
+  PreviewUrlItem,
+  QuickScenario,
+  UpdateQuickScenarioPayload,
+} from "./api/scenarios"
 export { Task, TaskStatus } from "./schemas/task"
 export type {
   GisGoal,

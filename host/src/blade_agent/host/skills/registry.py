@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import shutil
@@ -36,6 +37,7 @@ from .frontmatter import (
     warn_unknown_stage_steps as _warn_unknown_stage_steps,
 )
 from .info import read_skill_id
+from .registry_resources import list_remote_scenario_resources as _list_remote_scenario_resources
 from .registry_url import normalized_registry_url, registry_enabled
 
 logger = logging.getLogger(__name__)
@@ -528,6 +530,14 @@ class SkillRegistry:
             logger.warning("count_installed_skills failed: %s %s", type(exc).__name__, exc)
             return False, 0
 
+    def list_remote_scenario_resources(
+        self,
+        token: str | None,
+        *,
+        limit: int = 500,
+    ) -> list[dict[str, object]]:
+        return _list_remote_scenario_resources(self._registry_url, token, limit=limit)
+
     @staticmethod
     def _normalize_session_skills_root(session_skills_root: Path | None) -> Path | None:
         if session_skills_root is None:
@@ -583,6 +593,43 @@ class SkillRegistry:
             )
         return skills
 
+    @staticmethod
+    def _scenario_skill_candidates(session_dir: Path | None) -> list[str]:
+        if session_dir is None:
+            return []
+        root = Path(session_dir)
+        candidate_paths = [root / ".agent" / "scenario" / "config.json"]
+        if root.name == ".agent":
+            candidate_paths.append(root / "scenario" / "config.json")
+        if root.name == "skills":
+            candidate_paths.append(root.parent / "scenario" / "config.json")
+
+        config_path = next((path for path in candidate_paths if path.exists()), None)
+        if config_path is None:
+            return []
+
+        try:
+            payload = json.loads(config_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            logger.warning("Failed to load scenario config '%s': %s", config_path, exc)
+            return []
+
+        raw_skills = payload.get("skills") if isinstance(payload, dict) else None
+        if not isinstance(raw_skills, list):
+            return []
+
+        seen: set[str] = set()
+        candidates: list[str] = []
+        for item in raw_skills:
+            if not isinstance(item, str):
+                continue
+            skill_id = item.strip()
+            if not skill_id or skill_id in seen:
+                continue
+            seen.add(skill_id)
+            candidates.append(skill_id)
+        return candidates
+
     def search(
         self,
         query: str,
@@ -625,14 +672,18 @@ class SkillRegistry:
         # Remote 搜索需要 Casdoor token 以走 installed_only 语义；没有 token 时
         # 直接跳过，避免把全局结果回给未授权用户、违反"已安装范围"契约。
         if registry_enabled(self._registry_url) and registry_token:
+            params: dict[str, str | list[str]] = {
+                "q": query,
+                "limit": str(top_k + 10),
+                "installed_only": "true",
+            }
+            scenario_candidates = self._scenario_skill_candidates(session_dir)
+            if scenario_candidates:
+                params["candidates"] = scenario_candidates
             try:
                 response = httpx.get(
                     f"{self._registry_url}/api/skills/search",
-                    params={
-                        "q": query,
-                        "limit": str(top_k + 10),
-                        "installed_only": "true",
-                    },
+                    params=params,
                     headers={"Authorization": f"Bearer {registry_token}"},
                     timeout=20,
                     verify=get_ssl_verify(),

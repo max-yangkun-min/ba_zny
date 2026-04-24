@@ -9,6 +9,7 @@ from fastapi import Request
 
 from blade_agent.host import Engine, EngineConfig
 from blade_agent.host.skills.source_paths import SkillSourceConfig
+from blade_agent.host.quick_scenarios import QuickScenarioStore
 from blade_agent.host.vibe_coding import VibeCodingConfigStore
 
 from .auth import AuthenticatedUser, UserDB
@@ -17,11 +18,12 @@ from .auth_setup import authenticate_request, init_auth
 _engine: Engine | None = None
 _user_db: UserDB | None = None
 _vibe_coding_store: VibeCodingConfigStore | None = None
+_quick_scenario_store: QuickScenarioStore | None = None
 _background_sessions: dict[str, asyncio.Task] = {}
 
 
 def init_deps(workspace: Path, skill_config: SkillSourceConfig) -> None:
-    global _engine, _user_db, _vibe_coding_store
+    global _engine, _user_db, _vibe_coding_store, _quick_scenario_store
     config = EngineConfig()
     _engine = Engine(
         skill_source_paths=skill_config.source_paths,
@@ -31,6 +33,7 @@ def init_deps(workspace: Path, skill_config: SkillSourceConfig) -> None:
     )
     _user_db = UserDB(workspace / ".sessions.db")
     _vibe_coding_store = VibeCodingConfigStore(workspace / ".sessions.db")
+    _quick_scenario_store = QuickScenarioStore(workspace / ".sessions.db")
     init_auth(_user_db)
 
 
@@ -47,6 +50,11 @@ def get_user_db() -> UserDB:
 def get_vibe_coding_store() -> VibeCodingConfigStore:
     assert _vibe_coding_store is not None, "VibeCodingConfigStore not initialized"
     return _vibe_coding_store
+
+
+def get_quick_scenario_store() -> QuickScenarioStore:
+    assert _quick_scenario_store is not None, "QuickScenarioStore not initialized"
+    return _quick_scenario_store
 
 
 def get_background_sessions() -> dict[str, asyncio.Task]:

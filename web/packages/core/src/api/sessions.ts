@@ -265,6 +265,17 @@ export async function deleteFile(sessionId: string, filePath: string): Promise<v
   })
 }
 
+export async function writeFile(
+  sessionId: string,
+  filePath: string,
+  content: string,
+): Promise<{ success: boolean }> {
+  return apiFetch(`/api/sessions/${sessionId}/files/${encodeURIComponent(filePath)}`, {
+    method: "PUT",
+    body: JSON.stringify({ content }),
+  })
+}
+
 export async function renameFile(
   sessionId: string,
   filePath: string,
