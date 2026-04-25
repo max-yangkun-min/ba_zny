@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from blade_auth_client import AuthConfig, create_auth_router, make_current_user_dep, make_require_auth_dep
+from blade_auth_client import AuthConfig, BladeAuth
 from blade_auth_client.errors import CasdoorError, InvalidTokenError
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -20,7 +20,7 @@ from auth_test_utils import set_current_auth_harness
 
 from blade_agent.server import auth_setup as auth_setup_module  # noqa: E402
 from blade_agent.server.auth import UserDB  # noqa: E402
-from blade_agent.server.auth_setup import BladeAgentProvisioner, ServerAuthRuntime  # noqa: E402
+from blade_agent.server.auth_setup import BladeAgentProvisioner  # noqa: E402
 
 
 class FakeTokenVerifier:
@@ -69,8 +69,8 @@ class AuthHarness:
         token = f"token-{self._counter}"
         claims: dict[str, Any] = {
             "sub": sub,
-            "iss": self.config.casdoor_endpoint,
-            "aud": [self.config.casdoor_client_id],
+            "iss": "https://casdoor.example",
+            "aud": [self.config.oauth.client_id],
         }
         if preferred_username is not None:
             claims["preferred_username"] = preferred_username
@@ -89,46 +89,47 @@ class AuthHarness:
     def register_code(self, code: str, token: str) -> None:
         self.oidc_client.tokens_by_code[code] = token
 
-    def build_runtime(self, user_db: UserDB) -> ServerAuthRuntime:
-        provisioner = BladeAgentProvisioner(user_db)
-        optional_user_dep = make_current_user_dep(
-            self.config,
-            verifier=self.verifier,
-            provisioner=provisioner,
-        )
-        required_user_dep = make_require_auth_dep(
-            self.config,
-            verifier=self.verifier,
-            provisioner=provisioner,
-        )
-        auth_router = create_auth_router(
-            self.config,
-            verifier=self.verifier,
-            provisioner=provisioner,
-            oidc_client=self.oidc_client,
-        )
-        return ServerAuthRuntime(
-            config=self.config,
-            verifier=self.verifier,
-            oidc_client=self.oidc_client,
-            provisioner=provisioner,
-            auth_router=auth_router,
-            optional_user_dep=optional_user_dep,
-            required_user_dep=required_user_dep,
-            session_secret="test-session-secret",
-        )
+    def build_auth(self, user_db: UserDB) -> BladeAuth[Any]:
+        """构造一个 BladeAuth，并把 HTTP 边界的 verifier / OidcClient 换成 fake。
+
+        BladeAuth 内部 lazy 构造 router / require / current，它们 build 时会读
+        ``self._verifier`` / ``self._oidc``，所以覆盖放在构造之后、任何业务调用
+        之前即可。
+        """
+        auth = BladeAuth(self.config, provisioner=BladeAgentProvisioner(user_db))
+        auth._verifier = self.verifier  # type: ignore[attr-defined]
+        auth._oidc = self.oidc_client  # type: ignore[attr-defined]
+        return auth
+
+
+_AUTH_YAML_CONTENT = """\
+oauth:
+  client_id: blade-agent
+  client_secret: blade-secret
+  internal_endpoint: http://127.0.0.1:19000
+  deploy_mode: box
+  public_port: 19000
+  fallback_endpoint: https://casdoor.example
+
+cookie:
+  name: blade_token
+  secure: false
+  same_site: lax
+
+jwks_cache_ttl_seconds: 300
+"""
 
 
 @pytest.fixture
-def auth_harness() -> AuthHarness:
-    config = AuthConfig(
-        casdoor_endpoint="https://casdoor.example",
-        casdoor_client_id="blade-agent",
-        casdoor_client_secret="blade-secret",
-        internal_casdoor_endpoint="http://127.0.0.1:19000",
-        public_casdoor_port=19000,
-        callback_base_url="http://localhost:8020/api/auth/oauth/casdoor/callback",
-    )
+def auth_yaml(tmp_path: Path) -> Path:
+    path = tmp_path / "oauth_config.yaml"
+    path.write_text(_AUTH_YAML_CONTENT, encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def auth_harness(auth_yaml: Path) -> AuthHarness:
+    config = AuthConfig.from_yaml(auth_yaml)
     return AuthHarness(
         config=config,
         verifier=FakeTokenVerifier(),
@@ -141,29 +142,17 @@ def auth_harness() -> AuthHarness:
 def configure_test_auth(
     monkeypatch: pytest.MonkeyPatch,
     auth_harness: AuthHarness,
+    auth_yaml: Path,
 ) -> None:
     set_current_auth_harness(auth_harness)
-    monkeypatch.setenv("BLADE_AUTH_CASDOOR_CLIENT_ID", auth_harness.config.casdoor_client_id)
-    monkeypatch.setenv(
-        "BLADE_AUTH_CASDOOR_CLIENT_SECRET",
-        auth_harness.config.casdoor_client_secret,
-    )
-    monkeypatch.setenv(
-        "BLADE_AUTH_INTERNAL_CASDOOR_ENDPOINT",
-        auth_harness.config.internal_casdoor_endpoint,
-    )
-    monkeypatch.setenv(
-        "BLADE_AUTH_PUBLIC_CASDOOR_PORT",
-        str(auth_harness.config.public_casdoor_port),
-    )
-    monkeypatch.setenv("BLADE_AUTH_CASDOOR_ENDPOINT", auth_harness.config.casdoor_endpoint or "")
+    monkeypatch.setenv("OAUTH_CONFIG_YAML_PATH", str(auth_yaml))
     monkeypatch.setenv("BLADE_AUTH_SESSION_SECRET", "test-session-secret")
     monkeypatch.setattr(
         auth_setup_module,
-        "build_auth_runtime",
-        lambda user_db: auth_harness.build_runtime(user_db),
+        "_build_auth",
+        lambda user_db: auth_harness.build_auth(user_db),
     )
-    monkeypatch.setattr(auth_setup_module, "_auth_runtime", None)
+    monkeypatch.setattr(auth_setup_module, "_auth", None)
 
 
 @pytest.fixture
@@ -181,7 +170,7 @@ def app(user_db: UserDB) -> FastAPI:
     auth_setup_module.init_auth(user_db)
     app = FastAPI()
     app.add_middleware(SessionMiddleware, secret_key="test-session-secret")
-    app.include_router(auth_setup_module.get_auth_runtime().auth_router, prefix="/api/auth")
+    app.include_router(auth_setup_module.get_auth().router, prefix="/api/auth")
     return app
 
 

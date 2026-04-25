@@ -46,13 +46,10 @@ BLADE_SKILL_PATHS=/path/to/skills:/path/to/more-skills
 BLADE_SKILL_DOWNLOAD_CACHE=/path/to/skill-cache
 
 # Server Auth
-BLADE_AUTH_CASDOOR_ENDPOINT=http://localhost:9000
-BLADE_AUTH_CASDOOR_CLIENT_ID=
-BLADE_AUTH_CASDOOR_CLIENT_SECRET=
-BLADE_AUTH_CASDOOR_ORGANIZATION=blade-hq
-BLADE_AUTH_CASDOOR_APPLICATION=blade-agent
-BLADE_AUTH_CALLBACK_BASE_URL=http://localhost:8020
-BLADE_AUTH_ALLOWED_REDIRECT_ORIGINS=http://localhost:5927
+# blade-auth-client 0.4+ 走 yaml 配置；拷贝模板后改 4 个字段：
+#   cp configs/oauth_config.example.yaml configs/oauth_config.yaml
+# 非默认路径通过环境变量指向绝对路径：
+# OAUTH_CONFIG_YAML_PATH=/srv/blade-agent/configs/oauth_config.yaml
 BLADE_AUTH_SESSION_SECRET=please-change-this-to-a-random-secret
 ```
 
@@ -61,7 +58,7 @@ BLADE_AUTH_SESSION_SECRET=please-change-this-to-a-random-secret
 - `SKILL_REGISTRY_URL` 留空后，系统不会再访问任何 Skill Registry HTTP 接口。
 - `BLADE_SKILL_PATHS` 是离线模式下的核心配置。新建 Session 时，系统会把这里注册成功的技能快照到该 Session 的 `skill_root`。
 - `BLADE_SKILL_DOWNLOAD_CACHE` 是可选项。只有在需要给“远程下载技能”预留缓存目录时才需要设置；纯离线部署通常可以不填。
-- `BLADE_AUTH_*` 是必填项；离线部署也需要本地可达的 Casdoor 服务，不再支持本地用户名/密码登录。
+- `configs/oauth_config.yaml` 是必填项；离线部署也需要本地可达的 Casdoor 服务，不再支持本地用户名/密码登录。生产通过 bind-mount 把 yaml 挂到 `OAUTH_CONFIG_YAML_PATH` 指向的绝对路径。
 
 ## 启动步骤
 

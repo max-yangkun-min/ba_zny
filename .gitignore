@@ -1,6 +1,7 @@
 # === 环境与密钥 ===
 .env
 .envrc
+configs/oauth_config.yaml
 
 # === IDE / 编辑器 ===
 .vscode/

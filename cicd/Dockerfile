@@ -114,7 +114,8 @@ ENV PATH="/app/.venv/bin:$PATH" \
     FRONTEND_CONFIG_DIR=/app/data/frontend_config \
     WORKSPACE_PATH=/app/workspace \
     SKILLS_PATH=/app/agent_env/skills \
-    THIRD_PARTY_VENV=/app/third-party/.venv
+    THIRD_PARTY_VENV=/app/third-party/.venv \
+    OAUTH_CONFIG_YAML_DEFAULT_PATH=/app/oauth_config.yaml
 
 WORKDIR /app
 
@@ -151,6 +152,10 @@ RUN MAIN_SP=$(.venv/bin/python -c "import site; print(site.getsitepackages()[0])
     echo "$TP_SP" > "$MAIN_SP/third-party.pth"
 
 RUN mkdir -p /app/data/frontend_config /app/workspace /app/agent_env/skills
+
+# 镜像内置兜底 oauth yaml(mock 模式 + 静态登录页)。运维要换真 Casdoor:
+#   bind mount /app/oauth_config.yaml + 设 OAUTH_CONFIG_YAML_PATH 显式覆盖
+COPY configs/oauth_config.mock.yaml /app/oauth_config.yaml
 
 VOLUME ["/app/data/frontend_config"]
 
