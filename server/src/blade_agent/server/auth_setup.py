@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 import os
-from http.cookies import SimpleCookie
+from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from typing import Any
 
@@ -153,7 +153,12 @@ async def authenticate_request(
 
 
 def extract_socket_token(environ: dict[str, Any], auth: Any | None, cookie_name: str) -> str | None:
-    """Socket.IO 连接期从 auth payload / HTTP_COOKIE 里拆 token。"""
+    """Socket.IO 连接期从 auth payload / HTTP_COOKIE 里拆 token。
+
+    SimpleCookie.load 遇到 malformed Cookie header（如 ``Cookie: a,b=1``）会抛
+    ``CookieError``。Socket.IO 握手层不该被这种坏 cookie 整出噪声异常，所以
+    这里把 parse 失败当作"取不到 token"处理，让上层 connect 走正常的 reject 路径。
+    """
     if isinstance(auth, dict):
         raw = auth.get("token")
         if isinstance(raw, str) and raw.strip():
@@ -164,7 +169,10 @@ def extract_socket_token(environ: dict[str, Any], auth: Any | None, cookie_name:
         return None
 
     jar = SimpleCookie()
-    jar.load(raw_cookie)
+    try:
+        jar.load(raw_cookie)
+    except CookieError:
+        return None
     morsel = jar.get(cookie_name)
     if morsel is None:
         return None
