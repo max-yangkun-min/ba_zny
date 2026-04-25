@@ -73,11 +73,19 @@ def _build_auth(user_db: UserDB) -> BladeAuth[User]:
 def load_auth_config() -> AuthConfig:
     """从 yaml 文件加载 SDK 配置。
 
-    路径发现优先级：``OAUTH_CONFIG_YAML_PATH`` 环境变量 → 仓库根目录下的
-    ``configs/oauth_config.yaml``。生产环境通常通过 bind-mount 把真 yaml 挂到
-    ``OAUTH_CONFIG_YAML_PATH`` 指向的绝对路径。
+    路径发现优先级：
+
+    1. ``OAUTH_CONFIG_YAML_PATH``：运维显式覆盖，最高优先级
+    2. ``OAUTH_CONFIG_YAML_DEFAULT_PATH``：镜像内置兜底（Dockerfile 设为
+       ``/app/oauth_config.yaml``，COPY 自 ``configs/oauth_config.mock.yaml``，
+       让裸 ``docker run`` 默认走 mock 模式 + 静态登录页可用）
+    3. 仓库根目录 ``configs/oauth_config.yaml``：本地开发兜底（已加 .gitignore，
+       从 ``configs/oauth_config.example.yaml`` 拷一份再按环境改）
     """
-    raw_path = os.environ.get("OAUTH_CONFIG_YAML_PATH", "").strip()
+    raw_path = (
+        os.environ.get("OAUTH_CONFIG_YAML_PATH", "").strip()
+        or os.environ.get("OAUTH_CONFIG_YAML_DEFAULT_PATH", "").strip()
+    )
     if raw_path:
         path = Path(raw_path).expanduser()
     else:
