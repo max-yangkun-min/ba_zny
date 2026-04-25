@@ -13,6 +13,8 @@ dependencies = [
 ]
 
 [tool.uv.sources]
+# 本地 editable，让 SDK 改动立即生效；正式发布时再切回 PyPI
+blade-auth-client = { path = "../blade-oauth/sdk/python", editable = true }
 blade-agent-core = { workspace = true }
 blade-agent-host = { workspace = true }
 blade-agent-tui = { workspace = true }

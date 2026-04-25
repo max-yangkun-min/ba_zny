@@ -1,27 +1,70 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
+import yaml
 
 from blade_agent.server import auth_setup as auth_setup_module
 
 
-def test_load_auth_config_reads_required_fields(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("BLADE_AUTH_CASDOOR_CLIENT_ID", "blade-agent")
-    monkeypatch.setenv("BLADE_AUTH_CASDOOR_CLIENT_SECRET", "blade-secret")
-    monkeypatch.setenv("BLADE_AUTH_INTERNAL_CASDOOR_ENDPOINT", "http://127.0.0.1:19000")
-    monkeypatch.setenv("BLADE_AUTH_PUBLIC_CASDOOR_PORT", "19000")
+def _write_yaml(path: Path, data: dict[str, object]) -> None:
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+
+def test_load_auth_config_reads_yaml_fields(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    yaml_path = tmp_path / "oauth_config.yaml"
+    _write_yaml(
+        yaml_path,
+        {
+            "oauth": {
+                "client_id": "blade-agent",
+                "client_secret": "blade-secret",
+                "internal_endpoint": "http://127.0.0.1:19000",
+                "deploy_mode": "box",
+                "public_port": 19000,
+            }
+        },
+    )
+    monkeypatch.setenv("OAUTH_CONFIG_YAML_PATH", str(yaml_path))
 
     config = auth_setup_module.load_auth_config()
 
-    assert config.casdoor_client_id == "blade-agent"
-    assert config.internal_casdoor_endpoint == "http://127.0.0.1:19000"
-    assert config.public_casdoor_port == 19000
+    assert config.oauth.client_id == "blade-agent"
+    assert config.oauth.internal_endpoint == "http://127.0.0.1:19000"
+    assert config.oauth.public_port == 19000
 
 
-def test_load_auth_config_rejects_missing_required_values(
+def test_load_auth_config_rejects_missing_client_secret(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
-    monkeypatch.delenv("BLADE_AUTH_CASDOOR_CLIENT_SECRET", raising=False)
+    yaml_path = tmp_path / "oauth_config.yaml"
+    _write_yaml(
+        yaml_path,
+        {
+            "oauth": {
+                "client_id": "blade-agent",
+                # client_secret 缺失 —— pydantic 应该 400
+                "internal_endpoint": "http://127.0.0.1:19000",
+            }
+        },
+    )
+    monkeypatch.setenv("OAUTH_CONFIG_YAML_PATH", str(yaml_path))
 
-    with pytest.raises(ValueError, match="BLADE_AUTH_CASDOOR_CLIENT_SECRET"):
+    with pytest.raises(Exception, match="client_secret"):
+        auth_setup_module.load_auth_config()
+
+
+def test_load_auth_config_errors_when_yaml_missing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    missing = tmp_path / "does-not-exist.yaml"
+    monkeypatch.setenv("OAUTH_CONFIG_YAML_PATH", str(missing))
+
+    with pytest.raises(RuntimeError, match="oauth config yaml not found"):
         auth_setup_module.load_auth_config()

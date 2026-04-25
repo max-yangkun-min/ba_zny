@@ -1,48 +1,47 @@
-"""blade-auth-client runtime assembly for the server app."""
+"""blade-auth-client 0.4 装配：构造 `BladeAuth` + 实现 `LazyProvisioner`。
+
+对外三个入口：
+
+- ``init_auth(user_db)`` —— app 启动时调一次，eager 构造 BladeAuth 单例
+- ``get_auth()`` —— 业务层拿 BladeAuth（router / require / current / socketio）
+- ``authenticate_request(request, *, allow_query_token)`` —— 统一的请求级身份解析，
+  组装 ``AuthenticatedUser``；仅给 ``deps.py`` 的 query-token 分支用。
+"""
 
 from __future__ import annotations
 
 import logging
 import os
-from dataclasses import dataclass
+from http.cookies import SimpleCookie
+from pathlib import Path
 from typing import Any
 
-from blade_auth_client import (
-    AuthConfig,
-    OidcClient,
-    TokenVerifier,
-    create_auth_router,
+from blade_auth_client import AuthConfig, BladeAuth, CasdoorClaims, LazyProvisioner
+from blade_auth_client.fastapi.deps import (
     authenticate_request as sdk_authenticate_request,
-    make_current_user_dep,
-    make_require_auth_dep,
 )
-from blade_auth_client.users import CasdoorClaims, LazyProvisioner
 from fastapi import HTTPException, Request, status
 
 from .auth import AuthenticatedUser, User, UserDB
 
 logger = logging.getLogger(__name__)
 
-_auth_runtime: "ServerAuthRuntime | None" = None
+_OAUTH_CONFIG_YAML_DEFAULT = "configs/oauth_config.yaml"
 
-
-@dataclass(slots=True)
-class ServerAuthRuntime:
-    config: AuthConfig
-    verifier: Any
-    oidc_client: Any
-    provisioner: LazyProvisioner[User]
-    auth_router: Any
-    optional_user_dep: Any
-    required_user_dep: Any
-    session_secret: str
+_auth: BladeAuth[User] | None = None
 
 
 class BladeAgentProvisioner(LazyProvisioner[User]):
+    """按 CasdoorClaims 在本地 users / oauth_accounts 表做 idempotent upsert。
+
+    SDK 每个受保护请求都会调一次 provisioner，实现必须轻量 + 幂等 —— 重活
+    （欢迎邮件、审计日志）要放在 ``if binding is None:`` 分支里。
+    """
+
     def __init__(self, user_db: UserDB) -> None:
         self._user_db = user_db
 
-    async def ensure_user(self, claims: CasdoorClaims) -> User:
+    async def provision_user(self, claims: CasdoorClaims) -> User:
         username = (
             claims.preferred_username
             or claims.name
@@ -57,135 +56,114 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
 
 
 def init_auth(user_db: UserDB) -> None:
-    global _auth_runtime
-    _auth_runtime = build_auth_runtime(user_db)
+    """app 启动时 eager 构造 BladeAuth。``app.py`` 的 create_app 里调一次。"""
+    globals()["_auth"] = _build_auth(user_db)
 
 
-def get_auth_runtime() -> ServerAuthRuntime:
-    assert _auth_runtime is not None, "Auth runtime not initialized"
-    return _auth_runtime
+def get_auth() -> BladeAuth[User]:
+    if _auth is None:
+        raise RuntimeError("auth not initialized; call init_auth() at startup")
+    return _auth
 
 
-def build_auth_runtime(user_db: UserDB) -> ServerAuthRuntime:
-    config = load_auth_config()
-    verifier = TokenVerifier(config)
-    oidc_client = OidcClient(config)
-    provisioner = BladeAgentProvisioner(user_db)
-    optional_user_dep = make_current_user_dep(
-        config,
-        verifier=verifier,
-        provisioner=provisioner,
-    )
-    required_user_dep = make_require_auth_dep(
-        config,
-        verifier=verifier,
-        provisioner=provisioner,
-    )
-    auth_router = create_auth_router(
-        config,
-        verifier=verifier,
-        provisioner=provisioner,
-        oidc_client=oidc_client,
-    )
-    return ServerAuthRuntime(
-        config=config,
-        verifier=verifier,
-        oidc_client=oidc_client,
-        provisioner=provisioner,
-        auth_router=auth_router,
-        optional_user_dep=optional_user_dep,
-        required_user_dep=required_user_dep,
-        session_secret=_resolve_session_secret(config),
-    )
+def _build_auth(user_db: UserDB) -> BladeAuth[User]:
+    return BladeAuth(load_auth_config(), provisioner=BladeAgentProvisioner(user_db))
 
 
 def load_auth_config() -> AuthConfig:
+    """从 yaml 文件加载 SDK 配置。
 
-    return AuthConfig(
-        casdoor_endpoint=_optional_env("BLADE_AUTH_CASDOOR_ENDPOINT"),
-        casdoor_client_id=_required_env("BLADE_AUTH_CASDOOR_CLIENT_ID"),
-        casdoor_client_secret=_required_env("BLADE_AUTH_CASDOOR_CLIENT_SECRET"),
-        internal_casdoor_endpoint=_optional_env(
-            "BLADE_AUTH_INTERNAL_CASDOOR_ENDPOINT",
-            default="http://127.0.0.1:19000",
-        ),
-        public_casdoor_port=_int_env("BLADE_AUTH_PUBLIC_CASDOOR_PORT", default=19000),
-        callback_base_url=_optional_env("BLADE_AUTH_CALLBACK_BASE_URL"),
-        cookie_secure=_bool_env("BLADE_AUTH_COOKIE_SECURE", default=False),
-        jwks_cache_ttl_seconds=_int_env("BLADE_AUTH_JWKS_CACHE_TTL_SECONDS", default=300),
-    )
+    路径发现优先级：``OAUTH_CONFIG_YAML_PATH`` 环境变量 → 仓库根目录下的
+    ``configs/oauth_config.yaml``。生产环境通常通过 bind-mount 把真 yaml 挂到
+    ``OAUTH_CONFIG_YAML_PATH`` 指向的绝对路径。
+    """
+    raw_path = os.environ.get("OAUTH_CONFIG_YAML_PATH", "").strip()
+    if raw_path:
+        path = Path(raw_path).expanduser()
+    else:
+        path = _resolve_repo_root() / _OAUTH_CONFIG_YAML_DEFAULT
+    if not path.is_absolute():
+        path = (Path.cwd() / path).resolve()
+    if not path.exists():
+        raise RuntimeError(
+            f"oauth config yaml not found: {path}. "
+            "设置 OAUTH_CONFIG_YAML_PATH 指向 yaml 文件，或把 "
+            "`configs/oauth_config.example.yaml` 拷到 `configs/oauth_config.yaml`。"
+        )
+    return AuthConfig.from_yaml(path)
+
+
+def resolve_session_secret(config: AuthConfig) -> str:
+    """Starlette SessionMiddleware 的 secret_key。
+
+    OAuth state session 只在 ``/login → /callback`` 之间短暂存活，不参与 JWT 签发；
+    运维没配 ``BLADE_AUTH_SESSION_SECRET`` 时回落到 OAuth client secret，
+    让本地启动能跑起来，同时打一条 warning。
+    """
+    explicit = os.environ.get("BLADE_AUTH_SESSION_SECRET", "").strip()
+    if explicit:
+        return explicit
+    logger.warning("BLADE_AUTH_SESSION_SECRET is unset; falling back to oauth.client_secret")
+    return config.oauth.client_secret
 
 
 async def authenticate_request(
     request: Request,
     *,
     allow_query_token: bool = False,
-    allow_missing: bool = False,
-) -> AuthenticatedUser | None:
-    runtime = get_auth_runtime()
+) -> AuthenticatedUser:
+    """Query-token / header / cookie 统一的请求级身份解析。
+
+    ``BladeAuth.require() / .current()`` 只认 Authorization + cookie；blade-agent
+    还有若干 ``?token=`` 场景（图片下载、SSE 等），保留本地入口并复用 SDK
+    ``authenticate_request``：拿到失效 cookie 时自动回 ``Set-Cookie; Max-Age=0``
+    清掉，行为与 ``/me`` 一致。
+    """
+    auth = get_auth()
+    # 访问 lazy props 一次，确保内部 _verifier / _oidc 已构造（测试里会 monkeypatch）
+    _ = auth.config
     authenticated = await sdk_authenticate_request(
         request,
-        runtime.config,
-        runtime.verifier,
-        runtime.provisioner,
+        auth.config,
+        auth._verifier,  # type: ignore[attr-defined]
+        auth.provisioner,
         allow_query_token=allow_query_token,
     )
     if authenticated is None:
-        if allow_missing:
-            return None
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Unauthorized",
         )
     user, claims, token = authenticated
-
-    auth_user = AuthenticatedUser(
+    return AuthenticatedUser(
         user_id=user.id,
         username=user.username,
         avatar_url=user.avatar_url,
         token=token,
         claims={"sub": claims.sub},
     )
-    return auth_user
 
 
-def _resolve_session_secret(config: AuthConfig) -> str:
-    explicit_secret = os.environ.get("BLADE_AUTH_SESSION_SECRET", "").strip()
-    if explicit_secret:
-        return explicit_secret
-    logger.warning("BLADE_AUTH_SESSION_SECRET is unset; falling back to client secret")
-    return config.casdoor_client_secret
+def extract_socket_token(environ: dict[str, Any], auth: Any | None, cookie_name: str) -> str | None:
+    """Socket.IO 连接期从 auth payload / HTTP_COOKIE 里拆 token。"""
+    if isinstance(auth, dict):
+        raw = auth.get("token")
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip()
+
+    raw_cookie = environ.get("HTTP_COOKIE")
+    if not isinstance(raw_cookie, str) or not raw_cookie.strip():
+        return None
+
+    jar = SimpleCookie()
+    jar.load(raw_cookie)
+    morsel = jar.get(cookie_name)
+    if morsel is None:
+        return None
+    value = morsel.value.strip()
+    return value or None
 
 
-def _required_env(name: str) -> str:
-    value = os.environ.get(name, "").strip()
-    if not value:
-        raise ValueError(f"Missing required auth setting: {name}")
-    return value
-
-
-def _optional_env(name: str, *, default: str | None = None) -> str | None:
-    value = os.environ.get(name)
-    if value is None or not value.strip():
-        return default
-    return value.strip()
-
-
-def _split_csv_env(name: str) -> list[str]:
-    raw = os.environ.get(name, "")
-    return [item.strip().rstrip("/") for item in raw.split(",") if item.strip()]
-
-
-def _bool_env(name: str, *, default: bool) -> bool:
-    raw = os.environ.get(name)
-    if raw is None or not raw.strip():
-        return default
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
-
-
-def _int_env(name: str, *, default: int) -> int:
-    raw = os.environ.get(name)
-    if raw is None or not raw.strip():
-        return default
-    return int(raw.strip())
-
+def _resolve_repo_root() -> Path:
+    # server/src/blade_agent/server/auth_setup.py → repo root
+    return Path(__file__).resolve().parents[4]

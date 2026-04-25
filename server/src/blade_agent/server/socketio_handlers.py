@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import Any
 
 import socketio
-from blade_auth_client import socketio_auth
 
 from blade_agent.host.sessions import ModeId
 from blade_agent.host.sessions import LegacySessionLayoutError
@@ -20,7 +19,7 @@ from blade_agent.host.orchestrator.whatif_rerun import WhatIfRerunService
 from blade_agent.server.asr import AsrBridge, AsrCallbacks, build_asr_bridge
 from blade_agent.server.asr.factory import AsrProviderNotConfigured, resolve_asr_provider
 from blade_agent.host import ProjectionBuilder
-from blade_agent.server.auth_setup import get_auth_runtime
+from blade_agent.server.auth_setup import extract_socket_token, get_auth
 from blade_agent.server.bridge import SocketBridge, shared_viewer_room
 from blade_agent.server.deps import get_background_sessions, get_engine, get_vibe_coding_store
 
@@ -89,23 +88,19 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
     @sio.event
     async def connect(sid: str, environ: dict, auth: dict | None = None) -> bool | None:
         """Authenticate on connect via shared auth token or auth cookie."""
-        runtime = get_auth_runtime()
+        blade_auth = get_auth()
+        token = extract_socket_token(environ, auth, blade_auth.config.cookie.name)
+        if token is None:
+            return False
         try:
-            auth_user, token = await socketio_auth(
-                runtime.verifier,
-                runtime.provisioner,
-                environ,
-                auth=auth,
-                cookie_name=runtime.config.cookie_name,
-            )
+            claims = await blade_auth.verify(token)
+            auth_user = await blade_auth.provision(claims)
         except Exception:
             # 过期/失效 token、JWKS 拉取失败、provisioner 抛错等都是"未认证"的
             # 等价场景，不应抛到 socket 框架外产生噪声日志
             log.info("socketio connect rejected: auth failed", exc_info=True)
             return False
-        if auth_user is None or token is None:
-            return False
-        user_id = getattr(auth_user, "user_id", None) or getattr(auth_user, "id", None)
+        user_id = getattr(auth_user, "id", None) or getattr(auth_user, "user_id", None)
         username = getattr(auth_user, "username", None) or getattr(auth_user, "name", None)
         if not isinstance(user_id, str) or not isinstance(username, str):
             return False

@@ -54,16 +54,12 @@ def get_background_sessions() -> dict[str, asyncio.Task]:
 
 
 async def get_current_auth(request: Request) -> AuthenticatedUser:
-    auth_user = await authenticate_request(request)
-    assert auth_user is not None
-    return auth_user
+    return await authenticate_request(request)
 
 
 async def get_current_user_id(request: Request) -> str:
-    return (await get_current_auth(request)).user_id
+    return (await authenticate_request(request)).user_id
 
 
 async def get_current_user_id_with_query_token(request: Request) -> str:
-    auth_user = await authenticate_request(request, allow_query_token=True)
-    assert auth_user is not None
-    return auth_user.user_id
+    return (await authenticate_request(request, allow_query_token=True)).user_id

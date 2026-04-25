@@ -19,7 +19,7 @@ from blade_agent.host.sessions import LegacySessionLayoutError
 from blade_agent.host.skills.source_paths import resolve_skill_source_paths
 from blade_agent.host.tool_host._document_reader_config import describe_document_reader_config
 
-from .auth_setup import get_auth_runtime, load_auth_config
+from .auth_setup import get_auth, load_auth_config, resolve_session_secret
 from .deps import get_engine, init_deps
 from .routes import (
     config,
@@ -175,11 +175,13 @@ def create_app(
         repo_root=_resolve_repo_root(),
     )
 
+    # 启动期 eager 读一次 yaml，发现配置错误就早失败（而不是第一个请求打进来才炸）
     load_auth_config()
 
     # Initialize shared deps
     init_deps(workspace, skill_config)
-    auth_runtime = get_auth_runtime()
+    auth = get_auth()
+    session_secret = resolve_session_secret(auth.config)
 
     # Socket.IO server
     sio = socketio.AsyncServer(
@@ -223,8 +225,8 @@ def create_app(
     )
     app.add_middleware(
         SessionMiddleware,
-        secret_key=auth_runtime.session_secret,
-        https_only=auth_runtime.config.cookie_secure,
+        secret_key=session_secret,
+        https_only=auth.config.cookie.secure,
         same_site="lax",
         max_age=SESSION_MAX_AGE_SECONDS,
     )
@@ -232,7 +234,7 @@ def create_app(
     # REST routes
     app.include_router(config.router)
     app.include_router(health.router)
-    app.include_router(auth_runtime.auth_router, prefix="/api/auth")
+    app.include_router(auth.router, prefix="/api/auth")
     app.include_router(gis.router)
     app.include_router(skill_data.router)
     app.include_router(sessions.router)
