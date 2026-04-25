@@ -41,7 +41,7 @@ async def test_summarizer_sends_exact_system_prompt_and_user_payload() -> None:
             ],
             "_serialize_index": 1,
         },
-        {"role": "tool", "tool_call_id": "call-1", "content": "x" * 3000, "_serialize_index": 2},
+        {"role": "tool", "tool_call_id": "call-1", "content": "x" * 12_000, "_serialize_index": 2},
     ]
 
     await summarizer.summarize(messages, archived, cancel_event=asyncio.Event())

@@ -28,9 +28,10 @@ import asyncio
 import importlib.util
 import json
 import re
+from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Protocol
 
 from .events import EventHandler, emit
 
@@ -38,6 +39,11 @@ from .events import EventHandler, emit
 # ---------------------------------------------------------------------------
 # 数据类
 # ---------------------------------------------------------------------------
+
+
+def copy_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """深拷贝 LLM 消息，避免 hook 原地修改调用方的对话。"""
+    return deepcopy(messages)
 
 
 @dataclass
@@ -107,6 +113,28 @@ class HookContext:
     def emit(self, event_type: str, **payload: Any) -> None:
         """发送自定义事件 (冒泡到 EventHandler)。建议使用 'hook:' 前缀。"""
         emit(self._event_handler, event_type, self.session_id, **payload)
+
+
+@dataclass(frozen=True, slots=True)
+class LlmRequestHookInput:
+    """发送给 LLM 前传给 hook 的输入。"""
+
+    messages: list[dict[str, Any]]
+    turn_index: int
+    context: HookContext
+
+
+@dataclass(frozen=True, slots=True)
+class LlmRequestHookOutput:
+    """LlmRequest hook 的输出。"""
+
+    messages: list[dict[str, Any]]
+    changed: bool = True
+
+
+class LlmRequestHook(Protocol):
+    async def prepare_llm_request(self, request: LlmRequestHookInput) -> LlmRequestHookOutput | None:
+        """在下一次 LLM 请求前返回新的对话。"""
 
 
 # ---------------------------------------------------------------------------
@@ -321,13 +349,19 @@ class HookRunner:
         result = await runner.run(event, ctx)
     """
 
-    def __init__(self, settings_paths: list[Path]) -> None:
+    def __init__(
+        self,
+        settings_paths: list[Path],
+        *,
+        llm_request_hooks: list[LlmRequestHook] | None = None,
+    ) -> None:
         configs = [_parse_hooks_config(_load_settings(p)) for p in settings_paths]
         self._rules = _merge_hook_configs(*configs)
+        self._llm_request_hooks = list(llm_request_hooks or [])
 
     @property
     def has_hooks(self) -> bool:
-        return bool(self._rules)
+        return bool(self._rules or self._llm_request_hooks)
 
     def _find_matching(self, event_name: str, matcher_target: str) -> list[HookEntry]:
         """找到所有匹配事件和目标的 hook 条目。"""
@@ -356,33 +390,47 @@ class HookRunner:
         if not entries:
             return HookResult()
 
-        # 并行执行所有匹配的 hook
-        tasks = []
-        for entry in entries:
-            if entry.type == "command":
-                tasks.append(_run_command_hook(entry, event))
-            elif entry.type == "python":
-                tasks.append(_run_python_hook(entry, event, ctx))
-
-        if not tasks:
-            return HookResult()
-
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-
-        # 合并结果: 任一 deny 胜出，最后的 override 胜出
+        # 串行执行所有匹配的 hook，后一个 hook 可以看到前一个 hook 的改动。
         merged = HookResult()
-        for r in results:
-            if isinstance(r, BaseException):
+        for entry in entries:
+            result: HookResult | None = None
+            if entry.type == "command":
+                result = await _run_command_hook(entry, event)
+            elif entry.type == "python":
+                result = await _run_python_hook(entry, event, ctx)
+            else:
                 continue
-            if r.decision == "deny":
+            if result.decision == "deny":
                 merged.decision = "deny"
-                merged.reason = r.reason
-            if r.tool_input is not None:
-                merged.tool_input = r.tool_input
-            if r.tool_result is not None:
-                merged.tool_result = r.tool_result
-
+                merged.reason = result.reason
+            if result.tool_input is not None:
+                merged.tool_input = result.tool_input
+                event.tool_input = result.tool_input
+            if result.tool_result is not None:
+                merged.tool_result = result.tool_result
+                event.tool_result = result.tool_result
         return merged
+
+    async def run_llm_request_hooks(
+        self,
+        request: LlmRequestHookInput,
+    ) -> LlmRequestHookOutput:
+        """串行执行 LlmRequest hooks。"""
+        messages = copy_messages(request.messages)
+        changed = False
+        for hook in self._llm_request_hooks:
+            step_input = LlmRequestHookInput(
+                messages=copy_messages(messages),
+                turn_index=request.turn_index,
+                context=request.context,
+            )
+            step_output = await hook.prepare_llm_request(step_input)
+            if step_output is None or not step_output.changed:
+                continue
+            messages = copy_messages(step_output.messages)
+            changed = True
+
+        return LlmRequestHookOutput(messages=messages, changed=changed)
 
     # ------------------------------------------------------------------
     # 高层便捷方法 (供 agent_loop / engine 调用，保持调用点简洁)

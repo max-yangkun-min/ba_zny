@@ -53,10 +53,16 @@ def build_compactor_factory(
         supports_vision=profile.supports_vision,
     )
 
-    def _build_compactor(session_id: str) -> Compactor:
+    def _build_compactor(
+        session_id: str,
+        *,
+        history_store: Any | None = None,
+        context_builder: Any | None = None,
+    ) -> Compactor:
+        resolved_history_store = history_store or session_manager.history_store(session_id)
         return Compactor(
-            history_store=session_manager.history_store(session_id),
-            context_builder=session_manager.context_builder(session_id),
+            history_store=resolved_history_store,
+            context_builder=context_builder or session_manager.context_builder(session_id),
             archiver=Archiver(
                 session_manager.session_dir(session_id),
                 artifacts_root=session_manager.artifacts_dir(session_id),

@@ -34,6 +34,10 @@ class _FakeEngine:
     def display_name_for_tool(self, runtime_name: str) -> str:
         return runtime_name
 
+    def get_session_sandbox(self, session_id: str):
+        assert session_id == "session01"
+        return None
+
     async def switch_mode(self, session_id: str, target_mode, event_handler=None) -> None:
         del event_handler
         self.switch_mode_calls.append((session_id, str(target_mode)))

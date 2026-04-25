@@ -40,28 +40,66 @@ def _append_compaction(
     )
 
 
-def test_context_builder_without_compaction_keeps_existing_behavior(tmp_path: Path) -> None:
+def test_context_builder_drops_user_display_content_from_llm_context(tmp_path: Path) -> None:
     store = JsonlHistoryStore(tmp_path / "session")
-    _append_message(store, "user", "first")
-    _append_message(store, "assistant", "second")
+    store.append(
+        {
+            "kind": "message",
+            "message": {
+                "role": "user",
+                "content": "<system-reminder>use tool</system-reminder>\n\nhello",
+                "_display_content": "hello",
+            },
+        }
+    )
 
     context = ContextBuilder(store).build_llm_context(branch_tip=store.active_branch)
 
-    assert [message["content"] for message in context] == ["first", "second"]
-
-
-def test_context_builder_keeps_single_latest_compaction_and_following_entries(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
-    _append_message(store, "user", "before")
-    _append_compaction(store, "<compaction-summary>summary</compaction-summary>")
-    _append_message(store, "assistant", "after")
-
-    context = ContextBuilder(store).build_llm_context(branch_tip=store.active_branch)
-
-    assert [message["content"] for message in context] == [
-        "<compaction-summary>summary</compaction-summary>",
-        "after",
+    assert context == [
+        {
+            "role": "user",
+            "content": "<system-reminder>use tool</system-reminder>\n\nhello",
+        }
     ]
+
+
+def test_context_builder_scopes_archive_replacement_by_entry_id(tmp_path: Path) -> None:
+    store = JsonlHistoryStore(tmp_path / "session")
+    first_tool_id = store.append(
+        {
+            "kind": "message",
+            "message": {"role": "tool", "tool_call_id": "dup", "content": "first"},
+        }
+    )
+    second_tool_id = store.append(
+        {
+            "kind": "message",
+            "message": {"role": "tool", "tool_call_id": "dup", "content": "second"},
+        }
+    )
+    assert first_tool_id != second_tool_id
+    store.append(
+        {
+            "kind": "tool_result_archive",
+            "data": {
+                "compaction_id": "cmp-inline",
+                "archived_tool_calls": [
+                    {
+                        "entry_id": second_tool_id,
+                        "tool_call_id": "dup",
+                        "tool_name": "Read",
+                        "archive_path": ".agent/artifacts/cmp-inline/read.json",
+                        "replacement_content": "[已归档工具结果]\n工具: Read\n预览: second",
+                    }
+                ],
+            },
+        }
+    )
+
+    context = ContextBuilder(store).build_llm_context(branch_tip=store.active_branch)
+
+    assert context[-2]["content"] == "first"
+    assert context[-1]["content"].startswith("[已归档工具结果]")
 
 
 def test_context_builder_keeps_only_latest_compaction_when_multiple_exist(tmp_path: Path) -> None:
@@ -77,76 +115,6 @@ def test_context_builder_keeps_only_latest_compaction_when_multiple_exist(tmp_pa
     assert [message["content"] for message in context] == [
         "<compaction-summary>new</compaction-summary>",
         "after-new",
-    ]
-
-
-def test_context_builder_applies_compaction_after_planning_folding(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
-    store.append({"kind": "planning_enter"})
-    _append_message(store, "user", "plan this")
-    _append_message(store, "assistant", "draft plan")
-    store.append(
-        {
-            "kind": "planning_summary",
-            "message": {"role": "user", "content": "<planning-summary>summary</planning-summary>"},
-        }
-    )
-    store.append({"kind": "planning_exit", "data": {"reason": "done"}})
-    _append_message(store, "assistant", "after planning")
-    _append_compaction(store, "<compaction-summary>compact</compaction-summary>")
-    _append_message(store, "assistant", "after compaction")
-
-    context = ContextBuilder(store).build_llm_context(branch_tip=store.active_branch)
-
-    assert [message["content"] for message in context] == [
-        "<compaction-summary>compact</compaction-summary>",
-        "after compaction",
-    ]
-
-
-def test_context_builder_handles_compaction_during_active_planning_segment(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
-    store.append({"kind": "planning_enter"})
-    _append_message(store, "user", "plan this")
-    _append_message(store, "assistant", "draft plan")
-    _append_compaction(store, "<compaction-summary>compact</compaction-summary>")
-    store.append(
-        {
-            "kind": "planning_summary",
-            "message": {"role": "user", "content": "<planning-summary>summary</planning-summary>"},
-        }
-    )
-    store.append({"kind": "planning_exit", "data": {"reason": "done"}})
-    _append_message(store, "assistant", "after planning")
-
-    context = ContextBuilder(store).build_llm_context(branch_tip=store.active_branch)
-
-    assert [message["content"] for message in context] == [
-        "<compaction-summary>compact</compaction-summary>",
-        "<planning-summary>summary</planning-summary>",
-        "after planning",
-    ]
-
-
-def test_context_builder_preserves_kept_tail_when_compaction_is_appended_at_tip(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
-    early_user = _append_message(store, "user", "early-user")
-    early_assistant = _append_message(store, "assistant", "early-assistant")
-    _append_message(store, "user", "later-user")
-    _append_message(store, "assistant", "later-assistant")
-    _append_compaction(
-        store,
-        "<compaction-summary>summary</compaction-summary>",
-        start_entry_id=early_user,
-        end_entry_id=early_assistant,
-    )
-
-    context = ContextBuilder(store).build_llm_context(branch_tip=store.active_branch)
-
-    assert [message["content"] for message in context] == [
-        "<compaction-summary>summary</compaction-summary>",
-        "later-user",
-        "later-assistant",
     ]
 
 

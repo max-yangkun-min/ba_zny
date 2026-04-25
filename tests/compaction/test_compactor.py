@@ -38,7 +38,7 @@ def _history_entries() -> list[dict]:
             "message": {
                 "role": "tool",
                 "tool_call_id": "call-skill-1",
-                "content": "x" * 5000,
+                "content": "x" * 12_000,
             },
         },
         {
@@ -52,6 +52,36 @@ def _history_entries() -> list[dict]:
         {"kind": "message", "message": {"role": "user", "content": "C" * 18_000}},
         {"kind": "message", "message": {"role": "assistant", "content": "D" * 18_000}},
     ]
+
+
+def _single_turn_read_burst_entries(count: int = 10) -> list[dict]:
+    tool_calls = [
+        {
+            "id": f"read-{index}",
+            "type": "function",
+            "function": {
+                "name": "Read",
+                "arguments": f'{{"file_path":"/workspace/iran_papers_pdf_bundle/{index}.pdf"}}',
+            },
+        }
+        for index in range(1, count + 1)
+    ]
+    entries: list[dict] = [
+        {"kind": "message", "message": {"role": "user", "content": "基于十篇伊朗论文写综述"}},
+        {"kind": "message", "message": {"role": "assistant", "content": "", "tool_calls": tool_calls}},
+    ]
+    entries.extend(
+        {
+            "kind": "message",
+            "message": {
+                "role": "tool",
+                "tool_call_id": f"read-{index}",
+                "content": "PDF正文 " + ("内容" * 7000),
+            },
+        }
+        for index in range(1, count + 1)
+    )
+    return entries
 
 
 class BrokenWriteArchiver(Archiver):
@@ -101,6 +131,93 @@ async def test_compactor_run_success(fake_compactor) -> None:
     state = json.loads((fixture.session_dir / "compaction_state.json").read_text(encoding="utf-8"))
     assert state["consecutive_failures"] == 0
     assert [event.type for event in fixture.event_handler.events] == ["compaction:start", "compaction:end"]
+
+
+@pytest.mark.asyncio
+async def test_compactor_inline_archives_single_turn_read_burst(
+    fake_compactor,
+    isolated_session_dir: Path,
+) -> None:
+    fixture = fake_compactor(
+        history_entries=_single_turn_read_burst_entries(),
+        archiver=Archiver(
+            isolated_session_dir,
+            artifacts_root=isolated_session_dir / ".agent" / "artifacts",
+        ),
+        config=CompactionConfig(ratio=0.5, context_window=20_000),
+    )
+
+    result = await fixture.compactor.run(
+        session_id="session-1",
+        branch_tip=fixture.history_store.active_branch,
+        cancel_event=asyncio.Event(),
+        trigger="auto",
+    )
+
+    entries = fixture.history_store.entries(branch_tip=result.new_branch_tip)
+    archive_entry = entries[-1]
+    assert archive_entry["kind"] == "tool_result_archive"
+    assert len(archive_entry["data"]["archived_tool_calls"]) == 10
+    assert result.summary_text == "<compaction-summary>\n已归档 10 个大型工具结果。\n</compaction-summary>"
+    assert all(
+        (fixture.session_dir / archived_file.relative_path).exists()
+        for archived_file in result.archived_files
+    )
+    assert [event.type for event in fixture.event_handler.events] == ["compaction:start", "compaction:end"]
+
+
+@pytest.mark.asyncio
+async def test_compactor_skips_inline_archive_before_threshold(
+    fake_compactor,
+    isolated_session_dir: Path,
+) -> None:
+    fixture = fake_compactor(
+        history_entries=_single_turn_read_burst_entries(count=8),
+        archiver=Archiver(
+            isolated_session_dir,
+            artifacts_root=isolated_session_dir / ".agent" / "artifacts",
+        ),
+        config=CompactionConfig(ratio=0.75, context_window=128_000),
+    )
+
+    with pytest.raises(CompactionSkipped, match="history too short"):
+        await fixture.compactor.run(
+            session_id="session-1",
+            branch_tip=fixture.history_store.active_branch,
+            cancel_event=asyncio.Event(),
+            trigger="auto",
+        )
+
+    artifact_root = isolated_session_dir / ".agent" / "artifacts"
+    assert not artifact_root.exists() or not any(artifact_root.iterdir())
+
+
+@pytest.mark.asyncio
+async def test_compactor_inline_archive_falls_back_when_still_over_budget(
+    fake_compactor,
+    isolated_session_dir: Path,
+) -> None:
+    fixture = fake_compactor(
+        history_entries=_single_turn_read_burst_entries(count=10),
+        archiver=Archiver(
+            isolated_session_dir,
+            artifacts_root=isolated_session_dir / ".agent" / "artifacts",
+        ),
+        config=CompactionConfig(ratio=0.5, context_window=1_000),
+    )
+
+    result = await fixture.compactor.run(
+        session_id="session-1",
+        branch_tip=fixture.history_store.active_branch,
+        cancel_event=asyncio.Event(),
+        trigger="auto",
+    )
+
+    final_entry = fixture.history_store.entries(branch_tip=result.new_branch_tip)[-1]
+    assert final_entry["kind"] == "compaction"
+    assert final_entry["data"]["fallback_applied"] is True
+    assert "早期对话因整理失败已省略" in final_entry["message"]["content"]
+    assert not list((fixture.session_dir / ".agent" / "artifacts").glob(".tmp-*"))
 
 
 @pytest.mark.asyncio
@@ -182,6 +299,21 @@ def test_compactor_should_run_false_when_planning_active(fake_compactor) -> None
     fixture = fake_compactor(history_entries=history_entries)
     messages = fixture.context_builder.build_llm_context(branch_tip=fixture.history_store.active_branch)
     assert fixture.compactor.should_run(messages, history_entries=history_entries) is False
+
+
+def test_compactor_should_run_uses_history_usage_baseline(fake_compactor) -> None:
+    history_entries = _history_entries()
+    fixture = fake_compactor(
+        history_entries=history_entries,
+        config=CompactionConfig(ratio=0.5, context_window=80_000),
+    )
+
+    messages = fixture.context_builder.build_llm_context(
+        branch_tip=fixture.history_store.active_branch
+    )
+
+    assert fixture.compactor.should_run(messages) is False
+    assert fixture.compactor.should_run(messages, history_entries=history_entries) is True
 
 
 @pytest.mark.asyncio

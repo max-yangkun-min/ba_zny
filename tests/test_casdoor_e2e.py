@@ -17,7 +17,7 @@ def test_casdoor_login_flow_round_trip(client, auth_harness) -> None:
 
     authorize_response = client.get(
         "/api/auth/login",
-        params={"next": "http://localhost:5927/workbench"},
+        params={"next": "http://testserver/workbench"},
         follow_redirects=False,
     )
 
@@ -35,7 +35,7 @@ def test_casdoor_login_flow_round_trip(client, auth_harness) -> None:
     )
 
     assert callback_response.status_code == 302
-    assert callback_response.headers["location"] == "http://localhost:5927/workbench"
+    assert callback_response.headers["location"] == "http://testserver/workbench"
 
     me_response = client.get("/api/auth/me")
     assert me_response.status_code == 200

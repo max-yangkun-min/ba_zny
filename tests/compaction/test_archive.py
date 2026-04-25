@@ -7,6 +7,8 @@ import pytest
 
 from blade_agent.host.sessions.compaction.archive import Archiver
 
+LARGE_RESULT = 12_000
+
 
 def _run_skill_pair(
     call_id: str,
@@ -42,7 +44,7 @@ def test_archive_transaction_commit_makes_final_dir_visible(monkeypatch, tmp_pat
     monkeypatch.setattr("blade_agent.host.sessions.compaction.archive.secrets.token_hex", lambda _: "abc123")
     archiver = Archiver(tmp_path)
     messages = [
-        *_run_skill_pair("call-1", "x" * 3000, entry_id="tool-1"),
+        *_run_skill_pair("call-1", "x" * LARGE_RESULT, entry_id="tool-1"),
         *_run_skill_pair("call-2", "tiny"),
     ]
     plan = archiver.plan(messages, "cmp1")
@@ -58,7 +60,7 @@ def test_archive_transaction_commit_makes_final_dir_visible(monkeypatch, tmp_pat
 def test_archive_transaction_rollback_cleans_temp_dir(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr("blade_agent.host.sessions.compaction.archive.secrets.token_hex", lambda _: "abc123")
     archiver = Archiver(tmp_path)
-    messages = _run_skill_pair("call-1", "x" * 3000)
+    messages = _run_skill_pair("call-1", "x" * LARGE_RESULT)
     txn = archiver.write(archiver.plan(messages, "cmp2"), messages, "cmp2")
     archiver.rollback(txn)
     assert not txn.temp_dir.exists()
@@ -69,7 +71,7 @@ def test_archive_transaction_rollback_cleans_temp_dir(monkeypatch, tmp_path: Pat
 def test_archive_transaction_rollback_after_commit_cleans_final_dir(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr("blade_agent.host.sessions.compaction.archive.secrets.token_hex", lambda _: "abc123")
     archiver = Archiver(tmp_path)
-    messages = _run_skill_pair("call-1", "x" * 3000)
+    messages = _run_skill_pair("call-1", "x" * LARGE_RESULT)
     txn = archiver.write(archiver.plan(messages, "cmp3"), messages, "cmp3")
     archiver.commit(txn)
     assert txn.final_dir.exists()
@@ -86,16 +88,16 @@ def test_archiver_only_plans_large_run_skill_tool_results(
     monkeypatch.setattr("blade_agent.host.sessions.compaction.archive.secrets.token_hex", lambda _: "abc123")
     archiver = Archiver(tmp_path)
     messages = [
-        # Read 返回 3000 字节——不归档（非 RunSkillTool）
+        # Read 返回超过归档阈值的内容——不归档（非 RunSkillTool）
         {
             "role": "assistant",
             "tool_calls": [
                 {"id": "call-read", "type": "function", "function": {"name": "Read", "arguments": "{}"}}
             ],
         },
-        {"role": "tool", "tool_call_id": "call-read", "content": "x" * 3000},
-        # RunSkillTool 返回 3000 字节——归档
-        *_run_skill_pair("call-skill", "y" * 3000),
+        {"role": "tool", "tool_call_id": "call-read", "content": "x" * LARGE_RESULT},
+        # RunSkillTool 返回超过归档阈值的内容——归档
+        *_run_skill_pair("call-skill", "y" * LARGE_RESULT),
         # RunSkillTool 小结果——不归档
         *_run_skill_pair("call-skill-small", "small"),
         # 非工具消息
@@ -105,14 +107,45 @@ def test_archiver_only_plans_large_run_skill_tool_results(
     assert [item.filename for item in plan] == ["RunSkillTool-abc123.json"]
 
 
+def test_archiver_inline_archives_large_read_results(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr("blade_agent.host.sessions.compaction.archive.secrets.token_hex", lambda _: "abc123")
+    archiver = Archiver(tmp_path, artifacts_root=tmp_path / ".agent" / "artifacts")
+    messages = [
+        {
+            "role": "assistant",
+            "tool_calls": [
+                {
+                    "id": "read-1",
+                    "type": "function",
+                    "function": {
+                        "name": "Read",
+                        "arguments": '{"file_path":"/workspace/paper-1.pdf"}',
+                    },
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "read-1", "content": "正文" * 2000},
+    ]
+
+    result = archiver.inline_archive_messages(messages, "cmp-read")
+    assert len(result.archived_files) == 1
+    assert result.archived_files[0].filename == "read-1.json"
+    assert result.archived_tool_calls[0].tool_call_id == "read-1"
+    assert "[已归档工具结果]" in result.rewritten_messages[1]["content"]
+    assert "原始文件: /workspace/paper-1.pdf" in result.rewritten_messages[1]["content"]
+    assert "不要读取归档路径" in result.rewritten_messages[1]["content"]
+    archiver.commit(result.txn)
+    assert (tmp_path / ".agent" / "artifacts" / "cmp-read" / "read-1.json").exists()
+
+
 def test_archiver_plan_avoids_filename_collisions_with_same_tool_name(
     monkeypatch, tmp_path: Path
 ) -> None:
     monkeypatch.setattr("blade_agent.host.sessions.compaction.archive.secrets.token_hex", lambda _: "abc123")
     archiver = Archiver(tmp_path)
     messages = [
-        *_run_skill_pair("call-1", "x" * 3000),
-        *_run_skill_pair("call-2", "y" * 3000),
+        *_run_skill_pair("call-1", "x" * LARGE_RESULT),
+        *_run_skill_pair("call-2", "y" * LARGE_RESULT),
     ]
 
     plan = archiver.plan(messages, "cmp4b")
@@ -129,7 +162,7 @@ def test_archiver_uses_inner_tool_name_when_run_skill_tool_content_has_tool_name
     import json as _json
 
     content = _json.dumps(
-        {"skill_id": "foo/bar", "tool_name": "add_scenario_unit", "result": "x" * 3000},
+        {"skill_id": "foo/bar", "tool_name": "add_scenario_unit", "result": "x" * LARGE_RESULT},
         ensure_ascii=False,
     )
     messages = _run_skill_pair("call-1", content)
@@ -145,7 +178,7 @@ def test_archiver_write_recreates_existing_temp_dir_and_commit_is_idempotent(
     stale_dir = tmp_path / "archive" / ".tmp-cmp5"
     stale_dir.mkdir(parents=True, exist_ok=True)
     (stale_dir / "stale.txt").write_text("stale", encoding="utf-8")
-    messages = _run_skill_pair("call-1", "x" * 3000)
+    messages = _run_skill_pair("call-1", "x" * LARGE_RESULT)
     txn = archiver.write(archiver.plan(messages, "cmp5"), messages, "cmp5")
     assert not (txn.temp_dir / "stale.txt").exists()
     archiver.commit(txn)
@@ -164,7 +197,7 @@ def test_archiver_write_failure_rolls_back_temp_dir(monkeypatch, tmp_path: Path)
         return original_write_text(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "write_text", broken_write_text)
-    messages = _run_skill_pair("call-1", "x" * 3000)
+    messages = _run_skill_pair("call-1", "x" * LARGE_RESULT)
     with pytest.raises(OSError):
         archiver.write(archiver.plan(messages, "cmp6"), messages, "cmp6")
     assert not (tmp_path / "archive" / ".tmp-cmp6").exists()
@@ -173,7 +206,7 @@ def test_archiver_write_failure_rolls_back_temp_dir(monkeypatch, tmp_path: Path)
 def test_archiver_build_archive_listing_handles_empty_and_non_empty(tmp_path: Path) -> None:
     archiver = Archiver(tmp_path)
     assert archiver.build_archive_listing([]) == ""
-    messages = _run_skill_pair("call-1", "x" * 3000)
+    messages = _run_skill_pair("call-1", "x" * LARGE_RESULT)
     plan = archiver.plan(messages, "cmp7")
     assert plan, "fixture should trigger archive"
     listing = archiver.build_archive_listing([plan[0]])

@@ -148,6 +148,25 @@ def test_estimate_tokens_falls_back_to_visible_context_when_baseline_message_is_
     )
 
 
+def test_estimate_tokens_ignores_usage_baseline_after_archive_rewrites_context() -> None:
+    llm_messages = [{"role": "user", "content": "压缩后的上下文"}]
+    history_entries = [
+        {
+            "kind": "message",
+            "message": {
+                "role": "assistant",
+                "content": "压缩前回复",
+                "_usage": {"prompt_tokens": 124_637},
+            },
+        },
+        {"kind": "tool_result_archive", "data": {"compaction_id": "compact-1"}},
+    ]
+
+    assert estimate_tokens(llm_messages, history_entries=history_entries) == rough_estimate(
+        llm_messages
+    )
+
+
 def test_should_compact_respects_enabled_flag_and_threshold() -> None:
     llm_messages = [{"role": "user", "content": "x" * 20_000}]
     assert should_compact(llm_messages, CompactionConfig(ratio=0, context_window=80_000)) is False

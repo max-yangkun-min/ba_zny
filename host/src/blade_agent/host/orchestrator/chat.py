@@ -7,22 +7,34 @@ import logging
 import time
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from blade_agent.core.events import EventHandler, emit
+from blade_agent.core.hooks import (
+    HookRunner,
+    LlmRequestHook,
+    LlmRequestHookInput,
+    LlmRequestHookOutput,
+    copy_messages,
+)
 from blade_agent.core.protocols.llm import LLMClient
 from blade_agent.core.protocols.tracing import TracingProvider
 from blade_agent.core.protocols.tool_host import ToolApproval
 from blade_agent.core.runtime.loop import agent_loop
-from blade_agent.core.runtime.types import LLMRequestConfig, ToolCallContext
+from blade_agent.core.runtime.types import (
+    LLMRequestConfig,
+    ToolCallContext,
+)
 from blade_agent.core.tracing import TracingLLMClient, build_trace_headers
 
 from ..llm import ContextLengthExceeded, OpenAICompatLLMClient
+from ..sessions.compaction import CompactionSkipped
 from ..memory import InjectionResult, MemoryInjectionCoordinator, MemoryStore, detect_latest_skill_for_injection
 from ..paths import to_display_cwd
 from ..sessions import (
+    ContextBuilder,
     ModeId,
     ModeManager,
     ModeSpec,
@@ -37,9 +49,8 @@ from ..skills import SkillRegistry
 from ..tool_host import ToolRegistry
 from .chat_compaction import (
     CompactionTaskState,
+    _bind_event_handler,
     cancel_compaction_task,
-    maybe_run_auto_compaction,
-    rebuild_retry_history,
     run_forced_retry_compaction,
     run_manual_compaction,
 )
@@ -108,6 +119,135 @@ def _build_mode_tool_registry(
 
 
 _MODE_MAX_TURNS_DEFAULT = int(ModeSpec.__dataclass_fields__["max_turns"].default)
+
+
+@dataclass(slots=True)
+class _CompressLlmRequestHook:
+    compactor: Any
+    session_id: str
+    history_store: Any
+    context_builder: Any
+    current_branch_tip_ref: list[str | None]
+    current_turn_start_entry_id: str | None
+
+    async def prepare_llm_request(
+        self,
+        request: LlmRequestHookInput,
+    ) -> LlmRequestHookOutput | None:
+        branch_tip = _latest_branch_tip(self.history_store, self.current_branch_tip_ref[0])
+        self.current_branch_tip_ref[0] = branch_tip
+
+        archive_large_tool_results = getattr(self.compactor, "archive_large_tool_results", None)
+        if not callable(archive_large_tool_results):
+            return None
+        context_entries = self.context_builder.build_llm_context_entries(branch_tip=branch_tip)
+        current_turn_entries = _entries_since(context_entries, self.current_turn_start_entry_id)
+        if not current_turn_entries:
+            return None
+        try:
+            _bind_event_handler(self.compactor, request.context._event_handler)
+            result = archive_large_tool_results(
+                session_id=self.session_id,
+                branch_tip=branch_tip,
+                context_entries=current_turn_entries,
+                trigger="auto",
+            )
+        except CompactionSkipped:
+            return None
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception(
+                "LLM request hook failed for session %s",
+                self.session_id,
+            )
+            return None
+        if result is None:
+            return None
+        self.current_branch_tip_ref[0] = result.new_branch_tip
+        prepared_history = self.context_builder.build_llm_context(
+            branch_tip=result.new_branch_tip
+        )
+        system_messages = [
+            message for message in request.messages if message.get("role") == "system"
+        ]
+        return LlmRequestHookOutput(
+            messages=[
+                *copy_messages(system_messages),
+                *copy_messages(prepared_history),
+            ],
+        )
+
+
+def _latest_branch_tip(history_store: Any, branch_tip: str | None) -> str | None:
+    active_branch = getattr(history_store, "active_branch", None)
+    if isinstance(active_branch, str) and active_branch:
+        return active_branch
+    return branch_tip
+
+
+def _entries_since(
+    entries: list[dict[str, Any]],
+    start_entry_id: str | None,
+) -> list[dict[str, Any]]:
+    if start_entry_id is None:
+        return []
+    for index, entry in enumerate(entries):
+        if entry.get("id") == start_entry_id:
+            return entries[index:]
+    return []
+
+
+async def _compact_history_before_turn(
+    *,
+    compactor: Any,
+    session_id: str,
+    branch_tip: str | None,
+    history_store: Any,
+    context_builder: Any,
+    event_handler: EventHandler | None,
+) -> str | None:
+    messages = context_builder.build_llm_context(branch_tip=branch_tip)
+    history_entries = history_store.entries(branch_tip=branch_tip)
+    if not compactor.should_run(messages, history_entries=history_entries):
+        return None
+    try:
+        _bind_event_handler(compactor, event_handler)
+        result = await compactor.run(
+            session_id=session_id,
+            branch_tip=branch_tip,
+            cancel_event=asyncio.Event(),
+            trigger="auto",
+        )
+    except CompactionSkipped:
+        return None
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.exception(
+            "failed to compact history before chat turn for session %s",
+            session_id,
+        )
+        return None
+    return result.new_branch_tip
+
+
+def _replace_current_user_content(
+    messages: list[dict[str, Any]],
+    *,
+    runtime_user_message: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    if runtime_user_message is None:
+        return copy_messages(messages)
+    replaced = copy_messages(messages)
+    runtime_content = runtime_user_message.get("content")
+    for index in range(len(replaced) - 1, -1, -1):
+        message = replaced[index]
+        if message.get("role") == "user" and message.get("content") == runtime_content:
+            replaced[index] = dict(runtime_user_message)
+            return replaced
+    replaced.append(dict(runtime_user_message))
+    return replaced
 
 
 class ChatOrchestrator:
@@ -255,7 +395,7 @@ class ChatOrchestrator:
 
         handler = event_handler or self._event_handler
         history_store = self._session_manager.history_store(request.session_id)
-        context_builder = self._session_manager.context_builder(request.session_id)
+        context_builder = ContextBuilder(history_store)
         user_workspace = self._session_manager.user_workspace(request.session_id)
         template = TEMPLATES[TemplateId(str(session_info.template_id))]
         mode_manager: ModeManager = self._session_manager.mode_manager
@@ -274,24 +414,33 @@ class ChatOrchestrator:
         tool_specs = mode_registry.to_llm_schema()
         available_tools = mode_registry.list_tools()
 
-        llm_history = context_builder.build_llm_context(branch_tip=request.branch_tip)
+        current_branch_tip = (
+            request.branch_tip
+            if request.branch_tip is not None
+            else history_store.active_branch
+        )
+        llm_history = context_builder.build_llm_context(branch_tip=current_branch_tip)
         compactor = (
-            self._compactor_factory(request.session_id)
+            self._compactor_factory(
+                request.session_id,
+                history_store=history_store,
+                context_builder=context_builder,
+            )
             if self._compactor_factory is not None
             else None
         )
-        compacted_branch_tip = await maybe_run_auto_compaction(
-            compactor=compactor,
-            session_id=request.session_id,
-            branch_tip=request.branch_tip,
-            history_store=history_store,
-            context_builder=context_builder,
-            phase="entry",
-            event_handler=handler,
-        )
-        if compacted_branch_tip is not None:
-            request = replace(request, branch_tip=compacted_branch_tip)
-            llm_history = context_builder.build_llm_context(branch_tip=request.branch_tip)
+        if compactor is not None:
+            compacted_tip = await _compact_history_before_turn(
+                compactor=compactor,
+                session_id=request.session_id,
+                branch_tip=current_branch_tip,
+                history_store=history_store,
+                context_builder=context_builder,
+                event_handler=handler,
+            )
+            if compacted_tip is not None:
+                current_branch_tip = compacted_tip
+                llm_history = context_builder.build_llm_context(branch_tip=current_branch_tip)
 
         # Detect current skill from history for memory injection
         current_skill: str | None = None
@@ -354,20 +503,19 @@ class ChatOrchestrator:
                 ),
             }
             interaction_messages = [{"role": "user", "content": request.message}]
-        current_branch_tip = (
-            request.branch_tip
-            if request.branch_tip is not None
-            else history_store.active_branch
-        )
+        current_turn_start_entry_id: str | None = None
         if request.message is not None:
-            current_branch_tip = history_store.append(
+            stored_user_message = dict(runtime_user_message or {})
+            stored_user_message["_display_content"] = request.message
+            current_turn_start_entry_id = history_store.append(
                 {
                     "kind": "message",
                     "loop_name": "root",
-                    "message": {"role": "user", "content": request.message},
+                    "message": stored_user_message,
                 },
                 branch_tip=current_branch_tip,
             )
+            current_branch_tip = current_turn_start_entry_id
         # Persist memory injection for history rebuild (task 19)
         if memory_refs:
             current_branch_tip = history_store.append(
@@ -458,6 +606,24 @@ class ChatOrchestrator:
             return entry_id
 
         async def _call_agent_loop(history: list[dict[str, Any]]) -> Any:
+            llm_request_hooks: list[LlmRequestHook] = []
+            if compactor is not None:
+                llm_request_hooks.append(
+                    _CompressLlmRequestHook(
+                        compactor=compactor,
+                        session_id=request.session_id,
+                        history_store=history_store,
+                        context_builder=context_builder,
+                        current_branch_tip_ref=current_branch_tip_ref,
+                        current_turn_start_entry_id=current_turn_start_entry_id,
+                    )
+                )
+            hook_runner = (
+                HookRunner([], llm_request_hooks=llm_request_hooks)
+                if llm_request_hooks
+                else None
+            )
+
             return await agent_loop(
                 llm=self._llm,
                 llm_config=llm_config,
@@ -491,10 +657,12 @@ class ChatOrchestrator:
                 pause_on_tools=set(mode.pause_on_tools) or None,
                 max_turns=effective_max_turns,
                 tool_approval=self._tool_approval,
+                hook_runner=hook_runner,
                 event_handler=handler,
                 on_entry=_record_interaction_message,
                 plan_progress_tracker=plan_progress_tracker,
                 tracing_provider=self._tracing_provider,
+                suppress_llm_error=lambda exc: isinstance(exc, ContextLengthExceeded),
             )
 
         started = time.monotonic()
@@ -543,10 +711,14 @@ class ChatOrchestrator:
                 )
             except ContextLengthExceeded as exc:
                 try:
+                    retry_branch_tip_input = _latest_branch_tip(
+                        history_store,
+                        current_branch_tip_ref[0],
+                    )
                     retry_branch_tip = await run_forced_retry_compaction(
                         compactor=compactor,
                         session_id=request.session_id,
-                        branch_tip=current_branch_tip_ref[0],
+                        branch_tip=retry_branch_tip_input,
                         event_handler=handler,
                     )
                 except Exception:
@@ -558,16 +730,11 @@ class ChatOrchestrator:
                 if retry_branch_tip is None:
                     raise RuntimeError("当前对话超出模型上下文限制，请开启新会话") from exc
                 current_branch_tip_ref[0] = retry_branch_tip
-                llm_history = context_builder.build_llm_context(branch_tip=retry_branch_tip)
                 try:
-                    retry_history = (
-                        rebuild_retry_history(
-                            llm_history,
-                            original_user_message=request.message,
-                            runtime_user_message=runtime_user_message,
-                        )
-                        if runtime_user_message is not None
-                        else list(llm_history)
+                    retry_history = context_builder.build_llm_context(branch_tip=retry_branch_tip)
+                    retry_history = _replace_current_user_content(
+                        retry_history,
+                        runtime_user_message=runtime_user_message,
                     )
                     loop_result = await _call_agent_loop(retry_history)
                 except ContextLengthExceeded as retry_exc:
@@ -603,16 +770,6 @@ class ChatOrchestrator:
         finally:
             if tracker_registered and self._set_plan_tracker is not None:
                 self._set_plan_tracker(request.session_id, None)
-
-        await maybe_run_auto_compaction(
-            compactor=compactor,
-            session_id=request.session_id,
-            branch_tip=current_branch_tip_ref[0],
-            history_store=history_store,
-            context_builder=context_builder,
-            phase="exit",
-            event_handler=handler,
-        )
 
         duration_ms = int((time.monotonic() - started) * 1000)
         paused = loop_result.pause_tool is not None

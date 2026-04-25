@@ -10,11 +10,11 @@ from uuid import uuid4
 from blade_agent.core.events import emit
 
 from ..mode_helpers import is_planning_enter, is_planning_exit
-from .archive import Archiver
+from .archive import ARCHIVE_THRESHOLD_BYTES, Archiver
 from .cut_point import find_cut_point
 from .summarizer import Summarizer
 from .token_budget import rough_estimate, should_compact
-from .types import CompactionConfig, CompactionResult, CompactionSkipped
+from .types import ArchivedToolCall, CompactionConfig, CompactionResult, CompactionSkipped
 
 
 class Compactor:
@@ -71,12 +71,55 @@ class Compactor:
             branch_tip=branch_tip,
         )
         messages = _messages_from_entries(context_entries)
-        cut = find_cut_point(messages, self._config)
+        tokens_before = rough_estimate(messages, supports_vision=self._config.supports_vision)
+        compaction_id = uuid4().hex
+        inline_result = None
+        if tokens_before > self._config.trigger_threshold and (
+            _is_single_user_turn(messages) or _has_large_regular_tool_result(messages)
+        ):
+            inline_result = self._archiver.inline_archive_messages(messages, compaction_id)
+        if inline_result is not None and inline_result.archived_tool_calls:
+            tokens_after = rough_estimate(
+                inline_result.rewritten_messages,
+                supports_vision=self._config.supports_vision,
+            )
+            if tokens_after > self._config.trigger_threshold:
+                if inline_result.txn is not None and not inline_result.txn.committed:
+                    self._archiver.rollback(inline_result.txn)
+                inline_result = None
+            else:
+                return self._commit_inline_archive_result(
+                    session_id=session_id,
+                    branch_tip=branch_tip,
+                    compaction_id=compaction_id,
+                    inline_result=inline_result,
+                    tokens_before=tokens_before,
+                    tokens_after=tokens_after,
+                    trigger=trigger,
+                )
+
+        if inline_result is not None and inline_result.txn is not None and not inline_result.txn.committed:
+            self._archiver.rollback(inline_result.txn)
+
+        try:
+            cut = find_cut_point(messages, self._config)
+        except CompactionSkipped:
+            tokens_before = rough_estimate(messages, supports_vision=self._config.supports_vision)
+            if tokens_before <= self._config.trigger_threshold:
+                raise
+            summary_range = _summary_range_for_cut(context_entries, keep_from_index=len(context_entries))
+            return self._truncation_fallback(
+                session_id=session_id,
+                branch_tip=branch_tip,
+                compaction_id=compaction_id,
+                summary_range=summary_range,
+                tokens_before=tokens_before,
+                trigger=trigger,
+            )
         # 注意：tokens_before 使用 cut.tokens_before（rough_estimate）以保持与 tokens_after
         # 同尺度可比；estimate_tokens 基于 LLM 真实 usage 的基线估算更精确，但与 rough 不可直接相除
         tokens_before = cut.tokens_before
         summary_range = _summary_range_for_cut(context_entries, keep_from_index=cut.keep_from_index)
-        compaction_id = uuid4().hex
         txn = None
         emit(
             self._event_handler,
@@ -178,6 +221,44 @@ class Compactor:
             )
             raise
 
+    def archive_large_tool_results(
+        self,
+        *,
+        session_id: str,
+        branch_tip: str | None,
+        context_entries: list[dict[str, Any]],
+        trigger: Literal["auto", "manual", "forced_retry"],
+    ) -> CompactionResult | None:
+        if not self._config.enabled:
+            return None
+
+        messages = _messages_from_entries(context_entries)
+        if not _has_large_regular_tool_result(messages):
+            return None
+
+        tokens_before = rough_estimate(messages, supports_vision=self._config.supports_vision)
+        if tokens_before <= self._config.trigger_threshold:
+            return None
+
+        compaction_id = uuid4().hex
+        inline_result = self._archiver.inline_archive_messages(messages, compaction_id)
+        if not inline_result.archived_tool_calls:
+            return None
+
+        tokens_after = rough_estimate(
+            inline_result.rewritten_messages,
+            supports_vision=self._config.supports_vision,
+        )
+        return self._commit_inline_archive_result(
+            session_id=session_id,
+            branch_tip=branch_tip,
+            compaction_id=compaction_id,
+            inline_result=inline_result,
+            tokens_before=tokens_before,
+            tokens_after=tokens_after,
+            trigger=trigger,
+        )
+
     def _truncation_fallback(
         self,
         *,
@@ -253,6 +334,94 @@ class Compactor:
             tokens_after=tokens_after,
         )
 
+    def _commit_inline_archive_result(
+        self,
+        *,
+        session_id: str,
+        branch_tip: str | None,
+        compaction_id: str,
+        inline_result: Any,
+        tokens_before: int,
+        tokens_after: int,
+        trigger: str,
+    ) -> CompactionResult:
+        emit(
+            self._event_handler,
+            "compaction:start",
+            session_id=session_id,
+            compaction_id=compaction_id,
+            tokens_before=tokens_before,
+            trigger=trigger,
+        )
+        try:
+            new_branch_tip = self._append_tool_result_archive_entry(
+                branch_tip=branch_tip,
+                compaction_id=compaction_id,
+                archived_files=inline_result.archived_files,
+                archived_tool_calls=inline_result.archived_tool_calls,
+                tokens_before=tokens_before,
+                tokens_after=tokens_after,
+                trigger=trigger,
+            )
+            if inline_result.txn is not None:
+                self._archiver.commit(inline_result.txn)
+            self._reset_failure_count()
+            content = _inline_archive_summary(len(inline_result.archived_files))
+            emit(
+                self._event_handler,
+                "compaction:end",
+                session_id=session_id,
+                compaction_id=compaction_id,
+                tokens_before=tokens_before,
+                tokens_after=tokens_after,
+                saved_ratio=0.0 if tokens_before <= 0 else 1 - (tokens_after / tokens_before),
+                archived_count=len(inline_result.archived_files),
+                trigger=trigger,
+                content=content,
+            )
+            return CompactionResult(
+                compaction_id=compaction_id,
+                new_branch_tip=new_branch_tip,
+                summary_text=content,
+                archived_files=inline_result.archived_files,
+                tokens_before=tokens_before,
+                tokens_after=tokens_after,
+            )
+        except Exception:
+            if inline_result.txn is not None and not inline_result.txn.committed:
+                self._archiver.rollback(inline_result.txn)
+            raise
+
+    def _append_tool_result_archive_entry(
+        self,
+        *,
+        branch_tip: str | None,
+        compaction_id: str,
+        archived_files: list[Any],
+        archived_tool_calls: list[ArchivedToolCall],
+        tokens_before: int,
+        tokens_after: int,
+        trigger: str,
+    ) -> str:
+        return self._history_store.append(
+            {
+                "kind": "tool_result_archive",
+                "loop_name": "root",
+                "data": {
+                    "compaction_id": compaction_id,
+                    "archive_dir": f".agent/artifacts/{compaction_id}",
+                    "archived_files": [asdict(archived_file) for archived_file in archived_files],
+                    "archived_tool_calls": [asdict(item) for item in archived_tool_calls],
+                    "tokens_before": tokens_before,
+                    "tokens_after": tokens_after,
+                    "saved_ratio": 0.0 if tokens_before <= 0 else 1 - (tokens_after / tokens_before),
+                    "trigger": trigger,
+                    "strategy": "inline_archive",
+                },
+            },
+            branch_tip=branch_tip,
+        )
+
     def _load_state(self) -> dict[str, Any]:
         if not self._state_path.exists():
             return {"consecutive_failures": 0, "last_failure_at": None}
@@ -304,8 +473,68 @@ def _wrap_summary(summary: str) -> str:
     return f"<compaction-summary>\n{summary.strip()}\n</compaction-summary>"
 
 
+def _inline_archive_summary(archived_count: int) -> str:
+    return f"<compaction-summary>\n已归档 {archived_count} 个大型工具结果。\n</compaction-summary>"
+
+
+def _is_single_user_turn(messages: list[dict[str, Any]]) -> bool:
+    return sum(1 for message in messages if _is_real_user_message(message)) <= 1
+
+
+def _has_large_regular_tool_result(messages: list[dict[str, Any]]) -> bool:
+    tool_name_by_call_id = _tool_name_by_call_id(messages)
+    for message in messages:
+        if message.get("role") != "tool":
+            continue
+        call_id = message.get("tool_call_id")
+        tool_name = tool_name_by_call_id.get(call_id) if isinstance(call_id, str) else None
+        if tool_name == "RunSkillTool":
+            continue
+        payload = json.dumps(message.get("content"), ensure_ascii=False)
+        if len(payload.encode("utf-8")) > ARCHIVE_THRESHOLD_BYTES:
+            return True
+    return False
+
+
+def _tool_name_by_call_id(messages: list[dict[str, Any]]) -> dict[str, str]:
+    mapping: dict[str, str] = {}
+    for message in messages:
+        if message.get("role") != "assistant":
+            continue
+        tool_calls = message.get("tool_calls") or []
+        if not isinstance(tool_calls, list):
+            continue
+        for tool_call in tool_calls:
+            if not isinstance(tool_call, dict):
+                continue
+            call_id = tool_call.get("id")
+            function = tool_call.get("function")
+            if not isinstance(call_id, str) or not isinstance(function, dict):
+                continue
+            name = function.get("name")
+            if isinstance(name, str) and name:
+                mapping[call_id] = name
+    return mapping
+
+
+def _is_real_user_message(message: dict[str, Any]) -> bool:
+    if message.get("role") != "user":
+        return False
+    content = message.get("content")
+    if isinstance(content, str) and content.lstrip().startswith("<compaction-summary>"):
+        return False
+    return True
+
+
 def _with_serialize_indexes(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [{**message, "_serialize_index": index} for index, message in enumerate(messages)]
+    return [
+        {**_without_internal_fields(message), "_serialize_index": index}
+        for index, message in enumerate(messages)
+    ]
+
+
+def _without_internal_fields(message: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in message.items() if not key.startswith("_")}
 
 
 def _build_context_entries(
@@ -354,7 +583,11 @@ def _messages_from_entries(entries: list[dict[str, Any]]) -> list[dict[str, Any]
     for entry in entries:
         message = entry.get("message")
         if isinstance(message, dict):
-            result.append(dict(message))
+            copied = dict(message)
+            entry_id = entry.get("id")
+            if isinstance(entry_id, str):
+                copied["_entry_id"] = entry_id
+            result.append(copied)
     return result
 
 

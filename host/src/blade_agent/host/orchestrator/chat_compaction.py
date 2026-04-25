@@ -30,29 +30,6 @@ def compaction_disabled_response() -> dict[str, str]:
     return {"status": "disabled", "message": _DISABLED_MESSAGE}
 
 
-def rebuild_retry_history(
-    history: list[dict[str, Any]],
-    *,
-    original_user_message: Any,
-    runtime_user_message: dict[str, Any],
-) -> list[dict[str, Any]]:
-    if not history:
-        return [dict(runtime_user_message)]
-
-    rebuilt = [dict(message) for message in history]
-    last_message = rebuilt[-1]
-    if (
-        isinstance(last_message, dict)
-        and last_message.get("role") == "user"
-        and last_message.get("content") == original_user_message
-    ):
-        rebuilt[-1] = dict(runtime_user_message)
-        return rebuilt
-
-    rebuilt.append(dict(runtime_user_message))
-    return rebuilt
-
-
 def cancel_compaction_task(
     session_id: str,
     compaction_tasks: dict[str, CompactionTaskState],
@@ -102,40 +79,6 @@ async def run_manual_compaction(
     finally:
         if compaction_tasks.get(session_id) is state:
             compaction_tasks.pop(session_id, None)
-
-
-async def maybe_run_auto_compaction(
-    *,
-    compactor: Any | None,
-    session_id: str,
-    branch_tip: str | None,
-    history_store: Any,
-    context_builder: Any,
-    phase: str,
-    event_handler: Any = None,
-) -> str | None:
-    if compactor is None:
-        return None
-    _bind_event_handler(compactor, event_handler)
-    messages = context_builder.build_llm_context(branch_tip=branch_tip)
-    history_entries = history_store.entries(branch_tip=branch_tip)
-    if not compactor.should_run(messages, history_entries=history_entries):
-        return None
-    try:
-        result = await compactor.run(
-            session_id=session_id,
-            branch_tip=branch_tip,
-            cancel_event=asyncio.Event(),
-            trigger="auto",
-        )
-    except CompactionSkipped:
-        return None
-    except asyncio.CancelledError:
-        return None
-    except Exception:
-        logger.exception("auto compaction failed during %s for session %s", phase, session_id)
-        return None
-    return result.new_branch_tip
 
 
 async def run_forced_retry_compaction(

@@ -390,7 +390,7 @@ async def test_exit_auto_compaction_cancel_keeps_chat_result_and_skips_compactio
         session_manager=session_manager,
         tool_registry=_ToolRegistry(),
         prompt_builder=_PromptBuilder(),
-        compactor_factory=lambda session_id: compactor,
+        compactor_factory=lambda session_id, **_kwargs: compactor,
     )
 
     chat_task = asyncio.create_task(

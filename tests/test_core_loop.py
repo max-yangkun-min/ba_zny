@@ -4,13 +4,18 @@ from typing import Any
 
 import pytest
 
+from blade_agent.core.hooks import LlmRequestHookOutput, HookRunner
 from blade_agent.core.runtime.loop import (
     _build_max_turns_summary,
     _parse_arguments,
     _summarize_args,
     agent_loop,
 )
-from blade_agent.core.runtime.types import LLMRequestConfig, ToolCallContext, ToolResult
+from blade_agent.core.runtime.types import (
+    LLMRequestConfig,
+    ToolCallContext,
+    ToolResult,
+)
 
 from _core_loop_helpers import (
     _BackgroundFollowUpManager,
@@ -22,6 +27,26 @@ from _core_loop_helpers import (
     _context,
     _tool_call,
 )
+
+
+class _ContextPreparer:
+    def __init__(self, prepare):
+        self._prepare = prepare
+
+    async def prepare_llm_request(self, request):
+        return await self._prepare(request)
+
+
+class _PrepareLimitLLM(_FakeLLM):
+    def prepare_history(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        config: Any = None,
+    ) -> list[dict[str, Any]]:
+        if any("原始大上下文" in str(message.get("content", "")) for message in messages):
+            raise RuntimeError("context length exceeded before hook")
+        return super().prepare_history(messages, config=config)
 
 
 def test_parse_arguments_extracts_json_from_wrapped_text() -> None:
@@ -55,7 +80,7 @@ def test_summarize_args_handles_empty_non_dict_and_large_values() -> None:
     assert "|" not in summary
 
 
-def test_build_max_turns_summary_sanitizes_markdown_content() -> None:
+def test_build_max_turns_summary_cleans_markdown_content() -> None:
     summary = _build_max_turns_summary(
         [(1, "Write`Tool", "写入文件", "path=PLAN.yaml, content='bad' ¦ stuff")],
         3,
@@ -113,6 +138,90 @@ async def test_agent_loop_completes_after_tool_result() -> None:
     assert tool_start_event.payload["arguments"] == {"text": "hello"}
     assert tool_done_event.payload["is_error"] is False
     assert tool_done_event.payload["duration_ms"] >= 0
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_applies_llm_request_hook_after_tool_result() -> None:
+    recorder = _EventRecorder()
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_tool_call("Read", {"file_path": "paper.pdf"})],
+            },
+            {"role": "assistant", "content": "已完成综述"},
+        ]
+    )
+    caller = _ToolCaller(lambda *_args: ToolResult(output="PDF正文" * 2000))
+
+    async def prepare_llm_request(request):
+        if not any(item.get("role") == "tool" for item in request.messages):
+            return None
+        return LlmRequestHookOutput(
+            messages=[
+                request.messages[0],
+                {"role": "user", "content": "基于十篇文章写综述"},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [_tool_call("Read", {"file_path": "paper.pdf"})],
+                },
+                {
+                    "role": "tool",
+                    "tool_call_id": "tool-1",
+                    "content": "[已归档工具结果]\n工具: Read\n预览: PDF正文",
+                },
+            ],
+        )
+
+    result = await agent_loop(
+        llm=llm,
+        llm_config=LLMRequestConfig(model="test-model"),
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "基于十篇文章写综述"}],
+        tool_specs=[{"type": "function", "function": {"name": "Read"}}],
+        call_tool=caller,
+        resolve_tool_name=lambda name: name,
+        context=_context(recorder),
+        event_handler=recorder,
+        hook_runner=HookRunner([], llm_request_hooks=[_ContextPreparer(prepare_llm_request)]),
+    )
+
+    assert result.output == "已完成综述"
+    assert "[已归档工具结果]" in llm.complete_calls[1][-1]["content"]
+    assert "PDF正文PDF正文" not in llm.complete_calls[1][-1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_runs_llm_request_hook_before_prepare_history() -> None:
+    recorder = _EventRecorder()
+    llm = _PrepareLimitLLM([{"role": "assistant", "content": "已完成"}])
+
+    async def prepare_llm_request(request):
+        return LlmRequestHookOutput(
+            messages=[
+                request.messages[0],
+                {"role": "user", "content": "整理后的上下文"},
+            ],
+        )
+
+    result = await agent_loop(
+        llm=llm,
+        llm_config=LLMRequestConfig(model="test-model"),
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "原始大上下文"}],
+        tool_specs=[],
+        call_tool=_ToolCaller(lambda *_args: ToolResult(output="unused")),
+        resolve_tool_name=lambda name: name,
+        context=_context(recorder),
+        event_handler=recorder,
+        hook_runner=HookRunner([], llm_request_hooks=[_ContextPreparer(prepare_llm_request)]),
+    )
+
+    assert result.output == "已完成"
+    assert llm.prepare_calls[0][-1]["content"] == "整理后的上下文"
+    assert llm.complete_calls[0][-1]["content"] == "整理后的上下文"
 
 
 @pytest.mark.asyncio

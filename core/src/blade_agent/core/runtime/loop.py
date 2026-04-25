@@ -10,17 +10,61 @@ from dataclasses import replace
 from typing import Any, Callable
 
 from ..events import EventHandler, emit
-from ..hooks import HookContext, HookRunner
+from ..hooks import LlmRequestHookInput, HookContext, HookRunner, copy_messages
 from ..protocols.llm import LLMClient
 from ..protocols.tracing import TracingProvider
 from ..protocols.tool_host import ApprovalDecision, ToolApproval
 from ..tracing import extract_trace_context
-from .types import AgentLoopResult, Entry, LLMRequestConfig, ToolCallContext, ToolResult
+from .types import (
+    AgentLoopResult,
+    Entry,
+    LLMRequestConfig,
+    ToolCallContext,
+    ToolResult,
+)
 
 _BG_TASK_COMPLETION_WAIT_SECONDS = 5.0
 _MARKDOWN_CODE_BLOCK_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
 
 logger = logging.getLogger(__name__)
+
+
+def _safe_summary_text(value: Any, max_len: int = 80) -> str:
+    text = str(value).replace("\r\n", "\n").replace("\r", "\n")
+    text = " ".join(text.split()).translate(str.maketrans("`|<>*[]", "'¦＜＞＊［］"))
+    return text[: max_len - 3].rstrip() + "..." if len(text) > max_len else text
+
+
+def _summarize_args(args: Any) -> str:
+    if not args:
+        return ""
+    if not isinstance(args, dict):
+        return _safe_summary_text(args, 120)
+    parts = []
+    for key, value in args.items():
+        preview = (
+            f"<{type(value).__name__}:{len(value)}>"
+            if isinstance(value, (bytes, bytearray, list, tuple, set, dict))
+            else value
+        )
+        parts.append(f"{_safe_summary_text(key, 24)}={_safe_summary_text(preview, 40)}")
+    return _safe_summary_text(", ".join(parts), 120)
+
+
+def _build_max_turns_summary(
+    tool_call_log: list[tuple[int, str, str, str]], max_turns: int, last_output: str
+) -> str:
+    lines = [
+        f"⚠️ 因达到 {max_turns} 轮执行上限，智能体被中断。",
+        f"共记录 {len(tool_call_log)} 次工具调用。",
+    ]
+    if last_output.strip():
+        lines += ["最后输出预览:", f"  {_safe_summary_text(last_output, 500)}"]
+    lines.append("工具调用记录:")
+    for idx, name, desc, args_text in tool_call_log:
+        details = [_safe_summary_text(item, 80) for item in (desc, name, args_text) if item]
+        lines.append(f"{idx}. {' - '.join(details)}")
+    return "\n".join(lines)
 
 
 def _to_payload(value: Any) -> dict[str, Any]:
@@ -239,87 +283,6 @@ def _extract_message_text(content: Any) -> str:
     return ""
 
 
-def _sanitize_summary_text(text: str, *, max_len: int) -> str:
-    sanitized = text.replace("\r\n", "\n").replace("\r", "\n")
-    sanitized = re.sub(r"\s+", " ", sanitized).strip()
-    sanitized = sanitized.translate(
-        str.maketrans(
-            {
-                "`": "'",
-                "|": "¦",
-                "<": "＜",
-                ">": "＞",
-                "*": "＊",
-                "_": "＿",
-                "[": "［",
-                "]": "］",
-            }
-        )
-    )
-    if len(sanitized) > max_len:
-        return sanitized[: max_len - 3].rstrip() + "..."
-    return sanitized
-
-
-def _preview_summary_value(value: Any, *, max_len: int = 40, depth: int = 0) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, str):
-        return _sanitize_summary_text(value, max_len=max_len)
-    if isinstance(value, bool | int | float):
-        return str(value)
-    if isinstance(value, (bytes, bytearray)):
-        return f"<{type(value).__name__}:{len(value)} bytes>"
-    if isinstance(value, dict):
-        if not value:
-            return "{}"
-        if depth >= 1:
-            return "{...}"
-        parts: list[str] = []
-        for index, (key, item) in enumerate(value.items()):
-            if index >= 2:
-                parts.append("...")
-                break
-            key_text = _sanitize_summary_text(str(key), max_len=12)
-            value_text = _preview_summary_value(item, max_len=12, depth=depth + 1)
-            parts.append(f"{key_text}:{value_text}")
-        return _sanitize_summary_text("{" + ", ".join(parts) + "}", max_len=max_len)
-    if isinstance(value, (list, tuple, set)):
-        if not value:
-            return "[]"
-        if depth >= 1:
-            return "[...]"
-        parts: list[str] = []
-        iterator = iter(value)
-        for _ in range(2):
-            try:
-                item = next(iterator)
-            except StopIteration:
-                break
-            parts.append(_preview_summary_value(item, max_len=12, depth=depth + 1))
-        marker = object()
-        if next(iterator, marker) is not marker:
-            parts.append("...")
-        return _sanitize_summary_text("[" + ", ".join(parts) + "]", max_len=max_len)
-    return f"<{type(value).__name__}>"
-
-
-def _summarize_args(args: Any) -> str:
-    """截断工具参数生成摘要，避免序列化大文件内容。"""
-    if args in (None, ""):
-        return ""
-    if not isinstance(args, dict):
-        return _preview_summary_value(args, max_len=120)
-
-    parts = []
-    for key, value in args.items():
-        key_text = _sanitize_summary_text(str(key), max_len=24)
-        value_text = _preview_summary_value(value)
-        parts.append(f"{key_text}={value_text}")
-    result = ", ".join(parts)
-    return result[:117].rstrip() + "..." if len(result) > 120 else result
-
-
 def _schedule_plan_review_if_needed(
     *,
     plan_progress_tracker: Any | None,
@@ -334,30 +297,6 @@ def _schedule_plan_review_if_needed(
         loop_name=loop_name,
         trigger_tool="text_output",
     )
-
-
-def _build_max_turns_summary(
-    tool_call_log: list[tuple[int, str, str, str]], max_turns: int, last_output: str
-) -> str:
-    """max_turns 超限时生成工具调用摘要。"""
-    lines = [
-        f"⚠️ 因达到 {max_turns} 轮执行上限，智能体被中断。",
-        f"共记录 {len(tool_call_log)} 次工具调用。",
-    ]
-    if last_output.strip():
-        preview = _sanitize_summary_text(last_output, max_len=500)
-        lines.extend(["最后输出预览:", f"  {preview}"])
-    lines.append("工具调用记录:")
-    for idx, name, desc, args_text in tool_call_log:
-        safe_name = _sanitize_summary_text(name, max_len=80)
-        parts = []
-        if desc:
-            parts.append(_sanitize_summary_text(desc, max_len=60))
-        parts.append(safe_name)
-        if args_text:
-            parts.append(args_text)
-        lines.append(f"{idx}. {' - '.join(parts)}")
-    return "\n".join(lines)
 
 
 def _append_entry(
@@ -453,6 +392,7 @@ async def agent_loop(
     on_entry: Callable[[Entry], None] | None = None,
     plan_progress_tracker: Any | None = None,
     tracing_provider: TracingProvider | None = None,
+    suppress_llm_error: Callable[[Exception], bool] | None = None,
 ) -> AgentLoopResult:
     """Run the minimal LLM -> tool -> history loop with injected dependencies."""
 
@@ -546,6 +486,18 @@ async def agent_loop(
                     **_to_payload(tool_call),
                 )
 
+            if hook_runner is not None and hook_ctx is not None:
+                hook_ctx.history = conversation
+                llm_request_hook_output = await hook_runner.run_llm_request_hooks(
+                    LlmRequestHookInput(
+                        messages=copy_messages(conversation),
+                        turn_index=turns_used,
+                        context=hook_ctx,
+                    )
+                )
+                if llm_request_hook_output.changed:
+                    conversation = copy_messages(llm_request_hook_output.messages)
+                    hook_ctx.history = conversation
             prepared_history = llm.prepare_history(conversation, config=llm_config)
             try:
                 raw_response = await llm.complete(
@@ -557,13 +509,14 @@ async def agent_loop(
                     on_tool_call_created=_on_tool_call_created,
                 )
             except Exception as exc:
-                emit(
-                    handler,
-                    "llm:error",
-                    context.session_id,
-                    loop_name=context.loop_name,
-                    error=str(exc),
-                )
+                if suppress_llm_error is None or not suppress_llm_error(exc):
+                    emit(
+                        handler,
+                        "llm:error",
+                        context.session_id,
+                        loop_name=context.loop_name,
+                        error=str(exc),
+                    )
                 raise
             assistant_message = _normalize_message(raw_response)
             if current_turn_id is not None:

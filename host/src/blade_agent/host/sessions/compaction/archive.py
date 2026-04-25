@@ -6,9 +6,10 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from .types import ArchivedFile, ArchiveTransaction
+from .types import ArchivedFile, ArchivedToolCall, ArchiveTransaction, InlineArchiveResult
 
-ARCHIVE_THRESHOLD_BYTES = 2 * 1024
+ARCHIVE_THRESHOLD_BYTES = 10 * 1024
+ARCHIVE_PREVIEW_CHARS = 600
 
 
 class Archiver:
@@ -29,12 +30,22 @@ class Archiver:
     def session_dir(self) -> Path:
         return self._session_dir
 
-    def plan(self, messages: list[dict[str, Any]], compaction_id: str) -> list[ArchivedFile]:
+    def plan(
+        self,
+        messages: list[dict[str, Any]],
+        compaction_id: str,
+        *,
+        include_all_large_tools: bool = False,
+    ) -> list[ArchivedFile]:
         files: list[ArchivedFile] = []
         used_filenames: set[str] = set()
         tool_name_by_call_id = _build_tool_name_map(messages)
         for message in messages:
-            payload = _archive_payload(message, tool_name_by_call_id)
+            payload = _archive_payload(
+                message,
+                tool_name_by_call_id,
+                include_all_large_tools=include_all_large_tools,
+            )
             if payload is None:
                 continue
             call_id = _resolve_archived_call_id(message)
@@ -59,6 +70,8 @@ class Archiver:
         plan: list[ArchivedFile],
         messages: list[dict[str, Any]],
         compaction_id: str,
+        *,
+        include_all_large_tools: bool = False,
     ) -> ArchiveTransaction:
         temp_dir = self._archive_root / f".tmp-{compaction_id}"
         final_dir = self._archive_root / compaction_id
@@ -67,7 +80,14 @@ class Archiver:
             shutil.rmtree(temp_dir)
         temp_dir.mkdir(parents=True, exist_ok=True)
         try:
-            for archived_file, message in zip(plan, _iter_archived_messages(messages), strict=False):
+            for archived_file, message in zip(
+                plan,
+                _iter_archived_messages(
+                    messages,
+                    include_all_large_tools=include_all_large_tools,
+                ),
+                strict=False,
+            ):
                 path = temp_dir / archived_file.filename
                 path.write_text(
                     json.dumps(
@@ -87,6 +107,68 @@ class Archiver:
             self.rollback(txn)
             raise
         return txn
+
+    def inline_archive_messages(
+        self,
+        messages: list[dict[str, Any]],
+        compaction_id: str,
+    ) -> InlineArchiveResult:
+        archived_files = self.plan(messages, compaction_id, include_all_large_tools=True)
+        if not archived_files:
+            return InlineArchiveResult(
+                rewritten_messages=[dict(message) for message in messages],
+                archived_files=[],
+                archived_tool_calls=[],
+                txn=None,
+            )
+        txn = self.write(
+            archived_files,
+            messages,
+            compaction_id,
+            include_all_large_tools=True,
+        )
+        rewritten_messages, archived_tool_calls = self.rewrite_messages_for_archive(
+            messages,
+            archived_files,
+        )
+        return InlineArchiveResult(
+            rewritten_messages=rewritten_messages,
+            archived_files=archived_files,
+            archived_tool_calls=archived_tool_calls,
+            txn=txn,
+        )
+
+    def rewrite_messages_for_archive(
+        self,
+        messages: list[dict[str, Any]],
+        archived_files: list[ArchivedFile],
+    ) -> tuple[list[dict[str, Any]], list[ArchivedToolCall]]:
+        archived_map = _build_archived_map(messages, archived_files)
+        source_file_map = _build_source_file_map(messages)
+        rewritten: list[dict[str, Any]] = []
+        archived_tool_calls: list[ArchivedToolCall] = []
+        for index, message in enumerate(messages):
+            archived_file = archived_map.get(index)
+            if archived_file is None:
+                rewritten.append(dict(message))
+                continue
+            tool_call_id = _resolve_archived_call_id(message)
+            replacement_content = _build_archive_reference_text(
+                archived_file,
+                message.get("content"),
+                original_file_path=source_file_map.get(tool_call_id),
+            )
+            rewritten.append({**message, "content": replacement_content})
+            archived_tool_calls.append(
+                ArchivedToolCall(
+                    tool_call_id=tool_call_id,
+                    tool_name=archived_file.tool_name,
+                    archive_path=archived_file.relative_path,
+                    replacement_content=replacement_content,
+                    entry_id=_resolve_message_entry_id(message),
+                )
+            )
+        return rewritten, archived_tool_calls
 
     def commit(self, txn: ArchiveTransaction) -> None:
         if txn.committed:
@@ -110,21 +192,32 @@ class Archiver:
         )
 
 
-def _iter_archived_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _iter_archived_messages(
+    messages: list[dict[str, Any]],
+    *,
+    include_all_large_tools: bool = False,
+) -> list[dict[str, Any]]:
     tool_name_by_call_id = _build_tool_name_map(messages)
     return [
         message
         for message in messages
-        if _archive_payload(message, tool_name_by_call_id) is not None
+        if _archive_payload(
+            message,
+            tool_name_by_call_id,
+            include_all_large_tools=include_all_large_tools,
+        )
+        is not None
     ]
 
 
 def _archive_payload(
     message: dict[str, Any],
     tool_name_by_call_id: dict[str, str] | None = None,
+    *,
+    include_all_large_tools: bool = False,
 ) -> str | None:
     """
-    仅归档 RunSkillTool 的大型结果（> 2KB）。RunSkillTool 返回的是 skill 工具链的业务执行
+    仅归档 RunSkillTool 的大型结果（> 10KB）。RunSkillTool 返回的是 skill 工具链的业务执行
     结果（高价值、无法再次复现），值得持久化。其他工具（Read / Bash / GetSkillContent 等）
     要么可重试（再读一次文件），要么是静态内容（skill 定义），不归档。
     """
@@ -133,12 +226,59 @@ def _archive_payload(
     if tool_name_by_call_id is not None:
         call_id = message.get("tool_call_id")
         outer = tool_name_by_call_id.get(call_id) if isinstance(call_id, str) else None
-        if outer != "RunSkillTool":
+        if outer != "RunSkillTool" and not include_all_large_tools:
             return None
     payload = json.dumps(message.get("content"), ensure_ascii=False)
     if len(payload.encode("utf-8")) <= ARCHIVE_THRESHOLD_BYTES:
         return None
     return payload
+
+
+def _build_archived_map(
+    messages: list[dict[str, Any]],
+    archived_files: list[ArchivedFile],
+) -> dict[int, ArchivedFile]:
+    tool_name_by_call_id = _build_tool_name_map(messages)
+    archived_map: dict[int, ArchivedFile] = {}
+    archived_iter = iter(archived_files)
+    for index, message in enumerate(messages):
+        if (
+            _archive_payload(
+                message,
+                tool_name_by_call_id,
+                include_all_large_tools=True,
+            )
+            is None
+        ):
+            continue
+        archived_file = next(archived_iter, None)
+        if archived_file is not None:
+            archived_map[index] = archived_file
+    return archived_map
+
+
+def _build_source_file_map(messages: list[dict[str, Any]]) -> dict[str, str]:
+    mapping: dict[str, str] = {}
+    for message in messages:
+        if message.get("role") != "assistant":
+            continue
+        tool_calls = message.get("tool_calls") or []
+        if not isinstance(tool_calls, list):
+            continue
+        for call in tool_calls:
+            if not isinstance(call, dict):
+                continue
+            call_id = call.get("id")
+            function = call.get("function")
+            if not isinstance(call_id, str) or not isinstance(function, dict):
+                continue
+            parsed = _parse_tool_arguments(function.get("arguments"))
+            for key in ("file_path", "path"):
+                path = parsed.get(key)
+                if isinstance(path, str) and path:
+                    mapping[call_id] = path
+                    break
+    return mapping
 
 
 def _build_tool_name_map(messages: list[dict[str, Any]]) -> dict[str, str]:
@@ -214,6 +354,11 @@ def _resolve_archived_call_id(message: dict[str, Any]) -> str:
     return "tool-call"
 
 
+def _resolve_message_entry_id(message: dict[str, Any]) -> str | None:
+    entry_id = message.get("_entry_id")
+    return entry_id if isinstance(entry_id, str) and entry_id else None
+
+
 def _sanitize_tool_name(tool_name: str) -> str:
     cleaned = "".join(char if char.isalnum() or char in {"-", "_"} else "-" for char in tool_name)
     return cleaned.strip("-_") or "tool"
@@ -240,3 +385,48 @@ def _build_archive_filename(
         suffix += 1
     used_filenames.add(filename)
     return filename
+
+
+def _content_preview(content: Any, *, max_chars: int = ARCHIVE_PREVIEW_CHARS) -> str:
+    if isinstance(content, str):
+        text = content
+    else:
+        text = json.dumps(content, ensure_ascii=False, indent=2)
+    text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if len(text) <= max_chars:
+        return text
+    return f"{text[:max_chars].rstrip()}..."
+
+
+def _build_archive_reference_text(
+    archived_file: ArchivedFile,
+    content: Any,
+    *,
+    original_file_path: str | None = None,
+) -> str:
+    source_line = (
+        f"原始文件: {original_file_path}\n"
+        if isinstance(original_file_path, str) and original_file_path
+        else ""
+    )
+    return (
+        "[已归档工具结果]\n"
+        f"工具: {archived_file.tool_name}\n"
+        f"{source_line}"
+        f"预览: {_content_preview(content)}\n"
+        "说明: 这是压缩后的工具结果。优先基于预览继续工作；如需更多细节，"
+        "请读取原始业务文件，不要读取归档路径。"
+    )
+
+
+def _parse_tool_arguments(arguments: Any) -> dict[str, Any]:
+    if isinstance(arguments, dict):
+        return arguments
+    if isinstance(arguments, str):
+        try:
+            parsed = json.loads(arguments)
+        except (TypeError, ValueError):
+            return {}
+        if isinstance(parsed, dict):
+            return parsed
+    return {}

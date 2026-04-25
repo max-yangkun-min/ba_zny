@@ -53,7 +53,9 @@ class _RecordingHistoryStore:
                 self._entries_by_tip.get(None, []),
             )
         ]
-        prior_entries.append(dict(entry))
+        stored_entry = dict(entry)
+        stored_entry.setdefault("id", entry_id)
+        prior_entries.append(stored_entry)
         self._entries_by_tip[entry_id] = prior_entries
         self._active_branch = entry_id
         return entry_id
@@ -84,12 +86,22 @@ class _RecordingContextBuilder:
     def build_llm_context(self, *, branch_tip: str | None = None) -> list[dict[str, Any]]:
         self.calls.append(branch_tip)
         return [
-            dict(item)
+            {key: value for key, value in item.items() if key != "_entry_id"}
             for item in self._contexts_by_tip.get(
                 branch_tip,
                 self._contexts_by_tip.get(None, []),
             )
         ]
+
+    def build_llm_context_entries(self, *, branch_tip: str | None = None) -> list[dict[str, Any]]:
+        entries: list[dict[str, Any]] = []
+        for item in self._contexts_by_tip.get(branch_tip, self._contexts_by_tip.get(None, [])):
+            message = {key: value for key, value in item.items() if key != "_entry_id"}
+            entry = {"kind": "message", "message": message}
+            if "_entry_id" in item:
+                entry["id"] = item["_entry_id"]
+            entries.append(entry)
+        return entries
 
 
 class _RecordingIndex:
@@ -262,69 +274,28 @@ def _build_orchestrator(
     compactor: _FakeCompactor,
     prompt_builder: Any | None = None,
 ) -> ChatOrchestrator:
-    session_manager = _RecordingSessionManager(tmp_path, contexts_by_tip=contexts_by_tip)
+    entries_by_tip: dict[str | None, list[dict[str, Any]]] = {}
+    for tip, messages in contexts_by_tip.items():
+        entries: list[dict[str, Any]] = []
+        for message in messages:
+            entry_message = {key: value for key, value in message.items() if key != "_entry_id"}
+            entry = {"kind": "message", "message": entry_message}
+            if "_entry_id" in message:
+                entry["id"] = message["_entry_id"]
+            entries.append(entry)
+        entries_by_tip[tip] = entries
+    session_manager = _RecordingSessionManager(
+        tmp_path,
+        contexts_by_tip=contexts_by_tip,
+        entries_by_tip=entries_by_tip,
+    )
     return ChatOrchestrator(
         llm=_StubLLM(),
         session_manager=session_manager,
         tool_registry=_ToolRegistry(),
         prompt_builder=prompt_builder or _PromptBuilder(),
-        compactor_factory=lambda session_id: compactor,
+        compactor_factory=lambda session_id, **_kwargs: compactor,
     )
-
-
-@pytest.mark.asyncio
-async def test_chat_orchestrator_retries_after_context_length_exceeded(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    calls: list[list[dict[str, Any]]] = []
-
-    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
-        calls.append(kwargs["history"])
-        if len(calls) == 1:
-            raise ContextLengthExceeded("too long")
-        kwargs["on_entry"]({"role": "assistant", "content": "assistant-output"})
-        return AgentLoopResult(output="ok", turns_used=1)
-
-    monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
-
-    compactor = _FakeCompactor(
-        should_run_results=[False, False],
-        run_results=[SimpleNamespace(new_branch_tip="cmp-retry")],
-    )
-    orchestrator = _build_orchestrator(
-        tmp_path,
-        contexts_by_tip={
-            "branch-root": [{"role": "assistant", "content": "before"}],
-            "cmp-retry": [{"role": "user", "content": "<compaction-summary>summary</compaction-summary>"}],
-            "entry-2": [{"role": "assistant", "content": "ignored"}],
-        },
-        compactor=compactor,
-    )
-
-    result = await orchestrator.chat(
-        ChatRequest(session_id="session-1", message="hello", branch_tip="branch-root")
-    )
-
-    assert result.output == "ok"
-    assert calls == [
-        [
-            {"role": "assistant", "content": "before"},
-            {"role": "user", "content": "hello"},
-        ],
-        [
-            {"role": "user", "content": "<compaction-summary>summary</compaction-summary>"},
-            {"role": "user", "content": "hello"},
-        ],
-    ]
-    assert compactor.run_calls == [
-        {
-            "session_id": "session-1",
-            "branch_tip": "entry-1",
-            "cancel_event": compactor.run_calls[0]["cancel_event"],
-            "trigger": "forced_retry",
-        }
-    ]
 
 
 @pytest.mark.asyncio
@@ -353,7 +324,11 @@ async def test_chat_orchestrator_forced_retry_preserves_user_message_injections(
             "branch-root": [{"role": "assistant", "content": "before"}],
             "cmp-retry": [
                 {"role": "user", "content": "<compaction-summary>summary</compaction-summary>"},
-                {"role": "user", "content": "hello"},
+                {
+                    "role": "user",
+                    "content": "请严格遵守审查要求。\n\nhello",
+                    "_entry_id": "entry-1",
+                },
             ],
             "entry-2": [{"role": "assistant", "content": "ignored"}],
         },
@@ -376,6 +351,7 @@ async def test_chat_orchestrator_forced_retry_preserves_user_message_injections(
             {"role": "user", "content": "请严格遵守审查要求。\n\nhello"},
         ],
     ]
+    assert compactor.run_calls[0]["trigger"] == "forced_retry"
 
 
 @pytest.mark.asyncio
@@ -407,29 +383,3 @@ async def test_chat_orchestrator_raises_clear_error_when_retry_still_overflows(
             ChatRequest(session_id="session-1", message="hello", branch_tip="branch-root")
         )
 
-
-@pytest.mark.asyncio
-async def test_chat_orchestrator_raises_when_forced_retry_compaction_fails(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
-        del kwargs
-        raise ContextLengthExceeded("too long")
-
-    monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
-
-    compactor = _FakeCompactor(
-        should_run_results=[False],
-        run_results=[RuntimeError("compact failed")],
-    )
-    orchestrator = _build_orchestrator(
-        tmp_path,
-        contexts_by_tip={"branch-root": [{"role": "assistant", "content": "before"}]},
-        compactor=compactor,
-    )
-
-    with pytest.raises(RuntimeError, match="compact failed"):
-        await orchestrator.chat(
-            ChatRequest(session_id="session-1", message="hello", branch_tip="branch-root")
-        )

@@ -12,6 +12,7 @@ from .mode_helpers import is_planning_enter, is_planning_exit
 LLM_CONTEXT_KINDS = frozenset(
     {"message", "planning_summary", "compaction", "ask_user_answer", "tool_result"}
 )
+TOOL_RESULT_ARCHIVE_KIND = "tool_result_archive"
 
 # Prefix injected into content of deprecated entries (R5.9). Kept as a Chinese
 # tag so the LLM gets an unambiguous cue that these messages should be ignored
@@ -70,7 +71,8 @@ class ContextBuilder:
             return []
 
         intermediate = self._apply_planning_folding(entries)
-        return self._apply_compaction_folding(intermediate)
+        archived = self._apply_tool_result_archives(intermediate)
+        return self._apply_compaction_folding(archived)
 
     def build_child_llm_context(
         self,
@@ -85,14 +87,20 @@ class ContextBuilder:
             if callable(all_entries)
             else self._store.entries()
         )
+        archive_entries = [
+            entry
+            for entry in raw_entries
+            if str(entry.get("kind") or "message") == TOOL_RESULT_ARCHIVE_KIND
+        ]
         child_entries = [
             entry
             for entry in raw_entries
             if str(entry.get("loop_name") or "root") == child_loop_name
-            and str(entry.get("kind") or "message") in LLM_CONTEXT_KINDS
+            and str(entry.get("kind") or "message")
+            in LLM_CONTEXT_KINDS
         ]
         child_messages = self._entries_to_messages(
-            child_entries,
+            self._apply_tool_result_archives([*child_entries, *archive_entries]),
             include_non_root_synthetic=True,
         )
         return [
@@ -140,11 +148,116 @@ class ContextBuilder:
             if is_planning_exit(entry):
                 in_compressed = False
                 continue
+            if kind == TOOL_RESULT_ARCHIVE_KIND:
+                result.append(entry)
+                continue
             if in_compressed and kind == "message":
                 continue
             if kind in LLM_CONTEXT_KINDS:
                 result.append(entry)
         return result
+
+    @staticmethod
+    def _apply_tool_result_archives(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        archived_by_entry_id, archived_by_tool_call_id = (
+            ContextBuilder._collect_archived_tool_results(entries)
+        )
+        if not archived_by_entry_id and not archived_by_tool_call_id:
+            return [
+                entry
+                for entry in entries
+                if str(entry.get("kind") or "message") != TOOL_RESULT_ARCHIVE_KIND
+            ]
+
+        result: list[dict[str, Any]] = []
+        for entry in entries:
+            kind = str(entry.get("kind") or "message")
+            if kind == TOOL_RESULT_ARCHIVE_KIND:
+                continue
+            message = entry.get("message")
+            if isinstance(message, dict) and message.get("role") == "tool":
+                entry_id = entry.get("id")
+                if isinstance(entry_id, str) and entry_id in archived_by_entry_id:
+                    result.append(
+                        {
+                            **entry,
+                            "message": {
+                                **message,
+                                "content": archived_by_entry_id[entry_id],
+                            },
+                        }
+                    )
+                    continue
+                tool_call_id = message.get("tool_call_id")
+                if isinstance(tool_call_id, str) and tool_call_id in archived_by_tool_call_id:
+                    result.append(
+                        {
+                            **entry,
+                            "message": {
+                                **message,
+                                "content": archived_by_tool_call_id[tool_call_id],
+                            },
+                        }
+                    )
+                    continue
+            if kind == "tool_result":
+                payload = entry.get("data")
+                if isinstance(payload, dict):
+                    entry_id = entry.get("id")
+                    if isinstance(entry_id, str) and entry_id in archived_by_entry_id:
+                        result.append(
+                            {
+                                **entry,
+                                "data": {
+                                    **payload,
+                                    "content": archived_by_entry_id[entry_id],
+                                },
+                            }
+                        )
+                        continue
+                    tool_call_id = payload.get("tool_call_id")
+                    if isinstance(tool_call_id, str) and tool_call_id in archived_by_tool_call_id:
+                        result.append(
+                            {
+                                **entry,
+                                "data": {
+                                    **payload,
+                                    "content": archived_by_tool_call_id[tool_call_id],
+                                },
+                            }
+                        )
+                        continue
+            result.append(entry)
+        return result
+
+    @staticmethod
+    def _collect_archived_tool_results(
+        entries: list[dict[str, Any]],
+    ) -> tuple[dict[str, str], dict[str, str]]:
+        archived_by_entry_id: dict[str, str] = {}
+        archived_by_tool_call_id: dict[str, str] = {}
+        for entry in entries:
+            if str(entry.get("kind") or "message") != TOOL_RESULT_ARCHIVE_KIND:
+                continue
+            data = entry.get("data")
+            if not isinstance(data, dict):
+                continue
+            archived_tool_calls = data.get("archived_tool_calls")
+            if not isinstance(archived_tool_calls, list):
+                continue
+            for item in archived_tool_calls:
+                if not isinstance(item, dict):
+                    continue
+                entry_id = item.get("entry_id")
+                tool_call_id = item.get("tool_call_id")
+                replacement_content = item.get("replacement_content")
+                if not isinstance(replacement_content, str):
+                    continue
+                if isinstance(entry_id, str) and entry_id:
+                    archived_by_entry_id[entry_id] = replacement_content
+                elif isinstance(tool_call_id, str) and tool_call_id:
+                    archived_by_tool_call_id[tool_call_id] = replacement_content
+        return archived_by_entry_id, archived_by_tool_call_id
 
     @staticmethod
     def _apply_compaction_folding(
@@ -228,6 +341,7 @@ class ContextBuilder:
             message = entry.get("message")
             if isinstance(message, dict):
                 copied = dict(message)
+                copied.pop("_display_content", None)
                 entry_id = entry.get("id")
                 if isinstance(entry_id, str) and entry_id in deprecated_ids:
                     copied["content"] = cls._prefix_deprecated(copied.get("content"))

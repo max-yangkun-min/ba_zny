@@ -365,6 +365,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             pending_memory: dict[str, Any] | None = None
             nonlocal message
             whatif_tx = None
+            engine_chat_started = False
             try:
                 scenario_workspace = engine.get_session_sandbox(session_id)
                 try:
@@ -432,6 +433,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                     event_handler=bridge,
                     registry_token=socket_session.get("registry_token") if socket_session else None,
                 )
+                engine_chat_started = True
                 pending_title = engine.take_pending_session_title(session_id)
                 pending_memory = engine.take_pending_memory_extraction(session_id)
             except LegacySessionLayoutError:
@@ -472,6 +474,8 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                     else:
                         if rolled_back:
                             await _emit_workspace_files_changed()
+                if engine_chat_started:
+                    return
                 await sio.emit(
                     "system:error",
                     {"message": str(e), "session_id": session_id},

@@ -239,6 +239,30 @@ def build_turns_from_history(
             )
             continue
 
+        if kind == "tool_result_archive":
+            data = entry.get("data") if isinstance(entry.get("data"), dict) else {}
+            compaction_id = str(
+                data.get("compaction_id") or entry.get("id") or builder._next_turn_id("compaction")
+            )
+            archived_files = data.get("archived_files")
+            archived_count = len(archived_files) if isinstance(archived_files, list) else 0
+            projections.append(
+                _build_compaction_turn(
+                    sequence=len(projections) + 1,
+                    compaction_id=compaction_id,
+                    loop_id=str(entry.get("loop_name") or "root"),
+                    status="completed",
+                    timestamp=None,
+                    content=f"<compaction-summary>\n已归档 {archived_count} 个大型工具结果。\n</compaction-summary>",
+                    archived_files=archived_files,
+                    tokens_before=data.get("tokens_before"),
+                    tokens_after=data.get("tokens_after"),
+                    saved_ratio=data.get("saved_ratio"),
+                    trigger=data.get("trigger"),
+                )
+            )
+            continue
+
         message = entry.get("message")
         if not isinstance(message, dict):
             continue
@@ -261,6 +285,7 @@ def build_turns_from_history(
         if role == "user":
             last_assistant_by_loop.pop(loop_id, None)
             pending_memory_inject.pop(loop_id, None)
+            display_content = message.get("_display_content", message.get("content", ""))
             projections.append(
                 TurnProjection(
                     id=entry_id,
@@ -269,7 +294,7 @@ def build_turns_from_history(
                     loop_id=loop_id,
                     role="user",
                     status="completed",
-                    blocks=[ContentBlock(type="text", content=message.get("content", ""))],
+                    blocks=[ContentBlock(type="text", content=display_content)],
                     tool_calls=[],
                     model=None,
                     usage=None,
