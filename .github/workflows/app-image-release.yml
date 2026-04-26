@@ -21,6 +21,9 @@ env:
 jobs:
   prepare:
     runs-on: ubuntu-latest
+    # 仅 v*.*.* 形式的 release(blade-agent 主镜像)走这个 workflow,
+    # 避免 sandbox-v*.*.* 等其它 release 误触把 sandbox tag 当主镜像 tag 推上去
+    if: startsWith(github.event.release.tag_name, 'v')
     outputs:
       aliyun_image: ${{ steps.meta.outputs.aliyun_image }}
       release_tag: ${{ steps.meta.outputs.release_tag }}
