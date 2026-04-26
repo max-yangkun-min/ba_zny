@@ -1,0 +1,72 @@
+# Web 服务 / API 框架 / DB 客户端 / 任务队列 / HTTP 客户端
+# 用户写后端服务时常用的一套
+
+# ---- HTTP 客户端 ----
+httpx
+requests
+aiohttp
+urllib3
+
+# ---- Web 框架 ----
+fastapi
+flask
+django
+djangorestframework
+starlette
+uvicorn[standard]
+gunicorn
+tornado
+
+# ---- WebSocket ----
+websockets
+python-socketio
+
+# ---- 数据校验 / 序列化 ----
+pydantic
+pydantic-settings
+marshmallow
+attrs
+cattrs
+orjson
+ujson
+msgpack
+
+# ---- 表单 / 文件上传 ----
+python-multipart
+
+# ---- 数据库 ORM / 客户端 ----
+sqlalchemy
+alembic
+sqlmodel
+psycopg2-binary
+asyncpg
+pymysql
+aiomysql
+aiosqlite
+redis
+pymongo
+motor
+elasticsearch
+
+# ---- 任务队列 / 调度 ----
+celery
+apscheduler
+rq
+
+# ---- 配置 / 环境 ----
+python-dotenv
+pyyaml
+toml
+tomli
+tomli-w
+
+# ---- 日期时间 ----
+python-dateutil
+pytz
+pendulum
+
+# ---- 工具 / 重试 / CLI ----
+tenacity
+click
+typer
+regex

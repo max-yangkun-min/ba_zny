@@ -74,6 +74,11 @@ services:
     working_dir: /vibe_coding_workspace
     ports:
       - "{test_port}:5173"
+    extra_hosts:
+      # Linux 原生 docker 上 host.docker.internal 不会自动可用,
+      # 这一条让 sandbox 内能访问宿主机服务(LLM gateway / blade-agent /
+      # skill-registry 等)。Docker Desktop (mac/win) 默认就有,加这条无副作用。
+      - "host.docker.internal:host-gateway"
     command: >
       {debug_command}
 {environment}"""
@@ -88,6 +93,8 @@ services:
     working_dir: /vibe_coding_workspace
     ports:
       - "{deploy_port}:5173"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     command: >
       {deploy_command}
 {environment}"""
