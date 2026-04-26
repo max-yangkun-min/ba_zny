@@ -62,8 +62,10 @@ class ProjectionBuilder:
     def __init__(
         self,
         display_name_resolver: Callable[[str], str] | None = None,
+        *,
+        sequence_provider: Callable[[], int] | None = None,
     ) -> None:
-        self._sequence = 0
+        self._sequence_provider = sequence_provider or self._local_sequence_provider()
         self._active_turns: dict[str, _TurnState] = {}
         self._last_turn_ids: dict[str, str] = {}
         self._latest_turns: dict[str, TurnProjection] = {}
@@ -658,6 +660,7 @@ class ProjectionBuilder:
     ) -> TurnProjection:
         return _history_marker_helper(
             turn_id=turn_id,
+            sequence=self._next_sequence(),
             loop_id=loop_id,
             block_type=block_type,
             content=content,
@@ -794,8 +797,7 @@ class ProjectionBuilder:
         return projection
 
     def _next_sequence(self) -> int:
-        self._sequence += 1
-        return self._sequence
+        return self._sequence_provider()
 
     def _display_name(self, tool_name: str) -> str:
         return self._display_name_resolver(tool_name) if tool_name else tool_name
@@ -803,6 +805,17 @@ class ProjectionBuilder:
     def _next_turn_id(self, prefix: str) -> str:
         self._synthetic_counter += 1
         return f"{prefix}:{self._synthetic_counter}:{uuid4().hex}"
+
+    @staticmethod
+    def _local_sequence_provider() -> Callable[[], int]:
+        sequence = 0
+
+        def _next() -> int:
+            nonlocal sequence
+            sequence += 1
+            return sequence
+
+        return _next
 
     @staticmethod
     def _tool_name_from_payload(payload: dict[str, Any]) -> str:

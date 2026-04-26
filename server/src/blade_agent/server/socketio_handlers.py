@@ -331,8 +331,17 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                     "carry_parts": carry_parts,
                 }
 
-        projection_builder = ProjectionBuilder(engine.display_name_for_tool)
-        viewer_projection_builder = ProjectionBuilder(engine.display_name_for_tool)
+        def sequence_provider() -> int:
+            return engine.session_manager.next_sequence(session_id)
+
+        projection_builder = ProjectionBuilder(
+            engine.display_name_for_tool,
+            sequence_provider=sequence_provider,
+        )
+        viewer_projection_builder = ProjectionBuilder(
+            engine.display_name_for_tool,
+            sequence_provider=sequence_provider,
+        )
         session_manager = getattr(engine, "session_manager", None)
         history_store_factory = getattr(session_manager, "history_store", None)
         if callable(history_store_factory):
@@ -526,8 +535,18 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             await sio.emit("system:error", {"message": "Access denied for session"}, to=sid)
             return {"status": "error", "message": "Access denied for session"}
         engine = get_engine()
-        projection_builder = ProjectionBuilder(engine.display_name_for_tool)
-        viewer_projection_builder = ProjectionBuilder(engine.display_name_for_tool)
+
+        def sequence_provider() -> int:
+            return engine.session_manager.next_sequence(session_id)
+
+        projection_builder = ProjectionBuilder(
+            engine.display_name_for_tool,
+            sequence_provider=sequence_provider,
+        )
+        viewer_projection_builder = ProjectionBuilder(
+            engine.display_name_for_tool,
+            sequence_provider=sequence_provider,
+        )
         session_manager = getattr(engine, "session_manager", None)
         history_store_factory = getattr(session_manager, "history_store", None)
         if callable(history_store_factory):

@@ -339,8 +339,6 @@ def _assert_monotonic_sequences(payloads: list[dict[str, Any]]) -> None:
     last_sequence = 0
     for payload in payloads:
         sequence = int(payload["sequence"])
-        if sequence == 1:
-            last_sequence = 0
         assert sequence > last_sequence
         assert payload.get("turn_id")
         last_sequence = sequence
@@ -473,6 +471,9 @@ async def test_server_rest_socket_projection_e2e(tmp_path: Path) -> None:
             assert resume_chat_end["status"] == "completed"
 
             _assert_monotonic_sequences(collector.stream)
+            assert hello_end["sequence"] < bash_end["sequence"] < read_end["sequence"]
+            assert read_end["sequence"] < planning_enter["sequence"] < planning_exit["sequence"]
+            assert planning_exit["sequence"] < resume_end["sequence"]
 
             async with httpx.AsyncClient(
                 base_url=base_url,

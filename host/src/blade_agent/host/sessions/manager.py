@@ -221,6 +221,12 @@ class SessionManager:
             ),
         )
 
+    def next_sequence(self, session_id: str) -> int:
+        return self._index.next_sequence(session_id)
+
+    def current_sequence(self, session_id: str) -> int:
+        return self._index.current_sequence(session_id)
+
     def delete_session(self, session_id: str) -> bool:
         deleted = self._index.delete(session_id)
         session_root = self.session_root(session_id)

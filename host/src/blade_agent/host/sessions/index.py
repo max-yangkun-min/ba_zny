@@ -103,7 +103,8 @@ class SessionIndex:
                 plan_summary TEXT,
                 user_id TEXT,
                 template_id TEXT,
-                entry_type TEXT
+                entry_type TEXT,
+                last_sequence INTEGER NOT NULL DEFAULT 0
             )
             """
         )
@@ -113,6 +114,7 @@ class SessionIndex:
         self._ensure_column("shared", "INTEGER NOT NULL DEFAULT 0")
         self._ensure_column("primary_skill_id", "TEXT")
         self._ensure_column("bound_skill_id", "TEXT")
+        self._ensure_column("last_sequence", "INTEGER NOT NULL DEFAULT 0")
         self._migrate_entry_type_to_template_id()
         self._backfill_entry_type_from_template_id()
         self._conn.commit()
@@ -356,6 +358,35 @@ class SessionIndex:
                 (int(shared), _now().isoformat(), session_id),
             )
             self._conn.commit()
+
+    def next_sequence(self, session_id: str) -> int:
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE sessions SET last_sequence=last_sequence + 1 WHERE id=?",
+                (session_id,),
+            )
+            if cursor.rowcount == 0:
+                self._conn.rollback()
+                raise KeyError(f"Session '{session_id}' not found")
+            row = self._conn.execute(
+                "SELECT last_sequence FROM sessions WHERE id=?",
+                (session_id,),
+            ).fetchone()
+            if row is None:
+                self._conn.rollback()
+                raise KeyError(f"Session '{session_id}' not found")
+            self._conn.commit()
+        return int(row[0])
+
+    def current_sequence(self, session_id: str) -> int:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT last_sequence FROM sessions WHERE id=?",
+                (session_id,),
+            ).fetchone()
+        if row is None:
+            raise KeyError(f"Session '{session_id}' not found")
+        return int(row[0])
 
     def delete(self, session_id: str) -> bool:
         with self._lock:

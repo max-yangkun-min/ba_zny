@@ -30,9 +30,6 @@ interface ChatState {
   isStreaming: Record<string, boolean>
   agentLoops: Record<string, Record<string, AgentLoopInfo>>
   activeCompactions: Record<string, ActiveCompactionState | null>
-  // 记录每个 turn 上一次收到的 backend sequence（未重映射的原值），
-  // 用于 applyTurnPatch 的 stale 去重——重映射后的 turn.sequence 已经不能直接做这个比较。
-  lastBackendSeq: Record<string, Record<string, number>>
 
   addUserMessage: (sessionId: string, content: MessageContent) => void
   setTurns: (sessionId: string, turns: TurnProjection[]) => void
@@ -312,23 +309,6 @@ function updateSessionState(state: ChatState, sessionId: string, turns: TurnProj
   }
 }
 
-// 计算 turn 的"显示用 sequence"——保证单调递增。
-// - 已有 turn：至少在自己之前的 sequence + 1
-// - 新 turn：至少在 store 内最大 sequence + 1
-// 这样无论 backend sequence 是从历史 (1..N) 还是从新 builder (从 1 重新计) 过来，
-// 排序结果都和事件到达顺序一致，不会被跨 builder 的 sequence 撞车搞乱。
-function nextDisplaySequence(
-  existing: TurnProjection[],
-  index: number,
-  incoming: number,
-): number {
-  if (index >= 0) {
-    return Math.max(incoming, existing[index].sequence + 1)
-  }
-  const storeMax = existing.reduce((acc, item) => Math.max(acc, item.sequence), 0)
-  return Math.max(incoming, storeMax + 1)
-}
-
 export const useChatStore = create<ChatState>()((set) => ({
   turns: {},
   messages: {},
@@ -336,19 +316,14 @@ export const useChatStore = create<ChatState>()((set) => ({
   isStreaming: {},
   agentLoops: {},
   activeCompactions: {},
-  lastBackendSeq: {},
 
   addUserMessage: (sessionId, content) => {
     set((state) => {
       const existing = state.turns[sessionId] ?? []
       const turnId = `local-user-${Date.now()}`
-      // 用最大 sequence + 1 而不是 existing.length + 1：流式期间 applyTurnPatch 会把
-      // assistant turn 的 sequence 推到远高于 turn 数量的值，下一轮 optimistic user
-      // 用 length+1 会被排到 assistant turn 之前。
-      const maxSequence = existing.reduce((acc, turn) => Math.max(acc, turn.sequence), 0)
       const optimisticTurn: TurnProjection = {
         id: turnId,
-        sequence: maxSequence + 1,
+        sequence: Math.max(0, ...existing.map((turn) => turn.sequence)) + 1,
         turn_id: turnId,
         loop_id: "root",
         role: "user",
@@ -359,39 +334,25 @@ export const useChatStore = create<ChatState>()((set) => ({
         usage: null,
         duration_ms: 0,
       }
-      return {
-        ...updateSessionState(state, sessionId, [...existing, optimisticTurn]),
-      }
+      return updateSessionState(state, sessionId, [...existing, optimisticTurn])
     })
   },
 
   setTurns: (sessionId, turns) => {
-    set((state) => {
-      const sessionLastSeq: Record<string, number> = {}
-      for (const turn of turns) {
-        sessionLastSeq[turn.turn_id] = turn.sequence
-      }
-      return {
-        ...updateSessionState(state, sessionId, [...turns]),
-        lastBackendSeq: { ...state.lastBackendSeq, [sessionId]: sessionLastSeq },
-      }
-    })
+    set((state) => updateSessionState(state, sessionId, [...turns]))
   },
 
   upsertTurn: (sessionId, turn) => {
     set((state) => {
       const existing = [...(state.turns[sessionId] ?? [])]
       const index = existing.findIndex((item) => item.turn_id === turn.turn_id)
-      const nextTurn = { ...turn, sequence: nextDisplaySequence(existing, index, turn.sequence) }
       if (index >= 0) {
-        existing[index] = nextTurn
+        existing[index] = turn
       } else {
-        existing.push(nextTurn)
+        existing.push(turn)
       }
-      const sessionLastSeq = { ...(state.lastBackendSeq[sessionId] ?? {}), [turn.turn_id]: turn.sequence }
       return {
         ...updateSessionState(state, sessionId, existing),
-        lastBackendSeq: { ...state.lastBackendSeq, [sessionId]: sessionLastSeq },
       }
     })
   },
@@ -401,25 +362,24 @@ export const useChatStore = create<ChatState>()((set) => ({
       const turn = patch.data.turn
       if (!turn) return state
 
-      // Stale 去重要用 backend 原 sequence 比较，不能用 turn.sequence——后者已被
-      // nextDisplaySequence 重映射，会把正常的后续 patch 误判成 stale。
-      const lastBackend = state.lastBackendSeq[sessionId]?.[turn.turn_id]
-      if (lastBackend !== undefined && patch.sequence <= lastBackend) {
+      const existing = [...(state.turns[sessionId] ?? [])]
+      const index = existing.findIndex((item) => item.turn_id === turn.turn_id)
+      const lastSequence = index >= 0 ? existing[index].sequence : null
+      if (lastSequence !== null && patch.sequence <= lastSequence) {
         return state
       }
 
-      const existing = [...(state.turns[sessionId] ?? [])]
-      const index = existing.findIndex((item) => item.turn_id === turn.turn_id)
-      const nextTurn = { ...turn, sequence: nextDisplaySequence(existing, index, patch.sequence) }
+      const nextTurn = {
+        ...turn,
+        sequence: patch.sequence,
+      }
       if (index >= 0) {
         existing[index] = nextTurn
       } else {
         existing.push(nextTurn)
       }
-      const sessionLastSeq = { ...(state.lastBackendSeq[sessionId] ?? {}), [turn.turn_id]: patch.sequence }
       return {
         ...updateSessionState(state, sessionId, existing),
-        lastBackendSeq: { ...state.lastBackendSeq, [sessionId]: sessionLastSeq },
       }
     })
   },
@@ -506,14 +466,12 @@ export const useChatStore = create<ChatState>()((set) => ({
       const { [sessionId]: _answers, ...restAnswers } = state.askAnswers
       const { [sessionId]: _loops, ...restLoops } = state.agentLoops
       const { [sessionId]: _compaction, ...restCompactions } = state.activeCompactions
-      const { [sessionId]: _lastSeq, ...restLastSeq } = state.lastBackendSeq
       return {
         turns: restTurns,
         messages: restMessages,
         askAnswers: restAnswers,
         agentLoops: restLoops,
         activeCompactions: restCompactions,
-        lastBackendSeq: restLastSeq,
       }
     })
   },

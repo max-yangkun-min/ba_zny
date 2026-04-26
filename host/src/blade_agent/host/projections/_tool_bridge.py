@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 from uuid import uuid4
 
@@ -69,7 +70,10 @@ def find_history_projection_for_tool_call(
 
 
 def apply_history_tool_bridge_entry(
-    projections: list[TurnProjection], entry: dict[str, Any]
+    projections: list[TurnProjection],
+    entry: dict[str, Any],
+    *,
+    next_sequence: Callable[[], int],
 ) -> None:
     raw = entry.get("data")
     data = raw if isinstance(raw, dict) else {}
@@ -85,7 +89,7 @@ def apply_history_tool_bridge_entry(
     projections.append(
         TurnProjection(
             id=turn_id,
-            sequence=0,
+            sequence=next_sequence(),
             turn_id=turn_id,
             loop_id=loop_id,
             role="assistant",

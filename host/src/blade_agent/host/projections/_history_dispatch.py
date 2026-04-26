@@ -30,7 +30,6 @@ def bootstrap_builder_state(
     store: HistoryStore,
     branch_tip: str | None = None,
 ) -> None:
-    builder._sequence = 0
     builder._active_turns = {}
     builder._last_turn_ids = {}
     builder._latest_turns = {}
@@ -205,11 +204,19 @@ def build_turns_from_history(
             continue
 
         if kind == "tool_ui":
-            _apply_history_tool_ui_entry(projections, entry)
+            _apply_history_tool_ui_entry(
+                projections,
+                entry,
+                next_sequence=builder._next_sequence,
+            )
             continue
 
         if kind == "tool_bridge":
-            _apply_history_tool_bridge_entry(projections, entry)
+            _apply_history_tool_bridge_entry(
+                projections,
+                entry,
+                next_sequence=builder._next_sequence,
+            )
             continue
 
         if kind == "compaction":
@@ -222,7 +229,7 @@ def build_turns_from_history(
             )
             projections.append(
                 _build_compaction_turn(
-                    sequence=len(projections) + 1,
+                    sequence=builder._next_sequence(),
                     compaction_id=compaction_id,
                     loop_id=str(entry.get("loop_name") or "root"),
                     status="completed",
@@ -248,7 +255,7 @@ def build_turns_from_history(
             archived_count = len(archived_files) if isinstance(archived_files, list) else 0
             projections.append(
                 _build_compaction_turn(
-                    sequence=len(projections) + 1,
+                    sequence=builder._next_sequence(),
                     compaction_id=compaction_id,
                     loop_id=str(entry.get("loop_name") or "root"),
                     status="completed",
@@ -289,7 +296,7 @@ def build_turns_from_history(
             projections.append(
                 TurnProjection(
                     id=entry_id,
-                    sequence=len(projections) + 1,
+                    sequence=builder._next_sequence(),
                     turn_id=entry_id,
                     loop_id=loop_id,
                     role="user",
@@ -314,7 +321,7 @@ def build_turns_from_history(
             entry_id=entry_id,
             loop_id=loop_id,
             message=message,
-            sequence=len(projections) + 1,
+            sequence=builder._next_sequence(),
         )
         if refs:
             projection.memory_refs = refs
@@ -341,8 +348,6 @@ def build_turns_from_history(
                 display_name_resolver=builder._display_name,
             )
 
-    for index, projection in enumerate(projections, start=1):
-        projection.sequence = index
     if pending_memory_inject:
         logger.debug(
             "Dropping stale memory refs during history rebuild for loops: %s",

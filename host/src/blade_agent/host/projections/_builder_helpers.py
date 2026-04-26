@@ -185,6 +185,7 @@ def emit_marker(
 def history_marker(
     *,
     turn_id: str,
+    sequence: int,
     loop_id: str,
     block_type: str,
     content: Any = "",
@@ -192,7 +193,7 @@ def history_marker(
 ) -> TurnProjection:
     return TurnProjection(
         id=turn_id,
-        sequence=0,
+        sequence=sequence,
         turn_id=turn_id,
         loop_id=loop_id,
         role="assistant",
