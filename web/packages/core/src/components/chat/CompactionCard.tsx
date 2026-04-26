@@ -9,13 +9,15 @@ const PERCENT_FORMATTER = new Intl.NumberFormat("zh-CN", {
   style: "percent",
   maximumFractionDigits: 0,
 })
-const TOKEN_FORMATTER = new Intl.NumberFormat("zh-CN")
-
 function formatTokens(value: number | null | undefined) {
   if (typeof value !== "number" || !Number.isFinite(value)) {
     return "0"
   }
-  return TOKEN_FORMATTER.format(Math.round(value))
+  const k = value / 1000
+  if (k < 1) {
+    return `${Math.round(value)}`
+  }
+  return k < 10 ? `${k.toFixed(1)}k` : `${Math.round(k)}k`
 }
 
 function formatSavedRatio(value: number | null | undefined) {
