@@ -1,0 +1,26 @@
+# LLM / Agent / Embedding / NLP
+# 用户写 AI workflow 常用,跟基础工具/框架剥离
+
+# ---- LangChain 系 ----
+langchain
+langchain-core
+langchain-community
+langchain-openai
+langchain-text-splitters
+
+# ---- LLM SDK ----
+openai
+anthropic
+tiktoken
+
+# ---- NLP 基础 ----
+nltk
+jieba
+zhipuai
+
+# ---- 向量库客户端(常用,落到本地或远程都用) ----
+chromadb
+faiss-cpu
+
+# ---- 文本切分 / 工具 ----
+sentence-splitter
