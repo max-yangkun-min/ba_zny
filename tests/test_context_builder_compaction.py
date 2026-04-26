@@ -9,11 +9,21 @@ def _append_message(
     store: JsonlHistoryStore,
     role: str,
     content: object,
+    *,
+    loop_name: str = "root",
+    tool_calls: list[dict[str, object]] | None = None,
+    tool_call_id: str | None = None,
 ) -> str:
+    message: dict[str, object] = {"role": role, "content": content}
+    if tool_calls is not None:
+        message["tool_calls"] = tool_calls
+    if tool_call_id is not None:
+        message["tool_call_id"] = tool_call_id
     return store.append(
         {
             "kind": "message",
-            "message": {"role": role, "content": content},
+            "loop_name": loop_name,
+            "message": message,
         }
     )
 
@@ -61,6 +71,116 @@ def test_context_builder_drops_user_display_content_from_llm_context(tmp_path: P
             "content": "<system-reminder>use tool</system-reminder>\n\nhello",
         }
     ]
+
+
+def test_context_builder_excludes_child_loop_messages_from_root_context(
+    tmp_path: Path,
+) -> None:
+    store = JsonlHistoryStore(tmp_path / "session")
+    _append_message(store, "user", "start")
+    _append_message(
+        store,
+        "assistant",
+        "fork",
+        tool_calls=[
+            {
+                "id": "fork-call",
+                "type": "function",
+                "function": {"name": "Agent", "arguments": "{}"},
+            }
+        ],
+    )
+    _append_message(
+        store,
+        "assistant",
+        "child bash",
+        loop_name="agent:child",
+        tool_calls=[
+            {
+                "id": "child-bash",
+                "type": "function",
+                "function": {"name": "Bash", "arguments": "{}"},
+            }
+        ],
+    )
+    _append_message(
+        store,
+        "tool",
+        "child output",
+        loop_name="agent:child",
+        tool_call_id="child-bash",
+    )
+    _append_message(store, "assistant", "child done", loop_name="agent:child")
+    _append_message(store, "tool", "fork output", tool_call_id="fork-call")
+    _append_message(
+        store,
+        "assistant",
+        "ask",
+        tool_calls=[
+            {
+                "id": "ask-call",
+                "type": "function",
+                "function": {"name": "AskUserQuestion", "arguments": "{}"},
+            }
+        ],
+    )
+    store.append(
+        {
+            "kind": "ask_user_answer",
+            "loop_name": "root",
+            "data": {"tool_call_id": "ask-call", "answer": "continue"},
+        }
+    )
+
+    context_entries = ContextBuilder(store).build_llm_context_entries(
+        branch_tip=store.active_branch
+    )
+    context = ContextBuilder(store).build_llm_context(branch_tip=store.active_branch)
+
+    assert {entry.get("loop_name") for entry in context_entries} == {"root"}
+    assert [message.get("role") for message in context] == [
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+        "tool",
+    ]
+    assert [message.get("tool_call_id") for message in context if message.get("role") == "tool"] == [
+        "fork-call",
+        "ask-call",
+    ]
+    assert all("child-bash" not in str(message) for message in context)
+
+
+def test_context_builder_compaction_endpoint_in_child_loop_preserves_root_tail(
+    tmp_path: Path,
+) -> None:
+    """compaction.summary_range 端点指向 child loop entry 时，root 过滤
+    不能让 _apply_compaction_folding 找不到端点而回退到截断后段。"""
+    store = JsonlHistoryStore(tmp_path / "session")
+    root_user_id = _append_message(store, "user", "root start")
+    child_assistant_id = _append_message(
+        store,
+        "assistant",
+        "child internal",
+        loop_name="agent:child",
+    )
+    _append_compaction(
+        store,
+        "summary of root + child",
+        start_entry_id=root_user_id,
+        end_entry_id=child_assistant_id,  # 端点落在 child loop
+    )
+    _append_message(store, "user", "root after compaction")
+    _append_message(store, "assistant", "root reply")
+
+    context = ContextBuilder(store).build_llm_context(branch_tip=store.active_branch)
+
+    # 期望：compaction summary 替换原范围，之后的 root 消息保留
+    assert [m.get("role") for m in context] == ["user", "user", "assistant"]
+    assert context[0]["content"] == "summary of root + child"
+    assert context[1]["content"] == "root after compaction"
+    assert context[2]["content"] == "root reply"
 
 
 def test_context_builder_scopes_archive_replacement_by_entry_id(tmp_path: Path) -> None:

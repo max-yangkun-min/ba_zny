@@ -72,7 +72,13 @@ class ContextBuilder:
 
         intermediate = self._apply_planning_folding(entries)
         archived = self._apply_tool_result_archives(intermediate)
-        return self._apply_compaction_folding(archived)
+        folded = self._apply_compaction_folding(archived)
+        # 注意：root 过滤必须放在所有 folding 之后。compaction.summary_range 的
+        # start/end 端点可能指向 child loop 的 entry，先按 loop_name 过滤会让
+        # _apply_compaction_folding 找不到端点 → 回退成 entries[last_compaction_index:]
+        # → 砍掉 compaction 之前的 root 消息。先 fold 后过滤，端点查找用的是完整
+        # entries，过滤只影响最终 LLM 看到的内容。
+        return self._root_context_entries(folded)
 
     def build_child_llm_context(
         self,
@@ -156,6 +162,20 @@ class ContextBuilder:
             if kind in LLM_CONTEXT_KINDS:
                 result.append(entry)
         return result
+
+    @staticmethod
+    def _root_context_entries(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        # 子 loop（Agent/Fork 工具产生的子 agent_loop）的 raw assistant/tool 消息只属于它自己的
+        # LLM 上下文，bubble 回 root 的产物是合成 tool_result（在
+        # `_entries_to_messages` 里挂回 root 的 tool_call）。如果不在这里按
+        # loop_name 过滤，子 loop 的原始消息会插在 root 的 tool_use 和合成
+        # tool_result 中间，把配对打散，触发 Anthropic 400
+        # ("unexpected tool_use_id found in tool_result blocks")。
+        return [
+            entry
+            for entry in entries
+            if str(entry.get("loop_name") or "root") == "root"
+        ]
 
     @staticmethod
     def _apply_tool_result_archives(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
