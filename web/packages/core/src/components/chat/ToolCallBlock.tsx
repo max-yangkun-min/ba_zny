@@ -68,10 +68,10 @@ function FilePathLink({ filePath, sessionId }: { filePath: string; sessionId?: s
     <button
       type="button"
       onClick={handleClick}
-      className="inline-flex items-center gap-1 text-blue-400 hover:text-blue-300 hover:underline cursor-pointer font-mono"
+      className="flex min-w-0 items-center gap-1 text-blue-400 hover:text-blue-300 hover:underline cursor-pointer font-mono"
       title={`预览 ${filePath}`}
     >
-      {fileName}
+      <span className="truncate">{fileName}</span>
     </button>
   )
 }
@@ -209,7 +209,7 @@ export function ToolCallBlock({
           )}
         </button>
         {filePath && (
-          <span className="min-w-0 shrink-0 text-[hsl(var(--muted-foreground))]">
+          <span className="flex min-w-0 max-w-[50%] text-[hsl(var(--muted-foreground))]">
             <FilePathLink filePath={filePath} sessionId={resolvedSessionId} />
           </span>
         )}

@@ -8,10 +8,21 @@ from typing import Any
 
 import pytest
 
+from blade_agent.core.hooks import LlmRequestHookInput, HookContext
 from blade_agent.core.runtime.types import AgentLoopResult
 from blade_agent.host.llm import EngineConfig
 from blade_agent.host.orchestrator import ChatOrchestrator, ChatRequest, PromptBuildResult
-from blade_agent.host.sessions import ModeId, ModeSpec, SessionConfig, SessionStatus, TemplateId
+from blade_agent.host.sessions import (
+    ModeId,
+    ModeSpec,
+    SessionConfig,
+    SessionStatus,
+    TemplateId,
+)
+from blade_agent.host.sessions.compaction.archive import Archiver
+from blade_agent.host.sessions.compaction.compactor import Compactor
+from blade_agent.host.sessions.compaction.types import CompactionConfig
+from blade_agent.host.sessions.context import ContextBuilder
 from blade_agent.host.sessions.modes import ToolFilter
 
 
@@ -53,7 +64,9 @@ class _RecordingHistoryStore:
                 self._entries_by_tip.get(None, []),
             )
         ]
-        prior_entries.append(dict(entry))
+        stored_entry = dict(entry)
+        stored_entry.setdefault("id", entry_id)
+        prior_entries.append(stored_entry)
         self._entries_by_tip[entry_id] = prior_entries
         self._active_branch = entry_id
         return entry_id
@@ -192,6 +205,57 @@ class _ToolRegistry:
         return self
 
 
+class _ReadBurstToolRegistry:
+    def __init__(self, *, payload_size: int = 25_000) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self._payload_size = payload_size
+
+    def to_llm_schema(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "type": "function",
+                "function": {
+                    "name": "Read",
+                    "description": "读取文件",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"file_path": {"type": "string"}},
+                        "required": ["file_path"],
+                    },
+                },
+            }
+        ]
+
+    def list_tools(self) -> list[Any]:
+        return []
+
+    def list_runtime_names(self) -> list[str]:
+        return ["Read"]
+
+    def resolve_from_llm(self, name: str) -> str | None:
+        return "Read" if name == "Read" else None
+
+    def subset(
+        self,
+        *,
+        include_providers: set[str] | None = None,
+        exclude_tools: set[str] | None = None,
+    ) -> _ReadBurstToolRegistry:
+        del include_providers, exclude_tools
+        return self
+
+    async def call_tool(self, tool_name: str, arguments: dict[str, Any], **_: Any) -> Any:
+        self.calls.append((tool_name, dict(arguments)))
+        file_path = str(arguments.get("file_path") or "unknown")
+        return SimpleNamespace(
+            output=f"{file_path}\n" + ("展开后的超大工具结果" * self._payload_size),
+            is_error=False,
+            metadata=None,
+            extra_content=None,
+            pause=None,
+        )
+
+
 class _PromptBuilder:
     def build_prompt(self, **kwargs: Any) -> PromptBuildResult:
         del kwargs
@@ -200,6 +264,60 @@ class _PromptBuilder:
 
 class _StubLLM:
     default_model = "default-model"
+
+
+class _TwoTurnBurstLLM:
+    default_model = "default-model"
+
+    def __init__(self, tool_count: int = 6) -> None:
+        self._tool_count = tool_count
+        self.complete_calls: list[list[dict[str, Any]]] = []
+        self.prepare_calls: list[list[dict[str, Any]]] = []
+
+    def prepare_history(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        config: Any = None,
+    ) -> list[dict[str, Any]]:
+        del config
+        self.prepare_calls.append([dict(item) for item in messages])
+        return [dict(item) for item in messages]
+
+    async def complete(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        config: Any = None,
+        on_delta: Any = None,
+        on_reasoning_delta: Any = None,
+        on_tool_call_created: Any = None,
+    ) -> dict[str, Any]:
+        del tools, config, on_delta, on_reasoning_delta
+        self.complete_calls.append([dict(item) for item in messages])
+        if len(self.complete_calls) == 1:
+            tool_calls = [
+                {
+                    "id": f"read-{index}",
+                    "type": "function",
+                    "function": {
+                        "name": "Read",
+                        "arguments": f'{{"file_path":"paper-{index}.pdf"}}',
+                    },
+                }
+                for index in range(self._tool_count)
+            ]
+            if on_tool_call_created is not None:
+                for tool_call in tool_calls:
+                    on_tool_call_created(tool_call)
+            return {"role": "assistant", "content": "", "tool_calls": tool_calls}
+        return {"role": "assistant", "content": "已完成综述"}
+
+
+class _UnusedSummarizer:
+    async def summarize(self, *_args: Any, **_kwargs: Any) -> str:
+        raise AssertionError("inline tool-result archive should not call summarizer")
 
 
 class _FakeCompactor:
@@ -266,13 +384,63 @@ def _build_orchestrator(
         session_manager=session_manager,
         tool_registry=_ToolRegistry(),
         prompt_builder=_PromptBuilder(),
-        compactor_factory=(lambda session_id: compactor) if compactor is not None else None,
+        compactor_factory=(
+            lambda session_id, **_kwargs: compactor
+        ) if compactor is not None else None,
     )
     return orchestrator, session_manager
 
 
 @pytest.mark.asyncio
-async def test_chat_orchestrator_runs_entry_compaction_before_agent_loop(
+async def test_chat_orchestrator_archives_large_tool_burst_before_second_llm_request(
+    tmp_path: Path,
+) -> None:
+    session_manager = _RecordingSessionManager(
+        tmp_path,
+        contexts_by_tip={None: []},
+    )
+    history_store = session_manager.history_store("session-1")
+    real_context_builder = ContextBuilder(history_store)
+    session_manager._context_builder = real_context_builder
+    llm = _TwoTurnBurstLLM(tool_count=6)
+    tool_registry = _ReadBurstToolRegistry(payload_size=8_000)
+    compactor = Compactor(
+        history_store=history_store,
+        context_builder=real_context_builder,
+        archiver=Archiver(session_manager.session_dir("session-1")),
+        summarizer=_UnusedSummarizer(),
+        config=CompactionConfig(ratio=0.2, context_window=20_000),
+    )
+    orchestrator = ChatOrchestrator(
+        llm=llm,
+        session_manager=session_manager,
+        tool_registry=tool_registry,
+        prompt_builder=_PromptBuilder(),
+        compactor_factory=lambda _session_id, **_kwargs: compactor,
+    )
+
+    result = await orchestrator.chat(
+        ChatRequest(
+            session_id="session-1",
+            message="一次性读取所有文件，然后写总摘要",
+        )
+    )
+
+    assert result.status == "completed"
+    assert len(llm.complete_calls) == 2
+    second_request = llm.complete_calls[1]
+    tool_messages = [message for message in second_request if message.get("role") == "tool"]
+    assert len(tool_messages) == 6
+    assert all("[已归档工具结果]" in str(message.get("content")) for message in tool_messages)
+    assert all(len(str(message.get("content"))) < 1_200 for message in tool_messages)
+    assert any(
+        entry.get("kind") == "tool_result_archive"
+        for entry in history_store.entries(branch_tip=history_store.active_branch)
+    )
+
+
+@pytest.mark.asyncio
+async def test_chat_orchestrator_compacts_existing_history_before_current_turn(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -280,21 +448,33 @@ async def test_chat_orchestrator_runs_entry_compaction_before_agent_loop(
 
     async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
         captured["history"] = kwargs["history"]
-        kwargs["on_entry"]({"role": "assistant", "content": "assistant-output"})
-        return AgentLoopResult(output="ok", turns_used=1)
+        return AgentLoopResult(output="ok", turns_used=2)
 
     monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
 
     compactor = _FakeCompactor(
-        should_run_results=[True, False],
-        run_results=[SimpleNamespace(new_branch_tip="cmp-entry")],
+        should_run_results=[True],
+        run_results=[SimpleNamespace(new_branch_tip="cmp-mid", compaction_id="cmp-1")],
     )
     orchestrator, _ = _build_orchestrator(
         tmp_path,
         contexts_by_tip={
             "branch-root": [{"role": "assistant", "content": "before"}],
-            "cmp-entry": [{"role": "user", "content": "<compaction-summary>summary</compaction-summary>"}],
-            "entry-2": [{"role": "assistant", "content": "ignored"}],
+            "cmp-mid": [{"role": "user", "content": "<compaction-summary>summary</compaction-summary>"}],
+        },
+        entries_by_tip={
+            "branch-root": [
+                {"kind": "message", "message": {"role": "assistant", "content": "before"}},
+            ],
+            "cmp-mid": [
+                {
+                    "kind": "compaction",
+                    "message": {
+                        "role": "user",
+                        "content": "<compaction-summary>summary</compaction-summary>",
+                    },
+                }
+            ]
         },
         compactor=compactor,
     )
@@ -303,9 +483,8 @@ async def test_chat_orchestrator_runs_entry_compaction_before_agent_loop(
         ChatRequest(session_id="session-1", message="hello", branch_tip="branch-root")
     )
 
-    assert captured["history"] == [
-        {"role": "user", "content": "<compaction-summary>summary</compaction-summary>"},
-        {"role": "user", "content": "hello"},
+    assert compactor.should_run_calls[0]["messages"] == [
+        {"role": "assistant", "content": "before"}
     ]
     assert compactor.run_calls == [
         {
@@ -315,55 +494,9 @@ async def test_chat_orchestrator_runs_entry_compaction_before_agent_loop(
             "trigger": "auto",
         }
     ]
-
-
-@pytest.mark.asyncio
-async def test_chat_orchestrator_runs_exit_compaction_after_agent_loop(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
-        kwargs["on_entry"]({"role": "assistant", "content": "assistant-output"})
-        return AgentLoopResult(output="ok", turns_used=1)
-
-    monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
-
-    compactor = _FakeCompactor(
-        should_run_results=[False, True],
-        run_results=[SimpleNamespace(new_branch_tip="cmp-exit")],
-    )
-    orchestrator, session_manager = _build_orchestrator(
-        tmp_path,
-        contexts_by_tip={
-            "branch-root": [{"role": "assistant", "content": "before"}],
-            "entry-2": [
-                {"role": "assistant", "content": "before"},
-                {"role": "user", "content": "hello"},
-                {"role": "assistant", "content": "assistant-output"},
-            ],
-        },
-        compactor=compactor,
-    )
-
-    await orchestrator.chat(
-        ChatRequest(session_id="session-1", message="hello", branch_tip="branch-root")
-    )
-
-    assert session_manager._history_store.append_calls[-1] == (
-        {
-            "kind": "message",
-            "loop_name": "root",
-            "message": {"role": "assistant", "content": "assistant-output"},
-        },
-        "entry-1",
-    )
-    assert compactor.run_calls == [
-        {
-            "session_id": "session-1",
-            "branch_tip": "entry-2",
-            "cancel_event": compactor.run_calls[0]["cancel_event"],
-            "trigger": "auto",
-        }
+    assert captured["history"] == [
+        {"role": "user", "content": "<compaction-summary>summary</compaction-summary>"},
+        {"role": "user", "content": "hello"},
     ]
 
 
@@ -402,6 +535,16 @@ async def test_chat_orchestrator_skips_compaction_when_planning_is_active(
 ) -> None:
     async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
         kwargs["on_entry"]({"role": "assistant", "content": "assistant-output"})
+        await kwargs["hook_runner"].run_llm_request_hooks(
+            LlmRequestHookInput(
+                messages=[
+                    {"role": "system", "content": "system-prompt"},
+                    {"role": "user", "content": "hello"},
+                ],
+                turn_index=1,
+                context=HookContext(history=[], session_id="session-1", cwd=str(tmp_path)),
+            )
+        )
         return AgentLoopResult(output="ok", turns_used=1)
 
     monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
@@ -418,5 +561,5 @@ async def test_chat_orchestrator_skips_compaction_when_planning_is_active(
         ChatRequest(session_id="session-1", message="hello", branch_tip="branch-root")
     )
 
-    assert compactor.should_run_calls[0]["history_entries"] == [{"kind": "planning_enter"}]
+    assert compactor.should_run_calls[0]["history_entries"][0] == {"kind": "planning_enter"}
     assert compactor.run_calls == []

@@ -25,6 +25,7 @@ VISIBLE_HISTORY_KINDS = frozenset(
         "child_pause",
         "memory_inject",
         "tool_result",
+        "tool_result_archive",
     }
 )
 

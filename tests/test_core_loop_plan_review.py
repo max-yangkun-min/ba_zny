@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from blade_agent.core.hooks import HookResult
+from blade_agent.core.hooks import HookResult, HookRunner
 from blade_agent.core.runtime.loop import agent_loop
 from blade_agent.core.runtime.types import LLMRequestConfig, ToolCallContext, ToolResult
 
@@ -104,8 +104,9 @@ class _PlanTracker:
         self.finalize_conversation = list(conversation)
 
 
-class _StopDenyOnceHookRunner:
+class _StopDenyOnceHookRunner(HookRunner):
     def __init__(self, reason: str) -> None:
+        super().__init__([])
         self._reason = reason
         self.calls = 0
 

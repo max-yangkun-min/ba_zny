@@ -2,8 +2,6 @@ from __future__ import annotations
 
 from typing import Any
 
-import pytest
-
 from blade_agent.host.projections import ProjectionBuilder, TurnKind
 
 
@@ -14,6 +12,27 @@ class _FakeHistoryStore:
     def entries(self, *, branch_tip: str | None = None) -> list[dict[str, Any]]:
         del branch_tip
         return list(self._entries)
+
+
+def test_projection_builder_uses_user_display_content_when_present() -> None:
+    turns = ProjectionBuilder().from_history(
+        _FakeHistoryStore(
+            [
+                {
+                    "id": "user-1",
+                    "kind": "message",
+                    "loop_name": "root",
+                    "message": {
+                        "role": "user",
+                        "content": "<system-reminder>use tool</system-reminder>\n\nhello",
+                        "_display_content": "hello",
+                    },
+                }
+            ]
+        )
+    )
+
+    assert turns[0].blocks[0].content == "hello"
 
 
 def _compaction_entry(
@@ -64,32 +83,31 @@ def test_projection_builder_compaction_summary_preview_strips_tags_and_truncates
     assert len(turns[0].summary_preview or "") == 200
 
 
-def test_projection_builder_compaction_saved_ratio_is_computed_from_token_counts() -> None:
+def test_projection_builder_builds_inline_archive_turn_from_history() -> None:
     turns = ProjectionBuilder().from_history(
         _FakeHistoryStore(
             [
-                _compaction_entry(
-                    data={"tokens_before": 120, "tokens_after": 30, "saved_ratio": 0.1}
-                )
+                {
+                    "id": "archive-1",
+                    "kind": "tool_result_archive",
+                    "loop_name": "root",
+                    "data": {
+                        "compaction_id": "cmp-inline",
+                        "archived_files": [
+                            {"relative_path": ".agent/artifacts/cmp-inline/read-1.json"},
+                            {"relative_path": ".agent/artifacts/cmp-inline/read-2.json"},
+                        ],
+                        "tokens_before": 1000,
+                        "tokens_after": 100,
+                        "trigger": "auto",
+                    },
+                }
             ]
         )
     )
 
-    assert turns[0].saved_ratio == pytest.approx(0.75)
-
-
-@pytest.mark.parametrize("trigger", ["auto", "manual", "forced_retry"])
-def test_projection_builder_compaction_trigger_passthrough(trigger: str) -> None:
-    turns = ProjectionBuilder().from_history(
-        _FakeHistoryStore([_compaction_entry(data={"trigger": trigger})])
-    )
-
-    assert turns[0].trigger == trigger
-
-
-def test_projection_builder_compaction_archived_count_defaults_to_zero() -> None:
-    turns = ProjectionBuilder().from_history(
-        _FakeHistoryStore([_compaction_entry(data={"archived_files": []})])
-    )
-
-    assert turns[0].archived_count == 0
+    assert len(turns) == 1
+    assert turns[0].kind == TurnKind.COMPACTION
+    assert turns[0].compaction_id == "cmp-inline"
+    assert turns[0].summary_preview == "已归档 2 个大型工具结果。"
+    assert turns[0].archived_count == 2

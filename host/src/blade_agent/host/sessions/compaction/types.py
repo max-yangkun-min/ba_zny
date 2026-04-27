@@ -40,6 +40,23 @@ class ArchivedFile:
 
 
 @dataclass(frozen=True, slots=True)
+class ArchivedToolCall:
+    tool_call_id: str
+    tool_name: str
+    archive_path: str
+    replacement_content: str
+    entry_id: str | None = None
+
+
+@dataclass(slots=True)
+class InlineArchiveResult:
+    rewritten_messages: list[dict]
+    archived_files: list[ArchivedFile]
+    archived_tool_calls: list[ArchivedToolCall]
+    txn: ArchiveTransaction | None
+
+
+@dataclass(frozen=True, slots=True)
 class CompactionResult:
     compaction_id: str
     new_branch_tip: str

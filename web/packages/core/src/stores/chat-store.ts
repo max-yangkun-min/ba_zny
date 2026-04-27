@@ -282,15 +282,16 @@ function materialize(turns: TurnProjection[]) {
 const ERROR_ANCHOR_PREFIX = "error-anchor:"
 
 function updateSessionState(state: ChatState, sessionId: string, turns: TurnProjection[]) {
-  const { messages, agentLoops, activeCompaction } = materialize(turns)
-  applyPlanningSideEffects(sessionId, turns)
+  const orderedTurns = [...turns].sort((left, right) => left.sequence - right.sequence)
+  const { messages, agentLoops, activeCompaction } = materialize(orderedTurns)
+  applyPlanningSideEffects(sessionId, orderedTurns)
   // addErrorMessage 注入的 role==="error" 不在 turns 里，默认会被 materialize 抹掉。
   // 给每条 error 打上 turn_id 锚点（见 addErrorMessage），只保留锚点命中当前最后一个 turn 的 error：
   //   - upsertTurn/applyTurnPatch 推进同一 turn：锚点仍命中 → 错误气泡保留
   //   - 用户发新消息（addUserMessage 追加 user turn）：最后一个 turn 变化 → 旧错误自动丢弃
   //   - session rewind 到更早 checkpoint：锚点的 turn 已不在列表 → 旧错误自动丢弃
   //   - 重连/reload 同一 session：最后一个 turn 仍是那个 failed turn → 错误气泡保留
-  const lastTurnId = turns[turns.length - 1]?.turn_id ?? null
+  const lastTurnId = orderedTurns[orderedTurns.length - 1]?.turn_id ?? null
   const preservedErrors = lastTurnId
     ? (state.messages[sessionId] ?? []).filter(
         (m) =>
@@ -301,7 +302,7 @@ function updateSessionState(state: ChatState, sessionId: string, turns: TurnProj
     : []
   const mergedMessages = preservedErrors.length > 0 ? [...messages, ...preservedErrors] : messages
   return {
-    turns: { ...state.turns, [sessionId]: turns },
+    turns: { ...state.turns, [sessionId]: orderedTurns },
     messages: { ...state.messages, [sessionId]: mergedMessages },
     agentLoops: { ...state.agentLoops, [sessionId]: agentLoops },
     activeCompactions: { ...state.activeCompactions, [sessionId]: activeCompaction },
@@ -322,7 +323,7 @@ export const useChatStore = create<ChatState>()((set) => ({
       const turnId = `local-user-${Date.now()}`
       const optimisticTurn: TurnProjection = {
         id: turnId,
-        sequence: existing.length + 1,
+        sequence: Math.max(0, ...existing.map((turn) => turn.sequence)) + 1,
         turn_id: turnId,
         loop_id: "root",
         role: "user",
@@ -333,16 +334,12 @@ export const useChatStore = create<ChatState>()((set) => ({
         usage: null,
         duration_ms: 0,
       }
-      return {
-        ...updateSessionState(state, sessionId, [...existing, optimisticTurn]),
-      }
+      return updateSessionState(state, sessionId, [...existing, optimisticTurn])
     })
   },
 
   setTurns: (sessionId, turns) => {
-    set((state) => ({
-      ...updateSessionState(state, sessionId, [...turns]),
-    }))
+    set((state) => updateSessionState(state, sessionId, [...turns]))
   },
 
   upsertTurn: (sessionId, turn) => {

@@ -1,0 +1,77 @@
+# blade-auth-client 配置示例
+#
+# 用法：
+#   from blade_auth_client import AuthConfig, configure
+#   configure(AuthConfig.from_yaml("configs/oauth_config.yaml"))
+#
+# 文件约定：
+#   - 生产可通过 OAUTH_CONFIG_YAML_PATH env 指向 bind-mount 的绝对路径
+#
+# 现实参考：blade-os 的同名文件 `blade-os/configs/oauth_config.yaml`。
+
+# OAuth provider 配置（当前 SDK 对接 Casdoor，但 client_id / secret / JWKS /
+# token endpoint 这些字段对任一 OIDC provider 都成立）。
+#
+oauth:
+  # application 的 client_id / secret，从 provider 管理台取
+  client_id: a1b2c3d4e5f6071829ab
+  client_secret: f9e8d7c6b5a49382716054e3d2c1b0a9
+
+  # 服务端（SDK）→ Casdoor 的地址，浏览器不走这里。SDK 用它拉 JWKS 验签
+  # 和 code→token 交换；业务调 Casdoor 管理 API 通常也复用。
+  # 按 SDK / Casdoor 拓扑选，和对外 IP 脱钩（盒子公网 IP 变了不用改）：
+  #   - 都在 host：http://127.0.0.1:19000
+  #   - 同一 compose：http://casdoor:8000（service 名）
+  #   - SDK 在容器、Casdoor 在宿主机：http://host.docker.internal:19000
+  #     Linux 原生 docker 要配 extra_hosts: ["host.docker.internal:host-gateway"]
+  #   - 独立 SSO 域名：https://sso.company.com
+  # 浏览器侧 URL 由下面的 deploy_mode / public_* 决定。详见 docs/设计-配置重构.md §1。
+  internal_endpoint: http://host.docker.internal:19000
+
+  # -----------------------------------------------------------------
+  # Mock 模式（0.4.1+；本地开发 / CI / demo 专用，不要进生产）
+  # 开启后 SDK 在进程内装一个"写死逻辑的 Casdoor"，完全不碰真 Casdoor ——
+  # 上面的 internal_endpoint 和下面的 deploy_mode / public_* 都不起作用。
+  #   - 启动期生成 RSA keypair，浏览器访问 /login 直接 mint 真 JWT + 写 cookie + 302
+  #   - 下游 TokenVerifier / JwksCache / deps 全部按真路径跑
+  #   - 接入方业务代码 100% 不需要改动
+  # 详见 docs/设计-mock模式.md。
+  # -----------------------------------------------------------------
+  mock: false # 本地测试时候开启为true
+  mock_login_page: true            # 0.4.3+：渲染静态登录页，要求输用户名+密码
+  mock_user:
+    sub: local-dev                 # OAuth provider 侧稳定 id，provisioner 做绑定 key
+    email: dev@local
+    name: Local Dev
+    preferred_username: dev
+    picture: null
+    password: dev               # 0.4.3+：登录页校验用；不开 mock_login_page 时无所谓
+
+  # -----------------------------------------------------------------
+  # 公开 URL 推断开关
+  #   - box:    从 request Host header 取 hostname，拼下面的 public_port
+  #             盒子部署 / 本地换 IP 开发场景用，不用改配置
+  #   - server: 直接用 public_endpoint，不做任何拼接
+  #             HTTPS 反代 / 独立 SSO 域名 用
+  # -----------------------------------------------------------------
+  deploy_mode: box
+  public_port: 19000
+  public_endpoint: null       # deploy_mode=server 时填；box 留 null
+  # 示例（server 模式）：
+  # public_endpoint: http://192.168.130.23:19000
+  fallback_endpoint: null     # box 模式下 request 没 Host header 时的兜底 URL，可选
+
+  # -----------------------------------------------------------------
+  # 以下字段 SDK 本身用不到，由接入方业务代码读（靠 extra="allow" 保留）。
+  # blade-os 的 casdoor_adapter 调 Casdoor 管理 API 时会用到：
+  # -----------------------------------------------------------------
+  # organization: blade-hq       # Casdoor 组织名
+  # application: blade-os        # Casdoor application 名
+
+cookie:
+  name: blade_token
+  secure: false          # HTTPS 生产必须 true
+  same_site: lax         # lax | strict | none（跨站 iframe 需要 none + secure=true）
+
+jwks_cache_ttl_seconds: 300
+callback_base_url: null   # 一般不用，仅在 request 完全没 Host 时才兜底

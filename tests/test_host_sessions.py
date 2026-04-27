@@ -118,10 +118,12 @@ def test_session_index_migrates_entry_type_column(tmp_path: Path):
 
     assert "user_id" in cols
     assert "template_id" in cols
+    assert "last_sequence" in cols
 
     legacy = index.get("legacy-session")
     assert legacy is not None
     assert legacy.template_id == TemplateId.DEFAULT.value
+    assert index.current_sequence("legacy-session") == 0
 
     created = index.create(
         "new-session",
@@ -135,6 +137,21 @@ def test_session_index_migrates_entry_type_column(tmp_path: Path):
     assert fetched is not None
     assert fetched.user_id == "user-1"
     assert fetched.template_id == TemplateId.SKILL_EDITOR.value
+
+
+def test_session_index_persists_monotonic_sequence(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    index = SessionIndex(workspace)
+    index.create("session-1", "intent")
+
+    assert index.current_sequence("session-1") == 0
+    assert index.next_sequence("session-1") == 1
+    assert index.next_sequence("session-1") == 2
+
+    reopened = SessionIndex(workspace)
+    assert reopened.current_sequence("session-1") == 2
+    assert reopened.next_sequence("session-1") == 3
 
 
 def test_session_index_list_filters_by_user_and_template_id_prefix(tmp_path: Path):

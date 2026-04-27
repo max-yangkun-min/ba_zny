@@ -45,6 +45,7 @@ _READ_DEFAULT_LIMIT = 2000
 _IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"})
 _IMAGE_MAX_BYTES = 10 * 1024 * 1024
 _PDF_PAGE_HEADER_PATTERN = re.compile(r"^---\s*Page\s+\d+\s*/\s*\d+\s*---$", re.IGNORECASE)
+_validate_skill_md = validate_skill_md
 
 
 def _json_error(message: str) -> ToolResult:

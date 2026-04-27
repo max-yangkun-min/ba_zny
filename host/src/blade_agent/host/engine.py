@@ -163,7 +163,10 @@ class Engine(ForkResumeMixin, EngineSkillMixin, EngineHelperMixin):
             compaction_enabled=config.compaction_ratio > 0,
         )
         self.chat = _ChatService(self)
-        self._projection_builder_factory = lambda: ProjectionBuilder(self.display_name_for_tool)
+        self._projection_builder_factory = lambda session_id: ProjectionBuilder(
+            self.display_name_for_tool,
+            sequence_provider=lambda: self._session_manager.next_sequence(session_id),
+        )
 
     @property
     def tool_registry(self) -> ToolRegistry:

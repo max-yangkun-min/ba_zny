@@ -34,6 +34,10 @@ class _FakeEngine:
     def display_name_for_tool(self, runtime_name: str) -> str:
         return runtime_name
 
+    def get_session_sandbox(self, session_id: str):
+        assert session_id == "session01"
+        return None
+
     async def switch_mode(self, session_id: str, target_mode, event_handler=None) -> None:
         del event_handler
         self.switch_mode_calls.append((session_id, str(target_mode)))
@@ -104,19 +108,22 @@ async def test_connect_rejects_provider_token(
 
     saved_sessions: list[tuple[str, dict[str, str]]] = []
 
+    async def _reject_verify(token: str):
+        raise RuntimeError("invalid token")
+
     monkeypatch.setattr(
         socketio_handlers,
-        "get_auth_runtime",
+        "get_auth",
         lambda: SimpleNamespace(
-            verifier=object(),
-            provisioner=object(),
-            config=SimpleNamespace(cookie_name="blade_token"),
+            config=SimpleNamespace(cookie=SimpleNamespace(name="blade_token")),
+            verify=_reject_verify,
+            provision=lambda claims: _async_result(None),
         ),
     )
     monkeypatch.setattr(
         socketio_handlers,
-        "socketio_auth",
-        lambda *args, **kwargs: _async_result((None, None)),
+        "extract_socket_token",
+        lambda environ, auth, cookie_name: "provider-token",
     )
 
     async def fake_save_session(sid: str, session_data: dict[str, str]) -> None:
@@ -202,28 +209,34 @@ async def test_connect_accepts_casdoor_token(
 
     saved_sessions: list[tuple[str, dict[str, str]]] = []
 
+    provisioned_user = SimpleNamespace(
+        id="casdoor-user-1",
+        username="alice",
+        avatar_url="https://example.com/avatar.png",
+    )
+    fake_claims = SimpleNamespace(sub="casdoor-user-1")
+
+    async def _verify(token: str):
+        assert token == "casdoor-token"
+        return fake_claims
+
+    async def _provision(claims):
+        assert claims is fake_claims
+        return provisioned_user
+
     monkeypatch.setattr(
         socketio_handlers,
-        "get_auth_runtime",
+        "get_auth",
         lambda: SimpleNamespace(
-            verifier=object(),
-            provisioner=object(),
-            config=SimpleNamespace(cookie_name="blade_token"),
+            config=SimpleNamespace(cookie=SimpleNamespace(name="blade_token")),
+            verify=_verify,
+            provision=_provision,
         ),
     )
     monkeypatch.setattr(
         socketio_handlers,
-        "socketio_auth",
-        lambda *args, **kwargs: _async_result(
-            (
-                SimpleNamespace(
-                    user_id="casdoor-user-1",
-                    username="alice",
-                    avatar_url="https://example.com/avatar.png",
-                ),
-                "casdoor-token",
-            )
-        ),
+        "extract_socket_token",
+        lambda environ, auth, cookie_name: "casdoor-token",
     )
 
     async def fake_save_session(sid: str, session_data: dict[str, str]) -> None:

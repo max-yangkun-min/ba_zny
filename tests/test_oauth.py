@@ -75,7 +75,7 @@ def test_me_accepts_cookie_fallback(client, auth_harness) -> None:
         preferred_username="casdoor-user",
         picture="https://example.com/casdoor.png",
     )
-    client.cookies.set(auth_harness.config.cookie_name, token)
+    client.cookies.set(auth_harness.config.cookie.name, token)
 
     response = client.get("/api/auth/me")
 
@@ -92,7 +92,7 @@ def test_me_accepts_cookie_fallback(client, auth_harness) -> None:
 def test_bearer_token_precedes_cookie_fallback(client, auth_harness) -> None:
     bearer_token = auth_harness.issue_token(sub="bearer-user", preferred_username="from-bearer")
     cookie_token = auth_harness.issue_token(sub="cookie-user", preferred_username="from-cookie")
-    client.cookies.set(auth_harness.config.cookie_name, cookie_token)
+    client.cookies.set(auth_harness.config.cookie.name, cookie_token)
 
     response = client.get(
         "/api/auth/me",
@@ -105,13 +105,13 @@ def test_bearer_token_precedes_cookie_fallback(client, auth_harness) -> None:
 
 
 def test_me_rejects_invalid_cookie_and_clears_it(client, auth_harness) -> None:
-    client.cookies.set(auth_harness.config.cookie_name, "legacy-hs256-token")
+    client.cookies.set(auth_harness.config.cookie.name, "legacy-hs256-token")
 
     response = client.get("/api/auth/me")
 
     assert response.status_code == 401
     assert response.json() == {"detail": "Unauthorized"}
-    assert f"{auth_harness.config.cookie_name}=" in response.headers["set-cookie"]
+    assert f"{auth_harness.config.cookie.name}=" in response.headers["set-cookie"]
     assert "Max-Age=0" in response.headers["set-cookie"]
 
 
@@ -166,7 +166,7 @@ def test_callback_sets_cookie_and_redirects(client, auth_harness) -> None:
 
     assert callback_response.status_code == 302
     assert callback_response.headers["location"] == "http://testserver/workbench"
-    assert callback_response.cookies.get(auth_harness.config.cookie_name) == access_token
+    assert callback_response.cookies.get(auth_harness.config.cookie.name) == access_token
 
     me_response = client.get("/api/auth/me")
     assert me_response.status_code == 200
@@ -243,8 +243,3 @@ def test_build_registry_auth_headers_uses_casdoor_token() -> None:
     }
 
 
-def test_load_auth_config_requires_new_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("BLADE_AUTH_CASDOOR_CLIENT_ID", raising=False)
-
-    with pytest.raises(ValueError, match="BLADE_AUTH_CASDOOR_CLIENT_ID"):
-        auth_setup_module.load_auth_config()

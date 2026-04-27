@@ -5,7 +5,7 @@ from collections.abc import Callable
 from typing import Any
 
 from blade_agent.core.events import Event
-from blade_agent.core.hooks import HookResult
+from blade_agent.core.hooks import HookResult, HookRunner
 from blade_agent.core.protocols.tool_host import ApprovalResult
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult
 
@@ -113,8 +113,9 @@ class _PlanTracker:
         self.finalize_conversation = list(conversation)
 
 
-class _StopDenyOnceHookRunner:
+class _StopDenyOnceHookRunner(HookRunner):
     def __init__(self, reason: str) -> None:
+        super().__init__([])
         self._reason = reason
         self.calls = 0
 
@@ -125,7 +126,10 @@ class _StopDenyOnceHookRunner:
         return HookResult()
 
 
-class _PostRewriteHookRunner:
+class _PostRewriteHookRunner(HookRunner):
+    def __init__(self) -> None:
+        super().__init__([])
+
     async def check_pre_tool_use(
         self,
         _ctx: Any,

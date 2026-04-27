@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react"
+import { animate, motion, type PanInfo, useMotionValue } from "motion/react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import { useShallow } from "zustand/react/shallow"
 import { useBridgeDevtoolsStore } from "./store"
@@ -8,6 +9,64 @@ import type {
   BridgeEventRecord,
   BridgeEventSide,
 } from "./types"
+
+const FAB_HEIGHT = 44
+const FAB_PEEK = 18
+const FAB_POS_STORAGE = "blade.bridge-devtools-fab.pos"
+const FAB_SPRING = { type: "spring" as const, stiffness: 380, damping: 32 }
+
+interface FabSavedPos {
+  x: number
+  y: number
+}
+
+function clamp(v: number, min: number, max: number) {
+  return Math.min(Math.max(v, min), max)
+}
+
+function loadFabPos(): FabSavedPos | null {
+  if (typeof window === "undefined") return null
+  try {
+    const raw = window.localStorage.getItem(FAB_POS_STORAGE)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    if (typeof parsed?.x === "number" && typeof parsed?.y === "number") {
+      return { x: parsed.x, y: parsed.y }
+    }
+  } catch {
+    /* ignore */
+  }
+  return null
+}
+
+function saveFabPos(pos: FabSavedPos) {
+  if (typeof window === "undefined") return
+  try {
+    window.localStorage.setItem(FAB_POS_STORAGE, JSON.stringify(pos))
+  } catch {
+    /* ignore */
+  }
+}
+
+function snapXToEdge(currentX: number, btnW: number) {
+  const maxX = Math.max(0, window.innerWidth - btnW)
+  const center = currentX + btnW / 2
+  return center < window.innerWidth / 2 ? 0 : maxX
+}
+
+function hiddenXFor(snappedX: number, btnW: number) {
+  const maxX = Math.max(0, window.innerWidth - btnW)
+  const offset = Math.max(0, btnW - FAB_PEEK)
+  return snappedX <= maxX / 2 ? snappedX - offset : snappedX + offset
+}
+
+function defaultFabPos(): FabSavedPos {
+  if (typeof window === "undefined") return { x: 0, y: 0 }
+  return {
+    x: window.innerWidth,
+    y: window.innerHeight - FAB_HEIGHT - 80,
+  }
+}
 
 type SideTab = "agent" | "host" | string
 
@@ -116,22 +175,105 @@ export function BridgeDevtoolsFab() {
 
   const rejectedCount = events.filter((e) => e.rejected).length
 
+  const initialPos = useMemo(() => {
+    const saved = loadFabPos() ?? defaultFabPos()
+    if (typeof window === "undefined") return saved
+    return {
+      x: saved.x,
+      y: clamp(saved.y, 0, Math.max(0, window.innerHeight - FAB_HEIGHT)),
+    }
+  }, [])
+  const [snapped, setSnapped] = useState<FabSavedPos>(initialPos)
+  const [btnW, setBtnW] = useState(FAB_HEIGHT)
+  const [hover, setHover] = useState(false)
+  const [dragging, setDragging] = useState(false)
+  const x = useMotionValue(initialPos.x)
+  const y = useMotionValue(initialPos.y)
+  const btnRef = useRef<HTMLButtonElement | null>(null)
+
+  // Measure rendered button width — needed for edge snapping math.
+  useEffect(() => {
+    const el = btnRef.current
+    if (!el) return
+    const update = () => setBtnW(el.offsetWidth || FAB_HEIGHT)
+    update()
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
+  // Drive the visible/hidden animation imperatively against the motion value.
+  // Recompute edgeX each tick so width measurement / viewport resize stay correct.
+  const visible = open || hover || dragging
+  useEffect(() => {
+    if (dragging) return
+    const edgeX = snapXToEdge(snapped.x, btnW)
+    const targetX = visible ? edgeX : hiddenXFor(edgeX, btnW)
+    const ctrl = animate(x, targetX, FAB_SPRING)
+    return () => ctrl.stop()
+  }, [visible, snapped.x, btnW, dragging, x])
+
+  // Re-snap to nearest edge on viewport resize.
+  useEffect(() => {
+    const onResize = () => {
+      const newX = snapXToEdge(snapped.x, btnW)
+      const newY = clamp(snapped.y, 0, window.innerHeight - FAB_HEIGHT)
+      if (newX !== snapped.x || newY !== snapped.y) {
+        setSnapped({ x: newX, y: newY })
+        saveFabPos({ x: newX, y: newY })
+        y.set(newY)
+      }
+    }
+    window.addEventListener("resize", onResize)
+    return () => window.removeEventListener("resize", onResize)
+  }, [snapped.x, snapped.y, btnW, y])
+
+  const handleDragEnd = (_: PointerEvent | MouseEvent | TouchEvent, _info: PanInfo) => {
+    const newX = snapXToEdge(x.get(), btnW)
+    const newY = clamp(y.get(), 0, window.innerHeight - FAB_HEIGHT)
+    setSnapped({ x: newX, y: newY })
+    saveFabPos({ x: newX, y: newY })
+    setDragging(false)
+    animate(x, newX, FAB_SPRING)
+    animate(y, newY, FAB_SPRING)
+  }
+
   return (
     <>
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className="fixed bottom-4 right-4 z-[9998] inline-flex h-11 min-w-[44px] items-center justify-center gap-1 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--background))]/95 px-3 text-sm font-medium text-[hsl(var(--foreground))] shadow-xl backdrop-blur hover:bg-[hsl(var(--accent))]"
-        title="Bridge 事件调试"
+      <motion.div
+        style={{
+          x,
+          y,
+          position: "fixed",
+          top: 0,
+          left: 0,
+          zIndex: 9998,
+          touchAction: "none",
+        }}
+        drag
+        dragMomentum={false}
+        dragElastic={0.05}
+        onDragStart={() => setDragging(true)}
+        onDragEnd={handleDragEnd}
+        onPointerEnter={() => setHover(true)}
+        onPointerLeave={() => setHover(false)}
       >
-        <span className="text-base">🌉</span>
-        <span className="tabular-nums">{events.length}</span>
-        {rejectedCount > 0 ? (
-          <span className="rounded bg-red-500/15 px-1 text-xs text-red-500 tabular-nums">
-            {rejectedCount}
-          </span>
-        ) : null}
-      </button>
+        <button
+          ref={btnRef}
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          className="inline-flex h-11 min-w-[44px] cursor-grab items-center justify-center gap-1 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--background))]/95 px-3 text-sm font-medium text-[hsl(var(--foreground))] shadow-xl backdrop-blur hover:bg-[hsl(var(--accent))] active:cursor-grabbing"
+          title="Bridge 事件调试（可拖动到任意边缘）"
+        >
+          <span className="text-base">🌉</span>
+          <span className="tabular-nums">{events.length}</span>
+          {rejectedCount > 0 ? (
+            <span className="rounded bg-red-500/15 px-1 text-xs text-red-500 tabular-nums">
+              {rejectedCount}
+            </span>
+          ) : null}
+        </button>
+      </motion.div>
       {open && typeof document !== "undefined"
         ? createPortal(
             <BridgeDevtoolsPanel

@@ -44,19 +44,29 @@ class _RecordingEventHandler:
 
 class _RecordingHistoryStore:
     def __init__(self) -> None:
-        self.entries: list[dict[str, Any]] = []
+        self._entries: list[dict[str, Any]] = [
+            {
+                "kind": "message",
+                "loop_name": "root",
+                "message": {"role": "assistant", "content": "existing-history"},
+            }
+        ]
         self.append_calls: list[tuple[dict[str, Any], str | None]] = []
 
     def append(self, entry: dict[str, Any], *, branch_tip: str | None = None) -> str:
         self.append_calls.append((entry, branch_tip))
-        self.entries.append(entry)
-        return str(len(self.entries))
+        self._entries.append(entry)
+        return str(len(self._entries))
+
+    def entries(self, *, branch_tip: str | None = None) -> list[dict[str, Any]]:
+        del branch_tip
+        return list(self._entries)
 
     @property
     def active_branch(self) -> str | None:
-        if not self.entries:
+        if not self._entries:
             return None
-        return str(len(self.entries))
+        return str(len(self._entries))
 
 
 class _RecordingContextBuilder:
@@ -374,22 +384,26 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
     assert captured["max_turns"] == 7
     assert captured["context"].max_turns == 7
     assert session_manager.mode_manager.get_mode_calls == ["branch-root"]
-    assert session_manager._context_builder.calls == ["branch-root"]
-    history_entries = session_manager._history_store.entries
-    assert len(history_entries) == 3
-    assert history_entries[0] == {
+    assert session_manager._context_builder.calls == []
+    history_entries = session_manager._history_store.entries()
+    assert len(history_entries) == 4
+    assert history_entries[1] == {
         "kind": "message",
         "loop_name": "root",
-        "message": {"role": "user", "content": "hello"},
+        "message": {
+            "role": "user",
+            "content": "inject-1\n\ninject-2\n\nhello",
+            "_display_content": "hello",
+        },
     }
-    assert history_entries[1]["kind"] == "memory_inject"
-    assert history_entries[1]["loop_name"] == "root"
-    persisted_turn_id = history_entries[1]["data"]["turn_id"]
+    assert history_entries[2]["kind"] == "memory_inject"
+    assert history_entries[2]["loop_name"] == "root"
+    persisted_turn_id = history_entries[2]["data"]["turn_id"]
     assert persisted_turn_id
-    assert history_entries[1]["data"]["memory_refs"] == [
+    assert history_entries[2]["data"]["memory_refs"] == [
         {"id": 9, "content_preview": "memory", "skill_name": None},
     ]
-    assert history_entries[2] == {
+    assert history_entries[3] == {
         "kind": "message",
         "loop_name": "root",
         "message": {"role": "assistant", "content": "assistant-output"},
@@ -400,19 +414,23 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
         {
             "kind": "message",
             "loop_name": "root",
-            "message": {"role": "user", "content": "hello"},
+            "message": {
+                "role": "user",
+                "content": "inject-1\n\ninject-2\n\nhello",
+                "_display_content": "hello",
+            },
         },
         "branch-root",
     )
     assert append_calls[1][0]["kind"] == "memory_inject"
-    assert append_calls[1][1] == "1"  # branch_tip after user message
+    assert append_calls[1][1] == "2"  # branch_tip after user message
     assert append_calls[2] == (
         {
             "kind": "message",
             "loop_name": "root",
             "message": {"role": "assistant", "content": "assistant-output"},
         },
-        "2",  # branch_tip after memory_inject
+        "3",  # branch_tip after memory_inject
     )
     assert prompt_builder.build_calls[0]["base_prompt"]
     assert prompt_builder.build_calls[0]["template"].id == TemplateId.DEFAULT
@@ -831,7 +849,10 @@ async def test_chat_orchestrator_emits_pause_tool_name_on_chat_end(
     inject_event = handler.events[0]
     assert "turn_id" in inject_event.payload
     assert "chat_run_id" in inject_event.payload
-    assert inject_event.payload["turn_id"] == session_manager._history_store.entries[1]["data"]["turn_id"]
+    memory_entry = next(
+        entry for entry in session_manager._history_store.entries() if entry.get("kind") == "memory_inject"
+    )
+    assert inject_event.payload["turn_id"] == memory_entry["data"]["turn_id"]
     assert inject_event.payload["memory_refs"] == [
         {"id": 9, "content_preview": "memory", "skill_name": None},
     ]

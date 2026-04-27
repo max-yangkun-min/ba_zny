@@ -128,7 +128,7 @@ def _build_orchestrator(
         llm=_StubLLM(),
         session_manager=session_manager,
         tool_registry=_ToolRegistry(),
-        compactor_factory=lambda session_id: compactor,
+        compactor_factory=lambda session_id, **_kwargs: compactor,
     )
 
 

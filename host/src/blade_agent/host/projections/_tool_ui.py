@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 from uuid import uuid4
 
@@ -51,7 +52,10 @@ def find_history_projection_for_tool_call(
 
 
 def apply_history_tool_ui_entry(
-    projections: list[TurnProjection], entry: dict[str, Any]
+    projections: list[TurnProjection],
+    entry: dict[str, Any],
+    *,
+    next_sequence: Callable[[], int],
 ) -> None:
     raw = entry.get("data")
     data = raw if isinstance(raw, dict) else {}
@@ -66,13 +70,22 @@ def apply_history_tool_ui_entry(
     turn_id = str(entry.get("id") or f"tool_ui:{uuid4().hex[:8]}")
     projections.append(
         TurnProjection(
-            id=turn_id, sequence=0, turn_id=turn_id, loop_id=loop_id,
-            role="assistant", status="completed",
-            blocks=[ContentBlock(
-                type="tool_ui",
-                content=dict(ui) if isinstance(ui, dict) else {},
-                tool_call_id=tool_call_id or None,
-            )],
-            tool_calls=[], model=None, usage=None, duration_ms=0,
+            id=turn_id,
+            sequence=next_sequence(),
+            turn_id=turn_id,
+            loop_id=loop_id,
+            role="assistant",
+            status="completed",
+            blocks=[
+                ContentBlock(
+                    type="tool_ui",
+                    content=dict(ui) if isinstance(ui, dict) else {},
+                    tool_call_id=tool_call_id or None,
+                )
+            ],
+            tool_calls=[],
+            model=None,
+            usage=None,
+            duration_ms=0,
         )
     )

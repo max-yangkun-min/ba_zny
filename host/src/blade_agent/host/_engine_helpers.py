@@ -22,6 +22,7 @@ from blade_agent.core.runtime.types import LLMRequestConfig, ToolCallContext, To
 from blade_agent.core.tracing import build_trace_headers, extract_trace_context
 
 from .fork_pause import ChildPauseState, build_child_pause_entry
+from .projections import ProjectionBuilder
 from .memory import (
     MemoryInjectionCoordinator,
     MemoryStore,
@@ -499,11 +500,12 @@ class EngineHelperMixin:
         branch_tip: str | None = None,
     ) -> list[dict[str, Any]]:
         self._get_existing_modern_session(session_id)
-        builder = self._projection_builder_factory()
+        # 只读 API：用本地 sequence provider，避免每次 GET /messages 都消耗
+        # session 的持久化 sequence，导致同一组 turn 多次读到不同 sequence
+        # 并污染流式通道。流式路径仍走持久化 provider，保证全局单调。
+        builder = ProjectionBuilder(self.display_name_for_tool)
         store = self._session_manager.history_store(session_id)
         turns = builder.from_history(store, branch_tip)
-        for index, turn in enumerate(turns, start=1):
-            turn.sequence = index
         return [turn.model_dump(mode="json") for turn in turns]
 
     def get_context_stats(

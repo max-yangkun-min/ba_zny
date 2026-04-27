@@ -69,6 +69,8 @@ def estimate_tokens(
         return rough_estimate(llm_messages, supports_vision=supports_vision)
 
     baseline_tokens, baseline_index = baseline
+    if _history_rewrites_context_after(history_entries, baseline_index):
+        return rough_estimate(llm_messages, supports_vision=supports_vision)
     delta_messages = _delta_messages_after_baseline(llm_messages, history_entries, baseline_index)
     if delta_messages is None:
         return rough_estimate(llm_messages, supports_vision=supports_vision)
@@ -120,6 +122,17 @@ def _delta_messages_after_baseline(
     if delta_count == 0:
         return []
     return llm_messages[-delta_count:]
+
+
+def _history_rewrites_context_after(
+    history_entries: list[dict[str, Any]],
+    baseline_index: int,
+) -> bool:
+    rewrite_kinds = {"compaction", "tool_result_archive"}
+    return any(
+        entry.get("kind") in rewrite_kinds
+        for entry in history_entries[baseline_index + 1 :]
+    )
 
 
 def _strip_images_and_estimate_tokens(
