@@ -189,6 +189,13 @@ class EngineSkillMixin:
         }
 
     def _skill_summary(self, meta: SkillMeta) -> dict[str, Any]:
+        """Return API skill metadata.
+
+        ``dir_name`` is display-only directory text such as ``org/skill``. It is
+        not a stable identity, URL segment, React key, or cache key; use
+        ``skill_id`` for those purposes.
+        """
+
         content = Path(meta.md_path).read_text(encoding="utf-8") if meta.md_path else ""
         return {
             "skill_id": meta.skill_id,
@@ -201,6 +208,11 @@ class EngineSkillMixin:
         }
 
     def _skill_detail(self, meta: SkillMeta, content: str) -> dict[str, Any]:
+        """Return detailed API skill metadata.
+
+        ``dir_name`` comes from ``_skill_summary`` and is only for display.
+        """
+
         detail = self._skill_summary(meta)
         detail["content"] = content
         detail["stages"] = [

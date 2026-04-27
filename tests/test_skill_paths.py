@@ -12,6 +12,7 @@ from blade_agent.host.sessions import SessionManager
 from blade_agent.host.skills import SkillRegistry, canonical_to_disk
 from blade_agent.host.skills.source_paths import resolve_skill_source_paths
 from blade_agent.host.tool_host import FileToolProvider, SkillToolProvider
+from tests._helpers import make_skill_disk_path
 
 
 def _context(session_id: str, cwd: Path) -> ToolCallContext:
@@ -82,13 +83,13 @@ async def test_get_skill_content_and_read_use_session_manager_skill_root(tmp_pat
     file_provider = FileToolProvider(LocalExecutionRuntime(user_workspace), sandbox_enabled=True)
     read_result = await file_provider.call_tool(
         "Read",
-        {"file_path": "/workspace/.agent/skills/custom____demo/SKILL.md"},
+        {"file_path": "/workspace/.agent/skills/custom/demo/SKILL.md"},
         context=_context(session_id, user_workspace),
     )
 
     assert read_result.is_error is False
     assert "name: custom/demo" in read_result.output
-    assert skill_dir == skill_root / "custom____demo"
+    assert skill_dir == skill_root / make_skill_disk_path("custom", "demo")
 
 
 @pytest.mark.asyncio

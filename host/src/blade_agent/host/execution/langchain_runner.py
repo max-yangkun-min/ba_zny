@@ -4,10 +4,13 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import hashlib
 import importlib.util
 import json
 import math
 import os
+import re
 import sys
 import traceback
 import types
@@ -30,10 +33,39 @@ def _clear_conflicting_modules(pkg_dir: Path) -> None:
 
 
 def _ensure_dirs_on_path(dirs: list[Path]) -> None:
-    for directory in dirs:
-        directory_str = str(directory)
-        if directory_str not in sys.path:
-            sys.path.insert(0, directory_str)
+    directory_strs = [str(directory) for directory in dirs]
+    remaining = [entry for entry in sys.path if entry not in directory_strs]
+    sys.path[:] = [*directory_strs, *remaining]
+
+
+def _clear_common_modules() -> None:
+    for module_name in [key for key in sys.modules if key.startswith("_common")]:
+        del sys.modules[module_name]
+
+
+def _skill_import_dirs(pkg_dir: Path) -> list[Path]:
+    dirs = [pkg_dir.parent, pkg_dir]
+    scripts_dir = pkg_dir / "scripts"
+    if scripts_dir.exists() and scripts_dir.is_dir():
+        dirs.append(scripts_dir)
+    return dirs
+
+
+@contextlib.contextmanager
+def _skill_import_scope(skill_dir: Path):
+    original_path = list(sys.path)
+    _clear_common_modules()
+    try:
+        _ensure_dirs_on_path(_skill_import_dirs(skill_dir))
+        yield
+    finally:
+        sys.path[:] = original_path
+        _clear_common_modules()
+
+
+def _module_slug(value: str) -> str:
+    slug = re.sub(r"\W+", "_", value, flags=re.UNICODE).strip("_")
+    return slug or "skill"
 
 
 def _load_langchain_tools(
@@ -43,7 +75,8 @@ def _load_langchain_tools(
 ) -> list[Any]:
     """Import tools.py and return LangChain tool objects."""
     pkg_dir = tools_py.parent
-    pkg_name = f"{pkg_prefix}{skill_dir_name.replace('-', '_')}"
+    pkg_hash = hashlib.sha1(str(pkg_dir.resolve()).encode("utf-8")).hexdigest()[:12]
+    pkg_name = f"{pkg_prefix}{_module_slug(skill_dir_name)}_{pkg_hash}"
 
     _clear_conflicting_modules(pkg_dir)
 
@@ -53,11 +86,7 @@ def _load_langchain_tools(
         pkg_mod.__package__ = pkg_name
         sys.modules[pkg_name] = pkg_mod
 
-    path_dirs = [pkg_dir]
-    scripts_dir = pkg_dir / "scripts"
-    if scripts_dir.exists() and scripts_dir.is_dir():
-        path_dirs.append(scripts_dir)
-    _ensure_dirs_on_path(path_dirs)
+    _ensure_dirs_on_path(_skill_import_dirs(pkg_dir))
 
     module_name = f"{pkg_name}.tools"
     spec = importlib.util.spec_from_file_location(module_name, tools_py)
@@ -201,43 +230,44 @@ async def _run(request: dict[str, Any]) -> dict[str, Any]:
         raise ValueError(f"Tool path must point to tools.py: {tool_path}")
 
     skill_dir_name = tool_path.parent.name
-    tools = _load_langchain_tools(tool_path, skill_dir_name)
-    if action == "describe":
-        tool_defs: list[dict[str, Any]] = []
-        for tool in tools:
-            metadata = getattr(tool, "metadata", None) or {}
-            display_name = metadata.get("display_name", "")
-            args_schema = getattr(tool, "tool_call_schema", None)
-            if args_schema is not None:
-                try:
-                    schema = args_schema.model_json_schema()
-                    schema.pop("title", None)
-                    schema.pop("description", None)
-                    schema.pop("$defs", None)
-                except Exception:
+    with _skill_import_scope(tool_path.parent):
+        tools = _load_langchain_tools(tool_path, skill_dir_name)
+        if action == "describe":
+            tool_defs: list[dict[str, Any]] = []
+            for tool in tools:
+                metadata = getattr(tool, "metadata", None) or {}
+                display_name = metadata.get("display_name", "")
+                args_schema = getattr(tool, "tool_call_schema", None)
+                if args_schema is not None:
+                    try:
+                        schema = args_schema.model_json_schema()
+                        schema.pop("title", None)
+                        schema.pop("description", None)
+                        schema.pop("$defs", None)
+                    except Exception:
+                        schema = {"type": "object", "properties": getattr(tool, "args", {})}
+                else:
                     schema = {"type": "object", "properties": getattr(tool, "args", {})}
-            else:
-                schema = {"type": "object", "properties": getattr(tool, "args", {})}
-            tool_defs.append(
-                {
-                    "name": getattr(tool, "name", ""),
-                    "description": getattr(tool, "description", ""),
-                    "args_schema": schema,
-                    "display_name": display_name,
-                }
-            )
-        return {"status": "ok", "tools": tool_defs}
+                tool_defs.append(
+                    {
+                        "name": getattr(tool, "name", ""),
+                        "description": getattr(tool, "description", ""),
+                        "args_schema": schema,
+                        "display_name": display_name,
+                    }
+                )
+            return {"status": "ok", "tools": tool_defs}
 
-    if not isinstance(tool_name, str) or not tool_name:
-        raise ValueError("Request field 'tool_name' must be a non-empty string")
-    if not isinstance(arguments, dict):
-        raise ValueError("Request field 'arguments' must be an object")
-    if not isinstance(injections, dict):
-        raise ValueError("Request field 'injections' must be an object")
+        if not isinstance(tool_name, str) or not tool_name:
+            raise ValueError("Request field 'tool_name' must be a non-empty string")
+        if not isinstance(arguments, dict):
+            raise ValueError("Request field 'arguments' must be an object")
+        if not isinstance(injections, dict):
+            raise ValueError("Request field 'injections' must be an object")
 
-    tool = _find_tool(tools, tool_name)
-    result = await _invoke_tool(tool, arguments, injections)
-    return {"status": "ok", "result": _serialize_result(result)}
+        tool = _find_tool(tools, tool_name)
+        result = await _invoke_tool(tool, arguments, injections)
+        return {"status": "ok", "result": _serialize_result(result)}
 
 
 def main() -> None:

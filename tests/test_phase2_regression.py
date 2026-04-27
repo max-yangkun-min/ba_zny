@@ -14,6 +14,7 @@ from blade_agent.host.execution import LocalExecutionRuntime, SessionExecutionRu
 from blade_agent.host.skills import SkillRegistry
 from blade_agent.host.tool_host import BashToolProvider, FileToolProvider
 from blade_agent.host.tool_host import SkillToolProvider
+from tests._helpers import make_skill_disk_path
 
 
 # ---------------------------------------------------------------------------
@@ -127,7 +128,7 @@ def _context(
     )
 
 
-def _write_skill(skills_dir: Path, dir_name: str, skill_name: str) -> None:
+def _write_skill(skills_dir: Path, dir_name: str | Path, skill_name: str) -> None:
     skill_dir = skills_dir / dir_name
     skill_dir.mkdir(parents=True, exist_ok=True)
     (skill_dir / "SKILL.md").write_text(
@@ -137,7 +138,7 @@ def _write_skill(skills_dir: Path, dir_name: str, skill_name: str) -> None:
     (skill_dir / "tools.py").write_text(
         "from langchain_core.tools import tool\n\n"
         "@tool\n"
-        f'def {dir_name.replace("-", "_")}_tool(x: str) -> str:\n'
+        f'def {str(dir_name).replace("/", "_").replace("-", "_")}_tool(x: str) -> str:\n'
         '    """demo."""\n'
         "    return x\n",
         encoding="utf-8",
@@ -330,11 +331,11 @@ async def test_different_sessions_same_skill_name_no_cross_contamination(
 async def test_session_skill_overrides_builtin(tmp_path: Path) -> None:
     """Session skill with same name as builtin should take priority."""
     builtin_skills = tmp_path / "builtin-skills"
-    _write_skill(builtin_skills, "demo", "demo")
+    _write_skill(builtin_skills, make_skill_disk_path("demo", "skill"), "demo/skill")
 
     session_root = tmp_path / "session"
     session_root.mkdir()
-    _write_skill(session_root / ".agent" / "skills", "demo", "demo")
+    _write_skill(session_root / ".agent" / "skills", make_skill_disk_path("demo", "skill"), "demo/skill")
 
     runner = FakeSkillRunner()
     registry = SkillRegistry(builtin_skills, registry_url="")
@@ -348,13 +349,13 @@ async def test_session_skill_overrides_builtin(tmp_path: Path) -> None:
 
     result = await provider.call_tool(
         "RunSkillTool",
-        {"skill_id": "demo", "tool_name": "demo_tool", "args": {"x": "test"}},
+        {"skill_id": "demo/skill", "tool_name": "demo_skill_tool", "args": {"x": "test"}},
         context=_context(session_root, session_id="s1"),
     )
 
     assert result.is_error is False
     # Should use the SESSION skill, not the builtin
-    assert runner.calls[0][0] == session_root / ".agent" / "skills" / "demo"
+    assert runner.calls[0][0] == session_root / ".agent" / "skills" / make_skill_disk_path("demo", "skill")
 
 
 # ---------------------------------------------------------------------------

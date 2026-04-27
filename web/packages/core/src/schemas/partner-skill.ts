@@ -1,6 +1,6 @@
 import { type } from "arktype"
 
-export const PartnerSkillName = type("/^[a-z0-9-]+____[a-z0-9-]+$/")
+export const PartnerSkillName = type("/^[a-z0-9-]+\\/[a-z0-9-]+$/")
 export type PartnerSkillName = typeof PartnerSkillName.infer
 
 export const PartnerSkillFile = type({

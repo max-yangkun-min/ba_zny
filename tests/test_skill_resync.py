@@ -6,11 +6,12 @@ import pytest
 
 import blade_agent.host._engine_helpers as engine_helpers
 from blade_agent.host import Engine, EngineConfig
+from tests._helpers import make_skill_disk_path
 
 
 def _write_skill_doc(
     skills_dir: Path,
-    dir_name: str,
+    dir_name: str | Path,
     title: str,
     description: str,
     *,
@@ -50,12 +51,17 @@ def test_resync_session_skills_happy_path_refreshes_latest_source(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     source_root = tmp_path / "skills"
-    skill_dir = _write_skill_doc(source_root, "finance____close", "finance/close", "旧版说明")
+    skill_dir = _write_skill_doc(
+        source_root,
+        make_skill_disk_path("finance", "close"),
+        "finance/close",
+        "旧版说明",
+    )
     engine = _make_engine(tmp_path, source_paths=[source_root], builtin_root=None, monkeypatch=monkeypatch)
 
     session_id = engine.create_session("demo")
     skill_root = engine.session_manager.skill_root(session_id)
-    target_skill = skill_root / "finance____close"
+    target_skill = skill_root / make_skill_disk_path("finance", "close")
     assert "旧版说明" in (target_skill / "SKILL.md").read_text(encoding="utf-8")
 
     (skill_dir / "SKILL.md").write_text(
@@ -76,13 +82,18 @@ def test_resync_session_skills_preserves_non_manifest_directories(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     source_root = tmp_path / "skills"
-    skill_dir = _write_skill_doc(source_root, "finance____close", "finance/close", "源技能")
+    skill_dir = _write_skill_doc(
+        source_root,
+        make_skill_disk_path("finance", "close"),
+        "finance/close",
+        "源技能",
+    )
     engine = _make_engine(tmp_path, source_paths=[source_root], builtin_root=None, monkeypatch=monkeypatch)
 
     session_id = engine.create_session("demo")
     skill_root = engine.session_manager.skill_root(session_id)
-    partner_dir = skill_root / "partner____bundle"
-    _write_skill_doc(partner_dir.parent, partner_dir.name, "partner/bundle", "合作方技能")
+    partner_dir = skill_root / make_skill_disk_path("partner", "bundle")
+    _write_skill_doc(skill_root, make_skill_disk_path("partner", "bundle"), "partner/bundle", "合作方技能")
 
     (skill_dir / "SKILL.md").write_text(
         "---\nname: finance/close\ndescription: 源技能已更新\n---\nbody\n",
@@ -93,7 +104,7 @@ def test_resync_session_skills_preserves_non_manifest_directories(
 
     assert result == {"copied": 1, "removed": 1, "preserved": 1}
     assert (partner_dir / "SKILL.md").is_file()
-    assert "源技能已更新" in (skill_root / "finance____close" / "SKILL.md").read_text(
+    assert "源技能已更新" in (skill_root / make_skill_disk_path("finance", "close") / "SKILL.md").read_text(
         encoding="utf-8"
     )
 
@@ -103,9 +114,14 @@ def test_resync_session_skills_preserves_builtin_skills(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     builtin_root = tmp_path / "builtin"
-    _write_skill_doc(builtin_root, "builtin____ops", "builtin/ops", "内置技能")
+    _write_skill_doc(builtin_root, make_skill_disk_path("builtin", "ops"), "builtin/ops", "内置技能")
     source_root = tmp_path / "skills"
-    skill_dir = _write_skill_doc(source_root, "finance____close", "finance/close", "源技能")
+    skill_dir = _write_skill_doc(
+        source_root,
+        make_skill_disk_path("finance", "close"),
+        "finance/close",
+        "源技能",
+    )
     engine = _make_engine(
         tmp_path,
         source_paths=[source_root],
@@ -124,8 +140,8 @@ def test_resync_session_skills_preserves_builtin_skills(
     result = engine.resync_session_skills(session_id)
 
     assert result == {"copied": 1, "removed": 1, "preserved": 1}
-    assert (skill_root / "builtin____ops" / "SKILL.md").is_file()
-    assert (skill_root / "finance____close" / "SKILL.md").is_file()
+    assert (skill_root / make_skill_disk_path("builtin", "ops") / "SKILL.md").is_file()
+    assert (skill_root / make_skill_disk_path("finance", "close") / "SKILL.md").is_file()
 
 
 def test_resync_session_skills_keeps_old_state_when_copy_fails(
@@ -133,12 +149,17 @@ def test_resync_session_skills_keeps_old_state_when_copy_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     source_root = tmp_path / "skills"
-    skill_dir = _write_skill_doc(source_root, "finance____close", "finance/close", "旧版说明")
+    skill_dir = _write_skill_doc(
+        source_root,
+        make_skill_disk_path("finance", "close"),
+        "finance/close",
+        "旧版说明",
+    )
     engine = _make_engine(tmp_path, source_paths=[source_root], builtin_root=None, monkeypatch=monkeypatch)
 
     session_id = engine.create_session("demo")
     skill_root = engine.session_manager.skill_root(session_id)
-    target_skill = skill_root / "finance____close"
+    target_skill = skill_root / make_skill_disk_path("finance", "close")
     original_content = (target_skill / "SKILL.md").read_text(encoding="utf-8")
     (skill_dir / "SKILL.md").write_text(
         "---\nname: finance/close\ndescription: 新版说明\n---\nupdated\n",

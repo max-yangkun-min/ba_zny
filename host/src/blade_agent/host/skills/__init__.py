@@ -18,7 +18,6 @@ from .installer import (
     install_partner_skill,
 )
 from .loader import ToolDef, ToolLoader
-from .mcp import McpClient, McpRegistry
 from .registry import (
     SkillMeta,
     SkillPathConflictError,
@@ -38,8 +37,6 @@ __all__ = [
     "disk_to_canonical",
     "get_skill_info",
     "get_skill_metadata_with_resources",
-    "McpClient",
-    "McpRegistry",
     "parse_skill_markdown",
     "PartnerSkillFile",
     "PartnerSkillInstallRequest",

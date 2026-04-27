@@ -13,6 +13,7 @@ from blade_agent.host.skills import (
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_engine, get_user_db
 from auth_test_utils import get_current_auth_harness
+from tests._helpers import make_skill_disk_path
 
 
 def _auth(
@@ -48,7 +49,7 @@ def _create_user(*, username: str = "tester") -> tuple[str, str]:
 
 def _request(
     *,
-    name: str = "partner____demo",
+    name: str = "partner/demo",
     files: list[dict[str, str]] | None = None,
 ) -> PartnerSkillInstallRequest:
     return PartnerSkillInstallRequest(
@@ -73,7 +74,7 @@ def test_install_partner_skill_rejects_invalid_name(tmp_path: Path) -> None:
             _request(name="partner-demo"),
         )
     except PartnerSkillValidationError as exc:
-        assert str(exc) == "Skill name must match ^[a-z0-9-]+____[a-z0-9-]+$"
+        assert str(exc) == "Skill name must match ^[a-z0-9-]+/[a-z0-9-]+$"
     else:
         raise AssertionError("expected PartnerSkillValidationError")
 
@@ -156,7 +157,7 @@ def test_install_partner_skill_writes_files_and_overwrites_idempotently(tmp_path
         ),
     )
 
-    skill_dir = session_workspace / ".agent" / "skills" / "partner____demo"
+    skill_dir = session_workspace / ".agent" / "skills" / make_skill_disk_path("partner", "demo")
     assert first.overwritten is False
     assert first.file_count == 2
     assert first.skill_dir == str(skill_dir.resolve())
@@ -198,7 +199,7 @@ def test_install_partner_skill_preserves_existing_on_mid_write_failure(tmp_path:
         ),
     )
 
-    skill_dir = session_workspace / ".agent" / "skills" / "partner____demo"
+    skill_dir = session_workspace / ".agent" / "skills" / make_skill_disk_path("partner", "demo")
     assert (skill_dir / "keep.txt").read_text(encoding="utf-8") == "original\n"
 
     # 下一次 install 内部冲突（先写 a，再想写 a/b.txt）
@@ -222,7 +223,9 @@ def test_install_partner_skill_preserves_existing_on_mid_write_failure(tmp_path:
     assert (skill_dir / "SKILL.md").read_text(encoding="utf-8") == "# v1\n"
     assert (skill_dir / "keep.txt").read_text(encoding="utf-8") == "original\n"
     # 临时 staging 目录也不应残留
-    staging_candidates = list((session_workspace / ".agent" / "skills").glob(".partner____demo.incoming*"))
+    staging_candidates = list(
+        (session_workspace / ".agent" / "skills" / "partner").glob(".demo.incoming*")
+    )
     assert staging_candidates == []
 
 
@@ -267,7 +270,7 @@ def test_install_skill_api_returns_422_for_invalid_name(tmp_path: Path) -> None:
     )
 
     assert response.status_code == 422
-    assert response.json()["detail"] == "Skill name must match ^[a-z0-9-]+____[a-z0-9-]+$"
+    assert response.json()["detail"] == "Skill name must match ^[a-z0-9-]+/[a-z0-9-]+$"
 
 
 def test_install_skill_api_writes_files_and_persists_tool_bridge(tmp_path: Path) -> None:
@@ -281,7 +284,7 @@ def test_install_skill_api_writes_files_and_persists_tool_bridge(tmp_path: Path)
         f"/api/sessions/{session_id}/skills/install",
         headers=_auth(user_id, username),
         json={
-            "name": "partner____demo",
+            "name": "partner/demo",
             "files": [
                 {
                     "path": "SKILL.md",
@@ -294,14 +297,16 @@ def test_install_skill_api_writes_files_and_persists_tool_bridge(tmp_path: Path)
 
     assert response.status_code == 200
     assert response.json() == {
-        "name": "partner____demo",
-        "skill_dir": str((sandbox / ".agent" / "skills" / "partner____demo").resolve()),
+        "name": "partner/demo",
+        "skill_dir": str(
+            (sandbox / ".agent" / "skills" / make_skill_disk_path("partner", "demo")).resolve()
+        ),
         "file_count": 2,
         "overwritten": False,
     }
-    assert (sandbox / ".agent" / "skills" / "partner____demo" / "tools.py").read_text(
-        encoding="utf-8"
-    ) == "def main():\n    return 'ok'\n"
+    assert (
+        sandbox / ".agent" / "skills" / make_skill_disk_path("partner", "demo") / "tools.py"
+    ).read_text(encoding="utf-8") == "def main():\n    return 'ok'\n"
 
     session_skills = engine.skill_registry.get_session_skills(sandbox)
     assert "partner/demo" in [item.skill_id for item in session_skills]
@@ -315,5 +320,5 @@ def test_install_skill_api_writes_files_and_persists_tool_bridge(tmp_path: Path)
     assert tool_bridge_blocks[0]["tool_call_id"] is None
     assert tool_bridge_blocks[0]["content"] == {
         "action": "installSkill",
-        "payload": {"name": "partner____demo", "file_count": 2},
+        "payload": {"name": "partner/demo", "file_count": 2},
     }

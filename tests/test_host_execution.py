@@ -9,6 +9,7 @@ import pytest
 
 from blade_agent.core.protocols.execution import ExecuteResult
 from blade_agent.host.execution import LocalExecutionRuntime, SessionExecutionRuntime
+from tests._helpers import make_skill_disk_path
 
 
 @pytest.mark.asyncio
@@ -31,8 +32,8 @@ async def test_local_execution_runtime_runs_commands_and_file_ops(tmp_path: Path
 @pytest.mark.asyncio
 async def test_local_execution_runtime_runs_skill_tool(tmp_path: Path) -> None:
     runtime = LocalExecutionRuntime(tmp_path)
-    skill_dir = tmp_path / "demo_skill"
-    skill_dir.mkdir()
+    skill_dir = tmp_path / make_skill_disk_path("demo", "skill")
+    skill_dir.mkdir(parents=True)
     (skill_dir / "tools.py").write_text(
         """
 from langchain_core.tools import tool
@@ -312,8 +313,8 @@ async def test_run_skill_tool_docker_mode(tmp_path: Path) -> None:
     assert runtime._is_docker_mode is True
 
     # Create a skill with tools.py
-    skill_dir = tmp_path / "demo_skill"
-    skill_dir.mkdir()
+    skill_dir = tmp_path / make_skill_disk_path("demo", "skill")
+    skill_dir.mkdir(parents=True)
     (skill_dir / "tools.py").write_text(
         'from langchain_core.tools import tool\n\n'
         '@tool\n'
@@ -348,30 +349,30 @@ async def test_run_skill_tool_docker_mode(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_run_skill_tool_docker_container_tool_path_builtin(tmp_path: Path) -> None:
-    """Verify builtin skill gets /opt/blade/skills/<name>/tools.py path."""
+    """Verify builtin skill gets /opt/blade/skills/<org>/<skill>/tools.py path."""
     provider = FakeDockerProvider(tmp_path)
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
 
     # Create a skill outside workspace (simulates builtin)
-    skill_dir = tmp_path / "my_skill"
-    skill_dir.mkdir()
+    skill_dir = tmp_path / make_skill_disk_path("my", "skill")
+    skill_dir.mkdir(parents=True)
 
     container_path = runtime._container_tool_path(skill_dir)
-    assert container_path == "/opt/blade/skills/my_skill/tools.py"
+    assert container_path == "/opt/blade/skills/my/skill/tools.py"
 
 
 @pytest.mark.asyncio
 async def test_run_skill_tool_docker_container_tool_path_session(tmp_path: Path) -> None:
-    """Verify session skill gets /workspace/.agent/skills/<name>/tools.py path."""
+    """Verify session skill gets /workspace/.agent/skills/<org>/<skill>/tools.py path."""
     provider = FakeDockerProvider(tmp_path)
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
 
     # Create a session skill under workspace/.agent/skills/
-    session_skill_dir = tmp_path / ".agent" / "skills" / "user_skill"
+    session_skill_dir = tmp_path / ".agent" / "skills" / make_skill_disk_path("user", "skill")
     session_skill_dir.mkdir(parents=True)
 
     container_path = runtime._container_tool_path(session_skill_dir)
-    assert container_path == "/workspace/.agent/skills/user_skill/tools.py"
+    assert container_path == "/workspace/.agent/skills/user/skill/tools.py"
 
 
 @pytest.mark.asyncio

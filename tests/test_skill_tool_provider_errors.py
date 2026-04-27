@@ -9,6 +9,7 @@ import pytest
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult
 from blade_agent.host.skills import SkillRegistry
 from blade_agent.host.tool_host import SkillToolProvider
+from tests._helpers import make_skill_disk_path
 
 
 class FakeSkillRunner:
@@ -33,7 +34,7 @@ def _context(tmp_path: Path) -> ToolCallContext:
     )
 
 
-def _write_skill(skills_dir: Path, dir_name: str, skill_name: str) -> None:
+def _write_skill(skills_dir: Path, dir_name: str | Path, skill_name: str) -> None:
     skill_dir = skills_dir / dir_name
     skill_dir.mkdir(parents=True, exist_ok=True)
     (skill_dir / "SKILL.md").write_text(
@@ -57,7 +58,7 @@ async def test_get_skill_content_not_found_lists_available_skills_and_search_hin
     builtin_dir = tmp_path / "skills"
     session_dir = tmp_path / ".agent" / "skills"
     _write_skill(builtin_dir, "builtin-demo", "builtin-demo")
-    _write_skill(session_dir, "session-demo", "session-demo")
+    _write_skill(session_dir, make_skill_disk_path("session", "demo"), "session/demo")
     registry = SkillRegistry(builtin_dir, registry_url="")
     provider = SkillToolProvider(registry, FakeSkillRunner())
 
@@ -70,7 +71,7 @@ async def test_get_skill_content_not_found_lists_available_skills_and_search_hin
     assert result.is_error is True
     payload = json.loads(result.output)
     assert payload["error"] == "Skill 'missing-skill' not found"
-    assert payload["available_skills"] == ["builtin-demo", "session-demo"]
+    assert payload["available_skills"] == ["builtin-demo", "session/demo"]
     assert "当前已加载的本地技能见 available_skills" in payload["hint"]
     assert "SearchSkills" in payload["hint"]
 

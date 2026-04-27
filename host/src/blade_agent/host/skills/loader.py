@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import importlib.util
 import json
 import logging
 import math
+import re
 import sys
 import types
 from dataclasses import dataclass
@@ -24,10 +27,34 @@ class ToolDef:
 
 
 def ensure_dirs_on_path(directories: list[Path]) -> None:
-    for directory in directories:
-        directory_str = str(directory)
-        if directory_str not in sys.path:
-            sys.path.insert(0, directory_str)
+    directory_strs = [str(directory) for directory in directories]
+    remaining = [entry for entry in sys.path if entry not in directory_strs]
+    sys.path[:] = [*directory_strs, *remaining]
+
+
+def _clear_common_modules() -> None:
+    for module_name in [key for key in sys.modules if key.startswith("_common")]:
+        del sys.modules[module_name]
+
+
+def _skill_import_dirs(pkg_dir: Path) -> list[Path]:
+    dirs = [pkg_dir.parent, pkg_dir]
+    scripts_dir = pkg_dir / "scripts"
+    if scripts_dir.exists() and scripts_dir.is_dir():
+        dirs.append(scripts_dir)
+    return dirs
+
+
+@contextlib.contextmanager
+def skill_import_scope(skill_dir: Path):
+    original_path = list(sys.path)
+    _clear_common_modules()
+    try:
+        ensure_dirs_on_path(_skill_import_dirs(skill_dir))
+        yield
+    finally:
+        sys.path[:] = original_path
+        _clear_common_modules()
 
 
 def find_tools_py(search_dirs: list[Path], skill_dir_name: str) -> Path | None:
@@ -49,50 +76,51 @@ def _clear_conflicting_modules(pkg_dir: Path) -> None:
             del sys.modules[module_name]
 
 
+def _module_slug(value: str) -> str:
+    slug = re.sub(r"\W+", "_", value, flags=re.UNICODE).strip("_")
+    return slug or "skill"
+
+
 def load_langchain_tools(
     tools_py: Path,
     skill_dir_name: str,
     pkg_prefix: str = "_skill_pkg_",
 ) -> list[Any]:
     pkg_dir = tools_py.parent
-    pkg_name = f"{pkg_prefix}{skill_dir_name.replace('-', '_')}"
+    pkg_hash = hashlib.sha1(str(pkg_dir.resolve()).encode("utf-8")).hexdigest()[:12]
+    pkg_name = f"{pkg_prefix}{_module_slug(skill_dir_name)}_{pkg_hash}"
 
-    _clear_conflicting_modules(pkg_dir)
+    with skill_import_scope(pkg_dir):
+        _clear_conflicting_modules(pkg_dir)
 
-    if pkg_name not in sys.modules:
-        pkg_mod = types.ModuleType(pkg_name)
-        pkg_mod.__path__ = [str(pkg_dir)]
-        pkg_mod.__package__ = pkg_name
-        sys.modules[pkg_name] = pkg_mod
+        if pkg_name not in sys.modules:
+            pkg_mod = types.ModuleType(pkg_name)
+            pkg_mod.__path__ = [str(pkg_dir)]
+            pkg_mod.__package__ = pkg_name
+            sys.modules[pkg_name] = pkg_mod
 
-    path_dirs = [pkg_dir]
-    scripts_dir = pkg_dir / "scripts"
-    if scripts_dir.exists() and scripts_dir.is_dir():
-        path_dirs.append(scripts_dir)
-    ensure_dirs_on_path(path_dirs)
+        module_name = f"{pkg_name}.tools"
+        spec = importlib.util.spec_from_file_location(module_name, tools_py)
+        if spec is None or spec.loader is None:
+            raise ImportError(f"Failed to create import spec for {tools_py}")
 
-    module_name = f"{pkg_name}.tools"
-    spec = importlib.util.spec_from_file_location(module_name, tools_py)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"Failed to create import spec for {tools_py}")
+        mod = importlib.util.module_from_spec(spec)
+        mod.__package__ = pkg_name
+        sys.modules[module_name] = mod
+        try:
+            spec.loader.exec_module(mod)
+        except Exception as exc:
+            logger.error("Failed to load %s: %s", tools_py, exc)
+            raise ImportError(f"Failed to load {tools_py}: {exc}") from exc
 
-    mod = importlib.util.module_from_spec(spec)
-    mod.__package__ = pkg_name
-    sys.modules[module_name] = mod
-    try:
-        spec.loader.exec_module(mod)
-    except Exception as exc:
-        logger.error("Failed to load %s: %s", tools_py, exc)
-        raise ImportError(f"Failed to load {tools_py}: {exc}") from exc
-
-    return [
-        getattr(mod, name)
-        for name in dir(mod)
-        if all(
-            hasattr(getattr(mod, name), attr)
-            for attr in ("name", "invoke", "description")
-        )
-    ]
+        return [
+            getattr(mod, name)
+            for name in dir(mod)
+            if all(
+                hasattr(getattr(mod, name), attr)
+                for attr in ("name", "invoke", "description")
+            )
+        ]
 
 
 def _injected_field_names(lc_tool: Any) -> set[str]:
@@ -166,8 +194,8 @@ class ToolLoader:
     def __init__(self, search_dirs: list[Path]) -> None:
         self._search_dirs = search_dirs
         self._lc_registry: dict[str, Any] = {}
+        self._tool_skill_dirs: dict[str, Path] = {}
         self._schema_cache: dict[str, list[ToolDef]] = {}
-        ensure_dirs_on_path(search_dirs)
 
     def load_skill_tools(self, skill_dir_name: str) -> list[ToolDef]:
         if skill_dir_name in self._schema_cache:
@@ -181,6 +209,7 @@ class ToolLoader:
         defs: list[ToolDef] = []
         for lc_tool in load_langchain_tools(tools_py, skill_dir_name):
             self._lc_registry[lc_tool.name] = lc_tool
+            self._tool_skill_dirs[lc_tool.name] = tools_py.parent
             metadata = getattr(lc_tool, "metadata", None) or {}
             defs.append(
                 ToolDef(
@@ -198,7 +227,14 @@ class ToolLoader:
         if lc_tool is None:
             return json.dumps({"error": f"Tool '{name}' not found"}, ensure_ascii=False)
         try:
-            result = await lc_tool.ainvoke(arguments)
+            skill_dir = self._tool_skill_dirs.get(name)
+            scope = (
+                skill_import_scope(skill_dir)
+                if skill_dir is not None
+                else contextlib.nullcontext()
+            )
+            with scope:
+                result = await lc_tool.ainvoke(arguments)
             if isinstance(result, dict):
                 return json.dumps(_sanitize(result), ensure_ascii=False, default=str)
             return str(_sanitize(result) if isinstance(result, (list, float)) else result)
@@ -225,7 +261,14 @@ class ToolLoader:
             final_args["session_dir"] = str(session_dir)
 
         try:
-            result = await lc_tool.ainvoke(final_args)
+            skill_dir = self._tool_skill_dirs.get(name)
+            scope = (
+                skill_import_scope(skill_dir)
+                if skill_dir is not None
+                else contextlib.nullcontext()
+            )
+            with scope:
+                result = await lc_tool.ainvoke(final_args)
             if isinstance(result, dict):
                 return json.dumps(_sanitize(result), ensure_ascii=False, default=str)
             return str(_sanitize(result) if isinstance(result, (list, float)) else result)

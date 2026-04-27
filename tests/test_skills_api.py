@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_engine, get_user_db
 from auth_test_utils import get_current_auth_harness
+from tests._helpers import make_skill_disk_path
 
 
 def _auth(user_id: str, username: str = "tester") -> dict[str, str]:
@@ -23,7 +24,7 @@ def _make_client(tmp_path: Path) -> tuple[TestClient, str]:
     workspace.mkdir()
     skills.mkdir()
     # 预埋一个测试 skill
-    demo = skills / "demo____skill"
+    demo = skills / make_skill_disk_path("demo", "skill")
     demo.mkdir(parents=True)
     (demo / "SKILL.md").write_text(
         textwrap.dedent(
@@ -92,7 +93,7 @@ def test_get_skill_without_stages_returns_empty_arrays(tmp_path: Path) -> None:
     skills = tmp_path / "skills"
     workspace.mkdir()
     skills.mkdir()
-    plain = skills / "demo____plain"
+    plain = skills / make_skill_disk_path("demo", "plain")
     plain.mkdir(parents=True)
     (plain / "SKILL.md").write_text(
         "---\nname: demo/plain\ndescription: 无新字段\n---\nbody\n",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -16,7 +17,15 @@ def _make_client(tmp_path: Path) -> TestClient:
     skills = tmp_path / "skills"
     workspace.mkdir(exist_ok=True)
     skills.mkdir(exist_ok=True)
-    app = create_app(workspace=workspace, skills_path=skills)
+    old_enable_memory = os.environ.get("ENABLE_MEMORY")
+    os.environ["ENABLE_MEMORY"] = "true"
+    try:
+        app = create_app(workspace=workspace, skills_path=skills)
+    finally:
+        if old_enable_memory is None:
+            os.environ.pop("ENABLE_MEMORY", None)
+        else:
+            os.environ["ENABLE_MEMORY"] = old_enable_memory
     return TestClient(app)
 
 

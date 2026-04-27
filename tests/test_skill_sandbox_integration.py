@@ -25,6 +25,7 @@ from blade_agent.core.runtime.types import ToolCallContext
 from blade_agent.host.execution import LocalExecutionRuntime
 from blade_agent.host.skills import SkillRegistry
 from blade_agent.host.tool_host import SkillToolProvider
+from tests._helpers import make_skill_disk_path
 
 
 class FakeDockerProvider:
@@ -152,7 +153,7 @@ class MissingResultDockerProvider(FakeDockerProvider):
 
 def _write_skill(
     skills_dir: Path,
-    dir_name: str,
+    dir_name: str | Path,
     *,
     sandbox_type: str = "default",
     with_requirements: bool = False,
@@ -200,7 +201,7 @@ def _session_context(session_id: str, cwd: Path) -> ToolCallContext:
 async def test_full_chain_run_skill_tool_docker(tmp_path: Path) -> None:
     """Full chain: SkillToolProvider → adapter → LocalExecutionRuntime (Docker)."""
     skills_dir = tmp_path / "skills"
-    _write_skill(skills_dir, "calc")
+    _write_skill(skills_dir, make_skill_disk_path("math", "calc"))
 
     provider = FakeDockerProvider(tmp_path)
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
@@ -217,14 +218,14 @@ async def test_full_chain_run_skill_tool_docker(tmp_path: Path) -> None:
 
     result = await skill_provider.call_tool(
         "RunSkillTool",
-        {"skill_id": "calc", "tool_name": "add", "args": {"a": 7, "b": 3}},
+        {"skill_id": "math/calc", "tool_name": "add", "args": {"a": 7, "b": 3}},
         context=_context(tmp_path),
     )
 
     payload = json.loads(result.output)
     assert result.is_error is False
     assert payload["result"] == 10
-    assert payload["skill_id"] == "calc"
+    assert payload["skill_id"] == "math/calc"
     assert payload["tool_name"] == "add"
 
     # Verify Docker path was used
@@ -237,7 +238,7 @@ async def test_full_chain_run_skill_tool_docker(tmp_path: Path) -> None:
 async def test_full_chain_run_skill_tool_custom_sandbox_type(tmp_path: Path) -> None:
     """Verify sandbox_type flows from SkillMeta through the full chain."""
     skills_dir = tmp_path / "skills"
-    _write_skill(skills_dir, "ds_tool", sandbox_type="data-science")
+    _write_skill(skills_dir, make_skill_disk_path("ds", "tool"), sandbox_type="data-science")
 
     provider = FakeDockerProvider(tmp_path)
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
@@ -251,7 +252,7 @@ async def test_full_chain_run_skill_tool_custom_sandbox_type(tmp_path: Path) -> 
 
     await skill_provider.call_tool(
         "RunSkillTool",
-        {"skill_id": "ds_tool", "tool_name": "add", "args": {"a": 1, "b": 2}},
+        {"skill_id": "ds/tool", "tool_name": "add", "args": {"a": 1, "b": 2}},
         context=_context(tmp_path),
     )
 
@@ -262,7 +263,7 @@ async def test_full_chain_run_skill_tool_custom_sandbox_type(tmp_path: Path) -> 
 async def test_full_chain_deps_install_before_run(tmp_path: Path) -> None:
     """Verify install_requirements is called before skill execution."""
     skills_dir = tmp_path / "skills"
-    _write_skill(skills_dir, "deps_tool", with_requirements=True)
+    _write_skill(skills_dir, make_skill_disk_path("deps", "tool"), with_requirements=True)
 
     provider = FakeDockerProvider(tmp_path)
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
@@ -276,14 +277,14 @@ async def test_full_chain_deps_install_before_run(tmp_path: Path) -> None:
 
     result = await skill_provider.call_tool(
         "RunSkillTool",
-        {"skill_id": "deps_tool", "tool_name": "add", "args": {"a": 5, "b": 5}},
+        {"skill_id": "deps/tool", "tool_name": "add", "args": {"a": 5, "b": 5}},
         context=_context(tmp_path),
     )
 
     assert result.is_error is False
     assert len(provider.install_calls) == 1
     call = provider.install_calls[0]
-    assert call["cache_key"].startswith("builtin:deps_tool:")
+    assert call["cache_key"].startswith("builtin:tool:")
     assert call["requirements_path"].endswith("requirements.txt")
     assert call["sandbox_type"] == "default"
 
@@ -292,7 +293,7 @@ async def test_full_chain_deps_install_before_run(tmp_path: Path) -> None:
 async def test_deps_cache_key_changes_when_requirements_edited(tmp_path: Path) -> None:
     """Editing requirements.txt should invalidate the deps install cache."""
     skills_dir = tmp_path / "skills"
-    _write_skill(skills_dir, "editable", with_requirements=True)
+    _write_skill(skills_dir, make_skill_disk_path("deps", "editable"), with_requirements=True)
 
     provider = FakeDockerProvider(tmp_path)
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
@@ -305,20 +306,20 @@ async def test_deps_cache_key_changes_when_requirements_edited(tmp_path: Path) -
     # First run
     await skill_provider.call_tool(
         "RunSkillTool",
-        {"skill_id": "editable", "tool_name": "add", "args": {"a": 1, "b": 1}},
+        {"skill_id": "deps/editable", "tool_name": "add", "args": {"a": 1, "b": 1}},
         context=_context(tmp_path),
     )
     assert len(provider.install_calls) == 1
     key_before = provider.install_calls[0]["cache_key"]
 
     # Edit requirements.txt
-    req_path = skills_dir / "editable" / "requirements.txt"
+    req_path = skills_dir / make_skill_disk_path("deps", "editable") / "requirements.txt"
     req_path.write_text("requests>=2.0\nnumpy\n", encoding="utf-8")
 
     # Second run — cache_key should differ, triggering reinstall
     await skill_provider.call_tool(
         "RunSkillTool",
-        {"skill_id": "editable", "tool_name": "add", "args": {"a": 1, "b": 1}},
+        {"skill_id": "deps/editable", "tool_name": "add", "args": {"a": 1, "b": 1}},
         context=_context(tmp_path),
     )
     assert len(provider.install_calls) == 2
@@ -333,7 +334,7 @@ async def test_deps_cache_key_changes_when_requirements_edited(tmp_path: Path) -
 async def test_full_chain_deps_install_failure_returns_structured_error(tmp_path: Path) -> None:
     """Verify install_requirements failure produces a structured error, not an exception."""
     skills_dir = tmp_path / "skills"
-    _write_skill(skills_dir, "broken_deps", with_requirements=True)
+    _write_skill(skills_dir, make_skill_disk_path("deps", "broken"), with_requirements=True)
 
     provider = FakeDockerProvider(tmp_path)
 
@@ -353,7 +354,7 @@ async def test_full_chain_deps_install_failure_returns_structured_error(tmp_path
 
     result = await skill_provider.call_tool(
         "RunSkillTool",
-        {"skill_id": "broken_deps", "tool_name": "add", "args": {"a": 1, "b": 1}},
+        {"skill_id": "deps/broken", "tool_name": "add", "args": {"a": 1, "b": 1}},
         context=_context(tmp_path),
     )
 
@@ -367,7 +368,7 @@ async def test_full_chain_deps_install_failure_returns_structured_error(tmp_path
 async def test_full_chain_list_skill_tools_docker(tmp_path: Path) -> None:
     """ListSkillTools should work through Docker describe action."""
     skills_dir = tmp_path / "skills"
-    _write_skill(skills_dir, "list_demo")
+    _write_skill(skills_dir, make_skill_disk_path("list", "demo"))
 
     provider = FakeDockerProvider(tmp_path)
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
@@ -381,13 +382,13 @@ async def test_full_chain_list_skill_tools_docker(tmp_path: Path) -> None:
 
     result = await skill_provider.call_tool(
         "ListSkillTools",
-        {"skill_id": "list_demo"},
+        {"skill_id": "list/demo"},
         context=_context(tmp_path),
     )
 
     assert result.is_error is False
     payload = json.loads(result.output)
-    assert payload["skill_id"] == "list_demo"
+    assert payload["skill_id"] == "list/demo"
     tools = payload["tools"]
     assert len(tools) >= 1
     assert tools[0]["name"] == "add"
@@ -397,7 +398,7 @@ async def test_full_chain_list_skill_tools_docker(tmp_path: Path) -> None:
 async def test_list_skill_tools_docker_failure_returns_structured_error(tmp_path: Path) -> None:
     """Docker describe failure should return a structured error instead of host fallback."""
     skills_dir = tmp_path / "skills"
-    _write_skill(skills_dir, "broken_list", with_requirements=True)
+    _write_skill(skills_dir, make_skill_disk_path("list", "broken"), with_requirements=True)
 
     provider = FakeDockerProvider(tmp_path)
 
@@ -417,7 +418,7 @@ async def test_list_skill_tools_docker_failure_returns_structured_error(tmp_path
 
     result = await skill_provider.call_tool(
         "ListSkillTools",
-        {"skill_id": "broken_list"},
+        {"skill_id": "list/broken"},
         context=_context(tmp_path),
     )
 
@@ -431,7 +432,7 @@ async def test_list_skill_tools_docker_failure_returns_structured_error(tmp_path
 @pytest.mark.asyncio
 async def test_list_skill_tools_docker_missing_result_surfaces_exec_output(tmp_path: Path) -> None:
     skills_dir = tmp_path / "skills"
-    _write_skill(skills_dir, "missing_result")
+    _write_skill(skills_dir, make_skill_disk_path("list", "missing-result"))
 
     provider = MissingResultDockerProvider(tmp_path)
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
@@ -445,7 +446,7 @@ async def test_list_skill_tools_docker_missing_result_surfaces_exec_output(tmp_p
 
     result = await skill_provider.call_tool(
         "ListSkillTools",
-        {"skill_id": "missing_result"},
+        {"skill_id": "list/missing-result"},
         context=_context(tmp_path),
     )
 
@@ -460,7 +461,7 @@ async def test_list_skill_tools_docker_missing_result_surfaces_exec_output(tmp_p
 async def test_full_chain_session_dir_injection(tmp_path: Path) -> None:
     """Verify session_dir injected to runner is workspace_root, not context.cwd."""
     skills_dir = tmp_path / "skills"
-    _write_skill(skills_dir, "inject_test")
+    _write_skill(skills_dir, make_skill_disk_path("inject", "test"))
 
     provider = FakeDockerProvider(tmp_path)
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
@@ -478,7 +479,7 @@ async def test_full_chain_session_dir_injection(tmp_path: Path) -> None:
 
     await skill_provider.call_tool(
         "RunSkillTool",
-        {"skill_id": "inject_test", "tool_name": "add", "args": {"a": 1, "b": 1}},
+        {"skill_id": "inject/test", "tool_name": "add", "args": {"a": 1, "b": 1}},
         context=_context(subdir),
     )
 
@@ -497,7 +498,7 @@ async def test_full_chain_session_dir_injection(tmp_path: Path) -> None:
 async def test_skill_lookup_independent_of_cwd_docker(tmp_path: Path) -> None:
     """Skill discovery works regardless of context.cwd — uses runtime_resolver."""
     skills_dir = tmp_path / "skills"
-    _write_skill(skills_dir, "cwd_test")
+    _write_skill(skills_dir, make_skill_disk_path("cwd", "test"))
 
     provider = FakeDockerProvider(tmp_path)
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
@@ -515,7 +516,7 @@ async def test_skill_lookup_independent_of_cwd_docker(tmp_path: Path) -> None:
 
     result = await skill_provider.call_tool(
         "RunSkillTool",
-        {"skill_id": "cwd_test", "tool_name": "add", "args": {"a": 3, "b": 4}},
+        {"skill_id": "cwd/test", "tool_name": "add", "args": {"a": 3, "b": 4}},
         context=_context(unrelated),
     )
 
@@ -622,7 +623,7 @@ async def test_local_mode_injects_workspace_cwd_and_skill_state_dir(tmp_path: Pa
     session_id = "session-local"
     user_workspace = sessions_root / session_id / "workspace"
     skill_root = user_workspace / ".agent" / "skills"
-    skill_dir = _write_skill(skill_root, "local____state")
+    skill_dir = _write_skill(skill_root, make_skill_disk_path("local", "state"))
     (skill_dir / "SKILL.md").write_text(
         "---\nname: local/state\ndescription: 测试技能\n---\nbody\n",
         encoding="utf-8",
@@ -683,7 +684,7 @@ async def test_docker_mode_injects_container_skill_state_dir(tmp_path: Path) -> 
     session_id = "session-docker"
     user_workspace = sessions_root / session_id / "workspace"
     skill_root = user_workspace / ".agent" / "skills"
-    skill_dir = _write_skill(skill_root, "docker____state")
+    skill_dir = _write_skill(skill_root, make_skill_disk_path("docker", "state"))
     (skill_dir / "SKILL.md").write_text(
         "---\nname: docker/state\ndescription: 测试技能\n---\nbody\n",
         encoding="utf-8",
@@ -726,7 +727,7 @@ async def test_docker_mode_injects_container_skill_state_dir(tmp_path: Path) -> 
 
     assert result.is_error is False
     payload = json.loads(result.output)
-    expected_state_dir = "/workspace/.agent/skills/docker____state"
+    expected_state_dir = "/workspace/.agent/skills/docker/state"
     assert payload["result"] == {
         "session_dir": "/workspace",
         "skill_state_dir": expected_state_dir,

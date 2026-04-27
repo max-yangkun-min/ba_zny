@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import textwrap
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from blade_agent.host.sessions.index import SessionIndex
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_user_db
 from auth_test_utils import get_current_auth_harness
+from tests._helpers import make_skill_disk_path
 
 
 # ---------------------------------------------------------------------------
@@ -57,7 +59,7 @@ def _bootstrap(tmp_path: Path, *, with_skill: bool = True) -> tuple[TestClient, 
     workspace.mkdir()
     skills.mkdir()
     if with_skill:
-        demo = skills / "demo____skill"
+        demo = skills / make_skill_disk_path("demo", "skill")
         demo.mkdir(parents=True)
         (demo / "SKILL.md").write_text(
             textwrap.dedent(
@@ -83,8 +85,19 @@ def _bootstrap(tmp_path: Path, *, with_skill: bool = True) -> tuple[TestClient, 
             + "\n",
             encoding="utf-8",
         )
-    app = create_app(workspace=workspace, skills_path=skills)
-    user = get_user_db().create("tester", "secret-123")
+    env_keys = ("BLADE_SKILL_PATHS", "SKILLS_PATH", "BLADE_SKILL_DOWNLOAD_CACHE")
+    old_env = {key: os.environ.get(key) for key in env_keys}
+    try:
+        for key in env_keys:
+            os.environ.pop(key, None)
+        app = create_app(workspace=workspace, skills_path=skills)
+    finally:
+        for key, value in old_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+    user = get_user_db().ensure_casdoor_user("tester", "tester")
     return TestClient(app), user.id
 
 

@@ -561,7 +561,7 @@ class SkillToolProvider:
         and install_requirements() re-runs without needing a container restart.
         """
         h = hashlib.md5()
-        h.update(f"{source_root}:{skill_dir.name}".encode())
+        h.update(f"{source_root}:{skill_dir.resolve()}".encode())
         for dep_file in (requirements_path, pyproject_path):
             if dep_file.exists():
                 h.update(dep_file.read_bytes())

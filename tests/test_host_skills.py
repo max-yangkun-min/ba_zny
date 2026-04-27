@@ -13,9 +13,10 @@ from blade_agent.host.skills import (
     canonical_to_disk,
     get_skill_metadata_with_resources,
 )
+from tests._helpers import make_skill_disk_path
 
 
-def _write_skill_doc(skills_dir: Path, dir_name: str, title: str, description: str) -> None:
+def _write_skill_doc(skills_dir: Path, dir_name: str | Path, title: str, description: str) -> None:
     skill_dir = skills_dir / dir_name
     skill_dir.mkdir(parents=True, exist_ok=True)
     (skill_dir / "SKILL.md").write_text(
@@ -27,8 +28,13 @@ def _write_skill_doc(skills_dir: Path, dir_name: str, title: str, description: s
 def test_skill_registry_search_prefers_session_then_builtin(tmp_path: Path) -> None:
     builtin_dir = tmp_path / "builtin"
     session_dir = tmp_path / "session"
-    _write_skill_doc(builtin_dir, "builtin____ops", "builtin/ops", "内置运维技能")
-    _write_skill_doc(session_dir / ".agent" / "skills", "session____ops", "session/ops", "会话运维技能")
+    _write_skill_doc(builtin_dir, make_skill_disk_path("builtin", "ops"), "builtin/ops", "内置运维技能")
+    _write_skill_doc(
+        session_dir / ".agent" / "skills",
+        make_skill_disk_path("session", "ops"),
+        "session/ops",
+        "会话运维技能",
+    )
     registry = SkillRegistry(builtin_dir, registry_url="")
 
     results = registry.search("运维", session_dir=session_dir)
@@ -42,11 +48,11 @@ def test_skill_registry_resolve_skill_checks_session_then_builtin_then_remote(
 ) -> None:
     builtin_dir = tmp_path / "builtin"
     dest_dir = tmp_path / "session" / ".agent" / "skills"
-    _write_skill_doc(builtin_dir, "builtin____ops", "builtin/ops", "内置技能")
+    _write_skill_doc(builtin_dir, make_skill_disk_path("builtin", "ops"), "builtin/ops", "内置技能")
     registry = SkillRegistry(builtin_dir, registry_url="https://skills.example")
 
     existing_dir = dest_dir / canonical_to_disk("custom/ops")
-    _write_skill_doc(dest_dir, existing_dir.name, "custom/ops", "会话技能")
+    _write_skill_doc(dest_dir, existing_dir.relative_to(dest_dir), "custom/ops", "会话技能")
     resolved_existing = registry.resolve_skill("custom/ops", dest_dir)
     assert resolved_existing is not None
     assert resolved_existing.skill_id == "custom/ops"
@@ -67,7 +73,7 @@ def test_skill_registry_resolve_skill_checks_session_then_builtin_then_remote(
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w") as zf:
             zf.writestr(
-                "remote____ops/SKILL.md",
+                "ops/SKILL.md",
                 "---\nname: remote/ops\ndescription: 远程技能\n---\nbody\n",
             )
         return FakeResponse(content=buffer.getvalue())
@@ -83,8 +89,18 @@ def test_skill_registry_resolve_skill_checks_session_then_builtin_then_remote(
 def test_skill_registry_auto_search_and_session_skill_listing(tmp_path: Path) -> None:
     builtin_dir = tmp_path / "builtin"
     session_dir = tmp_path / "session"
-    _write_skill_doc(builtin_dir, "builtin____skill-a", "builtin/skill-a", "用于修复代码问题")
-    _write_skill_doc(session_dir / ".agent" / "skills", "session____skill-b", "session/skill-b", "用于会话调试")
+    _write_skill_doc(
+        builtin_dir,
+        make_skill_disk_path("builtin", "skill-a"),
+        "builtin/skill-a",
+        "用于修复代码问题",
+    )
+    _write_skill_doc(
+        session_dir / ".agent" / "skills",
+        make_skill_disk_path("session", "skill-b"),
+        "session/skill-b",
+        "用于会话调试",
+    )
     registry = SkillRegistry(builtin_dir, registry_url="")
 
     session_skills = registry.get_session_skills(session_dir)
@@ -268,7 +284,7 @@ def test_get_session_skills_prefers_skill_id_file(tmp_path: Path) -> None:
     builtin_dir = tmp_path / "builtin"
     builtin_dir.mkdir(parents=True, exist_ok=True)
     session_dir = tmp_path / "session"
-    skill_dir = session_dir / ".agent" / "skills" / "legacy-demo"
+    skill_dir = session_dir / ".agent" / "skills" / make_skill_disk_path("legacy", "demo")
     skill_dir.mkdir(parents=True, exist_ok=True)
     (skill_dir / "SKILL.md").write_text(
         "---\nname: 友好展示名\ndescription: 会话技能\n---\nbody\n",
@@ -286,24 +302,24 @@ def test_get_session_skills_prefers_skill_id_file(tmp_path: Path) -> None:
 def test_skill_registry_merges_multiple_source_roots(tmp_path: Path) -> None:
     source_a = tmp_path / "skills-a"
     source_b = tmp_path / "skills-b"
-    _write_skill_doc(source_a, "finance____ops", "finance/ops", "财务流程")
-    _write_skill_doc(source_b, "legal____review", "legal/review", "法务流程")
+    _write_skill_doc(source_a, make_skill_disk_path("finance", "ops"), "finance/ops", "财务流程")
+    _write_skill_doc(source_b, make_skill_disk_path("legal", "review"), "legal/review", "法务流程")
 
     registry = SkillRegistry([source_a, source_b], registry_url="")
 
     assert registry.names() == ["finance/ops", "legal/review"]
     metas = {meta.skill_id: meta for meta in registry.all_unique()}
     assert metas["finance/ops"].source_root == source_a.resolve()
-    assert metas["finance/ops"].source_dir == (source_a / "finance____ops").resolve()
+    assert metas["finance/ops"].source_dir == (source_a / make_skill_disk_path("finance", "ops")).resolve()
     assert metas["legal/review"].source_root == source_b.resolve()
-    assert metas["legal/review"].source_dir == (source_b / "legal____review").resolve()
+    assert metas["legal/review"].source_dir == (source_b / make_skill_disk_path("legal", "review")).resolve()
 
 
 def test_skill_registry_raises_on_cross_root_alias_conflict(tmp_path: Path) -> None:
     source_a = tmp_path / "skills-a"
     source_b = tmp_path / "skills-b"
-    _write_skill_doc(source_a, "finance____ops", "finance/ops", "财务流程")
-    _write_skill_doc(source_b, "other____ops", "finance/ops", "重复 skill_id")
+    _write_skill_doc(source_a, make_skill_disk_path("finance", "ops"), "finance/ops", "财务流程")
+    _write_skill_doc(source_b, make_skill_disk_path("other", "ops"), "finance/ops", "重复 skill_id")
 
     with pytest.raises(SkillPathConflictError, match="finance/ops"):
         SkillRegistry([source_a, source_b], registry_url="")

@@ -11,9 +11,10 @@ import blade_agent.host.engine as engine_module
 from blade_agent.host import Engine, EngineConfig
 from blade_agent.host.sessions import SessionIndex, TemplateId
 from blade_agent.host.sessions.templates import coerce_template_id, template_prefix_from_legacy
+from tests._helpers import make_skill_disk_path
 
 
-def _write_skill_doc(skills_dir: Path, dir_name: str, title: str, description: str) -> None:
+def _write_skill_doc(skills_dir: Path, dir_name: str | Path, title: str, description: str) -> None:
     skill_dir = skills_dir / dir_name
     skill_dir.mkdir(parents=True, exist_ok=True)
     (skill_dir / "SKILL.md").write_text(
@@ -43,8 +44,13 @@ def test_engine_create_session_syncs_registered_skill_sources_and_manifest(tmp_p
     source_b = tmp_path / "skills-b"
     source_a.mkdir()
     source_b.mkdir()
-    _write_skill_doc(source_a, "finance____close-books", "finance/close-books", "关账流程")
-    _write_skill_doc(source_b, "legal____review", "legal/review", "法务审阅")
+    _write_skill_doc(
+        source_a,
+        make_skill_disk_path("finance", "close-books"),
+        "finance/close-books",
+        "关账流程",
+    )
+    _write_skill_doc(source_b, make_skill_disk_path("legal", "review"), "legal/review", "法务审阅")
     (source_b / "ignored").mkdir(parents=True, exist_ok=True)
     (source_b / "ignored" / "README.md").write_text("no frontmatter", encoding="utf-8")
 
@@ -62,15 +68,15 @@ def test_engine_create_session_syncs_registered_skill_sources_and_manifest(tmp_p
     session_id = engine.create_session("demo")
     skill_root = engine.session_manager.skill_root(session_id)
 
-    assert (skill_root / "finance____close-books" / "SKILL.md").is_file()
-    assert (skill_root / "legal____review" / "SKILL.md").is_file()
+    assert (skill_root / make_skill_disk_path("finance", "close-books") / "SKILL.md").is_file()
+    assert (skill_root / make_skill_disk_path("legal", "review") / "SKILL.md").is_file()
     assert not (skill_root / "ignored").exists()
 
     manifest = json.loads((skill_root / ".sources.json").read_text(encoding="utf-8"))
     assert manifest["version"] == 1
     assert manifest["synced_from_sources"] == [
-        "finance____close-books",
-        "legal____review",
+        "finance/close-books",
+        "legal/review",
     ]
     assert manifest["last_sync"].endswith("Z")
 
@@ -543,7 +549,7 @@ def test_session_index_create_default_leaves_bound_skill_id_null(tmp_path: Path)
 # ---------------------------------------------------------------------------
 
 
-def _write_demo_skill(skills_root: Path, skill_id: str = "demo____skill") -> None:
+def _write_demo_skill(skills_root: Path, skill_id: str | Path = make_skill_disk_path("demo", "skill")) -> None:
     import textwrap
 
     demo = skills_root / skill_id

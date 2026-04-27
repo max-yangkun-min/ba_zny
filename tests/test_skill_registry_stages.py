@@ -18,6 +18,7 @@ from blade_agent.host.skills.registry import (
     _extract_stages,
     _parse_frontmatter,
 )
+from tests._helpers import make_skill_disk_path
 
 
 def _write_skill(skill_dir: Path, frontmatter: str, *, with_scripts: bool = False) -> None:
@@ -201,7 +202,7 @@ def test_extract_parallel_modes_skips_mode_missing_any_field() -> None:
 def test_skill_registry_populates_stages_and_modes(tmp_path: Path) -> None:
     skill_root = tmp_path / "skills"
     _write_skill(
-        skill_root / "demo____skill",
+        skill_root / make_skill_disk_path("demo", "skill"),
         textwrap.dedent(
             """\
             name: demo/skill
@@ -231,7 +232,7 @@ def test_skill_registry_stage_n_sanity_warn(tmp_path: Path, caplog) -> None:
     """stages[].steps.n 引用不存在的脚本时记录 warning 不 raise。"""
     skill_root = tmp_path / "skills"
     _write_skill(
-        skill_root / "demo____skill",
+        skill_root / make_skill_disk_path("demo", "skill"),
         textwrap.dedent(
             """\
             name: demo/skill
@@ -256,7 +257,7 @@ def test_skill_registry_stage_n_sanity_warn(tmp_path: Path, caplog) -> None:
 def test_skill_registry_without_frontmatter_fields(tmp_path: Path) -> None:
     skill_root = tmp_path / "skills"
     _write_skill(
-        skill_root / "demo____skill",
+        skill_root / make_skill_disk_path("demo", "skill"),
         "name: demo/skill\ndescription: 无新字段",
     )
     registry = SkillRegistry(skill_root, registry_url="")

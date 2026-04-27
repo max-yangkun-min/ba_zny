@@ -9,7 +9,6 @@ dependencies = [
     "langchain>=1.2.9",
     "langchain-community>=0.3.0",
     "langchain-openai>=1.0.1",
-    "mcp>=1.26.0",
     "openai>=1.109.1",
     "pydantic-settings>=2.11.0",
     "python-calamine>=0.3.0",

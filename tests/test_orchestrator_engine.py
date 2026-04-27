@@ -26,6 +26,7 @@ from tests.test_orchestrator_chat import (
     _RecordingTracingProvider,
     _StubLLM,
 )
+from tests._helpers import make_skill_disk_path
 
 
 class _FileOnlyRuntime:
@@ -58,7 +59,7 @@ class _FileOnlyRuntime:
         return None
 
 
-def _write_skill_doc(skills_dir: Path, dir_name: str, title: str, description: str) -> None:
+def _write_skill_doc(skills_dir: Path, dir_name: str | Path, title: str, description: str) -> None:
     skill_dir = skills_dir / dir_name
     skill_dir.mkdir(parents=True, exist_ok=True)
     (skill_dir / "SKILL.md").write_text(
@@ -673,7 +674,7 @@ def test_engine_create_session_syncs_builtin_skills(
     tmp_path: Path,
 ) -> None:
     builtin_dir = tmp_path / "builtin_skills"
-    builtin_skill_dir = builtin_dir / "builtin____demo"
+    builtin_skill_dir = builtin_dir / make_skill_disk_path("builtin", "demo")
     builtin_skill_dir.mkdir(parents=True)
     (builtin_skill_dir / "SKILL.md").write_text(
         "---\nname: demo\ndescription: 示例技能\n---\nbody\n",
@@ -697,7 +698,7 @@ def test_engine_create_session_syncs_builtin_skills(
     session_id = engine.create_session("intent")
     session_skills_dir = engine.session_manager.user_workspace(session_id) / ".agent" / "skills"
 
-    assert (session_skills_dir / "builtin____demo" / "SKILL.md").is_file()
+    assert (session_skills_dir / make_skill_disk_path("builtin", "demo") / "SKILL.md").is_file()
     assert not (session_skills_dir / ".hidden-skill").exists()
     assert not (session_skills_dir / "README.md").exists()
 
@@ -710,13 +711,13 @@ def test_engine_skill_stats_and_session_skills_use_skill_id(
     local_dir = tmp_path / "skills"
     _write_skill_doc(
         builtin_dir,
-        "builtin____skill-registry",
+        make_skill_disk_path("builtin", "skill-registry"),
         "Skill Registry 探索指南",
         "内置技能",
     )
     _write_skill_doc(
         local_dir,
-        "builtin____skill-registry",
+        make_skill_disk_path("builtin", "skill-registry"),
         "Skill Registry 探索指南",
         "内置技能",
     )
@@ -738,10 +739,10 @@ def test_engine_skill_stats_and_session_skills_use_skill_id(
         engine.session_manager.user_workspace(session_id)
         / ".agent"
         / "skills"
-        / "builtin____skill-registry"
+        / make_skill_disk_path("builtin", "skill-registry")
         / "SKILL.md"
     )
-    local_skill_path = local_dir / "builtin____skill-registry" / "SKILL.md"
+    local_skill_path = local_dir / make_skill_disk_path("builtin", "skill-registry") / "SKILL.md"
 
     assert engine.get_skill_stats(session_id) == {
         "loaded_skill_count": 1,
@@ -754,7 +755,7 @@ def test_engine_skill_stats_and_session_skills_use_skill_id(
         {
             "skill_id": "builtin/skill-registry",
             "display_name": "Skill Registry 探索指南",
-            "dir_name": "builtin____skill-registry",
+            "dir_name": "builtin/skill-registry",
             "description": "内置技能",
             "path": str(session_skill_path),
             "references": [],
@@ -765,7 +766,7 @@ def test_engine_skill_stats_and_session_skills_use_skill_id(
         {
             "skill_id": "builtin/skill-registry",
             "display_name": "Skill Registry 探索指南",
-            "dir_name": "builtin____skill-registry",
+            "dir_name": "builtin/skill-registry",
             "description": "内置技能",
             "path": str(local_skill_path),
             "references": [],
@@ -776,7 +777,7 @@ def test_engine_skill_stats_and_session_skills_use_skill_id(
         {
             "skill_id": "builtin/skill-registry",
             "display_name": "Skill Registry 探索指南",
-            "dir_name": "builtin____skill-registry",
+            "dir_name": "builtin/skill-registry",
             "description": "内置技能",
             "local": True,
         }
@@ -806,7 +807,7 @@ async def test_engine_chat_does_not_resync_builtin_skills_for_existing_session(
     tmp_path: Path,
 ) -> None:
     builtin_dir = tmp_path / "builtin_skills"
-    builtin_skill_dir = builtin_dir / "builtin____demo"
+    builtin_skill_dir = builtin_dir / make_skill_disk_path("builtin", "demo")
     builtin_skill_dir.mkdir(parents=True)
     builtin_skill_file = builtin_skill_dir / "SKILL.md"
     builtin_skill_file.write_text(
@@ -832,7 +833,7 @@ async def test_engine_chat_does_not_resync_builtin_skills_for_existing_session(
         engine.session_manager.user_workspace(session_id)
         / ".agent"
         / "skills"
-        / "builtin____demo"
+        / make_skill_disk_path("builtin", "demo")
         / "SKILL.md"
     )
     assert "初版技能" in session_skill_file.read_text(encoding="utf-8")

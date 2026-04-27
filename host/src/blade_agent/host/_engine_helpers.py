@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+import logging
 import os
 import re
 import shutil
 import string
 import uuid
-import json
-import logging
-import asyncio
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
+
+import yaml
 
 from blade_agent.core.events import EventHandler, emit
 from blade_agent.core.protocols.llm import LLMClient as LLMClientProtocol
@@ -36,7 +38,7 @@ from .paths import to_display_cwd
 from .sandbox import SandboxConfig
 from .sessions import TEMPLATES, TemplateId
 from .sessions.compaction.token_budget import estimate_tokens
-import yaml
+from .skills.registry import copy_skill_common
 
 logger = logging.getLogger(__name__)
 
@@ -82,7 +84,7 @@ def sync_builtin_skills(user_workspace: Path) -> None:
     target_dir = user_workspace / ".agent" / "skills"
     target_dir.mkdir(parents=True, exist_ok=True)
     for entry in builtin_dir.iterdir():
-        if entry.is_dir() and not entry.name.startswith("."):
+        if entry.is_dir() and not entry.name.startswith(".") and entry.name != "_common":
             dest = target_dir / entry.name
             if dest.exists():
                 shutil.rmtree(dest)
@@ -106,6 +108,8 @@ def sync_session_skills(user_workspace: Path, registry: Any) -> list[str]:
         dest = target_dir / meta.dir_name
         if dest.exists():
             shutil.rmtree(dest)
+        copy_skill_common(src, target_dir, meta.dir_name)
+        dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(src, dest)
         written.append(meta.dir_name)
         copied_src.add(src)
@@ -172,6 +176,7 @@ def prepare_sandbox_skill_mount(
         if dest.exists():
             continue
         dest.parent.mkdir(parents=True, exist_ok=True)
+        copy_skill_common(src, mount_root, meta.dir_name)
         # Always copy: Docker sandbox only mounts mount_root, so absolute
         # symlinks to host paths become dangling inside the container.
         shutil.copytree(src, dest)
@@ -537,16 +542,30 @@ class EngineHelperMixin:
         skill_root.parent.mkdir(parents=True, exist_ok=True)
 
         synced_from_sources = read_session_skill_sources_manifest(skill_root)
-        preserved_dirs: list[Path] = []
+        preserved_dirs: list[tuple[Path, str]] = []
         removed = 0
         if skill_root.is_dir():
-            for entry in sorted(skill_root.iterdir(), key=lambda item: item.name):
-                if entry.name == ".sources.json" or not entry.is_dir():
+            for org_dir in sorted(skill_root.iterdir(), key=lambda item: item.name):
+                if org_dir.name == ".sources.json" or not org_dir.is_dir():
                     continue
-                if entry.name in synced_from_sources:
-                    removed += 1
-                else:
-                    preserved_dirs.append(entry)
+                if org_dir.name == "_common":
+                    continue
+
+                common_dir = org_dir / "_common"
+                org_has_synced_skill = False
+                for entry in sorted(org_dir.iterdir(), key=lambda item: item.name):
+                    if not entry.is_dir() or entry.name == "_common":
+                        continue
+                    dir_name = entry.relative_to(skill_root).as_posix()
+                    if dir_name in synced_from_sources:
+                        removed += 1
+                        org_has_synced_skill = True
+                    else:
+                        preserved_dirs.append((entry, dir_name))
+                if common_dir.is_dir() and not org_has_synced_skill:
+                    preserved_dirs.append(
+                        (common_dir, common_dir.relative_to(skill_root).as_posix())
+                    )
 
         if not self._skill_source_paths:
             return {
@@ -579,11 +598,16 @@ class EngineHelperMixin:
 
         temp_root.mkdir(parents=True, exist_ok=False)
         try:
-            for preserved_dir in preserved_dirs:
-                shutil.copytree(preserved_dir, temp_root / preserved_dir.name)
+            for preserved_dir, dir_name in preserved_dirs:
+                dest = temp_root / dir_name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(preserved_dir, dest)
             synced_dir_names: list[str] = []
             for src_dir, dir_name in copied_dirs:
-                shutil.copytree(src_dir, temp_root / dir_name)
+                copy_skill_common(src_dir, temp_root, dir_name)
+                dest = temp_root / dir_name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(src_dir, dest)
                 synced_dir_names.append(dir_name)
             write_session_skill_sources_manifest(temp_root, synced_dir_names)
         except Exception:

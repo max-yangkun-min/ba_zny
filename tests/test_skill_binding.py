@@ -20,6 +20,7 @@ from blade_agent.core.runtime.types import ToolCallContext, ToolResult
 from blade_agent.host.skills import SkillRegistry
 from blade_agent.host.tool_host import SkillToolProvider
 from blade_agent.host.tool_host.fork import ForkRequest, ForkToolProvider
+from tests._helpers import make_skill_disk_path
 
 
 class _FakeSkillRunner:
@@ -260,7 +261,7 @@ async def test_fork_provider_does_not_trigger_binding_on_agent_call(
 # ---------------------------------------------------------------------------
 
 
-def _write_full_skill(skills: Path, dir_name: str, skill_name: str) -> None:
+def _write_full_skill(skills: Path, dir_name: str | Path, skill_name: str) -> None:
     demo = skills / dir_name
     demo.mkdir(parents=True)
     (demo / "SKILL.md").write_text(
@@ -295,8 +296,8 @@ def _build_engine(tmp_path: Path):
     skills = tmp_path / "skills"
     workspace.mkdir()
     skills.mkdir()
-    _write_full_skill(skills, "demo____skill", "demo/skill")
-    _write_full_skill(skills, "other____skill", "other/skill")
+    _write_full_skill(skills, make_skill_disk_path("demo", "skill"), "demo/skill")
+    _write_full_skill(skills, make_skill_disk_path("other", "skill"), "other/skill")
     engine = Engine(
         (skills,),
         workspace,

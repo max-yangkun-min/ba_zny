@@ -72,7 +72,7 @@ web  (React 19 + Vite, pnpm monorepo)
 - `execution/`: `LocalExecutionRuntime` 实现 CommandRunner + FileSystem + SkillRunner，含 SandboxProvider、BackgroundManager
 - `sessions/`: `JsonlHistoryStore`（实现 HistoryStore 协议）、`SessionIndex`（SQLite）、`ContextBuilder`（build_llm_context）; 历史存储 + 上下文构建 + `SessionTemplate` + `ModeSpec`
 - `llm/`: 无状态 `LLMClient` 实现，OpenAI 兼容层 (OpenRouter, MiniMax, Qwen, Kimi 等)
-- `skills/`: `SkillRegistry`（语义搜索，SiliconFlow embedding + ClawHub）、`McpRegistry` + `McpClient`（MCP server 生命周期）
+- `skills/`: `SkillRegistry`（语义搜索，SiliconFlow embedding + ClawHub）
 - `tool_host/`: `ToolRegistry`（注册/命名空间/分发）、各 `ToolProvider`（Bash/File/Skill/Fork/Builtin/LangChain）
 - `orchestrator/`: `ChatOrchestrator`（聊天编排）、`PromptBuilder`（固定顺序提示词构建）; 聊天编排 + 固定顺序提示词构建
 - `projections/`: `ProjectionBuilder`（事件 → TurnProjection）、`TurnProjection` + `PatchEnvelope` 数据结构

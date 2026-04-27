@@ -393,8 +393,9 @@ class LocalExecutionRuntime(ExecutionRuntime):
         except ValueError:
             pass
 
-        # builtin skill: 使用 /opt/blade/skills/<dir_name>/tools.py
-        return "builtin", f"{SKILLS_MOUNT_PATH}/{skill_dir.name}"
+        # builtin/source skill: prepare_sandbox_skill_mount mirrors source
+        # skills as /opt/blade/skills/<org>/<skill>/.
+        return "builtin", f"{SKILLS_MOUNT_PATH}/{skill_dir.parent.name}/{skill_dir.name}"
 
     def container_tool_path(self, skill_dir: Path) -> str:
         """根据 skill 来源返回容器可见的 tools.py 路径。"""

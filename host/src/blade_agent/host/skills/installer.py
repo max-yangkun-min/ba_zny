@@ -9,7 +9,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from pydantic import BaseModel
 
-_NAME_RE = re.compile(r"^[a-z0-9-]+____[a-z0-9-]+$")
+_NAME_RE = re.compile(r"^[a-z0-9-]+/[a-z0-9-]+$")
 
 
 class PartnerSkillValidationError(ValueError):
@@ -35,7 +35,7 @@ class PartnerSkillInstallResult(BaseModel):
 
 def _validate_name(name: str) -> None:
     if not _NAME_RE.fullmatch(name):
-        raise PartnerSkillValidationError("Skill name must match ^[a-z0-9-]+____[a-z0-9-]+$")
+        raise PartnerSkillValidationError("Skill name must match ^[a-z0-9-]+/[a-z0-9-]+$")
 
 
 def _normalize_relative_path(raw_path: str) -> Path:
@@ -109,12 +109,13 @@ def install_partner_skill(
     已有 target。任何中途失败都不会破坏既有 skill。"""
     _validate_name(req.name)
     normalized_files = _validate_files(req.files)
+    org_name, skill_name = req.name.split("/", 1)
 
     skills_root = session_workspace / ".agent" / "skills"
     skills_root.mkdir(parents=True, exist_ok=True)
-    target = (skills_root / req.name).resolve()
+    target = (skills_root / org_name / skill_name).resolve()
     # 临时目录放在同一父目录下以保证 rename 是同盘原子操作
-    staging = skills_root / f".{req.name}.incoming.{os.getpid()}"
+    staging = skills_root / org_name / f".{skill_name}.incoming.{os.getpid()}"
     if staging.exists() or staging.is_symlink():
         _remove_existing_target(staging)
     staging.mkdir(parents=True)

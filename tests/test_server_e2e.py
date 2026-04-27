@@ -184,7 +184,10 @@ async def _run_server(tmp_path: Path) -> AsyncIterator[str]:
     engine.chat_orchestrator._skill_registry = engine.skill_registry
     get_background_sessions().clear()
 
-    port = _free_port()
+    try:
+        port = _free_port()
+    except PermissionError as exc:
+        pytest.skip(f"local socket bind is not permitted in this environment: {exc}")
     config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
     server = uvicorn.Server(config)
     task = asyncio.create_task(server.serve())

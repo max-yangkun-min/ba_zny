@@ -60,7 +60,6 @@ core  ←── tui    (Terminal UI, Textual)
 - `hooks.py`: 生命周期钩子 (PreToolUse, PostToolUse, Stop, ChatStart)，支持 allow/deny 语义
 - `entries.py`: 两层对话历史 -- Layer 1 EventLog (JSONL 持久化全量 Entry)，Layer 2 LLM 上下文 (过滤子集)
 - `SkillRegistry`: 技能语义搜索 (SiliconFlow embedding + ClawhHub)
-- `McpRegistry` + `McpClient`: MCP server 生命周期管理与客户端连接
 - `SessionIndex` + `ConversationLog`: SQLite session 元数据、对话日志，支持 checkpoint/rewind
 - `openai_compat.py`: 多 LLM 提供商兼容层 (OpenRouter, MiniMax, Qwen, Kimi 等)
 
