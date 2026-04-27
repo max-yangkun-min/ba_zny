@@ -180,7 +180,7 @@ class SkillToolProvider:
                 for item in results
             ]
             payload: dict[str, Any] = {"results": items}
-            if not items:
+            if not items and self._skill_registry.remote_configured:
                 payload["hint"] = (
                     "未找到匹配技能。这可能是因为用户尚未在 Blade Hub 安装或添加相关技能，"
                     "请引导用户前往 Blade Hub 安装或添加后再重试。"
