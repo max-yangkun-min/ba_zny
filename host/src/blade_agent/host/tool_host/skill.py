@@ -78,6 +78,7 @@ class SkillToolProvider:
         self._user_id_resolver = user_id_resolver
         self._registry_token_resolver = registry_token_resolver
         self._on_first_skill_use = on_first_skill_use
+        self._listed_tools: dict[tuple[str, str], set[str]] = {}
 
     def list_tools(self) -> list[ToolSpec]:
         return [
@@ -262,6 +263,7 @@ class SkillToolProvider:
                 payload["instruction"] = (
                     f"本技能共有 {len(tools)} 个工具，请按需逐个调用。"
                 )
+            self._mark_tools_listed(context, meta.skill_id or skill_id)
             return ToolResult(output=json.dumps(payload, ensure_ascii=False))
 
         if local_name == "RunSkillTool":
@@ -277,9 +279,15 @@ class SkillToolProvider:
             meta = self._resolve_skill(skill_id, session_skill_root)
             if meta is None:
                 return self._skill_not_found_error(skill_id, session_skill_root)
+            resolved_skill_id = meta.skill_id or skill_id
+            if not self._has_listed_tools(context, resolved_skill_id):
+                return _json_error(
+                    f"必须先调用 ListSkillTools(skill_id=\"{resolved_skill_id}\") "
+                    f"获取工具的参数 Schema，再调用 RunSkillTool。"
+                )
             # ship-attack v2：全部参数校验通过、skill resolve 成功后才触发绑定。
             # 这样 LLM 发送的"参数不完整的坏调用"不会把 session 锁死到还没真正
-            # 跑起来的 skill；传 canonical meta.skill_id 保证 DB 里的值规范。
+            # 跑起来的 skill；传规范 meta.skill_id 保证 DB 里的值统一。
             self._notify_first_skill_use(context, meta.skill_id)
             skill_dir = Path(meta.md_path).parent
 
@@ -342,6 +350,17 @@ class SkillToolProvider:
             )
 
         return _json_error(f"未知工具: {tool_name}")
+
+    def _listed_key(self, context: ToolCallContext) -> tuple[str, str]:
+        return (context.session_id, context.loop_name)
+
+    def _mark_tools_listed(self, context: ToolCallContext, skill_id: str) -> None:
+        if not skill_id:
+            return
+        self._listed_tools.setdefault(self._listed_key(context), set()).add(skill_id)
+
+    def _has_listed_tools(self, context: ToolCallContext, skill_id: str) -> bool:
+        return skill_id in self._listed_tools.get(self._listed_key(context), set())
 
     def _notify_first_skill_use(
         self, context: ToolCallContext, canonical_skill_id: str

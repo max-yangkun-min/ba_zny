@@ -97,3 +97,67 @@ async def test_get_skill_content_not_found_without_local_skills_prompts_search(
     assert "available_skills" not in payload
     assert "当前没有已加载的本地技能" in payload["hint"]
     assert "SearchSkills" in payload["hint"]
+
+
+@pytest.mark.skill_list_gate
+@pytest.mark.asyncio
+async def test_run_skill_tool_requires_list_skill_tools_first(tmp_path: Path) -> None:
+    """没调 ListSkillTools 就直接 RunSkillTool 必须被拦截。"""
+    skills_dir = tmp_path / "skills"
+    _write_skill(skills_dir, "demo", "demo")
+    registry = SkillRegistry(skills_dir, registry_url="")
+    provider = SkillToolProvider(registry, FakeSkillRunner())
+    ctx = _context(tmp_path)
+
+    blocked = await provider.call_tool(
+        "RunSkillTool",
+        {"skill_id": "demo", "tool_name": "demo_tool", "display_name": "演示工具", "args": {}},
+        context=ctx,
+    )
+    assert blocked.is_error is True
+    payload = json.loads(blocked.output)
+    assert "ListSkillTools" in payload["error"]
+    assert "demo" in payload["error"]
+
+    list_result = await provider.call_tool(
+        "ListSkillTools", {"skill_id": "demo"}, context=ctx,
+    )
+    assert list_result.is_error is False
+
+    allowed = await provider.call_tool(
+        "RunSkillTool",
+        {"skill_id": "demo", "tool_name": "demo_tool", "display_name": "演示工具", "args": {}},
+        context=ctx,
+    )
+    assert allowed.is_error is False
+
+
+@pytest.mark.skill_list_gate
+@pytest.mark.asyncio
+async def test_run_skill_tool_gate_isolates_loops(tmp_path: Path) -> None:
+    """parent loop 调过 list 不应让 fork loop 的 run 通过。"""
+    skills_dir = tmp_path / "skills"
+    _write_skill(skills_dir, "demo", "demo")
+    registry = SkillRegistry(skills_dir, registry_url="")
+    provider = SkillToolProvider(registry, FakeSkillRunner())
+
+    parent_ctx = _context(tmp_path)
+    fork_ctx = ToolCallContext(
+        session_id=parent_ctx.session_id,
+        loop_name="fork-1",
+        cwd=parent_ctx.cwd,
+        event_handler=None,
+        mode="executing",
+    )
+
+    list_result = await provider.call_tool(
+        "ListSkillTools", {"skill_id": "demo"}, context=parent_ctx,
+    )
+    assert list_result.is_error is False
+
+    blocked = await provider.call_tool(
+        "RunSkillTool",
+        {"skill_id": "demo", "tool_name": "demo_tool", "display_name": "演示工具", "args": {}},
+        context=fork_ctx,
+    )
+    assert blocked.is_error is True
