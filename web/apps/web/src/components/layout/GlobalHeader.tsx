@@ -1,4 +1,5 @@
 import {
+  resolveEffectiveTheme,
   useAuthStore,
   useConnectionStore,
   useSessionStore,
@@ -54,6 +55,7 @@ export function GlobalHeader() {
   const logout = useAuthStore((state) => state.logout)
   const toggleSharing = useSessionStore((state) => state.toggleSharing)
   const theme = useUiStore((state) => state.theme)
+  const effectiveTheme = resolveEffectiveTheme(theme)
   const [copied, setCopied] = useState(false)
   const [handledReconnectAt, setHandledReconnectAt] = useState<number | null>(
     () => useConnectionStore.getState().lastConnectedAt,
@@ -136,7 +138,7 @@ export function GlobalHeader() {
             href="/chat"
             className="flex items-center gap-1.5 transition-opacity hover:opacity-80"
           >
-            <img src={theme === "dark" ? "/images/logo-dark.png" : "/images/logo.png"} alt="Blade AI" className="h-6" />
+            <img src={effectiveTheme === "dark" ? "/images/logo-dark.png" : "/images/logo.png"} alt="Blade AI" className="h-6" />
           </Link>
         </div>
 

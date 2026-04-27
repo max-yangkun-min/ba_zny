@@ -1,6 +1,6 @@
 import { cn } from "@/lib/utils"
 import { useConfigStore } from "@/stores/config-store"
-import { useUiStore } from "@agent/core"
+import { resolveEffectiveTheme, useUiStore } from "@agent/core"
 import { Moon, Settings, Sun, X } from "lucide-react"
 import { useEffect, useState } from "react"
 
@@ -15,6 +15,7 @@ export function HeaderActions({ className }: HeaderActionsProps) {
   const configLoading = useConfigStore((state) => state.loading)
   const theme = useUiStore((state) => state.theme)
   const setTheme = useUiStore((state) => state.setTheme)
+  const effectiveTheme = resolveEffectiveTheme(theme)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [backendUrlDraft, setBackendUrlDraft] = useState("")
   const [browserUrlDraft, setBrowserUrlDraft] = useState("")
@@ -44,11 +45,11 @@ export function HeaderActions({ className }: HeaderActionsProps) {
       <div className={cn("flex items-center gap-2", className)}>
         <button
           type="button"
-          onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+          onClick={() => setTheme(effectiveTheme === "dark" ? "light" : "dark")}
           className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-          title={theme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
+          title={effectiveTheme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
         >
-          {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
+          {effectiveTheme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
         </button>
         <button
           type="button"

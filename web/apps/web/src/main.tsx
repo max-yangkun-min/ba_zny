@@ -4,6 +4,7 @@ import * as Sentry from "@sentry/react"
 import {
   attachHostBridgeListener,
   initSocket,
+  resolveEffectiveTheme,
   setBaseUrl,
   setOnWorkspaceFilesChanged,
   setSocketBaseUrl,
@@ -122,16 +123,30 @@ const queryClient = new QueryClient({
 
 ;(globalThis as { __agentQueryClient?: QueryClient }).__agentQueryClient = queryClient
 
+const OVERSIZED_FILE_TOASTER_ID = "oversized-file-toast"
+
 function AppToaster() {
   const theme = useUiStore((state) => state.theme)
+  const effectiveTheme = resolveEffectiveTheme(theme)
 
   return (
-    <Toaster
-      closeButton
-      position="top-right"
-      richColors
-      theme={theme === "dark" ? "dark" : "light"}
-    />
+    <>
+      <Toaster
+        closeButton
+        position="top-right"
+        richColors
+        theme={effectiveTheme}
+      />
+      <Toaster
+        id={OVERSIZED_FILE_TOASTER_ID}
+        className="screen-center-toaster"
+        closeButton
+        position="top-center"
+        richColors
+        theme={effectiveTheme}
+        visibleToasts={1}
+      />
+    </>
   )
 }
 

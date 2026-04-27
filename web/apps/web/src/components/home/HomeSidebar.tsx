@@ -1,5 +1,5 @@
 import { cn } from "@/lib/utils"
-import { type SessionInfo, sessionsApi, useAuthStore, useUiStore } from "@agent/core"
+import { resolveEffectiveTheme, type SessionInfo, sessionsApi, useAuthStore, useUiStore } from "@agent/core"
 import { useInfiniteQuery } from "@tanstack/react-query"
 import {
   Factory,
@@ -26,10 +26,14 @@ import {
 } from "../session/session-utils"
 
 const SESSION_PAGE_SIZE = 20
+const SIDEBAR_PRIMARY_TEXT_CLASS = "text-sm"
+const SIDEBAR_HISTORY_ITEM_TEXT_CLASS = "text-[13px]"
+const SIDEBAR_SECONDARY_TEXT_CLASS = "text-xs"
 
 export function HomeSidebar() {
   const user = useAuthStore((state) => state.user)
   const theme = useUiStore((state) => state.theme)
+  const effectiveTheme = resolveEffectiveTheme(theme)
   const [location, navigate] = useLocation()
   const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null)
   const [searchQuery, setSearchQuery] = useState("")
@@ -103,7 +107,7 @@ export function HomeSidebar() {
       <div className="flex items-center pb-4">
         <Link href="/chat" className="flex items-center gap-2.5">
           <img
-            src={theme === "dark" ? "/images/logo-dark.png" : "/images/logo.png"}
+            src={effectiveTheme === "dark" ? "/images/logo-dark.png" : "/images/logo.png"}
             alt="Blade AI"
             className="h-7"
           />
@@ -114,7 +118,7 @@ export function HomeSidebar() {
         <div className="space-y-0.5">
           <Link
             href="/chat"
-            className={`flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm transition-colors ${
+            className={`flex items-center gap-2.5 rounded-lg px-3 py-2.5 ${SIDEBAR_PRIMARY_TEXT_CLASS} transition-colors ${
               location === "/chat"
                 ? "bg-sidebar-item-active text-[hsl(var(--foreground))]"
                 : "text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
@@ -127,7 +131,7 @@ export function HomeSidebar() {
 
           <Link
             href="/studio/skill-editor"
-            className={`flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm transition-colors ${
+            className={`flex items-center gap-2.5 rounded-lg px-3 py-2.5 ${SIDEBAR_PRIMARY_TEXT_CLASS} transition-colors ${
               location === "/studio/skill-editor"
                 ? "bg-sidebar-item-active text-[hsl(var(--foreground))]"
                 : "text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
@@ -140,7 +144,7 @@ export function HomeSidebar() {
 
           <Link
             href="/studio/vibe-coding"
-            className={`flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm transition-colors ${
+            className={`flex items-center gap-2.5 rounded-lg px-3 py-2.5 ${SIDEBAR_PRIMARY_TEXT_CLASS} transition-colors ${
               location === "/studio/vibe-coding"
                 ? "bg-sidebar-item-active text-[hsl(var(--foreground))]"
                 : "text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
@@ -154,11 +158,11 @@ export function HomeSidebar() {
       </nav>
 
       <section className="flex min-h-0 flex-1 flex-col pt-6">
-        <div className="px-1 text-[12px] font-semibold tracking-[0.04em] text-[hsl(var(--muted-foreground))]">
+        <div className={`px-1 font-medium text-[hsl(var(--muted-foreground))] ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>
           历史记录
         </div>
         <div className="mt-2 px-1">
-          <label className="flex items-center gap-2 rounded-lg border border-sidebar-border bg-sidebar-item-active px-2.5 py-2 text-[13px] text-[hsl(var(--muted-foreground))] transition-colors focus-within:border-[hsl(var(--ring))] focus-within:text-[hsl(var(--foreground))]">
+          <label className={`flex items-center gap-2 rounded-lg border border-sidebar-border bg-sidebar-item-active px-2.5 py-2 text-[hsl(var(--muted-foreground))] transition-colors focus-within:border-[hsl(var(--ring))] focus-within:text-[hsl(var(--foreground))] ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>
             <span className="sr-only">搜索历史记录</span>
             <Search size={14} aria-hidden="true" />
             <input
@@ -189,17 +193,17 @@ export function HomeSidebar() {
               ))}
             </div>
           ) : isError ? (
-            <div className="px-2 py-2 text-[13px] text-[hsl(var(--muted-foreground))]">历史记录加载失败</div>
+            <div className={`px-2 py-2 text-[hsl(var(--muted-foreground))] ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>历史记录加载失败</div>
           ) : allLoadedSessions.length > 0 ? (
             <div className="space-y-3">
               {visibleSessionCount === 0 ? (
-                <div className="px-2 py-2 text-[13px] text-[hsl(var(--muted-foreground))]">
+                <div className={`px-2 py-2 text-[hsl(var(--muted-foreground))] ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>
                   没有匹配的对话
                 </div>
               ) : (
                 groupedSessions.map((group) => (
                   <div key={group.key}>
-                    <div className="px-2 pb-1 text-[10px] font-medium uppercase tracking-[0.12em] text-[hsl(var(--muted-foreground))]">
+                    <div className={`px-2 pb-1 font-medium uppercase tracking-[0.12em] text-[hsl(var(--muted-foreground))] ${SIDEBAR_SECONDARY_TEXT_CLASS}`}>
                       {group.label}
                     </div>
                     <div className="space-y-1">
@@ -227,11 +231,11 @@ export function HomeSidebar() {
                                 className="shrink-0 text-[hsl(var(--muted-foreground))]"
                                 aria-hidden="true"
                               />
-                              <span className="min-w-0 flex-1 truncate text-[13px] text-[hsl(var(--foreground))]">
+                              <span className={`min-w-0 flex-1 truncate leading-snug text-[hsl(var(--foreground))] ${SIDEBAR_HISTORY_ITEM_TEXT_CLASS}`}>
                                 {label}
                               </span>
                             </div>
-                            <div className="mt-1 flex items-center gap-1.5 pl-5 text-[11px] text-[hsl(var(--muted-foreground))]">
+                            <div className={`mt-1 flex items-center gap-1.5 pl-5 text-[hsl(var(--muted-foreground))] ${SIDEBAR_SECONDARY_TEXT_CLASS}`}>
                               <span
                                 className={cn("inline-block h-1.5 w-1.5 rounded-full", statusMeta.dotClass)}
                                 aria-hidden="true"
@@ -253,7 +257,7 @@ export function HomeSidebar() {
               ) : null}
             </div>
           ) : (
-            <div className="px-2 py-2 text-[13px] text-[hsl(var(--muted-foreground))]">暂无历史会话</div>
+            <div className={`px-2 py-2 text-[hsl(var(--muted-foreground))] ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>暂无历史会话</div>
           )}
         </div>
       </section>

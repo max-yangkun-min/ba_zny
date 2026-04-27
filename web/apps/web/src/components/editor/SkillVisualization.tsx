@@ -113,7 +113,11 @@ function getCategoryStyle(category: SectionCategory) {
     case "tools":
       return { icon: Wrench, color: "text-cyan-400", borderColor: "border-cyan-500/30" }
     default:
-      return { icon: Info, color: "text-gray-400", borderColor: "border-white/10" }
+      return {
+        icon: Info,
+        color: "text-[hsl(var(--muted-foreground))]",
+        borderColor: "border-[hsl(var(--border))]",
+      }
   }
 }
 
@@ -283,7 +287,7 @@ function ContentLines({ lines, category }: { lines: string[]; category: SectionC
                   isWarning ? "bg-orange-500" : "bg-emerald-500"
                 }`}
               />
-              <span className="text-white/70">{text}</span>
+              <span className="text-[hsl(var(--muted-foreground))]">{text}</span>
             </div>
           )
         })}
@@ -300,8 +304,8 @@ function ContentLines({ lines, category }: { lines: string[]; category: SectionC
           const text = line.replace(/^[-*\d.]\s*/, "").trim()
           return (
             <div key={i} className="flex items-start gap-2 text-xs">
-              <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-white/40" />
-              <span className="text-white/70">{text}</span>
+              <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-[hsl(var(--muted-foreground))] opacity-40" />
+              <span className="text-[hsl(var(--muted-foreground))]">{text}</span>
             </div>
           )
         })}
@@ -311,7 +315,7 @@ function ContentLines({ lines, category }: { lines: string[]; category: SectionC
 
   // Plain text
   return (
-    <p className="text-xs leading-relaxed text-white/70">
+    <p className="text-xs leading-relaxed text-[hsl(var(--muted-foreground))]">
       {lines.join(" ")}
     </p>
   )
@@ -365,7 +369,7 @@ function SectionContent({ section, category }: { section: SkillSection; category
               }
               return (
                 <div key={i} className="flex items-center gap-2">
-                  <ChevronRight size={14} className="text-white/30" />
+                  <ChevronRight size={14} className="text-[hsl(var(--muted-foreground))] opacity-60" />
                   <div
                     className="rounded-md border border-blue-500/50 bg-blue-500/10 px-2 py-1 text-xs text-blue-300"
                     title={sub.title}
@@ -375,7 +379,7 @@ function SectionContent({ section, category }: { section: SkillSection; category
                 </div>
               )
             })}
-            <ChevronRight size={14} className="text-white/30" />
+            <ChevronRight size={14} className="text-[hsl(var(--muted-foreground))] opacity-60" />
             <div className="rounded-full bg-emerald-500/30 px-3 py-1 text-xs text-emerald-300">
               完成
             </div>
@@ -409,7 +413,7 @@ function SectionContent({ section, category }: { section: SkillSection; category
                     <span className="text-xs font-medium text-cyan-300 font-mono">{toolName}</span>
                   </div>
                   {description && (
-                    <p className="text-xs text-white/50 pl-4">{description}</p>
+                    <p className="pl-4 text-xs text-[hsl(var(--muted-foreground))]">{description}</p>
                   )}
                 </div>
               )
@@ -428,8 +432,8 @@ function SectionContent({ section, category }: { section: SkillSection; category
         )}
         {/* Subsections */}
         {subsections.map((sub, i) => (
-          <div key={i} className="border-l-2 border-white/10 pl-3">
-            <h4 className="text-xs font-medium text-white/80 mb-1">{sub.title}</h4>
+          <div key={i} className="border-l-2 border-[hsl(var(--border))] pl-3">
+            <h4 className="mb-1 text-xs font-medium text-[hsl(var(--foreground))]">{sub.title}</h4>
             <ContentLines lines={sub.content} category="generic" />
           </div>
         ))}
@@ -461,14 +465,14 @@ function SectionContent({ section, category }: { section: SkillSection; category
           }
           return (
             <div key={i} className="flex items-center gap-2">
-              <ChevronRight size={14} className="text-white/30" />
+              <ChevronRight size={14} className="text-[hsl(var(--muted-foreground))] opacity-60" />
               <div className="rounded-md border border-blue-500/50 bg-blue-500/10 px-2 py-1 text-xs text-blue-300">
                 {stepName}
               </div>
             </div>
           )
         })}
-        <ChevronRight size={14} className="text-white/30" />
+        <ChevronRight size={14} className="text-[hsl(var(--muted-foreground))] opacity-60" />
         <div className="rounded-full bg-emerald-500/30 px-3 py-1 text-xs text-emerald-300">
           完成
         </div>
@@ -573,14 +577,14 @@ export function SkillVisualization({ sessionId, hideResources = false }: SkillVi
             <FileText size={16} />
           </div>
           <div>
-            <h1 className="text-lg font-semibold text-white">
+            <h1 className="text-lg font-semibold text-[hsl(var(--foreground))]">
               {skillDisplayName({
                 skill_id: skillInfo?.skill_id,
                 display_name: skillInfo?.display_name,
               }) || parsed.name || "未命名技能"}
             </h1>
             {parsed.description && (
-              <p className="text-xs text-white/60">{parsed.description}</p>
+              <p className="text-xs text-[hsl(var(--muted-foreground))]">{parsed.description}</p>
             )}
           </div>
         </div>
@@ -608,7 +612,7 @@ export function SkillVisualization({ sessionId, hideResources = false }: SkillVi
               )
             })
           ) : (
-            <div className="rounded-lg border border-white/10 bg-[hsl(var(--card))] p-4 text-center text-sm text-white/50">
+            <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 text-center text-sm text-[hsl(var(--muted-foreground))]">
               暂无内容节
             </div>
           )}
@@ -621,7 +625,7 @@ export function SkillVisualization({ sessionId, hideResources = false }: SkillVi
           {/* Embedded Tools Section */}
           {skillInfo?.tools_by_skill && skillInfo.tools_by_skill.length > 0 && (
             <div>
-              <div className="text-xs font-medium text-white/50 uppercase tracking-wide mb-2 flex items-center gap-1.5">
+              <div className="mb-2 flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-[hsl(var(--muted-foreground))]">
                 <Wrench size={12} />
                 SKILL内嵌工具
               </div>
@@ -641,7 +645,7 @@ export function SkillVisualization({ sessionId, hideResources = false }: SkillVi
                         </span>
                       </div>
                       {tool.description && (
-                        <p className="text-xs text-white/50 mb-1.5 line-clamp-2" title={tool.description}>
+                        <p className="mb-1.5 line-clamp-2 text-xs text-[hsl(var(--muted-foreground))]" title={tool.description}>
                           {tool.description.split("\n")[0]}
                         </p>
                       )}
@@ -650,7 +654,7 @@ export function SkillVisualization({ sessionId, hideResources = false }: SkillVi
                           {paramNames.map((param) => (
                             <span
                               key={param}
-                              className="text-[10px] px-1.5 py-0.5 rounded bg-white/5 text-white/40 font-mono"
+                              className="rounded border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-1.5 py-0.5 font-mono text-[10px] text-[hsl(var(--muted-foreground))]"
                               title={tool.parameters?.properties?.[param]?.type}
                             >
                               {param}
@@ -667,7 +671,7 @@ export function SkillVisualization({ sessionId, hideResources = false }: SkillVi
 
           {/* Resources Section */}
           <div>
-            <div className="text-xs font-medium text-white/50 uppercase tracking-wide mb-2">
+            <div className="mb-2 text-xs font-medium uppercase tracking-wide text-[hsl(var(--muted-foreground))]">
               关联资源
             </div>
             {allResources.length > 0 ? (
@@ -678,12 +682,12 @@ export function SkillVisualization({ sessionId, hideResources = false }: SkillVi
                     className={`flex items-center gap-2 rounded-lg border bg-[hsl(var(--card))] px-3 py-2 ${getResourceColor(item, index)}`}
                   >
                     {getResourceIcon(item)}
-                    <span className="text-sm text-white/90">{getResourceName(item)}</span>
+                    <span className="text-sm text-[hsl(var(--foreground))]">{getResourceName(item)}</span>
                   </div>
                 ))}
               </div>
             ) : (
-              <div className="text-center text-xs text-white/40">
+              <div className="text-center text-xs text-[hsl(var(--muted-foreground))]">
                 暂无资源
               </div>
             )}

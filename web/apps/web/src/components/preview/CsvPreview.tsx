@@ -102,7 +102,7 @@ export function CsvPreview({ content, title }: CsvPreviewProps) {
     <div className="flex h-full min-h-0 flex-col p-3">
       <PreviewTitle title={title} />
       {parsed.warning && (
-        <div className="mb-3 rounded border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-xs whitespace-pre-wrap text-amber-700 dark:text-amber-300">
+        <div className="mb-3 whitespace-pre-wrap rounded border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-xs text-[hsl(var(--foreground))]">
           ⚠️ CSV 解析检测到错误（如未闭合引号或分隔符异常），表格内容可能错位，请核对原始数据：{"\n"}
           {parsed.warning}
         </div>

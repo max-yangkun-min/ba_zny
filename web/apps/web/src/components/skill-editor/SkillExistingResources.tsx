@@ -166,7 +166,7 @@ export function SkillExistingResources({ sessionId }: { sessionId: string }) {
 
   return (
     <section
-      className={`shrink-0 border-t border-[hsl(var(--border))] bg-black/40 transition-[height] duration-200 ${
+      className={`shrink-0 border-t border-[hsl(var(--border))] bg-[hsl(var(--muted))/0.7] transition-[height] duration-200 ${
         expanded ? "h-64" : "h-12"
       }`}
     >
@@ -585,7 +585,7 @@ function ResourceDetailModal({
               <h4 className="mb-3 text-xs font-semibold uppercase tracking-[0.16em] text-[hsl(var(--muted-foreground))]">
                 配置
               </h4>
-              <pre className="overflow-x-auto whitespace-pre-wrap break-all rounded-lg bg-black/20 p-3 text-xs leading-5 text-[hsl(var(--foreground))]">
+              <pre className="overflow-x-auto whitespace-pre-wrap break-all rounded-lg bg-[hsl(var(--muted))] p-3 text-xs leading-5 text-[hsl(var(--foreground))]">
                 {Object.keys(config).length > 0 ? JSON.stringify(config, null, 2) : "无配置"}
               </pre>
             </section>

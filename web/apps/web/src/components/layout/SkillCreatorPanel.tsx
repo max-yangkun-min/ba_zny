@@ -47,8 +47,8 @@ function TabBar(
   }
 
   return (
-    <div className="bg-black/30 px-4 py-3">
-      <div className="mx-auto flex w-fit items-center gap-1 rounded-xl border border-[hsl(var(--border))] bg-black/65 p-1 shadow-[0_12px_30px_-24px_rgba(0,0,0,0.8)]">
+    <div className="bg-[hsl(var(--muted))/0.7] px-4 py-3">
+      <div className="mx-auto flex w-fit items-center gap-1 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))/0.92] p-1 shadow-lg">
       {tabs.map(([id, label]) => (
         (() => {
           const Icon = tabIcons[id] ?? FileText
@@ -61,8 +61,8 @@ function TabBar(
               onClick={() => setTab(id as ActiveRightTab)}
               className={`flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition-all ${
                 isActive
-                  ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-[0_8px_20px_-16px_rgba(255,255,255,0.45)]"
-                  : "text-[hsl(var(--muted-foreground))] hover:bg-white/5 hover:text-[hsl(var(--foreground))]"
+                  ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-sm"
+                  : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
               }`}
             >
               <Icon size={14} className={isActive ? "text-[hsl(var(--foreground))]" : "text-[hsl(var(--muted-foreground))]"} />

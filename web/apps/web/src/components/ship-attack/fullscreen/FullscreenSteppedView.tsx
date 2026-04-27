@@ -286,7 +286,7 @@ function StepCard({
               <SectionLabel
                 icon={<Layers size={12} />}
                 text="阶段总结 · 关键输出"
-                colorClass="text-teal-700 dark:text-teal-400"
+                colorClass="text-teal-600"
               />
               <FullscreenStageCard step={step} stepIndex={stepIndex} sessionId={sessionId} />
             </section>
@@ -297,7 +297,7 @@ function StepCard({
               <SectionLabel
                 icon={<ImageIcon size={12} />}
                 text="过程展示 · 图文产物"
-                colorClass="text-amber-700 dark:text-amber-400"
+                colorClass="text-amber-600"
               />
               {!hasProcess ? (
                 <div className="flex flex-col items-center justify-center py-8 text-[hsl(var(--muted-foreground))]">
@@ -305,7 +305,7 @@ function StepCard({
                   <span className="text-xs">该步骤暂无图文产物</span>
                 </div>
               ) : (
-                <div className="rounded-lg border border-amber-200/60 bg-amber-50/40 p-3 dark:border-amber-900/30 dark:bg-amber-950/20">
+                <div className="rounded-lg border border-amber-500/25 bg-amber-500/10 p-3">
                   <div className="flex flex-col gap-3">
                     {pairs.length > 0 && (
                       <FigurePairCarousel
@@ -344,7 +344,7 @@ function ConversationSection({
       <SectionLabel
         icon={<MessagesSquare size={12} />}
         text="工具调用 · Agent 对话"
-        colorClass="text-slate-500 dark:text-slate-400"
+        colorClass="text-[hsl(var(--muted-foreground))]"
       />
       <div className="flex gap-4 border-l-[3px] border-[hsl(var(--primary)/0.25)] pl-4">
         <div className="flex flex-1 flex-col gap-5">
