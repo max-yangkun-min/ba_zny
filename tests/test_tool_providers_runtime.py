@@ -31,6 +31,7 @@ async def test_skill_tool_provider_lists_and_runs_skill_tools(tmp_path: Path) ->
     registry = SkillRegistry(builtin_dir, registry_url="")
     runner = FakeSkillRunner()
     provider = SkillToolProvider(registry, runner)
+    run_skill_spec = next(tool for tool in provider.list_tools() if tool.name == "RunSkillTool")
 
     search_result = await provider.call_tool(
         "SearchSkills",
@@ -49,19 +50,37 @@ async def test_skill_tool_provider_lists_and_runs_skill_tools(tmp_path: Path) ->
     )
     run_result = await provider.call_tool(
         "RunSkillTool",
-        {"skill_id": "demo", "tool_name": "demo_tool", "args": {"city": "shanghai"}},
+        {
+            "skill_id": "demo",
+            "tool_name": "demo_tool",
+            "display_name": "演示工具",
+            "args": {"city": "shanghai"},
+        },
         context=_context(tmp_path),
     )
 
+    assert run_skill_spec.parameters["required"] == ["skill_id", "tool_name"]
+    assert "additionalProperties" not in run_skill_spec.parameters
+    assert set(run_skill_spec.parameters["properties"]) == {
+        "skill_id",
+        "tool_name",
+        "display_name",
+        "args",
+    }
     assert json.loads(search_result.output)["results"][0] == {
         "skill_id": "demo",
         "description": "演示技能",
     }
     assert json.loads(content_result.output)["skill_id"] == "demo"
-    assert json.loads(list_result.output)["tools"][0]["display_name"] == "演示工具"
+    list_payload = json.loads(list_result.output)
+    assert list_payload["tools"][0]["display_name"] == "演示工具"
+    assert "run_example" not in list_payload
+    assert "run_example" not in list_payload["tools"][0]
+    assert "内部工具参数放在 args 对象中" in list_payload["instruction"]
     assert json.loads(run_result.output)["result"] == {"value": 3}
     assert run_result.metadata == {"workspace_changed": True}
     assert runner.calls[0][1] == "demo_tool"
+    assert runner.calls[0][2] == {"city": "shanghai"}
     assert runner.calls[0][3]["session_dir"] == str(tmp_path)
     assert runner.calls[0][3]["_sandbox_type"] == "default"
 
@@ -78,12 +97,17 @@ async def test_skill_tool_provider_resolves_session_skill_from_subdir(tmp_path: 
 
     result = await provider.call_tool(
         "RunSkillTool",
-        {"skill_id": "session-demo", "tool_name": "demo_tool", "args": {"city": "shanghai"}},
+        {
+            "skill_id": "session-demo",
+            "tool_name": "demo_tool",
+            "args": {"city": "shanghai"},
+        },
         context=_context(subdir),
     )
 
     assert result.is_error is False
     assert runner.calls[0][0] == session_skill_dir
+    assert runner.calls[0][2] == {"city": "shanghai"}
     assert runner.calls[0][3]["session_dir"] == str(tmp_path)
 
 

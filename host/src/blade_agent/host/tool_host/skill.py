@@ -125,7 +125,7 @@ class SkillToolProvider:
             ToolSpec(
                 name="RunSkillTool",
                 display_name="执行技能工具",
-                description="执行技能中的某个 LangChain 工具。",
+                description="执行技能中的某个 LangChain 工具。内部工具参数必须放在 `args` 对象中。",
                 parameters={
                     "type": "object",
                     "properties": {
@@ -140,13 +140,9 @@ class SkillToolProvider:
                                 "示例：查询订单详情、生成月度报表、校验合同条款"
                             ),
                         },
-                        "args": {
-                            "type": "object",
-                            "description": "工具参数",
-                            "additionalProperties": True,
-                        },
+                        "args": {"type": "object", "description": "工具参数"},
                     },
-                    "required": ["skill_id", "tool_name", "display_name"],
+                    "required": ["skill_id", "tool_name"],
                 },
             ),
         ]
@@ -215,6 +211,16 @@ class SkillToolProvider:
                 "description": meta.description,
                 "content": content,
             }
+            skill_dir = Path(meta.md_path).parent
+            if (skill_dir / "tools.py").exists():
+                payload["has_tools"] = True
+                payload["tools_hint"] = (
+                    f"本技能包含工具，使用前必须先调用 "
+                    f"ListSkillTools(skill_id=\"{meta.skill_id}\") "
+                    f"获取工具列表与参数 Schema，再用 RunSkillTool 调用。"
+                )
+            else:
+                payload["has_tools"] = False
             skill_tree = self._skill_registry.build_skill_tree(meta.skill_id)
             if skill_tree:
                 payload["skill_tree"] = skill_tree
@@ -247,21 +253,25 @@ class SkillToolProvider:
             else:
                 adapter = self._adapter_for(skill_dir)
                 tools = adapter.list_tools()
+            resolved_skill_id = meta.skill_id or skill_id
+            tool_payloads = [
+                {
+                    "name": item.name,
+                    "display_name": item.display_name,
+                    "description": item.description,
+                    "args_schema": item.parameters,
+                }
+                for item in tools
+            ]
             payload = {
-                "skill_id": meta.skill_id or skill_id,
-                "tools": [
-                    {
-                        "name": item.name,
-                        "display_name": item.display_name,
-                        "description": item.description,
-                        "args_schema": item.parameters,
-                    }
-                    for item in tools
-                ],
+                "skill_id": resolved_skill_id,
+                "tools": tool_payloads,
             }
             if tools:
                 payload["instruction"] = (
                     f"本技能共有 {len(tools)} 个工具，请按需逐个调用。"
+                    "调用 RunSkillTool 时使用 skill_id、tool_name、display_name 和 args；"
+                    "内部工具参数放在 args 对象中。"
                 )
             self._mark_tools_listed(context, meta.skill_id or skill_id)
             return ToolResult(output=json.dumps(payload, ensure_ascii=False))

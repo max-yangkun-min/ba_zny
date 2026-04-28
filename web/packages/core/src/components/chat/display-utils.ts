@@ -118,7 +118,7 @@ function getRunSkillDisplayName(
   toolCall: ToolCallInfo,
   args: Record<string, unknown> | null,
 ): string {
-  // Prefer per-call display_name from arguments over the spec-level generic label
+  // Prefer per-call display name from arguments over the spec-level generic label.
   const argDisplayName = getStringArgValue(args, "display_name")
   if (argDisplayName) return argDisplayName
 

@@ -162,6 +162,7 @@ async def test_read_document_metadata_uses_sandbox_path_when_enabled(
     assert result.is_error is False
     assert result.metadata == {
         "total_lines": 2,
+        "offset": 1,
         "parser": "light",
         "document_kind": "docx",
         "path": "/workspace/report.docx",
@@ -208,7 +209,12 @@ async def test_run_skill_tool_scrubs_host_paths_from_nested_error_payload(tmp_pa
 
     result = await provider.call_tool(
         "RunSkillTool",
-        {"skill_id": "demo", "tool_name": "boom", "display_name": "执行演示", "args": {}},
+        {
+            "skill_id": "demo",
+            "tool_name": "boom",
+            "display_name": "执行演示",
+            "args": {},
+        },
         context=_context(workspace),
     )
 

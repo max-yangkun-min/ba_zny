@@ -111,7 +111,12 @@ async def test_run_skill_tool_requires_list_skill_tools_first(tmp_path: Path) ->
 
     blocked = await provider.call_tool(
         "RunSkillTool",
-        {"skill_id": "demo", "tool_name": "demo_tool", "display_name": "演示工具", "args": {}},
+        {
+            "skill_id": "demo",
+            "tool_name": "demo_tool",
+            "display_name": "演示工具",
+            "args": {},
+        },
         context=ctx,
     )
     assert blocked.is_error is True
@@ -126,7 +131,12 @@ async def test_run_skill_tool_requires_list_skill_tools_first(tmp_path: Path) ->
 
     allowed = await provider.call_tool(
         "RunSkillTool",
-        {"skill_id": "demo", "tool_name": "demo_tool", "display_name": "演示工具", "args": {}},
+        {
+            "skill_id": "demo",
+            "tool_name": "demo_tool",
+            "display_name": "演示工具",
+            "args": {},
+        },
         context=ctx,
     )
     assert allowed.is_error is False
@@ -157,7 +167,12 @@ async def test_run_skill_tool_gate_isolates_loops(tmp_path: Path) -> None:
 
     blocked = await provider.call_tool(
         "RunSkillTool",
-        {"skill_id": "demo", "tool_name": "demo_tool", "display_name": "演示工具", "args": {}},
+        {
+            "skill_id": "demo",
+            "tool_name": "demo_tool",
+            "display_name": "演示工具",
+            "args": {},
+        },
         context=fork_ctx,
     )
     assert blocked.is_error is True

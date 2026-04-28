@@ -54,6 +54,7 @@ def test_load_auth_config_rejects_missing_client_secret(
         },
     )
     monkeypatch.setenv("OAUTH_CONFIG_YAML_PATH", str(yaml_path))
+    monkeypatch.delenv("CASDOOR_CLIENT_SECRET", raising=False)
 
     with pytest.raises(Exception, match="client_secret"):
         auth_setup_module.load_auth_config()
