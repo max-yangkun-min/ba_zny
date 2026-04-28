@@ -1,5 +1,11 @@
 import { CollabEditor, SelectionQuoteButton, type QuotePayload } from "@agent/collab-editor"
-import { apiFetch, type PreviewTarget, useSessionStore, useUiBridgeStore, useUiStore } from "@agent/core"
+import {
+  apiFetch,
+  type PreviewTarget,
+  useSessionStore,
+  useUiBridgeStore,
+  useUiStore,
+} from "@agent/core"
 import { Save } from "lucide-react"
 import { useEffect, useEffectEvent, useRef } from "react"
 import { toast } from "sonner"
@@ -16,6 +22,78 @@ interface TextArtifactViewProps {
   target: PreviewTarget
   state: TextArtifactDraftState
   onStateChange: (nextState: TextArtifactDraftState) => void
+}
+
+function isAbsoluteAssetUrl(rawSrc: string): boolean {
+  const lower = rawSrc.toLowerCase()
+  return (
+    lower.startsWith("http://") ||
+    lower.startsWith("https://") ||
+    lower.startsWith("data:") ||
+    lower.startsWith("blob:") ||
+    lower.startsWith("mailto:") ||
+    lower.startsWith("tel:") ||
+    lower.startsWith("#")
+  )
+}
+
+function splitSuffix(rawPath: string): { path: string; suffix: string } {
+  const queryIndex = rawPath.indexOf("?")
+  const hashIndex = rawPath.indexOf("#")
+  const splitAt =
+    queryIndex === -1
+      ? hashIndex
+      : hashIndex === -1
+        ? queryIndex
+        : Math.min(queryIndex, hashIndex)
+  if (splitAt === -1) {
+    return { path: rawPath, suffix: "" }
+  }
+  return { path: rawPath.slice(0, splitAt), suffix: rawPath.slice(splitAt) }
+}
+
+function normalizeWorkspacePath(path: string): string {
+  const segments = path.split("/")
+  const stack: string[] = []
+  for (const segment of segments) {
+    if (!segment || segment === ".") {
+      continue
+    }
+    if (segment === "..") {
+      stack.pop()
+      continue
+    }
+    stack.push(segment)
+  }
+  return stack.join("/")
+}
+
+function resolveMarkdownAssetUrl(rawSrc: string, filePath: string, sessionId: string | null): string {
+  const trimmed = rawSrc.trim()
+  if (!trimmed || isAbsoluteAssetUrl(trimmed) || trimmed.startsWith("/api/")) {
+    return rawSrc
+  }
+  if (!sessionId) {
+    return rawSrc
+  }
+
+  const { path: rawPath, suffix } = splitSuffix(trimmed)
+  let decodedPath = rawPath
+  try {
+    decodedPath = decodeURIComponent(rawPath)
+  } catch {
+    decodedPath = rawPath
+  }
+
+  const baseDirIndex = filePath.lastIndexOf("/")
+  const baseDir = baseDirIndex >= 0 ? filePath.slice(0, baseDirIndex + 1) : ""
+  const joinedPath = decodedPath.startsWith("/") ? decodedPath.slice(1) : `${baseDir}${decodedPath}`
+  const normalizedPath = normalizeWorkspacePath(joinedPath)
+  if (!normalizedPath) {
+    return rawSrc
+  }
+
+  return `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(normalizedPath)}${suffix}`
 }
 
 function getFileName(target: PreviewTarget, filePath: string) {
@@ -267,6 +345,9 @@ export function TextArtifactView({ target, state, onStateChange }: TextArtifactV
         filePath={filePath}
         readOnly={!state.isEditing}
         placeholder="文件内容为空"
+        resolvePreviewAssetUrl={(assetUrl, previewFilePath) =>
+          resolveMarkdownAssetUrl(assetUrl, previewFilePath, activeSessionId)
+        }
         onQuote={handleQuoteSelection}
         onBaselineNormalized={handleBaselineNormalized}
         headerStatus={headerStatus}

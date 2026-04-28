@@ -29,6 +29,8 @@ export interface CollabEditorProps {
   headerActions?: ReactNode
   /** 额外放入内置 header 左侧（文件路径旁）的状态标签 */
   headerStatus?: ReactNode
+  /** 预览模式下解析 Markdown 资源地址（如图片） */
+  resolvePreviewAssetUrl?: (assetUrl: string, filePath: string) => string
 }
 
 export interface EditorToolbarProps {

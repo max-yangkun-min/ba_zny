@@ -68,10 +68,18 @@ function FrontmatterBlock({ frontmatter }: { frontmatter: string }) {
 interface PreviewPaneProps {
   content: string
   isMarkdown: boolean
+  filePath: string
   placeholder: string
+  resolvePreviewAssetUrl?: (assetUrl: string, filePath: string) => string
 }
 
-function PreviewPane({ content, isMarkdown, placeholder }: PreviewPaneProps) {
+function PreviewPane({
+  content,
+  isMarkdown,
+  filePath,
+  placeholder,
+  resolvePreviewAssetUrl,
+}: PreviewPaneProps) {
   const hasContent = content.length > 0
   const { frontmatter, body } = useMemo(() => splitFrontmatter(content), [content])
 
@@ -83,7 +91,16 @@ function PreviewPane({ content, isMarkdown, placeholder }: PreviewPaneProps) {
             {frontmatter ? <FrontmatterBlock frontmatter={frontmatter} /> : null}
             {body.length > 0 ? (
               <div className={VIEWER_CONTENT_CLASS_NAME}>
-                <Streamdown>{body}</Streamdown>
+                <Streamdown
+                  urlTransform={(url, key) => {
+                    if (key !== "src") {
+                      return url
+                    }
+                    return resolvePreviewAssetUrl?.(url, filePath) ?? url
+                  }}
+                >
+                  {body}
+                </Streamdown>
               </div>
             ) : null}
           </>
@@ -261,6 +278,7 @@ export function CollabEditor({
   onBaselineNormalized,
   headerActions,
   headerStatus,
+  resolvePreviewAssetUrl,
 }: CollabEditorProps) {
   const markdownFile = useMemo(() => isMarkdownFile(filePath), [filePath])
   const contentSize = useMemo(() => getContentSize(content), [content])
@@ -338,7 +356,13 @@ export function CollabEditor({
       </div>
 
       {effectiveMode === "preview" ? (
-        <PreviewPane content={content} isMarkdown={markdownFile} placeholder={placeholder} />
+        <PreviewPane
+          content={content}
+          isMarkdown={markdownFile}
+          filePath={filePath}
+          placeholder={placeholder}
+          resolvePreviewAssetUrl={resolvePreviewAssetUrl}
+        />
       ) : effectiveMode === "source" ? (
         <SourceEditorPane
           content={content}
