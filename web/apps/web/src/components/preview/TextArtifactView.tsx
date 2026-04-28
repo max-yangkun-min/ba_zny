@@ -1,6 +1,7 @@
 import { CollabEditor, SelectionQuoteButton, type QuotePayload } from "@agent/collab-editor"
 import {
   apiFetch,
+  getAuthedUrl,
   type PreviewTarget,
   useSessionStore,
   useUiBridgeStore,
@@ -29,6 +30,7 @@ function isAbsoluteAssetUrl(rawSrc: string): boolean {
   return (
     lower.startsWith("http://") ||
     lower.startsWith("https://") ||
+    lower.startsWith("//") ||
     lower.startsWith("data:") ||
     lower.startsWith("blob:") ||
     lower.startsWith("mailto:") ||
@@ -93,7 +95,9 @@ function resolveMarkdownAssetUrl(rawSrc: string, filePath: string, sessionId: st
     return rawSrc
   }
 
-  return `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(normalizedPath)}${suffix}`
+  return getAuthedUrl(
+    `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(normalizedPath)}${suffix}`,
+  )
 }
 
 function getFileName(target: PreviewTarget, filePath: string) {
