@@ -95,9 +95,13 @@ function resolveMarkdownAssetUrl(rawSrc: string, filePath: string, sessionId: st
     return rawSrc
   }
 
-  return getAuthedUrl(
-    `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(normalizedPath)}${suffix}`,
+  const hashIndex = suffix.indexOf("#")
+  const querySuffix = hashIndex === -1 ? suffix : suffix.slice(0, hashIndex)
+  const hashSuffix = hashIndex === -1 ? "" : suffix.slice(hashIndex)
+  const authedUrl = getAuthedUrl(
+    `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(normalizedPath)}${querySuffix}`,
   )
+  return `${authedUrl}${hashSuffix}`
 }
 
 function getFileName(target: PreviewTarget, filePath: string) {
