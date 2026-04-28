@@ -22,14 +22,42 @@ UV workspace monorepo，5 个 Python 包通过 namespace package `blade_agent` �
 ## 启动顺序
 
 ```
-1. Skill Registry  ──→  2. Blade Agent 后端  ──→  3. Web 前端
+1. Casdoor  ──→  2. Skill Registry  ──→  3. Blade Agent 后端  ──→  4. Web 前端
 ```
 
 后端本身启动时不连接 Skill Registry，但 Agent 运行时需要调用 Registry 的技能搜索/加载接口，因此 Registry 需要先启动。
 
 ---
 
-## 第一步：启动 Skill Registry
+## 第一步：启动统一登录（Casdoor）
+
+两项目联调只启动一套 Casdoor。使用本仓库的 `docker-compose.casdoor.yml` 作为本地统一登录入口，它会同时预置：
+
+- Blade Agent callback: `http://localhost:8020/api/auth/oauth/casdoor/callback`
+- Skill Registry callback: `http://localhost:8010/api/auth/oauth/casdoor/callback`
+- 默认用户: `admin / blade123`、`user / blade123`
+
+```bash
+cd /Users/4paradigm/github/blade-agent
+
+# 首次或地址变化时生成 casdoor/rendered/app.conf 和 init_data.json
+CASDOOR_MACHINE_IP=localhost uv run python scripts/render_casdoor_bootstrap.py
+
+# 启动 Casdoor（宿主机 http://localhost:9000）
+docker compose -f docker-compose.casdoor.yml up -d
+```
+
+如果曾经用旧配置启动过 Casdoor，`init_data.json` 中的 callback 不会自动覆盖已有数据库。需要清空重来时执行：
+
+```bash
+docker compose -f docker-compose.casdoor.yml down -v
+```
+
+然后重新生成 rendered 文件并启动。
+
+---
+
+## 第二步：启动 Skill Registry
 
 Skill Registry 由两个仓库组成：
 
@@ -42,7 +70,11 @@ git clone https://github.com/blade-hq/skill_registry.git
 
 # 按 skill_registry 仓库的 README 启动，默认监听 localhost:8010
 cd skill_registry
-# ...
+uv sync
+cp .env.example .env
+
+# 统一登录模式：使用本地模板，指向上一步启动的 Casdoor
+OAUTH_CONFIG_YAML_PATH=configs/oauth_config.local.yaml uv run python -m skill_registry
 ```
 
 验证服务可用：
@@ -53,10 +85,10 @@ curl http://localhost:8010/api/skills/search?q=test
 
 ---
 
-## 第二步：启动 Blade Agent 后端
+## 第三步：启动 Blade Agent 后端
 
 ```bash
-cd lagos-v1
+cd /Users/4paradigm/github/blade-agent
 
 # 安装依赖
 uv sync
@@ -72,6 +104,7 @@ API_KEY=sk-your-key
 BASE_URL=https://openrouter.ai/api/v1
 MODEL_ID=minimax/minimax-m2.5
 SKILL_REGISTRY_URL=http://localhost:8010
+OAUTH_CONFIG_YAML_PATH=configs/oauth_config.local.yaml
 ```
 
 启动后端（必须用 `uv run`，直接用 `uvicorn` 会缺依赖）：
@@ -82,7 +115,7 @@ uv run uvicorn blade_agent.server.app:create_app --factory --reload --port 8020
 
 ---
 
-## 第三步：启动 Web 前端
+## 第四步：启动 Web 前端
 
 ```bash
 cd web
@@ -96,7 +129,7 @@ pnpm dev
 
 ## 验证
 
-打开 `http://localhost:5927`，注册账号后发送消息，确认 Agent 正常响应。
+打开 `http://localhost:5927`，使用 `admin / blade123` 或 `user / blade123` 登录，发送消息并确认 Agent 正常响应。随后打开 `http://localhost:6173`（如已启动 Skill Registry 前端），应该复用同一套 Casdoor 登录态。
 
 ## 常见问题
 

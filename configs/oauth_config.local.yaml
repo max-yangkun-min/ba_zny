@@ -1,0 +1,24 @@
+# Local unified-login config for the Blade Agent development server.
+# Copy this file to configs/oauth_config.yaml or set:
+#   OAUTH_CONFIG_YAML_PATH=configs/oauth_config.local.yaml
+#
+# This config expects the shared Casdoor instance from docker-compose.casdoor.yml
+# to be available at http://localhost:9000.
+
+oauth:
+  client_id: 313e69d7a7f2d1bf5506
+  client_secret: 4aea83f45fec62a27269f01ccaf338b9
+  internal_endpoint: http://127.0.0.1:9000
+  mock: false
+  deploy_mode: server
+  public_port: 9000
+  public_endpoint: http://localhost:9000
+  fallback_endpoint: null
+
+cookie:
+  name: blade_token
+  secure: false
+  same_site: lax
+
+jwks_cache_ttl_seconds: 300
+callback_base_url: null
