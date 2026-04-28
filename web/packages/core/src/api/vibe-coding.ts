@@ -68,13 +68,6 @@ export async function listVibeCodingSessionInfos(): Promise<VibeCodingSessionInf
   return result.items
 }
 
-export async function listVibeCodingSessionDebugStatuses(): Promise<VibeCodingDebugSessionStatus[]> {
-  const result: { items: VibeCodingDebugSessionStatus[] } = await apiFetch(
-    "/api/vibe-coding/sessions/debug/status",
-  )
-  return result.items
-}
-
 export async function getVibeCodingSessionDebugStatus(
   sessionId: string,
 ): Promise<VibeCodingDebugSessionStatus> {

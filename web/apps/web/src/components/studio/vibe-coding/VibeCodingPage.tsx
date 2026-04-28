@@ -4,10 +4,10 @@ import {
   createVibeCodingSession,
   deleteVibeCodingSession,
   exportVibeCodingSession,
+  getVibeCodingSessionDebugStatus,
+  getVibeCodingDeployStatus,
   importVibeCodingSession,
   listVibeCodingSessionInfos,
-  listVibeCodingSessionDebugStatuses,
-  getVibeCodingDeployStatus,
 } from "@agent/core/api/vibe-coding"
 import { useMutation, useQuery, useQueryClient, useQueries } from "@tanstack/react-query"
 import { Code2, Download, ExternalLink, Loader2, Plus, Trash2, Triangle, Upload } from "lucide-react"
@@ -387,11 +387,13 @@ export function VibeCodingPage() {
     queryFn: listVibeCodingSessionInfos,
     refetchInterval: 10_000,
   })
-  const { data: debugStatuses = [] } = useQuery({
-    queryKey: ["vibe-coding-debug-statuses"],
-    queryFn: listVibeCodingSessionDebugStatuses,
-    refetchInterval: 10_000,
-    enabled: sessions.length > 0,
+  const debugStatusQueries = useQueries({
+    queries: sessions.map((session) => ({
+      queryKey: ["vibe-coding-debug-status", session.session_id],
+      queryFn: () => getVibeCodingSessionDebugStatus(session.session_id),
+      refetchInterval: 10_000,
+      enabled: !!session.session_id,
+    })),
   })
   const deployStatusQueries = useQueries({
     queries: sessions.map((session) => ({
@@ -414,11 +416,21 @@ export function VibeCodingPage() {
     }
   >
   const debugStatusMap = Object.fromEntries(
-    debugStatuses.map((status) => [status.session_id, status]),
-  )
+    sessions.map((session, index) => {
+      const query = debugStatusQueries[index]
+      return [session.session_id, query]
+    }),
+  ) as Record<
+    string,
+    {
+      data?: { running: boolean }
+      isLoading: boolean
+    }
+  >
 
   function invalidate() {
     queryClient.invalidateQueries({ queryKey: ["vibe-coding-sessions"] })
+    queryClient.invalidateQueries({ queryKey: ["vibe-coding-debug-status"] })
     queryClient.invalidateQueries({ queryKey: ["vibe-coding-deploy-status"] })
   }
 
@@ -517,7 +529,7 @@ export function VibeCodingPage() {
         ) : (
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             {sessions.map((item) => {
-              const debugStatus = debugStatusMap[item.session_id]
+              const debugStatusQuery = debugStatusMap[item.session_id]
               return (
                 <SessionCard
                   key={item.session_id}
@@ -526,8 +538,8 @@ export function VibeCodingPage() {
                   deployRunning={deployStatusMap[item.session_id]?.data?.deploy_running ?? false}
                   deployPort={deployStatusMap[item.session_id]?.data?.deploy_port ?? null}
                   deployStatusLoading={deployStatusMap[item.session_id]?.isLoading ?? true}
-                  testRunning={debugStatus?.running ?? null}
-                  testStatusLoading={debugStatus === undefined}
+                  testRunning={debugStatusQuery?.data?.running ?? null}
+                  testStatusLoading={debugStatusQuery?.isLoading ?? true}
                   onDelete={handleDelete}
                   deleting={deletingIds.has(item.session_id)}
                   onExport={handleExport}
