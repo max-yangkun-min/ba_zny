@@ -1,12 +1,13 @@
 import {
   resolveEffectiveTheme,
+  sessionsApi,
   useAuthStore,
   useConnectionStore,
   useSessionStore,
   useUiStore,
   copyToClipboard,
 } from "@agent/core"
-import { Check, Copy, Lightbulb, LogOut, PenTool, Share2 } from "lucide-react"
+import { Check, Copy, Lightbulb, LogOut, PenTool, Share2, Star } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
 import { Link } from "wouter"
@@ -43,6 +44,143 @@ function getConnectionMeta(
   }
 }
 
+function buildConversationText(turns: Awaited<ReturnType<typeof sessionsApi.getSessionTurns>>) {
+  return turns
+    .filter((t) => t.role === "user" || t.role === "assistant")
+    .map((t) => {
+      const textParts = t.blocks
+        .filter((b) => b.type === "text")
+        .map((b) => (typeof b.content === "string" ? b.content : ""))
+        .filter(Boolean)
+
+      const toolParts = t.tool_calls
+        .filter((tc) => tc.status === "done")
+        .map((tc) => {
+          const resultStr =
+            typeof tc.result === "string"
+              ? tc.result
+              : tc.result != null
+                ? JSON.stringify(tc.result, null, 2)
+                : ""
+          return `[工具调用: ${tc.display_name || tc.tool_name}]\n参数: ${tc.arguments}\n结果: ${resultStr}`
+        })
+
+      const parts = [...textParts, ...toolParts].join("\n\n")
+      return `[${t.role}]: ${parts}`
+    })
+    .join("\n\n")
+}
+
+function ExtractSkillDialog({
+  sessionId,
+  onClose,
+}: {
+  sessionId: string
+  onClose: () => void
+}) {
+  const [extraRequirements, setExtraRequirements] = useState("")
+  const [loading, setLoading] = useState(false)
+
+  const handleConfirm = async () => {
+    setLoading(true)
+    try {
+      // 1. 获取当前对话消息（保留文本 + 成功执行的工具调用及结果）
+      const turns = await sessionsApi.getSessionTurns(sessionId)
+      const conversationText = buildConversationText(turns)
+
+      // 2. 创建 skill_editor 会话
+      const { session_id: newSessionId } = await sessionsApi.createSession(
+        "技能提取",
+        "skill_editor",
+      )
+
+      // 3. 将上下文和补充要求存入 localStorage，新窗口打开后由 SkillCreatorPage 读取并注入
+      const contextContent = `以下是原始对话记录，请基于此提取技能：\n\n${conversationText}`
+      localStorage.setItem(
+        `extract_skill:${newSessionId}`,
+        JSON.stringify({
+          context: { label: "对话提取技能", content: contextContent },
+          draftAppend: extraRequirements.trim() || null,
+        }),
+      )
+
+      // 4. 在新窗口打开 skill_creator 页面
+      onClose()
+      window.open(
+        `/studio/skill-editor/${encodeURIComponent(newSessionId)}`,
+        "_blank",
+      )
+    } catch (error) {
+      console.error("Failed to extract skill:", error)
+      toast.error("提取技能失败")
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+      onClick={onClose}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") onClose()
+      }}
+    >
+      <div
+        className="w-full max-w-md rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => e.stopPropagation()}
+      >
+        <div className="border-b border-[hsl(var(--border))] px-5 py-4">
+          <h3 className="text-base font-semibold text-[hsl(var(--foreground))]">
+            基于当前对话提取技能
+          </h3>
+          <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
+            将当前对话内容作为参考，创建一个新的技能
+          </p>
+        </div>
+
+        <div className="px-5 py-4">
+          <label
+            htmlFor="extract-skill-extra"
+            className="block text-sm font-medium text-[hsl(var(--foreground))] mb-1.5"
+          >
+            补充要求（可选）
+          </label>
+          <textarea
+            id="extract-skill-extra"
+            value={extraRequirements}
+            onChange={(e) => setExtraRequirements(e.target.value)}
+            placeholder="例如：只提取数据分析相关的步骤..."
+            rows={3}
+            className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm text-[hsl(var(--foreground))] placeholder:text-[hsl(var(--muted-foreground))] outline-none focus-visible:border-[hsl(var(--ring))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] resize-none"
+          />
+        </div>
+
+        <div className="flex justify-end gap-2 border-t border-[hsl(var(--border))] px-5 py-4">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={loading}
+            className="rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-sm text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:opacity-50"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            onClick={handleConfirm}
+            disabled={loading}
+            className="flex items-center gap-1.5 rounded-md bg-blue-500 px-3 py-1.5 text-sm text-white transition-colors hover:bg-blue-600 disabled:opacity-50"
+          >
+            <Star size={14} />
+            {loading ? "提取中..." : "确认提取"}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export function GlobalHeader() {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const session = useSessionStore((state) =>
@@ -67,6 +205,8 @@ export function GlobalHeader() {
   const hasEverConnected = useConnectionStore((state) => state.hasEverConnected)
   const lastConnectedAt = useConnectionStore((state) => state.lastConnectedAt)
   const lastDisconnectedAt = useConnectionStore((state) => state.lastDisconnectedAt)
+
+  const [showExtractSkill, setShowExtractSkill] = useState(false)
 
   const title = session?.intent?.trim() || "Blade"
   const isShared = session?.shared ?? false
@@ -176,6 +316,15 @@ export function GlobalHeader() {
                   {copied ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => setShowExtractSkill(true)}
+                className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+                title="基于当前对话提取技能"
+              >
+                <Star size={12} />
+                提取技能
+              </button>
             </div>
           )}
         </div>
@@ -217,6 +366,12 @@ export function GlobalHeader() {
           </button>
         </div>
       </header>
+      {showExtractSkill && activeSessionId && (
+        <ExtractSkillDialog
+          sessionId={activeSessionId}
+          onClose={() => setShowExtractSkill(false)}
+        />
+      )}
     </>
   )
 }

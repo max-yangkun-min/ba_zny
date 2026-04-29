@@ -7,17 +7,20 @@ import {
 } from "@tiptap/suggestion"
 import {
   Archive,
+  ChevronDown,
   File,
   FileCode2,
   FileText,
   Film,
   FolderUp,
+  Import,
   Lightbulb,
   Loader2,
   Mic,
   MicOff,
   Music,
   Paperclip,
+  Plus,
   Send,
   Square,
   X,
@@ -31,7 +34,7 @@ import type { VoiceInputError } from "../../asr/voice-input-support"
 import { VoiceWaveform } from "../../asr/VoiceWaveform"
 import { useRuntimeFeaturesStore } from "../../stores/runtime-features-store"
 import { getAuthedUrl } from "../../api/client"
-import { uploadFiles } from "../../api/sessions"
+import { getSessionTurns, listSessions, uploadFiles } from "../../api/sessions"
 import { listSessionSkills, searchSkills } from "../../api/skills"
 import { useInputHistory } from "../../hooks/use-input-history"
 import {
@@ -281,27 +284,266 @@ function ComposerFilePill({
   )
 }
 
+function AddContextDialog({
+  sessionId,
+  onClose,
+  onAdd,
+}: {
+  sessionId: string
+  onClose: () => void
+  onAdd: (label: string, content: string) => void
+}) {
+  const [label, setLabel] = useState("")
+  const [content, setContent] = useState("")
+  const [showSessionPicker, setShowSessionPicker] = useState(false)
+  const [sessions, setSessions] = useState<{ id: string; intent: string }[]>([])
+  const [loadingSessions, setLoadingSessions] = useState(false)
+  const [importingId, setImportingId] = useState<string | null>(null)
+
+  const handleLoadSessions = async () => {
+    if (showSessionPicker) {
+      setShowSessionPicker(false)
+      return
+    }
+    setLoadingSessions(true)
+    setShowSessionPicker(true)
+    try {
+      const list = await listSessions()
+      setSessions(
+        list
+          .filter((s) => s.id !== sessionId)
+          .map((s) => ({ id: s.id, intent: s.intent || s.id })),
+      )
+    } catch {
+      setSessions([])
+    } finally {
+      setLoadingSessions(false)
+    }
+  }
+
+  const handleImportSession = async (sid: string) => {
+    setImportingId(sid)
+    try {
+      const turns = await getSessionTurns(sid)
+      const text = turns
+        .filter((t) => t.role === "user" || t.role === "assistant")
+        .map((t) => {
+          const textParts = t.blocks
+            .filter((b) => b.type === "text")
+            .map((b) => (typeof b.content === "string" ? b.content : ""))
+            .filter(Boolean)
+          const toolParts = t.tool_calls
+            .filter((tc) => tc.status === "done")
+            .map((tc) => {
+              const resultStr =
+                typeof tc.result === "string"
+                  ? tc.result
+                  : tc.result != null
+                    ? JSON.stringify(tc.result, null, 2)
+                    : ""
+              return `[工具调用: ${tc.display_name || tc.tool_name}]\n参数: ${tc.arguments}\n结果: ${resultStr}`
+            })
+          return `[${t.role}]: ${[...textParts, ...toolParts].join("\n\n")}`
+        })
+        .join("\n\n")
+      const session = sessions.find((s) => s.id === sid)
+      setLabel(session?.intent || "导入的会话")
+      setContent(text)
+      setShowSessionPicker(false)
+    } catch {
+      // ignore
+    } finally {
+      setImportingId(null)
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/55 p-4"
+      onClick={onClose}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") onClose()
+      }}
+    >
+      <div
+        className="w-full max-w-lg flex flex-col rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-5 py-3">
+          <h4 className="text-sm font-semibold text-[hsl(var(--foreground))]">添加上下文</h4>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-md p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+          >
+            <X size={14} />
+          </button>
+        </div>
+
+        <div className="px-5 py-4 space-y-3">
+          {/* 操作按钮行 */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={handleLoadSessions}
+              className="inline-flex items-center gap-1.5 rounded-md border border-[hsl(var(--border))] px-2.5 py-1.5 text-xs text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))]"
+            >
+              <Import size={12} />
+              从其他会话导入
+              <ChevronDown size={10} className={`transition-transform ${showSessionPicker ? "rotate-180" : ""}`} />
+            </button>
+            {showSessionPicker && (
+              <div className="absolute left-0 top-full z-10 mt-1 max-h-48 w-full overflow-y-auto rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-lg">
+                {loadingSessions ? (
+                  <div className="flex items-center gap-2 px-3 py-2.5 text-xs text-[hsl(var(--muted-foreground))]">
+                    <Loader2 size={12} className="animate-spin" />
+                    加载会话列表…
+                  </div>
+                ) : sessions.length === 0 ? (
+                  <div className="px-3 py-2.5 text-xs text-[hsl(var(--muted-foreground))]">
+                    暂无其他会话
+                  </div>
+                ) : (
+                  sessions.map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      disabled={importingId === s.id}
+                      onClick={() => handleImportSession(s.id)}
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:opacity-50"
+                    >
+                      {importingId === s.id && <Loader2 size={10} className="shrink-0 animate-spin" />}
+                      <span className="truncate">{s.intent}</span>
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* 标签 */}
+          <div>
+            <label htmlFor="ctx-label" className="block text-xs font-medium text-[hsl(var(--foreground))] mb-1">
+              标签
+            </label>
+            <input
+              id="ctx-label"
+              value={label}
+              onChange={(e) => setLabel(e.target.value)}
+              placeholder="例如：参考对话、背景资料…"
+              className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-1.5 text-xs text-[hsl(var(--foreground))] placeholder:text-[hsl(var(--muted-foreground))] outline-none focus-visible:border-[hsl(var(--ring))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))]"
+            />
+          </div>
+
+          {/* 内容 */}
+          <div>
+            <label htmlFor="ctx-content" className="block text-xs font-medium text-[hsl(var(--foreground))] mb-1">
+              内容
+            </label>
+            <textarea
+              id="ctx-content"
+              value={content}
+              onChange={(e) => setContent(e.target.value)}
+              placeholder="输入或从其他会话导入上下文内容…"
+              rows={6}
+              className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 font-mono text-[11px] leading-[1.6] text-[hsl(var(--foreground))] placeholder:text-[hsl(var(--muted-foreground))] outline-none focus-visible:border-[hsl(var(--ring))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] resize-y"
+            />
+          </div>
+        </div>
+
+        <div className="flex justify-end gap-2 border-t border-[hsl(var(--border))] px-5 py-3">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-xs text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))]"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (label.trim() && content.trim()) {
+                onAdd(label.trim(), content.trim())
+                onClose()
+              }
+            }}
+            disabled={!label.trim() || !content.trim()}
+            className="rounded-md bg-blue-500 px-3 py-1.5 text-xs text-white transition-colors hover:bg-blue-600 disabled:opacity-50"
+          >
+            确定
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function ComposerContextPill({
   id,
   label,
+  content,
   onRemove,
 }: {
   id: string
   label: string
+  content: string
   onRemove: (id: string) => void
 }) {
+  const [showDetail, setShowDetail] = useState(false)
+
   return (
-    <div className="flex shrink-0 items-center gap-1.5 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--accent))] px-2.5 py-1 text-[11px] text-[hsl(var(--foreground))]">
-      <span className="max-w-40 truncate">{label}</span>
-      <button
-        type="button"
-        onClick={() => onRemove(id)}
-        aria-label={`移除上下文 ${label}`}
-        className="ml-0.5 inline-flex shrink-0 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition hover:text-rose-400"
-      >
-        <X size={10} />
-      </button>
-    </div>
+    <>
+      <div className="flex shrink-0 items-center gap-1.5 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--accent))] px-2.5 py-1 text-[11px] text-[hsl(var(--foreground))]">
+        <button
+          type="button"
+          onClick={() => setShowDetail(true)}
+          className="max-w-40 truncate hover:text-blue-400 transition-colors"
+          title="点击查看完整内容"
+        >
+          {label}
+        </button>
+        <button
+          type="button"
+          onClick={() => onRemove(id)}
+          aria-label={`移除上下文 ${label}`}
+          className="ml-0.5 inline-flex shrink-0 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition hover:text-rose-400"
+        >
+          <X size={10} />
+        </button>
+      </div>
+      {showDetail && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/55 p-6"
+          onClick={() => setShowDetail(false)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setShowDetail(false)
+          }}
+        >
+          <div
+            className="w-full max-w-4xl max-h-[85vh] flex flex-col rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-6 py-3">
+              <h4 className="text-xs font-semibold text-[hsl(var(--foreground))]">{label}</h4>
+              <button
+                type="button"
+                onClick={() => setShowDetail(false)}
+                className="rounded-md p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
+              <pre className="whitespace-pre-wrap break-words font-mono text-[11px] leading-[1.6] text-[hsl(var(--foreground)/0.85)]">
+                {content}
+              </pre>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
   )
 }
 
@@ -1178,11 +1420,16 @@ export function ChatInput({
     setComposerAttachments((prev) => prev.filter((attachment) => attachment.id !== id))
   }
 
+  const [showAddContext, setShowAddContext] = useState(false)
   const isPlanning = mode === "planning"
   const placeholder = isPlanning ? "规划进行中… 可输入补充需求或等待完成" : "输入消息…"
   const attachments = renderAttachments?.() ?? null
   const hasRenderedAttachments = attachments !== null
   const hasPendingContexts = (pendingContexts?.length ?? 0) > 0
+  const currentSession = useSessionStore((state) =>
+    activeSessionId ? state.sessions.find((s) => s.id === activeSessionId) : undefined,
+  )
+  const isSkillEditor = currentSession?.template_id === "skill_editor"
   const imageAttachments = composerAttachments.filter(isImageAttachment)
   const fileAttachments = composerAttachments.filter(
     (attachment): attachment is FileComposerAttachment => !isImageAttachment(attachment),
@@ -1269,13 +1516,14 @@ export function ChatInput({
                 )}
               </div>
             )}
-            {hasPendingContexts ? (
-              <div className="flex flex-wrap gap-1.5 border-b border-[hsl(var(--border))] px-3 py-2">
+            {(hasPendingContexts || isSkillEditor) ? (
+              <div className="flex flex-wrap items-center gap-1.5 border-b border-[hsl(var(--border))] px-3 py-2">
                 {pendingContexts?.map((context) => (
                   <ComposerContextPill
                     key={context.id}
                     id={context.id}
                     label={context.label}
+                    content={context.content}
                     onRemove={(contextId) => {
                       if (!activeSessionId) {
                         return
@@ -1284,8 +1532,29 @@ export function ChatInput({
                     }}
                   />
                 ))}
+                {isSkillEditor && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAddContext(true)}
+                    title="添加上下文"
+                    className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-dashed border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))]"
+                  >
+                    <Plus size={12} />
+                  </button>
+                )}
               </div>
             ) : null}
+            {showAddContext && activeSessionId && (
+              <AddContextDialog
+                sessionId={activeSessionId}
+                onClose={() => setShowAddContext(false)}
+                onAdd={(label, content) => {
+                  if (activeSessionId) {
+                    useUiBridgeStore.getState().addPendingContext(activeSessionId, { label, content })
+                  }
+                }}
+              />
+            )}
             {attachments ? (
               <div className="border-b border-[hsl(var(--border))] px-3 py-3">
                 {attachments}
