@@ -400,7 +400,7 @@ function AddContextDialog({
             pendingUploads.push({
               pendingText,
               finalText: `[内容已转存到工作区文件: ${filePath}]`,
-              fallbackPrefix: `[转存失败，保留原文片段]`,
+              fallbackPrefix: "[转存失败，保留原文片段]",
               fileName,
               rawResultStr,
             })
