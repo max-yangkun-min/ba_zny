@@ -44,31 +44,68 @@ function getConnectionMeta(
   }
 }
 
-function buildConversationText(turns: Awaited<ReturnType<typeof sessionsApi.getSessionTurns>>) {
-  return turns
-    .filter((t) => t.role === "user" || t.role === "assistant")
-    .map((t) => {
-      const textParts = t.blocks
-        .filter((b) => b.type === "text")
-        .map((b) => (typeof b.content === "string" ? b.content : ""))
-        .filter(Boolean)
+const CONTEXT_INLINE_THRESHOLD = 200
 
-      const toolParts = t.tool_calls
-        .filter((tc) => tc.status === "done")
-        .map((tc) => {
-          const resultStr =
-            typeof tc.result === "string"
-              ? tc.result
-              : tc.result != null
-                ? JSON.stringify(tc.result, null, 2)
-                : ""
-          return `[工具调用: ${tc.display_name || tc.tool_name}]\n参数: ${tc.arguments}\n结果: ${resultStr}`
-        })
+function sanitizeContextFolderName(raw: string): string {
+  const normalized = raw.trim().toLowerCase()
+  const safe = normalized.replace(/[^\w\-.\u4e00-\u9fa5]+/g, "_").replace(/^_+|_+$/g, "")
+  return safe || "untitled"
+}
 
-      const parts = [...textParts, ...toolParts].join("\n\n")
-      return `[${t.role}]: ${parts}`
-    })
-    .join("\n\n")
+async function buildConversationText(
+  turns: Awaited<ReturnType<typeof sessionsApi.getSessionTurns>>,
+  targetSessionId: string,
+  contextLabel: string,
+) {
+  const folder = sanitizeContextFolderName(contextLabel)
+  let contextFileIndex = 1
+  const segments: string[] = []
+
+  for (const turn of turns.filter((t) => t.role === "user" || t.role === "assistant")) {
+    const textParts = turn.blocks
+      .filter((b) => b.type === "text")
+      .map((b) => (typeof b.content === "string" ? b.content : ""))
+      .filter(Boolean)
+
+    const toolParts: string[] = []
+    for (const tc of (turn.tool_calls ?? []).filter((item) => item.status === "done")) {
+      const rawResultStr =
+        typeof tc.result === "string"
+          ? tc.result
+          : tc.result != null
+            ? JSON.stringify(tc.result, null, 2)
+            : ""
+
+      const toolName = (tc.tool_name || "").toLowerCase()
+      const looksLikeReadFile = toolName.includes("read") || toolName.includes("file")
+      // TODO: 当前压缩规则仍偏粗糙（仅基于长度/工具名），后续可改为结构化解析与按 token 预算动态裁剪。
+      const shouldCompress =
+        rawResultStr.length > CONTEXT_INLINE_THRESHOLD ||
+        (looksLikeReadFile && rawResultStr.length > CONTEXT_INLINE_THRESHOLD)
+
+      let resultText = rawResultStr
+      if (shouldCompress) {
+        const fileName = `tool-result-${String(contextFileIndex).padStart(3, "0")}.txt`
+        contextFileIndex += 1
+        const filePath = `context/${folder}/${fileName}`
+        try {
+          await sessionsApi.writeFile(targetSessionId, filePath, rawResultStr)
+          resultText = `[内容已转存到工作区文件: ${filePath}]`
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : "unknown error"
+          resultText = `[转存失败，保留原文片段]\n原因: ${reason}\n${rawResultStr.slice(0, CONTEXT_INLINE_THRESHOLD)}...`
+        }
+      }
+
+      toolParts.push(
+        `[工具调用: ${tc.display_name || tc.tool_name}]\n参数: ${tc.arguments}\n结果: ${resultText}`,
+      )
+    }
+
+    segments.push(`[${turn.role}]: ${[...textParts, ...toolParts].join("\n\n")}`)
+  }
+
+  return segments.join("\n\n")
 }
 
 function ExtractSkillDialog({
@@ -84,14 +121,19 @@ function ExtractSkillDialog({
   const handleConfirm = async () => {
     setLoading(true)
     try {
-      // 1. 获取当前对话消息（保留文本 + 成功执行的工具调用及结果）
-      const turns = await sessionsApi.getSessionTurns(sessionId)
-      const conversationText = buildConversationText(turns)
-
-      // 2. 创建 skill_editor 会话
+      // 1. 创建 skill_editor 会话
       const { session_id: newSessionId } = await sessionsApi.createSession(
         "技能提取",
         "skill_editor",
+      )
+
+      // 2. 获取当前对话并做长工具结果压缩（写入新会话 workspace/context）
+      const turns = await sessionsApi.getSessionTurns(sessionId)
+      const contextLabel = "对话提取技能"
+      const conversationText = await buildConversationText(
+        turns,
+        newSessionId,
+        contextLabel,
       )
 
       // 3. 将上下文和补充要求存入 localStorage，新窗口打开后由 SkillCreatorPage 读取并注入
@@ -99,7 +141,7 @@ function ExtractSkillDialog({
       localStorage.setItem(
         `extract_skill:${newSessionId}`,
         JSON.stringify({
-          context: { label: "对话提取技能", content: contextContent },
+          context: { label: contextLabel, content: contextContent },
           draftAppend: extraRequirements.trim() || null,
         }),
       )

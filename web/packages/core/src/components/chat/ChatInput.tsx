@@ -34,7 +34,7 @@ import type { VoiceInputError } from "../../asr/voice-input-support"
 import { VoiceWaveform } from "../../asr/VoiceWaveform"
 import { useRuntimeFeaturesStore } from "../../stores/runtime-features-store"
 import { getAuthedUrl } from "../../api/client"
-import { getSessionTurns, listSessions, uploadFiles } from "../../api/sessions"
+import { getSessionTurns, listSessions, uploadFiles, writeFile } from "../../api/sessions"
 import { listSessionSkills, searchSkills } from "../../api/skills"
 import { useInputHistory } from "../../hooks/use-input-history"
 import {
@@ -246,6 +246,22 @@ function buildSubmitPayload(
   return onBeforeSend ? onBeforeSend(mergedPayload) : mergedPayload
 }
 
+function estimateTokenCount(text: string): number {
+  const cjkCount = (text.match(/[\u3400-\u9FFF]/g) ?? []).length
+  const visibleCount = text.replace(/\s/g, "").length
+  const otherCount = Math.max(0, visibleCount - cjkCount)
+  return Math.max(0, Math.round(cjkCount * 1.2 + otherCount / 4))
+}
+
+function formatTokenK(text: string): string {
+  const tokenCount = estimateTokenCount(text)
+  const tokenK = tokenCount / 1000
+  if (tokenK >= 10) {
+    return `约 ${tokenK.toFixed(1)}k`
+  }
+  return `约 ${tokenK.toFixed(2)}k`
+}
+
 function ComposerFilePill({
   attachment,
   onRemove,
@@ -293,12 +309,30 @@ function AddContextDialog({
   onClose: () => void
   onAdd: (label: string, content: string) => void
 }) {
+  const CONTEXT_INLINE_THRESHOLD = 200
   const [label, setLabel] = useState("")
   const [content, setContent] = useState("")
   const [showSessionPicker, setShowSessionPicker] = useState(false)
   const [sessions, setSessions] = useState<{ id: string; intent: string }[]>([])
   const [loadingSessions, setLoadingSessions] = useState(false)
   const [importingId, setImportingId] = useState<string | null>(null)
+  const [isImportProcessing, setIsImportProcessing] = useState(false)
+
+  const sanitizeContextFolderName = (raw: string) => {
+    const normalized = raw.trim().toLowerCase()
+    const safe = normalized.replace(/[^\w\-.\u4e00-\u9fa5]+/g, "_").replace(/^_+|_+$/g, "")
+    return safe || "untitled"
+  }
+
+  const uploadContextSnippet = async (
+    folder: string,
+    fileName: string,
+    fileContent: string,
+  ): Promise<string> => {
+    const filePath = `context/${folder}/${fileName}`
+    await writeFile(sessionId, filePath, fileContent)
+    return filePath
+  }
 
   const handleLoadSessions = async () => {
     if (showSessionPicker) {
@@ -323,36 +357,89 @@ function AddContextDialog({
 
   const handleImportSession = async (sid: string) => {
     setImportingId(sid)
+    setIsImportProcessing(false)
     try {
       const turns = await getSessionTurns(sid)
-      const text = turns
-        .filter((t) => t.role === "user" || t.role === "assistant")
-        .map((t) => {
-          const textParts = t.blocks
-            .filter((b) => b.type === "text")
-            .map((b) => (typeof b.content === "string" ? b.content : ""))
-            .filter(Boolean)
-          const toolParts = t.tool_calls
-            .filter((tc) => tc.status === "done")
-            .map((tc) => {
-              const resultStr =
-                typeof tc.result === "string"
-                  ? tc.result
-                  : tc.result != null
-                    ? JSON.stringify(tc.result, null, 2)
-                    : ""
-              return `[工具调用: ${tc.display_name || tc.tool_name}]\n参数: ${tc.arguments}\n结果: ${resultStr}`
-            })
-          return `[${t.role}]: ${[...textParts, ...toolParts].join("\n\n")}`
-        })
-        .join("\n\n")
       const session = sessions.find((s) => s.id === sid)
-      setLabel(session?.intent || "导入的会话")
-      setContent(text)
+      const nextLabel = session?.intent || "导入的会话"
+      const folder = sanitizeContextFolderName(nextLabel)
+      let contextFileIndex = 1
+
+      const pendingUploads: Array<{
+        pendingText: string
+        finalText: string
+        fallbackPrefix: string
+        fileName: string
+        rawResultStr: string
+      }> = []
+      const segments: string[] = []
+      for (const turn of turns.filter((t) => t.role === "user" || t.role === "assistant")) {
+        const textParts = turn.blocks
+          .filter((b) => b.type === "text")
+          .map((b) => (typeof b.content === "string" ? b.content : ""))
+          .filter(Boolean)
+        const toolParts: string[] = []
+        for (const tc of (turn.tool_calls ?? []).filter((item) => item.status === "done")) {
+          const rawResultStr =
+            typeof tc.result === "string"
+              ? tc.result
+              : tc.result != null
+                ? JSON.stringify(tc.result, null, 2)
+                : ""
+
+          const hasLongResult = rawResultStr.length > CONTEXT_INLINE_THRESHOLD
+          const toolName = (tc.tool_name || "").toLowerCase()
+          const looksLikeReadFile = toolName.includes("read") || toolName.includes("file")
+
+          let resultText = rawResultStr
+          if (hasLongResult || (looksLikeReadFile && rawResultStr.length > CONTEXT_INLINE_THRESHOLD)) {
+            const fileName = `tool-result-${String(contextFileIndex).padStart(3, "0")}.txt`
+            contextFileIndex += 1
+            const filePath = `context/${folder}/${fileName}`
+            const pendingText = `[处理中: 将转存到工作区文件 ${filePath}]`
+            pendingUploads.push({
+              pendingText,
+              finalText: `[内容已转存到工作区文件: ${filePath}]`,
+              fallbackPrefix: `[转存失败，保留原文片段]`,
+              fileName,
+              rawResultStr,
+            })
+            resultText = pendingText
+          }
+
+          toolParts.push(
+            `[工具调用: ${tc.display_name || tc.tool_name}]\n参数: ${tc.arguments}\n结果: ${resultText}`,
+          )
+        }
+        segments.push(`[${turn.role}]: ${[...textParts, ...toolParts].join("\n\n")}`)
+      }
+      const resolvedText = segments.join("\n\n")
+
+      setLabel(nextLabel)
+      setContent(resolvedText)
       setShowSessionPicker(false)
+
+      if (pendingUploads.length > 0) {
+        setIsImportProcessing(true)
+        let finalText = resolvedText
+        for (const upload of pendingUploads) {
+          try {
+            await uploadContextSnippet(folder, upload.fileName, upload.rawResultStr)
+            finalText = finalText.split(upload.pendingText).join(upload.finalText)
+          } catch (error) {
+            const reason = error instanceof Error ? error.message : "unknown error"
+            finalText = finalText.split(upload.pendingText).join(
+              `${upload.fallbackPrefix}\n原因: ${reason}\n${upload.rawResultStr.slice(0, CONTEXT_INLINE_THRESHOLD)}...`,
+            )
+          }
+          setContent(finalText)
+        }
+        setIsImportProcessing(false)
+      }
     } catch {
       // ignore
     } finally {
+      setIsImportProcessing(false)
       setImportingId(null)
     }
   }
@@ -441,6 +528,12 @@ function AddContextDialog({
             <label htmlFor="ctx-content" className="block text-xs font-medium text-[hsl(var(--foreground))] mb-1">
               内容
             </label>
+            {isImportProcessing && (
+              <div className="mb-1.5 flex items-center gap-1.5 text-[11px] text-[hsl(var(--muted-foreground))]">
+                <Loader2 size={11} className="animate-spin" />
+                正在处理导入内容并写入 workspace/context，完成后可点击“确定”
+              </div>
+            )}
             <textarea
               id="ctx-content"
               value={content}
@@ -468,7 +561,7 @@ function AddContextDialog({
                 onClose()
               }
             }}
-            disabled={!label.trim() || !content.trim()}
+            disabled={isImportProcessing || !label.trim() || !content.trim()}
             className="rounded-md bg-blue-500 px-3 py-1.5 text-xs text-white transition-colors hover:bg-blue-600 disabled:opacity-50"
           >
             确定
@@ -491,6 +584,7 @@ function ComposerContextPill({
   onRemove: (id: string) => void
 }) {
   const [showDetail, setShowDetail] = useState(false)
+  const tokenK = formatTokenK(content)
 
   return (
     <>
@@ -503,6 +597,12 @@ function ComposerContextPill({
         >
           {label}
         </button>
+        <span
+          className="shrink-0 rounded bg-[hsl(var(--background))] px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))]"
+          title="上下文内容 token 估算值"
+        >
+          {tokenK}
+        </span>
         <button
           type="button"
           onClick={() => onRemove(id)}
