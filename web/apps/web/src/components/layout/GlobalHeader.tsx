@@ -8,7 +8,7 @@ import {
   copyToClipboard,
 } from "@agent/core"
 import { createVibeCodingSession } from "@agent/core/api/vibe-coding"
-import { Check, Code2, Copy, Lightbulb, LogOut, PenTool, Share2, Star } from "lucide-react"
+import { Check, Copy, FlaskConical, Lightbulb, LogOut, PenTool, Rocket, Share2, Star } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
 import { Link } from "wouter"
@@ -257,11 +257,12 @@ function GenerateAppDialog({
       )
 
       const contextContent = `以下是原始对话记录，请基于此继续生成应用：\n\n${conversationText}`
+      const draftPrompt = `阅读项目框架代码中的开发规范，参考历史对话中提到的业务逻辑开发应用。补充说明:${extraRequirements.trim()} `
       localStorage.setItem(
         `generate_app:${newSessionId}`,
         JSON.stringify({
           context: { label: contextLabel, content: contextContent },
-          draftAppend: extraRequirements.trim() || null,
+          draftAppend: draftPrompt,
         }),
       )
 
@@ -351,7 +352,7 @@ function GenerateAppDialog({
             disabled={loading}
             className="flex items-center gap-1.5 rounded-md bg-blue-500 px-3 py-1.5 text-sm text-white transition-colors hover:bg-blue-600 disabled:opacity-50"
           >
-            <Code2 size={14} />
+            <Rocket size={14} />
             {loading ? "创建中..." : "确认创建"}
           </button>
         </div>
@@ -502,7 +503,7 @@ export function GlobalHeader() {
                 className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
                 title="基于当前对话提取技能"
               >
-                <Star size={12} />
+                <FlaskConical size={12} />
                 提取技能
               </button>
               <button
@@ -511,7 +512,7 @@ export function GlobalHeader() {
                 className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
                 title="基于当前对话生成应用"
               >
-                <Code2 size={12} />
+                <Rocket size={12} />
                 生成应用
               </button>
             </div>
