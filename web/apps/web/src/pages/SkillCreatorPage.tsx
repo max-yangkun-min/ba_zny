@@ -11,6 +11,7 @@ import {
   useKnowledgeBases,
   useSessionStore,
   useToolProviders,
+  useUiBridgeStore,
   useUiStore,
 } from "@agent/core"
 import {
@@ -203,6 +204,28 @@ export function SkillCreatorPage() {
       }
 
       getSocket().send(sessionId, message, "executing")
+    }
+
+    // 从 localStorage 恢复"提取技能"传递的上下文和补充要求（跨窗口）
+    const extractKey = `extract_skill:${sessionId}`
+    const extractRaw = localStorage.getItem(extractKey)
+    if (extractRaw) {
+      localStorage.removeItem(extractKey)
+      try {
+        const data = JSON.parse(extractRaw) as {
+          context?: { label: string; content: string }
+          draftAppend?: string | null
+        }
+        const bridgeStore = useUiBridgeStore.getState()
+        if (data.context) {
+          bridgeStore.addPendingContext(sessionId, data.context)
+        }
+        if (data.draftAppend) {
+          bridgeStore.addDraftAppend(sessionId, data.draftAppend)
+        }
+      } catch {
+        // ignore parse error
+      }
     }
   }, [sessionId])
 

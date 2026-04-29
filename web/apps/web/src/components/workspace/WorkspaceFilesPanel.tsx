@@ -58,8 +58,25 @@ export function WorkspaceFilesPanel({
 
     setIsUploading(true)
     try {
-      const result = await uploadFiles(sessionId, uploadTargetDir(), files)
-      await queryClient.invalidateQueries({ queryKey: ["file-tree", sessionId] })
+      const targetDir = uploadTargetDir()
+      const result = await uploadFiles(sessionId, targetDir, files)
+      await queryClient.invalidateQueries({
+        queryKey: ["file-tree", sessionId],
+        refetchType: "all",
+      })
+      await queryClient.refetchQueries({
+        queryKey: ["file-tree", sessionId],
+        type: "active",
+      })
+
+      if (targetDir !== ".") {
+        setExpandedDirs((prev) => {
+          const next = new Set(prev)
+          next.add(targetDir)
+          return next
+        })
+      }
+
       if (result.failed.length > 0) {
         alert(`部分文件上传失败: ${result.failed.join(", ")}`)
       }
