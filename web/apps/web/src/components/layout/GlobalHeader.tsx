@@ -7,7 +7,8 @@ import {
   useUiStore,
   copyToClipboard,
 } from "@agent/core"
-import { Check, Copy, Lightbulb, LogOut, PenTool, Share2, Star } from "lucide-react"
+import { createVibeCodingSession } from "@agent/core/api/vibe-coding"
+import { Check, Code2, Copy, Lightbulb, LogOut, PenTool, Share2, Star } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
 import { Link } from "wouter"
@@ -223,6 +224,142 @@ function ExtractSkillDialog({
   )
 }
 
+const APP_TEMPLATES: Array<{ id: string; label: string }> = [
+  { id: "basic-app", label: "基本应用" },
+  { id: "electron-app", label: "桌面应用" },
+]
+
+function GenerateAppDialog({
+  sessionId,
+  onClose,
+}: {
+  sessionId: string
+  onClose: () => void
+}) {
+  const [extraRequirements, setExtraRequirements] = useState("")
+  const [softwareType, setSoftwareType] = useState("basic-app")
+  const [loading, setLoading] = useState(false)
+
+  const handleConfirm = async () => {
+    setLoading(true)
+    try {
+      const { session_id: newSessionId } = await createVibeCodingSession({
+        name: "应用生成",
+        coding_template: softwareType,
+      })
+
+      const turns = await sessionsApi.getSessionTurns(sessionId)
+      const contextLabel = "对话生成应用"
+      const conversationText = await buildConversationText(
+        turns,
+        newSessionId,
+        contextLabel,
+      )
+
+      const contextContent = `以下是原始对话记录，请基于此继续生成应用：\n\n${conversationText}`
+      localStorage.setItem(
+        `generate_app:${newSessionId}`,
+        JSON.stringify({
+          context: { label: contextLabel, content: contextContent },
+          draftAppend: extraRequirements.trim() || null,
+        }),
+      )
+
+      onClose()
+      window.open(`/chat/${encodeURIComponent(newSessionId)}`, "_blank")
+    } catch (error) {
+      console.error("Failed to generate app from conversation:", error)
+      toast.error("生成应用失败")
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+      onClick={onClose}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") onClose()
+      }}
+    >
+      <div
+        className="w-full max-w-md rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => e.stopPropagation()}
+      >
+        <div className="border-b border-[hsl(var(--border))] px-5 py-4">
+          <h3 className="text-base font-semibold text-[hsl(var(--foreground))]">
+            基于当前对话生成应用
+          </h3>
+          <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
+            将当前对话内容作为参考，创建新的应用开发会话
+          </p>
+        </div>
+
+        <div className="space-y-3 px-5 py-4">
+          <div>
+            <label
+              htmlFor="generate-app-type"
+              className="mb-1.5 block text-sm font-medium text-[hsl(var(--foreground))]"
+            >
+              软件类型
+            </label>
+            <select
+              id="generate-app-type"
+              value={softwareType}
+              onChange={(e) => setSoftwareType(e.target.value)}
+              className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm text-[hsl(var(--foreground))] outline-none focus-visible:border-[hsl(var(--ring))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))]"
+            >
+              {APP_TEMPLATES.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label
+              htmlFor="generate-app-extra"
+              className="mb-1.5 block text-sm font-medium text-[hsl(var(--foreground))]"
+            >
+              补充说明（可选）
+            </label>
+            <textarea
+              id="generate-app-extra"
+              value={extraRequirements}
+              onChange={(e) => setExtraRequirements(e.target.value)}
+              placeholder="例如：优先移动端，支持登录和数据看板..."
+              rows={3}
+              className="w-full resize-none rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm text-[hsl(var(--foreground))] placeholder:text-[hsl(var(--muted-foreground))] outline-none focus-visible:border-[hsl(var(--ring))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))]"
+            />
+          </div>
+        </div>
+
+        <div className="flex justify-end gap-2 border-t border-[hsl(var(--border))] px-5 py-4">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={loading}
+            className="rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-sm text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:opacity-50"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            onClick={handleConfirm}
+            disabled={loading}
+            className="flex items-center gap-1.5 rounded-md bg-blue-500 px-3 py-1.5 text-sm text-white transition-colors hover:bg-blue-600 disabled:opacity-50"
+          >
+            <Code2 size={14} />
+            {loading ? "创建中..." : "确认创建"}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export function GlobalHeader() {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const session = useSessionStore((state) =>
@@ -249,6 +386,7 @@ export function GlobalHeader() {
   const lastDisconnectedAt = useConnectionStore((state) => state.lastDisconnectedAt)
 
   const [showExtractSkill, setShowExtractSkill] = useState(false)
+  const [showGenerateApp, setShowGenerateApp] = useState(false)
 
   const title = session?.intent?.trim() || "Blade"
   const isShared = session?.shared ?? false
@@ -367,6 +505,15 @@ export function GlobalHeader() {
                 <Star size={12} />
                 提取技能
               </button>
+              <button
+                type="button"
+                onClick={() => setShowGenerateApp(true)}
+                className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+                title="基于当前对话生成应用"
+              >
+                <Code2 size={12} />
+                生成应用
+              </button>
             </div>
           )}
         </div>
@@ -412,6 +559,12 @@ export function GlobalHeader() {
         <ExtractSkillDialog
           sessionId={activeSessionId}
           onClose={() => setShowExtractSkill(false)}
+        />
+      )}
+      {showGenerateApp && activeSessionId && (
+        <GenerateAppDialog
+          sessionId={activeSessionId}
+          onClose={() => setShowGenerateApp(false)}
         />
       )}
     </>

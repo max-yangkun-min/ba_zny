@@ -1,4 +1,4 @@
-import { apiFetchText, sessionsApi, useSessionStore, useUiStore } from "@agent/core"
+import { apiFetchText, sessionsApi, useSessionStore, useUiBridgeStore, useUiStore } from "@agent/core"
 import { useEffect, useState } from "react"
 import { useLocation } from "wouter"
 import { AppShell } from "./AppShell"
@@ -80,6 +80,38 @@ export function ChatRouteBridge({ sessionId }: ChatRouteBridgeProps) {
       cancelled = true
     }
   }, [navigate, sessionId])
+
+  useEffect(() => {
+    if (!isReady || activeSessionId !== sessionId) {
+      return
+    }
+
+    const consumeBridgePayload = (storageKey: string) => {
+      const raw = localStorage.getItem(storageKey)
+      if (!raw) {
+        return
+      }
+      localStorage.removeItem(storageKey)
+      try {
+        const data = JSON.parse(raw) as {
+          context?: { label: string; content: string }
+          draftAppend?: string | null
+        }
+        const bridgeStore = useUiBridgeStore.getState()
+        if (data.context) {
+          bridgeStore.addPendingContext(sessionId, data.context)
+        }
+        if (data.draftAppend) {
+          bridgeStore.addDraftAppend(sessionId, data.draftAppend)
+        }
+      } catch {
+        // ignore parse error
+      }
+    }
+
+    consumeBridgePayload(`extract_skill:${sessionId}`)
+    consumeBridgePayload(`generate_app:${sessionId}`)
+  }, [activeSessionId, isReady, sessionId])
 
   useEffect(() => {
     if (!isReady || activeSessionId !== sessionId) {
