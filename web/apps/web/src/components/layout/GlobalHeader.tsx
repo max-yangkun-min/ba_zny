@@ -8,7 +8,7 @@ import {
   copyToClipboard,
 } from "@agent/core"
 import { createVibeCodingSession } from "@agent/core/api/vibe-coding"
-import { Check, Copy, FlaskConical, Lightbulb, LogOut, PenTool, Rocket, Share2, Star } from "lucide-react"
+import { Check, Copy, Download, FlaskConical, Lightbulb, Loader2, LogOut, PenTool, Rocket, Share2, Star } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
 import { Link } from "wouter"
@@ -388,6 +388,7 @@ export function GlobalHeader() {
 
   const [showExtractSkill, setShowExtractSkill] = useState(false)
   const [showGenerateApp, setShowGenerateApp] = useState(false)
+  const [downloading, setDownloading] = useState(false)
 
   const title = session?.intent?.trim() || "Blade"
   const isShared = session?.shared ?? false
@@ -434,6 +435,18 @@ export function GlobalHeader() {
     connectionStatus,
     handledReconnectAt,
   ])
+
+  const handleDownloadSession = async () => {
+    if (!activeSessionId) return
+    setDownloading(true)
+    try {
+      await sessionsApi.exportSession(activeSessionId)
+    } catch (err) {
+      toast.error(`下载失败: ${(err as Error).message}`)
+    } finally {
+      setDownloading(false)
+    }
+  }
 
   const handleCopyLink = async () => {
     if (!activeSessionId) return
@@ -497,6 +510,16 @@ export function GlobalHeader() {
                   {copied ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => void handleDownloadSession()}
+                disabled={downloading}
+                className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:opacity-50"
+                title="下载会话"
+              >
+                {downloading ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />}
+                下载
+              </button>
               <button
                 type="button"
                 onClick={() => setShowExtractSkill(true)}

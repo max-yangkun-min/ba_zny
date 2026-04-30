@@ -296,3 +296,110 @@ export async function copyFile(sessionId: string, filePath: string): Promise<{ p
 export function getDownloadDirUrl(sessionId: string, dirPath: string): string {
   return getAuthedUrl(`/api/sessions/${sessionId}/download-dir/${encodeURIComponent(dirPath)}`)
 }
+
+export async function exportSession(sessionId: string): Promise<void> {
+  const token = useAuthStore.getState().token
+  const headers: Record<string, string> = {}
+  if (token) {
+    headers.Authorization = `Bearer ${token}`
+  }
+  const res = await fetch(`${getBaseUrl()}/api/sessions/${sessionId}/export`, {
+    credentials: "include",
+    headers,
+  })
+  if (!res.ok) {
+    const body = await res.text()
+    let detail: string | undefined
+    try {
+      detail = JSON.parse(body).detail
+    } catch { /* not JSON */ }
+    throw new Error(detail || `API ${res.status}: ${body}`)
+  }
+  const disposition = res.headers.get("Content-Disposition") || ""
+  const match = disposition.match(/filename="?(.+?)"?$/i)
+  const filename = match?.[1] || `${sessionId}.zip`
+  const blob = await res.blob()
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement("a")
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  URL.revokeObjectURL(url)
+}
+
+export interface ImportPreviewSkill {
+  name: string
+  description: string
+  path: string
+}
+
+export interface ImportPreviewScenario {
+  scenario?: { name?: string }
+  skills?: string[]
+  preview_urls?: string[]
+  init_script?: string
+  generated_at?: string
+}
+
+export interface ImportPreview {
+  user_messages: string[]
+  turn_count: number
+  skills: ImportPreviewSkill[]
+  scenario: ImportPreviewScenario | null
+}
+
+export async function previewImport(file: File): Promise<ImportPreview> {
+  const token = useAuthStore.getState().token
+  const headers: Record<string, string> = {}
+  if (token) {
+    headers.Authorization = `Bearer ${token}`
+  }
+  const form = new FormData()
+  form.append("file", file)
+  const res = await fetch(`${getBaseUrl()}/api/sessions/preview-import`, {
+    method: "POST",
+    credentials: "include",
+    headers,
+    body: form,
+  })
+  if (!res.ok) {
+    const body = await res.text()
+    let detail: string | undefined
+    try {
+      detail = JSON.parse(body).detail
+    } catch { /* not JSON */ }
+    throw new Error(detail || `API ${res.status}: ${body}`)
+  }
+  return res.json()
+}
+
+export async function importSession(
+  file: File,
+  name?: string,
+): Promise<{ session_id: string }> {
+  const token = useAuthStore.getState().token
+  const headers: Record<string, string> = {}
+  if (token) {
+    headers.Authorization = `Bearer ${token}`
+  }
+  const form = new FormData()
+  form.append("file", file)
+  if (name) form.append("name", name)
+  const res = await fetch(`${getBaseUrl()}/api/sessions/import`, {
+    method: "POST",
+    credentials: "include",
+    headers,
+    body: form,
+  })
+  if (!res.ok) {
+    const body = await res.text()
+    let detail: string | undefined
+    try {
+      detail = JSON.parse(body).detail
+    } catch { /* not JSON */ }
+    throw new Error(detail || `API ${res.status}: ${body}`)
+  }
+  return res.json()
+}
