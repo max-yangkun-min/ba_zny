@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
 
-from blade_agent.server.routes.sessions import _get_readable_session, _session_to_dict
+from blade_agent.server.routes.sessions import (
+    _get_readable_session,
+    _resolve_import_target,
+    _session_to_dict,
+)
 
 
 class _FakeEngine:
@@ -130,3 +135,32 @@ def test_session_to_dict_v1_primary_and_v2_bound_coexist() -> None:
 
     assert payload["primary_skill_id"] == "legacy/skill"
     assert payload["bound_skill_id"] is None
+
+
+def test_resolve_import_target_accepts_path_inside_session_root(tmp_path: Path) -> None:
+    session_root = (tmp_path / "session-root").resolve()
+    session_root.mkdir(parents=True)
+
+    target = _resolve_import_target(session_root, "workspace/note.txt")
+
+    assert target == (session_root / "workspace/note.txt").resolve()
+
+
+def test_resolve_import_target_rejects_parent_traversal(tmp_path: Path) -> None:
+    session_root = (tmp_path / "session-root").resolve()
+    session_root.mkdir(parents=True)
+
+    with pytest.raises(HTTPException, match="zip 包含非法路径") as exc_info:
+        _resolve_import_target(session_root, "../../outside.txt")
+
+    assert exc_info.value.status_code == 400
+
+
+def test_resolve_import_target_rejects_absolute_path(tmp_path: Path) -> None:
+    session_root = (tmp_path / "session-root").resolve()
+    session_root.mkdir(parents=True)
+
+    with pytest.raises(HTTPException, match="zip 包含非法路径") as exc_info:
+        _resolve_import_target(session_root, "/tmp/outside.txt")
+
+    assert exc_info.value.status_code == 400
