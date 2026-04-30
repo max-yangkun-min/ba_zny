@@ -820,6 +820,22 @@ def _zip_rel(name: str, prefix: str) -> str:
     return rel.replace("\\", "/")
 
 
+def _resolve_import_target(session_root: Path, rel: str) -> Path:
+    """Resolve zip member target path and block traversal outside session root."""
+    normalized_rel = rel.replace("\\", "/")
+    rel_path = Path(normalized_rel)
+    if rel_path.is_absolute():
+        raise HTTPException(400, "zip 包含非法路径")
+
+    session_root_resolved = session_root.resolve()
+    target = (session_root_resolved / rel_path).resolve()
+    try:
+        target.relative_to(session_root_resolved)
+    except ValueError as exc:
+        raise HTTPException(400, "zip 包含非法路径") from exc
+    return target
+
+
 def _extract_user_messages_from_zip(zf: zipfile.ZipFile, prefix: str) -> list[str]:
     """从 zip 中的 session.jsonl 提取用户消息摘要。"""
     jsonl_content: str | None = None
@@ -969,7 +985,7 @@ def import_session(
     engine = get_engine()
     session_id = engine.create_session(name or "", user_id=user_id)
 
-    session_root = engine.get_session_sandbox(session_id).parent
+    session_root = engine.get_session_sandbox(session_id).parent.resolve()
     session_root.mkdir(parents=True, exist_ok=True)
 
     try:
@@ -981,11 +997,12 @@ def import_session(
 
         for member in all_names:
             rel = member[len(strip_prefix):] if strip_prefix and member.startswith(strip_prefix) else member
+            rel = rel.replace("\\", "/")
             if not rel or rel.endswith("/"):
                 continue
             if _EXPORT_IGNORED_DIRS.intersection(Path(rel).parts):
                 continue
-            target = session_root / rel
+            target = _resolve_import_target(session_root, rel)
             target.parent.mkdir(parents=True, exist_ok=True)
             with zf.open(member) as src, open(target, "wb") as dst:
                 shutil.copyfileobj(src, dst)
