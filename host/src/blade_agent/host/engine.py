@@ -777,7 +777,11 @@ class Engine(ForkResumeMixin, EngineSkillMixin, EngineHelperMixin):
             )
         jina_key = os.environ.get("JINA_API_KEY", "").strip()
         if jina_key:
-            self._tool_registry.register(JinaWebFetchProvider(api_key=jina_key))
+            jina_base_url = os.environ.get("JINA_BASE_URL", "").strip()
+            kwargs: dict[str, Any] = {"api_key": jina_key}
+            if jina_base_url:
+                kwargs["base_url"] = jina_base_url
+            self._tool_registry.register(JinaWebFetchProvider(**kwargs))
 
     def _create_sandbox_provider(
         self, *, root: Path | None = None, session_id: str = "",
