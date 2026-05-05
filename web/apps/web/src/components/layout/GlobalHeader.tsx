@@ -1,15 +1,17 @@
 import {
   resolveEffectiveTheme,
   sessionsApi,
+  trackEvent,
   useAuthStore,
   useConnectionStore,
+  useRuntimeFeaturesStore,
   useSessionStore,
   useUiStore,
   copyToClipboard,
 } from "@agent/core"
 import { createVibeCodingSession } from "@agent/core/api/vibe-coding"
 import { Check, Copy, Download, FlaskConical, Lightbulb, Loader2, LogOut, PenTool, Rocket, Share2, Star } from "lucide-react"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useState } from "react"
 import { toast } from "sonner"
 import { Link } from "wouter"
 import { HeaderActions } from "./HeaderActions"
@@ -361,6 +363,141 @@ function GenerateAppDialog({
   )
 }
 
+function PublicShareDialog({
+  sessionId,
+  onClose,
+}: {
+  sessionId: string
+  onClose: () => void
+}) {
+  const [share, setShare] = useState<sessionsApi.ShareLinkResult | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [copied, setCopied] = useState(false)
+  const [revoking, setRevoking] = useState(false)
+
+  useEffect(() => {
+    let cancelled = false
+    setLoading(true)
+    sessionsApi
+      .createShare(sessionId)
+      .then((result) => {
+        if (!cancelled) {
+          setShare(result)
+          trackEvent("session_shared", { session_id: sessionId })
+        }
+      })
+      .catch((error) => {
+        console.error("Failed to create share link:", error)
+        toast.error("生成分享链接失败")
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoading(false)
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [sessionId])
+
+  const shareUrl = share ? new URL(share.url, window.location.origin).toString() : ""
+
+  const handleCopyShareLink = async () => {
+    if (!shareUrl) return
+    const ok = await copyToClipboard(shareUrl)
+    if (ok) {
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 2000)
+    }
+  }
+
+  const handleRevokeShare = async () => {
+    if (!share) return
+    setRevoking(true)
+    try {
+      await sessionsApi.revokeShare(sessionId, share.token)
+      toast.success("分享链接已撤销")
+      onClose()
+    } catch (error) {
+      console.error("Failed to revoke share link:", error)
+      toast.error("撤销分享链接失败")
+    } finally {
+      setRevoking(false)
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+      onClick={onClose}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") onClose()
+      }}
+    >
+      <div
+        className="w-full max-w-md rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => e.stopPropagation()}
+      >
+        <div className="border-b border-[hsl(var(--border))] px-5 py-4">
+          <h3 className="text-base font-semibold text-[hsl(var(--foreground))]">
+            生成分享链接
+          </h3>
+        </div>
+
+        <div className="space-y-3 px-5 py-4">
+          {loading ? (
+            <div className="flex items-center gap-2 text-sm text-[hsl(var(--muted-foreground))]">
+              <Loader2 size={14} className="animate-spin" />
+              正在生成链接...
+            </div>
+          ) : shareUrl ? (
+            <div className="flex items-center gap-2">
+              <input
+                readOnly
+                value={shareUrl}
+                className="min-w-0 flex-1 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm text-[hsl(var(--foreground))] outline-none"
+              />
+              <button
+                type="button"
+                onClick={handleCopyShareLink}
+                className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+                title="复制链接"
+              >
+                {copied ? <Check size={14} /> : <Copy size={14} />}
+              </button>
+            </div>
+          ) : (
+            <p className="text-sm text-[hsl(var(--muted-foreground))]">
+              分享链接生成失败
+            </p>
+          )}
+        </div>
+
+        <div className="flex justify-end gap-2 border-t border-[hsl(var(--border))] px-5 py-4">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={revoking}
+            className="rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-sm text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:opacity-50"
+          >
+            关闭
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleRevokeShare()}
+            disabled={!share || revoking}
+            className="inline-flex items-center gap-1.5 rounded-md border border-rose-500/30 px-3 py-1.5 text-sm text-rose-400 transition-colors hover:bg-rose-500/10 disabled:opacity-50"
+          >
+            {revoking ? <Loader2 size={14} className="animate-spin" /> : null}
+            撤销链接
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export function GlobalHeader() {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const session = useSessionStore((state) =>
@@ -371,15 +508,14 @@ export function GlobalHeader() {
   )
   const user = useAuthStore((state) => state.user)
   const logout = useAuthStore((state) => state.logout)
-  const toggleSharing = useSessionStore((state) => state.toggleSharing)
+  const publicSharingEnabled = useRuntimeFeaturesStore(
+    (state) => state.publicSharingEnabled,
+  )
   const theme = useUiStore((state) => state.theme)
   const effectiveTheme = resolveEffectiveTheme(theme)
-  const [copied, setCopied] = useState(false)
   const [handledReconnectAt, setHandledReconnectAt] = useState<number | null>(
     () => useConnectionStore.getState().lastConnectedAt,
   )
-  const copyResetTimerRef = useRef<number | null>(null)
-  const previousShareScopeRef = useRef<string | null>(null)
   const connectionStatus = useConnectionStore((state) => state.status)
   const reconnectAttempt = useConnectionStore((state) => state.reconnectAttempt)
   const hasEverConnected = useConnectionStore((state) => state.hasEverConnected)
@@ -388,33 +524,16 @@ export function GlobalHeader() {
 
   const [showExtractSkill, setShowExtractSkill] = useState(false)
   const [showGenerateApp, setShowGenerateApp] = useState(false)
+  const [showShareDialog, setShowShareDialog] = useState(false)
   const [downloading, setDownloading] = useState(false)
 
   const title = session?.intent?.trim() || "Blade"
-  const isShared = session?.shared ?? false
   const isOwner = session?.viewer_role !== "viewer"
-  const shareScope = `${activeSessionId ?? ""}:${isShared ? "shared" : "private"}`
   const connectionMeta = getConnectionMeta(
     connectionStatus,
     reconnectAttempt,
     hasEverConnected,
   )
-
-  useEffect(() => {
-    if (previousShareScopeRef.current === shareScope) {
-      return
-    }
-    previousShareScopeRef.current = shareScope
-    setCopied(false)
-  }, [shareScope])
-
-  useEffect(() => {
-    return () => {
-      if (copyResetTimerRef.current != null) {
-        window.clearTimeout(copyResetTimerRef.current)
-      }
-    }
-  }, [])
 
   useEffect(() => {
     if (
@@ -448,22 +567,6 @@ export function GlobalHeader() {
     }
   }
 
-  const handleCopyLink = async () => {
-    if (!activeSessionId) return
-    const url = `${window.location.origin}/chat/${activeSessionId}`
-    const ok = await copyToClipboard(url)
-    if (ok) {
-      setCopied(true)
-      if (copyResetTimerRef.current != null) {
-        window.clearTimeout(copyResetTimerRef.current)
-      }
-      copyResetTimerRef.current = window.setTimeout(() => {
-        setCopied(false)
-        copyResetTimerRef.current = null
-      }, 2000)
-    }
-  }
-
   return (
     <>
       <header className="flex h-11 items-center justify-between border-b border-[hsl(var(--border))] bg-header-bg px-5">
@@ -488,26 +591,14 @@ export function GlobalHeader() {
           </div>
           {session && activeSessionId && isOwner && (
             <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => void toggleSharing(activeSessionId)}
-                className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] transition-colors ${
-                  isShared
-                    ? "text-emerald-400 hover:bg-emerald-500/10"
-                    : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-                }`}
-              >
-                <Share2 size={12} />
-                {isShared ? "已分享" : "分享"}
-              </button>
-              {isShared && (
+              {publicSharingEnabled && (
                 <button
                   type="button"
-                  onClick={handleCopyLink}
-                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-                  title="复制分享链接"
+                  onClick={() => setShowShareDialog(true)}
+                  className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
                 >
-                  {copied ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
+                  <Share2 size={12} />
+                  生成分享链接
                 </button>
               )}
               <button
@@ -589,6 +680,12 @@ export function GlobalHeader() {
         <GenerateAppDialog
           sessionId={activeSessionId}
           onClose={() => setShowGenerateApp(false)}
+        />
+      )}
+      {showShareDialog && activeSessionId && (
+        <PublicShareDialog
+          sessionId={activeSessionId}
+          onClose={() => setShowShareDialog(false)}
         />
       )}
     </>

@@ -110,6 +110,51 @@ export async function updateSharing(
   })
 }
 
+export interface ShareLinkResult {
+  token: string
+  url: string
+  expires_at: string | null
+}
+
+export async function createShare(sessionId: string): Promise<ShareLinkResult> {
+  return apiFetch(`/api/sessions/${sessionId}/share`, {
+    method: "POST",
+    body: JSON.stringify({}),
+  })
+}
+
+export async function revokeShare(
+  sessionId: string,
+  token: string,
+): Promise<{ revoked: boolean }> {
+  return apiFetch(
+    `/api/sessions/${sessionId}/share/${encodeURIComponent(token)}`,
+    { method: "DELETE" },
+  )
+}
+
+export async function getSharedSession(token: string): Promise<TurnProjection[]> {
+  const res = await fetch(
+    `${getBaseUrl()}/api/share/${encodeURIComponent(token)}`,
+    {
+      credentials: "omit",
+      headers: { Accept: "application/json" },
+    },
+  )
+  if (!res.ok) {
+    const body = await res.text()
+    let detail: string | undefined
+    try {
+      const errorData = JSON.parse(body) as { detail?: string }
+      detail = errorData.detail
+    } catch {
+      // Not JSON
+    }
+    throw new Error(detail || `API ${res.status}: ${body}`)
+  }
+  return res.json()
+}
+
 export async function getSessionTasks(sessionId: string): Promise<Task[]> {
   return apiFetch(`/api/sessions/${sessionId}/tasks`)
 }

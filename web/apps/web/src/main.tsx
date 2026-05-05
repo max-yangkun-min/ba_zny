@@ -8,6 +8,7 @@ import {
   setBaseUrl,
   setOnWorkspaceFilesChanged,
   setSocketBaseUrl,
+  setAnalyticsClient,
   useChatStore,
   useRuntimeFeaturesStore,
   useSessionStore,
@@ -26,6 +27,7 @@ import { AppCrashBoundary } from "./components/common/AppCrashBoundary"
 const params = new URLSearchParams(location.search)
 const embeddedBackendUrl = params.get("backend_url")
 const fallbackBackendUrl = import.meta.env.VITE_BACKEND_URL ?? ""
+const isSharePage = location.pathname.startsWith("/share/")
 
 function resolveBackendUrl(configBackendUrl: string) {
   if (embeddedBackendUrl) {
@@ -78,10 +80,20 @@ async function loadRuntimeConfig(baseUrl: string) {
   try {
     const res = await fetch(`${baseUrl.replace(/\/$/, "")}/api/config`)
     if (!res.ok) return
-    const { sentryDsn, asrEnabled, asrProvider } = (await res.json()) as {
+    const {
+      sentryDsn,
+      posthogKey,
+      posthogHost,
+      asrEnabled,
+      asrProvider,
+      publicSharingEnabled,
+    } = (await res.json()) as {
       sentryDsn?: string
+      posthogKey?: string
+      posthogHost?: string
       asrEnabled?: boolean
       asrProvider?: "volcengine" | "qwen"
+      publicSharingEnabled?: boolean
     }
     if (sentryDsn) {
       Sentry.init({
@@ -93,7 +105,37 @@ async function loadRuntimeConfig(baseUrl: string) {
     useRuntimeFeaturesStore.getState().setFeatures({
       asrEnabled: !!asrEnabled,
       asrProvider: asrProvider ?? "volcengine",
+      publicSharingEnabled: !!publicSharingEnabled,
     })
+    if (posthogKey) {
+      const apiHost = posthogHost || "https://us.i.posthog.com"
+      const isPostHogCloud = /\.i\.posthog\.com$/i.test(new URL(apiHost).hostname)
+      const assetHost = isPostHogCloud
+        ? apiHost.replace(/^(https?:\/\/)([^.]+)/, "$1$2-assets")
+        : apiHost
+      await new Promise<void>((resolve) => {
+        const script = document.createElement("script")
+        script.src = `${assetHost}/static/array.js`
+        script.async = true
+        script.onload = () => {
+          const ph = (window as unknown as { posthog?: { init: (k: string, c: object) => void } }).posthog
+          if (!ph) {
+            resolve()
+            return
+          }
+          ph.init(posthogKey, {
+            api_host: apiHost,
+            person_profiles: "always",
+            disable_session_recording: true,
+            capture_pageview: true,
+          })
+          setAnalyticsClient(ph as never)
+          resolve()
+        }
+        script.onerror = () => resolve()
+        document.head.appendChild(script)
+      })
+    }
   } catch {
     // 配置加载失败不影响主流程
   }
@@ -104,7 +146,9 @@ waitForConfig()
     void loadRuntimeConfig(currentBackendUrl)
   })
   .finally(() => {
-    initSocket(currentBackendUrl)
+    if (!isSharePage) {
+      initSocket(currentBackendUrl)
+    }
     useConfigStore.subscribe((state) => {
       const nextBackendUrl = resolveBackendUrl(state.backendUrl)
       if (nextBackendUrl === currentBackendUrl) {
@@ -113,7 +157,9 @@ waitForConfig()
 
       currentBackendUrl = nextBackendUrl
       setBaseUrl(nextBackendUrl)
-      setSocketBaseUrl(nextBackendUrl)
+      if (!isSharePage) {
+        setSocketBaseUrl(nextBackendUrl)
+      }
     })
   })
 

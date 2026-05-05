@@ -14,10 +14,13 @@ router = APIRouter(prefix="/api/config", tags=["config"])
 
 class RuntimeConfig(BaseModel):
     sentryDsn: str = ""
+    posthogKey: str = ""
+    posthogHost: str = ""
     asrEnabled: bool = False
     asrProvider: str = "volcengine"
     gisMapUrl: str = ""
     bladeOsPath: str = ""
+    publicSharingEnabled: bool = False
 
 
 @router.get("")
@@ -25,8 +28,12 @@ def get_runtime_config() -> RuntimeConfig:
     provider = resolve_asr_provider()
     return RuntimeConfig(
         sentryDsn=os.environ.get("SENTRY_DSN", ""),
+        posthogKey=os.environ.get("POSTHOG_KEY", ""),
+        posthogHost=os.environ.get("POSTHOG_HOST", ""),
         asrEnabled=is_asr_enabled(provider),
         asrProvider=provider,
         gisMapUrl=os.environ.get("BLADE_GIS_MAP_URL", ""),
         bladeOsPath=os.environ.get("BLADE_OS_PATH", ""),
+        publicSharingEnabled=os.environ.get("BLADE_PUBLIC_SHARING", "").lower()
+        == "true",
     )

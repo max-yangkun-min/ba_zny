@@ -51,7 +51,7 @@ from ._engine_primary_skill import ensure_primary_skill_ready
 from .skills import SkillRegistry
 from .tool_host import (
     BashToolProvider, BuiltinToolProvider, FileToolProvider, ForkRequest, ForkToolProvider,
-    SearchToolProvider, SkillToolProvider, ToolRegistry,
+    JinaWebFetchProvider, SearchToolProvider, SkillToolProvider, ToolRegistry,
 )
 from .tracing import create_tracing_provider
 
@@ -775,6 +775,9 @@ class Engine(ForkResumeMixin, EngineSkillMixin, EngineHelperMixin):
                     base_url=os.environ.get("BRAVE_SEARCH_BASE_URL", "https://api.search.brave.com"),
                 )
             )
+        jina_key = os.environ.get("JINA_API_KEY", "").strip()
+        if jina_key:
+            self._tool_registry.register(JinaWebFetchProvider(api_key=jina_key))
 
     def _create_sandbox_provider(
         self, *, root: Path | None = None, session_id: str = "",

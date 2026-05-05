@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+import secrets
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
 
@@ -55,6 +56,16 @@ class SessionInfo:
     # 写入；写入后不再变更。与 primary_skill_id 并列，专用于用户手动新建 session
     # 的"延后绑定"场景（见 docs/specs/260424-ship-attack-v2/）。
     bound_skill_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SessionShareInfo:
+    token: str
+    session_id: str
+    created_by: str | None
+    created_at: datetime
+    expires_at: datetime | None
+    revoked: bool = False
 
 
 class SessionIndex:
@@ -115,6 +126,7 @@ class SessionIndex:
         self._ensure_column("primary_skill_id", "TEXT")
         self._ensure_column("bound_skill_id", "TEXT")
         self._ensure_column("last_sequence", "INTEGER NOT NULL DEFAULT 0")
+        self._ensure_share_schema()
         self._migrate_entry_type_to_template_id()
         self._backfill_entry_type_from_template_id()
         self._conn.commit()
@@ -126,6 +138,24 @@ class SessionIndex:
         }
         if name not in cols:
             self._conn.execute(f"ALTER TABLE sessions ADD COLUMN {name} {definition}")
+
+    def _ensure_share_schema(self) -> None:
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS session_shares (
+                token TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                created_by TEXT,
+                created_at TEXT NOT NULL,
+                expires_at TEXT,
+                revoked INTEGER NOT NULL DEFAULT 0
+            )
+            """
+        )
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_session_shares_session "
+            "ON session_shares(session_id)"
+        )
 
     def _migrate_entry_type_to_template_id(self) -> None:
         self._ensure_column("template_id", "TEXT")
@@ -359,6 +389,77 @@ class SessionIndex:
             )
             self._conn.commit()
 
+    def create_share(
+        self,
+        session_id: str,
+        user_id: str | None,
+        ttl_seconds: int | None = None,
+    ) -> str:
+        now = _now()
+        expires_at = (
+            now + timedelta(seconds=ttl_seconds)
+            if ttl_seconds is not None
+            else None
+        )
+        params = (
+            session_id,
+            user_id,
+            now.isoformat(),
+            expires_at.isoformat() if expires_at is not None else None,
+        )
+        with self._lock:
+            for _ in range(5):
+                token = secrets.token_urlsafe(32)
+                try:
+                    self._conn.execute(
+                        "INSERT INTO session_shares "
+                        "(token, session_id, created_by, created_at, expires_at) "
+                        "VALUES (?, ?, ?, ?, ?)",
+                        (token, *params),
+                    )
+                except sqlite3.IntegrityError:
+                    continue
+                self._conn.commit()
+                return token
+            raise RuntimeError("failed to allocate unique share token")
+
+    def revoke_share(self, token: str, session_id: str | None = None) -> bool:
+        query = "UPDATE session_shares SET revoked=1 WHERE token=?"
+        params: list[str] = [token]
+        if session_id is not None:
+            query += " AND session_id=?"
+            params.append(session_id)
+        with self._lock:
+            cursor = self._conn.execute(query, params)
+            self._conn.commit()
+        return cursor.rowcount > 0
+
+    def get_share(self, token: str) -> SessionShareInfo | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT token, session_id, created_by, created_at, expires_at, revoked "
+                "FROM session_shares WHERE token=?",
+                (token,),
+            ).fetchone()
+        return None if row is None else self._row_to_share(row)
+
+    def resolve_share(self, token: str) -> str | None:
+        share = self.get_share(token)
+        if share is None or share.revoked:
+            return None
+        if share.expires_at is not None and share.expires_at < _now():
+            return None
+        return share.session_id
+
+    def list_shares(self, session_id: str) -> list[SessionShareInfo]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT token, session_id, created_by, created_at, expires_at, revoked "
+                "FROM session_shares WHERE session_id=? ORDER BY created_at DESC",
+                (session_id,),
+            ).fetchall()
+        return [self._row_to_share(row) for row in rows]
+
     def next_sequence(self, session_id: str) -> int:
         with self._lock:
             cursor = self._conn.execute(
@@ -391,6 +492,10 @@ class SessionIndex:
     def delete(self, session_id: str) -> bool:
         with self._lock:
             cursor = self._conn.execute("DELETE FROM sessions WHERE id=?", (session_id,))
+            self._conn.execute(
+                "DELETE FROM session_shares WHERE session_id=?",
+                (session_id,),
+            )
             self._conn.commit()
         return cursor.rowcount > 0
 
@@ -425,4 +530,20 @@ class SessionIndex:
             legacy=self._legacy_checker(session_id) if self._legacy_checker is not None else False,
             primary_skill_id=None if primary_skill_id is None else str(primary_skill_id),
             bound_skill_id=None if bound_skill_id is None else str(bound_skill_id),
+        )
+
+    @staticmethod
+    def _row_to_share(row: tuple[object, ...]) -> SessionShareInfo:
+        token, session_id, created_by, created_at, expires_at, revoked = row
+        return SessionShareInfo(
+            token=str(token),
+            session_id=str(session_id),
+            created_by=None if created_by is None else str(created_by),
+            created_at=datetime.fromisoformat(str(created_at).replace("Z", "+00:00")),
+            expires_at=(
+                None
+                if expires_at is None
+                else datetime.fromisoformat(str(expires_at).replace("Z", "+00:00"))
+            ),
+            revoked=bool(revoked),
         )

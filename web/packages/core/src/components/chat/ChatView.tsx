@@ -58,7 +58,7 @@ export function ChatView({
           你正在查看分享的会话（只读）
         </div>
       )}
-      <ConnectionBanner />
+      {!isViewer && <ConnectionBanner />}
       <MessageList
         key={sessionId}
         sessionId={sessionId}

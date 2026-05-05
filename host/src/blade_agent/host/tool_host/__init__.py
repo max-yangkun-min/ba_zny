@@ -8,6 +8,7 @@ from .langchain import LangChainToolAdapter
 from .registry import ToolConflictError, ToolRegistry
 from .search import SearchToolProvider
 from .skill import SkillToolProvider
+from .webfetch import JinaWebFetchProvider
 
 __all__ = [
     "BashToolProvider",
@@ -15,6 +16,7 @@ __all__ = [
     "FileToolProvider",
     "ForkRequest",
     "ForkToolProvider",
+    "JinaWebFetchProvider",
     "LangChainToolAdapter",
     "SearchToolProvider",
     "SkillToolProvider",

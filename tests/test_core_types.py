@@ -262,7 +262,15 @@ def test_core_types_support_round_trip_serialization() -> None:
 
 
 def test_tool_spec_namespaces_and_builtin_providers() -> None:
-    assert BUILTIN_PROVIDERS == frozenset({"bash", "file_ops", "skill", "builtin", "fork", "search"})
+    assert BUILTIN_PROVIDERS == frozenset({
+        "bash",
+        "file_ops",
+        "skill",
+        "builtin",
+        "fork",
+        "search",
+        "webfetch",
+    })
     assert "mcp" not in BUILTIN_PROVIDERS
     assert ToolSpec(
         name="Bash",

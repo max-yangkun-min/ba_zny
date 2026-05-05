@@ -60,6 +60,11 @@ export {
   type WhatIfQuote,
 } from "./lib/whatif-prompt"
 export {
+  setAnalyticsClient,
+  trackEvent,
+  type AnalyticsEventName,
+} from "./lib/analytics"
+export {
   buildMessageContent,
   getTextContent,
   groupMessagesByLoop,

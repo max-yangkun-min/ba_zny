@@ -1,5 +1,6 @@
 import { type Socket, io } from "socket.io-client"
-import { contentPreview } from "../lib/chat"
+import { contentPreview, getTextContent } from "../lib/chat"
+import { trackEvent } from "../lib/analytics"
 import { postToParent } from "../lib/parent-bridge"
 import { isUiMeta } from "../lib/ui-meta"
 import type { MessageContent, ToolBridgeContent } from "../schemas/message"
@@ -65,6 +66,21 @@ type BackgroundCompletedEvent = {
   count?: number
   tasks?: BackgroundTaskEvent[]
   session_id?: string
+}
+
+function extractSkillIdForAnalytics(message: MessageContent): string | undefined {
+  const text = getTextContent(message)
+  const tagMatch = text.match(/<skill>([^<]+)<\/skill>/)
+  if (tagMatch?.[1]?.trim()) {
+    return tagMatch[1].trim()
+  }
+
+  const slashCommandMatch = text.match(/^请使用\s+(.+?)\s+skill\s+完成任务(?:\n|$)/)
+  if (slashCommandMatch?.[1]?.trim()) {
+    return slashCommandMatch[1].trim()
+  }
+
+  return undefined
 }
 
 function invalidateSessionCheckpoints(sessionId: string) {
@@ -836,6 +852,17 @@ class AgentSocket {
       askuser_answer: askuserAnswer,
       whatif: extras?.whatif,
     })
+    const skillId = extractSkillIdForAnalytics(message)
+    trackEvent("message_sent", {
+      session_id: sessionId,
+      ...(skillId ? { skill_id: skillId } : {}),
+    })
+    if (skillId) {
+      trackEvent("skill_invoked", {
+        session_id: sessionId,
+        skill_id: skillId,
+      })
+    }
   }
 
   stop(sessionId: string) {

@@ -15,7 +15,6 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_BRAVE_BASE_URL = "https://api.search.brave.com"
 _BRAVE_WEB_SEARCH_PATH = "/res/v1/web/search"
-_BRAVE_SUMMARIZER_SEARCH_PATH = "/res/v1/summarizer/search"
 
 
 def _json_error(message: str) -> ToolResult:
@@ -54,66 +53,6 @@ def _extract_results(payload: dict[str, Any]) -> list[dict[str, str]]:
     return results
 
 
-def _extract_summary_key(payload: dict[str, Any]) -> str | None:
-    summarizer = payload.get("summarizer")
-    if not isinstance(summarizer, dict):
-        return None
-    key = summarizer.get("key")
-    if not isinstance(key, str):
-        return None
-    key = key.strip()
-    return key or None
-
-
-def _collect_summary_text(value: Any) -> list[str]:
-    if isinstance(value, str):
-        text = value.strip()
-        return [text] if text else []
-    if isinstance(value, list):
-        parts: list[str] = []
-        for item in value:
-            parts.extend(_collect_summary_text(item))
-        return parts
-    if not isinstance(value, dict):
-        return []
-
-    parts: list[str] = []
-    for key in (
-        "text",
-        "raw_text",
-        "summary",
-        "description",
-        "snippet",
-        "content",
-        "answer",
-    ):
-        parts.extend(_collect_summary_text(value.get(key)))
-    parts.extend(_collect_summary_text(value.get("results")))
-    parts.extend(_collect_summary_text(value.get("sentences")))
-    return parts
-
-
-def _extract_summary(payload: dict[str, Any]) -> str | None:
-    parts = [
-        *_collect_summary_text(payload.get("answer")),
-        *_collect_summary_text(payload.get("response")),
-        * _collect_summary_text(payload.get("summary")),
-        *_collect_summary_text(payload.get("results")),
-        * _collect_summary_text(payload.get("enrichments")),
-    ]
-    if not parts:
-        return None
-
-    deduped: list[str] = []
-    seen: set[str] = set()
-    for part in parts:
-        if part in seen:
-            continue
-        seen.add(part)
-        deduped.append(part)
-    return "\n\n".join(deduped)
-
-
 class SearchToolProvider:
     name = "search"
 
@@ -124,10 +63,6 @@ class SearchToolProvider:
     @property
     def _web_search_url(self) -> str:
         return f"{self._base_url}{_BRAVE_WEB_SEARCH_PATH}"
-
-    @property
-    def _summarizer_search_url(self) -> str:
-        return f"{self._base_url}{_BRAVE_SUMMARIZER_SEARCH_PATH}"
 
     def list_tools(self) -> list[ToolSpec]:
         return [
@@ -148,18 +83,6 @@ class SearchToolProvider:
                     "required": ["query"],
                 },
             ),
-            ToolSpec(
-                name="WebFetch",
-                display_name="网页摘要",
-                description="获取指定查询的深度搜索结果和 AI 摘要。适合需要深入了解某个主题时使用。",
-                parameters={
-                    "type": "object",
-                    "properties": {
-                        "query": {"type": "string", "description": "查询内容"},
-                    },
-                    "required": ["query"],
-                },
-            ),
         ]
 
     async def call_tool(
@@ -174,17 +97,14 @@ class SearchToolProvider:
         query = str(arguments.get("query", "")).strip()
         if not query:
             return _json_error("query 参数必填")
+        if local_name != "WebSearch":
+            return _json_error(f"未知工具: {tool_name}")
 
         params: dict[str, Any] = {"q": query}
-        if local_name == "WebSearch":
-            try:
-                params["count"] = _coerce_count(arguments.get("count"))
-            except ValueError as exc:
-                return _json_error(str(exc))
-        elif local_name == "WebFetch":
-            params["summary"] = 1
-        else:
-            return _json_error(f"未知工具: {tool_name}")
+        try:
+            params["count"] = _coerce_count(arguments.get("count"))
+        except ValueError as exc:
+            return _json_error(str(exc))
 
         try:
             async with httpx.AsyncClient(
@@ -196,28 +116,6 @@ class SearchToolProvider:
                 response = await client.get(self._web_search_url, params=params)
                 response.raise_for_status()
                 payload = response.json()
-
-                if local_name == "WebSearch":
-                    return ToolResult(output=json.dumps(_extract_results(payload), ensure_ascii=False))
-
-                results = _extract_results(payload)
-                summary_key = _extract_summary_key(payload)
-                if summary_key is None:
-                    return ToolResult(
-                        output=json.dumps(
-                            {
-                                "summary": None,
-                                "results": results,
-                            },
-                            ensure_ascii=False,
-                        )
-                    )
-
-                summary_response = await client.get(
-                    self._summarizer_search_url,
-                    params={"key": summary_key},
-                )
-                summary_response.raise_for_status()
         except httpx.HTTPError as exc:
             logger.warning(
                 "Brave search failed: tool=%s query=%r exc_type=%s exc=%r",
@@ -229,12 +127,4 @@ class SearchToolProvider:
             detail = str(exc) or type(exc).__name__
             return _json_error(f"搜索失败: {detail}")
 
-        return ToolResult(
-            output=json.dumps(
-                {
-                    "summary": _extract_summary(summary_response.json()),
-                    "results": results,
-                },
-                ensure_ascii=False,
-            )
-        )
+        return ToolResult(output=json.dumps(_extract_results(payload), ensure_ascii=False))

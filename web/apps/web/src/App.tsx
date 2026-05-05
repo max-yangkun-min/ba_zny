@@ -37,10 +37,12 @@ const VibeCodingPage = lazyNamed(
 )
 const MemoriesPage = lazyNamed(() => import("./pages/MemoriesPage"), "MemoriesPage")
 const PlanDevPage = lazyNamed(() => import("./pages/PlanDevPage"), "PlanDevPage")
+const SharePage = lazyNamed(() => import("./pages/SharePage"), "SharePage")
 const ShipAttackPage = lazyNamed(() => import("./pages/ShipAttackPage"), "ShipAttackPage")
 const SkillCreatorPage = lazyNamed(() => import("./pages/SkillCreatorPage"), "SkillCreatorPage")
 const SkillTestPage = lazyNamed(() => import("./pages/SkillTestPage"), "SkillTestPage")
 const EnvPage = lazyNamed(() => import("./pages/EnvPage"), "EnvPage")
+const isSharePath = location.pathname.startsWith("/share/")
 
 export function App() {
   const configInitialized = useConfigStore((s) => s.initialized)
@@ -54,6 +56,12 @@ export function App() {
     }
     bootStartedRef.current = true
     let active = true
+    if (isSharePath) {
+      setBootstrapped(true)
+      return () => {
+        active = false
+      }
+    }
     void hydrateFromCookie().finally(() => {
       if (active) {
         setBootstrapped(true)
@@ -71,6 +79,7 @@ export function App() {
   return (
     <Suspense fallback={<AppLoading />}>
       <Switch>
+        <Route path="/share/:token" component={ShareRoute} />
         <Route path="/plan-dev" component={PlanDevPage} />
         <Route path="/chat-dev" component={ChatDevPage} />
         <Route path="/studio/skill-editor/:id" component={SkillCreatorPage} />
@@ -80,6 +89,17 @@ export function App() {
       </Switch>
     </Suspense>
   )
+}
+
+function ShareRoute() {
+  const [matched, params] = useRoute("/share/:token")
+  const token = matched ? params?.token : null
+
+  if (!token) {
+    return <Redirect to="/chat" />
+  }
+
+  return <SharePage token={token} />
 }
 
 function MainApp() {

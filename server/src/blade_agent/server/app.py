@@ -32,6 +32,7 @@ from .routes import (
     registry,
     scenarios,
     sessions,
+    share,
     skill_data,
     skills,
     swagger,
@@ -239,6 +240,8 @@ def create_app(
     app.include_router(gis.router)
     app.include_router(skill_data.router)
     app.include_router(sessions.router)
+    if share.is_public_sharing_enabled():
+        app.include_router(share.router)
     app.include_router(skills.router)
     app.include_router(skills.skill_store_router)
     app.include_router(skills.session_skills_router)

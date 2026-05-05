@@ -278,6 +278,10 @@ def _get_readable_session(engine, session_id: str, user_id: str):
     raise HTTPException(403, "Access denied")
 
 
+def _get_session_turns(engine, session_id: str):
+    return engine.get_messages(session_id)
+
+
 class SharingRequest(BaseModel):
     shared: bool
 
@@ -359,7 +363,7 @@ async def delete_session(session_id: str, user_id: str = Depends(get_current_use
 def get_session_messages(session_id: str, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
     _get_readable_session(engine, session_id, user_id)
-    return engine.get_messages(session_id)
+    return _get_session_turns(engine, session_id)
 
 @router.get("/{session_id}/context-stats")
 def get_session_context_stats(session_id: str, user_id: str = Depends(get_current_user_id)):
