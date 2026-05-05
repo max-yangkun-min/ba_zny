@@ -94,8 +94,9 @@ async def test_web_fetch_returns_markdown_and_passes_prompt(
             "headers": {
                 "Accept": "text/markdown",
                 "Authorization": "Bearer jina-key",
-                "X-Instruction": "pricing table",
-            }
+                "X-Instruction": "pricing%20table",
+            },
+            "timeout": 60.0,
         }
     ]
     assert factory.calls == [
@@ -103,6 +104,25 @@ async def test_web_fetch_returns_markdown_and_passes_prompt(
             "url": "https://r.jina.ai/https://example.com/docs?x=1",
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_web_fetch_url_encodes_non_ascii_prompt(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    factory = _AsyncClientFactory([_FakeResponse("# 标题")])
+    monkeypatch.setattr("blade_agent.host.tool_host.webfetch.httpx.AsyncClient", factory)
+    provider = JinaWebFetchProvider(api_key="jina-key")
+
+    result = await provider.call_tool(
+        "WebFetch",
+        {"url": "https://example.com", "prompt": "查询"},
+        context=_context(tmp_path),
+    )
+
+    assert result.is_error is False
+    assert factory.client_kwargs[0]["headers"]["X-Instruction"] == "%E6%9F%A5%E8%AF%A2"
 
 
 @pytest.mark.asyncio

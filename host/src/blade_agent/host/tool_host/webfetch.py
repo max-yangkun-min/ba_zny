@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import urllib.parse
 from typing import Any
 
 import httpx
@@ -66,10 +67,11 @@ class JinaWebFetchProvider:
         }
         prompt = str(arguments.get("prompt", "")).strip()
         if prompt:
-            headers["X-Instruction"] = prompt
+            # HTTP header values must be latin-1; URL-encode to safely carry UTF-8.
+            headers["X-Instruction"] = urllib.parse.quote(prompt, safe="")
 
         try:
-            async with httpx.AsyncClient(headers=headers) as client:
+            async with httpx.AsyncClient(headers=headers, timeout=60.0) as client:
                 response = await client.get(self._reader_url(url))
                 response.raise_for_status()
         except httpx.HTTPError as exc:
