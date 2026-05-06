@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import base64
+import io
 import logging
 from collections.abc import Callable
 from typing import Any
 
 import httpx
+from PIL import Image
 from openai import AsyncOpenAI
 from openai.types import CompletionUsage
 from openai.types.chat import ChatCompletionMessage
@@ -58,6 +61,59 @@ def _extract_reasoning_details(
     return []
 
 
+_IMAGE_MAX_DIMENSION = 1280
+
+
+def _compress_image_part(part: dict[str, Any]) -> dict[str, Any]:
+    """压缩 image_url 中的 base64 图片，缩放到合理尺寸以节省 tokens。"""
+    if part.get("type") != "image_url":
+        return part
+    url = (part.get("image_url") or {}).get("url", "")
+    if not url.startswith("data:"):
+        return part
+    try:
+        _, encoded = url.split(",", 1)
+        raw = base64.b64decode(encoded)
+        img = Image.open(io.BytesIO(raw))
+        w, h = img.size
+        if w <= _IMAGE_MAX_DIMENSION and h <= _IMAGE_MAX_DIMENSION:
+            return part
+        scale = _IMAGE_MAX_DIMENSION / max(w, h)
+        img = img.resize((round(w * scale), round(h * scale)), Image.LANCZOS)
+        buf = io.BytesIO()
+        if img.mode in ("RGBA", "LA", "PA"):
+            img.save(buf, format="PNG", optimize=True)
+            mime_type = "image/png"
+        else:
+            if img.mode != "RGB":
+                img = img.convert("RGB")
+            img.save(buf, format="JPEG", quality=85)
+            mime_type = "image/jpeg"
+        new_encoded = base64.b64encode(buf.getvalue()).decode("ascii")
+        return {
+            "type": "image_url",
+            "image_url": {"url": f"data:{mime_type};base64,{new_encoded}"},
+        }
+    except Exception:
+        return part
+
+
+def _compress_message_images(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """遍历所有消息，压缩其中的 base64 图片。"""
+    result: list[dict[str, Any]] = []
+    for message in messages:
+        content = message.get("content")
+        if not isinstance(content, list):
+            result.append(message)
+            continue
+        new_content = [
+            _compress_image_part(part) if isinstance(part, dict) else part
+            for part in content
+        ]
+        result.append({**message, "content": new_content})
+    return result
+
+
 def _strip_images(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
     for message in messages:
@@ -92,6 +148,8 @@ def _prepare_messages_for_request(
     prepared = [dict(message) for message in messages]
     if not compat.supports_image_input:
         prepared = _strip_images(prepared)
+    else:
+        prepared = _compress_message_images(prepared)
 
     result: list[dict[str, Any]] = []
     pending_tool_images: list[dict[str, Any]] = []
