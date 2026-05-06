@@ -25,7 +25,43 @@ export function getAuthedUrl(path: string): string {
   return token ? `${url}${url.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}` : url
 }
 
-export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+// SDK 0.4.4+：access JWT 过期时 POST 这里换新 access + refresh cookie。
+// SDK BladeAuth.router 在 server 侧挂在 /api/auth 前缀下。
+const REFRESH_PATH = "/api/auth/refresh"
+
+// 多个并发 401 同时进来时共享一次 refresh：第一个发起，其它都 await 同一个 promise，
+// 避免一窝蜂打 /refresh 的同时也避免 store 状态在中途被多次清。
+let inflightRefresh: Promise<boolean> | null = null
+
+async function tryRefresh(): Promise<boolean> {
+  if (inflightRefresh) {
+    return inflightRefresh
+  }
+  inflightRefresh = (async () => {
+    try {
+      const res = await fetch(`${baseUrl}${REFRESH_PATH}`, {
+        method: "POST",
+        credentials: "include",
+      })
+      if (!res.ok) {
+        return false
+      }
+      // refresh 成功 → cookie 已新。SDK 在 deps 里 Bearer 优先于 cookie，
+      // 老的 persisted token 现在是 stale 的；清掉它强制后续请求走 cookie。
+      // socketAuthToken 不动 —— socket 重连会自己 hydrate；但下面 reconnect
+      // 也帮一把。
+      useAuthStore.setState({ token: null })
+      return true
+    } catch {
+      return false
+    } finally {
+      inflightRefresh = null
+    }
+  })()
+  return inflightRefresh
+}
+
+async function performJsonFetch<T>(path: string, init: RequestInit | undefined, isRetry: boolean): Promise<T> {
   const token = useAuthStore.getState().token
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -39,6 +75,12 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
     credentials: init?.credentials ?? "include",
     headers,
   })
+  if (res.status === 401 && !isRetry && path !== REFRESH_PATH) {
+    const ok = await tryRefresh()
+    if (ok) {
+      return performJsonFetch<T>(path, init, true)
+    }
+  }
   if (!res.ok) {
     const body = await res.text()
     let detail: string | undefined
@@ -53,7 +95,7 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
   return res.json()
 }
 
-export async function apiFetchText(path: string, init?: RequestInit): Promise<string> {
+async function performTextFetch(path: string, init: RequestInit | undefined, isRetry: boolean): Promise<string> {
   const token = useAuthStore.getState().token
   const headers: Record<string, string> = {
     ...((init?.headers as Record<string, string>) ?? {}),
@@ -66,9 +108,23 @@ export async function apiFetchText(path: string, init?: RequestInit): Promise<st
     credentials: init?.credentials ?? "include",
     headers,
   })
+  if (res.status === 401 && !isRetry && path !== REFRESH_PATH) {
+    const ok = await tryRefresh()
+    if (ok) {
+      return performTextFetch(path, init, true)
+    }
+  }
   if (!res.ok) {
     const body = await res.text()
     throw new Error(`API ${res.status}: ${body}`)
   }
   return res.text()
+}
+
+export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  return performJsonFetch<T>(path, init, false)
+}
+
+export async function apiFetchText(path: string, init?: RequestInit): Promise<string> {
+  return performTextFetch(path, init, false)
 }
