@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 from blade_auth_client import AuthConfig, BladeAuth
+from blade_auth_client.casdoor.client import TokenSet
 from blade_auth_client.errors import CasdoorError, InvalidTokenError
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -37,14 +38,36 @@ class FakeTokenVerifier:
 class FakeOidcClient:
     def __init__(self) -> None:
         self.exchange_calls: list[dict[str, str]] = []
+        self.refresh_calls: list[str] = []
         self.tokens_by_code: dict[str, str] = {}
+        self.tokens_by_refresh: dict[str, str] = {}
 
-    async def exchange_code(self, code: str, redirect_uri: str) -> str:
+    async def exchange_code(self, code: str, redirect_uri: str) -> TokenSet:
         self.exchange_calls.append({"code": code, "redirect_uri": redirect_uri})
         token = self.tokens_by_code.get(code)
         if token is None:
             raise CasdoorError("bad authorization code")
-        return token
+        refresh_token = f"refresh-for-{code}"
+        # 同步登记到 refresh 表，让走 callback → /refresh 完整链路的测试不至于
+        # 在 refresh() 那一步必然抛 invalid refresh token。测试想模拟 "refresh
+        # 也失败" 的话直接 register_code 之后手动 pop tokens_by_refresh。
+        self.tokens_by_refresh[refresh_token] = token
+        return TokenSet(
+            access_token=token,
+            refresh_token=refresh_token,
+            expires_in=604800,
+        )
+
+    async def refresh(self, refresh_token: str) -> TokenSet:
+        self.refresh_calls.append(refresh_token)
+        token = self.tokens_by_refresh.get(refresh_token)
+        if token is None:
+            raise CasdoorError("invalid refresh token")
+        return TokenSet(
+            access_token=token,
+            refresh_token=refresh_token,
+            expires_in=604800,
+        )
 
 
 @dataclass
