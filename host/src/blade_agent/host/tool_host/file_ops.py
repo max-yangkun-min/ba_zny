@@ -154,11 +154,11 @@ class FileToolProvider:
                     "type": "object",
                     "properties": {
                         "file_path": {"type": "string", "description": "文件路径"},
-                        "offset": {"type": "integer", "description": "起始行号，从 1 开始"},
+                        "offset": {"type": "integer", "description": "起始行号，从 1 开始。读取图片时不要传此参数。"},
                         "limit": {
                             "type": "integer",
                             "description": (
-                                "仅对纯文本文件生效，PDF/Word/Excel 会忽略此参数。"
+                                "仅对纯文本文件生效，图片/PDF/Word/Excel 会忽略此参数。"
                                 "读取行数，默认 2000。"
                                 "对于结构化/大量重复行的文件，请主动传入较小 limit 以避免撑爆上下文：\n"
                                 "  - CSV/TSV：limit 5-10，看清表头和几行样本即可；\n"
@@ -267,19 +267,55 @@ class FileToolProvider:
                 return _json_error(scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
             resolved_host_path = resolved_path.as_host_path()
 
-            # 图片文件：disabled 时返回文本占位；否则按配置返回多模态内容
+            # --- Step 1: 文件不存在时尝试 fallback 找到相似文件 ---
+            used_fallback = False
+            original_file_path = file_path
+            if not resolved_host_path.exists():
+                fb_path, fb_result = attempt_read_fallback(
+                    file_path,
+                    resolved_host_path,
+                    cwd=context.cwd,
+                    sandbox_enabled=self._sandbox_enabled,
+                )
+                if fb_path is None:
+                    if fb_result is not None:
+                        return fb_result
+                    return _json_error(
+                        f"文件未找到: {resolved_path.as_display(sandbox=self._sandbox_enabled)}"
+                    )
+                try:
+                    resolved_path = _resolve_path(
+                        str(fb_path),
+                        context.cwd,
+                        sandbox_enabled=self._sandbox_enabled,
+                    )
+                except Exception:
+                    return _json_error(
+                        f"文件未找到: {resolved_path.as_display(sandbox=self._sandbox_enabled)}"
+                    )
+                resolved_host_path = resolved_path.as_host_path()
+                used_fallback = True
+
+            def _wrap_result(result: ToolResult) -> ToolResult:
+                """如果使用了 fallback，在结果前添加提示。"""
+                if used_fallback:
+                    return prepend_read_fallback_notice(result, original_file_path, resolved_host_path)
+                return result
+
+            display = resolved_path.as_display(sandbox=self._sandbox_enabled)
+
+            # --- Step 2: 图片文件（忽略 offset/limit）---
             if (
                 resolved_host_path.suffix.lower() in _IMAGE_EXTENSIONS
                 and resolved_host_path.is_file()
             ):
-                display = resolved_path.as_display(sandbox=self._sandbox_enabled)
                 if self._tool_result_image_mode == "disabled":
-                    return ToolResult(
+                    return _wrap_result(ToolResult(
                         output=(
                             f"已读取图片: {display}\n"
                             "当前配置已禁用图片返回，仅提供文本占位信息。"
                         )
-                    )
+                    ))
                 try:
                     file_size = resolved_host_path.stat().st_size
                 except OSError:
@@ -303,52 +339,18 @@ class FileToolProvider:
                         f" (原始 {original_size[0]}x{original_size[1]},"
                         f" 缩放至 {resized_size[0]}x{resized_size[1]})"
                     )
-                return ToolResult(
+                return _wrap_result(ToolResult(
                     output=output,
                     extra_content=[{
                         "type": "image_url",
                         "image_url": {"url": f"data:{mime_type};base64,{encoded}"},
                     }],
-                )
+                ))
 
-            fallback_used_path: Path | None = None
-            document_display_resolved = resolved_path
+            # --- Step 3: 文档文件（PDF/Word/Excel）---
             if detect_document_kind(resolved_host_path):
-                document_path = resolved_host_path
-                if not document_path.exists():
-                    fallback_path, fallback_result = attempt_read_fallback(
-                        file_path,
-                        document_path,
-                        cwd=context.cwd,
-                        sandbox_enabled=self._sandbox_enabled,
-                    )
-                    if fallback_path is None:
-                        if fallback_result is not None:
-                            return fallback_result
-                        return _json_error(
-                            f"文件未找到: {resolved_path.as_display(sandbox=self._sandbox_enabled)}"
-                        )
-                    try:
-                        fallback_resolved = _resolve_path(
-                            str(fallback_path),
-                            context.cwd,
-                            sandbox_enabled=self._sandbox_enabled,
-                        )
-                    except Exception:
-                        return _json_error(
-                            f"文件未找到: {resolved_path.as_display(sandbox=self._sandbox_enabled)}"
-                        )
-                    fallback_path = fallback_resolved.as_host_path()
-                    if not detect_document_kind(fallback_path):
-                        resolved_host_path = fallback_path
-                        fallback_used_path = fallback_path
-                    else:
-                        document_path = fallback_path
-                        document_display_resolved = fallback_resolved
-
-            if fallback_used_path is None and detect_document_kind(resolved_host_path):
                 try:
-                    content, metadata = read_document(document_path, pages=pages)
+                    content, metadata = read_document(resolved_host_path, pages=pages)
                 except Exception as exc:
                     return _json_error(
                         scrub_host_path(str(exc), context.cwd, self._sandbox_enabled)
@@ -359,7 +361,9 @@ class FileToolProvider:
                     and _pdf_text_effectively_empty(content)
                 ):
                     try:
-                        urls, total_pages = render_pdf_pages_as_data_urls(document_path, pages=pages)
+                        urls, total_pages = render_pdf_pages_as_data_urls(
+                            resolved_host_path, pages=pages,
+                        )
                     except Exception as exc:
                         return _json_error(
                             scrub_host_path(str(exc), context.cwd, self._sandbox_enabled)
@@ -367,8 +371,7 @@ class FileToolProvider:
                     if urls:
                         result = ToolResult(
                             output=(
-                                f"已读取 PDF 图片页面: "
-                                f"{document_display_resolved.as_display(sandbox=self._sandbox_enabled)} "
+                                f"已读取 PDF 图片页面: {display} "
                                 f"(共 {total_pages} 页，本次返回 {len(urls)} 页图像预览)"
                             ),
                             extra_content=[
@@ -380,18 +383,14 @@ class FileToolProvider:
                                 "preview_pages": len(urls),
                             },
                         )
-                        _log_document_read_strategy(document_path, metadata)
+                        _log_document_read_strategy(resolved_host_path, metadata)
                         result.metadata = {
                             **(result.metadata or {}),
                             **metadata,
-                            "path": document_display_resolved.as_display(
-                                sandbox=self._sandbox_enabled
-                            ),
+                            "path": display,
                             "readonly": True,
                         }
-                        if document_path != resolved_host_path:
-                            return prepend_read_fallback_notice(result, file_path, document_path)
-                        return result
+                        return _wrap_result(result)
                 document_lines = content.splitlines()
                 total_document_lines = len(document_lines)
                 document_lines = document_lines[start:]
@@ -415,17 +414,16 @@ class FileToolProvider:
                     output=output,
                     metadata={"total_lines": total_document_lines, "offset": start + 1},
                 )
-                _log_document_read_strategy(document_path, metadata)
+                _log_document_read_strategy(resolved_host_path, metadata)
                 result.metadata = {
                     **(result.metadata or {}),
                     **metadata,
-                    "path": document_display_resolved.as_display(sandbox=self._sandbox_enabled),
+                    "path": display,
                     "readonly": True,
                 }
-                if document_path != resolved_host_path:
-                    return prepend_read_fallback_notice(result, file_path, document_path)
-                return result
+                return _wrap_result(result)
 
+            # --- Step 4: 普通文本文件 ---
             try:
                 with activation_scope(self._file_system, context.session_id):
                     result = await self._file_system.read_file(
@@ -434,135 +432,16 @@ class FileToolProvider:
                         limit=limit,
                     )
             except Exception as exc:
-                should_attempt_fallback = (
-                    "not found" in str(exc).lower() or not resolved_host_path.exists()
+                return _json_error(
+                    scrub_host_path(str(exc), context.cwd, self._sandbox_enabled)
                 )
-                if not should_attempt_fallback:
-                    return _json_error(
-                        scrub_host_path(str(exc), context.cwd, self._sandbox_enabled)
-                    )
-                fallback_path, fallback_result = attempt_read_fallback(
-                    file_path,
-                    resolved_host_path,
-                    cwd=context.cwd,
-                    sandbox_enabled=self._sandbox_enabled,
-                )
-                if fallback_path is None:
-                    if fallback_result is not None:
-                        return fallback_result
-                    return _json_error(
-                        scrub_host_path(str(exc), context.cwd, self._sandbox_enabled)
-                    )
-                try:
-                    fallback_resolved = _resolve_path(
-                        str(fallback_path),
-                        context.cwd,
-                        sandbox_enabled=self._sandbox_enabled,
-                    )
-                except Exception:
-                    return _json_error(
-                        scrub_host_path(str(exc), context.cwd, self._sandbox_enabled)
-                    )
-                fallback_path = fallback_resolved.as_host_path()
-                if detect_document_kind(fallback_path):
-                    try:
-                        content, metadata = read_document(fallback_path, pages=pages)
-                    except Exception as fallback_exc:
-                        return _json_error(
-                            scrub_host_path(str(fallback_exc), context.cwd, self._sandbox_enabled)
-                        )
-                    if (
-                        self._tool_result_image_mode != "disabled"
-                        and str(metadata.get("document_kind")) == "pdf"
-                        and _pdf_text_effectively_empty(content)
-                    ):
-                        try:
-                            urls, total_pages = render_pdf_pages_as_data_urls(
-                                fallback_path,
-                                pages=pages,
-                            )
-                        except Exception as fallback_exc:
-                            return _json_error(
-                                scrub_host_path(str(fallback_exc), context.cwd, self._sandbox_enabled)
-                            )
-                        if urls:
-                            document_result = ToolResult(
-                                output=(
-                                    f"已读取 PDF 图片页面: "
-                                    f"{fallback_resolved.as_display(sandbox=self._sandbox_enabled)} "
-                                    f"(共 {total_pages} 页，本次返回 {len(urls)} 页图像预览)"
-                                ),
-                                extra_content=[
-                                    {"type": "image_url", "image_url": {"url": url}}
-                                    for url in urls
-                                ],
-                                metadata={
-                                    "total_pages": total_pages,
-                                    "preview_pages": len(urls),
-                                },
-                            )
-                            _log_document_read_strategy(fallback_path, metadata)
-                            document_result.metadata = {
-                                **(document_result.metadata or {}),
-                                **metadata,
-                                "path": fallback_resolved.as_display(
-                                    sandbox=self._sandbox_enabled
-                                ),
-                                "readonly": True,
-                            }
-                            return prepend_read_fallback_notice(
-                                document_result,
-                                file_path,
-                                fallback_path,
-                            )
-                    document_lines = content.splitlines()
-                    sliced = "\n".join(document_lines[start:start + limit])
-                    document_result = _format_read_output(
-                        sliced,
-                        start_line=start + 1,
-                        total_lines=len(document_lines),
-                        limit=limit,
-                    )
-                    _log_document_read_strategy(fallback_path, metadata)
-                    document_result.metadata = {
-                        **(document_result.metadata or {}),
-                        **metadata,
-                        "path": fallback_resolved.as_display(sandbox=self._sandbox_enabled),
-                        "readonly": True,
-                    }
-                    return prepend_read_fallback_notice(document_result, file_path, fallback_path)
-                try:
-                    with activation_scope(self._file_system, context.session_id):
-                        result = await self._file_system.read_file(
-                            str(fallback_path),
-                            offset=start,
-                            limit=limit,
-                        )
-                except Exception as fallback_exc:
-                    return _json_error(
-                        scrub_host_path(str(fallback_exc), context.cwd, self._sandbox_enabled)
-                    )
-                return prepend_read_fallback_notice(
-                    _format_read_output(
-                        result.content,
-                        start_line=start + 1,
-                        total_lines=result.total_lines,
-                        limit=limit,
-                        checksum=result.checksum,
-                    ),
-                    file_path,
-                    fallback_path,
-                )
-            final_result = _format_read_output(
+            return _wrap_result(_format_read_output(
                 result.content,
                 start_line=start + 1,
                 total_lines=result.total_lines,
                 limit=limit,
                 checksum=result.checksum,
-            )
-            if fallback_used_path is not None:
-                return prepend_read_fallback_notice(final_result, file_path, fallback_used_path)
-            return final_result
+            ))
 
         if local_name == "Write":
             file_path = str(arguments.get("file_path", "")).strip()
