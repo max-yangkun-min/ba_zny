@@ -376,35 +376,38 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             whatif_tx = None
             engine_chat_started = False
             try:
-                scenario_workspace = engine.get_session_sandbox(session_id)
-                try:
-                    scenario_workspace_changed = await _ensure_scenario_init_script(
-                        session_id,
-                        scenario_workspace,
-                    )
-                except Exception as exc:
-                    log.warning(
-                        "scenario init script failed for session %s: %s",
-                        session_id,
-                        exc,
-                    )
-                    notification_payload = {
-                        "session_id": session_id,
-                        "notification_type": "scenario:init_script_failed",
-                        "title": "初始化脚本执行失败，已跳过",
-                        "detail": str(exc),
-                        "status": "error",
-                    }
-                    await sio.emit("system:notification", notification_payload, room=session_id)
-                    if session.shared:
-                        await sio.emit(
-                            "system:notification",
-                            notification_payload,
-                            room=shared_viewer_room(session_id),
-                        )
-                else:
-                    if scenario_workspace_changed:
-                        await _emit_workspace_files_changed()
+                get_session_sandbox = getattr(engine, "get_session_sandbox", None)
+                if callable(get_session_sandbox):
+                    scenario_workspace = get_session_sandbox(session_id)
+                    if isinstance(scenario_workspace, Path):
+                        try:
+                            scenario_workspace_changed = await _ensure_scenario_init_script(
+                                session_id,
+                                scenario_workspace,
+                            )
+                        except Exception as exc:
+                            log.warning(
+                                "scenario init script failed for session %s: %s",
+                                session_id,
+                                exc,
+                            )
+                            notification_payload = {
+                                "session_id": session_id,
+                                "notification_type": "scenario:init_script_failed",
+                                "title": "初始化脚本执行失败，已跳过",
+                                "detail": str(exc),
+                                "status": "error",
+                            }
+                            await sio.emit("system:notification", notification_payload, room=session_id)
+                            if session.shared:
+                                await sio.emit(
+                                    "system:notification",
+                                    notification_payload,
+                                    room=shared_viewer_room(session_id),
+                                )
+                        else:
+                            if scenario_workspace_changed:
+                                await _emit_workspace_files_changed()
 
                 if whatif_prepare is not None:
                     whatif_service = WhatIfRerunService(

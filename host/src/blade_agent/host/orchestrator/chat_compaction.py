@@ -42,6 +42,38 @@ def cancel_compaction_task(
     return True
 
 
+async def maybe_run_auto_compaction(
+    *,
+    compactor: Any | None,
+    session_id: str,
+    branch_tip: str | None,
+    history_store: Any,
+    context_builder: Any,
+    phase: str,
+    event_handler: Any = None,
+) -> str | None:
+    if compactor is None:
+        return None
+    _bind_event_handler(compactor, event_handler)
+    messages = context_builder.build_llm_context(branch_tip=branch_tip)
+    history_entries = history_store.entries(branch_tip=branch_tip)
+    if not compactor.should_run(messages, history_entries=history_entries):
+        return None
+    try:
+        result = await compactor.run(
+            session_id=session_id,
+            branch_tip=branch_tip,
+            cancel_event=asyncio.Event(),
+            trigger="auto",
+        )
+    except CompactionSkipped:
+        return None
+    except Exception:
+        logger.exception("auto compaction failed during %s for session %s", phase, session_id)
+        return None
+    return result.new_branch_tip
+
+
 async def run_manual_compaction(
     *,
     compactor_factory: Any,

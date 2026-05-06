@@ -394,7 +394,14 @@ class LocalExecutionRuntime(ExecutionRuntime):
             pass
 
         # builtin/source skill: prepare_sandbox_skill_mount mirrors source
-        # skills as /opt/blade/skills/<org>/<skill>/.
+        # skills under the provider skills root as /opt/blade/skills/<relative-skill-path>/.
+        skills_root = getattr(self._provider, "_skills_root", None)
+        if isinstance(skills_root, Path):
+            try:
+                rel = skill_dir_resolved.relative_to(skills_root.resolve())
+                return "builtin", f"{SKILLS_MOUNT_PATH}/{rel.as_posix()}"
+            except ValueError:
+                pass
         return "builtin", f"{SKILLS_MOUNT_PATH}/{skill_dir.parent.name}/{skill_dir.name}"
 
     def container_tool_path(self, skill_dir: Path) -> str:

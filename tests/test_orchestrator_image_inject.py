@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 from pathlib import Path
 
+from blade_agent.host.orchestrator.chat_history import _IMAGE_ATTACHMENT_MAX_BYTES
 from blade_agent.host.orchestrator.chat import _inject_image_attachments
 
 
@@ -45,12 +46,10 @@ def test_inject_image_attachments_rejects_sandbox_escape(tmp_path: Path) -> None
 
 
 def test_inject_image_attachments_skips_oversized_files(tmp_path: Path) -> None:
-    from blade_agent.host.orchestrator import chat as chat_mod
-
     session_dir = tmp_path / "session-5"
     session_dir.mkdir()
     huge = session_dir / "huge.png"
-    huge.write_bytes(b"\x00" * (chat_mod._IMAGE_ATTACHMENT_MAX_BYTES + 1))
+    huge.write_bytes(b"\x00" * (_IMAGE_ATTACHMENT_MAX_BYTES + 1))
 
     result = _inject_image_attachments(
         "[附件: huge.png] 已上传到工作区路径: huge.png",

@@ -158,12 +158,15 @@ class _RecordingContextBuilder:
 class _RecordingIndex:
     def __init__(self) -> None:
         self._session_info = _SessionInfo(id="session-1")
+        self.status_updates: list[SessionStatus] = []
 
     def get(self, session_id: str) -> _SessionInfo | None:
         return self._session_info if session_id == "session-1" else None
 
     def update_status(self, session_id: str, status: SessionStatus, *, plan_summary: str | None = None) -> None:
-        del session_id, status, plan_summary
+        del plan_summary
+        assert session_id == "session-1"
+        self.status_updates.append(status)
 
 
 class _RecordingModeManager:
@@ -399,11 +402,101 @@ async def test_exit_auto_compaction_cancel_keeps_chat_result_and_skips_compactio
     await compactor.started.wait()
     assert orchestrator.stop("session-1") is True
 
-    result = await chat_task
+    with pytest.raises(asyncio.CancelledError):
+        await chat_task
 
-    assert result.status == "completed"
+    assert session_manager.index.status_updates[-1] == SessionStatus.INTERRUPTED
     assert session_manager.history_store("session-1").entries(branch_tip="entry-2")[-1]["message"]["content"] == "assistant-output"
     assert all(entry.get("kind") != "compaction" for entry, _ in session_manager.history_store("session-1").append_calls)
+
+
+@pytest.mark.asyncio
+async def test_exit_auto_compaction_skips_when_chat_is_paused(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
+        kwargs["on_entry"]({"role": "assistant", "content": "assistant-output"})
+        return AgentLoopResult(
+            output="waiting",
+            turns_used=1,
+            pause_tool={
+                "name": "AskUserQuestion",
+                "arguments": {"questions": [{"question": "继续吗？"}]},
+                "tool_call_id": "call-1",
+            },
+            finish_reason="paused",
+        )
+
+    monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
+
+    compactor = _ExitCancelCompactor()
+    session_manager = _RecordingSessionManager(
+        tmp_path,
+        contexts_by_tip={
+            "branch-root": [{"role": "assistant", "content": "before"}],
+            "entry-2": [
+                {"role": "assistant", "content": "before"},
+                {"role": "user", "content": "hello"},
+                {"role": "assistant", "content": "assistant-output"},
+            ],
+        },
+    )
+    orchestrator = ChatOrchestrator(
+        llm=_StubLLM(),
+        session_manager=session_manager,
+        tool_registry=_ToolRegistry(),
+        prompt_builder=_PromptBuilder(),
+        compactor_factory=lambda session_id, **_kwargs: compactor,
+    )
+
+    result = await orchestrator.chat(
+        ChatRequest(session_id="session-1", message="hello", branch_tip="branch-root")
+    )
+
+    assert result.status == "paused"
+    assert compactor.run_calls == []
+    assert compactor.should_run_results == [True]
+
+
+@pytest.mark.asyncio
+async def test_exit_auto_compaction_skips_failed_empty_response(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
+        kwargs["on_entry"]({"role": "assistant", "content": ""})
+        return AgentLoopResult(output="", turns_used=1)
+
+    monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
+
+    compactor = _ExitCancelCompactor()
+    session_manager = _RecordingSessionManager(
+        tmp_path,
+        contexts_by_tip={
+            "branch-root": [{"role": "assistant", "content": "before"}],
+            "entry-2": [
+                {"role": "assistant", "content": "before"},
+                {"role": "user", "content": "hello"},
+                {"role": "assistant", "content": ""},
+            ],
+        },
+    )
+    orchestrator = ChatOrchestrator(
+        llm=_StubLLM(),
+        session_manager=session_manager,
+        tool_registry=_ToolRegistry(),
+        prompt_builder=_PromptBuilder(),
+        compactor_factory=lambda session_id, **_kwargs: compactor,
+    )
+
+    result = await orchestrator.chat(
+        ChatRequest(session_id="session-1", message="hello", branch_tip="branch-root")
+    )
+
+    assert result.status == "failed"
+    assert compactor.run_calls == []
+    assert compactor.should_run_results == [True]
 
 
 @pytest.mark.asyncio

@@ -116,6 +116,10 @@ def sync_session_skills(user_workspace: Path, registry: Any) -> list[str]:
     return written
 
 
+def _llm_visible_message(message: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in message.items() if not key.startswith("_")}
+
+
 def write_session_skill_sources_manifest(skill_root: Path, synced_from_sources: list[str]) -> None:
     manifest = {
         "version": 1,
@@ -686,7 +690,7 @@ class EngineHelperMixin:
         # for signal detection — avoids re-triggering extraction on every
         # turn once a correction keyword appeared anywhere in the session.
         all_messages = [
-            entry["message"]
+            _llm_visible_message(entry["message"])
             for entry in history.entries()
             if isinstance(entry, dict) and "message" in entry
         ]

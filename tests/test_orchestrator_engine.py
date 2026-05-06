@@ -404,7 +404,13 @@ async def test_engine_queues_and_finalizes_title_and_memory(
         "first_assistant_output": "assistant-output",
         "trace_context": pending_title["trace_context"],
     }
-    assert pending_title["trace_context"] == {}
+    assert set(pending_title["trace_context"]) == {
+        "X-Trace-Chat-Run-Id",
+        "X-Trace-Loop-Name",
+        "X-Trace-Session-Id",
+    }
+    assert pending_title["trace_context"]["X-Trace-Loop-Name"] == "root"
+    assert pending_title["trace_context"]["X-Trace-Session-Id"] == session_id
     assert pending_memory == {
         "messages": [
             {"role": "user", "content": "hello"},

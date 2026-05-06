@@ -260,11 +260,13 @@ async def test_edit_normalizes_crlf_before_matching(tmp_path: Path):
 
 @pytest.mark.asyncio
 async def test_ls_lists_directories_before_files(tmp_path: Path):
-    sandbox = _sandbox(tmp_path)
-    (tmp_path / "dir_b").mkdir()
-    (tmp_path / "dir_a").mkdir()
-    (tmp_path / "b.txt").write_text("bb", encoding="utf-8")
-    (tmp_path / "a.txt").write_text("a", encoding="utf-8")
+    root = tmp_path / "sandbox"
+    root.mkdir()
+    sandbox = _sandbox(root)
+    (root / "dir_b").mkdir()
+    (root / "dir_a").mkdir()
+    (root / "b.txt").write_text("bb", encoding="utf-8")
+    (root / "a.txt").write_text("a", encoding="utf-8")
 
     result = await sandbox.ls(".")
 

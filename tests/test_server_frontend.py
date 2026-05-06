@@ -6,6 +6,8 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 import blade_agent.server.app as app_module
+from blade_agent.server.auth import UserDB
+from blade_agent.server.auth_setup import init_auth
 from blade_agent.server.app import create_app
 from blade_agent.server.routes import frontend_config
 
@@ -180,6 +182,8 @@ def test_create_app_resolves_default_paths_from_repo_root(monkeypatch) -> None:
     monkeypatch.chdir(repo_root / "web")
     monkeypatch.delenv("WORKSPACE_PATH", raising=False)
     monkeypatch.delenv("SKILLS_PATH", raising=False)
+    monkeypatch.delenv("BLADE_SKILL_PATHS", raising=False)
+    monkeypatch.delenv("BLADE_SKILL_DOWNLOAD_CACHE", raising=False)
     monkeypatch.setattr(
         app_module,
         "init_deps",
@@ -187,6 +191,7 @@ def test_create_app_resolves_default_paths_from_repo_root(monkeypatch) -> None:
             {"workspace": workspace, "skill_config": skill_config}
         ),
     )
+    init_auth(UserDB(repo_root / "workspace" / ".sessions.db"))
 
     app = create_app()
 

@@ -67,7 +67,7 @@ def _seed_long_history(store: JsonlHistoryStore) -> tuple[str, str]:
             },
         }
     )
-    _append_message(store, "tool", "x" * 5000, tool_call_id="call-1")
+    _append_message(store, "tool", "x" * 12_000, tool_call_id="call-1")
     store.append(
         {
             "kind": "message",

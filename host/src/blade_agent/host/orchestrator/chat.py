@@ -51,6 +51,7 @@ from .chat_compaction import (
     CompactionTaskState,
     _bind_event_handler,
     cancel_compaction_task,
+    maybe_run_auto_compaction,
     run_forced_retry_compaction,
     run_manual_compaction,
 )
@@ -774,6 +775,33 @@ class ChatOrchestrator:
         duration_ms = int((time.monotonic() - started) * 1000)
         paused = loop_result.pause_tool is not None
         empty_output = not paused and not (loop_result.output or "").strip()
+        if not paused and not empty_output:
+            try:
+                await maybe_run_auto_compaction(
+                    compactor=compactor,
+                    session_id=request.session_id,
+                    branch_tip=current_branch_tip_ref[0],
+                    history_store=history_store,
+                    context_builder=context_builder,
+                    phase="exit",
+                    event_handler=handler,
+                )
+            except asyncio.CancelledError:
+                duration_ms = int((time.monotonic() - started) * 1000)
+                self._session_manager.index.update_status(
+                    request.session_id,
+                    SessionStatus.INTERRUPTED,
+                )
+                emit(
+                    handler,
+                    "chat:end",
+                    request.session_id,
+                    status="interrupted",
+                    duration_ms=duration_ms,
+                )
+                _finish_tracing("interrupted", duration_ms)
+                raise
+            duration_ms = int((time.monotonic() - started) * 1000)
         if empty_output:
             diagnostic = (
                 "LLM 返回空响应（无文本、无工具调用）。请检查 LLM 服务是否可用、"

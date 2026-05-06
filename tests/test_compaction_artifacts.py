@@ -15,6 +15,8 @@ from blade_agent.host.sessions.compaction.archive import Archiver
 from blade_agent.host.sessions.compaction.summarizer import Summarizer
 from blade_agent.host.tool_host import FileToolProvider
 
+_ARCHIVED_TOOL_OUTPUT = "x" * 12_000
+
 
 class _StaticSummaryLLM:
     default_model = "static-summary"
@@ -84,7 +86,7 @@ def _seed_long_history(store: Any) -> None:
             }
         ],
     )
-    _append_message(store, "tool", "x" * 5000, tool_call_id="call-1")
+    _append_message(store, "tool", _ARCHIVED_TOOL_OUTPUT, tool_call_id="call-1")
     store.append(
         {
             "kind": "message",
@@ -136,7 +138,7 @@ async def test_compaction_artifacts_are_written_under_agent_dir_and_readable(tmp
             "tool_name": "RunSkillTool",
             "filename": "call-1.json",
             "relative_path": f".agent/artifacts/{result.compaction_id}/call-1.json",
-            "size_bytes": len(json.dumps("x" * 5000, ensure_ascii=False).encode("utf-8")),
+                "size_bytes": len(json.dumps(_ARCHIVED_TOOL_OUTPUT, ensure_ascii=False).encode("utf-8")),
         }
     ]
 
