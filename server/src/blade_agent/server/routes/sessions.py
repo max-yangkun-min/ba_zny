@@ -423,6 +423,13 @@ def list_checkpoints(session_id: str, user_id: str = Depends(get_current_user_id
     engine = get_engine()
     _get_owned_session(engine, session_id, user_id)
     return engine.list_checkpoints(session_id)
+
+@router.get("/{session_id}/history")
+def get_session_history(session_id: str, user_id: str = Depends(get_current_user_id)):
+    engine = get_engine()
+    _get_readable_session(engine, session_id, user_id)
+    return engine.list_history(session_id)
+
 @router.post("/{session_id}/rewind")
 async def rewind(session_id: str, body: RewindRequest, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()

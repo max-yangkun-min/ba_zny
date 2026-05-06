@@ -169,6 +169,67 @@ class JsonlHistoryStore(HistoryStore):
     def all_entries(self) -> list[Entry]:
         return [self._materialize_entry(self._by_id[entry_id]) for entry_id in self._ordered_ids]
 
+    def list_history(self) -> dict[str, Any]:
+        """Return all nodes with token usage and diff for history visualization."""
+        nodes: list[dict[str, Any]] = []
+        # Build children map to detect branch tips
+        children: set[str] = set()
+        for entry in self._by_id.values():
+            pid = entry.get("parent_id")
+            if isinstance(pid, str) and pid:
+                children.add(pid)
+
+        prev_total: int = 0
+        for entry_id in self._ordered_ids:
+            raw = self._by_id[entry_id]
+            kind = raw.get("kind", "")
+            if kind in ("session_header", "rewind_marker"):
+                continue
+            entry = self._materialize_entry(raw)
+            message = entry.get("message", {})
+            role = message.get("role", "")
+            usage = message.get("_usage", {}) if isinstance(message, dict) else {}
+            total = usage.get("total_tokens", 0) if isinstance(usage, dict) else 0
+            token_diff = total - prev_total if total > 0 and prev_total > 0 else total
+            if total > 0:
+                prev_total = total
+
+            # Preview text
+            preview = ""
+            if kind == "message":
+                if role == "assistant" and message.get("tool_calls"):
+                    names = [
+                        str(tc.get("function", {}).get("name", ""))
+                        for tc in message["tool_calls"]
+                    ]
+                    preview = ", ".join(n for n in names if n)
+                else:
+                    preview = _extract_text(message.get("content", ""))[:120]
+            else:
+                preview = str(kind)
+
+            nodes.append({
+                "id": entry_id,
+                "parent_id": raw.get("parent_id"),
+                "kind": kind,
+                "role": role,
+                "timestamp": raw.get("timestamp"),
+                "preview": preview,
+                "content": _extract_text(message.get("content", "")) if isinstance(message, dict) else "",
+                "tool_calls": message.get("tool_calls") if role == "assistant" else None,
+                "usage": usage if usage else None,
+                "total_tokens": total,
+                "token_diff": token_diff,
+                "is_deprecated": entry_id in self._deprecated_ids,
+                "loop_name": raw.get("loop_name", "root"),
+            })
+
+        return {
+            "nodes": nodes,
+            "active_branch": self._active_branch,
+            "branches": self.branches,
+        }
+
     def list_checkpoints(
         self,
         *,

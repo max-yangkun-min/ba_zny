@@ -20,6 +20,32 @@ export interface CheckpointNode {
   timestamp: string
 }
 
+export interface HistoryNode {
+  id: string
+  parent_id: string | null
+  kind: string
+  role: string
+  timestamp: string
+  preview: string
+  content: string
+  tool_calls: Array<{
+    id?: string
+    type?: string
+    function?: { name?: string; arguments?: string }
+  }> | null
+  usage: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | null
+  total_tokens: number
+  token_diff: number
+  is_deprecated: boolean
+  loop_name: string
+}
+
+export interface SessionHistory {
+  nodes: HistoryNode[]
+  active_branch: string | null
+  branches: string[]
+}
+
 export interface PaginatedSessionsResult {
   items: SessionInfo[]
   total: number
@@ -192,6 +218,13 @@ export async function getSessionContextStats(
   init?: RequestInit,
 ): Promise<SessionContextStats> {
   return apiFetch(`/api/sessions/${sessionId}/context-stats`, init)
+}
+
+export async function getSessionHistory(
+  sessionId: string,
+  init?: RequestInit,
+): Promise<SessionHistory> {
+  return apiFetch(`/api/sessions/${sessionId}/history`, init)
 }
 
 export async function getSessionCheckpoints(
