@@ -18,6 +18,7 @@ import socketio
 from blade_agent.host.sessions import ModeId
 from blade_agent.host.sessions import LegacySessionLayoutError
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
+from blade_agent.host.sessions.compaction import CompactionSkipped
 from blade_agent.host.orchestrator.whatif_rerun import WhatIfRerunService
 from blade_agent.server.asr import AsrBridge, AsrCallbacks, build_asr_bridge
 from blade_agent.server.asr.factory import AsrProviderNotConfigured, resolve_asr_provider
@@ -574,6 +575,8 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             if is_dataclass(result) and not isinstance(result, type):
                 return asdict(result)
             return result
+        except CompactionSkipped as exc:
+            return {"status": "skipped", "message": f"无需整理：{exc}"}
         except ManualCompactionConflictError as exc:
             return {"status": "error", "message": str(exc), "code": exc.status_code}
 

@@ -50,6 +50,10 @@ export function CenterPanel({
         toast.error("压缩已禁用")
         return
       }
+      if (result.status === "skipped") {
+        toast.info(String(result.message || "对话太短，无需整理"))
+        return
+      }
       if (result.status === "error" && result.code === 409) {
         toast.error("会话正在对话中/已有压缩任务")
         return
