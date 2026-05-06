@@ -20,6 +20,10 @@ export interface CheckpointNode {
   timestamp: string
 }
 
+export type ContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string; detail?: string } }
+
 export interface HistoryNode {
   id: string
   parent_id: string | null
@@ -27,7 +31,7 @@ export interface HistoryNode {
   role: string
   timestamp: string
   preview: string
-  content: string
+  content: string | ContentPart[]
   tool_calls: Array<{
     id?: string
     type?: string

@@ -1,6 +1,7 @@
 import { sessionsApi } from "@agent/core"
 
 type HistoryNode = sessionsApi.HistoryNode
+type ContentPart = sessionsApi.ContentPart
 import { useQuery } from "@tanstack/react-query"
 import { useMemo, useState, useCallback } from "react"
 import { useLocation, useRoute } from "wouter"
@@ -284,9 +285,35 @@ function NodeDetailDialog({
               <h4 className="mb-2 text-xs font-semibold text-[hsl(var(--muted-foreground))]">
                 内容
               </h4>
-              <pre className="max-h-80 overflow-auto whitespace-pre-wrap rounded-lg bg-[hsl(var(--muted))] p-3 text-xs leading-relaxed">
-                {node.content}
-              </pre>
+              {typeof node.content === "string" ? (
+                <pre className="max-h-80 overflow-auto whitespace-pre-wrap rounded-lg bg-[hsl(var(--muted))] p-3 text-xs leading-relaxed">
+                  {node.content}
+                </pre>
+              ) : (
+                <div className="space-y-2">
+                  {(node.content as ContentPart[]).map((part, i) =>
+                    part.type === "text" ? (
+                      <pre
+                        key={i}
+                        className="max-h-80 overflow-auto whitespace-pre-wrap rounded-lg bg-[hsl(var(--muted))] p-3 text-xs leading-relaxed"
+                      >
+                        {part.text}
+                      </pre>
+                    ) : part.type === "image_url" ? (
+                      <div key={i} className="rounded-lg border border-[hsl(var(--border))] p-2">
+                        <div className="mb-1 text-[10px] text-[hsl(var(--muted-foreground))]">
+                          image {part.image_url.detail ? `(${part.image_url.detail})` : ""}
+                        </div>
+                        <img
+                          src={part.image_url.url}
+                          alt={`image-${i}`}
+                          className="max-h-60 max-w-full rounded object-contain"
+                        />
+                      </div>
+                    ) : null,
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>

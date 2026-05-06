@@ -215,7 +215,7 @@ class JsonlHistoryStore(HistoryStore):
                 "role": role,
                 "timestamp": raw.get("timestamp"),
                 "preview": preview,
-                "content": _extract_text(message.get("content", "")) if isinstance(message, dict) else "",
+                "content": message.get("content", "") if isinstance(message, dict) else "",
                 "tool_calls": message.get("tool_calls") if role == "assistant" else None,
                 "usage": usage if usage else None,
                 "total_tokens": total,
