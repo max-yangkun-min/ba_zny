@@ -1,0 +1,145 @@
+import { AlertTriangle, Copy, RefreshCcw } from 'lucide-react'
+import { Component, type ErrorInfo, type ReactNode } from 'react'
+
+interface AppCrashBoundaryProps {
+  children: ReactNode
+}
+
+interface AppCrashBoundaryState {
+  componentStack: string
+  copied: boolean
+  error: Error | null
+}
+
+function buildErrorSummary(error: Error, componentStack: string) {
+  const details = [
+    `message: ${error.message || 'unknown error'}`,
+    error.stack ? `stack:\n${error.stack}` : null,
+    componentStack ? `componentStack:\n${componentStack}` : null,
+  ].filter(Boolean)
+
+  return details.join('\n\n')
+}
+
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export class AppCrashBoundary extends Component<AppCrashBoundaryProps, AppCrashBoundaryState> {
+  timeoutId: number | null = null
+
+  state: AppCrashBoundaryState = {
+    componentStack: '',
+    copied: false,
+    error: null,
+  }
+
+  static getDerivedStateFromError(error: Error): AppCrashBoundaryState {
+    return {
+      componentStack: '',
+      copied: false,
+      error,
+    }
+  }
+
+  componentDidCatch(_error: Error, info: ErrorInfo) {
+    const componentStack = info.componentStack ?? ''
+    this.setState({ componentStack })
+  }
+
+  componentWillUnmount() {
+    if (this.timeoutId !== null) {
+      window.clearTimeout(this.timeoutId)
+    }
+  }
+
+  handleCopy = async () => {
+    const { error, componentStack } = this.state
+    if (!error) return
+
+    const copied = await copyText(buildErrorSummary(error, componentStack))
+    if (!copied) return
+
+    this.setState({ copied: true })
+    if (this.timeoutId !== null) {
+      window.clearTimeout(this.timeoutId)
+    }
+    this.timeoutId = window.setTimeout(() => {
+      this.setState({ copied: false })
+      this.timeoutId = null
+    }, 2000)
+  }
+
+  handleRefresh = () => {
+    window.location.reload()
+  }
+
+  render() {
+    const { children } = this.props
+    const { componentStack, copied, error } = this.state
+
+    if (!error) {
+      return children
+    }
+
+    return (
+      <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-[radial-gradient(circle_at_top,rgba(249,115,22,0.2),transparent_35%),radial-gradient(circle_at_bottom_right,rgba(59,130,246,0.18),transparent_30%),hsl(var(--background))] px-6 py-10">
+        <div className="absolute inset-0 bg-[linear-gradient(135deg,transparent_0%,rgba(255,255,255,0.02)_50%,transparent_100%)]" />
+        <div className="relative w-full max-w-2xl rounded-[28px] border border-[hsl(var(--border))] bg-[hsl(var(--card))/0.92] p-8 shadow-[0_24px_80px_rgba(0,0,0,0.35)] backdrop-blur">
+          <div className="flex items-start gap-4">
+            <div className="rounded-2xl border border-amber-500/30 bg-amber-500/12 p-3 text-amber-300">
+              <AlertTriangle className="h-6 w-6" />
+            </div>
+            <div className="min-w-0 flex-1 space-y-3">
+              <div className="space-y-1">
+                <p className="text-xs font-medium uppercase tracking-[0.32em] text-amber-300/80">
+                  app error
+                </p>
+                <h1 className="text-2xl font-semibold text-[hsl(var(--foreground))]">
+                  rendering stopped unexpectedly
+                </h1>
+                <p className="max-w-xl text-sm leading-6 text-[hsl(var(--muted-foreground))]">
+                  {error.message || 'an unexpected rendering error occurred. please refresh and try again.'}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => void this.handleCopy()}
+                  className="inline-flex items-center gap-2 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--background))/0.7] px-4 py-2 text-sm text-[hsl(var(--foreground))] transition-colors hover:border-amber-400/40 hover:bg-amber-500/10"
+                >
+                  <Copy className="h-4 w-4" />
+                  {copied ? 'error copied' : 'copy error details'}
+                </button>
+                <button
+                  type="button"
+                  onClick={this.handleRefresh}
+                  className="inline-flex items-center gap-2 rounded-full bg-[hsl(var(--primary))] px-4 py-2 text-sm font-medium text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90"
+                >
+                  <RefreshCcw className="h-4 w-4" />
+                  refresh page
+                </button>
+              </div>
+
+              <details className="group rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--background))/0.72] p-4">
+                <summary className="cursor-pointer list-none text-sm font-medium text-[hsl(var(--foreground))] [&::-webkit-details-marker]:hidden">
+                  <span className="group-open:hidden">show error details</span>
+                  <span className="hidden group-open:inline">hide error details</span>
+                </summary>
+                <pre className="mt-4 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--muted))] p-4 text-xs leading-6 text-[hsl(var(--muted-foreground))]">
+                  {buildErrorSummary(error, componentStack)}
+                </pre>
+              </details>
+            </div>
+          </div>
+        </div>
+      </div>
+    )
+  }
+}
