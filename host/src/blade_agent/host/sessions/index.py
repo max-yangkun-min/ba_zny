@@ -271,6 +271,14 @@ class SessionIndex:
                 )
             self._conn.commit()
 
+    def update_template_id(self, session_id: str, template_id: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE sessions SET template_id=?, updated_at=? WHERE id=?",
+                (template_id, _now().isoformat(), session_id),
+            )
+            self._conn.commit()
+
     def update_intent(self, session_id: str, intent: str) -> None:
         with self._lock:
             self._conn.execute(
