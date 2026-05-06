@@ -27,6 +27,7 @@ const GisLandingRouteComponent = lazyNamed(() => import("./pages/GisPage"), "Gis
 const HomePage = lazyNamed(() => import("./pages/HomePage"), "HomePage")
 const LicenseView = lazyNamed(() => import("./pages/LicenseView"), "LicenseView")
 const LoginPage = lazyNamed(() => import("./pages/LoginPage"), "LoginPage")
+const SolutionShell = lazyNamed(() => import("./layouts/SolutionShell"), "SolutionShell")
 const SkillsPage = lazyNamed(
   () => import("./components/studio/skills/SkillsPage"),
   "SkillsPage",
@@ -39,7 +40,6 @@ const MemoriesPage = lazyNamed(() => import("./pages/MemoriesPage"), "MemoriesPa
 const PlanDevPage = lazyNamed(() => import("./pages/PlanDevPage"), "PlanDevPage")
 const SharePage = lazyNamed(() => import("./pages/SharePage"), "SharePage")
 const ShipAttackPage = lazyNamed(() => import("./pages/ShipAttackPage"), "ShipAttackPage")
-const SkillCreatorPage = lazyNamed(() => import("./pages/SkillCreatorPage"), "SkillCreatorPage")
 const SkillTestPage = lazyNamed(() => import("./pages/SkillTestPage"), "SkillTestPage")
 const EnvPage = lazyNamed(() => import("./pages/EnvPage"), "EnvPage")
 const isSharePath = location.pathname.startsWith("/share/")
@@ -82,7 +82,6 @@ export function App() {
         <Route path="/share/:token" component={ShareRoute} />
         <Route path="/plan-dev" component={PlanDevPage} />
         <Route path="/chat-dev" component={ChatDevPage} />
-        <Route path="/studio/skill-editor/:id" component={SkillCreatorPage} />
         <Route path="/studio/skill-editor" component={SkillsPage} />
         <Route path="/studio/vibe-coding" component={VibeCodingPage} />
         <Route>{() => <MainApp />}</Route>
@@ -122,6 +121,7 @@ function MainApp() {
       <Route path="/license" component={LicenseView} />
       <Route path="/gis/:sessionId" component={GisSessionRoute} />
       <Route path="/gis" component={GisLandingRouteComponent} />
+      <Route path="/sol/:solutionId/sess/:sessionId" component={SolutionShell} />
       <Route path="/chat/:sessionId" component={ChatSessionRoute} />
       <Route path="/chat" component={HomePage} />
       <Route>

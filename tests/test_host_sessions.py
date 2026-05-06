@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -65,7 +64,7 @@ def test_engine_create_session_syncs_registered_skill_sources_and_manifest(tmp_p
         download_cache_path=source_a,
     )
 
-    session_id = engine.create_session("demo")
+    session_id = engine.create_session("demo", template_id=TemplateId.VIBE_CODING)
     skill_root = engine.session_manager.skill_root(session_id)
 
     assert (skill_root / make_skill_disk_path("finance", "close-books") / "SKILL.md").is_file()
@@ -128,7 +127,8 @@ def test_session_index_migrates_entry_type_column(tmp_path: Path):
 
     legacy = index.get("legacy-session")
     assert legacy is not None
-    assert legacy.template_id == TemplateId.DEFAULT.value
+    assert legacy.solution_id == TemplateId.DEFAULT.value
+    assert legacy.template_id is None
     assert index.current_sequence("legacy-session") == 0
 
     created = index.create(
@@ -142,7 +142,48 @@ def test_session_index_migrates_entry_type_column(tmp_path: Path):
     assert created.template_id == TemplateId.SKILL_EDITOR.value
     assert fetched is not None
     assert fetched.user_id == "user-1"
-    assert fetched.template_id == TemplateId.SKILL_EDITOR.value
+    assert fetched.solution_id == TemplateId.SKILL_EDITOR.value
+    assert fetched.template_id is None
+
+
+def test_session_index_migration_keeps_solution_rows_template_free(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    db_path = workspace / ".sessions.db"
+
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        """
+        CREATE TABLE sessions (
+            id TEXT PRIMARY KEY,
+            intent TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'created',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            plan_summary TEXT,
+            solution_id TEXT,
+            template_id TEXT
+        )
+        """
+    )
+    now = "2026-05-06T00:00:00+00:00"
+    conn.execute(
+        """
+        INSERT INTO sessions (id, intent, status, created_at, updated_at, solution_id, template_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        ("solution-session", "intent", "created", now, now, "skill_editor", None),
+    )
+    conn.commit()
+    conn.close()
+
+    index = SessionIndex(workspace)
+    row = index._conn.execute(
+        "SELECT solution_id, template_id FROM sessions WHERE id=?",
+        ("solution-session",),
+    ).fetchone()
+
+    assert row == ("skill_editor", None)
 
 
 def test_session_index_persists_monotonic_sequence(tmp_path: Path) -> None:
@@ -176,6 +217,12 @@ def test_session_index_list_filters_by_user_and_template_id_prefix(tmp_path: Pat
         "chat intent",
         user_id="user-1",
         template_id=TemplateId.DEFAULT,
+    )
+    index.create(
+        "default-solution-1",
+        "default solution intent",
+        user_id="user-1",
+        solution_id=TemplateId.DEFAULT.value,
     )
     now = "2099-04-08T00:00:00+00:00"
     index._conn.execute(
@@ -215,10 +262,20 @@ def test_session_index_list_filters_by_user_and_template_id_prefix(tmp_path: Pat
     sessions = index.list_all(user_id="user-1", template_id_prefix="skill_editor")
 
     assert [session.id for session in sessions] == ["skill-2", "skill-1"]
-    assert [session.template_id for session in sessions] == [
+    assert [session.solution_id for session in sessions] == [
         TemplateId.SKILL_EDITOR.value,
         TemplateId.SKILL_EDITOR.value,
     ]
+    assert [session.template_id for session in sessions] == [None, None]
+
+    default_sessions = index.list_all(user_id="user-1", template_id_prefix="default")
+
+    assert [session.id for session in default_sessions] == ["default-solution-1", "chat-1"]
+    assert [session.solution_id for session in default_sessions] == [
+        TemplateId.DEFAULT.value,
+        TemplateId.DEFAULT.value,
+    ]
+    assert [session.template_id for session in default_sessions] == [None, None]
 
 
 def test_session_index_list_supports_pagination_and_count(tmp_path: Path):
@@ -263,23 +320,21 @@ def test_session_index_persists_shared_flag(tmp_path: Path) -> None:
     assert unshared.shared is False
 
 
-def test_engine_create_session_initializes_skill_data_for_skill_editor_template(
+def test_engine_create_session_initializes_skill_data_for_skill_editor_solution(
     tmp_path: Path,
 ):
     engine = _make_engine(tmp_path)
 
-    session_id = engine.create_session(
-        "skill editor",
-        template_id=TemplateId.SKILL_EDITOR,
-    )
+    session_id = engine.create_session("skill editor", solution_id=TemplateId.SKILL_EDITOR.value)
 
     session = engine.get_session(session_id)
     skill_data = engine.get_session_sandbox(session_id) / "skill_data"
-    guide_dir = engine.get_session_sandbox(session_id) / ".agent" / "skills" / "builtin__skill_editor_guide"
+    guide_dir = engine.get_session_sandbox(session_id) / ".agent" / "skills" / "builtin" / "skill_editor_guide"
     guide_content = (guide_dir / "SKILL.md").read_text(encoding="utf-8")
 
     assert session is not None
-    assert session.template_id == TemplateId.SKILL_EDITOR.value
+    assert session.solution_id == TemplateId.SKILL_EDITOR.value
+    assert session.template_id is None
     assert (skill_data / "SKILL.md").is_file()
     assert (
         skill_data / "SKILL.md"
@@ -289,8 +344,10 @@ def test_engine_create_session_initializes_skill_data_for_skill_editor_template(
     assert (skill_data / "resource").is_dir()
     assert (skill_data / "scripts").is_dir()
     assert (guide_dir / "SKILL.md").is_file()
-    assert "## SKILL.md 模板示例" in guide_content
-    assert "## 工具说明" in guide_content
+    assert not (guide_dir / "tools.py").exists()
+    assert "## 工作流程" in guide_content
+    assert "当前会话创建时已经准备好 `skill_data/`" in guide_content
+    assert "init_skill_structure" not in guide_content
 
 
 def test_session_index_does_not_persist_legacy_entry_type_for_unified_template_sessions(
@@ -362,7 +419,18 @@ def test_engine_create_session_rejects_unknown_template_id(tmp_path: Path):
         engine.create_session("unknown skill editor", template_id="skill_editor_unknown")
 
 
-def test_engine_create_session_rolls_back_when_template_init_fails(
+def test_engine_create_session_rejects_solution_and_non_default_template(tmp_path: Path) -> None:
+    engine = _make_engine(tmp_path)
+
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        engine.create_session(
+            "skill editor",
+            solution_id=TemplateId.SKILL_EDITOR.value,
+            template_id=TemplateId.VIBE_CODING,
+        )
+
+
+def test_engine_create_session_rolls_back_when_solution_init_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     engine = _make_engine(tmp_path)
@@ -370,24 +438,13 @@ def test_engine_create_session_rolls_back_when_template_init_fails(
 
     monkeypatch.setattr(engine_module, "short_session_id", lambda: session_id)
 
-    def _raise_on_init(_session_dir: Path) -> None:
+    def _raise_on_init(*_args, **_kwargs) -> None:
         raise RuntimeError("boom")
 
-    template = replace(
-        engine_module.TEMPLATES[TemplateId.SKILL_EDITOR],
-        init_session=_raise_on_init,
-    )
-    monkeypatch.setitem(
-        engine_module.TEMPLATES,
-        TemplateId.SKILL_EDITOR,
-        template,
-    )
+    monkeypatch.setattr(engine, "_run_solution_init", _raise_on_init)
 
     with pytest.raises(RuntimeError, match="boom"):
-        engine.create_session(
-            "skill editor",
-            template_id=TemplateId.SKILL_EDITOR,
-        )
+        engine.create_session("skill editor", solution_id=TemplateId.SKILL_EDITOR.value)
 
     assert engine.get_session(session_id) is None
     assert not (engine.get_session_sandbox(session_id)).exists()
@@ -607,6 +664,18 @@ def test_engine_create_session_without_primary_skill_writes_no_snapshot(tmp_path
     assert info.bound_skill_id is None
     snapshot_path = workspace / session_id / ".blade" / "primary-skill.json"
     assert not snapshot_path.exists()
+
+
+def test_session_index_create_primary_skill_does_not_default_to_solution(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    index = SessionIndex(workspace)
+
+    created = index.create("primary-session", "intent", primary_skill_id="demo/skill")
+
+    assert created.solution_id is None
+    assert created.template_id is None
+    assert created.primary_skill_id == "demo/skill"
 
 
 def test_engine_set_bound_skill_writes_snapshot_and_updates_intent(tmp_path: Path) -> None:

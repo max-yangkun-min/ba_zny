@@ -17,6 +17,7 @@ export * as gisApi from "./api/gis-api"
 export type { Memory, MemoryListParams, MemoryListResponse } from "./api/memories"
 export * as partnerSkillApi from "./api/partner-skill"
 export * as sessionsApi from "./api/sessions"
+export * as solutionsApi from "./api/solutions"
 export * as scenariosApi from "./api/scenarios"
 export { uploadFiles } from "./api/sessions"
 export * as skillsApi from "./api/skills"
@@ -127,6 +128,8 @@ export type {
   SkillEditorTemplateId,
   TemplateId,
 } from "./schemas/session"
+export { LayoutType } from "./types/solution"
+export type { Solution } from "./types/solution"
 export * from "./schemas/studio/resource-base"
 export * from "./schemas/studio/database"
 export * from "./schemas/studio/tool"

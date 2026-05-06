@@ -688,46 +688,56 @@ class SkillRegistry:
             return []
 
         skills: list[SkillMeta] = []
-        for org_dir in sorted(entry for entry in skills_dir.iterdir() if entry.is_dir()):
-            if org_dir.name == "_common":
+        seen_dirs: set[Path] = set()
+        for child_dir in sorted(entry for entry in skills_dir.iterdir() if entry.is_dir()):
+            if child_dir.name == "_common":
                 continue
-            for dir_path in sorted(entry for entry in org_dir.iterdir() if entry.is_dir()):
-                if dir_path.name == "_common":
+            child_meta = self._session_skill_meta_from_dir(skills_dir, child_dir)
+            if child_meta is not None:
+                skills.append(child_meta)
+                seen_dirs.add(child_dir.resolve())
+            for dir_path in sorted(entry for entry in child_dir.iterdir() if entry.is_dir()):
+                if dir_path.name == "_common" or dir_path.resolve() in seen_dirs:
                     continue
-                dir_name = dir_path.relative_to(skills_dir).as_posix()
-                md_path = None
-                for candidate_name in ("SKILL.md", "COMMAND.md"):
-                    candidate = dir_path / candidate_name
-                    if candidate.exists():
-                        md_path = candidate
-                        break
-                if md_path is None:
+                meta = self._session_skill_meta_from_dir(skills_dir, dir_path)
+                if meta is None:
                     continue
-                content = md_path.read_text(encoding="utf-8")
-                name, description, sandbox_type, agent, stages, parallel_modes = (
-                    _extract_skill_attrs_from_content(
-                        content,
-                        fallback_name=disk_to_canonical(dir_name),
-                    )
-                )
-                skill_id = read_skill_id(dir_path) or disk_to_canonical(dir_name)
-                skills.append(
-                    SkillMeta(
-                        skill_id=skill_id,
-                        display_name=name if name and name != skill_id else "",
-                        dir_name=dir_name,
-                        description=description,
-                        md_path=str(md_path),
-                        sandbox_type=sandbox_type,
-                        agent=agent,
-                        _parsed_name=name or "",
-                        source_root=skills_dir.resolve(),
-                        source_dir=dir_path.resolve(),
-                        stages=stages,
-                        parallel_modes=parallel_modes,
-                    )
-                )
+                skills.append(meta)
         return skills
+
+    @staticmethod
+    def _session_skill_meta_from_dir(skills_dir: Path, dir_path: Path) -> SkillMeta | None:
+        dir_name = dir_path.relative_to(skills_dir).as_posix()
+        md_path = None
+        for candidate_name in ("SKILL.md", "COMMAND.md"):
+            candidate = dir_path / candidate_name
+            if candidate.exists():
+                md_path = candidate
+                break
+        if md_path is None:
+            return None
+        content = md_path.read_text(encoding="utf-8")
+        name, description, sandbox_type, agent, stages, parallel_modes = (
+            _extract_skill_attrs_from_content(
+                content,
+                fallback_name=disk_to_canonical(dir_name),
+            )
+        )
+        skill_id = read_skill_id(dir_path) or disk_to_canonical(dir_name)
+        return SkillMeta(
+            skill_id=skill_id,
+            display_name=name if name and name != skill_id else "",
+            dir_name=dir_name,
+            description=description,
+            md_path=str(md_path),
+            sandbox_type=sandbox_type,
+            agent=agent,
+            _parsed_name=name or "",
+            source_root=skills_dir.resolve(),
+            source_dir=dir_path.resolve(),
+            stages=stages,
+            parallel_modes=parallel_modes,
+        )
 
     @staticmethod
     def _scenario_skill_candidates(session_dir: Path | None) -> list[str]:

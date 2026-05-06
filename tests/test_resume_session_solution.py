@@ -1,0 +1,116 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from types import SimpleNamespace
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from blade_agent.host.sessions import SessionStatus
+from blade_agent.host.solutions import SolutionNotFound
+from blade_agent.server import deps
+from blade_agent.server.routes import sessions
+
+
+class _FakeSessionManager:
+    def read_primary_skill_snapshot(self, session_id: str):
+        return None
+
+
+class _FakeSolutionRegistry:
+    def __init__(self, *, missing: bool = False) -> None:
+        self.missing = missing
+
+    def get(self, solution_id: str):
+        if self.missing:
+            raise SolutionNotFound(f"solution {solution_id!r} not found")
+        return SimpleNamespace(
+            id=solution_id,
+            name="Default",
+            version="0.1.0",
+            description="Default solution",
+            layout_type="default",
+            initial_message=None,
+        )
+
+
+class _FakeEngine:
+    def __init__(self, session, *, missing_solution: bool = False) -> None:
+        self._session = session
+        self._solution_registry = _FakeSolutionRegistry(missing=missing_solution)
+        self.session_manager = _FakeSessionManager()
+
+    def get_session(self, session_id: str):
+        if session_id != "session-1":
+            return None
+        return self._session
+
+
+def _session(**overrides):
+    defaults = dict(
+        id="session-1",
+        intent="demo",
+        status=SessionStatus.CREATED,
+        created_at=datetime(2026, 5, 6, tzinfo=timezone.utc),
+        updated_at=datetime(2026, 5, 6, tzinfo=timezone.utc),
+        plan_summary=None,
+        user_id="user-1",
+        solution_id="default",
+        template_id=None,
+        shared=False,
+        primary_skill_id=None,
+        bound_skill_id=None,
+    )
+    defaults.update(overrides)
+    return SimpleNamespace(**defaults)
+
+
+def _client(engine: _FakeEngine, monkeypatch) -> TestClient:
+    app = FastAPI()
+    app.include_router(sessions.router)
+    app.dependency_overrides[deps.get_current_user_id] = lambda: "user-1"
+    monkeypatch.setattr(sessions, "get_engine", lambda: engine)
+    return TestClient(app)
+
+
+def test_get_session_returns_solution_manifest_subset(monkeypatch) -> None:
+    engine = _FakeEngine(_session())
+
+    with _client(engine, monkeypatch) as client:
+        response = client.get("/api/sessions/session-1")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["solution_id"] == "default"
+    assert payload["template_id"] is None
+    assert payload["solution"] == {
+        "id": "default",
+        "name": "Default",
+        "version": "0.1.0",
+        "description": "Default solution",
+        "layout_type": "default",
+        "initial_message": None,
+    }
+
+
+def test_get_template_session_keeps_solution_empty(monkeypatch) -> None:
+    engine = _FakeEngine(_session(solution_id=None, template_id="vibe_coding"))
+
+    with _client(engine, monkeypatch) as client:
+        response = client.get("/api/sessions/session-1")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["solution_id"] is None
+    assert payload["template_id"] == "vibe_coding"
+    assert payload["solution"] is None
+
+
+def test_get_session_maps_missing_solution_to_4xx(monkeypatch) -> None:
+    engine = _FakeEngine(_session(), missing_solution=True)
+
+    with _client(engine, monkeypatch) as client:
+        response = client.get("/api/sessions/session-1")
+
+    assert response.status_code == 422
+    assert "default" in response.json()["detail"]

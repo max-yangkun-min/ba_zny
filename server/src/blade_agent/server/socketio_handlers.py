@@ -357,6 +357,8 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             is_session_shared=lambda sid: bool(
                 (shared_session := engine.get_session(sid)) and shared_session.shared
             ),
+            solution_id=session.solution_id,
+            template_id=session.template_id,
         )
 
         async def _emit_workspace_files_changed() -> None:
@@ -556,12 +558,15 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             history_store = history_store_factory(session_id)
             projection_builder.bootstrap(history_store)
             viewer_projection_builder.bootstrap(history_store)
+        session = engine.get_session(session_id)
         bridge = SocketBridge(
             sio,
             session_id,
             projection_builder=projection_builder,
             viewer_projection_builder=viewer_projection_builder,
             is_session_shared=lambda sid: bool((shared_session := engine.get_session(sid)) and shared_session.shared),
+            solution_id=getattr(session, "solution_id", None),
+            template_id=getattr(session, "template_id", None),
         )
         try:
             result = await engine.run_manual_compaction(session_id, event_handler=bridge)

@@ -44,7 +44,7 @@ def init_skill_editor_workspace(session_dir: Path) -> None:
     (skill_data / SKILL_ID_FILENAME).write_text(skill_name, encoding="utf-8")
     (skill_data / "tools.py").write_text("__all__ = []\n", encoding="utf-8")
 
-    guide_target = session_dir / ".agent" / "skills" / "builtin__skill_editor_guide"
+    guide_target = session_dir / ".agent" / "skills" / "builtin" / "skill_editor_guide"
     guide_target.parent.mkdir(parents=True, exist_ok=True)
     if guide_target.exists():
         shutil.rmtree(guide_target)
@@ -58,7 +58,7 @@ SKILL_EDITOR_PROMPT = """\
 
 1. **了解需求**：观察工作区文件。如果用户上传了文件，分析文件内容提取流程；如果没有文件，通过对话了解用户想自动化的工作
 2. **梳理流程**：识别关键步骤、判断条件和执行规则，向用户确认
-3. **编写技能**：使用 GetSkillContent 读取 `builtin__skill_editor_guide` 了解 SKILL.md 格式规范，然后将流程写入 skill_data/SKILL.md
+3. **编写技能**：使用 GetSkillContent 读取 `builtin/skill_editor_guide` 了解 SKILL.md 格式规范，然后将流程写入 skill_data/SKILL.md
 4. **迭代完善**：根据用户反馈调整和优化
 
 ## 注意事项
@@ -74,7 +74,7 @@ SKILL_EDITOR_TEMPLATE = SessionTemplate(
     id=TemplateId.SKILL_EDITOR,
     title="技能编辑",
     default_mode=ModeId.EXECUTING,
-    skill_ids=("builtin__skill_editor_guide",),
+    skill_ids=("builtin/skill_editor_guide",),
     extra_tools=frozenset({"builtin:ListSessions", "builtin:GetSessionHistory"}),
     prompt=SKILL_EDITOR_PROMPT,
     init_session=init_skill_editor_workspace,

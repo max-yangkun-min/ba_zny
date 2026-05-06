@@ -1,0 +1,44 @@
+from __future__ import annotations
+
+from datetime import date
+from pathlib import Path
+
+from blade_agent.host.orchestrator.prompt import PromptBuilder
+from blade_agent.host.sessions.modes import ModeId, ModeSpec
+from blade_agent.host.solutions import Solution, compile_template
+
+
+def test_solution_prompt_replaces_only_template_prompt(tmp_path: Path) -> None:
+    solution = Solution(
+        id="default",
+        name="Default",
+        version="0.1.0",
+        layout_type="default",
+        source_dir=tmp_path,
+        compiled_template=compile_template(
+            "solution={{ solution.id }} session={{ session.id }} mode={{ mode.id }}",
+            name="solution",
+        ),
+    )
+    mode = ModeSpec(id=ModeId.EXECUTING, title="执行", prompt="mode prompt")
+
+    result = PromptBuilder().build_prompt(
+        mode=mode,
+        solution=solution,
+        session_id="sess-1",
+        user_id="user@example.com",
+        base_prompt="base prompt",
+        memory="memory text",
+        today=date(2026, 5, 6),
+        cwd=str(tmp_path),
+        user_workspace=tmp_path,
+        compaction_enabled=True,
+    )
+
+    assert "base prompt" in result.system_prompt
+    assert "solution=default session=sess-1 mode=executing" in result.system_prompt
+    assert "mode prompt" in result.system_prompt
+    assert "memory text" in result.system_prompt
+    assert str(tmp_path) in result.system_prompt
+    assert "2026-05-06" in result.system_prompt
+    assert "历史压缩归档" in result.system_prompt

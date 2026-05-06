@@ -5,9 +5,10 @@ import { AppShell } from "./AppShell"
 
 type ChatRouteBridgeProps = {
   sessionId: string
+  redirectSolutionSessions?: boolean
 }
 
-export function ChatRouteBridge({ sessionId }: ChatRouteBridgeProps) {
+export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: ChatRouteBridgeProps) {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const [isReady, setIsReady] = useState(false)
   const [, navigate] = useLocation()
@@ -26,12 +27,28 @@ export function ChatRouteBridge({ sessionId }: ChatRouteBridgeProps) {
         return
       }
 
-      let hasSession = sessionStore.sessions.some((session) => session.id === sessionId)
+      const routeSolutionSession = (solutionId: string | null | undefined) => {
+        if (!redirectSolutionSessions || !solutionId) {
+          return false
+        }
+        navigate(`/sol/${solutionId}/sess/${sessionId}`, { replace: true })
+        return true
+      }
+
+      let existingSession = sessionStore.sessions.find((session) => session.id === sessionId)
+      if (routeSolutionSession(existingSession?.solution_id)) {
+        return
+      }
+      let hasSession = Boolean(existingSession)
 
       if (!hasSession) {
         try {
           await sessionStore.fetchSessions()
-          hasSession = useSessionStore.getState().sessions.some((session) => session.id === sessionId)
+          existingSession = useSessionStore.getState().sessions.find((session) => session.id === sessionId)
+          if (routeSolutionSession(existingSession?.solution_id)) {
+            return
+          }
+          hasSession = Boolean(existingSession)
         } catch {
           // 列表加载失败，继续尝试直接获取
         }
@@ -40,6 +57,9 @@ export function ChatRouteBridge({ sessionId }: ChatRouteBridgeProps) {
           try {
             const sharedSession = await sessionsApi.getSession(sessionId)
             if (sharedSession && !cancelled) {
+              if (routeSolutionSession(sharedSession.solution_id)) {
+                return
+              }
               useSessionStore.getState().registerCreatedSession(sharedSession)
               hasSession = true
             }
@@ -79,7 +99,7 @@ export function ChatRouteBridge({ sessionId }: ChatRouteBridgeProps) {
     return () => {
       cancelled = true
     }
-  }, [navigate, sessionId])
+  }, [navigate, redirectSolutionSessions, sessionId])
 
   useEffect(() => {
     if (!isReady || activeSessionId !== sessionId) {

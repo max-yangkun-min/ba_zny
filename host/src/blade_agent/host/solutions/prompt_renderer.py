@@ -1,0 +1,54 @@
+"""Jinja2 prompt rendering for solutions."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+import jinja2
+
+
+_ENV = jinja2.Environment(
+    loader=jinja2.BaseLoader(),
+    autoescape=False,
+    undefined=jinja2.StrictUndefined,
+    keep_trailing_newline=True,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class SolutionRenderContext:
+    workspace_dir: str
+    current_date: str
+    user_email: str = ""
+    user_name: str = ""
+    session_id: str = ""
+    solution_id: str = ""
+    solution_name: str = ""
+    solution_version: str = ""
+    mode_id: str = ""
+    mode_name: str = ""
+
+    def as_mapping(self) -> dict[str, Any]:
+        return {
+            "workspace_dir": self.workspace_dir,
+            "current_date": self.current_date,
+            "user": {"email": self.user_email, "name": self.user_name},
+            "session": {"id": self.session_id},
+            "solution": {
+                "id": self.solution_id,
+                "name": self.solution_name,
+                "version": self.solution_version,
+            },
+            "mode": {"id": self.mode_id, "name": self.mode_name},
+        }
+
+
+def compile_template(source: str, *, name: str) -> jinja2.Template:
+    template = _ENV.from_string(source)
+    template.name = name
+    return template
+
+
+def render(template: jinja2.Template, ctx: SolutionRenderContext) -> str:
+    return template.render(**ctx.as_mapping())

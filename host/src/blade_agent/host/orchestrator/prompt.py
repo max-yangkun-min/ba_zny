@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Sequence
 from blade_agent.core.runtime.types import BUILTIN_PROVIDERS, ToolSpec
 from blade_agent.host.sessions.modes import ModeSpec
 from blade_agent.host.sessions.templates import SessionTemplate
+from blade_agent.host.solutions import Solution, SolutionRenderContext, render
 
 if TYPE_CHECKING:
     from ..skills import SkillMeta
@@ -78,8 +79,11 @@ class PromptBuilder:
     def build_prompt(
         self,
         *,
-        template: SessionTemplate,
         mode: ModeSpec,
+        template: SessionTemplate | None = None,
+        solution: Solution | None = None,
+        session_id: str | None = None,
+        user_id: str | None = None,
         base_prompt: str | None = None,
         tools: Sequence[ToolSpec | dict[str, Any]] = (),
         skills: Sequence[SkillMeta] = (),
@@ -91,9 +95,28 @@ class PromptBuilder:
         sandbox_enabled: bool = False,
         compaction_enabled: bool = False,
     ) -> PromptBuildResult:
+        top_level_prompt = (
+            render(
+                solution.compiled_template,
+                SolutionRenderContext(
+                    workspace_dir=str(user_workspace or cwd or ""),
+                    current_date=(today or date.today()).isoformat(),
+                    user_email=user_id or "",
+                    user_name="",
+                    session_id=session_id or "",
+                    solution_id=solution.id,
+                    solution_name=solution.name,
+                    solution_version=solution.version,
+                    mode_id=mode.id.value,
+                    mode_name=mode.title,
+                ),
+            )
+            if solution is not None
+            else (template.prompt if template is not None else "")
+        )
         system_prompt = self._join_parts(
             base_prompt,
-            template.prompt,
+            top_level_prompt,
             mode.prompt,
             self._build_skills_prompt(
                 skills,

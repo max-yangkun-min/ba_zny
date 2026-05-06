@@ -6,6 +6,7 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "blade-agent-core",
     "httpx[socks]>=0.28.1",
+    "jinja2>=3.1",
     "langchain>=1.2.9",
     "langchain-community>=0.3.0",
     "langchain-openai>=1.0.1",
@@ -18,6 +19,7 @@ dependencies = [
     "uvicorn>=0.34.0",
     "docker>=7.0.0",
     "python-docx>=1.2.0",
+    "mmdc>=0.1.0",
 ]
 
 [build-system]

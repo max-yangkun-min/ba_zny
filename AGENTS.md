@@ -88,6 +88,7 @@ core  ←── tui    (Terminal UI, Textual)
 - `.env` 从项目根目录加载 (config.py 向上遍历至 `.git` 所在目录)
 - Hatchling 作为 Python build backend
 - `SessionTemplate` ID 和 `ModeSpec` ID 使用 `StrEnum`
+- **`SessionTemplate` 已废弃**：仅保留现有 `vibe_coding` / `ship_attack` 两个条目用于兼容历史会话；禁止再向 `SessionTemplate` 注册表新增条目；所有新顶层包必须以 Solution 形态实现（详见 `host/src/blade_agent/host/solutions/` 与 `docs/specs/260506-solution-architecture/`）。
 - Web 端: Biome (line width 100, double quotes, no semicolons), Vite dev server 代理后端
 - `/plan-dev` 页面是 Plan UI 的独立开发调试页面，不要删除，方便未来迭代和 debug
 - **流式/历史一致性**: WebSocket 流式输出与 REST 历史加载必须产生相同的事件序列和渲染结果（唯一例外：流式时 LLM token 逐字到达，历史加载时合并为完整消息）。新增前端事件路径时，必须同时验证流式和历史两个通道

@@ -53,7 +53,7 @@ class TemplateId(StrEnum):
       id=TemplateId.SKILL_EDITOR,
       title="技能编辑",
       default_mode=ModeId.EXECUTING,
-      skill_ids=("builtin__skill_editor_guide",),
+      skill_ids=("builtin/skill_editor_guide",),
       extra_tools=frozenset({"builtin:ListSessions", "builtin:GetSessionHistory"}),
       prompt=SKILL_EDITOR_PROMPT,
       init_session=init_skill_editor_workspace,
@@ -77,7 +77,7 @@ class TemplateId(StrEnum):
 - 用户没上传文件 → 通过对话引导创建
 - 用户提到历史协作 → 用 ListSessions/GetSessionHistory 提取
 
-prompt 中引用 Built-in Skill（`builtin__skill_editor_guide`），要求 agent 先读取该 skill 了解 SKILL.md 格式规范后再写入。
+prompt 中引用 Built-in Skill（`builtin/skill_editor_guide`），要求 agent 先读取该 skill 了解 SKILL.md 格式规范后再写入。
 
 ### 3. 后端：SKILL.md 校验（file_ops.py）
 
@@ -111,7 +111,7 @@ host/src/blade_agent/host/sessions/templates/
 └── ...
 ```
 
-`init_skill_editor_workspace()` 负责把 `_skill_editor_guide/` 复制到 session 的 `.agent/skills/builtin__skill_editor_guide/`。这样：
+`init_skill_editor_workspace()` 负责把 `_skill_editor_guide/` 复制到 session 的 `.agent/skills/builtin/skill_editor_guide/`。这样：
 - 只有 `skill_editor` template 的 session 才有这个 skill
 - 不依赖 `.git` 目录发现机制
 - 不污染其他 template 的 session

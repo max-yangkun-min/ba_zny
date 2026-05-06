@@ -106,6 +106,7 @@ web  (React 19 + Vite, pnpm monorepo)
 - Hatchling 作为 Python build backend
 - Web 端: Biome (line width 100, double quotes, no semicolons), Vite dev server 代理后端
 - `SessionTemplate` ID 和 `ModeSpec` ID 使用 `StrEnum`
+- **`SessionTemplate` 已废弃**：仅保留现有 `vibe_coding` / `ship_attack` 两个条目用于兼容历史会话；禁止再向 `SessionTemplate` 注册表新增条目；所有新顶层包必须以 Solution 形态实现（详见 `host/src/blade_agent/host/solutions/` 与 `docs/specs/260506-solution-architecture/`）。
 - **React 前端禁止滥用 `useEffect` 和 `useRef`**：除非万不得已（DOM 测量、第三方库集成、定时器 cleanup 等），否则不要使用。优先使用成熟的包（如 TanStack Query 替代 fetch+useEffect、`use-stick-to-bottom` 替代自动滚动、`react-intersection-observer` 替代 IntersectionObserver），次优选择是参考 GitHub 高星项目的实现。派生状态用 `useMemo` 内联计算，数据获取用 `useQuery`，状态管理用 Zustand。需要在回调中读取最新 props/state 时，用 `useEffectEvent` 替代 `useRef` + 手动赋值的模式
 - **Zustand selector 禁止在组件中返回新对象/数组**：`useStore((s) => ({ a: s.a, b: s.b }))` 每次渲染创建新引用 → 无限重渲染。必须拆成多个原子 selector `useStore((s) => s.a)` + `useStore((s) => s.b)`，或使用 `useShallow` wrapper
 - `/plan-dev` 页面是 Plan UI 的独立开发调试页面，不要删除，方便未来迭代和 debug

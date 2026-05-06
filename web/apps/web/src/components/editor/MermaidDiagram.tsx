@@ -22,6 +22,7 @@ export function MermaidDiagram({ code, className }: MermaidDiagramProps) {
       startOnLoad: false,
       theme: effectiveTheme === "light" ? "default" : "dark",
       securityLevel: "strict",
+      suppressErrorRendering: true,
       fontFamily: "inherit",
     })
     mermaid
@@ -34,6 +35,9 @@ export function MermaidDiagram({ code, className }: MermaidDiagramProps) {
       })
       .catch((err) => {
         if (active) {
+          if (containerRef.current) {
+            containerRef.current.innerHTML = ""
+          }
           setError(err instanceof Error ? err.message : String(err))
           setState("error")
         }

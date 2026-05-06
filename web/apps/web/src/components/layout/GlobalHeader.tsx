@@ -139,7 +139,7 @@ function ExtractSkillDialog({
         contextLabel,
       )
 
-      // 3. 将上下文和补充要求存入 localStorage，新窗口打开后由 SkillCreatorPage 读取并注入
+      // 3. 将上下文和补充要求存入 localStorage，新窗口打开后由 Skill Editor 读取并注入
       const contextContent = `以下是原始对话记录，请基于此提取技能：\n\n${conversationText}`
       localStorage.setItem(
         `extract_skill:${newSessionId}`,
@@ -149,10 +149,10 @@ function ExtractSkillDialog({
         }),
       )
 
-      // 4. 在新窗口打开 skill_creator 页面
+      // 4. 在新窗口打开 Skill Editor solution 页面
       onClose()
       window.open(
-        `/studio/skill-editor/${encodeURIComponent(newSessionId)}`,
+        `/sol/skill_editor/sess/${encodeURIComponent(newSessionId)}`,
         "_blank",
       )
     } catch (error) {

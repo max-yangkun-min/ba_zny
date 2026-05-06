@@ -1,0 +1,82 @@
+"""Copy solution-visible skills into a session skill snapshot."""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+from typing import Any
+
+from blade_agent.host.skills.registry import canonical_to_disk, copy_skill_common
+
+from .manifest import SolutionLoadError
+from .model import Solution
+
+
+def sync_solution_skills(
+    *,
+    workspace_root: Path,
+    solution: Solution,
+    skill_registry: Any,
+) -> None:
+    target_root = workspace_root / ".agent" / "skills"
+    target_root.mkdir(parents=True, exist_ok=True)
+
+    seen: set[str] = set()
+    private_root = solution.source_dir / "skills"
+    if private_root.is_dir():
+        for skill_dir in _iter_skill_dirs(private_root):
+            rel_name = skill_dir.relative_to(private_root).as_posix()
+            _check_collision(rel_name, seen, source="private")
+            _copy_skill_dir(skill_dir, target_root / rel_name, target_root, rel_name)
+            seen.add(rel_name)
+
+    for imported_id in solution.imported_skills:
+        meta = _resolve_imported_skill(skill_registry, imported_id, target_root)
+        source_dir = getattr(meta, "source_dir", None)
+        if source_dir is None:
+            raise SolutionLoadError(f"imported_skills: {imported_id} has no source_dir")
+        dir_name = canonical_to_disk(imported_id)
+        _check_collision(dir_name, seen, source="imported")
+        _copy_skill_dir(Path(source_dir), target_root / dir_name, target_root, dir_name)
+        seen.add(dir_name)
+
+
+def _iter_skill_dirs(root: Path) -> list[Path]:
+    skill_dirs: list[Path] = []
+    for candidate in sorted(root.rglob("SKILL.md"), key=lambda item: item.relative_to(root).as_posix()):
+        skill_dir = candidate.parent
+        if "_common" in skill_dir.relative_to(root).parts:
+            continue
+        skill_dirs.append(skill_dir)
+    return skill_dirs
+
+
+def _resolve_imported_skill(skill_registry: Any, imported_id: str, target_root: Path) -> Any:
+    if hasattr(skill_registry, "get"):
+        try:
+            return skill_registry.get(imported_id)
+        except KeyError:
+            pass
+    if hasattr(skill_registry, "resolve_skill"):
+        try:
+            meta = skill_registry.resolve_skill(imported_id, target_root)
+        except TypeError:
+            meta = skill_registry.resolve_skill(imported_id)
+        if meta is not None:
+            return meta
+    raise SolutionLoadError(f"imported_skills: {imported_id} not in registry")
+
+
+def _check_collision(name: str, seen: set[str], *, source: str) -> None:
+    if name in seen:
+        raise SolutionLoadError(f"skill path conflict for {name!r} from {source} skills")
+
+
+def _copy_skill_dir(source: Path, dest: Path, target_root: Path, dir_name: str) -> None:
+    if not source.is_dir():
+        raise SolutionLoadError(f"skill source directory not found: {source}")
+    if dest.exists():
+        shutil.rmtree(dest)
+    copy_skill_common(source, target_root, dir_name)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(source, dest)

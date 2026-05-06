@@ -277,7 +277,8 @@ async def test_list_sessions_returns_paginated_payload(tmp_path: Path) -> None:
             assert isinstance(item["updated_at"], str)
             assert item["plan_summary"] is None
             assert isinstance(item["user_id"], str)
-            assert item["template_id"] == "default"
+            assert item["solution_id"] == "default"
+            assert item["template_id"] is None
 
 
 @pytest.mark.asyncio
@@ -303,7 +304,8 @@ async def test_list_sessions_with_skill_data_route_is_not_shadowed(tmp_path: Pat
         payload = response.json()
         assert isinstance(payload, list)
         assert [item["session"]["id"] for item in payload] == [skill_session_id]
-        assert payload[0]["session"]["template_id"] == "skill_editor"
+        assert payload[0]["session"]["solution_id"] == "skill_editor"
+        assert payload[0]["session"]["template_id"] is None
 
 
 class _SocketCollector:

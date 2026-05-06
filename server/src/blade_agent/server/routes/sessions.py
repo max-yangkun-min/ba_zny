@@ -18,11 +18,12 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from starlette.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 from starlette.background import BackgroundTask
 
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
 from blade_agent.host.sessions import SessionInfo, TemplateId
+from blade_agent.host.solutions import Solution, SolutionNotFound
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.deps import (
     get_current_auth,
@@ -62,6 +63,34 @@ HIDDEN_WORKSPACE_DIR_NAMES = {"__pycache__"}
 HIDDEN_WORKSPACE_FILE_SUFFIXES = {".pyc", ".pyo"}
 
 
+def _solution_to_manifest_subset(solution: Solution) -> dict[str, str | None]:
+    return {
+        "id": solution.id,
+        "name": solution.name,
+        "version": solution.version,
+        "description": solution.description,
+        "layout_type": solution.layout_type,
+        "initial_message": solution.initial_message,
+    }
+
+
+def _session_solution_subset(engine, session: SessionInfo) -> dict[str, str | None] | None:
+    solution_id = getattr(session, "solution_id", None)
+    if not solution_id:
+        return None
+    solution_registry = getattr(
+        engine,
+        "solution_registry",
+        getattr(engine, "_solution_registry", None),
+    )
+    if solution_registry is None:
+        raise HTTPException(500, "Solution registry is not available")
+    try:
+        return _solution_to_manifest_subset(solution_registry.get(solution_id))
+    except SolutionNotFound as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
 def _session_to_dict(
     session: SessionInfo, viewer_user_id: str | None = None
 ) -> dict[str, Any]:
@@ -74,6 +103,7 @@ def _session_to_dict(
         "updated_at": session.updated_at,
         "plan_summary": session.plan_summary,
         "user_id": session.user_id if is_owner else None,
+        "solution_id": getattr(session, "solution_id", None),
         "template_id": session.template_id,
         "shared": session.shared,
         # v2：列表视图里轻量字段就够了，snapshot 只在 session detail 里附加
@@ -236,8 +266,17 @@ def _safe_copy_tree(source: Path, target: Path) -> None:
 
 class CreateSessionRequest(BaseModel):
     intent: str = ""
+    solution_id: str | None = None
     template_id: TemplateId | None = None
     primary_skill_id: str | None = None
+
+    @model_validator(mode="after")
+    def validate_top_level_ids(self) -> CreateSessionRequest:
+        if self.solution_id and self.template_id:
+            raise ValueError("solution_id and template_id are mutually exclusive")
+        if self.solution_id and self.primary_skill_id:
+            raise ValueError("solution_id and primary_skill_id are mutually exclusive")
+        return self
 
 
 class RewindRequest(BaseModel):
@@ -324,12 +363,20 @@ def create_session(
 
     engine = get_engine()
     try:
-        session_id = engine.create_session(
-            body.intent,
-            user_id=user_id,
-            template_id=body.template_id or TemplateId.DEFAULT,
-            primary_skill_id=body.primary_skill_id,
-        )
+        solution_id = body.solution_id
+        template_id = body.template_id
+        if solution_id is None and template_id is None and body.primary_skill_id is None:
+            solution_id = "default"
+        create_kwargs = {
+            "user_id": user_id,
+            "solution_id": solution_id,
+            "primary_skill_id": body.primary_skill_id,
+        }
+        if template_id is not None:
+            create_kwargs["template_id"] = template_id
+        session_id = engine.create_session(body.intent, **create_kwargs)
+    except SolutionNotFound as exc:
+        raise HTTPException(422, str(exc)) from exc
     except ValueError as exc:
         # engine 抛 ValueError 主要场景：primary_skill_id 不在 registry
         raise HTTPException(422, str(exc)) from exc
@@ -341,6 +388,7 @@ def get_session(session_id: str, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
     session = _get_readable_session(engine, session_id, user_id)
     detail = _session_to_dict(session, user_id)
+    detail["solution"] = _session_solution_subset(engine, session)
     # v2：单个 session detail 带上主 skill 快照，供 ship-attack 页面渲染骨架使用
     detail["primary_skill_snapshot"] = engine.session_manager.read_primary_skill_snapshot(
         session_id,

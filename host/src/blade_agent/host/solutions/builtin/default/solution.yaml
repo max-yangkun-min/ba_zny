@@ -1,0 +1,7 @@
+id: default
+name: Default
+version: 0.1.0
+description: 默认会话
+layout_type: default
+initial_mode: executing
+imported_skills: []

@@ -35,6 +35,7 @@ from .routes import (
     share,
     skill_data,
     skills,
+    solutions,
     swagger,
     vide_coding,
 )
@@ -240,6 +241,7 @@ def create_app(
     app.include_router(gis.router)
     app.include_router(skill_data.router)
     app.include_router(sessions.router)
+    app.include_router(solutions.router)
     if share.is_public_sharing_enabled():
         app.include_router(share.router)
     app.include_router(skills.router)

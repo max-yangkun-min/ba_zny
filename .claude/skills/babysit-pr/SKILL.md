@@ -122,8 +122,20 @@ gh api repos/{owner}/{repo}/pulls/{pr_number}/comments/{comment_id}
 
 **无论修还是不修，都要同时完成两个动作**：
 
-- **回复 comment**：简述决策与修复思路 / 不修理由（中文），引用原 comment 的核心观点作为上下文
+- **回复 comment**：必须使用中文，并且先用 Markdown 引用块 `>` 复述原 comment 的问题，再给出回答。
+  - 引用不是一句标题，也不是机械翻译 comment 标题；必须解释到"为什么这是问题 / 影响是什么 / 它绕过了什么设计约束"这一层。
+  - 引用应保留原 comment 的关键因果链，让不看英文原文的人也能理解问题。
+  - 引用后再说明决策：修 / 不修 / 提 issue / 需要用户决策，并说明理由。
+  - 如果已修，说明修复点和验证；如果不修，说明为什么这个假设不适用或为什么不应在当前 PR 修。
 - **Resolve 对应的 review thread**：标记此 thread 已处理
+
+推荐回复格式：
+
+```markdown
+> 问题：在 Solution 会话里，直接 skill 工具如果找不到 session 内已加载的 skill，还会回退到全局 SkillRegistry。这样模型只要知道某个全局 skill_id，即使该 skill 没在当前 solution 的 private/imported skills 里，也能读取或执行它，绕过 Solution allowlist。
+
+已处理：这是 solution 隔离的真实问题。现在 solution session 的直接 skill 工具只查当前 session skill snapshot；找不到就返回错误，不再回退全局 registry。验证：...
+```
 
 只有 resolve 成功后，该 comment 才算"处理完毕"——否则 `wait-codex-review.sh` 会不停把它当作未回复项挑出来，babysit 陷入死循环。
 
@@ -150,6 +162,7 @@ commit message 用英文，简洁说明修复内容。
 
 - **决策优先于修复**。默认倾向"不修"，能挡住的 review 意见越多，代码越稳
 - **必须 resolve thread**。只回复不 resolve 会让 comment 无限重现，babysit 死循环
+- **回复必须先引用问题**：每条 review reply 第一段必须是 `>` 引用块，且引用内容要用中文解释完整问题，不要只写一句很短的问题标题
 - **不要修改 components/ui 里的代码**（shadcn/ui 库）
 - **不要修改提示词**，除非 Codex 明确指出提示词有 bug
 - 每次修复后运行项目的 lint/type check（如有）

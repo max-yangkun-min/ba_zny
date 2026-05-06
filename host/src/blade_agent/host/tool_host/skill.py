@@ -62,6 +62,7 @@ class SkillToolProvider:
         memory_store: MemoryStore | None = None,
         user_id_resolver: Callable[[str], str | None] | None = None,
         registry_token_resolver: Callable[[str], str | None] | None = None,
+        session_only_resolver: Callable[[str], bool] | None = None,
         # 回调返回值约定：
         #   - None = 本次没有发生绑定（已绑定 / 非 ship-attack / skill 未知 / 异常）
         #   - str  = 本次为首次成功绑定，返回绑定后的 intent（用于 emit session:updated）
@@ -77,6 +78,7 @@ class SkillToolProvider:
         self._memory_store = memory_store
         self._user_id_resolver = user_id_resolver
         self._registry_token_resolver = registry_token_resolver
+        self._session_only_resolver = session_only_resolver
         self._on_first_skill_use = on_first_skill_use
         self._listed_tools: dict[tuple[str, str], set[str]] = {}
 
@@ -191,9 +193,10 @@ class SkillToolProvider:
             meta, content, downloaded = self._get_skill_content(
                 skill_id,
                 session_skill_root,
+                context,
             )
             if meta is None or content is None:
-                return self._skill_not_found_error(skill_id, session_skill_root)
+                return self._skill_not_found_error(skill_id, session_skill_root, context)
             # ship-attack v2：skill_id 校验 + registry resolve 都通过后，才算
             # "真正触发 skill"——传 canonical meta.skill_id 而非入参原值，避免
             # 别名/display_name 污染 DB。
@@ -235,9 +238,9 @@ class SkillToolProvider:
             skill_id = str(arguments.get("skill_id", "")).strip()
             if not skill_id:
                 return _json_error("skill_id 参数必填")
-            meta = self._resolve_skill(skill_id, session_skill_root)
+            meta = self._resolve_skill(skill_id, session_skill_root, context)
             if meta is None:
-                return self._skill_not_found_error(skill_id, session_skill_root)
+                return self._skill_not_found_error(skill_id, session_skill_root, context)
             skill_dir = Path(meta.md_path).parent
 
             rt = self._resolve_runtime(context.session_id)
@@ -286,9 +289,9 @@ class SkillToolProvider:
                 return _json_error("tool_name 参数必填")
             if not isinstance(tool_args, dict):
                 return _json_error("args 必须是对象")
-            meta = self._resolve_skill(skill_id, session_skill_root)
+            meta = self._resolve_skill(skill_id, session_skill_root, context)
             if meta is None:
-                return self._skill_not_found_error(skill_id, session_skill_root)
+                return self._skill_not_found_error(skill_id, session_skill_root, context)
             resolved_skill_id = meta.skill_id or skill_id
             if not self._has_listed_tools(context, resolved_skill_id):
                 return _json_error(
@@ -407,10 +410,17 @@ class SkillToolProvider:
                 intent=new_intent,
             )
 
-    def _resolve_skill(self, skill_name: str, session_skill_root: Path) -> SkillMeta | None:
+    def _resolve_skill(
+        self,
+        skill_name: str,
+        session_skill_root: Path,
+        context: ToolCallContext,
+    ) -> SkillMeta | None:
         session_skill = self._find_session_skill(skill_name, session_skill_root)
         if session_skill is not None:
             return session_skill
+        if self._session_only(context):
+            return None
         if self._skill_registry.has(skill_name):
             return self._skill_registry.get(skill_name)
         session_skill_root.mkdir(parents=True, exist_ok=True)
@@ -420,14 +430,17 @@ class SkillToolProvider:
         self,
         skill_name: str,
         session_skill_root: Path,
+        context: ToolCallContext,
     ) -> tuple[SkillMeta | None, str | None, bool]:
         session_skill = self._find_session_skill(skill_name, session_skill_root)
         if session_skill is not None:
             return session_skill, Path(session_skill.md_path).read_text(encoding="utf-8"), False
+        if self._session_only(context):
+            return None, None, False
         if self._skill_registry.has(skill_name):
             meta = self._skill_registry.get(skill_name)
             return meta, self._skill_registry.get_content(skill_name), False
-        meta = self._resolve_skill(skill_name, session_skill_root)
+        meta = self._resolve_skill(skill_name, session_skill_root, context)
         if meta is None:
             return None, None, False
         return meta, Path(meta.md_path).read_text(encoding="utf-8"), True
@@ -473,8 +486,9 @@ class SkillToolProvider:
         self,
         skill_id: str,
         session_skill_root: Path,
+        context: ToolCallContext,
     ) -> ToolResult:
-        available_skills = self._available_local_skill_ids(session_skill_root)
+        available_skills = self._available_local_skill_ids(session_skill_root, context=context)
         payload: dict[str, Any] = {
             "error": f"Skill '{skill_id}' not found",
         }
@@ -497,6 +511,7 @@ class SkillToolProvider:
         self,
         session_skill_root: Path,
         *,
+        context: ToolCallContext | None = None,
         limit: int = 30,
     ) -> list[str]:
         skill_ids = {
@@ -504,11 +519,12 @@ class SkillToolProvider:
             for meta in self._skill_registry.get_session_skills(session_skill_root)
             if meta.skill_id
         }
-        skill_ids.update(
-            meta.skill_id
-            for meta in self._skill_registry.all_unique()
-            if meta.skill_id
-        )
+        if not self._session_only(context):
+            skill_ids.update(
+                meta.skill_id
+                for meta in self._skill_registry.all_unique()
+                if meta.skill_id
+            )
         return sorted(skill_ids)[:limit]
 
     def _skill_state_dir(
@@ -552,6 +568,11 @@ class SkillToolProvider:
             if (candidate / ".agent").exists():
                 return candidate
         return current
+
+    def _session_only(self, context: ToolCallContext | None = None) -> bool:
+        if context is None or self._session_only_resolver is None:
+            return False
+        return bool(self._session_only_resolver(context.session_id))
 
     def _session_skill_root(
         self,

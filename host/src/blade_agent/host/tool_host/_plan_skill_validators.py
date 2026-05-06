@@ -16,6 +16,8 @@ from blade_agent.host.paths import (
 
 _PLANNING_WRITE_ALLOWLIST = frozenset({"PLAN.yaml"})
 _MERMAID_FLOWCHART_PATTERN = re.compile(r"^flowchart\s+(?:TB|TD|BT|LR|RL)\b")
+_MERMAID_NODE_LABEL_WITH_ASCII_QUOTE = re.compile(r"[\[\(\{][^\]\)\}\n]*\"[^\]\)\}\n]*[\]\)\}]")
+_MERMAID_VALIDATOR_TIMEOUT_SECONDS = 8
 
 
 def count_plan_steps(items: list[Any]) -> int:
@@ -186,12 +188,49 @@ def validate_skill_md(content: str) -> tuple[str | None, str | None]:
 
     for block in mermaid_matches:
         first_line = next((line.strip() for line in block.splitlines() if line.strip()), "")
-        if _MERMAID_FLOWCHART_PATTERN.match(first_line):
-            summary = (
-                f"解析结果: 技能名称 {name.strip()}\n"
-                "- 已识别必选章节：何时使用、执行流程\n"
-                f"- 已检测 Mermaid {first_line}"
-            )
-            return summary, None
+        if not _MERMAID_FLOWCHART_PATTERN.match(first_line):
+            continue
+        mermaid_error = validate_mermaid_flowchart_block(block)
+        if mermaid_error is not None:
+            return None, mermaid_error
+        summary = (
+            f"解析结果: 技能名称 {name.strip()}\n"
+            "- 已识别必选章节：何时使用、执行流程\n"
+            f"- 已检测 Mermaid {first_line}"
+        )
+        return summary, None
 
     return None, "SKILL.md 的 Mermaid 代码块必须以合法的 flowchart 方向开头（如 TD、LR、TB、RL）。"
+
+
+def validate_mermaid_flowchart_block(block: str) -> str | None:
+    cli_error = _validate_mermaid_with_mmdc(block)
+    if cli_error is not None:
+        return cli_error
+
+    if _MERMAID_NODE_LABEL_WITH_ASCII_QUOTE.search(block):
+        return (
+            "SKILL.md 的 Mermaid 节点文本不能直接包含英文双引号。"
+            "请改用中文引号（如 B[回复“喵”]），或去掉引号。"
+        )
+    return None
+
+
+def _validate_mermaid_with_mmdc(block: str) -> str | None:
+    try:
+        svg = _render_mermaid_svg(block)
+    except TimeoutError:
+        return "SKILL.md 的 Mermaid 校验超时，请简化流程图后重试。"
+    except Exception as exc:
+        return f"SKILL.md 的 Mermaid 校验器执行失败：{exc}"
+    if svg:
+        return None
+    return "SKILL.md 的 Mermaid 语法不合法。"
+
+
+def _render_mermaid_svg(block: str) -> str | None:
+    from mmdc import MermaidConverter
+
+    renderable_block = re.sub(r"^\s*flowchart\b", "graph", block, count=1)
+    result = MermaidConverter(timeout=_MERMAID_VALIDATOR_TIMEOUT_SECONDS).convert(input=renderable_block)
+    return result if isinstance(result, str) else None

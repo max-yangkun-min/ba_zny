@@ -1,0 +1,99 @@
+"""Load and validate solution.yaml manifests."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from .model import SolutionManifest
+
+ALLOWED_LAYOUT_TYPES = frozenset({"default", "skill-editor"})
+ALLOWED_INITIAL_MODES = frozenset({"planning", "executing"})
+
+
+class SolutionLoadError(ValueError):
+    """Raised when a solution cannot be loaded."""
+
+
+def load_manifest(solution_dir: Path) -> SolutionManifest:
+    manifest_path = solution_dir / "solution.yaml"
+    if not manifest_path.is_file():
+        raise SolutionLoadError(
+            f"solution directory {solution_dir} is missing required file(s): solution.yaml"
+        )
+
+    try:
+        raw = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise SolutionLoadError(f"failed to parse {manifest_path}: {exc}") from exc
+
+    if not isinstance(raw, Mapping):
+        raise SolutionLoadError(f"{manifest_path} must contain a mapping")
+    if "system_prompt" in raw:
+        raise SolutionLoadError(
+            f"{manifest_path} must not inline system_prompt; use AGENTS.md.j2"
+        )
+
+    return _parse_manifest(raw, manifest_path)
+
+
+def _parse_manifest(raw: Mapping[str, Any], manifest_path: Path) -> SolutionManifest:
+    required = ("id", "name", "version", "layout_type")
+    missing = [key for key in required if not _non_empty_str(raw.get(key))]
+    if missing:
+        raise SolutionLoadError(f"{manifest_path} missing required field(s): {', '.join(missing)}")
+
+    layout_type = str(raw["layout_type"]).strip()
+    if layout_type not in ALLOWED_LAYOUT_TYPES:
+        raise SolutionLoadError(
+            f"{manifest_path} has unsupported layout_type={layout_type!r}; "
+            f"expected one of {sorted(ALLOWED_LAYOUT_TYPES)}"
+        )
+
+    initial_mode = _optional_str(raw.get("initial_mode"), "initial_mode", manifest_path)
+    if initial_mode is not None and initial_mode not in ALLOWED_INITIAL_MODES:
+        raise SolutionLoadError(
+            f"{manifest_path} has unsupported initial_mode={initial_mode!r}; "
+            f"expected one of {sorted(ALLOWED_INITIAL_MODES)}"
+        )
+
+    imported_skills = _string_tuple(raw.get("imported_skills"), "imported_skills", manifest_path)
+    return SolutionManifest(
+        id=str(raw["id"]).strip(),
+        name=str(raw["name"]).strip(),
+        version=str(raw["version"]).strip(),
+        layout_type=layout_type,
+        description=_optional_str(raw.get("description"), "description", manifest_path) or "",
+        initial_mode=initial_mode,
+        initial_message=_optional_str(raw.get("initial_message"), "initial_message", manifest_path),
+        imported_skills=imported_skills,
+    )
+
+
+def _non_empty_str(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _optional_str(value: object, field: str, manifest_path: Path) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise SolutionLoadError(f"{manifest_path} field {field} must be a string")
+    text = value.strip()
+    return text or None
+
+
+def _string_tuple(value: object, field: str, manifest_path: Path) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        raise SolutionLoadError(f"{manifest_path} field {field} must be a list of strings")
+    result: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            raise SolutionLoadError(f"{manifest_path} field {field} must be a list of strings")
+        result.append(item.strip())
+    return tuple(result)

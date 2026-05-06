@@ -126,6 +126,7 @@ class SessionManager:
         *,
         user_id: str | None = None,
         model: str | None = None,
+        solution_id: str | None = None,
         template_id: str | None = None,
         primary_skill_id: str | None = None,
     ) -> tuple[SessionInfo, JsonlHistoryStore]:
@@ -134,6 +135,7 @@ class SessionManager:
             session_id,
             intent,
             user_id=user_id,
+            solution_id=solution_id,
             template_id=template_id,
             primary_skill_id=primary_skill_id,
         )

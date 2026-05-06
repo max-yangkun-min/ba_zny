@@ -1,10 +1,12 @@
 import { type QuickScenario, useGlobalSkillStats } from "@agent/core"
+import type { ReactNode } from "react"
 import { useState } from "react"
 import { GreetingHeader } from "./GreetingHeader"
 import { HomeInput, type HomeAttachment } from "./HomeInput"
 import { QuickScenarioCards } from "./QuickScenarioCards"
 
 interface HomeContentProps {
+  launcher?: ReactNode
   onSendMessage: (
     text: string,
     attachments: HomeAttachment[],
@@ -14,7 +16,7 @@ interface HomeContentProps {
   ) => Promise<void> | void
 }
 
-export function HomeContent({ onSendMessage }: HomeContentProps) {
+export function HomeContent({ launcher, onSendMessage }: HomeContentProps) {
   const [draft, setDraft] = useState("")
   const [isAppDevMode, setIsAppDevMode] = useState(false)
   const [selectedScenario, setSelectedScenario] = useState<QuickScenario | null>(null)
@@ -47,6 +49,7 @@ export function HomeContent({ onSendMessage }: HomeContentProps) {
         selectedScenario={selectedScenario}
         onClearSelectedScenario={() => setSelectedScenario(null)}
       />
+      {launcher}
       <div className="flex items-center justify-center gap-1.5 text-[11px] text-[hsl(var(--muted-foreground))]">
         <span className={`inline-block h-1.5 w-1.5 rounded-full ${skillStoreStatus.dotClass}`} />
         <span className="font-mono">{skillStoreStatus.text}</span>

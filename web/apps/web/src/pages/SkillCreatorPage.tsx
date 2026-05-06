@@ -5,6 +5,7 @@ import {
   type MessageContent,
   type MessageContentPart,
   publishSkill,
+  sessionsApi,
   skillDisplayName,
   useAgents,
   useDataSources,
@@ -133,9 +134,18 @@ function appendDiffText(content: MessageContent, diffText: string): MessageConte
   return parts
 }
 
-export function SkillCreatorPage() {
+type SkillCreatorWorkspaceProps = {
+  sessionId?: string
+  initialMessage?: string | null
+}
+
+export function SkillCreatorWorkspace({
+  sessionId: sessionIdOverride,
+  initialMessage: initialMessageOverride,
+}: SkillCreatorWorkspaceProps = {}) {
   const [, setLocation] = useLocation()
-  const { id: sessionId } = useParams()
+  const { id } = useParams()
+  const sessionId = sessionIdOverride ?? id
 
   const embedMode = new URLSearchParams(window.location.search).get("embed") === "1"
 
@@ -148,6 +158,12 @@ export function SkillCreatorPage() {
     },
     enabled: !!sessionId,
   })
+  const { data: sessionInfo } = useQuery({
+    queryKey: ["session", sessionId, "skill-creator"],
+    queryFn: () => sessionsApi.getSession(sessionId!),
+    enabled: !!sessionId && initialMessageOverride === undefined,
+  })
+  const initialMessage = initialMessageOverride ?? sessionInfo?.solution?.initial_message ?? null
 
   const skillName =
     skillDisplayName({
@@ -172,25 +188,30 @@ export function SkillCreatorPage() {
   // Initialize session and trigger the first assistant reply on mount
   useEffect(() => {
     if (!sessionId || initializedSessionRef.current === sessionId) return
-    initializedSessionRef.current = sessionId
 
     const sessionStore = useSessionStore.getState()
     const shouldAutoStart = sessionStore.isFreshSession(sessionId)
     sessionStore.setMode(sessionId, "executing")
     sessionStore.setActiveSession(sessionId)
 
-    if (shouldAutoStart) {
+    if (shouldAutoStart && initialMessageOverride === undefined && sessionInfo === undefined) {
+      return
+    }
+
+    initializedSessionRef.current = sessionId
+
+    if (shouldAutoStart && initialMessage) {
       const storageKey = `pending_files:${sessionId}`
       const raw = sessionStorage.getItem(storageKey)
       sessionStorage.removeItem(storageKey)
 
-      let message: MessageContent = "开始"
+      let message: MessageContent = initialMessage
       if (raw) {
         try {
           const fileNames = JSON.parse(raw) as string[]
           if (fileNames.length > 0) {
             const parts: MessageContentPart[] = [
-              { type: "text" as const, text: "开始" },
+              { type: "text" as const, text: initialMessage },
               ...fileNames.map((name) => ({
                 type: "text" as const,
                 text: `[附件: ${name}] 已上传到工作区路径: ./${name}`,
@@ -227,7 +248,7 @@ export function SkillCreatorPage() {
         // ignore parse error
       }
     }
-  }, [sessionId])
+  }, [initialMessage, initialMessageOverride, sessionId, sessionInfo])
 
   useEffect(() => {
     const previousSessionId = coEditSessionRef.current

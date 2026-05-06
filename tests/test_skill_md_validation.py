@@ -17,6 +17,8 @@ from blade_agent.core.protocols.execution import (
 from blade_agent.core.runtime.types import ToolCallContext
 from blade_agent.host.tool_host import FileToolProvider
 from blade_agent.host.tool_host.file_ops import _validate_skill_md
+import blade_agent.host.tool_host._plan_skill_validators as skill_validators
+from blade_agent.host.tool_host._plan_skill_validators import validate_mermaid_flowchart_block
 
 
 # ---------------------------------------------------------------------------
@@ -129,6 +131,26 @@ def _context(cwd: Path, mode: str = "executing") -> ToolCallContext:
         (_valid_skill_md(), None),
         ("## 何时使用\n\nx\n", "SKILL.md 缺少 YAML frontmatter。"),
         (
+            '---\nname: meow_response\ndescription: "当用户发起对话时，无论说什么都回复"喵""\n---\n\n'
+            "## 何时使用\n\nx\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA-->B\n```\n",
+            "SKILL.md 的 YAML frontmatter 不合法",
+        ),
+        (
+            "---\nname: meow_response\ndescription: >-\n  当用户发起对话时，无论说什么都回复“喵”。\n---\n\n"
+            "## 何时使用\n\nx\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA-->B\n```\n",
+            None,
+        ),
+        (
+            "---\nname: meow_response\ndescription: >-\n  当用户发起对话时，无论说什么都回复“喵”。\n---\n\n"
+            '## 何时使用\n\nx\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[接收消息] --> B[回复"喵"]\n```\n',
+            "SKILL.md 的 Mermaid 节点文本不能直接包含英文双引号",
+        ),
+        (
+            "---\nname: meow_response\ndescription: >-\n  当用户发起对话时，无论说什么都回复“喵”。\n---\n\n"
+            "## 何时使用\n\nx\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[接收消息] --> B[回复“喵”]\n```\n",
+            None,
+        ),
+        (
             "---\nname: skill_data\ndescription: 待完善\n---\n\n"
             "## 何时使用\n\nx\n\n## 执行流程\n\n```mermaid\nsequenceDiagram\nA->>B: hi\n```\n",
             "SKILL.md 的 Mermaid 代码块必须以合法的 flowchart 方向开头（如 TD、LR、TB、RL）。",
@@ -148,12 +170,32 @@ def _context(cwd: Path, mode: str = "executing") -> ToolCallContext:
 )
 def test_validate_skill_md(content: str, expected_error: str | None) -> None:
     summary, error = _validate_skill_md(content)
-    assert error == expected_error
+    if expected_error is None:
+        assert error is None
+    else:
+        assert error is not None
+        assert expected_error in error
     if expected_error is None:
         assert summary is not None
-        assert "技能名称 skill_data" in summary
+        assert "技能名称" in summary
     else:
         assert summary is None
+
+
+def test_validate_mermaid_uses_mmdc_python_api(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+
+    def _fake_render(block: str) -> str | None:
+        calls.append(block)
+        return None if "BAD" in block else "<svg />"
+
+    monkeypatch.setattr(skill_validators, "_render_mermaid_svg", _fake_render)
+
+    assert validate_mermaid_flowchart_block("flowchart TD\nA-->B") is None
+    assert validate_mermaid_flowchart_block("flowchart TD\nA[BAD]") == "SKILL.md 的 Mermaid 语法不合法。"
+    assert calls == ["flowchart TD\nA-->B", "flowchart TD\nA[BAD]"]
 
 
 @pytest.mark.asyncio

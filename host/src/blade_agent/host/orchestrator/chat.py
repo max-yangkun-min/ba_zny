@@ -44,8 +44,10 @@ from ..sessions import (
     TEMPLATES,
     TemplateId,
 )
+from ..sessions.templates import DEFAULT_TEMPLATE, SKILL_EDITOR_TEMPLATE
 from ..sessions.modes import ToolFilter
 from ..skills import SkillRegistry
+from ..solutions import Solution, SolutionRegistry, resolve_for_db
 from ..tool_host import ToolRegistry
 from .chat_compaction import (
     CompactionTaskState,
@@ -100,12 +102,17 @@ def _build_mode_tool_registry(
     registry: ToolRegistry,
     tool_filter: ToolFilter,
     extra_tools: frozenset[str],
+    *,
+    expose_skill_search: bool = True,
 ) -> ToolRegistry:
     template_scoped_tools = frozenset().union(
-        *(template.extra_tools for template in TEMPLATES.values())
+        *(template.extra_tools for template in TEMPLATES.values()),
+        SKILL_EDITOR_TEMPLATE.extra_tools,
     )
     include_names = tool_filter.include_names
     exclude_names = set(tool_filter.exclude_names)
+    if not expose_skill_search:
+        exclude_names.add("skill:SearchSkills")
     if include_names is None:
         exclude_names.update(template_scoped_tools - set(extra_tools))
         if not exclude_names:
@@ -262,6 +269,7 @@ class ChatOrchestrator:
         tool_registry: ToolRegistry,
         prompt_builder: PromptBuilder | None = None,
         skill_registry: SkillRegistry | None = None,
+        solution_registry: SolutionRegistry | None = None,
         memory_store: MemoryStore | None = None,
         tool_approval: ToolApproval | None = None,
         default_enable_thinking: bool | None = None,
@@ -282,6 +290,7 @@ class ChatOrchestrator:
         self._tool_registry = tool_registry
         self._prompt_builder = prompt_builder or PromptBuilder()
         self._skill_registry = skill_registry
+        self._solution_registry = solution_registry
         self._memory_store = memory_store
         self._tool_approval = tool_approval
         self._default_enable_thinking = default_enable_thinking
@@ -398,7 +407,31 @@ class ChatOrchestrator:
         history_store = self._session_manager.history_store(request.session_id)
         context_builder = ContextBuilder(history_store)
         user_workspace = self._session_manager.user_workspace(request.session_id)
-        template = TEMPLATES[TemplateId(str(session_info.template_id))]
+        resolved = resolve_for_db(
+            solution_id=getattr(session_info, "solution_id", None),
+            template_id=getattr(session_info, "template_id", None),
+        )
+        resolved_kind = resolved.kind
+        resolved_id = resolved.id
+        template: SessionTemplate | None = None
+        solution: Solution | None = None
+        extra_tools: frozenset[str] = frozenset()
+        if resolved_kind == "solution":
+            if self._solution_registry is None:
+                if resolved_id == TemplateId.DEFAULT.value:
+                    template = DEFAULT_TEMPLATE
+                elif resolved_id == TemplateId.SKILL_EDITOR.value:
+                    template = SKILL_EDITOR_TEMPLATE
+                    extra_tools = template.extra_tools
+                else:
+                    raise ValueError("solution registry is not configured")
+            else:
+                solution = self._solution_registry.get(resolved_id)
+                if solution.id == TemplateId.SKILL_EDITOR.value:
+                    extra_tools = SKILL_EDITOR_TEMPLATE.extra_tools
+        else:
+            template = TEMPLATES[TemplateId(resolved_id)]
+            extra_tools = template.extra_tools
         mode_manager: ModeManager = self._session_manager.mode_manager
         mode_id = mode_manager.get_mode(
             history_store,
@@ -409,7 +442,8 @@ class ChatOrchestrator:
         mode_registry = _build_mode_tool_registry(
             self._tool_registry,
             mode.tool_filter,
-            template.extra_tools,
+            extra_tools,
+            expose_skill_search=resolved_kind != "solution",
         )
         effective_max_turns = self._resolve_max_turns(mode)
         tool_specs = mode_registry.to_llm_schema()
@@ -450,6 +484,8 @@ class ChatOrchestrator:
         prompt, injection_result = self._build_prompt(
             message=request.message,
             template=template,
+            solution=solution,
+            session_id=session_info.id,
             mode=mode,
             session_user_id=session_info.user_id,
             session_dir=user_workspace,
@@ -851,7 +887,9 @@ class ChatOrchestrator:
         self,
         *,
         message: Any | None,
-        template: SessionTemplate,
+        template: SessionTemplate | None,
+        solution: Solution | None,
+        session_id: str,
         mode: ModeSpec,
         session_user_id: str | None,
         session_dir: Any,
@@ -877,7 +915,7 @@ class ChatOrchestrator:
             self._skill_registry.auto_search(
                 message, session_dir=session_dir, registry_token=registry_token,
             )
-            if self._skill_registry is not None and message is not None
+            if self._skill_registry is not None and message is not None and solution is None
             else []
         )
         remote_auto_search = [item for item in auto_search_results if not item.local]
@@ -887,6 +925,9 @@ class ChatOrchestrator:
         )
         prompt = self._prompt_builder.build_prompt(
             template=template,
+            solution=solution,
+            session_id=session_id,
+            user_id=session_user_id,
             mode=mode,
             base_prompt=DEFAULT_BASE_PROMPT,
             tools=tools,

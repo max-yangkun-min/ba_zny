@@ -1,0 +1,66 @@
+"""Run optional solution init scripts."""
+
+from __future__ import annotations
+
+import shlex
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+
+from blade_agent.core.protocols.execution import CommandRunner
+
+
+@dataclass(frozen=True, slots=True)
+class SolutionInitFailed(RuntimeError):
+    exit_code: int | None
+    stdout_tail: str
+    stderr_tail: str
+    timed_out: bool = False
+
+    def __str__(self) -> str:
+        status = "timed out" if self.timed_out else f"exit_code={self.exit_code}"
+        return (
+            f"solution init failed ({status}); "
+            f"stdout_tail={self.stdout_tail!r}; stderr_tail={self.stderr_tail!r}"
+        )
+
+
+async def run(
+    *,
+    init_script: Path,
+    workspace_dir: Path,
+    solution_dir: Path,
+    command_runner: CommandRunner,
+    timeout_seconds: int = 120,
+) -> None:
+    if not init_script.is_file():
+        return
+
+    staged_solution_dir = workspace_dir / ".agent" / "solution"
+    if staged_solution_dir.exists():
+        shutil.rmtree(staged_solution_dir)
+    staged_solution_dir.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(
+        solution_dir,
+        staged_solution_dir,
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+    )
+    staged_init_script = staged_solution_dir / "init" / init_script.name
+    command_path = staged_init_script.relative_to(workspace_dir).as_posix()
+
+    result = await command_runner.run_command(
+        f"bash {shlex.quote(command_path)}",
+        cwd=str(workspace_dir),
+        env={
+            "WORKSPACE_DIR": ".",
+            "SOLUTION_DIR": ".agent/solution",
+        },
+        timeout=timeout_seconds,
+    )
+    if result.exit_code != 0 or result.timed_out:
+        raise SolutionInitFailed(
+            exit_code=result.exit_code,
+            stdout_tail=result.output[-2000:],
+            stderr_tail="",
+            timed_out=result.timed_out,
+        )

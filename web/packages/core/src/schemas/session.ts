@@ -1,4 +1,5 @@
 import { type } from "arktype"
+import type { Solution } from "../types/solution"
 
 export const SessionStatus = type(
   "'created' | 'running' | 'completed' | 'failed' | 'interrupted' | 'waiting_for_input'",
@@ -26,16 +27,20 @@ export const SessionInfo = type({
   "shared?": "boolean",
   "viewer_role?": "'owner' | 'viewer'",
   "template_id?": "string | null",
+  "solution_id?": "string | null",
+  "solution?": "unknown",
   "plan_summary?": "string | null",
   "primary_skill_id?": "string | null",
   // ship-attack v2：后端 engine.set_bound_skill 写入的"绑定 skill id"。
   // 未绑定 / 非 ship-attack session 为 null。
   "bound_skill_id?": "string | null",
 })
-export type SessionInfo = Omit<typeof SessionInfo.infer, "template_id"> & {
+export type SessionInfo = Omit<typeof SessionInfo.infer, "template_id" | "solution"> & {
   shared?: boolean
   viewer_role?: "owner" | "viewer"
   template_id?: TemplateId | null
+  solution_id?: string | null
+  solution?: Solution | null
   primary_skill_id?: string | null
   bound_skill_id?: string | null
 }

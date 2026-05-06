@@ -231,7 +231,7 @@ export function SkillEditorLanding() {
         }
       }
 
-      setLocation(`/studio/skill-editor/${encodeURIComponent(sessionId)}`)
+      setLocation(`/sol/skill_editor/sess/${encodeURIComponent(sessionId)}`)
     } catch (error) {
       console.error("Failed to create skill editor session:", error)
       alert("创建技能编辑会话失败")
@@ -387,7 +387,7 @@ export function SkillEditorLanding() {
                   <button
                     type="button"
                     onClick={() =>
-                      setLocation(`/studio/skill-editor/${encodeURIComponent(skill.id)}`)
+                      setLocation(`/sol/skill_editor/sess/${encodeURIComponent(skill.id)}`)
                     }
                     className="flex min-w-0 flex-1 items-center justify-between gap-4 text-left"
                   >

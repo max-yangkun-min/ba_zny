@@ -25,6 +25,7 @@ interface SessionState {
   fetchSessions: () => Promise<void>
   createSession: (intent?: string) => Promise<string>
   registerCreatedSession: (session: SessionInfo, mode?: SessionMode) => void
+  upsertSession: (session: SessionInfo) => void
   isFreshSession: (sessionId: string) => boolean
   setActiveSession: (id: string) => void
   clearActiveSession: () => void
@@ -299,6 +300,14 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
     registerCreatedSessionState(set, session, mode)
   },
 
+  upsertSession: (session) => {
+    set((state) => ({
+      sessions: state.sessions.some((item) => item.id === session.id)
+        ? state.sessions.map((item) => (item.id === session.id ? { ...item, ...session } : item))
+        : [session, ...state.sessions],
+    }))
+  },
+
   isFreshSession: (sessionId) => get()._freshSessions.has(sessionId),
 
   setActiveSession: (id) => {
@@ -311,9 +320,13 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       .getSession(id)
       .then((detail) => {
         set((state) => ({
-          sessions: state.sessions.map((s) =>
-            s.id === id ? { ...s, status: detail.status, updated_at: detail.updated_at } : s,
-          ),
+          sessions: state.sessions.some((s) => s.id === id)
+            ? state.sessions.map((s) =>
+                s.id === id
+                  ? { ...s, status: detail.status, updated_at: detail.updated_at }
+                  : s,
+              )
+            : [detail, ...state.sessions],
         }))
       })
       .catch(() => {})

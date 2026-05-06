@@ -91,7 +91,10 @@ export function SkillsLeftPanel({ selectedSkill, onSelectSkill, onCreateSkill }:
     setCreatingSkill(skillId)
     try {
       // Create a new session
-      const response = await sessionsApi.createSession(`SKILL Dev: ${skillLabel(skill)}`)
+      const response = await sessionsApi.createSessionWithRequest({
+        intent: `SKILL Dev: ${skillLabel(skill)}`,
+        solution_id: "skill_editor",
+      })
       const sessionId = response.session_id
       const now = new Date().toISOString()
       useSessionStore.getState().registerCreatedSession({
@@ -100,6 +103,7 @@ export function SkillsLeftPanel({ selectedSkill, onSelectSkill, onCreateSkill }:
         status: "created",
         created_at: now,
         updated_at: now,
+        solution_id: "skill_editor",
       })
 
       // Initialize skill_data with the skill content
@@ -108,8 +112,7 @@ export function SkillsLeftPanel({ selectedSkill, onSelectSkill, onCreateSkill }:
         body: JSON.stringify({ skill_id: skillId }),
       })
 
-      // Navigate to SkillCreatorPage
-      setLocation(`/studio/skill-editor/${encodeURIComponent(sessionId)}`)
+      setLocation(`/sol/skill_editor/sess/${encodeURIComponent(sessionId)}`)
     } catch (error) {
       console.error("Failed to create skill development session:", error)
       alert("创建开发会话失败")

@@ -1,0 +1,119 @@
+from __future__ import annotations
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from blade_agent.host.solutions import SolutionNotFound
+from blade_agent.server import deps
+from blade_agent.server.routes import sessions
+
+
+class _FakeEngine:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+
+    def create_session(self, intent, *, user_id=None, solution_id=None, template_id=None, primary_skill_id=None):
+        self.calls.append(
+            {
+                "intent": intent,
+                "user_id": user_id,
+                "solution_id": solution_id,
+                "template_id": template_id,
+                "primary_skill_id": primary_skill_id,
+            }
+        )
+        if solution_id == "missing":
+            raise SolutionNotFound("solution 'missing' not found")
+        return "session-1"
+
+
+def _client(engine: _FakeEngine, monkeypatch) -> TestClient:
+    app = FastAPI()
+    app.include_router(sessions.router)
+    app.dependency_overrides[deps.get_current_user_id] = lambda: "user-1"
+    monkeypatch.setattr(sessions, "get_engine", lambda: engine)
+    return TestClient(app)
+
+
+def test_create_session_defaults_to_default_solution(monkeypatch) -> None:
+    engine = _FakeEngine()
+
+    with _client(engine, monkeypatch) as client:
+        response = client.post("/api/sessions", json={"intent": "demo"})
+
+    assert response.status_code == 200
+    assert response.json() == {"session_id": "session-1"}
+    assert engine.calls == [
+        {
+            "intent": "demo",
+            "user_id": "user-1",
+            "solution_id": "default",
+            "template_id": None,
+            "primary_skill_id": None,
+        }
+    ]
+
+
+def test_create_session_accepts_template_path_without_solution(monkeypatch) -> None:
+    engine = _FakeEngine()
+
+    with _client(engine, monkeypatch) as client:
+        response = client.post("/api/sessions", json={"template_id": "vibe_coding"})
+
+    assert response.status_code == 200
+    assert engine.calls[0]["solution_id"] is None
+    assert str(engine.calls[0]["template_id"]) == "vibe_coding"
+
+
+def test_create_session_rejects_solution_and_template(monkeypatch) -> None:
+    engine = _FakeEngine()
+
+    with _client(engine, monkeypatch) as client:
+        response = client.post(
+            "/api/sessions",
+            json={"solution_id": "default", "template_id": "vibe_coding"},
+        )
+
+    assert response.status_code == 422
+    assert engine.calls == []
+
+
+def test_create_session_rejects_solution_and_primary_skill(monkeypatch) -> None:
+    engine = _FakeEngine()
+
+    with _client(engine, monkeypatch) as client:
+        response = client.post(
+            "/api/sessions",
+            json={"solution_id": "default", "primary_skill_id": "demo/skill"},
+        )
+
+    assert response.status_code == 422
+    assert engine.calls == []
+
+
+def test_create_session_primary_skill_does_not_default_to_solution(monkeypatch) -> None:
+    engine = _FakeEngine()
+
+    with _client(engine, monkeypatch) as client:
+        response = client.post("/api/sessions", json={"primary_skill_id": "demo/skill"})
+
+    assert response.status_code == 200
+    assert engine.calls == [
+        {
+            "intent": "",
+            "user_id": "user-1",
+            "solution_id": None,
+            "template_id": None,
+            "primary_skill_id": "demo/skill",
+        }
+    ]
+
+
+def test_create_session_maps_unknown_solution_to_4xx(monkeypatch) -> None:
+    engine = _FakeEngine()
+
+    with _client(engine, monkeypatch) as client:
+        response = client.post("/api/sessions", json={"solution_id": "missing"})
+
+    assert response.status_code == 422
+    assert "missing" in response.json()["detail"]

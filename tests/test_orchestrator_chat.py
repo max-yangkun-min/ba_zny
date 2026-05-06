@@ -363,7 +363,7 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
     assert tool_registry.subset_calls == [
         (
             None,
-            {"builtin:ListSessions", "builtin:GetSessionHistory"},
+            {"builtin:ListSessions", "builtin:GetSessionHistory", "skill:SearchSkills"},
         )
     ]
     assert session_manager.index.status_updates == [
@@ -518,7 +518,9 @@ async def test_chat_orchestrator_preserves_template_extra_tools(
 
     await orchestrator.chat(ChatRequest(session_id="session-1", message="hello"))
 
-    assert orchestrator._tool_registry.subset_calls == []
+    assert orchestrator._tool_registry.subset_calls == [
+        (None, {"skill:SearchSkills"})
+    ]
     assert (
         prompt_builder.build_calls[0]["template"].id
         == TemplateId.SKILL_EDITOR

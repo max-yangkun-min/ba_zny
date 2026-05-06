@@ -54,12 +54,14 @@ def test_session_manager_creates_modern_layout_and_history_under_blade(tmp_path:
 def test_engine_create_session_initializes_template_files_inside_user_workspace(tmp_path: Path) -> None:
     engine = _make_engine(tmp_path)
 
-    session_id = engine.create_session("skill editor", template_id=TemplateId.SKILL_EDITOR)
+    session_id = engine.create_session("skill editor", solution_id=TemplateId.SKILL_EDITOR.value)
     user_workspace = engine.session_manager.user_workspace(session_id)
     session_root = engine.session_manager.session_root(session_id)
 
     assert (user_workspace / "skill_data" / "SKILL.md").is_file()
-    assert (user_workspace / ".agent" / "skills" / "builtin__skill_editor_guide" / "SKILL.md").is_file()
+    assert (
+        user_workspace / ".agent" / "skills" / "builtin" / "skill_editor_guide" / "SKILL.md"
+    ).is_file()
     assert not (session_root / "skill_data").exists()
     assert not (session_root / ".agent").exists()
     assert (session_root / ".blade" / "history" / "session.jsonl").is_file()

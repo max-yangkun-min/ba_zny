@@ -37,7 +37,9 @@ from .orchestrator.prompt import DEFAULT_BASE_PROMPT
 from .paths import to_display_cwd
 from .sandbox import SandboxConfig
 from .sessions import TEMPLATES, TemplateId
+from .sessions.templates import DEFAULT_TEMPLATE
 from .sessions.compaction.token_budget import estimate_tokens
+from .solutions import resolve_for_db
 from .skills.registry import copy_skill_common
 
 logger = logging.getLogger(__name__)
@@ -152,6 +154,13 @@ def read_session_skill_sources_manifest(skill_root: Path) -> set[str]:
         for item in entries
         if isinstance(item, str) and item.strip()
     }
+
+
+def _find_session_skill(skill_registry: Any, session_skill_root: Path, skill_id: str) -> Any | None:
+    for meta in skill_registry.get_session_skills(session_skill_root):
+        if skill_id in meta.aliases():
+            return meta
+    return None
 
 
 def prepare_sandbox_skill_mount(
@@ -280,6 +289,7 @@ async def spawn_fork_agent(
     request: Any,
     session_manager: Any,
     skill_registry: Any,
+    solution_registry: Any | None = None,
     prompt_builder: Any,
     llm: LLMClientProtocol,
     event_handler: EventHandler | None,
@@ -304,12 +314,40 @@ async def spawn_fork_agent(
     user_workspace = session_manager.user_workspace(session_id)
     llm_history = session_manager.context_builder(session_id).build_llm_context()
 
+    resolved = resolve_for_db(
+        solution_id=getattr(session_info, "solution_id", None),
+        template_id=getattr(session_info, "template_id", None),
+    )
+    resolved_kind = resolved.kind
+    resolved_id = resolved.id
+    template = None
+    solution = None
+    if resolved_kind == "solution":
+        if solution_registry is None:
+            if resolved_id != TemplateId.DEFAULT.value:
+                return ToolResult(output="solution registry is not available", is_error=True)
+            template = DEFAULT_TEMPLATE
+        else:
+            solution = solution_registry.get(resolved_id)
+    else:
+        template = TEMPLATES[TemplateId(resolved_id)]
+
     skill_layer = None
     if request.skill_id:
-        try:
-            skill_body = skill_registry.get_body(request.skill_id)
-        except Exception:
-            skill_body = ""
+        if resolved_kind == "solution":
+            meta = _find_session_skill(
+                skill_registry,
+                session_manager.skill_root(session_id),
+                request.skill_id,
+            )
+            if meta is None:
+                return ToolResult(output=f"skill '{request.skill_id}' is not available in this solution", is_error=True)
+            skill_body = Path(meta.md_path).read_text(encoding="utf-8")
+        else:
+            try:
+                skill_body = skill_registry.get_body(request.skill_id)
+            except Exception:
+                skill_body = ""
         skill_layer = f"<skill-context>\n{skill_body}\n</skill-context>" if skill_body else None
 
     # Inject memories for child agent via Coordinator
@@ -329,7 +367,10 @@ async def spawn_fork_agent(
             )
 
     prompt = prompt_builder.build_prompt(
-        template=TEMPLATES[TemplateId(str(session_info.template_id))],
+        template=template,
+        solution=solution,
+        session_id=session_id,
+        user_id=session_info.user_id,
         mode=session_manager.mode_manager.get_spec(request.context.mode),
         base_prompt=DEFAULT_BASE_PROMPT,
         tools=request.tool_registry.list_tools(),
@@ -541,7 +582,9 @@ class EngineHelperMixin:
         }
 
     def resync_session_skills(self, session_id: str) -> dict[str, int]:
-        self._get_existing_modern_session(session_id)
+        session = self._get_existing_modern_session(session_id)
+        if getattr(session, "solution_id", None):
+            return {"copied": 0, "removed": 0, "preserved": 0}
         skill_root = self._session_manager.skill_root(session_id)
         skill_root.parent.mkdir(parents=True, exist_ok=True)
 
@@ -610,6 +653,8 @@ class EngineHelperMixin:
             for src_dir, dir_name in copied_dirs:
                 copy_skill_common(src_dir, temp_root, dir_name)
                 dest = temp_root / dir_name
+                if dest.exists():
+                    shutil.rmtree(dest)
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copytree(src_dir, dest)
                 synced_dir_names.append(dir_name)

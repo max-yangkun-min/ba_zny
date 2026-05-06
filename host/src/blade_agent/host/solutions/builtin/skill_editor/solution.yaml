@@ -1,0 +1,8 @@
+id: skill_editor
+name: Skill Editor
+version: 0.1.0
+description: 编辑与发布 skill
+layout_type: skill-editor
+initial_mode: executing
+initial_message: 请开始引导我创建一个 skill。
+imported_skills: []

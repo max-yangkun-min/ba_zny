@@ -18,6 +18,7 @@ from .templates import (
     legacy_entry_type_from_template_id,
     template_prefix_from_legacy,
 )
+from ..solutions import CorruptedSessionError, resolve_for_db
 
 
 def _now() -> datetime:
@@ -46,7 +47,8 @@ class SessionInfo:
     updated_at: datetime
     plan_summary: str | None = None
     user_id: str | None = None
-    template_id: str = TemplateId.DEFAULT
+    solution_id: str | None = None
+    template_id: str | None = None
     shared: bool = False
     legacy: bool = False
     # v2：ship-attack 页面骨架来源。创建 session 时显式写入后不再变更；
@@ -73,7 +75,7 @@ class SessionIndex:
 
     _SELECT_COLUMNS = (
         "id, intent, status, created_at, updated_at, plan_summary, user_id, "
-        "template_id, shared, primary_skill_id, bound_skill_id"
+        "solution_id, template_id, shared, primary_skill_id, bound_skill_id"
     )
 
     def __init__(
@@ -113,6 +115,7 @@ class SessionIndex:
                 updated_at TEXT NOT NULL,
                 plan_summary TEXT,
                 user_id TEXT,
+                solution_id TEXT,
                 template_id TEXT,
                 entry_type TEXT,
                 last_sequence INTEGER NOT NULL DEFAULT 0
@@ -120,6 +123,7 @@ class SessionIndex:
             """
         )
         self._ensure_column("user_id", "TEXT")
+        self._migrate_add_solution_id()
         self._ensure_column("template_id", "TEXT")
         self._ensure_column("entry_type", "TEXT")
         self._ensure_column("shared", "INTEGER NOT NULL DEFAULT 0")
@@ -130,6 +134,9 @@ class SessionIndex:
         self._migrate_entry_type_to_template_id()
         self._backfill_entry_type_from_template_id()
         self._conn.commit()
+
+    def _migrate_add_solution_id(self) -> None:
+        self._ensure_column("solution_id", "TEXT")
 
     def _ensure_column(self, name: str, definition: str) -> None:
         cols = {
@@ -171,7 +178,8 @@ class SessionIndex:
                 (template_id.value, old_value),
             )
         self._conn.execute(
-            "UPDATE sessions SET template_id=? WHERE template_id IS NULL",
+            "UPDATE sessions SET template_id=? "
+            "WHERE template_id IS NULL AND (solution_id IS NULL OR solution_id='')",
             (TemplateId.DEFAULT.value,),
         )
 
@@ -191,19 +199,31 @@ class SessionIndex:
         session_id: str,
         intent: str,
         user_id: str | None = None,
+        solution_id: str | None = None,
         template_id: str | None = None,
         primary_skill_id: str | None = None,
     ) -> SessionInfo:
         now = _now()
         now_str = now.isoformat()
-        resolved_template_id = coerce_template_id(template_id).value
-        legacy_entry_type = legacy_entry_type_from_template_id(resolved_template_id)
+        solution_id = _clean_optional(solution_id)
+        template_id = _clean_optional(template_id)
+        if template_id is not None:
+            template_id = coerce_template_id(template_id).value
+        if solution_id and template_id == TemplateId.DEFAULT.value:
+            template_id = None
+        if solution_id and template_id:
+            raise ValueError("solution_id and template_id are mutually exclusive")
+        if solution_id and primary_skill_id is not None:
+            raise ValueError("solution_id and primary_skill_id are mutually exclusive")
+        if solution_id is None and template_id is None and primary_skill_id is None:
+            solution_id = "default"
+        legacy_entry_type = legacy_entry_type_from_template_id(template_id)
         with self._lock:
             self._conn.execute(
                 "INSERT INTO sessions "
                 "(id, intent, status, created_at, updated_at, user_id, "
-                "template_id, entry_type, primary_skill_id) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "solution_id, template_id, entry_type, primary_skill_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     session_id,
                     intent,
@@ -211,7 +231,8 @@ class SessionIndex:
                     now_str,
                     now_str,
                     user_id,
-                    resolved_template_id,
+                    solution_id,
+                    template_id,
                     legacy_entry_type,
                     primary_skill_id,
                 ),
@@ -224,7 +245,8 @@ class SessionIndex:
             created_at=now,
             updated_at=now,
             user_id=user_id,
-            template_id=resolved_template_id,
+            solution_id=solution_id,
+            template_id=template_id,
             primary_skill_id=primary_skill_id,
         )
 
@@ -322,8 +344,15 @@ class SessionIndex:
             params.append(user_id)
         normalized_prefix = template_prefix_from_legacy(template_id_prefix)
         if normalized_prefix is not None:
-            conditions.append(r"template_id LIKE ? ESCAPE '\'")
-            params.append(f"{_escape_like_prefix(normalized_prefix)}%")
+            escaped_prefix = f"{_escape_like_prefix(normalized_prefix)}%"
+            if normalized_prefix in {TemplateId.DEFAULT.value, TemplateId.SKILL_EDITOR.value}:
+                conditions.append(
+                    r"(template_id LIKE ? ESCAPE '\' OR solution_id=?)"
+                )
+                params.extend((escaped_prefix, normalized_prefix))
+            else:
+                conditions.append(r"template_id LIKE ? ESCAPE '\'")
+                params.append(escaped_prefix)
         where_clause = f" WHERE {' AND '.join(conditions)}" if conditions else ""
         return where_clause, params
 
@@ -511,12 +540,33 @@ class SessionIndex:
             updated,
             summary,
             uid,
+            solution_id,
             template_id,
             shared,
             primary_skill_id,
             bound_skill_id,
         ) = row
         session_id = str(sid)
+        clean_solution_id = _clean_optional(None if solution_id is None else str(solution_id))
+        clean_template_id = _clean_optional(None if template_id is None else str(template_id))
+        if clean_solution_id and clean_template_id == TemplateId.DEFAULT.value:
+            clean_template_id = None
+        if clean_solution_id and clean_template_id:
+            raise CorruptedSessionError(
+                f"session {session_id!r} has both solution_id={clean_solution_id!r} "
+                f"and template_id={clean_template_id!r}"
+            )
+        if clean_template_id is not None:
+            try:
+                clean_template_id = coerce_template_id(clean_template_id).value
+            except ValueError:
+                pass
+        resolved = resolve_for_db(
+            solution_id=clean_solution_id,
+            template_id=clean_template_id,
+        )
+        clean_solution_id = resolved.id if resolved.kind == "solution" else None
+        clean_template_id = resolved.id if resolved.kind == "template" else None
         return SessionInfo(
             id=session_id,
             intent=str(intent),
@@ -525,7 +575,8 @@ class SessionIndex:
             updated_at=datetime.fromisoformat(str(updated).replace("Z", "+00:00")),
             plan_summary=None if summary is None else str(summary),
             user_id=None if uid is None else str(uid),
-            template_id=coerce_template_id(template_id).value,
+            solution_id=clean_solution_id,
+            template_id=clean_template_id,
             shared=bool(shared) if shared is not None else False,
             legacy=self._legacy_checker(session_id) if self._legacy_checker is not None else False,
             primary_skill_id=None if primary_skill_id is None else str(primary_skill_id),
@@ -547,3 +598,10 @@ class SessionIndex:
             ),
             revoked=bool(revoked),
         )
+
+
+def _clean_optional(value: str | None) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None

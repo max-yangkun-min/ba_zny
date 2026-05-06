@@ -1529,7 +1529,9 @@ export function ChatInput({
   const currentSession = useSessionStore((state) =>
     activeSessionId ? state.sessions.find((s) => s.id === activeSessionId) : undefined,
   )
-  const isSkillEditor = currentSession?.template_id === "skill_editor"
+  const isSkillEditor =
+    currentSession?.solution_id === "skill_editor" ||
+    currentSession?.template_id === "skill_editor"
   const imageAttachments = composerAttachments.filter(isImageAttachment)
   const fileAttachments = composerAttachments.filter(
     (attachment): attachment is FileComposerAttachment => !isImageAttachment(attachment),

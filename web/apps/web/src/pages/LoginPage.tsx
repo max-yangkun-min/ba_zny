@@ -55,8 +55,8 @@ function getRequestedNextTarget(backendUrl: string) {
 
   const currentUrl = new URL(window.location.href)
   const relativeTarget = `${currentUrl.pathname}${currentUrl.search}${currentUrl.hash}`
-  if (relativeTarget === "/") {
-    return null
+  if (relativeTarget === "/" || currentUrl.pathname === "/login") {
+    return window.location.origin
   }
   return currentUrl.toString()
 }

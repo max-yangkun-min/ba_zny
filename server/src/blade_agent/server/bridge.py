@@ -74,12 +74,16 @@ class SocketBridge(EventHandler):
         projection_builder: ProjectionBuilder | None = None,
         viewer_projection_builder: ProjectionBuilder | None = None,
         is_session_shared: Callable[[str], bool] | None = None,
+        solution_id: str | None = None,
+        template_id: str | None = None,
     ) -> None:
         self.sio = sio
         self.session_id = session_id
         self._projection_builder = projection_builder or ProjectionBuilder()
         self._viewer_projection_builder = viewer_projection_builder or ProjectionBuilder()
         self._is_session_shared = is_session_shared or (lambda _session_id: False)
+        self._solution_id = solution_id
+        self._template_id = template_id
 
     def on_event(self, event: Event) -> None:
         if event.type in _FORWARDED_CONTROL_EVENTS:
@@ -149,6 +153,8 @@ class SocketBridge(EventHandler):
 
         payload = projection.model_dump(mode="json")
         payload["session_id"] = event.session_id or self.session_id
+        payload["solution_id"] = self._solution_id
+        payload["template_id"] = self._template_id
         if as_patch:
             asyncio.create_task(
                 self.sio.emit(

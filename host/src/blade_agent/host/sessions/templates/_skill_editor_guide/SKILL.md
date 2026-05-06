@@ -1,5 +1,5 @@
 ---
-name: builtin__skill_editor_guide
+name: builtin/skill_editor_guide
 description: "SKILL.md 格式规范与编写指南"
 ---
 
@@ -26,12 +26,13 @@ flowchart TD
 ```yaml
 ---
 name: 技能名称
-description: "一句话描述技能的用途"
+description: >-
+  一句话描述技能的用途。
 ---
 ```
 
 - `name`：技能的唯一标识名称，不能为空
-- `description`：简洁描述技能用途，不能为空
+- `description`：简洁描述技能用途，不能为空；如果包含引号、冒号、换行或复杂中文标点，必须使用 `>-` block scalar 写法
 
 ### ## 何时使用（必选）
 
