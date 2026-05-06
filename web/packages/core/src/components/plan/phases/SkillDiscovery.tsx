@@ -24,11 +24,14 @@ function planSkillDisplayName(skill: { skillId: string; displayName?: string }) 
 
 export function SkillDiscovery({
   intent,
-  searchResults,
-  selectedSkills,
-  allSkillNames,
+  searchResults: rawSearchResults,
+  selectedSkills: rawSelectedSkills,
+  allSkillNames: rawAllSkillNames,
   active,
 }: Props) {
+  const searchResults = Array.isArray(rawSearchResults) ? rawSearchResults : []
+  const selectedSkills = Array.isArray(rawSelectedSkills) ? rawSelectedSkills : []
+  const allSkillNames = Array.isArray(rawAllSkillNames) ? rawAllSkillNames : []
   const searchNames = useMemo(() => new Set(searchResults.map((s) => s.skillId)), [searchResults])
   const selectedNames = useMemo(
     () => new Set(selectedSkills.map((s) => s.skillId)),

@@ -84,10 +84,11 @@ export function parsePlanTree(content: string): { root: PlanNode; notes: string[
 
 export function applyPlanStatusesById(root: PlanNode, statuses: PlanStatusMap): PlanNode {
   const nextStatus = statuses[root.id] ?? root.status
+  const children = Array.isArray(root.children) ? root.children : []
   return {
     ...root,
     status: nextStatus,
-    children: root.children.map((child) => applyPlanStatusesById(child, statuses)),
+    children: children.map((child) => applyPlanStatusesById(child, statuses)),
   }
 }
 

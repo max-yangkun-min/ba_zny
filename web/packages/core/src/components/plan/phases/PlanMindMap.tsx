@@ -29,9 +29,10 @@ function MindMapSubtree({
   onToggle: (id: string) => void
   isRoot?: boolean
 }) {
-  const hasChildren = node.children.length > 0
+  const children = node.children ?? []
+  const hasChildren = children.length > 0
   const isExpanded = expandedIds.has(node.id)
-  const visibleChildren = hasChildren && isExpanded ? node.children : []
+  const visibleChildren = hasChildren && isExpanded ? children : []
 
   return (
     <div className="flex items-center">
@@ -76,7 +77,7 @@ function MindMapSubtree({
           )}
           {hasChildren && !isExpanded && (
             <span className="ml-0.5 rounded-full bg-[hsl(var(--muted))] px-1.5 py-px text-[10px] text-[hsl(var(--muted-foreground))]">
-              +{node.children.length}
+              +{children.length}
             </span>
           )}
         </span>

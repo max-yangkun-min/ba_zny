@@ -30,11 +30,12 @@ function isPlanningExit(message: ChatMessage): boolean {
 }
 
 export function extractLatestPlanMessages(messages: ChatMessage[]): ChatMessage[] {
+  const safeMessages = Array.isArray(messages) ? messages : []
   let enterIndex = -1
   let exitIndex = -1
 
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const message = messages[i]
+  for (let i = safeMessages.length - 1; i >= 0; i -= 1) {
+    const message = safeMessages[i]
     if (isPlanningExit(message) && exitIndex === -1) {
       exitIndex = i
       continue
@@ -49,7 +50,7 @@ export function extractLatestPlanMessages(messages: ChatMessage[]): ChatMessage[
     return []
   }
 
-  return messages
+  return safeMessages
     .slice(enterIndex + 1)
     .filter((message, offset) => {
       const absoluteIndex = enterIndex + 1 + offset

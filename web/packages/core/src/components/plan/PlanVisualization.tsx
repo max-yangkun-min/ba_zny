@@ -32,12 +32,14 @@ function getLatestPhaseIndex(data: PlanData): number {
 }
 
 export function PlanVisualization({
-  messages,
-  allSkillNames = [],
+  messages: rawMessages,
+  allSkillNames: rawAllSkillNames = [],
   onAnswer,
   sessionStatus,
   isStreaming = false,
 }: Props) {
+  const messages = Array.isArray(rawMessages) ? rawMessages : []
+  const allSkillNames = Array.isArray(rawAllSkillNames) ? rawAllSkillNames : []
   const data = useMemo(() => parsePlanMessages(messages), [messages])
   const latestIdx = getLatestPhaseIndex(data)
   const isWaitingForInput = sessionStatus === "waiting_for_input"

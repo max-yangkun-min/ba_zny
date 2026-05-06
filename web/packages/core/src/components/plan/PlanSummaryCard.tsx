@@ -201,11 +201,13 @@ function countPlanSteps(plan: ReturnType<typeof parsePlanMessages>["plan"]): num
   if (!plan) return 0
 
   const countNode = (node: (typeof plan.root)["children"][number] | typeof plan.root): number => {
-    return 1 + node.children.reduce((total, child) => total + countNode(child), 0)
+    const children = Array.isArray(node.children) ? node.children : []
+    return 1 + children.reduce((total, child) => total + countNode(child), 0)
   }
 
   if (plan.root.id === "plan-root") {
-    return plan.root.children.reduce((total, child) => total + countNode(child), 0)
+    const children = Array.isArray(plan.root.children) ? plan.root.children : []
+    return children.reduce((total, child) => total + countNode(child), 0)
   }
 
   return countNode(plan.root)

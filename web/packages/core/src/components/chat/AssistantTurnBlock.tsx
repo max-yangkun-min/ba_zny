@@ -72,7 +72,7 @@ function hasRenderableMessageContent(message: ChatMessage, isStreaming: boolean)
 export function AssistantTurnBlock({
   turnKey,
   sessionId,
-  messages,
+  messages: rawMessages,
   isStreaming = false,
   isLastTurn = false,
   askAnswers,
@@ -81,6 +81,7 @@ export function AssistantTurnBlock({
   level = 1,
   forceExpanded = false,
 }: Props) {
+  const messages = Array.isArray(rawMessages) ? rawMessages : []
   const allToolCalls = messages.flatMap((message) => message.tool_calls ?? [])
   const hasErrorTool = allToolCalls.some(
     (toolCall) => toolCall.status === "error" || toolCall.status === "cancelled",
@@ -136,7 +137,7 @@ export function AssistantTurnBlock({
       ? formatToolCallCount(countSuccessfulToolCalls(summaryDisplayToolCalls))
       : "未调用工具"
 
-  const memoryRefs = messages[0]?.memory_refs
+  const memoryRefs = Array.isArray(messages[0]?.memory_refs) ? messages[0].memory_refs : []
 
   useEffect(() => {
     if (isStreaming || hasStoredPreference || storedExpanded === initialExpanded) {
@@ -169,7 +170,7 @@ export function AssistantTurnBlock({
 
   return (
     <div className={cn("flex flex-col gap-3", level === 2 && "gap-2.5")}>
-      {memoryRefs && memoryRefs.length > 0 && (
+      {memoryRefs.length > 0 && (
         <MemoryRefsHint refs={memoryRefs} />
       )}
       {hasInterruptedState && (
@@ -439,7 +440,8 @@ function DetailToggleButton({
   )
 }
 
-function MemoryRefsHint({ refs }: { refs: MemoryRefInfo[] }) {
+function MemoryRefsHint({ refs: rawRefs }: { refs: MemoryRefInfo[] }) {
+  const refs = Array.isArray(rawRefs) ? rawRefs : []
   const [expanded, setExpanded] = useState(false)
   const hasSkill = refs.some((r) => r.skill_name)
   const label = hasSkill ? "参考了该技能的历史经验" : "参考了历史经验"

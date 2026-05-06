@@ -16,6 +16,7 @@ import { extractLatestPlanMessages } from "../plan/extract-plan-messages"
 import type { AskUserAnswerData } from "./AskUserQuestionBlock"
 import { AssistantTurnBlock } from "./AssistantTurnBlock"
 import { CompactionCard } from "./CompactionCard"
+import { RenderErrorBoundary } from "./RenderErrorBoundary"
 import { StickyStatusBar } from "./StickyStatusBar"
 import { TurnNavRail, type TurnNavItem } from "./TurnNavRail"
 import {
@@ -97,6 +98,42 @@ function getMessageMeasureSignature(message: ChatMessage) {
   ].join(":")
 }
 
+function getMessagesMeasureSignature(messages: ChatMessage[]) {
+  return messages.map((message) => getMessageMeasureSignature(message)).join("|")
+}
+
+function safeJson(value: unknown) {
+  try {
+    return JSON.stringify(value)
+  } catch {
+    return String(value)
+  }
+}
+
+function hashString(value: string) {
+  let hash = 0
+  for (let index = 0; index < value.length; index += 1) {
+    hash = (hash * 31 + value.charCodeAt(index)) | 0
+  }
+  return hash.toString(36)
+}
+
+function getMessageRenderSignature(message: ChatMessage) {
+  return [
+    message.entry_id ?? message.timestamp ?? message.role,
+    message.status ?? "",
+    hashString(safeJson(message.content)),
+    hashString(message.reasoning ?? ""),
+    hashString(safeJson(message.tool_calls ?? [])),
+    hashString(safeJson(message.blocks ?? [])),
+    hashString(safeJson(message.memory_refs ?? [])),
+  ].join(":")
+}
+
+function getMessagesRenderSignature(messages: ChatMessage[]) {
+  return messages.map((message) => getMessageRenderSignature(message)).join("|")
+}
+
 function findScrollContainer(start: HTMLElement | null) {
   let current = start
   while (current) {
@@ -119,11 +156,12 @@ interface Props {
 
 export function MessageList({
   sessionId,
-  messages,
+  messages: rawMessages,
   onAnswer,
   sessionStatus,
   onConfirmPlan,
 }: Props) {
+  const messages = Array.isArray(rawMessages) ? rawMessages : []
   const agentLoops = useChatStore((state) => state.agentLoops[sessionId])
   const askAnswers = useChatStore((state) => state.askAnswers[sessionId])
   const agentLoopNameSet = useMemo(() => new Set(Object.keys(agentLoops ?? {})), [agentLoops])
@@ -251,7 +289,7 @@ export function MessageList({
   const [activeTurnId, setActiveTurnId] = useState<string | null>(lastTurnId)
 
   const layoutSignature = useMemo(
-    () => messages.map((m) => getMessageMeasureSignature(m)).join("|"),
+    () => getMessagesMeasureSignature(messages),
     [messages],
   )
 
@@ -334,6 +372,7 @@ export function MessageList({
             askAnswers={askAnswers}
             hasInterruptedTurn={hasInterruptedTurn}
             lastTurnId={lastTurnId}
+            layoutSignature={layoutSignature}
             messages={messages}
             onAnswer={onAnswer}
             onConfirmPlan={onConfirmPlan}
@@ -353,6 +392,7 @@ function MessageListContent({
   askAnswers,
   hasInterruptedTurn,
   lastTurnId,
+  layoutSignature,
   messages,
   onAnswer,
   onConfirmPlan,
@@ -364,6 +404,7 @@ function MessageListContent({
   askAnswers?: Record<string, AskUserAnswerData>
   hasInterruptedTurn: boolean
   lastTurnId: string | null
+  layoutSignature: string
   messages: ChatMessage[]
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
   onConfirmPlan?: (action: "execute" | "revise", text?: string) => void
@@ -439,22 +480,34 @@ function MessageListContent({
                   data-turn-id={block.anchorId}
                   className="msg-animate flex scroll-mt-6 flex-col gap-4"
                 >
-                  <AssistantTurnBlock
-                    turnKey={block.key}
-                    sessionId={sessionId}
-                    messages={block.messages}
-                    isStreaming={block.isStreaming}
-                    isLastTurn={block.anchorId === lastTurnId}
-                    askAnswers={askAnswers}
-                    onAnswer={onAnswer}
-                    sessionStatus={sessionStatus}
-                  />
-                  {showPlanCard ? (
-                    <PlanSummaryCard
-                      messages={extractLatestPlanMessages(messages)}
+                  <RenderErrorBoundary
+                    label="助手消息"
+                    details={block.key}
+                    resetKey={getMessagesRenderSignature(block.messages)}
+                  >
+                    <AssistantTurnBlock
+                      turnKey={block.key}
+                      sessionId={sessionId}
+                      messages={block.messages}
+                      isStreaming={block.isStreaming}
+                      isLastTurn={block.anchorId === lastTurnId}
+                      askAnswers={askAnswers}
+                      onAnswer={onAnswer}
                       sessionStatus={sessionStatus}
-                      onConfirmPlan={onConfirmPlan}
                     />
+                  </RenderErrorBoundary>
+                  {showPlanCard ? (
+                    <RenderErrorBoundary
+                      label="规划摘要"
+                      details={block.key}
+                      resetKey={`${sessionStatus ?? ""}:${layoutSignature}`}
+                    >
+                      <PlanSummaryCard
+                        messages={extractLatestPlanMessages(messages)}
+                        sessionStatus={sessionStatus}
+                        onConfirmPlan={onConfirmPlan}
+                      />
+                    </RenderErrorBoundary>
                   ) : null}
                 </div>
               )

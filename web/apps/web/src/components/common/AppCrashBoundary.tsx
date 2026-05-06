@@ -23,6 +23,11 @@ function buildErrorSummary(error: Error, componentStack: string) {
   return details.join("\n\n")
 }
 
+function getCrashComponentName(componentStack: string): string | null {
+  const match = componentStack.match(/\n\s+at\s+([^\s(]+)/)
+  return match?.[1] ?? null
+}
+
 export class AppCrashBoundary extends Component<
   AppCrashBoundaryProps,
   AppCrashBoundaryState
@@ -83,6 +88,7 @@ export class AppCrashBoundary extends Component<
   render() {
     const { children } = this.props
     const { componentStack, copied, error } = this.state
+    const componentName = getCrashComponentName(componentStack)
 
     if (!error) {
       return children
@@ -107,6 +113,9 @@ export class AppCrashBoundary extends Component<
                 <p className="max-w-xl text-sm leading-6 text-[hsl(var(--muted-foreground))]">
                   {error.message || "发生了未预期的渲染错误，请刷新页面后重试。"}
                 </p>
+                {componentName ? (
+                  <p className="text-xs text-amber-300/75">出错组件：{componentName}</p>
+                ) : null}
               </div>
 
               <div className="flex flex-wrap items-center gap-3">

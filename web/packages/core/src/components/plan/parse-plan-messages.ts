@@ -73,9 +73,10 @@ function isPlanningBoundaryMessage(message: ChatMessage): boolean {
  * - Write tool call to PLAN.yaml with plan YAML (Phase 3)
  */
 export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
+  const messages = Array.isArray(allMessages) ? allMessages : []
   // Extract intent from the first search_skills query
   let intent = ""
-  for (const msg of allMessages) {
+  for (const msg of messages) {
     if (!msg.tool_calls) continue
     const searchTc = msg.tool_calls.find(
       (tc) => tc.name === "search_skills" || tc.name === "SearchSkills",
@@ -88,7 +89,7 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
     }
   }
 
-  const plannerMsgs = allMessages.filter(
+  const plannerMsgs = messages.filter(
     (message) => !isPlanningBoundaryMessage(message),
   )
   const searchResults: SkillInfo[] = []

@@ -17,7 +17,7 @@ type ViewMode = "mindmap" | "tree"
 function collectIdsToDepth(node: PlanNode, maxDepth: number, out: Set<string>) {
   if (node.depth > maxDepth) return
   out.add(node.id)
-  for (const child of node.children) collectIdsToDepth(child, maxDepth, out)
+  for (const child of node.children ?? []) collectIdsToDepth(child, maxDepth, out)
 }
 
 interface Props {
@@ -28,12 +28,13 @@ interface Props {
 
 /** Recursively fingerprint the full tree so key changes on any structural/label change. */
 function treeFinger(node: PlanNode): string {
-  if (node.children.length === 0) return node.label
-  return `${node.label}[${node.children.map(treeFinger).join(",")}]`
+  const children = node.children ?? []
+  if (children.length === 0) return node.label
+  return `${node.label}[${children.map(treeFinger).join(",")}]`
 }
 
 export function PlanTree({ root, notes, active }: Props) {
-  return <PlanTreeContent key={treeFinger(root)} root={root} notes={notes} active={active} />
+  return <PlanTreeContent key={treeFinger(root)} root={root} notes={notes ?? []} active={active} />
 }
 
 function PlanTreeContent({ root, notes, active }: Props) {
@@ -115,7 +116,8 @@ function PlanTreeContent({ root, notes, active }: Props) {
 }
 
 function TreeNode({ node }: { node: PlanNode }) {
-  const hasChildren = node.children.length > 0
+  const children = node.children ?? []
+  const hasChildren = children.length > 0
 
   return (
     <div>
@@ -157,7 +159,7 @@ function TreeNode({ node }: { node: PlanNode }) {
             className="absolute bottom-1 top-0 w-px bg-[hsl(var(--border)/0.4)]"
             style={{ left: `${node.depth * 24 + 18}px` }}
           />
-          {node.children.map((child) => (
+          {children.map((child) => (
             <TreeNode key={child.id} node={child} />
           ))}
         </div>

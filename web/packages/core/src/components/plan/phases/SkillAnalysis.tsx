@@ -20,7 +20,8 @@ function extractSteps(content: string): string[] {
     .slice(0, 5)
 }
 
-export function SkillAnalysis({ skills, active }: Props) {
+export function SkillAnalysis({ skills: rawSkills, active }: Props) {
+  const skills = Array.isArray(rawSkills) ? rawSkills : []
   return (
     <div
       className={cn(
