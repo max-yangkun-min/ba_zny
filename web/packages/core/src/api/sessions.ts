@@ -306,20 +306,24 @@ export async function listDir(sessionId: string, dirPath: string): Promise<FileE
   return apiFetch(`/api/sessions/${sessionId}/ls/${encodeURIComponent(dirPath)}`)
 }
 
+export type UploadFileEntry = File | { file: File; name: string }
+
 export async function uploadFiles(
   sessionId: string,
   dirPath: string,
-  files: FileList | File[],
+  files: FileList | File[] | UploadFileEntry[],
 ): Promise<{ uploaded: string[]; failed: string[] }> {
   const formData = new FormData()
-  const nextFiles = Array.from(files)
-  for (const file of nextFiles) {
-    formData.append("files", file)
+  const entries = Array.from(files).map((f) =>
+    f instanceof File ? { file: f, name: f.name } : (f as { file: File; name: string }),
+  )
+  for (const entry of entries) {
+    formData.append("files", entry.file, entry.name)
   }
-  if (nextFiles.some((file) => Boolean(file.webkitRelativePath))) {
+  if (entries.some((e) => Boolean(e.file.webkitRelativePath))) {
     formData.append(
       "paths",
-      JSON.stringify(nextFiles.map((file) => file.webkitRelativePath || file.name)),
+      JSON.stringify(entries.map((e) => e.file.webkitRelativePath || e.name)),
     )
   }
 

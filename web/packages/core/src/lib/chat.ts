@@ -62,7 +62,8 @@ export function buildMessageContent(
   for (const attachment of attachments) {
     let fileText: string
     if (attachment.uploadedPath) {
-      fileText = `[附件: ${attachment.name}] 已上传到工作区路径: ${attachment.uploadedPath}`
+      const displayName = attachment.uploadedPath.split("/").pop() || attachment.name
+      fileText = `[附件: ${displayName}] 已上传到工作区路径: ${attachment.uploadedPath}`
     } else if (attachment.textContent) {
       const MAX_TEXT_CHARS = 100_000
       const content =
