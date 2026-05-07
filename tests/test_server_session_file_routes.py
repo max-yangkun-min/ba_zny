@@ -311,3 +311,20 @@ def test_rename_validates_name_and_conflicts(tmp_path: Path) -> None:
     )
     assert conflict_response.status_code == 409
     assert conflict_response.json()["detail"] == "Target already exists"
+
+
+def test_read_file_serves_presentation_as_binary_download(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    session_id, sandbox = _create_session()
+    source = sandbox / "slides.pptx"
+    source.write_bytes(b"fake-pptx")
+    response = client.get(
+        f"/api/sessions/{session_id}/files/slides.pptx",
+        headers=_auth(),
+    )
+
+    assert response.status_code == 200
+    assert response.content == b"fake-pptx"
+    assert response.headers["content-type"].startswith(
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    )

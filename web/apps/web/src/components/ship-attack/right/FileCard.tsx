@@ -1,4 +1,11 @@
-import { MarkdownContent, apiFetchText, getAuthedUrl, getBaseUrl, useAuthStore, useUiStore } from "@agent/core"
+import {
+  MarkdownContent,
+  apiFetchText,
+  getBaseUrl,
+  resolveSessionFilePreviewTarget,
+  useAuthStore,
+  useUiStore,
+} from "@agent/core"
 import { useQueries, useQuery } from "@tanstack/react-query"
 import {
   ChevronDown,
@@ -216,8 +223,6 @@ function CardWrapper({
 const IMG_EXTS = new Set(["png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "bmp"])
 const MD_EXTS = new Set(["md", "markdown"])
 const JSON_EXTS = new Set(["json", "jsonl"])
-const PDF_EXTS = new Set(["pdf"])
-const HTML_EXTS = new Set(["html", "htm"])
 
 function getExt(fileName: string): string {
   return fileName.split(".").pop()?.toLowerCase() ?? ""
@@ -439,21 +444,13 @@ function GenericFileCard({
   const pushArtifact = useUiStore((s) => s.pushArtifact)
 
   const handleClick = async () => {
-    const ext = getExt(file.fileName)
-    const fileUrl = getAuthedUrl(`/api/sessions/${sessionId}/files/${encodeURIComponent(file.path)}`)
-
-    if (PDF_EXTS.has(ext)) {
-      pushArtifact({ type: "pdf", content: fileUrl, title: file.fileName, key: file.path })
-      return
-    }
-
     try {
-      const content = await apiFetchText(
-        `/api/sessions/${sessionId}/files/${encodeURIComponent(file.path)}`,
+      const target = await resolveSessionFilePreviewTarget(
+        sessionId,
+        file.path,
+        file.fileName,
       )
-      let type: "file" | "markdown" | "html" = "file"
-      if (HTML_EXTS.has(ext)) type = "html"
-      pushArtifact({ type, content, title: file.fileName, key: file.path })
+      pushArtifact(target)
     } catch {
       /* file may not exist */
     }

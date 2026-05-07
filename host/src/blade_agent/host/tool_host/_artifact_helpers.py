@@ -11,7 +11,8 @@ from PIL import Image
 _MARKDOWN_EXTENSIONS = frozenset({".md", ".markdown"})
 _EXCEL_EXTENSIONS = frozenset({".xlsx", ".xls", ".xlsm", ".xlsb"})
 _DOC_EXTENSIONS = frozenset({".docx", ".doc"})
-_BINARY_ARTIFACT_EXTENSIONS = _EXCEL_EXTENSIONS | _DOC_EXTENSIONS | frozenset({".pdf"})
+_PRESENTATION_EXTENSIONS = frozenset({".pptx", ".ppt"})
+_BINARY_ARTIFACT_EXTENSIONS = _EXCEL_EXTENSIONS | _DOC_EXTENSIONS | _PRESENTATION_EXTENSIONS | frozenset({".pdf"})
 _IMAGE_MAX_DIMENSION = 1280
 _PDF_IMAGE_PREVIEW_MAX_PAGES = 6
 
@@ -60,6 +61,10 @@ def infer_content_type(file_path: Path) -> str:
         return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     if ext in _EXCEL_EXTENSIONS:
         return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    if ext == ".pptx":
+        return "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    if ext == ".ppt":
+        return "application/vnd.ms-powerpoint"
     if ext in {".html", ".htm"}:
         return "text/html"
     return "file"
@@ -77,6 +82,8 @@ def is_binary_artifact(file_path: Path, content_type: str) -> bool:
         "application/vnd.ms-excel",
         "application/vnd.ms-excel.sheet.macroenabled.12",
         "application/vnd.ms-excel.sheet.binary.macroenabled.12",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "application/vnd.ms-powerpoint",
     }:
         return True
     return file_path.suffix.lower() in _BINARY_ARTIFACT_EXTENSIONS

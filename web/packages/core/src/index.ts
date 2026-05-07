@@ -66,6 +66,10 @@ export {
   type AnalyticsEventName,
 } from "./lib/analytics"
 export {
+  buildSessionBinaryPreviewTarget,
+  resolveSessionFilePreviewTarget,
+} from "./lib/session-file-preview"
+export {
   buildMessageContent,
   getTextContent,
   groupMessagesByLoop,

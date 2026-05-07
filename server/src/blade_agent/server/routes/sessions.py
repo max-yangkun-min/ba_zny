@@ -56,6 +56,11 @@ EXCEL_MIME_TYPES = {
     "application/vnd.ms-excel.sheet.macroEnabled.12",
     "application/vnd.ms-excel.sheet.binary.macroEnabled.12",
 }
+PRESENTATION_EXTENSIONS = {".ppt", ".pptx"}
+PRESENTATION_MIME_TYPES = {
+    "application/vnd.ms-powerpoint",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+}
 MAX_DOWNLOAD_DIR_FILES = 10_000
 MAX_DOWNLOAD_DIR_SIZE = 512 * 1024 * 1024
 DIRECTORY_OPEN_FLAGS = os.O_RDONLY
@@ -1235,7 +1240,7 @@ def read_file(
     resolved = _resolve_sandbox_path(sandbox, file_path)
     if not resolved.exists() or resolved.is_dir():
         raise HTTPException(404, "File not found")
-    # Serve binary files (images, PDF, Excel) as FileResponse
+    # Serve binary files (images, PDF, Excel, PPT) as FileResponse
     mime, _ = mimetypes.guess_type(str(resolved))
     ext = resolved.suffix.lower()
     if (
@@ -1244,14 +1249,17 @@ def read_file(
             mime.startswith("image/")
             or mime == "application/pdf"
             or mime in EXCEL_MIME_TYPES
+            or mime in PRESENTATION_MIME_TYPES
         )
-    ) or ext in EXCEL_EXTENSIONS:
+    ) or ext in EXCEL_EXTENSIONS or ext in PRESENTATION_EXTENSIONS:
         if not mime:
             fallback_mime = {
                 ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 ".xls": "application/vnd.ms-excel",
                 ".xlsm": "application/vnd.ms-excel.sheet.macroEnabled.12",
                 ".xlsb": "application/vnd.ms-excel.sheet.binary.macroEnabled.12",
+                ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                ".ppt": "application/vnd.ms-powerpoint",
             }.get(ext, "application/octet-stream")
             return FileResponse(resolved, media_type=fallback_mime)
         return FileResponse(resolved, media_type=mime)
@@ -1260,8 +1268,6 @@ def read_file(
     except (UnicodeDecodeError, ValueError):
         return FileResponse(resolved, media_type=mime or "application/octet-stream")
     return PlainTextResponse(content)
-
-
 @router.put("/{session_id}/files/{file_path:path}")
 def write_file(
     session_id: str,

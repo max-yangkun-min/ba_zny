@@ -245,6 +245,14 @@ function resolveArtifactType(contentType: string): PreviewTarget["type"] {
   ) {
     return "excel"
   }
+  if (
+    normalized === "ppt" ||
+    normalized === "pptx" ||
+    normalized === "application/vnd.openxmlformats-officedocument.presentationml.presentation" ||
+    normalized === "application/vnd.ms-powerpoint"
+  ) {
+    return "ppt"
+  }
   if (normalized === "csv" || normalized === "text/csv") {
     return "csv"
   }
@@ -541,9 +549,13 @@ class AgentSocket {
 
     const handleArtifact = (sessionId: string, data: ArtifactEvent) => {
       const type = resolveArtifactType(data.content_type)
+      const filePath = `/api/sessions/${sessionId}/files/${encodeURIComponent(data.file_path)}`
+      const fileUrl = getAuthedUrl(filePath)
       const content =
-        type === "image" || type === "pdf" || type === "docx" || type === "excel"
-          ? getAuthedUrl(`/api/sessions/${sessionId}/files/${encodeURIComponent(data.file_path)}`)
+        type === "ppt"
+          ? filePath
+          : type === "image" || type === "pdf" || type === "docx" || type === "excel"
+          ? fileUrl
           : data.content
 
       if (data.session_id != null && data.session_id === this.subscribedSession) {
@@ -552,8 +564,10 @@ class AgentSocket {
       useUiStore.getState().pushArtifact({
         type,
         content,
+        sourceUrl: type === "ppt" ? fileUrl : undefined,
         title: data.title,
         key: data.file_path,
+        revision: Date.now(),
       })
     }
 

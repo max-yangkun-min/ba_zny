@@ -1,6 +1,6 @@
 import { Check, ChevronRight, Loader2, MessageSquareMore, PanelRightOpen, X } from "lucide-react"
 import { useMemo, useState } from "react"
-import { apiFetchText, getAuthedUrl } from "../../api/client"
+import { resolveSessionFilePreviewTarget } from "../../lib/session-file-preview"
 import { isUiMeta } from "../../lib/ui-meta"
 import { cn } from "../../lib/utils"
 import type { ToolCallInfo } from "../../schemas/message"
@@ -32,33 +32,13 @@ function FilePathLink({ filePath, sessionId }: { filePath: string; sessionId?: s
 
   const handleClick = async () => {
     if (!resolvedSessionId) return
-    const ext = fileName.split(".").pop()?.toLowerCase() ?? ""
-    const imgExts = ["png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "bmp"]
-    const fileUrl = getAuthedUrl(`/api/sessions/${resolvedSessionId}/files/${encodeURIComponent(filePath)}`)
-
-    // Image: open directly with API URL
-    if (imgExts.includes(ext)) {
-      pushArtifact({ type: "image", content: fileUrl, title: fileName, key: filePath })
-      return
-    }
-    // PDF: open in iframe with API URL
-    if (ext === "pdf") {
-      pushArtifact({ type: "pdf", content: fileUrl, title: fileName, key: filePath })
-      return
-    }
-    // Text files: fetch content
     try {
-      const content = await apiFetchText(
-        `/api/sessions/${resolvedSessionId}/files/${encodeURIComponent(filePath)}`,
+      const target = await resolveSessionFilePreviewTarget(
+        resolvedSessionId,
+        filePath,
+        fileName,
       )
-      const mdExts = ["md", "markdown"]
-      const htmlExts = ["html", "htm"]
-
-      let type: "file" | "markdown" | "html" = "file"
-      if (mdExts.includes(ext)) type = "markdown"
-      else if (htmlExts.includes(ext)) type = "html"
-
-      pushArtifact({ type, content, title: fileName, key: filePath })
+      pushArtifact(target)
     } catch {
       // Silently fail -- file may not exist in sandbox
     }

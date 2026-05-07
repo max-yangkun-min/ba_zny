@@ -3,12 +3,14 @@ import { useQuery } from "@tanstack/react-query"
 import { Download, ExternalLink, X } from "lucide-react"
 import { useEffect } from "react"
 import { createPortal } from "react-dom"
+import { PptPreview } from "../../preview/PptPreview"
 import { getDisplayName } from "../right/FileCard"
 
 const MD_EXTS = new Set(["md", "markdown"])
 const JSON_EXTS = new Set(["json", "jsonl"])
 const IMG_EXTS = new Set(["png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "bmp"])
 const BINARY_EXTS = new Set(["pdf", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "zip", "tar", "gz"])
+const PPT_EXTS = new Set(["pptx", "ppt"])
 
 function getExt(fileName: string): string {
   return fileName.split(".").pop()?.toLowerCase() ?? ""
@@ -23,13 +25,14 @@ interface FilePreviewDialogProps {
 export function FilePreviewDialog({ file, sessionId, onClose }: FilePreviewDialogProps) {
   const ext = getExt(file.fileName)
   const isImage = IMG_EXTS.has(ext)
-  const isBinary = BINARY_EXTS.has(ext) || isImage
-  const fileUrl = getAuthedUrl(
-    `/api/sessions/${sessionId}/files/${encodeURIComponent(file.path)}`,
-  )
+  const isPpt = PPT_EXTS.has(ext)
+  const isBinary = (BINARY_EXTS.has(ext) || isImage) && !isPpt
+  const previewFileUrl = `/api/sessions/${sessionId}/files/${encodeURIComponent(file.path)}`
+  const downloadFileUrl = getAuthedUrl(previewFileUrl)
+  const shouldFetchText = !isBinary && !isPpt
 
   const handleDownload = async () => {
-    const res = await fetch(fileUrl, { credentials: "include" })
+    const res = await fetch(downloadFileUrl, { credentials: "include" })
     const blob = await res.blob()
     const blobUrl = URL.createObjectURL(blob)
     const a = document.createElement("a")
@@ -40,7 +43,7 @@ export function FilePreviewDialog({ file, sessionId, onClose }: FilePreviewDialo
   }
 
   const handleOpenInNewTab = () => {
-    window.open(fileUrl, "_blank")
+    window.open(downloadFileUrl, "_blank")
   }
 
   // Only fetch text content for text-based files
@@ -48,7 +51,7 @@ export function FilePreviewDialog({ file, sessionId, onClose }: FilePreviewDialo
     queryKey: ["session-file", sessionId, file.path],
     queryFn: ({ signal }) =>
       apiFetchText(`/api/sessions/${sessionId}/files/${encodeURIComponent(file.path)}`, { signal }),
-    enabled: !isBinary,
+    enabled: shouldFetchText,
   })
 
   useEffect(() => {
@@ -69,7 +72,20 @@ export function FilePreviewDialog({ file, sessionId, onClose }: FilePreviewDialo
 
   const renderContent = () => {
     if (isImage) {
-      return <img src={fileUrl} alt={file.fileName} className="max-w-full rounded-lg object-contain" />
+      return <img src={downloadFileUrl} alt={file.fileName} className="max-w-full rounded-lg object-contain" />
+    }
+
+    if (isPpt) {
+      return (
+        <div className="h-full min-h-0">
+          <PptPreview
+            fileUrl={previewFileUrl}
+            sourceUrl={downloadFileUrl}
+            title={file.fileName}
+            fileKey={file.path}
+          />
+        </div>
+      )
     }
 
     if (isBinary) {
@@ -141,22 +157,26 @@ export function FilePreviewDialog({ file, sessionId, onClose }: FilePreviewDialo
       }}
     >
       <div className="absolute right-4 top-4 z-10 flex items-center gap-1.5">
-        <button
-          type="button"
-          onClick={handleDownload}
-          title="下载文件"
-          className="rounded-full bg-black/50 p-2 text-white/80 transition-colors hover:bg-black/70 hover:text-white"
-        >
-          <Download size={18} />
-        </button>
-        <button
-          type="button"
-          onClick={handleOpenInNewTab}
-          title="新标签页打开"
-          className="rounded-full bg-black/50 p-2 text-white/80 transition-colors hover:bg-black/70 hover:text-white"
-        >
-          <ExternalLink size={18} />
-        </button>
+        {!isPpt ? (
+          <>
+            <button
+              type="button"
+              onClick={handleDownload}
+              title="下载文件"
+              className="rounded-full bg-black/50 p-2 text-white/80 transition-colors hover:bg-black/70 hover:text-white"
+            >
+              <Download size={18} />
+            </button>
+            <button
+              type="button"
+              onClick={handleOpenInNewTab}
+              title="新标签页打开"
+              className="rounded-full bg-black/50 p-2 text-white/80 transition-colors hover:bg-black/70 hover:text-white"
+            >
+              <ExternalLink size={18} />
+            </button>
+          </>
+        ) : null}
         <button
           type="button"
           onClick={onClose}
@@ -166,11 +186,30 @@ export function FilePreviewDialog({ file, sessionId, onClose }: FilePreviewDialo
         </button>
       </div>
 
-      <div className="max-h-[85vh] min-w-[60vw] max-w-[90vw] overflow-y-auto rounded-xl bg-[hsl(var(--card))] p-6 shadow-2xl">
-        <h3 className="mb-4 text-sm font-semibold text-[hsl(var(--foreground))]">
-          {getDisplayName(file.fileName)}
-        </h3>
-        {renderContent()}
+      <div
+        className={
+          isPpt
+            ? "h-[85vh] w-[90vw] max-w-[1200px] overflow-hidden rounded-xl bg-[hsl(var(--card))] shadow-2xl"
+            : "max-h-[85vh] min-w-[60vw] max-w-[90vw] overflow-y-auto rounded-xl bg-[hsl(var(--card))] p-6 shadow-2xl"
+        }
+      >
+        {isPpt ? (
+          <>
+            <div className="border-b px-6 py-4">
+              <h3 className="text-sm font-semibold text-[hsl(var(--foreground))]">
+                {getDisplayName(file.fileName)}
+              </h3>
+            </div>
+            <div className="h-[calc(85vh-57px)]">{renderContent()}</div>
+          </>
+        ) : (
+          <>
+            <h3 className="mb-4 text-sm font-semibold text-[hsl(var(--foreground))]">
+              {getDisplayName(file.fileName)}
+            </h3>
+            {renderContent()}
+          </>
+        )}
       </div>
     </div>,
     document.body,

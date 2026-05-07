@@ -44,6 +44,7 @@ export interface PreviewTarget {
     | "card"
     | "excel"
     | "csv"
+    | "ppt"
   content: string
   title?: string
   /** Stable identity key for tab deduplication (e.g. file_path). Falls back to title. */
@@ -52,6 +53,10 @@ export interface PreviewTarget {
   oldContent?: string
   /** Optional bridge session binding for resource iframes. */
   bridgeSessionId?: string
+  /** Original source file URL when preview content uses a derived representation (e.g. PPT -> PDF). */
+  sourceUrl?: string
+  /** Changes when an artifact with the same key is updated in place. */
+  revision?: number
 }
 
 export type ActiveRightTab = "situation" | "preview" | "skill-test" | "vibe-service" | "vibe-preview"
