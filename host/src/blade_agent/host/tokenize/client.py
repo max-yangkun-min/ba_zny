@@ -4,6 +4,8 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 from markupsafe import Markup
@@ -29,13 +31,20 @@ class TokenizerClient:
         "minimax-m2": "minimax-m2",
         "qwen3.5": "qwen3.5",
     }
+    _MODELSCOPE_FALLBACK_MODELS = {
+        "glm4.5": ["zai-org/GLM-4.5"],
+        "glm5": ["zai-org/GLM-5"],
+        "minimax-m2": ["MiniMaxAI/MiniMax-M2"],
+        "qwen3.5": ["Qwen/Qwen3.5-122B-A10B"],
+    }
 
     def __init__(self, config: TokenizerClientConfig | None = None) -> None:
         self.config = config or TokenizerClientConfig()
         self.model_dir = self._resolve_model_dir(self.config.model)
 
         base_dir = Path(__file__).resolve().parent / "data" / self.model_dir
-        self._tokenizer = Tokenizer.from_file(str(base_dir / "tokenizer.json"))
+        tokenizer_path = self._ensure_tokenizer_json(base_dir)
+        self._tokenizer = Tokenizer.from_file(str(tokenizer_path))
         self._template = self._load_chat_template(base_dir)
         # 使用 ImmutableSandboxedEnvironment 并设置 trim_blocks/lstrip_blocks=True，
         # 与 HuggingFace transformers 的 apply_chat_template 行为对齐，
@@ -85,6 +94,54 @@ class TokenizerClient:
             return jinja_template_path.read_text(encoding="utf-8")
 
         raise FileNotFoundError(f"chat_template.jinja not found in {model_data_dir}")
+
+    def _ensure_tokenizer_json(self, model_data_dir: Path) -> Path:
+        tokenizer_path = model_data_dir / "tokenizer.json"
+        if tokenizer_path.exists():
+            return tokenizer_path
+
+        model_data_dir.mkdir(parents=True, exist_ok=True)
+        download_errors: list[str] = []
+        for url in self._candidate_tokenizer_urls():
+            try:
+                self._download_tokenizer_json(url, tokenizer_path)
+                return tokenizer_path
+            except (HTTPError, URLError, OSError, TimeoutError, ValueError) as exc:
+                download_errors.append(f"{url}: {exc}")
+
+        detail = "; ".join(download_errors) if download_errors else "no candidate URL"
+        raise FileNotFoundError(
+            f"tokenizer.json not found in {model_data_dir}, and auto-download failed: {detail}"
+        )
+
+    def _candidate_tokenizer_urls(self) -> list[str]:
+        urls: list[str] = []
+
+        configured_model = (self.config.model or "").strip()
+        if "/" in configured_model:
+            urls.append(self._build_modelscope_tokenizer_url(configured_model))
+
+        for model_id in self._MODELSCOPE_FALLBACK_MODELS.get(self.model_dir, []):
+            url = self._build_modelscope_tokenizer_url(model_id)
+            if url not in urls:
+                urls.append(url)
+
+        return urls
+
+    @staticmethod
+    def _build_modelscope_tokenizer_url(model_id: str) -> str:
+        return f"https://www.modelscope.cn/models/{model_id}/resolve/master/tokenizer.json"
+
+    @staticmethod
+    def _download_tokenizer_json(url: str, target_path: Path) -> None:
+        req = Request(url, headers={"User-Agent": "blade-agent-tokenizer-bootstrap/1.0"})
+        with urlopen(req, timeout=20) as response:
+            if response.status != 200:
+                raise ValueError(f"unexpected http status: {response.status}")
+            content = response.read()
+            if not content:
+                raise ValueError("empty response body")
+        target_path.write_bytes(content)
 
     def build_prompt_from_messages(
         self,
