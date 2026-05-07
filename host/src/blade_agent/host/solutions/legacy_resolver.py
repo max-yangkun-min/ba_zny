@@ -11,7 +11,6 @@ from blade_agent.host.sessions.templates import TEMPLATES, TemplateId, coerce_te
 logger = logging.getLogger(__name__)
 
 LEGACY_TEMPLATE_TO_SOLUTION: dict[str, str] = {
-    "default": "default",
     "skill_editor": "skill_editor",
 }
 
@@ -30,12 +29,18 @@ def resolve_for_db(*, solution_id: str | None, template_id: str | None) -> Resol
     solution_id = _clean(solution_id)
     template_id = _clean(template_id)
     if template_id is not None:
-        template_id = coerce_template_id(template_id).value
+        try:
+            template_id = coerce_template_id(template_id).value
+        except ValueError:
+            logger.warning("unknown template_id=%s, falling back to default chat", template_id)
+            return ResolvedTopLevel("template", TemplateId.DEFAULT.value)
     if solution_id and template_id:
         raise CorruptedSessionError(
             f"session has both solution_id={solution_id!r} and template_id={template_id!r}"
         )
     if solution_id:
+        if solution_id == TemplateId.DEFAULT.value:
+            return ResolvedTopLevel("template", TemplateId.DEFAULT.value)
         return ResolvedTopLevel("solution", solution_id)
     if template_id:
         mapped = LEGACY_TEMPLATE_TO_SOLUTION.get(template_id)
@@ -43,9 +48,9 @@ def resolve_for_db(*, solution_id: str | None, template_id: str | None) -> Resol
             return ResolvedTopLevel("solution", mapped)
         if _template_exists(template_id):
             return ResolvedTopLevel("template", template_id)
-        logger.warning("unknown template_id=%s, falling back to default solution", template_id)
-        return ResolvedTopLevel("solution", "default")
-    return ResolvedTopLevel("solution", "default")
+        logger.warning("unknown template_id=%s, falling back to default chat", template_id)
+        return ResolvedTopLevel("template", TemplateId.DEFAULT.value)
+    return ResolvedTopLevel("template", TemplateId.DEFAULT.value)
 
 
 def resolve_for_create(
@@ -57,10 +62,15 @@ def resolve_for_create(
     solution_id = _clean(solution_id)
     template_id = _clean(template_id)
     if template_id is not None:
-        template_id = coerce_template_id(template_id).value
+        try:
+            template_id = coerce_template_id(template_id).value
+        except ValueError as exc:
+            raise ValueError(f"unknown template_id: {template_id}") from exc
     if solution_id and template_id:
         raise ValueError("solution_id and template_id are mutually exclusive")
     if solution_id:
+        if solution_id == TemplateId.DEFAULT.value:
+            return ResolvedTopLevel("template", TemplateId.DEFAULT.value)
         if solution_id not in solution_ids:
             raise ValueError(f"unknown solution_id: {solution_id}")
         return ResolvedTopLevel("solution", solution_id)
@@ -73,12 +83,12 @@ def resolve_for_create(
         if _template_exists(template_id):
             return ResolvedTopLevel("template", template_id)
         raise ValueError(f"unknown template_id: {template_id}")
-    if "default" not in solution_ids:
-        raise ValueError("unknown solution_id: default")
-    return ResolvedTopLevel("solution", "default")
+    return ResolvedTopLevel("template", TemplateId.DEFAULT.value)
 
 
 def _template_exists(template_id: str) -> bool:
+    if template_id == TemplateId.DEFAULT.value:
+        return True
     try:
         key = TemplateId(template_id)
     except ValueError:

@@ -363,7 +363,7 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
     assert tool_registry.subset_calls == [
         (
             None,
-            {"builtin:ListSessions", "builtin:GetSessionHistory", "skill:SearchSkills"},
+            {"builtin:ListSessions", "builtin:GetSessionHistory"},
         )
     ]
     assert session_manager.index.status_updates == [

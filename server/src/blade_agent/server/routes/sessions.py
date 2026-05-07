@@ -383,8 +383,6 @@ def create_session(
     try:
         solution_id = body.solution_id
         template_id = body.template_id
-        if solution_id is None and template_id is None and body.primary_skill_id is None:
-            solution_id = "default"
         create_kwargs = {
             "user_id": user_id,
             "solution_id": solution_id,

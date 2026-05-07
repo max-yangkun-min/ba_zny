@@ -127,7 +127,7 @@ def test_session_index_migrates_entry_type_column(tmp_path: Path):
 
     legacy = index.get("legacy-session")
     assert legacy is not None
-    assert legacy.solution_id == TemplateId.DEFAULT.value
+    assert legacy.solution_id is None
     assert legacy.template_id is None
     assert index.current_sequence("legacy-session") == 0
 
@@ -271,10 +271,7 @@ def test_session_index_list_filters_by_user_and_template_id_prefix(tmp_path: Pat
     default_sessions = index.list_all(user_id="user-1", template_id_prefix="default")
 
     assert [session.id for session in default_sessions] == ["default-solution-1", "chat-1"]
-    assert [session.solution_id for session in default_sessions] == [
-        TemplateId.DEFAULT.value,
-        TemplateId.DEFAULT.value,
-    ]
+    assert [session.solution_id for session in default_sessions] == [None, None]
     assert [session.template_id for session in default_sessions] == [None, None]
 
 

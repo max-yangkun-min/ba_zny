@@ -33,11 +33,11 @@ class SolutionRegistry:
         for solution_dir in sorted(root.iterdir(), key=lambda item: item.name):
             if not solution_dir.is_dir() or solution_dir.name.startswith("."):
                 continue
+            if solution_dir.name == "default" and not (solution_dir / "solution.yaml").exists():
+                continue
             try:
                 solution = self._load_solution(solution_dir, skill_registry=skill_registry)
             except Exception as exc:
-                if solution_dir.name == "default":
-                    raise
                 self._invalid_solutions[solution_dir.name] = str(exc)
                 continue
             self._solutions[solution.id] = solution

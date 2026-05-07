@@ -277,7 +277,7 @@ async def test_list_sessions_returns_paginated_payload(tmp_path: Path) -> None:
             assert isinstance(item["updated_at"], str)
             assert item["plan_summary"] is None
             assert isinstance(item["user_id"], str)
-            assert item["solution_id"] == "default"
+            assert item["solution_id"] is None
             assert item["template_id"] is None
 
 

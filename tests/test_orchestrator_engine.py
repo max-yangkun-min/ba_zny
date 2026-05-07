@@ -385,6 +385,8 @@ async def test_engine_queues_and_finalizes_title_and_memory(
             )
         ),
     )
+    tracing_provider = _RecordingTracingProvider()
+    monkeypatch.setattr(engine_module, "create_tracing_provider", lambda: tracing_provider)
 
     engine = Engine(
         tmp_path / "skills",

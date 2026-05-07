@@ -14,8 +14,8 @@ session
 
 - 一个 session 行只能持有 `solution_id` 或 `template_id` 之一（D-02、D-10）
 - 两路径在 `Engine.create_session` / `SessionManager.load_session` / `ChatOrchestrator` 处分叉
-- `default` Solution 替代"裸会话"概念（D-03）；客户端不传任何 ID 时，**后端**兜底写入 `solution_id=default`
-- 历史 `template_id ∈ {default, skill_editor}` 的行通过 LegacyResolver 映射到同名 Solution 加载
+- 普通默认 chat 保留"无 solution"路径；客户端不传任何 ID 时，后端创建 `solution_id=NULL` / `template_id=NULL` 的普通会话
+- 历史 `template_id=default` 或 `solution_id=default` 的行通过 LegacyResolver 兼容为普通 chat；历史 `template_id=skill_editor` 映射到 `skill_editor` Solution 加载
 
 ### 1.2 模块分布（沿用现有 monorepo 结构）
 
@@ -108,11 +108,13 @@ SessionManager.load_session(session_id)
   ↓ 读 sessions 行
   ↓ ResolvedTopLevel = LegacyResolver.resolve_for_db(row.solution_id, row.template_id)
     state diagram:
-      solution_id 非空, template_id 空        → kind=solution
-      solution_id 空,   template_id ∈ {default, skill_editor}  → kind=solution（白名单映射）
+      solution_id 非空且不是 default, template_id 空 → kind=solution
+      solution_id=default, template_id 空             → kind=template(default)（兼容旧数据）
+      solution_id 空,   template_id=default           → kind=template(default)
+      solution_id 空,   template_id=skill_editor      → kind=solution(skill_editor)
       solution_id 空,   template_id ∈ TEMPLATES（vibe_coding / ship_attack）→ kind=template
-      solution_id 空,   template_id 是其他陌生值                → kind=solution(default), 记录 warning
-      solution_id 空,   template_id 空                          → kind=solution(default)
+      solution_id 空,   template_id 是其他陌生值                → kind=template(default), 记录 warning
+      solution_id 空,   template_id 空                          → kind=template(default)
       solution_id 非空, template_id 非空                        → raise CorruptedSessionError
   ↓ 按 ResolvedTopLevel 路径装配
 ```
@@ -148,8 +150,7 @@ class Solution:
 - **扫描时机**：`Engine.__init__` 阶段调用 `SolutionRegistry.scan_builtin()`
 - **扫描路径**：`host/src/blade_agent/host/solutions/builtin/`（用 `importlib.resources` 定位）
 - **加载逻辑**：每个目录必须读 `solution.yaml`；如存在 `AGENTS.md.j2` 则编译为 Solution 附加提示词，否则使用空模板
-  - `default` Solution 编译失败 → **阻断启动**（兜底入口必须可用）
-  - 其它 Solution 编译失败 → 仅记录到 `invalid_solutions: dict[id, error]`，**不阻断启动**；该 Solution 不出现在 `list_all()`，创建该 ID 时返回 5xx
+  - Solution 编译失败 → 仅记录到 `invalid_solutions: dict[id, error]`，**不阻断普通 chat 启动**；该 Solution 不出现在 `list_all()`，创建该 ID 时返回 5xx
   - manifest 中含 `system_prompt:` 字符串 key → 视为开发错误直接报错
   - `imported_skills` 中 ID 在 SkillRegistry 中找不到 → 报错（同上）
 - **API**：
@@ -463,7 +464,7 @@ export interface CreateSessionRequest {
 
 ### 5.1 后端
 
-- `tests/host/test_solution_registry.py`：扫描内置目录、manifest 校验、`AGENTS.md.j2` 可选、`{% include %}` `{% extends %}` `{% from %}` `{% import %}` 全部抛错、缺 manifest、`system_prompt:` 字符串字段被拒绝；非 default Solution 编译失败不阻断启动且 list_all 不返回；default Solution 编译失败抛启动错误
+- `tests/host/test_solution_registry.py`：扫描内置目录、manifest 校验、`AGENTS.md.j2` 可选、`{% include %}` `{% extends %}` `{% from %}` `{% import %}` 全部抛错、缺 manifest、`system_prompt:` 字符串字段被拒绝；单个 Solution 编译失败不阻断启动且 list_all 不返回
 - `tests/host/test_solution_prompt_renderer.py`：变量注入、StrictUndefined 行为、`user.email/name` 为空时不炸、模板异常带模板名
 - `tests/host/test_skill_sync.py`：私有 skill + imported_skills 拷贝；私有与 imported 同名报错；imported 不在 registry 报错
 - `tests/host/test_init_runner.py`：成功 / 退出码非零抛异常 / 超时 / `WORKSPACE_DIR` `SOLUTION_DIR` 注入正确 / cwd 正确 / 没有脚本时跳过
@@ -471,7 +472,7 @@ export interface CreateSessionRequest {
 - `tests/host/test_session_index_migration.py`：ALTER 幂等；CREATE TABLE 字段；create 写入互斥校验
 - `tests/host/test_chat_orchestrator_solution.py`：Solution 路径不取 TEMPLATES；`extra_tools` 空集合
 - `tests/host/test_prompt_builder_solution.py`：Solution 路径下 base_prompt / mode.prompt / skills_prompt / memory / cwd / date 仍正确拼接
-- `tests/server/test_create_session_route.py`：互斥校验、`primary_skill_id + solution_id` 互斥、未知 solution_id 4xx、不传任何 ID 后端兜底 `solution_id=default`
+- `tests/server/test_create_session_route.py`：互斥校验、`primary_skill_id + solution_id` 互斥、未知 solution_id 4xx、不传任何 ID 创建普通 chat（`solution_id=NULL`）
 - `tests/server/test_resume_session_route.py`：四种持久化状态都能恢复；`template_id=default` 历史 session 不触发 KeyError
 - `tests/server/test_init_failure_cleanup.py`：init/run.sh 失败后 session row / workspace 是否清理（行为以现有清理逻辑为准，测试只断言）
 - `tests/server/test_solutions_route.py`：`GET /api/solutions` 返回有效 Solution 列表
@@ -480,7 +481,7 @@ export interface CreateSessionRequest {
 ### 5.2 前端
 
 - 类型检查 + Biome lint + 现有测试套件不退化
-- 浏览器手测：HomePage Launcher → 点 default Solution → 进入 `/sol/default/sess/<id>` → 发消息正常；点 skill_editor Solution → SkillEditorLayout 的 ChatInput 启用"添加上下文"
+- 浏览器手测：HomePage 默认输入框 → 创建普通 chat → 发消息正常；点 skill_editor Solution → SkillEditorLayout 的 ChatInput 启用"添加上下文"
 - `unknown layout_type` fallback：构造 mock，校验 `reportError` 被调用并仍渲染 DefaultLayout
 - 录 GIF：HomePage → Solution Launcher → 进入 default → 发消息成功
 
@@ -488,7 +489,6 @@ export interface CreateSessionRequest {
 
 **新增（后端）**：
 - `host/src/blade_agent/host/solutions/{__init__,model,manifest,prompt_renderer,skill_sync,init_runner,legacy_resolver,registry}.py`
-- `host/src/blade_agent/host/solutions/builtin/default/{solution.yaml}`
 - `host/src/blade_agent/host/solutions/builtin/skill_editor/{solution.yaml,AGENTS.md.j2}`
 - `server/src/blade_agent/server/routes/solutions.py`
 - 对应测试文件（见 §5.1）
@@ -526,7 +526,7 @@ export interface CreateSessionRequest {
 | 风险 | 缓解 |
 |---|---|
 | Solution 与 SessionTemplate 双路径分叉，后续维护负担 | CLAUDE.md / AGENTS.md 明确禁止扩展 SessionTemplate；下一版评估全量迁移 |
-| 内置 Solution Jinja2 模板编译失败导致服务启动崩 | default Solution 编译失败才阻断；其他 Solution 失败仅记录，不影响其他入口可用 |
+| 内置 Solution Jinja2 模板编译失败导致服务启动崩 | 单个 Solution 失败仅记录，不影响普通 chat 与其他入口可用 |
 | LegacyResolver 白名单未来漂移 | `resolve_for_db` 从注册表（TEMPLATES）判断有效模板，不硬编码列表 |
 | 新建路径误传未知 ID 被 fallback 到 default | `resolve_for_create` 与 `resolve_for_db` 分开，新建场景未知 ID 直接 4xx |
 | `init/run.sh` 不限网，可能出意外 | 当前 Solution 全部内置且开发者可信；下一版引入沙盒前先靠 review 把关 |

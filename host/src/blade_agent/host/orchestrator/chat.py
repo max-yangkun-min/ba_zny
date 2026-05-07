@@ -430,7 +430,11 @@ class ChatOrchestrator:
                 if solution.id == TemplateId.SKILL_EDITOR.value:
                     extra_tools = SKILL_EDITOR_TEMPLATE.extra_tools
         else:
-            template = TEMPLATES[TemplateId(resolved_id)]
+            template = (
+                DEFAULT_TEMPLATE
+                if resolved_id == TemplateId.DEFAULT.value
+                else TEMPLATES[TemplateId(resolved_id)]
+            )
             extra_tools = template.extra_tools
         mode_manager: ModeManager = self._session_manager.mode_manager
         mode_id = mode_manager.get_mode(

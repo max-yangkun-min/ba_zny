@@ -35,7 +35,7 @@ def _client(engine: _FakeEngine, monkeypatch) -> TestClient:
     return TestClient(app)
 
 
-def test_create_session_defaults_to_default_solution(monkeypatch) -> None:
+def test_create_session_defaults_to_plain_chat(monkeypatch) -> None:
     engine = _FakeEngine()
 
     with _client(engine, monkeypatch) as client:
@@ -47,7 +47,7 @@ def test_create_session_defaults_to_default_solution(monkeypatch) -> None:
         {
             "intent": "demo",
             "user_id": "user-1",
-            "solution_id": "default",
+            "solution_id": None,
             "template_id": None,
             "primary_skill_id": None,
         }

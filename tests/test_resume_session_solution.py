@@ -55,7 +55,7 @@ def _session(**overrides):
         updated_at=datetime(2026, 5, 6, tzinfo=timezone.utc),
         plan_summary=None,
         user_id="user-1",
-        solution_id="default",
+        solution_id="skill_editor",
         template_id=None,
         shared=False,
         primary_skill_id=None,
@@ -81,10 +81,10 @@ def test_get_session_returns_solution_manifest_subset(monkeypatch) -> None:
 
     assert response.status_code == 200
     payload = response.json()
-    assert payload["solution_id"] == "default"
+    assert payload["solution_id"] == "skill_editor"
     assert payload["template_id"] is None
     assert payload["solution"] == {
-        "id": "default",
+        "id": "skill_editor",
         "name": "Default",
         "version": "0.1.0",
         "description": "Default solution",
@@ -106,6 +106,19 @@ def test_get_template_session_keeps_solution_empty(monkeypatch) -> None:
     assert payload["solution"] is None
 
 
+def test_get_plain_chat_session_keeps_solution_empty(monkeypatch) -> None:
+    engine = _FakeEngine(_session(solution_id=None, template_id=None))
+
+    with _client(engine, monkeypatch) as client:
+        response = client.get("/api/sessions/session-1")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["solution_id"] is None
+    assert payload["template_id"] is None
+    assert payload["solution"] is None
+
+
 def test_get_session_maps_missing_solution_to_4xx(monkeypatch) -> None:
     engine = _FakeEngine(_session(), missing_solution=True)
 
@@ -113,4 +126,4 @@ def test_get_session_maps_missing_solution_to_4xx(monkeypatch) -> None:
         response = client.get("/api/sessions/session-1")
 
     assert response.status_code == 422
-    assert "default" in response.json()["detail"]
+    assert "skill_editor" in response.json()["detail"]

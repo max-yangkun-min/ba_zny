@@ -42,13 +42,13 @@ def _write_solution(
     return solution_dir
 
 
-def test_scan_builtin_registers_default_and_skill_editor() -> None:
+def test_scan_builtin_registers_skill_editor_without_default() -> None:
     registry = SolutionRegistry.scan_builtin(skill_registry=FakeSkillRegistry())
 
-    assert {solution.id for solution in registry.list_all()} == {"default", "skill_editor"}
-    assert registry.get("default").layout_type == "default"
+    assert {solution.id for solution in registry.list_all()} == {"skill_editor"}
+    with pytest.raises(SolutionNotFound):
+        registry.get("default")
     assert registry.get("skill_editor").layout_type == "skill-editor"
-    assert registry.get("default").initial_message is None
     assert registry.get("skill_editor").initial_message == "请开始引导我创建一个 skill。"
     assert registry.list_invalid() == {}
 
@@ -99,21 +99,23 @@ def test_manifest_must_not_inline_system_prompt(tmp_path: Path) -> None:
         registry.get("broken")
 
 
-def test_default_compile_failure_blocks_scan(tmp_path: Path) -> None:
+def test_solution_compile_failure_is_recorded_as_invalid(tmp_path: Path) -> None:
     _write_solution(tmp_path, "default", prompt="{% if")
-
-    with pytest.raises(Exception):
-        SolutionRegistry().scan(tmp_path, skill_registry=FakeSkillRegistry())
-
-
-def test_non_default_failure_is_recorded_as_invalid(tmp_path: Path) -> None:
-    _write_solution(tmp_path, "default")
-    _write_solution(tmp_path, "broken", prompt="{% if")
     registry = SolutionRegistry()
 
     registry.scan(tmp_path, skill_registry=FakeSkillRegistry())
 
-    assert registry.get("default").id == "default"
+    assert "default" in registry.list_invalid()
+
+
+def test_non_default_failure_is_recorded_as_invalid(tmp_path: Path) -> None:
+    _write_solution(tmp_path, "broken", prompt="{% if")
+    _write_solution(tmp_path, "custom")
+    registry = SolutionRegistry()
+
+    registry.scan(tmp_path, skill_registry=FakeSkillRegistry())
+
+    assert registry.get("custom").id == "custom"
     assert "broken" in registry.list_invalid()
 
 

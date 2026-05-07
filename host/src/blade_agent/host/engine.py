@@ -55,6 +55,7 @@ from .orchestrator.replay import (
 from .projections import ProjectionBuilder
 from .sandbox import DockerSandboxProvider, SandboxProvider
 from .sessions import ModeId, SessionInfo, SessionManager, TEMPLATES, TemplateId
+from .sessions.templates import DEFAULT_TEMPLATE
 from .solutions import SolutionRegistry, resolve_for_create, run as run_solution_init, sync_solution_skills
 from ._engine_primary_skill import ensure_primary_skill_ready
 from .skills import SkillRegistry
@@ -248,11 +249,14 @@ class Engine(ForkResumeMixin, EngineSkillMixin, EngineHelperMixin):
                 template_id=template_id_value,
                 solution_ids=self._solution_registry.ids(),
             )
-            template = (
-                TEMPLATES[TemplateId(resolved_top_level.id)]
-                if resolved_top_level.kind == "template"
-                else None
-            )
+            if resolved_top_level.kind == "template":
+                template = (
+                    DEFAULT_TEMPLATE
+                    if resolved_top_level.id == TemplateId.DEFAULT.value
+                    else TEMPLATES[TemplateId(resolved_top_level.id)]
+                )
+            else:
+                template = None
             solution = (
                 self._solution_registry.get(resolved_top_level.id)
                 if resolved_top_level.kind == "solution"

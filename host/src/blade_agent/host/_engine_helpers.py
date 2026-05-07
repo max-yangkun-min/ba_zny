@@ -330,7 +330,11 @@ async def spawn_fork_agent(
         else:
             solution = solution_registry.get(resolved_id)
     else:
-        template = TEMPLATES[TemplateId(resolved_id)]
+        template = (
+            DEFAULT_TEMPLATE
+            if resolved_id == TemplateId.DEFAULT.value
+            else TEMPLATES[TemplateId(resolved_id)]
+        )
 
     skill_layer = None
     if request.skill_id:
@@ -370,7 +374,7 @@ async def spawn_fork_agent(
         template=template,
         solution=solution,
         session_id=session_id,
-        user_id=session_info.user_id,
+        user_id=getattr(session_info, "user_id", None),
         mode=session_manager.mode_manager.get_spec(request.context.mode),
         base_prompt=DEFAULT_BASE_PROMPT,
         tools=request.tool_registry.list_tools(),

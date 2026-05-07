@@ -6,7 +6,6 @@
 - [ ] 1. 后端 `host/solutions/` 模块骨架 + 内置 Solution 资源 + 单元测试
   - **文件（新增）**:
     - `host/src/blade_agent/host/solutions/{__init__,model,manifest,prompt_renderer,skill_sync,init_runner,legacy_resolver,registry}.py`
-    - `host/src/blade_agent/host/solutions/builtin/default/{solution.yaml}`
     - `host/src/blade_agent/host/solutions/builtin/skill_editor/{solution.yaml,AGENTS.md.j2}`（如需私有 skills 一并放入）
     - `host/tests/test_solution_registry.py`
     - `host/tests/test_solution_prompt_renderer.py`
@@ -16,9 +15,9 @@
   - **做什么**: 把 design.md §3 中所有"新增模块"的代码与单元测试落地。**这一步不改现有路径**，只新增。完成后 `pytest host/tests/test_solution_*.py host/tests/test_skill_sync.py host/tests/test_init_runner.py host/tests/test_legacy_resolver.py` 全绿。
   - **完成标准**:
     - `from blade_agent.host.solutions import SolutionRegistry, Solution, sync_solution_skills, ...` 可导入
-    - 内置 `default` 与 `skill_editor` Solution 能通过 `SolutionRegistry.scan_builtin()` 成功注册
+    - 内置 `skill_editor` Solution 能通过 `SolutionRegistry.scan_builtin()` 成功注册，且不注册 `default` Solution
     - 所有新增单元测试通过
-    - `default` Solution 编译失败时 `scan_builtin` 抛启动错误；其他 Solution 失败仅记录
+    - Solution 编译失败仅记录，不影响普通 chat
     - 不影响现有 `pytest` 套件
   - **关联决策**: D-01, D-04, D-05, D-06, D-08, D-13, D-16
 
@@ -44,7 +43,7 @@
 
 - [ ] 3. Server 层：互斥校验 + `GET /api/solutions` + 事件 payload
   - **文件（修改）**:
-    - `server/src/blade_agent/server/routes/sessions.py` —— `CreateSessionRequest` 加 `solution_id`；pydantic `model_validator` 校验 `solution_id ⊥ template_id`、`solution_id ⊥ primary_skill_id`；不传任何 ID 时后端兜底 `solution_id=default`（D-12，需求 5.3）；`GET /api/sessions/:id` 返回字段含 `solution_id` 与 `solution`（manifest 子集）
+    - `server/src/blade_agent/server/routes/sessions.py` —— `CreateSessionRequest` 加 `solution_id`；pydantic `model_validator` 校验 `solution_id ⊥ template_id`、`solution_id ⊥ primary_skill_id`；不传任何 ID 时创建普通默认 chat（D-03，需求 5.3）；`GET /api/sessions/:id` 返回字段含 `solution_id` 与 `solution`（manifest 子集）
     - `server/src/blade_agent/server/socket_bridge.py`（或 ProjectionBuilder 所在）—— turn 事件 payload 同时含 `solution_id` 与 `template_id`（其一为空）
   - **文件（新增）**:
     - `server/src/blade_agent/server/routes/solutions.py` —— `GET /api/solutions` 返回 `SolutionRegistry.list_all()` 的 manifest 子集（id/name/version/description/layout_type）
@@ -55,8 +54,8 @@
   - **做什么**: 完成后端 API 契约，使前端可以查询 Solution 列表、按 `solution_id` 创建 session、通过事件流恢复 session 时拿到正确字段。
   - **完成标准**:
     - `uv run pytest server/tests/` 全绿
-    - `curl http://localhost:8020/api/solutions` 返回 default + skill_editor
-    - `curl -X POST /api/sessions -d '{"solution_id":"default"}'` 创建成功
+    - `curl http://localhost:8020/api/solutions` 返回 skill_editor 等真实 Solution，不返回 default
+    - `curl -X POST /api/sessions -d '{}'` 创建普通默认 chat，返回 session 的 `solution_id` 为空
     - 同时传 `solution_id` 与 `template_id` 返回 4xx
     - 同时传 `solution_id` 与 `primary_skill_id` 返回 4xx
   - **关联决策**: D-02, D-12, D-14
@@ -76,7 +75,7 @@
   - **做什么**: 让用户从首页 Launcher 选择 Solution 卡片，进入 `/sol/<id>/sess/<id>`，按 layout_type 渲染对应布局。
   - **完成标准**:
     - `cd web && pnpm typecheck && pnpm lint` 全绿
-    - 浏览器手测：HomePage → 点 default Solution → 进入 `/sol/default/sess/<id>` → 发消息成功
+    - 浏览器手测：HomePage 默认输入框 → 创建普通 chat → 发消息成功
     - 浏览器手测：HomePage → 点 skill_editor Solution → SkillEditorLayout 中 ChatInput 启用"添加上下文"
     - 浏览器手测：HomePage → 点 vibe_coding 卡片 → 进入 `/chat/<id>`（行为不变）
     - mock 一个未知 layout_type，`reportError` 被调用，仍渲染 DefaultLayout
@@ -89,7 +88,7 @@
   - **做什么**:
     - 文档落地（D-17 / 需求 9）
     - 端到端冒烟：`uv run pytest`、`cd web && pnpm typecheck && pnpm lint && pnpm build`
-    - 浏览器录 GIF：HomePage Launcher → 点 default Solution → 发消息成功 → 返回 → 点 skill_editor → 发消息成功 → 返回 → 点 vibe_coding → 行为不变
+    - 浏览器录 GIF：HomePage 默认输入框 → 发消息成功 → 返回 → 点 skill_editor → 发消息成功 → 返回 → 点 vibe_coding → 行为不变
     - 检查 ruff / line-count 等 CI 钩子全绿
   - **完成标准**:
     - 全套 lint + test + build 通过

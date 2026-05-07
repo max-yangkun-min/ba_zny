@@ -218,8 +218,6 @@ class SessionIndex:
             raise ValueError("solution_id and template_id are mutually exclusive")
         if solution_id and primary_skill_id is not None:
             raise ValueError("solution_id and primary_skill_id are mutually exclusive")
-        if solution_id is None and template_id is None and primary_skill_id is None:
-            solution_id = "default"
         legacy_entry_type = legacy_entry_type_from_template_id(template_id)
         with self._lock:
             self._conn.execute(
@@ -373,7 +371,13 @@ class SessionIndex:
         normalized_prefix = template_prefix_from_legacy(template_id_prefix)
         if normalized_prefix is not None:
             escaped_prefix = f"{_escape_like_prefix(normalized_prefix)}%"
-            if normalized_prefix in {TemplateId.DEFAULT.value, TemplateId.SKILL_EDITOR.value}:
+            if normalized_prefix == TemplateId.DEFAULT.value:
+                conditions.append(
+                    r"(template_id LIKE ? ESCAPE '\' OR solution_id=? OR "
+                    r"(template_id IS NULL AND solution_id IS NULL))"
+                )
+                params.extend((escaped_prefix, normalized_prefix))
+            elif normalized_prefix == TemplateId.SKILL_EDITOR.value:
                 conditions.append(
                     r"(template_id LIKE ? ESCAPE '\' OR solution_id=?)"
                 )
@@ -595,7 +599,11 @@ class SessionIndex:
             template_id=clean_template_id,
         )
         clean_solution_id = resolved.id if resolved.kind == "solution" else None
-        clean_template_id = resolved.id if resolved.kind == "template" else None
+        clean_template_id = (
+            resolved.id
+            if resolved.kind == "template" and resolved.id != TemplateId.DEFAULT.value
+            else None
+        )
         return SessionInfo(
             id=session_id,
             intent=str(intent),
