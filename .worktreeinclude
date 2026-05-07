@@ -1,2 +1,3 @@
 .env
 workspace
+configs/oauth_config.yaml
