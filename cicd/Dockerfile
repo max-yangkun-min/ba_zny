@@ -38,7 +38,7 @@ RUN apt-get update && \
         g++ libgeos-dev libproj-dev && \
     rm -rf /var/lib/apt/lists/*
 
-COPY --from=ghcr.io/astral-sh/uv:0.9.18 /uv /uvx /usr/local/bin/
+COPY --from=ghcr.io/astral-sh/uv:0.11.11 /uv /uvx /usr/local/bin/
 
 COPY pyproject.toml uv.lock ./
 COPY core/pyproject.toml core/pyproject.toml
@@ -87,7 +87,7 @@ RUN apt-get update && \
         g++ libgeos-dev libproj-dev && \
     rm -rf /var/lib/apt/lists/*
 
-COPY --from=ghcr.io/astral-sh/uv:0.9.18 /uv /uvx /usr/local/bin/
+COPY --from=ghcr.io/astral-sh/uv:0.11.11 /uv /uvx /usr/local/bin/
 
 COPY cicd/third-party/pyproject.toml ./
 
