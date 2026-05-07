@@ -1,14 +1,16 @@
-import { useAuthStore, useSession } from "@agent/core"
+import { useSession } from "@agent/core"
 import { useState } from "react"
+import { isReplaySession } from "../session/session-utils"
 import { SessionDetail, SessionDetailTrigger } from "../session/SessionDetail"
 import { SessionDropdown } from "../session/SessionDropdown"
+import { SessionSettingsMenu } from "../session/SessionSettingsMenu"
 import { WorkspaceFilesPanel } from "../workspace/WorkspaceFilesPanel"
 
 export function LeftPanel() {
   const { activeSession } = useSession()
-  const logout = useAuthStore((s) => s.logout)
   const [historyOpen, setHistoryOpen] = useState(false)
   const isViewer = activeSession?.viewer_role === "viewer"
+  const isReplay = activeSession ? isReplaySession(activeSession) : false
 
   return (
     <div className="flex h-full flex-col bg-[hsl(var(--card))]">
@@ -29,20 +31,17 @@ export function LeftPanel() {
           <SessionDetail session={activeSession} />
         </div>
       )}
-      <div className="border-t px-3 py-3">
-        <div className="flex items-center justify-between">
+      <div className="relative border-t px-3 py-3">
+        <div className="flex items-center justify-between gap-2">
           {activeSession && !isViewer ? (
-            <SessionDetailTrigger onClick={() => setHistoryOpen((v) => !v)} />
+            <SessionDetailTrigger
+              onClick={() => setHistoryOpen((v) => !v)}
+              showReplayDot={isReplay}
+            />
           ) : (
             <span />
           )}
-          <button
-            type="button"
-            onClick={logout}
-            className="text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
-          >
-            退出
-          </button>
+          {activeSession && !isViewer ? <SessionSettingsMenu session={activeSession} /> : null}
         </div>
       </div>
     </div>

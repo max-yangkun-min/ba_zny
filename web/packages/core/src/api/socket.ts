@@ -283,6 +283,8 @@ class AgentSocket {
   private socket: Socket
   private subscribedSession: string | null = null
   private readonly previewArtifactsByToolCall = new Map<string, string>()
+  private readonly pendingReplayMessages = new Map<string, MessageContent>()
+  private readonly pendingReplayModes = new Map<string, string | undefined>()
 
   constructor(backendUrl: string) {
     this.socket = io(normalizeSocketUrl(backendUrl), {
@@ -440,6 +442,25 @@ class AgentSocket {
     })
 
     s.on(
+      "replay:input_mismatch",
+      (data: { session_id?: string; actual_message?: string; expected_message?: string }) => {
+        const sessionId = this._resolveSessionId(data)
+        if (!sessionId) return
+        const keepReplay = !window.confirm("即将转入自主模式，是否继续？")
+        const message = this.pendingReplayMessages.get(sessionId) ?? data.actual_message ?? ""
+        const mode = this.pendingReplayModes.get(sessionId)
+        this.pendingReplayMessages.delete(sessionId)
+        this.pendingReplayModes.delete(sessionId)
+        this.socket.emit("chat:send", {
+          session_id: sessionId,
+          message,
+          mode,
+          replay_decision: keepReplay ? "keep_replay" : "continue_replay",
+        })
+      },
+    )
+
+    s.on(
       "system:notification",
       (data: {
         session_id?: string
@@ -478,15 +499,18 @@ class AgentSocket {
         session_id?: string
         intent?: string
         bound_skill_id?: string | null
+        replay_state?: Record<string, unknown> | null
       }) => {
         const sessionId = this._resolveSessionId(data)
         if (!sessionId) return
         const patch: {
           intent?: string
           bound_skill_id?: string | null
+          replay_state?: Record<string, unknown> | null
         } = {}
         if (typeof data.intent === "string") patch.intent = data.intent
         if ("bound_skill_id" in data) patch.bound_skill_id = data.bound_skill_id
+        if ("replay_state" in data) patch.replay_state = data.replay_state
         if (Object.keys(patch).length > 0) {
           useSessionStore.getState().patchSession(sessionId, patch)
         }
@@ -817,6 +841,7 @@ class AgentSocket {
         quotes: Array<Record<string, unknown>>
         deprecate_entry_ids: string[]
       }
+      replay_decision?: "keep_replay" | "continue_replay"
     },
   ) {
     const suppressOptimisticUserMessage = shouldSuppressOptimisticUserMessage(
@@ -845,12 +870,17 @@ class AgentSocket {
         detail: contentPreview(message),
       })
     }
+    if (!extras?.replay_decision) {
+      this.pendingReplayMessages.set(sessionId, message)
+      this.pendingReplayModes.set(sessionId, mode)
+    }
     this.socket.emit("chat:send", {
       session_id: sessionId,
       message,
       mode,
       askuser_answer: askuserAnswer,
       whatif: extras?.whatif,
+      replay_decision: extras?.replay_decision,
     })
     const skillId = extractSkillIdForAnalytics(message)
     trackEvent("message_sent", {

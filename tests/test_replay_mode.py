@@ -1,0 +1,571 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from blade_agent.core.events import Event
+from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
+from blade_agent.host.orchestrator.replay import (
+    ReplayModeError,
+    build_initial_replay_state,
+    get_next_replay_slice,
+    is_same_intent,
+    is_same_replay_input,
+    run_replay_slice,
+    validate_replay_source,
+)
+from blade_agent.host.sessions import SessionManager, SessionStatus
+from blade_agent.host.tool_host.registry import ToolRegistry
+
+
+class _CollectingHandler:
+    def __init__(self) -> None:
+        self.events: list[Event] = []
+
+    def on_event(self, event: Event) -> None:
+        self.events.append(event)
+
+
+class _WorkspaceChangingProvider:
+    name = "file"
+
+    def __init__(self) -> None:
+        self.modes: list[str] = []
+
+    def list_tools(self) -> list[ToolSpec]:
+        return [
+            ToolSpec(
+                name="Write",
+                display_name="写入文件",
+                description="",
+                parameters={},
+            )
+        ]
+
+    async def call_tool(
+        self,
+        tool_name: str,
+        arguments: dict[str, object],
+        *,
+        context: ToolCallContext,
+    ) -> ToolResult:
+        self.modes.append(context.mode)
+        return ToolResult(output="ok", metadata={"workspace_changed": True})
+
+
+def _create_session(manager: SessionManager, session_id: str) -> None:
+    manager.create_session(session_id, "回放素材")
+
+
+def test_build_initial_replay_state_points_to_first_user_message(tmp_path: Path) -> None:
+    manager = SessionManager(tmp_path)
+    _create_session(manager, "source")
+    history = manager.history_store("source")
+    first_id = history.append(
+        {"kind": "message", "loop_name": "root", "message": {"role": "user", "content": "开始"}}
+    )
+    history.append(
+        {
+            "kind": "message",
+            "loop_name": "root",
+            "message": {"role": "assistant", "content": "好的"},
+        }
+    )
+
+    state = build_initial_replay_state(manager, "source", speed=5)
+
+    assert state["source_session_id"] == "source"
+    assert state["status"] == "replay"
+    assert state["speed"] == 5
+    assert state["next_source_entry_id"] == first_id
+
+
+def test_build_initial_replay_state_derives_mode_before_first_user(tmp_path: Path) -> None:
+    manager = SessionManager(tmp_path)
+    _create_session(manager, "source")
+    history = manager.history_store("source")
+    history.append(
+        {
+            "kind": "mode_change",
+            "loop_name": "root",
+            "data": {"from": "executing", "to": "planning"},
+        }
+    )
+    first_id = history.append(
+        {"kind": "message", "loop_name": "root", "message": {"role": "user", "content": "开始"}}
+    )
+
+    state = build_initial_replay_state(manager, "source", speed=5)
+
+    assert state["mode"] == "planning"
+    assert state["next_source_entry_id"] == first_id
+
+
+def test_validate_replay_source_rejects_child_loop(tmp_path: Path) -> None:
+    manager = SessionManager(tmp_path)
+    _create_session(manager, "source")
+    manager.history_store("source").append(
+        {
+            "kind": "message",
+            "loop_name": "child-1",
+            "message": {"role": "assistant", "content": "子任务"},
+        }
+    )
+
+    with pytest.raises(ReplayModeError, match="并行处理"):
+        validate_replay_source(manager, "source")
+
+
+def test_get_next_replay_slice_stops_before_next_user_message(tmp_path: Path) -> None:
+    manager = SessionManager(tmp_path)
+    _create_session(manager, "source")
+    history = manager.history_store("source")
+    first_id = history.append(
+        {"kind": "message", "loop_name": "root", "message": {"role": "user", "content": "问题一"}}
+    )
+    assistant_id = history.append(
+        {
+            "kind": "message",
+            "loop_name": "root",
+            "message": {"role": "assistant", "content": "回答一"},
+        }
+    )
+    second_id = history.append(
+        {"kind": "message", "loop_name": "root", "message": {"role": "user", "content": "问题二"}}
+    )
+
+    replay_slice = get_next_replay_slice(
+        manager,
+        {"source_session_id": "source", "next_source_entry_id": first_id},
+    )
+
+    assert replay_slice is not None
+    assert replay_slice.source_user_text == "问题一"
+    assert [entry["id"] for entry in replay_slice.following_entries] == [assistant_id]
+    assert replay_slice.next_source_entry_id == second_id
+
+
+def test_is_same_intent_allows_minor_text_differences() -> None:
+    assert is_same_intent("帮我生成销售报表。", "帮我生成销售报表")
+    assert not is_same_intent("查询库存", "发送营销邮件")
+    assert not is_same_intent("不要删除文件", "删除文件")
+    assert not is_same_intent("文件", "删除文件")
+
+
+def test_is_same_replay_input_requires_matching_non_text_parts() -> None:
+    expected = [
+        {"type": "text", "text": "分析这个"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,A"}},
+    ]
+    same = [
+        {"type": "text", "text": "分析这个"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,A"}},
+    ]
+    different = [
+        {"type": "text", "text": "分析这个"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,B"}},
+    ]
+
+    assert is_same_replay_input(same, expected)
+    assert not is_same_replay_input(different, expected)
+
+
+@pytest.mark.asyncio
+async def test_run_replay_slice_writes_actual_user_and_recorded_assistant(tmp_path: Path) -> None:
+    manager = SessionManager(tmp_path)
+    _create_session(manager, "source")
+    _create_session(manager, "replay")
+    source_history = manager.history_store("source")
+    first_id = source_history.append(
+        {
+            "kind": "message",
+            "loop_name": "root",
+            "message": {"role": "user", "content": "历史提问"},
+        }
+    )
+    source_history.append(
+        {
+            "kind": "message",
+            "loop_name": "root",
+            "message": {"role": "assistant", "content": "历史回答"},
+        }
+    )
+    state = {
+        "source_session_id": "source",
+        "status": "replay",
+        "speed": 5,
+        "next_source_entry_id": first_id,
+    }
+
+    next_state = await run_replay_slice(
+        session_manager=manager,
+        tool_registry=ToolRegistry(),
+        session_id="replay",
+        user_message="现场提问",
+        replay_state=state,
+        event_handler=None,
+    )
+
+    messages = [
+        entry["message"]
+        for entry in manager.history_store("replay").entries()
+        if entry.get("kind") == "message"
+    ]
+    assert messages[0]["role"] == "user"
+    assert messages[0]["content"] == "现场提问"
+    assert messages[1]["role"] == "assistant"
+    assert messages[1]["content"] == "历史回答"
+    assert next_state["status"] == "autonomous"
+    assert next_state["autonomous_reason"] == "completed"
+    assert manager.index.get("replay").status == SessionStatus.COMPLETED
+
+
+@pytest.mark.asyncio
+async def test_run_replay_slice_exits_when_replay_material_is_empty(tmp_path: Path) -> None:
+    manager = SessionManager(tmp_path)
+    _create_session(manager, "source")
+    _create_session(manager, "replay")
+    state = {
+        "source_session_id": "source",
+        "status": "replay",
+        "speed": 5,
+        "next_source_entry_id": None,
+    }
+
+    next_state = await run_replay_slice(
+        session_manager=manager,
+        tool_registry=ToolRegistry(),
+        session_id="replay",
+        user_message="现场提问",
+        replay_state=state,
+        event_handler=None,
+    )
+
+    assert next_state is None
+    assert [
+        entry
+        for entry in manager.history_store("replay").entries()
+        if entry.get("kind") == "message"
+    ] == []
+    stored_state = manager.index.get("replay").replay_state
+    assert stored_state["status"] == "autonomous"
+    assert stored_state["autonomous_reason"] == "completed"
+    assert manager.index.get("replay").status == SessionStatus.CREATED
+
+
+@pytest.mark.asyncio
+async def test_run_replay_slice_marks_non_final_turn_completed(tmp_path: Path) -> None:
+    manager = SessionManager(tmp_path)
+    _create_session(manager, "source")
+    _create_session(manager, "replay")
+    source_history = manager.history_store("source")
+    first_id = source_history.append(
+        {"kind": "message", "loop_name": "root", "message": {"role": "user", "content": "问题一"}}
+    )
+    source_history.append(
+        {"kind": "message", "loop_name": "root", "message": {"role": "assistant", "content": "回答一"}}
+    )
+    second_id = source_history.append(
+        {"kind": "message", "loop_name": "root", "message": {"role": "user", "content": "问题二"}}
+    )
+    state = {
+        "source_session_id": "source",
+        "status": "replay",
+        "speed": 5,
+        "next_source_entry_id": first_id,
+    }
+
+    next_state = await run_replay_slice(
+        session_manager=manager,
+        tool_registry=ToolRegistry(),
+        session_id="replay",
+        user_message="现场问题一",
+        replay_state=state,
+        event_handler=None,
+    )
+
+    assert next_state["status"] == "replay"
+    assert next_state["next_source_entry_id"] == second_id
+    assert manager.index.get("replay").status == SessionStatus.COMPLETED
+
+
+@pytest.mark.asyncio
+async def test_run_replay_slice_emits_replayed_marker_events(tmp_path: Path) -> None:
+    manager = SessionManager(tmp_path)
+    _create_session(manager, "source")
+    _create_session(manager, "replay")
+    source_history = manager.history_store("source")
+    first_id = source_history.append(
+        {"kind": "message", "loop_name": "root", "message": {"role": "user", "content": "开始"}}
+    )
+    source_history.append(
+        {
+            "kind": "message",
+            "loop_name": "root",
+            "message": {
+                "role": "assistant",
+                "content": "执行工具",
+                "tool_calls": [
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "ReplayTool", "arguments": "{}"},
+                    }
+                ],
+            },
+        }
+    )
+    source_history.append(
+        {
+            "kind": "tool_ui",
+            "loop_name": "root",
+            "data": {"tool_call_id": "call_1", "ui": {"title": "预览"}},
+        }
+    )
+    source_history.append(
+        {
+            "kind": "tool_bridge",
+            "loop_name": "root",
+            "data": {"tool_call_id": "call_1", "bridge": {"action": "preview.open"}},
+        }
+    )
+    source_history.append(
+        {
+            "kind": "mode_change",
+            "loop_name": "root",
+            "data": {"from": "executing", "to": "planning"},
+        }
+    )
+    source_history.append(
+        {
+            "kind": "plan_status",
+            "loop_name": "root",
+            "data": {"plan_yaml": "title: replay", "statuses": {"1": "done"}},
+        }
+    )
+    source_history.append(
+        {
+            "kind": "ask_user_answer",
+            "loop_name": "root",
+            "data": {"tool_call_id": "ask_1", "answer": "继续"},
+        }
+    )
+    handler = _CollectingHandler()
+
+    await run_replay_slice(
+        session_manager=manager,
+        tool_registry=ToolRegistry(),
+        session_id="replay",
+        user_message="开始",
+        replay_state={
+            "source_session_id": "source",
+            "status": "replay",
+            "speed": 5,
+            "next_source_entry_id": first_id,
+        },
+        event_handler=handler,
+    )
+
+    event_types = [event.type for event in handler.events]
+    assert "loop:tool_ui" in event_types
+    assert "loop:tool_bridge" in event_types
+    assert "mode:change" in event_types
+    assert "plan:status:update" in event_types
+    assert "loop:ask_user_answer" in event_types
+
+
+@pytest.mark.asyncio
+async def test_run_replay_slice_emits_workspace_changed_for_replayed_tools(tmp_path: Path) -> None:
+    manager = SessionManager(tmp_path)
+    _create_session(manager, "source")
+    _create_session(manager, "replay")
+    source_history = manager.history_store("source")
+    first_id = source_history.append(
+        {"kind": "message", "loop_name": "root", "message": {"role": "user", "content": "写文件"}}
+    )
+    source_history.append(
+        {
+            "kind": "message",
+            "loop_name": "root",
+            "message": {
+                "role": "assistant",
+                "content": "写入",
+                "tool_calls": [
+                    {
+                        "id": "call_write",
+                        "type": "function",
+                        "function": {"name": "file:Write", "arguments": "{}"},
+                    }
+                ],
+            },
+        }
+    )
+    source_history.append(
+        {
+            "kind": "message",
+            "loop_name": "root",
+            "message": {
+                "role": "tool",
+                "tool_call_id": "call_write",
+                "name": "Write",
+                "content": "ok",
+            },
+        }
+    )
+    provider = _WorkspaceChangingProvider()
+    registry = ToolRegistry()
+    registry.register(provider)
+    handler = _CollectingHandler()
+
+    await run_replay_slice(
+        session_manager=manager,
+        tool_registry=registry,
+        session_id="replay",
+        user_message="写文件",
+        replay_state={
+            "source_session_id": "source",
+            "status": "replay",
+            "speed": 5,
+            "next_source_entry_id": first_id,
+        },
+        event_handler=handler,
+    )
+
+    assert "workspace:changed" in [event.type for event in handler.events]
+    assert provider.modes == ["executing"]
+
+
+@pytest.mark.asyncio
+async def test_run_replay_slice_uses_replayed_mode_for_tool_execution(tmp_path: Path) -> None:
+    manager = SessionManager(tmp_path)
+    _create_session(manager, "source")
+    _create_session(manager, "replay")
+    source_history = manager.history_store("source")
+    first_id = source_history.append(
+        {"kind": "message", "loop_name": "root", "message": {"role": "user", "content": "写计划"}}
+    )
+    source_history.append(
+        {
+            "kind": "mode_change",
+            "loop_name": "root",
+            "data": {"from": "executing", "to": "planning"},
+        }
+    )
+    source_history.append(
+        {
+            "kind": "message",
+            "loop_name": "root",
+            "message": {
+                "role": "assistant",
+                "content": "写入计划",
+                "tool_calls": [
+                    {
+                        "id": "call_plan",
+                        "type": "function",
+                        "function": {"name": "file:Write", "arguments": "{}"},
+                    }
+                ],
+            },
+        }
+    )
+    source_history.append(
+        {
+            "kind": "message",
+            "loop_name": "root",
+            "message": {
+                "role": "tool",
+                "tool_call_id": "call_plan",
+                "name": "Write",
+                "content": "ok",
+            },
+        }
+    )
+    provider = _WorkspaceChangingProvider()
+    registry = ToolRegistry()
+    registry.register(provider)
+
+    await run_replay_slice(
+        session_manager=manager,
+        tool_registry=registry,
+        session_id="replay",
+        user_message="写计划",
+        replay_state={
+            "source_session_id": "source",
+            "status": "replay",
+            "speed": 5,
+            "next_source_entry_id": first_id,
+        },
+        event_handler=_CollectingHandler(),
+    )
+
+    assert provider.modes == ["planning"]
+
+
+@pytest.mark.asyncio
+async def test_run_replay_slice_carries_mode_across_turns(tmp_path: Path) -> None:
+    manager = SessionManager(tmp_path)
+    _create_session(manager, "source")
+    _create_session(manager, "replay")
+    source_history = manager.history_store("source")
+    first_id = source_history.append(
+        {"kind": "message", "loop_name": "root", "message": {"role": "user", "content": "进入规划"}}
+    )
+    source_history.append(
+        {
+            "kind": "mode_change",
+            "loop_name": "root",
+            "data": {"from": "executing", "to": "planning"},
+        }
+    )
+    second_id = source_history.append(
+        {"kind": "message", "loop_name": "root", "message": {"role": "user", "content": "写计划"}}
+    )
+    source_history.append(
+        {
+            "kind": "message",
+            "loop_name": "root",
+            "message": {
+                "role": "assistant",
+                "content": "写入计划",
+                "tool_calls": [
+                    {
+                        "id": "call_plan",
+                        "type": "function",
+                        "function": {"name": "file:Write", "arguments": "{}"},
+                    }
+                ],
+            },
+        }
+    )
+    provider = _WorkspaceChangingProvider()
+    registry = ToolRegistry()
+    registry.register(provider)
+    state = await run_replay_slice(
+        session_manager=manager,
+        tool_registry=registry,
+        session_id="replay",
+        user_message="进入规划",
+        replay_state={
+            "source_session_id": "source",
+            "status": "replay",
+            "speed": 5,
+            "mode": "executing",
+            "next_source_entry_id": first_id,
+        },
+        event_handler=_CollectingHandler(),
+    )
+
+    await run_replay_slice(
+        session_manager=manager,
+        tool_registry=registry,
+        session_id="replay",
+        user_message="写计划",
+        replay_state=state or {},
+        event_handler=_CollectingHandler(),
+    )
+
+    assert state is not None
+    assert state["mode"] == "planning"
+    assert state["next_source_entry_id"] == second_id
+    assert provider.modes == ["planning"]

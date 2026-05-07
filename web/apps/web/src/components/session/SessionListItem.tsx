@@ -2,7 +2,7 @@ import { cn } from "@/lib/utils"
 import type { SessionInfo } from "@agent/core"
 import { Loader2 } from "lucide-react"
 import { StatusBadge } from "../common/StatusBadge"
-import { getSessionLabel } from "./session-utils"
+import { getDisplaySessionStatus, getSessionLabel, isReplaySession } from "./session-utils"
 
 interface Props {
   session: SessionInfo
@@ -11,6 +11,8 @@ interface Props {
 }
 
 export function SessionListItem({ session, active, onClick }: Props) {
+  const isReplay = isReplaySession(session)
+
   return (
     <button
       type="button"
@@ -27,9 +29,16 @@ export function SessionListItem({ session, active, onClick }: Props) {
         <span className="truncate text-[13px] font-medium leading-snug">
           {getSessionLabel(session)}
         </span>
+        {isReplay ? (
+          <span
+            className="h-[5px] w-[5px] shrink-0 rounded-full bg-amber-400"
+            title="当前属于回放模式"
+            aria-label="当前属于回放模式"
+          />
+        ) : null}
       </div>
       <div className="flex items-center gap-2">
-        <StatusBadge status={session.status} />
+        <StatusBadge status={getDisplaySessionStatus(session)} />
         <span className="font-mono text-[10px] text-[hsl(var(--muted-foreground))]">
           {session.id.slice(0, 8)}
         </span>

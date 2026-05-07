@@ -1,5 +1,6 @@
 import { cn } from "@/lib/utils"
 import { type SessionInfo, sessionsApi, useChatStore, useSession, useSessionStore } from "@agent/core"
+import * as Tooltip from "@radix-ui/react-tooltip"
 import { ChevronDown, ChevronRight, FileText, Layout, Loader2, PenTool, Plus, Search, Trash2, Upload, Wrench } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
@@ -11,7 +12,9 @@ import {
   getSessionLabel,
   getSessionGroup,
   getSessionTimestamp,
+  getDisplaySessionStatus,
   getStatusMeta,
+  isReplaySession,
   shouldShowSessionInHistory,
   type SessionGroupKey,
 } from "./session-utils"
@@ -606,7 +609,8 @@ function SessionItem({
   onDelete: (event: React.MouseEvent) => void
 }) {
   const isViewer = session.viewer_role === "viewer"
-  const statusMeta = getStatusMeta(session.status)
+  const statusMeta = getStatusMeta(getDisplaySessionStatus(session))
+  const isReplay = isReplaySession(session)
 
   return (
     <div
@@ -627,8 +631,31 @@ function SessionItem({
       aria-current={active ? "true" : undefined}
     >
       <div className="min-w-0 flex-1">
-        <div className="truncate text-[13px] font-medium leading-snug text-[hsl(var(--foreground))]">
-          {getSessionLabel(session)}
+        <div className="flex min-w-0 items-center gap-1.5">
+          <div className="truncate text-[13px] font-medium leading-snug text-[hsl(var(--foreground))]">
+            {getSessionLabel(session)}
+          </div>
+          {isReplay ? (
+            <Tooltip.Provider delayDuration={150}>
+              <Tooltip.Root>
+                <Tooltip.Trigger asChild>
+                  <span
+                    className="h-[5px] w-[5px] shrink-0 rounded-full bg-amber-400"
+                    aria-label="当前属于回放模式"
+                  />
+                </Tooltip.Trigger>
+                <Tooltip.Portal>
+                  <Tooltip.Content
+                    side="top"
+                    className="z-[60] rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--popover))] px-2 py-1 text-[11px] text-[hsl(var(--popover-foreground))] shadow-lg"
+                  >
+                    当前属于回放模式
+                    <Tooltip.Arrow className="fill-[hsl(var(--popover))]" />
+                  </Tooltip.Content>
+                </Tooltip.Portal>
+              </Tooltip.Root>
+            </Tooltip.Provider>
+          ) : null}
         </div>
         <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-[hsl(var(--muted-foreground))]">
           <span

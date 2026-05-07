@@ -1,8 +1,9 @@
 import { useConfigStore } from "@/stores/config-store"
-import { useAuthStore } from "@agent/core"
+import { sessionsApi, useAuthStore } from "@agent/core"
+import { useQuery } from "@tanstack/react-query"
 import type { ComponentType } from "react"
-import { Suspense, lazy, useEffect, useRef, useState } from "react"
-import { Redirect, Route, Switch, useRoute } from "wouter"
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react"
+import { Redirect, Route, Switch, useRoute, useSearch } from "wouter"
 
 const params = new URLSearchParams(location.search)
 const isEmbed = params.get("mode") === "embed"
@@ -123,6 +124,11 @@ function MainApp() {
       <Route path="/license" component={LicenseView} />
       <Route path="/gis/:sessionId" component={GisSessionRoute} />
       <Route path="/gis" component={GisLandingRouteComponent} />
+      <Route
+        path="/sol/:solutionId/sess/:sourceSessionId/replay/new"
+        component={SolutionReplayRoute}
+      />
+      <Route path="/sess/:sourceSessionId/replay/new" component={DefaultReplayRoute} />
       <Route path="/sol/:solutionId/sess/:sessionId" component={SolutionShell} />
       <Route path="/chat/:sessionId" component={ChatSessionRoute} />
       <Route path="/chat" component={HomePage} />
@@ -153,6 +159,99 @@ function GisSessionRoute() {
   }
 
   return <GisSessionRouteComponent />
+}
+
+type ReplayRouteParams = {
+  solutionId?: string
+  sourceSessionId?: string
+}
+
+type ReplaySpeed = 1 | 2 | 5
+
+function SolutionReplayRoute() {
+  const [matched, params] = useRoute<ReplayRouteParams>(
+    "/sol/:solutionId/sess/:sourceSessionId/replay/new",
+  )
+  const sourceSessionId = matched ? params?.sourceSessionId : null
+  const solutionId = matched ? params?.solutionId : null
+
+  if (!sourceSessionId || !solutionId) {
+    return <Redirect to="/chat" />
+  }
+
+  return <ReplayRouteBridge sourceSessionId={sourceSessionId} solutionId={solutionId} />
+}
+
+function DefaultReplayRoute() {
+  const [matched, params] = useRoute<ReplayRouteParams>("/sess/:sourceSessionId/replay/new")
+  const sourceSessionId = matched ? params?.sourceSessionId : null
+
+  if (!sourceSessionId) {
+    return <Redirect to="/chat" />
+  }
+
+  return <ReplayRouteBridge sourceSessionId={sourceSessionId} />
+}
+
+function ReplayRouteBridge({
+  sourceSessionId,
+  solutionId,
+}: {
+  sourceSessionId: string
+  solutionId?: string
+}) {
+  const searchString = useSearch()
+  const replaySpeed = useMemo(() => getReplaySpeedFromSearch(searchString), [searchString])
+  const replayRequestId = useMemo(
+    () => globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`,
+    [],
+  )
+  const replaySessionQuery = useQuery({
+    queryKey: ["replay-session-from-url", sourceSessionId, replaySpeed, replayRequestId],
+    queryFn: () => sessionsApi.startReplaySession(sourceSessionId, replaySpeed),
+    retry: false,
+    staleTime: Number.POSITIVE_INFINITY,
+  })
+
+  if (replaySessionQuery.data) {
+    const nextPath = solutionId
+      ? `/sol/${solutionId}/sess/${replaySessionQuery.data.session_id}`
+      : `/chat/${replaySessionQuery.data.session_id}`
+    return <Redirect to={nextPath} />
+  }
+
+  const error =
+    replaySessionQuery.error instanceof Error ? replaySessionQuery.error.message : null
+
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-[hsl(var(--background))] px-6 text-[hsl(var(--foreground))]">
+      <div className="w-full max-w-sm rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 text-center shadow-sm">
+        <p className="text-sm font-medium">{error ? "无法创建回放会话" : "正在创建回放会话..."}</p>
+        <p className="mt-2 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
+          {error ?? "系统会根据链接中的原始会话创建新的回放会话。"}
+        </p>
+        {error ? (
+          <button
+            type="button"
+            onClick={() => {
+              window.location.href = "/chat"
+            }}
+            className="mt-4 rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+          >
+            返回会话列表
+          </button>
+        ) : null}
+      </div>
+    </div>
+  )
+}
+
+function getReplaySpeedFromSearch(searchString: string): ReplaySpeed {
+  const speed = new URLSearchParams(searchString).get("speed")
+  if (speed === "1" || speed === "2" || speed === "5") {
+    return Number(speed) as ReplaySpeed
+  }
+  return 1
 }
 
 function AppLoading() {

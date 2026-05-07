@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 import threading
 import secrets
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -58,6 +59,7 @@ class SessionInfo:
     # 写入；写入后不再变更。与 primary_skill_id 并列，专用于用户手动新建 session
     # 的"延后绑定"场景（见 docs/specs/260424-ship-attack-v2/）。
     bound_skill_id: str | None = None
+    replay_state: dict[str, object] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,7 +77,7 @@ class SessionIndex:
 
     _SELECT_COLUMNS = (
         "id, intent, status, created_at, updated_at, plan_summary, user_id, "
-        "solution_id, template_id, shared, primary_skill_id, bound_skill_id"
+        "solution_id, template_id, shared, primary_skill_id, bound_skill_id, replay_state"
     )
 
     def __init__(
@@ -129,6 +131,7 @@ class SessionIndex:
         self._ensure_column("shared", "INTEGER NOT NULL DEFAULT 0")
         self._ensure_column("primary_skill_id", "TEXT")
         self._ensure_column("bound_skill_id", "TEXT")
+        self._ensure_column("replay_state", "TEXT")
         self._ensure_column("last_sequence", "INTEGER NOT NULL DEFAULT 0")
         self._ensure_share_schema()
         self._migrate_entry_type_to_template_id()
@@ -249,6 +252,23 @@ class SessionIndex:
             template_id=template_id,
             primary_skill_id=primary_skill_id,
         )
+
+    def update_replay_state(
+        self,
+        session_id: str,
+        replay_state: dict[str, object] | None,
+    ) -> None:
+        serialized = (
+            json.dumps(replay_state, ensure_ascii=False, separators=(",", ":"))
+            if replay_state is not None
+            else None
+        )
+        with self._lock:
+            self._conn.execute(
+                "UPDATE sessions SET replay_state=?, updated_at=? WHERE id=?",
+                (serialized, _now().isoformat(), session_id),
+            )
+            self._conn.commit()
 
     def update_status(
         self,
@@ -553,6 +573,7 @@ class SessionIndex:
             shared,
             primary_skill_id,
             bound_skill_id,
+            replay_state,
         ) = row
         session_id = str(sid)
         clean_solution_id = _clean_optional(None if solution_id is None else str(solution_id))
@@ -589,6 +610,7 @@ class SessionIndex:
             legacy=self._legacy_checker(session_id) if self._legacy_checker is not None else False,
             primary_skill_id=None if primary_skill_id is None else str(primary_skill_id),
             bound_skill_id=None if bound_skill_id is None else str(bound_skill_id),
+            replay_state=_load_replay_state(replay_state),
         )
 
     @staticmethod
@@ -613,3 +635,13 @@ def _clean_optional(value: str | None) -> str | None:
         return None
     text = str(value).strip()
     return text or None
+
+
+def _load_replay_state(value: object) -> dict[str, object] | None:
+    if value is None:
+        return None
+    try:
+        loaded = json.loads(str(value))
+    except (TypeError, ValueError):
+        return None
+    return loaded if isinstance(loaded, dict) else None

@@ -1,4 +1,9 @@
-import { getSocket, useChatStore, useSessionStore, type MessageContent } from "@agent/core"
+import {
+  getSocket,
+  useChatStore,
+  useSessionStore,
+  type MessageContent,
+} from "@agent/core"
 import { ChatView } from "@agent/core/chat"
 import { Loader2, MessageSquare, Scissors } from "lucide-react"
 import type { ReactNode } from "react"
@@ -69,7 +74,7 @@ export function CenterPanel({
   return (
     <div className="flex h-full flex-col">
       {!isViewer ? (
-        <div className="flex items-center justify-end border-b border-[hsl(var(--border))] px-5 py-2">
+        <div className="flex items-center justify-end gap-3 border-b border-[hsl(var(--border))] px-5 py-2">
           <button
             type="button"
             onClick={() => void handleCompact()}

@@ -229,6 +229,16 @@ class SessionManager:
     def current_sequence(self, session_id: str) -> int:
         return self._index.current_sequence(session_id)
 
+    def update_replay_state(
+        self,
+        session_id: str,
+        replay_state: dict[str, object] | None,
+    ) -> None:
+        self._index.update_replay_state(session_id, replay_state)
+
+    def update_intent(self, session_id: str, intent: str) -> None:
+        self._index.update_intent(session_id, intent)
+
     def delete_session(self, session_id: str) -> bool:
         deleted = self._index.delete(session_id)
         session_root = self.session_root(session_id)

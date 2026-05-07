@@ -25,6 +25,7 @@ from dataclasses import asdict
 
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
 from blade_agent.host.sessions import SessionInfo, TemplateId
+from blade_agent.host.orchestrator.replay import ReplayModeError, validate_replay_source
 from blade_agent.host.solutions import Solution, SolutionNotFound
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.deps import (
@@ -114,6 +115,7 @@ def _session_to_dict(
         # ship-attack v2：用户手动新建 session 首次触发 skill 时写入（见
         # engine.set_bound_skill）。历史 session / 非 ship-attack session 为 null。
         "bound_skill_id": getattr(session, "bound_skill_id", None),
+        "replay_state": getattr(session, "replay_state", None),
     }
     if viewer_user_id is not None:
         d["viewer_role"] = "owner" if is_owner else "viewer"
@@ -299,6 +301,19 @@ class RenameFileRequest(BaseModel):
     new_name: str
 
 
+class UpdateSessionRequest(BaseModel):
+    intent: str | None = None
+
+
+class CreateReplaySessionRequest(BaseModel):
+    speed: Literal[1, 2, 5] = 5
+
+
+class UpdateReplaySessionRequest(BaseModel):
+    speed: Literal[1, 2, 5] | None = None
+    status: Literal["autonomous"] | None = None
+
+
 def _get_session_or_404(engine, session_id: str):
     session = engine.get_session(session_id)
     if not session:
@@ -399,6 +414,20 @@ def get_session(session_id: str, user_id: str = Depends(get_current_user_id)):
     return detail
 
 
+@router.patch("/{session_id}")
+def update_session(
+    session_id: str,
+    body: UpdateSessionRequest,
+    user_id: str = Depends(get_current_user_id),
+):
+    engine = get_engine()
+    _get_owned_session(engine, session_id, user_id)
+    if body.intent is not None:
+        engine.session_manager.update_intent(session_id, body.intent.strip())
+    session = _get_session_or_404(engine, session_id)
+    return _session_to_dict(session, user_id)
+
+
 @router.delete("/{session_id}")
 async def delete_session(session_id: str, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
@@ -415,6 +444,76 @@ def get_session_messages(session_id: str, user_id: str = Depends(get_current_use
     engine = get_engine()
     _get_readable_session(engine, session_id, user_id)
     return _get_session_turns(engine, session_id)
+
+
+@router.post("/{session_id}/replay")
+def create_replay_session(
+    session_id: str,
+    body: CreateReplaySessionRequest,
+    user_id: str = Depends(get_current_user_id),
+):
+    engine = get_engine()
+    _get_owned_session(engine, session_id, user_id)
+    try:
+        replay_session_id = engine.create_replay_session(
+            session_id,
+            user_id=user_id,
+            speed=body.speed,
+        )
+    except ReplayModeError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return {"session_id": replay_session_id}
+
+
+@router.patch("/{session_id}/replay")
+def update_replay_session(
+    session_id: str,
+    body: UpdateReplaySessionRequest,
+    user_id: str = Depends(get_current_user_id),
+):
+    engine = get_engine()
+    _get_owned_session(engine, session_id, user_id)
+    try:
+        replay_state = engine.update_replay_session(
+            session_id,
+            speed=body.speed,
+            status=body.status,
+        )
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    if replay_state is None:
+        raise HTTPException(404, "Replay mode is not enabled for this session")
+    return {"replay_state": replay_state}
+
+
+@router.get("/{session_id}/replay/preview")
+def get_replay_preview(session_id: str, user_id: str = Depends(get_current_user_id)):
+    engine = get_engine()
+    session = _get_readable_session(engine, session_id, user_id)
+    try:
+        validate_replay_source(engine.session_manager, session_id)
+    except ReplayModeError as exc:
+        return {
+            "session_id": session_id,
+            "intent": session.intent,
+            "supported": False,
+            "reason": str(exc),
+        }
+    except Exception:
+        return {
+            "session_id": session_id,
+            "intent": session.intent,
+            "supported": True,
+            "reason": None,
+        }
+    return {
+        "session_id": session_id,
+        "intent": session.intent,
+        "supported": True,
+        "reason": None,
+    }
 
 @router.get("/{session_id}/context-stats")
 def get_session_context_stats(session_id: str, user_id: str = Depends(get_current_user_id)):

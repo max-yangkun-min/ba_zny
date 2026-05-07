@@ -277,6 +277,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         askuser_answer = data.get("askuser_answer")
         mode = data.get("mode")  # optional: "planning" | "executing"
         whatif = data.get("whatif")  # optional: {from_step, quotes, deprecate_entry_ids}
+        replay_decision = data.get("replay_decision")
         if not session_id or message in ("", None, []):
             await sio.emit("system:error", {"message": "Missing session_id or message"}, to=sid)
             return
@@ -303,6 +304,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
         current_mode = engine.get_mode(session_id)
         has_resume_payload = isinstance(askuser_answer, dict) and bool(askuser_answer)
+        raw_user_text, _ = _extract_text_from_message(message)
 
         # R5: 解析 whatif 入参。真正的 history/workspace 变更会延后到 _run()
         # 内部、且在 switch_mode 成功之后才 apply；如果后续启动失败，再走
@@ -358,9 +360,23 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             is_session_shared=lambda sid: bool(
                 (shared_session := engine.get_session(sid)) and shared_session.shared
             ),
-            solution_id=session.solution_id,
-            template_id=session.template_id,
+            solution_id=getattr(session, "solution_id", None),
+            template_id=getattr(session, "template_id", None),
         )
+
+        replay_state = dict(getattr(session, "replay_state", None) or {})
+        if replay_state.get("status") == "replay" and replay_decision not in {
+            "keep_replay",
+            "continue_replay",
+        }:
+            mismatch_payload = engine.get_replay_mismatch_payload(
+                session_id,
+                raw_user_text,
+                user_message=message,
+            )
+            if mismatch_payload is not None:
+                await sio.emit("replay:input_mismatch", mismatch_payload, to=sid)
+                return
 
         async def _emit_workspace_files_changed() -> None:
             payload = {"session_id": session_id}
@@ -441,6 +457,31 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                     await _emit_workspace_files_changed()
 
                 socket_session = await sio.get_session(sid)
+                latest_session = engine.get_session(session_id)
+                latest_replay_state = dict(getattr(latest_session, "replay_state", None) or {})
+                if latest_replay_state.get("status") == "replay":
+                    if replay_decision == "continue_replay":
+                        replay_state = engine.update_replay_session(
+                            session_id,
+                            status="autonomous",
+                            reason="mismatch",
+                        )
+                        await sio.emit(
+                            "session:updated",
+                            {"session_id": session_id, "replay_state": replay_state},
+                            room=session_id,
+                        )
+                    else:
+                        replay_state = await engine.run_replay_turn(
+                            session_id,
+                            message,
+                            event_handler=bridge,
+                        )
+                        if replay_state is not None:
+                            pending_title = engine.take_pending_session_title(session_id)
+                            pending_memory = engine.take_pending_memory_extraction(session_id)
+                            return
+
                 await engine.chat(
                     session_id,
                     message,

@@ -124,7 +124,12 @@ gh api repos/{owner}/{repo}/pulls/{pr_number}/comments/{comment_id}
 
 - **回复 comment**：必须使用中文，并且先用 Markdown 引用块 `>` 复述原 comment 的问题，再给出回答。
   - 引用不是一句标题，也不是机械翻译 comment 标题；必须解释到"为什么这是问题 / 影响是什么 / 它绕过了什么设计约束"这一层。
-  - 引用应保留原 comment 的关键因果链，让不看英文原文的人也能理解问题。
+  - 引用应保留原 comment 的关键因果链，让不看英文原文、也不熟悉当前项目的人能独立理解问题。
+  - 引用必须补齐必要上下文：涉及哪个功能路径、当前代码实际做了什么、在什么触发条件下会出错、用户或系统会看到什么错误结果。
+  - 引用应使用业务和系统行为语言，避免只写代码符号堆砌。可以保留关键函数名、事件名、字段名，但要解释这些名字在当前问题中的作用。
+  - 如果 comment 涉及前后端状态、数据库、事件流或历史回放一致性，引用中必须说清楚"哪一端已经变化、哪一端没有收到同步、刷新前后为什么表现不同"。
+  - 如果 comment 涉及安全或权限，引用中必须说清楚"原本的边界是什么、现在通过什么路径绕过、绕过后能拿到或修改什么"。
+  - 如果 comment 涉及边界条件，引用中必须说清楚这个边界条件是否可能由真实用户路径触发，而不只写"某某情况下会失败"。
   - 引用后再说明决策：修 / 不修 / 提 issue / 需要用户决策，并说明理由。
   - 如果已修，说明修复点和验证；如果不修，说明为什么这个假设不适用或为什么不应在当前 PR 修。
 - **Resolve 对应的 review thread**：标记此 thread 已处理
@@ -135,6 +140,22 @@ gh api repos/{owner}/{repo}/pulls/{pr_number}/comments/{comment_id}
 > 问题：在 Solution 会话里，直接 skill 工具如果找不到 session 内已加载的 skill，还会回退到全局 SkillRegistry。这样模型只要知道某个全局 skill_id，即使该 skill 没在当前 solution 的 private/imported skills 里，也能读取或执行它，绕过 Solution allowlist。
 
 已处理：这是 solution 隔离的真实问题。现在 solution session 的直接 skill 工具只查当前 session skill snapshot；找不到就返回错误，不再回退全局 registry。验证：...
+```
+
+更好的引用示例：
+
+```markdown
+> 问题：在回放模式里，如果源会话已经没有下一条可回放的用户消息，后端会先把当前用户输入写进历史并把 demo_state 标成 completed，然后 socket handler 直接返回，不再进入普通 `engine.chat()`。这会让用户刚输入的问题没有任何 AI 回复；前端收到的状态却像一轮对话已经结束，用户很难判断是回放结束还是系统吞掉了消息。
+
+已处理：这是素材耗尽路径下的真实功能问题。现在素材耗尽时只退出回放态并继续走普通对话，用户输入会由真实模型处理。验证：...
+```
+
+较差的引用示例（不要这样写）：
+
+```markdown
+> 问题：空 demo turn 没处理。
+
+已处理。
 ```
 
 只有 resolve 成功后，该 comment 才算"处理完毕"——否则 `wait-codex-review.sh` 会不停把它当作未回复项挑出来，babysit 陷入死循环。

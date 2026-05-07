@@ -46,18 +46,18 @@ export function HeaderActions({ className }: HeaderActionsProps) {
         <button
           type="button"
           onClick={() => setTheme(effectiveTheme === "dark" ? "light" : "dark")}
-          className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+          className="inline-flex items-center justify-center rounded-md px-2 py-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
           title={effectiveTheme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
         >
-          {effectiveTheme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
+          {effectiveTheme === "dark" ? <Sun size={12} /> : <Moon size={12} />}
         </button>
         <button
           type="button"
           onClick={() => setSettingsOpen(true)}
-          className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+          className="inline-flex items-center justify-center rounded-md px-2 py-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
           title="设置"
         >
-          <Settings size={16} />
+          <Settings size={12} />
         </button>
       </div>
 

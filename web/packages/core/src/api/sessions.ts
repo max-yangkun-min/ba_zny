@@ -147,6 +147,36 @@ export async function getSession(
   return apiFetch(`/api/sessions/${sessionId}`, init)
 }
 
+export async function updateSession(
+  sessionId: string,
+  payload: { intent?: string },
+): Promise<SessionDetail> {
+  return apiFetch(`/api/sessions/${sessionId}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function startReplaySession(
+  sourceSessionId: string,
+  speed: 1 | 2 | 5 = 5,
+): Promise<{ session_id: string }> {
+  return apiFetch(`/api/sessions/${sourceSessionId}/replay`, {
+    method: "POST",
+    body: JSON.stringify({ speed }),
+  })
+}
+
+export async function updateReplaySession(
+  sessionId: string,
+  payload: { speed?: 1 | 2 | 5; status?: "autonomous" },
+): Promise<{ replay_state: SessionInfo["replay_state"] }> {
+  return apiFetch(`/api/sessions/${sessionId}/replay`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  })
+}
+
 export async function updateSharing(
   sessionId: string,
   shared: boolean,

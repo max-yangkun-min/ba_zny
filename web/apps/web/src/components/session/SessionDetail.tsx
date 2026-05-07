@@ -31,16 +31,45 @@ interface LayoutGraph {
   maxRow: number
 }
 
-export function SessionDetailTrigger({ onClick }: { onClick: () => void }) {
+export function SessionDetailTrigger({
+  onClick,
+  showReplayDot = false,
+}: {
+  onClick: () => void
+  showReplayDot?: boolean
+}) {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="flex items-center gap-1.5 text-[10px] font-medium tracking-[0.18em] text-[hsl(var(--muted-foreground))] uppercase transition-colors hover:text-[hsl(var(--foreground))]"
-    >
-      <span>历史回溯</span>
-      <HelpCircle size={12} />
-    </button>
+    <div className="flex items-center gap-1.5">
+      <button
+        type="button"
+        onClick={onClick}
+        className="flex items-center gap-1.5 text-[10px] font-medium tracking-[0.18em] text-[hsl(var(--muted-foreground))] uppercase transition-colors hover:text-[hsl(var(--foreground))]"
+      >
+        <span>历史回溯</span>
+        <HelpCircle size={12} />
+      </button>
+      {showReplayDot ? (
+        <Tooltip.Provider delayDuration={150}>
+          <Tooltip.Root>
+            <Tooltip.Trigger asChild>
+              <span
+                className="h-[5px] w-[5px] shrink-0 rounded-full bg-amber-400"
+                aria-label="当前属于回放模式"
+              />
+            </Tooltip.Trigger>
+            <Tooltip.Portal>
+              <Tooltip.Content
+                side="top"
+                className="z-[60] rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--popover))] px-2 py-1 text-[11px] text-[hsl(var(--popover-foreground))] shadow-lg"
+              >
+                当前属于回放模式
+                <Tooltip.Arrow className="fill-[hsl(var(--popover))]" />
+              </Tooltip.Content>
+            </Tooltip.Portal>
+          </Tooltip.Root>
+        </Tooltip.Provider>
+      ) : null}
+    </div>
   )
 }
 

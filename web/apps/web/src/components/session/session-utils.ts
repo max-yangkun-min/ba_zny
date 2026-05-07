@@ -29,6 +29,20 @@ export function shouldShowSessionInHistory(session: SessionInfo) {
   return !(session.status === "created" && !session.intent.trim())
 }
 
+export function isReplaySession(session: SessionInfo) {
+  return session.replay_state?.status === "replay"
+}
+
+export function getDisplaySessionStatus(session: SessionInfo): SessionInfo["status"] {
+  if (
+    session.replay_state?.status === "autonomous" &&
+    session.replay_state.autonomous_reason === "completed"
+  ) {
+    return "completed"
+  }
+  return session.status
+}
+
 export function startOfDay(date: Date) {
   const copy = new Date(date)
   copy.setHours(0, 0, 0, 0)

@@ -18,6 +18,15 @@ export type SkillEditorTemplateId = "skill_editor"
 
 export type ModeId = "planning" | "executing"
 
+export interface ReplayState {
+  source_session_id?: string
+  status?: "replay" | "autonomous"
+  speed?: 1 | 2 | 5
+  next_source_entry_id?: string | null
+  ended_at?: string | null
+  autonomous_reason?: string | null
+}
+
 export const SessionInfo = type({
   id: "string",
   intent: "string",
@@ -34,6 +43,7 @@ export const SessionInfo = type({
   // ship-attack v2：后端 engine.set_bound_skill 写入的"绑定 skill id"。
   // 未绑定 / 非 ship-attack session 为 null。
   "bound_skill_id?": "string | null",
+  "replay_state?": "unknown",
 })
 export type SessionInfo = Omit<typeof SessionInfo.infer, "template_id" | "solution"> & {
   shared?: boolean
@@ -43,6 +53,7 @@ export type SessionInfo = Omit<typeof SessionInfo.infer, "template_id" | "soluti
   solution?: Solution | null
   primary_skill_id?: string | null
   bound_skill_id?: string | null
+  replay_state?: ReplayState | null
 }
 
 /**

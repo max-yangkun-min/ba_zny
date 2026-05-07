@@ -1764,7 +1764,7 @@ export function ChatInput({
                   <span>{isPlanning ? "规划中" : "开启规划"}</span>
                 </button>
                 <span className="text-[10px] text-[hsl(var(--muted-foreground))]">
-                  Enter 发送 · Shift+Enter 换行 · / 调用技能 · @ 引用文件
+                  Shift+Enter 换行 · / 调用技能 · @ 引用文件
                 </span>
               </div>
               <div className="flex items-center gap-1.5">
