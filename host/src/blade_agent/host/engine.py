@@ -658,6 +658,10 @@ class Engine(ForkResumeMixin, EngineSkillMixin, EngineHelperMixin):
         )
         return {"nodes": nodes, "leaf_id": leaf_id}
 
+    def list_history(self, session_id: str) -> dict[str, Any]:
+        store = self._session_manager.history_store(session_id)
+        return store.list_history()
+
     async def rewind(self, session_id: str, checkpoint_id: str) -> dict[str, Any]:
         return await self.checkout(session_id, checkpoint_id, "before")
 

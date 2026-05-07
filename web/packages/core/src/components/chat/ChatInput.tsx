@@ -190,8 +190,34 @@ function getFileCardIcon(attachment: FileComposerAttachment) {
   return File
 }
 
-function getUploadFileName(file: File) {
-  return file.webkitRelativePath || file.name || "未命名文件"
+async function hashFileContent(file: File): Promise<string> {
+  const buffer = await file.arrayBuffer()
+  const hashBuffer = await crypto.subtle.digest("SHA-256", buffer)
+  const hashArray = Array.from(new Uint8Array(hashBuffer))
+  return hashArray
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("")
+    .slice(0, 12)
+}
+
+function getFileExtension(file: File): string {
+  const name = file.name || ""
+  const dotIndex = name.lastIndexOf(".")
+  return dotIndex >= 0 ? name.slice(dotIndex) : ""
+}
+
+function isClipboardPastedFile(file: File): boolean {
+  // Browsers assign generic names like "image.png" for pasted clipboard images
+  return /^image\.\w+$/.test(file.name)
+}
+
+async function getUploadFileName(file: File): Promise<string> {
+  if (file.webkitRelativePath) return file.webkitRelativePath
+  if (isClipboardPastedFile(file)) {
+    const hash = await hashFileContent(file)
+    return `paste_${hash}${getFileExtension(file)}`
+  }
+  return file.name || "未命名文件"
 }
 
 function getImagePreviewUrl(
@@ -956,19 +982,21 @@ export function ChatInput({
     // Files are always staged as `pending` with the raw File handle; upload happens
     // at submit time so that no-active-session hosts (e.g. ship-attack left panel)
     // can create the session via `ensureSession` and still upload to workdir.
-    const pendingFileAttachments: FileComposerAttachment[] = accepted.map((file) => {
-      const uploadName = getUploadFileName(file)
-      const id = `${uploadName}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2)}`
-      return {
-        id,
-        kind: "file",
-        name: uploadName,
-        size: file.size,
-        mimeType: file.type,
-        status: "pending",
-        file,
-      }
-    })
+    const pendingFileAttachments: FileComposerAttachment[] = await Promise.all(
+      accepted.map(async (file) => {
+        const uploadName = await getUploadFileName(file)
+        const id = `${uploadName}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2)}`
+        return {
+          id,
+          kind: "file" as const,
+          name: uploadName,
+          size: file.size,
+          mimeType: file.type,
+          status: "pending" as const,
+          file,
+        }
+      }),
+    )
 
     if (pendingFileAttachments.length > 0) {
       setComposerAttachments((prev) => [...prev, ...pendingFileAttachments])
@@ -1453,29 +1481,29 @@ export function ChatInput({
               const result = await uploadFiles(
                 uploadSessionId,
                 ".",
-                pendingFiles.map((a) => a.file!),
+                pendingFiles.map((a) => ({ file: a.file!, name: a.name })),
               )
-              const failedCounts = new Map<string, number>()
-              for (const failedName of result.failed) {
-                failedCounts.set(failedName, (failedCounts.get(failedName) ?? 0) + 1)
+              // Map pending file id → server result synchronously,
+              // so buildSubmitPayload sees the correct server-deduped names.
+              const uploadResultById = new Map<string, string | null>()
+              const failedSet = new Set(result.failed)
+              let uploadIdx = 0
+              for (const pf of pendingFiles) {
+                if (failedSet.has(pf.name)) {
+                  failedSet.delete(pf.name)
+                  uploadResultById.set(pf.id, null)
+                } else {
+                  uploadResultById.set(pf.id, result.uploaded[uploadIdx++] ?? null)
+                }
               }
-              const uploadedQueue = [...result.uploaded]
-              setComposerAttachments((prev) => {
-                updatedAttachments = prev.map((a) => {
-                  if (a.kind !== "file" || a.status !== "uploading") return a
-                  const failedCount = failedCounts.get(a.name) ?? 0
-                  if (failedCount > 0) {
-                    failedCounts.set(a.name, failedCount - 1)
-                    return { ...a, status: "failed" as const }
-                  }
-                  const uploadedPath = uploadedQueue.shift()
-                  if (!uploadedPath) {
-                    return { ...a, status: "failed" as const }
-                  }
-                  return { ...a, status: "uploaded" as const, uploadedPath }
-                })
-                return updatedAttachments
+              updatedAttachments = composerAttachments.map((a) => {
+                if (!uploadResultById.has(a.id)) return a
+                const uploadedPath = uploadResultById.get(a.id)
+                if (!uploadedPath) return { ...a, status: "failed" as const }
+                const actualName = uploadedPath.split("/").pop() || a.name
+                return { ...a, name: actualName, status: "uploaded" as const, uploadedPath }
               })
+              setComposerAttachments(updatedAttachments)
               if (result.uploaded.length > 0) {
                 void queryClient.invalidateQueries({ queryKey: ["file-tree", uploadSessionId] })
               }

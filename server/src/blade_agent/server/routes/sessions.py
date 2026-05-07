@@ -21,6 +21,8 @@ from starlette.responses import StreamingResponse
 from pydantic import BaseModel, model_validator
 from starlette.background import BackgroundTask
 
+from dataclasses import asdict
+
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
 from blade_agent.host.sessions import SessionInfo, TemplateId
 from blade_agent.host.solutions import Solution, SolutionNotFound
@@ -30,6 +32,7 @@ from blade_agent.server.deps import (
     get_current_user_id,
     get_current_user_id_with_query_token,
     get_engine,
+    get_vibe_coding_store,
 )
 from blade_agent.server.routes._session_file_helpers import (
     _build_copy_path,
@@ -423,6 +426,13 @@ def list_checkpoints(session_id: str, user_id: str = Depends(get_current_user_id
     engine = get_engine()
     _get_owned_session(engine, session_id, user_id)
     return engine.list_checkpoints(session_id)
+
+@router.get("/{session_id}/history")
+def get_session_history(session_id: str, user_id: str = Depends(get_current_user_id)):
+    engine = get_engine()
+    _get_readable_session(engine, session_id, user_id)
+    return engine.list_history(session_id)
+
 @router.post("/{session_id}/rewind")
 async def rewind(session_id: str, body: RewindRequest, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
@@ -832,6 +842,7 @@ def export_session(
     session_root = engine.get_session_sandbox(session_id).parent
 
     root_name = session_id
+    session_info = engine.get_session(session_id)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for file_path in sorted(session_root.rglob("*")):
@@ -841,8 +852,22 @@ def export_session(
             if file_path.is_file():
                 zf.write(file_path, f"{root_name}/{rel}")
 
+        # Write session metadata (template_id, vibe_coding_config, etc.)
+        metadata: dict[str, Any] = {}
+        if session_info:
+            metadata["template_id"] = session_info.template_id
+        if session_info and session_info.template_id == TemplateId.VIBE_CODING:
+            vibe_config = get_vibe_coding_store().get(session_id)
+            if vibe_config:
+                cfg = asdict(vibe_config)
+                cfg.pop("session_id", None)
+                metadata["vibe_coding_config"] = cfg
+        zf.writestr(
+            f"{root_name}/session_metadata.json",
+            json.dumps(metadata, ensure_ascii=False, indent=2),
+        )
+
     buf.seek(0)
-    session_info = engine.get_session(session_id)
     raw_name = (session_info.intent if session_info else None) or session_id
     safe_name = raw_name.encode("ascii", "replace").decode("ascii") + ".zip"
     utf8_name = urllib.parse.quote(raw_name + ".zip")
@@ -1035,22 +1060,40 @@ def import_session(
         raise HTTPException(400, f"无效的 zip 文件: {exc}") from exc
 
     engine = get_engine()
-    session_id = engine.create_session(name or "", user_id=user_id)
+
+    # Read metadata from zip before extracting files
+    all_names = zf.namelist()
+    top_dirs = {Path(n).parts[0] for n in all_names if len(Path(n).parts) > 1}
+    strip_prefix = ""
+    if len(top_dirs) == 1:
+        strip_prefix = list(top_dirs)[0] + "/"
+
+    metadata: dict[str, Any] = {}
+    metadata_path = f"{strip_prefix}session_metadata.json"
+    if metadata_path in all_names:
+        try:
+            metadata = json.loads(zf.read(metadata_path).decode("utf-8"))
+        except Exception:
+            pass
+
+    template_id = metadata.get("template_id")
+    session_id = engine.create_session(
+        name or "",
+        user_id=user_id,
+        template_id=template_id or TemplateId.DEFAULT,
+    )
 
     session_root = engine.get_session_sandbox(session_id).parent.resolve()
     session_root.mkdir(parents=True, exist_ok=True)
 
     try:
-        all_names = zf.namelist()
-        top_dirs = {Path(n).parts[0] for n in all_names if len(Path(n).parts) > 1}
-        strip_prefix = ""
-        if len(top_dirs) == 1:
-            strip_prefix = top_dirs.pop() + "/"
-
         for member in all_names:
             rel = member[len(strip_prefix):] if strip_prefix and member.startswith(strip_prefix) else member
             rel = rel.replace("\\", "/")
             if not rel or rel.endswith("/"):
+                continue
+            # Skip metadata file — already consumed above
+            if rel == "session_metadata.json":
                 continue
             if _EXPORT_IGNORED_DIRS.intersection(Path(rel).parts):
                 continue
@@ -1062,6 +1105,24 @@ def import_session(
         raise HTTPException(500, f"解压失败: {exc}") from exc
     finally:
         zf.close()
+
+    # Restore vibe_coding_config if present
+    vibe_cfg = metadata.get("vibe_coding_config")
+    if template_id == TemplateId.VIBE_CODING and isinstance(vibe_cfg, dict):
+        try:
+            get_vibe_coding_store().create(
+                session_id=session_id,
+                name=vibe_cfg.get("name", ""),
+                coding_template=vibe_cfg.get("coding_template", ""),
+                test_port=None,
+                deploy_port=vibe_cfg.get("deploy_port"),
+                deploy_version=vibe_cfg.get("deploy_version"),
+                max_version=vibe_cfg.get("max_version"),
+                test_service=vibe_cfg.get("test_service"),
+                deploy_service=vibe_cfg.get("deploy_service"),
+            )
+        except Exception:
+            pass
 
     return {"session_id": session_id}
 

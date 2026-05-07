@@ -20,6 +20,36 @@ export interface CheckpointNode {
   timestamp: string
 }
 
+export type ContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string; detail?: string } }
+
+export interface HistoryNode {
+  id: string
+  parent_id: string | null
+  kind: string
+  role: string
+  timestamp: string
+  preview: string
+  content: string | ContentPart[]
+  tool_calls: Array<{
+    id?: string
+    type?: string
+    function?: { name?: string; arguments?: string }
+  }> | null
+  usage: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | null
+  total_tokens: number
+  token_diff: number
+  is_deprecated: boolean
+  loop_name: string
+}
+
+export interface SessionHistory {
+  nodes: HistoryNode[]
+  active_branch: string | null
+  branches: string[]
+}
+
 export interface PaginatedSessionsResult {
   items: SessionInfo[]
   total: number
@@ -194,6 +224,13 @@ export async function getSessionContextStats(
   return apiFetch(`/api/sessions/${sessionId}/context-stats`, init)
 }
 
+export async function getSessionHistory(
+  sessionId: string,
+  init?: RequestInit,
+): Promise<SessionHistory> {
+  return apiFetch(`/api/sessions/${sessionId}/history`, init)
+}
+
 export async function getSessionCheckpoints(
   sessionId: string,
   init?: RequestInit,
@@ -269,20 +306,24 @@ export async function listDir(sessionId: string, dirPath: string): Promise<FileE
   return apiFetch(`/api/sessions/${sessionId}/ls/${encodeURIComponent(dirPath)}`)
 }
 
+export type UploadFileEntry = File | { file: File; name: string }
+
 export async function uploadFiles(
   sessionId: string,
   dirPath: string,
-  files: FileList | File[],
+  files: FileList | File[] | UploadFileEntry[],
 ): Promise<{ uploaded: string[]; failed: string[] }> {
   const formData = new FormData()
-  const nextFiles = Array.from(files)
-  for (const file of nextFiles) {
-    formData.append("files", file)
+  const entries = Array.from(files).map((f) =>
+    f instanceof File ? { file: f, name: f.name } : (f as { file: File; name: string }),
+  )
+  for (const entry of entries) {
+    formData.append("files", entry.file, entry.name)
   }
-  if (nextFiles.some((file) => Boolean(file.webkitRelativePath))) {
+  if (entries.some((e) => Boolean(e.file.webkitRelativePath))) {
     formData.append(
       "paths",
-      JSON.stringify(nextFiles.map((file) => file.webkitRelativePath || file.name)),
+      JSON.stringify(entries.map((e) => e.file.webkitRelativePath || e.name)),
     )
   }
 

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useEffect, useState } from 'react';
 
 export interface ObjectItem {
     id: string;
@@ -33,8 +33,6 @@ const mockObjects: ObjectItem[] = [
     },
 ];
 
-const isElectron = typeof window !== 'undefined' && !!window.electronAPI;
-
 export function useObjects(): UseObjectsResult {
     const [objects, setObjects] = useState<ObjectItem[]>([]);
     const [loading, setLoading] = useState(true);
@@ -45,10 +43,7 @@ export function useObjects(): UseObjectsResult {
             setLoading(true);
             setError(null);
 
-            const data = isElectron
-                ? await window.electronAPI.objects.getAll()
-                : mockObjects;
-            setObjects(data);
+            setObjects(mockObjects);
         } catch (err) {
             setError(err instanceof Error ? err.message : 'Failed to fetch objects');
             console.error('Error fetching objects:', err);

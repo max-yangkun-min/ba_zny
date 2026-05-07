@@ -43,6 +43,7 @@ const ShipAttackPage = lazyNamed(() => import("./pages/ShipAttackPage"), "ShipAt
 const SkillTestPage = lazyNamed(() => import("./pages/SkillTestPage"), "SkillTestPage")
 const EnvPage = lazyNamed(() => import("./pages/EnvPage"), "EnvPage")
 const isSharePath = location.pathname.startsWith("/share/")
+const HistoryPage = lazyNamed(() => import("./pages/HistoryPage"), "HistoryPage")
 
 export function App() {
   const configInitialized = useConfigStore((s) => s.initialized)
@@ -118,6 +119,7 @@ function MainApp() {
       <Route path="/ship-attack" component={ShipAttackPage} />
       <Route path="/skill_test" component={SkillTestPage} />
       <Route path="/env" component={EnvPage} />
+      <Route path="/history/:sessionId" component={HistoryPage} />
       <Route path="/license" component={LicenseView} />
       <Route path="/gis/:sessionId" component={GisSessionRoute} />
       <Route path="/gis" component={GisLandingRouteComponent} />
