@@ -82,6 +82,28 @@
 - `zai-org/GLM-4.1V-9B-Base` (`76ebeac0d8bd7879ead7b43c16b44981f277e47225de2bd7de9ae1a6cc664a8c`，未匹配本地 tokenizer)
 - `zai-org/GLM-4.1V-9B-Thinking` (`76ebeac0d8bd7879ead7b43c16b44981f277e47225de2bd7de9ae1a6cc664a8c`，未匹配本地 tokenizer)
 
+## 本地 vs 远端 token 计数差异点
+
+本地使用 Jinja2 渲染 chat template，远端（vLLM/SGLang）使用 HuggingFace transformers 的 `apply_chat_template`。两者在 `tojson` filter 的行为上存在差异，会导致 prompt token 计数不一致：
+
+### 1. JSON key 排序 (`sort_keys`)
+
+- Jinja2 默认 `tojson` 使用 `sort_keys=True`，key 按字母序排列
+- HuggingFace transformers 使用 `sort_keys=False`，保持原始插入顺序
+- 影响：排序改变了 token 边界，大多数工具产生 -1 ~ -2 token 偏差
+
+### 2. HTML 安全转义
+
+- Jinja2 默认 `tojson` 内部调用 `htmlsafe_json_dumps`，会将 `'` → `\u0027`、`<` → `\u003c`、`>` → `\u003e`、`&` → `\u0026`
+- HuggingFace transformers 直接使用 `json.dumps`，不做 HTML 转义
+- 影响：仅当工具 description 中包含 `'`、`<`、`>`、`&` 等字符时才会产生偏差；例如包含 4 个单引号的工具 description 可产生 +18 token 偏差
+
+### 修复方式
+
+在 `client.py` 中：
+1. `json.dumps_kwargs` 设置 `sort_keys=False`
+2. 注册自定义 `tojson` filter，使用 `json.dumps` 替代 `htmlsafe_json_dumps`，绕过 HTML 转义
+
 ## 调研来源
 - `https://huggingface.co/collections/Qwen/qwen36`
 - `https://huggingface.co/collections/Qwen/qwen35`

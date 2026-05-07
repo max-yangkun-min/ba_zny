@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from jinja2.sandbox import ImmutableSandboxedEnvironment
+from markupsafe import Markup
 from tokenizers import Tokenizer
 
 
@@ -40,9 +42,25 @@ class TokenizerClient:
         # 确保 Jinja block 标签周围的空白处理一致，避免 tools 渲染产生细微差异。
         self._jinja_env = ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True)
         # 保持 tojson 输出中的 unicode 字符，避免 \\u2222 等转义序列膨胀 token 数。
+        # sort_keys=False 保持原始插入顺序，与 HuggingFace transformers 一致。
         json_policy = dict(self._jinja_env.policies.get("json.dumps_kwargs", {}))
         json_policy["ensure_ascii"] = False
+        json_policy["sort_keys"] = False
         self._jinja_env.policies["json.dumps_kwargs"] = json_policy
+        # 注册自定义 tojson filter，绕过 Jinja2 默认的 htmlsafe_json_dumps
+        # （默认会将 ' → \u0027、< → \u003c 等 HTML 转义），与远端 HuggingFace
+        # transformers 的 apply_chat_template 行为保持一致。
+        self._jinja_env.filters["tojson"] = self._tojson_filter
+
+    @staticmethod
+    def _tojson_filter(value: Any, indent: int | None = None) -> Markup:
+        """tojson filter that uses plain json.dumps (no HTML-safe escaping).
+
+        HuggingFace transformers 的 apply_chat_template 内部直接用
+        json.dumps，不经过 Jinja2 的 htmlsafe_json_dumps。默认的
+        htmlsafe_json_dumps 会将 ' → \\u0027 等，导致 token 计数偏差。
+        """
+        return Markup(json.dumps(value, ensure_ascii=False, sort_keys=False, indent=indent))
 
     @classmethod
     def _resolve_model_dir(cls, model: str | None) -> str:
