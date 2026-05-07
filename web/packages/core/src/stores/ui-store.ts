@@ -41,6 +41,7 @@ export interface PreviewTarget {
     | "diff"
     | "pdf"
     | "docx"
+    | "download"
     | "card"
     | "excel"
     | "csv"

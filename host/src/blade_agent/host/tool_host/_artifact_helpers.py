@@ -11,7 +11,7 @@ from PIL import Image
 _MARKDOWN_EXTENSIONS = frozenset({".md", ".markdown"})
 _EXCEL_EXTENSIONS = frozenset({".xlsx", ".xls", ".xlsm", ".xlsb"})
 _DOC_EXTENSIONS = frozenset({".docx", ".doc"})
-_PRESENTATION_EXTENSIONS = frozenset({".pptx", ".ppt"})
+_PRESENTATION_EXTENSIONS = frozenset({".pptx", ".ppt", ".pptm"})
 _BINARY_ARTIFACT_EXTENSIONS = _EXCEL_EXTENSIONS | _DOC_EXTENSIONS | _PRESENTATION_EXTENSIONS | frozenset({".pdf"})
 _IMAGE_MAX_DIMENSION = 1280
 _PDF_IMAGE_PREVIEW_MAX_PAGES = 6
@@ -84,6 +84,7 @@ def is_binary_artifact(file_path: Path, content_type: str) -> bool:
         "application/vnd.ms-excel.sheet.binary.macroenabled.12",
         "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         "application/vnd.ms-powerpoint",
+        "application/vnd.ms-powerpoint.presentation.macroenabled.12",
     }:
         return True
     return file_path.suffix.lower() in _BINARY_ARTIFACT_EXTENSIONS

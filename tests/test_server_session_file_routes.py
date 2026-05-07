@@ -313,18 +313,41 @@ def test_rename_validates_name_and_conflicts(tmp_path: Path) -> None:
     assert conflict_response.json()["detail"] == "Target already exists"
 
 
-def test_read_file_serves_presentation_as_binary_download(tmp_path: Path) -> None:
+def test_read_file_serves_presentation_as_binary_download(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     client = _make_client(tmp_path)
     session_id, sandbox = _create_session()
-    source = sandbox / "slides.pptx"
-    source.write_bytes(b"fake-pptx")
-    response = client.get(
-        f"/api/sessions/{session_id}/files/slides.pptx",
-        headers=_auth(),
-    )
+    original_guess_type = session_routes.mimetypes.guess_type
 
-    assert response.status_code == 200
-    assert response.content == b"fake-pptx"
-    assert response.headers["content-type"].startswith(
-        "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-    )
+    def guess_type_without_pptm(path: str) -> tuple[str | None, str | None]:
+        if path.endswith(".pptm"):
+            return None, None
+        return original_guess_type(path)
+
+    monkeypatch.setattr(session_routes.mimetypes, "guess_type", guess_type_without_pptm)
+    cases = [
+        (
+            "slides.pptx",
+            b"fake-pptx",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        ),
+        (
+            "slides.pptm",
+            b"fake-pptm",
+            "application/vnd.ms-powerpoint.presentation.macroEnabled.12",
+        ),
+    ]
+
+    for file_name, content, content_type in cases:
+        source = sandbox / file_name
+        source.write_bytes(content)
+        response = client.get(
+            f"/api/sessions/{session_id}/files/{file_name}",
+            headers=_auth(),
+        )
+
+        assert response.status_code == 200
+        assert response.content == content
+        assert response.headers["content-type"].startswith(content_type)

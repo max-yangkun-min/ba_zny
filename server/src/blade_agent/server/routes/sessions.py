@@ -50,16 +50,19 @@ router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 
 MAX_UPLOAD_FILE_SIZE = 100 * 1024 * 1024
 EXCEL_EXTENSIONS = {".xlsx", ".xls", ".xlsm", ".xlsb"}
+PPTX_EXTENSIONS = {".pptx", ".ppt", ".pptm"}
 EXCEL_MIME_TYPES = {
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "application/vnd.ms-excel",
     "application/vnd.ms-excel.sheet.macroEnabled.12",
     "application/vnd.ms-excel.sheet.binary.macroEnabled.12",
 }
-PRESENTATION_EXTENSIONS = {".ppt", ".pptx"}
+PRESENTATION_EXTENSIONS = {".ppt", ".pptx", ".pptm"}
 PRESENTATION_MIME_TYPES = {
     "application/vnd.ms-powerpoint",
     "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "application/vnd.ms-powerpoint.presentation.macroEnabled.12",
+    "application/vnd.ms-powerpoint.presentation.macroenabled.12",
 }
 MAX_DOWNLOAD_DIR_FILES = 10_000
 MAX_DOWNLOAD_DIR_SIZE = 512 * 1024 * 1024
@@ -1260,6 +1263,7 @@ def read_file(
                 ".xlsb": "application/vnd.ms-excel.sheet.binary.macroEnabled.12",
                 ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
                 ".ppt": "application/vnd.ms-powerpoint",
+                ".pptm": "application/vnd.ms-powerpoint.presentation.macroEnabled.12",
             }.get(ext, "application/octet-stream")
             return FileResponse(resolved, media_type=fallback_mime)
         return FileResponse(resolved, media_type=mime)

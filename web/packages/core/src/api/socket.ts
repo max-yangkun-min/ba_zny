@@ -246,10 +246,11 @@ function resolveArtifactType(contentType: string): PreviewTarget["type"] {
     return "excel"
   }
   if (
-    normalized === "ppt" ||
     normalized === "pptx" ||
+    normalized === "ppt" ||
     normalized === "application/vnd.openxmlformats-officedocument.presentationml.presentation" ||
-    normalized === "application/vnd.ms-powerpoint"
+    normalized === "application/vnd.ms-powerpoint" ||
+    normalized === "application/vnd.ms-powerpoint.presentation.macroenabled.12"
   ) {
     return "ppt"
   }

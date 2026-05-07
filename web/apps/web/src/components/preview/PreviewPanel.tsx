@@ -21,6 +21,7 @@ const DocxPreview = lazyNamed(() => import("./DocxPreview"), "DocxPreview")
 const FilePreview = lazyNamed(() => import("./FilePreview"), "FilePreview")
 const HtmlPreview = lazyNamed(() => import("./HtmlPreview"), "HtmlPreview")
 const IframePreview = lazyNamed(() => import("./IframePreview"), "IframePreview")
+const DownloadPreview = lazyNamed(() => import("./DownloadPreview"), "DownloadPreview")
 const ImagePreview = lazyNamed(() => import("./ImagePreview"), "ImagePreview")
 const ExcelPreview = lazyNamed(() => import("./ExcelPreview"), "ExcelPreview")
 const PdfPreview = lazyNamed(() => import("./PdfPreview"), "PdfPreview")
@@ -103,6 +104,13 @@ function PreviewContent({
         return <ImagePreview src={target.content} />
       case "url":
         return <IframePreview url={target.content} />
+      case "download":
+        return (
+          <DownloadPreview
+            url={target.content}
+            title={target.title}
+          />
+        )
       case "html":
         return <HtmlPreview content={target.content} />
       case "resource-html":

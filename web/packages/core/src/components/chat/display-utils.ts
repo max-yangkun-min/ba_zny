@@ -83,6 +83,8 @@ const PRIORITY_FILE_KEYS = [
   "filename",
 ]
 
+const PPT_PATH_PATTERN = /(?:^|[\s"'`])([^\s"'`,;:)\]}]+\.pptx?)(?=$|[\s"'`,.;:)\]}])/i
+
 export type ToolTone = "emerald" | "blue" | "amber" | "red"
 
 export interface ToolSummaryTag {
@@ -162,6 +164,29 @@ function findFileLikeValue(value: unknown, depth = 0, allowPlainString = false):
       const found = findFileLikeValue(nested, depth + 1, allowPlainString)
       if (found) return found
     }
+  }
+  return null
+}
+
+function extractPptPathFromResult(result: unknown): string | null {
+  if (typeof result === "string") {
+    const parsed = safeParseJson(result)
+    if (parsed != null && parsed !== result) {
+      const found = extractPptPathFromResult(parsed)
+      if (found) return found
+    }
+    return result.match(PPT_PATH_PATTERN)?.[1] ?? null
+  }
+  if (Array.isArray(result)) {
+    for (const item of result) {
+      const found = extractPptPathFromResult(item)
+      if (found) return found
+    }
+    return null
+  }
+  if (isPlainObject(result)) {
+    const filePath = findFileLikeValue(result)
+    return filePath?.match(/\.pptx?$/i) ? filePath : null
   }
   return null
 }
@@ -283,6 +308,9 @@ export function extractToolFilePath(toolCall: ToolCallInfo): string | null {
 
   if (formattedName === "Read" || formattedName === "Write" || formattedName === "Edit") {
     return findFileLikeValue(argsValue)
+  }
+  if (formattedName === "RunSkillTool") {
+    return extractPptPathFromResult(toolCall.result)
   }
   return null
 }
