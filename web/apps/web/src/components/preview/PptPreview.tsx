@@ -125,6 +125,7 @@ export function PptPreview({ fileUrl, sourceUrl, title, fileKey, revision }: Pro
   const [viewportWidth, setViewportWidth] = useState(960)
   const deferredViewportWidth = useDeferredValue(viewportWidth)
   const resolvedFileName = resolveFileName(title, fileKey, sourceUrl ?? fileUrl)
+  const loadKey = `${fileUrl}\n${resolvedFileName}\n${revision ?? ""}`
 
   useEffect(() => {
     const node = containerRef.current
@@ -142,6 +143,7 @@ export function PptPreview({ fileUrl, sourceUrl, title, fileKey, revision }: Pro
   }, [])
 
   useEffect(() => {
+    void loadKey
     const ac = new AbortController()
     const ext = getExt(resolvedFileName)
 
@@ -210,7 +212,7 @@ export function PptPreview({ fileUrl, sourceUrl, title, fileKey, revision }: Pro
 
     void load()
     return () => ac.abort()
-  }, [fileUrl, resolvedFileName, revision])
+  }, [fileUrl, loadKey, resolvedFileName])
 
   const slideCount = slides.length
   const downloadUrl = sourceUrl ?? fileUrl

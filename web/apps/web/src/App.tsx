@@ -120,6 +120,9 @@ function MainApp() {
       <Route path="/ship-attack" component={ShipAttackPage} />
       <Route path="/skill_test" component={SkillTestPage} />
       <Route path="/env" component={EnvPage} />
+      <Route path="/history">
+        <Redirect to="/chat" />
+      </Route>
       <Route path="/history/:sessionId" component={HistoryPage} />
       <Route path="/license" component={LicenseView} />
       <Route path="/gis/:sessionId" component={GisSessionRoute} />

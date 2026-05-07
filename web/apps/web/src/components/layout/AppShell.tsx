@@ -57,13 +57,13 @@ export function AppShell() {
             <LeftPanel />
           </Panel>
           <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
-          <Panel defaultSize={42} minSize={28}>
+          <Panel defaultSize={55} minSize={28}>
             <CenterPanel />
           </Panel>
           {!rightCollapsed && (
             <>
               <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
-              <Panel defaultSize={42} minSize={24} collapsible>
+              <Panel defaultSize={25} minSize={24} collapsible>
                 <RightPanel />
               </Panel>
             </>

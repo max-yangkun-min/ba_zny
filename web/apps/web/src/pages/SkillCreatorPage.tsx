@@ -379,7 +379,7 @@ export function SkillCreatorWorkspace({
               <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
             </>
           )}
-          <Panel defaultSize={24} minSize={28}>
+          <Panel defaultSize={40} minSize={28}>
             <CenterPanel
               renderAttachments={renderAttachments}
               onBeforeSend={onBeforeSend}

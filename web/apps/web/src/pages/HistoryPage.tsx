@@ -110,6 +110,15 @@ const ROLE_COLORS: Record<string, string> = {
   system: "bg-purple-500",
 }
 
+const ROLE_LABELS: Record<string, string> = {
+  user: "用户",
+  assistant: "助手",
+  tool: "工具",
+  system: "系统",
+  compaction: "上下文整理",
+  deprecated: "已回溯",
+}
+
 const KIND_COLORS: Record<string, string> = {
   message: "",
   compaction: "bg-red-400",
@@ -182,15 +191,15 @@ function NodeDetailDialog({
           {/* Meta info */}
           <div className="mb-4 grid grid-cols-2 gap-2 text-xs">
             <div>
-              <span className="text-[hsl(var(--muted-foreground))]">Kind: </span>
+              <span className="text-[hsl(var(--muted-foreground))]">类型: </span>
               <span className="font-medium">{node.kind}</span>
             </div>
             <div>
-              <span className="text-[hsl(var(--muted-foreground))]">Role: </span>
+              <span className="text-[hsl(var(--muted-foreground))]">角色: </span>
               <span className="font-medium">{node.role || "-"}</span>
             </div>
             <div>
-              <span className="text-[hsl(var(--muted-foreground))]">Loop: </span>
+              <span className="text-[hsl(var(--muted-foreground))]">执行轮次: </span>
               <span className="font-medium">{node.loop_name}</span>
             </div>
             <div>
@@ -200,7 +209,7 @@ function NodeDetailDialog({
               </span>
             </div>
             <div>
-              <span className="text-[hsl(var(--muted-foreground))]">Parent: </span>
+              <span className="text-[hsl(var(--muted-foreground))]">上一节点: </span>
               <span className="font-mono font-medium">{node.parent_id ?? "null"}</span>
             </div>
             <div>
@@ -213,29 +222,29 @@ function NodeDetailDialog({
           {node.usage && (
             <div className="mb-4 rounded-lg border border-[hsl(var(--border))] p-3">
               <h4 className="mb-2 text-xs font-semibold text-[hsl(var(--muted-foreground))]">
-                Token 用量
+                上下文用量
               </h4>
               <div className="grid grid-cols-4 gap-2 text-xs">
                 <div>
-                  <div className="text-[hsl(var(--muted-foreground))]">Prompt</div>
+                  <div className="text-[hsl(var(--muted-foreground))]">输入</div>
                   <div className="font-mono font-medium">
                     {formatTokens(node.usage.prompt_tokens ?? 0)}
                   </div>
                 </div>
                 <div>
-                  <div className="text-[hsl(var(--muted-foreground))]">Completion</div>
+                  <div className="text-[hsl(var(--muted-foreground))]">输出</div>
                   <div className="font-mono font-medium">
                     {formatTokens(node.usage.completion_tokens ?? 0)}
                   </div>
                 </div>
                 <div>
-                  <div className="text-[hsl(var(--muted-foreground))]">Total</div>
+                  <div className="text-[hsl(var(--muted-foreground))]">合计</div>
                   <div className="font-mono font-medium">
                     {formatTokens(node.total_tokens)}
                   </div>
                 </div>
                 <div>
-                  <div className="text-[hsl(var(--muted-foreground))]">Diff</div>
+                  <div className="text-[hsl(var(--muted-foreground))]">变化</div>
                   <div className="font-mono font-medium">
                     {node.token_diff > 0 ? "+" : ""}
                     {formatTokens(node.token_diff)}
@@ -249,7 +258,7 @@ function NodeDetailDialog({
           {node.tool_calls && node.tool_calls.length > 0 && (
             <div className="mb-4">
               <h4 className="mb-2 text-xs font-semibold text-[hsl(var(--muted-foreground))]">
-                Tool Calls
+                工具调用
               </h4>
               <div className="space-y-2">
                 {node.tool_calls.map((tc, i) => (
@@ -351,7 +360,7 @@ export function HistoryPage() {
       kind: "message",
       role: "system",
       timestamp: roots[0]?.timestamp ?? "",
-      preview: "System Prompt",
+      preview: "初始上下文",
       content: "",
       tool_calls: null,
       usage: { prompt_tokens: systemTokens, total_tokens: systemTokens },
@@ -437,8 +446,13 @@ export function HistoryPage() {
     return null
   }
 
-  const COL_WIDTH = 320
-  const ROW_HEIGHT = 56
+  const isSingleBranch = colCount <= 1
+  const COL_WIDTH = isSingleBranch ? 720 : 340
+  const ROW_HEIGHT = isSingleBranch ? 82 : 64
+  const nodeLeftOffset = isSingleBranch ? 52 : 20
+  const lineXOffset = isSingleBranch ? 68 : 150
+  const nodeWidth = isSingleBranch ? 620 : COL_WIDTH - 40
+  const canvasWidth = isSingleBranch ? 720 : colCount * COL_WIDTH + 40
 
   return (
     <div className="flex h-screen flex-col bg-[hsl(var(--background))]">
@@ -453,14 +467,14 @@ export function HistoryPage() {
             <path d="M19 12H5M12 19l-7-7 7-7" />
           </svg>
         </button>
-        <h1 className="text-sm font-semibold">
-          会话历史
-          <span className="ml-2 font-mono text-xs text-[hsl(var(--muted-foreground))]">
+        <h1 className="flex items-baseline gap-2 text-sm font-semibold">
+          <span>会话历史</span>
+          <span className="font-mono text-xs font-normal text-[hsl(var(--muted-foreground))]">
             {sessionId}
           </span>
         </h1>
         {data && (
-          <span className="text-xs text-[hsl(var(--muted-foreground))]">
+          <span className="rounded-full border border-[hsl(var(--border))] px-2 py-0.5 text-xs text-[hsl(var(--muted-foreground))]">
             {data.nodes.length} 个节点 / {data.branches.length} 条分支
           </span>
         )}
@@ -481,16 +495,16 @@ export function HistoryPage() {
         {Object.entries(ROLE_COLORS).map(([role, color]) => (
           <span key={role} className="flex items-center gap-1">
             <span className={`inline-block h-2.5 w-2.5 rounded-full ${color}`} />
-            {role}
+            {ROLE_LABELS[role] ?? role}
           </span>
         ))}
         <span className="flex items-center gap-1">
           <span className="inline-block h-2.5 w-2.5 rounded-full bg-red-400" />
-          compaction
+          {ROLE_LABELS.compaction}
         </span>
         <span className="flex items-center gap-1">
           <span className="inline-block h-2.5 w-2.5 rounded-full bg-gray-400 opacity-50" />
-          deprecated
+          {ROLE_LABELS.deprecated}
         </span>
       </div>
 
@@ -515,7 +529,7 @@ export function HistoryPage() {
           <div
             className="relative"
             style={{
-              width: colCount * COL_WIDTH + 40,
+              width: canvasWidth,
               height: filteredLayoutNodes.length * ROW_HEIGHT + 40,
             }}
           >
@@ -525,7 +539,7 @@ export function HistoryPage() {
               aria-label="节点连线"
               className="pointer-events-none absolute inset-0"
               style={{
-                width: colCount * COL_WIDTH + 40,
+                width: canvasWidth,
                 height: filteredLayoutNodes.length * ROW_HEIGHT + 40,
               }}
             >
@@ -535,10 +549,10 @@ export function HistoryPage() {
                   (p) => p.node.id === ln.node.parent_id,
                 )
                 if (!parentLayout) return null
-                const x1 = parentLayout.col * COL_WIDTH + 150
-                const y1 = filteredLayoutNodes.indexOf(parentLayout) * ROW_HEIGHT + 28 + 20
-                const x2 = ln.col * COL_WIDTH + 150
-                const y2 = filteredLayoutNodes.indexOf(ln) * ROW_HEIGHT + 28
+                const x1 = parentLayout.col * COL_WIDTH + lineXOffset
+                const y1 = filteredLayoutNodes.indexOf(parentLayout) * ROW_HEIGHT + 48
+                const x2 = ln.col * COL_WIDTH + lineXOffset
+                const y2 = filteredLayoutNodes.indexOf(ln) * ROW_HEIGHT + 16
                 const isCrossCol = parentLayout.col !== ln.col
                 return (
                   <path
@@ -570,10 +584,10 @@ export function HistoryPage() {
                       : "border-[hsl(var(--border))] bg-[hsl(var(--background))]"
                   } ${ln.node.is_deprecated ? "opacity-50" : ""}`}
                   style={{
-                    left: ln.col * COL_WIDTH + 20,
+                    left: ln.col * COL_WIDTH + nodeLeftOffset,
                     top: idx * ROW_HEIGHT,
-                    width: COL_WIDTH - 40,
-                    height: ROW_HEIGHT - 8,
+                    width: nodeWidth,
+                    height: ROW_HEIGHT - 14,
                   }}
                   onClick={() => handleNodeClick(ln.node)}
                   title={ln.node.id}
@@ -596,14 +610,14 @@ export function HistoryPage() {
                     {ln.node.id === "__system_root__"
                       ? (ln.node.usage?.prompt_tokens ?? 0) > 0 && (
                           <span className="text-blue-500" title="Prompt tokens">
-                            prompt_token:{formatTokens(ln.node.usage!.prompt_tokens!)}
+                            上下文 {formatTokens(ln.node.usage!.prompt_tokens!)}
                           </span>
                         )
                       : nextPromptMap.has(ln.node.id) && (() => {
                           const info = nextPromptMap.get(ln.node.id)!
                           return (
                             <span className="text-blue-500" title="下一轮 Prompt tokens">
-                              prompt_token:{formatTokens(info.prompt)}
+                              上下文 {formatTokens(info.prompt)}
                               {info.diff !== 0 && (
                                 <span className="text-green-600">
                                   ({info.diff > 0 ? "+" : ""}{formatTokens(info.diff)})
