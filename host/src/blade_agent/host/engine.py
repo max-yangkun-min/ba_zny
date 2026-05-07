@@ -32,6 +32,7 @@ from ._engine_helpers import (
 )
 from ._engine_memory import EngineMemoryMixin
 from ._engine_replay import EngineReplayMixin
+from ._engine_token_count import EngineTokenCountMixin
 from ._engine_skills import EngineSkillMixin
 
 from .execution import SessionExecutionRuntime
@@ -64,6 +65,7 @@ logger = logging.getLogger(__name__)
 class Engine(
     ForkResumeMixin,
     EngineSkillMixin,
+    EngineTokenCountMixin,
     EngineMemoryMixin,
     EngineReplayMixin,
     EngineHelperMixin,

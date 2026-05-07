@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from jinja2 import Environment
+from jinja2.sandbox import ImmutableSandboxedEnvironment
 from tokenizers import Tokenizer
 
 
@@ -35,7 +35,14 @@ class TokenizerClient:
         base_dir = Path(__file__).resolve().parent / "data" / self.model_dir
         self._tokenizer = Tokenizer.from_file(str(base_dir / "tokenizer.json"))
         self._template = self._load_chat_template(base_dir)
-        self._jinja_env = Environment(autoescape=False, trim_blocks=False, lstrip_blocks=False)
+        # 使用 ImmutableSandboxedEnvironment 并设置 trim_blocks/lstrip_blocks=True，
+        # 与 HuggingFace transformers 的 apply_chat_template 行为对齐，
+        # 确保 Jinja block 标签周围的空白处理一致，避免 tools 渲染产生细微差异。
+        self._jinja_env = ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True)
+        # 保持 tojson 输出中的 unicode 字符，避免 \\u2222 等转义序列膨胀 token 数。
+        json_policy = dict(self._jinja_env.policies.get("json.dumps_kwargs", {}))
+        json_policy["ensure_ascii"] = False
+        self._jinja_env.policies["json.dumps_kwargs"] = json_policy
 
     @classmethod
     def _resolve_model_dir(cls, model: str | None) -> str:
@@ -79,9 +86,7 @@ class TokenizerClient:
             "messages": list(messages),
             "tools": list(tools) if tools else None,
             "add_generation_prompt": (
-                self.config.add_generation_prompt
-                if add_generation_prompt is None
-                else add_generation_prompt
+                self.config.add_generation_prompt if add_generation_prompt is None else add_generation_prompt
             ),
         }
 
@@ -121,7 +126,6 @@ class TokenizerClient:
         extra_context: Mapping[str, Any] | None = None,
     ) -> int:
         """Build prompt from messages and then count token number."""
-
         prompt = self.build_prompt_from_messages(
             messages,
             tools=tools,
@@ -130,6 +134,112 @@ class TokenizerClient:
             extra_context=extra_context,
         )
         return self.count_tokens_from_prompt(prompt)
+
+    def count_tokens_from_messages_detail(
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        *,
+        tools: Sequence[Mapping[str, Any]] | None = None,
+        add_generation_prompt: bool | None = None,
+        enable_thinking: bool | None = None,
+        extra_context: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Build prompt from messages and return detailed token breakdown.
+
+        Returns a dict with "prompt" (the rendered prompt string) and
+        "prompt_tokens" containing total, system_tokens, user_tokens,
+        and tools_tokens.
+        """
+        common_kwargs: dict[str, Any] = {
+            "add_generation_prompt": add_generation_prompt,
+            "enable_thinking": enable_thinking,
+            "extra_context": extra_context,
+        }
+
+        # total: full count with all messages + tools
+        total = self.count_tokens_from_messages(messages, tools=tools, **common_kwargs)
+
+        # Split messages by role
+        non_system_messages = [m for m in messages if m.get("role") != "system"]
+
+        # user_tokens: non-system messages, no tools
+        user_tokens = self.count_tokens_from_messages(non_system_messages, tools=None, **common_kwargs)
+
+        # system_tokens: differential between all messages and non-system messages (no tools)
+        system_tokens = self.estimate_system_tokens(messages, **common_kwargs)
+
+        # tools_tokens: use dummy messages to isolate the tools overhead
+        tools_tokens = self.estimate_tools_tokens(tools=tools, **common_kwargs)
+
+        prompt = self.build_prompt_from_messages(
+            messages,
+            tools=tools,
+            add_generation_prompt=add_generation_prompt,
+            enable_thinking=enable_thinking,
+            extra_context=extra_context,
+        )
+
+        return {
+            "prompt": prompt,
+            "prompt_tokens": {
+                "total": total,
+                "system_tokens": system_tokens,
+                "user_tokens": user_tokens,
+                "tools_tokens": tools_tokens,
+            },
+        }
+
+
+    def estimate_system_tokens(
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        *,
+        add_generation_prompt: bool | None = None,
+        enable_thinking: bool | None = None,
+        extra_context: Mapping[str, Any] | None = None,
+    ) -> int:
+        """Estimate the token overhead introduced by system messages.
+
+        Computes the difference between counting all messages (no tools)
+        and counting only non-system messages (no tools).
+        """
+        common_kwargs: dict[str, Any] = {
+            "add_generation_prompt": add_generation_prompt,
+            "enable_thinking": enable_thinking,
+            "extra_context": extra_context,
+        }
+        non_system_messages = [m for m in messages if m.get("role") != "system"]
+        full_no_tools = self.count_tokens_from_messages(messages, tools=None, **common_kwargs)
+        without_system = self.count_tokens_from_messages(non_system_messages, tools=None, **common_kwargs)
+        return max(0, full_no_tools - without_system)
+
+    def estimate_tools_tokens(
+        self,
+        *,
+        tools: Sequence[Mapping[str, Any]] | None = None,
+        add_generation_prompt: bool | None = None,
+        enable_thinking: bool | None = None,
+        extra_context: Mapping[str, Any] | None = None,
+    ) -> int:
+        """Estimate the token overhead introduced by tools schema.
+
+        Uses dummy system + user messages to isolate the tools contribution
+        via differential counting.
+        """
+        if not tools:
+            return 0
+        common_kwargs: dict[str, Any] = {
+            "add_generation_prompt": add_generation_prompt,
+            "enable_thinking": enable_thinking,
+            "extra_context": extra_context,
+        }
+        dummy_messages: list[dict[str, Any]] = [
+            {"role": "system", "content": "s"},
+            {"role": "user", "content": "u"},
+        ]
+        with_tools = self.count_tokens_from_messages(dummy_messages, tools=tools, **common_kwargs)
+        without_tools = self.count_tokens_from_messages(dummy_messages, tools=None, **common_kwargs)
+        return max(0, with_tools - without_tools)
 
 
 __all__ = ["TokenizerClient", "TokenizerClientConfig"]

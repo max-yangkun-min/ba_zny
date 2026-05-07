@@ -48,6 +48,15 @@ export interface SessionHistory {
   nodes: HistoryNode[]
   active_branch: string | null
   branches: string[]
+  system_prompt_tokens?: number | null
+  tools_tokens?: number | null
+  tokenizer_model?: string | null
+}
+
+export interface TokenizeResult {
+  model: string
+  prompt_tokens: number
+  prompt: string
 }
 
 export interface PaginatedSessionsResult {
@@ -259,6 +268,62 @@ export async function getSessionHistory(
   init?: RequestInit,
 ): Promise<SessionHistory> {
   return apiFetch(`/api/sessions/${sessionId}/history`, init)
+}
+
+export async function getSessionSystemContextTokens(
+  sessionId: string,
+  init?: RequestInit,
+): Promise<{
+  session_id: string
+  model: string
+  system_prompt: string
+  system_prompt_tokens: number
+}> {
+  return apiFetch(`/api/sessions/${sessionId}/system-context-tokens`, init)
+}
+
+export async function getSessionToolsTokensEstimate(
+  sessionId: string,
+  init?: RequestInit,
+): Promise<{
+  session_id: string
+  model: string
+  tools_tokens_estimate: number
+  with_tools_prompt_tokens: number
+  without_tools_prompt_tokens: number
+}> {
+  return apiFetch(`/api/sessions/${sessionId}/tools-tokens-estimate`, init)
+}
+
+export async function tokenizePrompt(
+  prompt: string,
+  model?: string,
+): Promise<TokenizeResult> {
+  return apiFetch("/api/sessions/tokenize/prompt", {
+    method: "POST",
+    body: JSON.stringify({ prompt, model }),
+  })
+}
+
+export async function tokenizeMessages(
+  messages: Array<Record<string, unknown>>,
+  options?: {
+    model?: string
+    add_generation_prompt?: boolean
+    enable_thinking?: boolean | null
+    tools?: Array<Record<string, unknown>>
+  },
+): Promise<TokenizeResult> {
+  return apiFetch("/api/sessions/tokenize/messages", {
+    method: "POST",
+    body: JSON.stringify({
+      messages,
+      model: options?.model,
+      add_generation_prompt: options?.add_generation_prompt ?? true,
+      enable_thinking: options?.enable_thinking ?? null,
+      tools: options?.tools ?? null,
+    }),
+  })
 }
 
 export async function getSessionCheckpoints(

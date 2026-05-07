@@ -146,10 +146,27 @@ function formatTokens(n: number): string {
   return String(n)
 }
 
+function deriveFallbackSystemTokens(nodes: HistoryNode[]): number {
+  if (nodes.length === 0) return 0
+  const nodeIds = new Set(nodes.map((n) => n.id))
+  const roots = nodes.filter((n) => !n.parent_id || !nodeIds.has(n.parent_id))
+  const readPrompt = (n: HistoryNode) =>
+    typeof n.usage?.prompt_tokens === "number" && n.usage.prompt_tokens > 0
+      ? n.usage.prompt_tokens
+      : 0
+  const rootCandidates = roots.map(readPrompt).filter((n) => n > 0)
+  if (rootCandidates.length > 0) return Math.min(...rootCandidates)
+  const allCandidates = nodes.map(readPrompt).filter((n) => n > 0)
+  return allCandidates.length > 0 ? Math.min(...allCandidates) : 0
+}
+
 function NodeDetailDialog({
   node,
+  systemTokens = 0,
+  toolsTokens = 0,
   onClose,
-}: { node: HistoryNode; onClose: () => void }) {
+}: { node: HistoryNode; systemTokens?: number; toolsTokens?: number; onClose: () => void }) {
+  const isSystemRoot = node.id === "__system_root__"
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
@@ -225,18 +242,37 @@ function NodeDetailDialog({
                 上下文用量
               </h4>
               <div className="grid grid-cols-4 gap-2 text-xs">
-                <div>
-                  <div className="text-[hsl(var(--muted-foreground))]">输入</div>
-                  <div className="font-mono font-medium">
-                    {formatTokens(node.usage.prompt_tokens ?? 0)}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[hsl(var(--muted-foreground))]">输出</div>
-                  <div className="font-mono font-medium">
-                    {formatTokens(node.usage.completion_tokens ?? 0)}
-                  </div>
-                </div>
+                {isSystemRoot ? (
+                  <>
+                    <div>
+                      <div className="text-[hsl(var(--muted-foreground))]">系统</div>
+                      <div className="font-mono font-medium">
+                        {formatTokens(systemTokens)}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[hsl(var(--muted-foreground))]">工具</div>
+                      <div className="font-mono font-medium">
+                        {formatTokens(toolsTokens)}
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div>
+                      <div className="text-[hsl(var(--muted-foreground))]">输入</div>
+                      <div className="font-mono font-medium">
+                        {formatTokens(node.usage.prompt_tokens ?? 0)}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[hsl(var(--muted-foreground))]">输出</div>
+                      <div className="font-mono font-medium">
+                        {formatTokens(node.usage.completion_tokens ?? 0)}
+                      </div>
+                    </div>
+                  </>
+                )}
                 <div>
                   <div className="text-[hsl(var(--muted-foreground))]">合计</div>
                   <div className="font-mono font-medium">
@@ -350,7 +386,19 @@ export function HistoryPage() {
   // Inject a virtual "system" root node showing initial context size
   const nodesWithSystemRoot = useMemo(() => {
     if (!data || data.nodes.length === 0) return data?.nodes ?? []
-    const systemTokens = 3228
+    const systemTokens = (() => {
+      if (typeof data.system_prompt_tokens === "number" && data.system_prompt_tokens >= 0) {
+        return data.system_prompt_tokens
+      }
+      return deriveFallbackSystemTokens(data.nodes)
+    })()
+    const toolsTokens = (() => {
+      if (typeof data.tools_tokens === "number" && data.tools_tokens >= 0) {
+        return data.tools_tokens
+      }
+      return 0
+    })()
+    const systemAndToolsTokens = systemTokens + toolsTokens
     // Find the actual root nodes (no parent or parent not in set)
     const nodeIds = new Set(data.nodes.map((n) => n.id))
     const roots = data.nodes.filter((n) => !n.parent_id || !nodeIds.has(n.parent_id))
@@ -361,11 +409,12 @@ export function HistoryPage() {
       role: "system",
       timestamp: roots[0]?.timestamp ?? "",
       preview: "初始上下文",
+      preview: "初始上下文（系统+工具）",
       content: "",
       tool_calls: null,
-      usage: { prompt_tokens: systemTokens, total_tokens: systemTokens },
-      total_tokens: systemTokens,
-      token_diff: systemTokens,
+      usage: systemAndToolsTokens > 0 ? { prompt_tokens: systemAndToolsTokens, total_tokens: systemAndToolsTokens } : null,
+      total_tokens: systemAndToolsTokens,
+      token_diff: systemAndToolsTokens,
       is_deprecated: false,
       loop_name: "root",
     }
@@ -636,7 +685,20 @@ export function HistoryPage() {
 
       {/* Detail dialog */}
       {selectedNode && (
-        <NodeDetailDialog node={selectedNode} onClose={() => setSelectedNode(null)} />
+        <NodeDetailDialog
+          node={selectedNode}
+          systemTokens={
+            typeof data?.system_prompt_tokens === "number" && data.system_prompt_tokens >= 0
+              ? data.system_prompt_tokens
+              : 0
+          }
+          toolsTokens={
+            typeof data?.tools_tokens === "number" && data.tools_tokens >= 0
+              ? data.tools_tokens
+              : 0
+          }
+          onClose={() => setSelectedNode(null)}
+        />
       )}
     </div>
   )
