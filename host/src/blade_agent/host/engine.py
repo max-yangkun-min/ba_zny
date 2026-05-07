@@ -30,27 +30,20 @@ from ._engine_helpers import (
     prepare_sandbox_skill_mount, short_session_id, spawn_fork_agent, sync_builtin_skills,
     sync_session_skills, write_session_skill_sources_manifest,
 )
+from ._engine_memory import EngineMemoryMixin
+from ._engine_replay import EngineReplayMixin
 from ._engine_skills import EngineSkillMixin
 
 from .execution import SessionExecutionRuntime
 from .fork_pause import ChildPauseState
 from .fork_resume import ForkResumeMixin
 from .llm import EngineConfig, OpenAICompatLLMClient
-from .memory import MemoryStore, dedupe_memories, extract_memories
+from .memory import MemoryStore
 from .orchestrator import (
     ChatOrchestrator,
     PromptBuilder,
     extract_plan_yaml_from_history_entries,
     load_tasks_from_plan_yaml,
-)
-from .orchestrator.replay import (
-    build_initial_replay_state,
-    get_next_replay_slice,
-    is_same_intent,
-    is_same_replay_input,
-    mark_autonomous,
-    run_replay_slice,
-    update_replay_speed,
 )
 from .projections import ProjectionBuilder
 from .sandbox import DockerSandboxProvider, SandboxProvider
@@ -68,9 +61,13 @@ from .tracing import create_tracing_provider
 logger = logging.getLogger(__name__)
 
 
-class Engine(ForkResumeMixin, EngineSkillMixin, EngineHelperMixin):
-    """Compose host services and expose a small public API."""
-
+class Engine(
+    ForkResumeMixin,
+    EngineSkillMixin,
+    EngineMemoryMixin,
+    EngineReplayMixin,
+    EngineHelperMixin,
+):
     def __init__(
         self,
         skill_source_paths: Sequence[Path],
@@ -320,104 +317,6 @@ class Engine(ForkResumeMixin, EngineSkillMixin, EngineHelperMixin):
             self._rollback_session(session_id)
             raise
         return session_id
-
-    def create_replay_session(
-        self,
-        source_session_id: str,
-        *,
-        user_id: str | None = None,
-        speed: int = 5,
-    ) -> str:
-        source = self.get_session(source_session_id)
-        if source is None:
-            raise ValueError(f"Session '{source_session_id}' not found")
-        replay_state = build_initial_replay_state(
-            self._session_manager,
-            source_session_id,
-            speed=speed,
-        )
-        session_id = self.create_session(
-            intent=source.intent or "回放模式",
-            user_id=user_id,
-            solution_id=source.solution_id,
-            template_id=source.template_id or TemplateId.DEFAULT,
-            primary_skill_id=source.primary_skill_id,
-        )
-        self._session_manager.update_replay_state(session_id, replay_state)
-        return session_id
-
-    def update_replay_session(
-        self,
-        session_id: str,
-        *,
-        speed: int | None = None,
-        status: str | None = None,
-        reason: str = "manual",
-    ) -> dict[str, object] | None:
-        session = self.get_session(session_id)
-        if session is None:
-            raise ValueError(f"Session '{session_id}' not found")
-        replay_state = dict(session.replay_state or {})
-        if not replay_state:
-            return None
-        if speed is not None:
-            replay_state = update_replay_speed(replay_state, speed)
-        if status == "autonomous":
-            replay_state = mark_autonomous(replay_state, reason=reason)
-        self._session_manager.update_replay_state(session_id, replay_state)
-        return replay_state
-
-    def get_replay_mismatch_payload(
-        self,
-        session_id: str,
-        user_text: str,
-        *,
-        user_message: Any | None = None,
-    ) -> dict[str, object] | None:
-        session = self.get_session(session_id)
-        replay_state = dict(session.replay_state or {}) if session is not None else {}
-        if replay_state.get("status") != "replay":
-            return None
-        replay_slice = get_next_replay_slice(self._session_manager, replay_state)
-        if replay_slice is None:
-            return None
-        source_message = replay_slice.source_user_entry.get("message")
-        expected_content = (
-            source_message.get("content", "") if isinstance(source_message, dict) else ""
-        )
-        expected = replay_slice.source_user_text
-        is_same = (
-            is_same_replay_input(user_message, expected_content)
-            if user_message is not None
-            else is_same_intent(user_text, expected)
-        )
-        if is_same:
-            return None
-        return {
-            "session_id": session_id,
-            "expected_message": expected,
-            "actual_message": user_text,
-        }
-
-    async def run_replay_turn(
-        self,
-        session_id: str,
-        user_message: Any,
-        *,
-        event_handler: EventHandler | None = None,
-    ) -> dict[str, object] | None:
-        session = self.get_session(session_id)
-        replay_state = dict(session.replay_state or {}) if session is not None else {}
-        if replay_state.get("status") != "replay":
-            return None
-        return await run_replay_slice(
-            session_manager=self._session_manager,
-            tool_registry=self._tool_registry,
-            session_id=session_id,
-            user_message=user_message,
-            replay_state=replay_state,
-            event_handler=event_handler,
-        )
 
     def _run_solution_init(self, session_id: str, solution: Any) -> None:
         init_script = solution.source_dir / "init" / "run.sh"
@@ -834,93 +733,6 @@ class Engine(ForkResumeMixin, EngineSkillMixin, EngineHelperMixin):
         )
         if generated_title:
             self._session_manager.index.update_intent(session_id, generated_title)
-
-    def take_pending_memory_extraction(self, session_id: str) -> dict[str, Any] | None:
-        return self._pending_memory_extractions.pop(session_id, None)
-
-    async def finalize_pending_memory_extraction(
-        self,
-        session_id: str,
-        pending: dict[str, Any] | None,
-    ) -> None:
-        if not pending or self._memory_store is None:
-            return
-
-        try:
-            memories = await extract_memories(
-                self._profile,
-                pending["messages"],
-                llm_client=self._llm,
-                trace_context=pending.get("trace_context"),
-            )
-        except Exception:
-            logger.exception("memory extraction failed for session %s", session_id)
-            return
-
-        user_id = pending.get("user_id")
-        skill_name = pending.get("skill_name")
-
-        # Group new memories by type for batched dedupe
-        by_type: dict[str, list[dict[str, str]]] = {}
-        for m in memories:
-            by_type.setdefault(m["type"], []).append(m)
-
-        for mem_type, new_batch in by_type.items():
-            candidates = self._memory_store.find_dedupe_candidates(
-                user_id=user_id, skill_name=skill_name, type=mem_type,
-            )
-            dedupe_results: list[dict[str, Any]] = []
-            if candidates:
-                try:
-                    dedupe_results = await dedupe_memories(
-                        self._profile,
-                        new_batch,
-                        candidates,
-                        llm_client=self._llm,
-                        trace_context=pending.get("trace_context"),
-                    )
-                except Exception:
-                    logger.warning("[Memory:去重] 去重失败，回退为直接写入", exc_info=True)
-
-            # Build index of dedupe results by new_index
-            dedupe_map = {r["new_index"]: r for r in dedupe_results}
-            # Valid candidate IDs — reject hallucinated match_ids
-            valid_ids = {c["id"] for c in candidates}
-            # Track which match_ids have already been updated this round
-            # to avoid the second merge overwriting the first
-            updated_ids: set[int] = set()
-
-            for i, mem in enumerate(new_batch):
-                dr = dedupe_map.get(i)
-                if (
-                    dr
-                    and dr["duplicate"]
-                    and dr["match_id"] in valid_ids
-                    and dr["match_id"] not in updated_ids
-                ):
-                    ok = self._memory_store.update_content(
-                        dr["match_id"], dr["merged_content"],
-                    )
-                    if ok:
-                        updated_ids.add(dr["match_id"])
-                    else:
-                        # Target was evicted — fall back to insert
-                        self._memory_store.add(
-                            type=mem["type"],
-                            content=dr["merged_content"],
-                            source_session=session_id,
-                            user_id=user_id,
-                            skill_name=skill_name,
-                        )
-                else:
-                    # Not duplicate / invalid match_id / already merged → add new
-                    self._memory_store.add(
-                        type=mem["type"],
-                        content=mem["content"],
-                        source_session=session_id,
-                        user_id=user_id,
-                        skill_name=skill_name,
-                    )
 
     def _register_builtin_providers(self, runtime: Any) -> None:
         self._tool_registry.register(BuiltinToolProvider(self._session_manager))

@@ -2,26 +2,20 @@
 
 from __future__ import annotations
 
-import io
 import json
-import re as _re
 import mimetypes
 import os
 import shutil
 import stat
 import tempfile
-import urllib.parse
 import zipfile
 from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
-from starlette.responses import StreamingResponse
 from pydantic import BaseModel, model_validator
 from starlette.background import BackgroundTask
-
-from dataclasses import asdict
 
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
 from blade_agent.host.sessions import SessionInfo, TemplateId
@@ -33,7 +27,6 @@ from blade_agent.server.deps import (
     get_current_user_id,
     get_current_user_id_with_query_token,
     get_engine,
-    get_vibe_coding_store,
 )
 from blade_agent.server.routes._session_file_helpers import (
     _build_copy_path,
@@ -43,6 +36,11 @@ from blade_agent.server.routes._session_file_helpers import (
     _resolve_sandbox_path,
     _to_sandbox_path,
     _validate_new_name,
+)
+from blade_agent.server.routes._session_import_export import (
+    build_session_export_response,
+    import_session_archive,
+    preview_session_import,
 )
 from blade_agent.services.license import check_license, is_license_check_enabled
 
@@ -933,9 +931,6 @@ def download_dir(
     )
 
 
-_EXPORT_IGNORED_DIRS = {"node_modules", ".venv", "__pycache__"}
-
-
 @router.get("/{session_id}/export")
 def export_session(
     session_id: str,
@@ -944,178 +939,7 @@ def export_session(
     """将 session 根目录打包为 zip 导出（与 vibe-coding export 同层级）。"""
     engine = get_engine()
     _get_readable_session(engine, session_id, user_id)
-    session_root = engine.get_session_sandbox(session_id).parent
-
-    root_name = session_id
-    session_info = engine.get_session(session_id)
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        for file_path in sorted(session_root.rglob("*")):
-            rel = file_path.relative_to(session_root)
-            if _EXPORT_IGNORED_DIRS.intersection(rel.parts):
-                continue
-            if file_path.is_file():
-                zf.write(file_path, f"{root_name}/{rel}")
-
-        # Write session metadata (template_id, vibe_coding_config, etc.)
-        metadata: dict[str, Any] = {}
-        if session_info:
-            metadata["template_id"] = session_info.template_id
-        if session_info and session_info.template_id == TemplateId.VIBE_CODING:
-            vibe_config = get_vibe_coding_store().get(session_id)
-            if vibe_config:
-                cfg = asdict(vibe_config)
-                cfg.pop("session_id", None)
-                metadata["vibe_coding_config"] = cfg
-        zf.writestr(
-            f"{root_name}/session_metadata.json",
-            json.dumps(metadata, ensure_ascii=False, indent=2),
-        )
-
-    buf.seek(0)
-    raw_name = (session_info.intent if session_info else None) or session_id
-    safe_name = raw_name.encode("ascii", "replace").decode("ascii") + ".zip"
-    utf8_name = urllib.parse.quote(raw_name + ".zip")
-    return StreamingResponse(
-        buf,
-        media_type="application/zip",
-        headers={
-            "Content-Disposition": (
-                f'attachment; filename="{safe_name}"; '
-                f"filename*=UTF-8''{utf8_name}"
-            ),
-        },
-    )
-
-
-def _zip_strip_prefix(zf: zipfile.ZipFile) -> str:
-    """计算 zip 顶层唯一目录前缀，用于剥离。"""
-    all_names = zf.namelist()
-    top_dirs = {Path(n).parts[0] for n in all_names if len(Path(n).parts) > 1}
-    if len(top_dirs) == 1:
-        return top_dirs.pop() + "/"
-    return ""
-
-
-def _zip_rel(name: str, prefix: str) -> str:
-    rel = name[len(prefix):] if prefix and name.startswith(prefix) else name
-    return rel.replace("\\", "/")
-
-
-def _resolve_import_target(session_root: Path, rel: str) -> Path:
-    """Resolve zip member target path and block traversal outside session root."""
-    normalized_rel = rel.replace("\\", "/")
-    rel_path = Path(normalized_rel)
-    if rel_path.is_absolute():
-        raise HTTPException(400, "zip 包含非法路径")
-
-    session_root_resolved = session_root.resolve()
-    target = (session_root_resolved / rel_path).resolve()
-    try:
-        target.relative_to(session_root_resolved)
-    except ValueError as exc:
-        raise HTTPException(400, "zip 包含非法路径") from exc
-    return target
-
-
-def _extract_user_messages_from_zip(zf: zipfile.ZipFile, prefix: str) -> list[str]:
-    """从 zip 中的 session.jsonl 提取用户消息摘要。"""
-    jsonl_content: str | None = None
-    for name in zf.namelist():
-        rel = _zip_rel(name, prefix)
-        if rel.endswith(".blade/history/session.jsonl"):
-            jsonl_content = zf.read(name).decode("utf-8", errors="replace")
-            break
-    if jsonl_content is None:
-        return []
-
-    messages: list[str] = []
-    for line in jsonl_content.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            entry = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if entry.get("kind") != "message":
-            continue
-        msg = entry.get("message", {})
-        if not isinstance(msg, dict) or msg.get("role") != "user":
-            continue
-        content = msg.get("content", "")
-        if isinstance(content, str):
-            text = content.strip()
-        elif isinstance(content, list):
-            text = "".join(
-                p.get("text", "") for p in content
-                if isinstance(p, dict) and p.get("type") == "text"
-            ).strip()
-        else:
-            text = ""
-        if text:
-            messages.append(text[:200] + ("..." if len(text) > 200 else ""))
-    return messages
-
-
-_SKILL_FRONTMATTER_RE = _re.compile(
-    r"^---\s*\n(.*?)\n---", _re.DOTALL
-)
-
-
-def _extract_skills_from_zip(zf: zipfile.ZipFile, prefix: str) -> list[dict[str, str]]:
-    """从 zip 中 workspace/.agent/skills/**/SKILL.md 提取技能列表。"""
-    skills: list[dict[str, str]] = []
-    seen_paths: set[str] = set()
-    for name in zf.namelist():
-        rel = _zip_rel(name, prefix)
-        if not rel.endswith("SKILL.md"):
-            continue
-        # 必须在 workspace/.agent/skills/ 下
-        if "workspace/.agent/skills/" not in rel:
-            continue
-        if rel in seen_paths:
-            continue
-        seen_paths.add(rel)
-        try:
-            raw = zf.read(name).decode("utf-8", errors="replace")
-        except Exception:
-            continue
-        # 解析 frontmatter
-        m = _SKILL_FRONTMATTER_RE.match(raw)
-        if not m:
-            continue
-        fm = m.group(1)
-        skill_name = ""
-        skill_desc = ""
-        for fm_line in fm.splitlines():
-            if fm_line.startswith("name:"):
-                skill_name = fm_line[5:].strip()
-            elif fm_line.startswith("description:"):
-                skill_desc = fm_line[12:].strip()
-        if skill_name:
-            # 技能路径：去掉 workspace/.agent/skills/ 前缀和 /SKILL.md 后缀
-            idx = rel.find("workspace/.agent/skills/")
-            skill_path = rel[idx + len("workspace/.agent/skills/"):].rsplit("/SKILL.md", 1)[0] if idx >= 0 else ""
-            skills.append({
-                "name": skill_name,
-                "description": skill_desc[:200] if skill_desc else "",
-                "path": skill_path,
-            })
-    return skills
-
-
-def _extract_scenario_from_zip(zf: zipfile.ZipFile, prefix: str) -> dict[str, Any] | None:
-    """从 zip 中 workspace/.agent/scenario/config.json 提取场景信息。"""
-    for name in zf.namelist():
-        rel = _zip_rel(name, prefix)
-        if rel.endswith("workspace/.agent/scenario/config.json"):
-            try:
-                raw = zf.read(name).decode("utf-8", errors="replace")
-                return json.loads(raw)
-            except Exception:
-                return None
-    return None
+    return build_session_export_response(engine, session_id)
 
 
 @router.post("/preview-import")
@@ -1124,26 +948,7 @@ def preview_import(
     user_id: str = Depends(get_current_user_id),
 ):
     """解析 zip 中的对话历史、技能、场景，返回摘要信息供用户预览后再确认导入。"""
-    content = file.file.read()
-    try:
-        zf = zipfile.ZipFile(io.BytesIO(content))
-    except zipfile.BadZipFile as exc:
-        raise HTTPException(400, f"无效的 zip 文件: {exc}") from exc
-
-    try:
-        prefix = _zip_strip_prefix(zf)
-        user_messages = _extract_user_messages_from_zip(zf, prefix)
-        skills = _extract_skills_from_zip(zf, prefix)
-        scenario = _extract_scenario_from_zip(zf, prefix)
-    finally:
-        zf.close()
-
-    return {
-        "user_messages": user_messages,
-        "turn_count": len(user_messages),
-        "skills": skills,
-        "scenario": scenario,
-    }
+    return preview_session_import(file)
 
 
 @router.post("/import")
@@ -1158,78 +963,8 @@ def import_session(
         if not result["validate"]:
             raise HTTPException(500, "License无效  " + result.get("message", ""))
 
-    content = file.file.read()
-    try:
-        zf = zipfile.ZipFile(io.BytesIO(content))
-    except zipfile.BadZipFile as exc:
-        raise HTTPException(400, f"无效的 zip 文件: {exc}") from exc
-
     engine = get_engine()
-
-    # Read metadata from zip before extracting files
-    all_names = zf.namelist()
-    top_dirs = {Path(n).parts[0] for n in all_names if len(Path(n).parts) > 1}
-    strip_prefix = ""
-    if len(top_dirs) == 1:
-        strip_prefix = list(top_dirs)[0] + "/"
-
-    metadata: dict[str, Any] = {}
-    metadata_path = f"{strip_prefix}session_metadata.json"
-    if metadata_path in all_names:
-        try:
-            metadata = json.loads(zf.read(metadata_path).decode("utf-8"))
-        except Exception:
-            pass
-
-    template_id = metadata.get("template_id")
-    session_id = engine.create_session(
-        name or "",
-        user_id=user_id,
-        template_id=template_id or TemplateId.DEFAULT,
-    )
-
-    session_root = engine.get_session_sandbox(session_id).parent.resolve()
-    session_root.mkdir(parents=True, exist_ok=True)
-
-    try:
-        for member in all_names:
-            rel = member[len(strip_prefix):] if strip_prefix and member.startswith(strip_prefix) else member
-            rel = rel.replace("\\", "/")
-            if not rel or rel.endswith("/"):
-                continue
-            # Skip metadata file — already consumed above
-            if rel == "session_metadata.json":
-                continue
-            if _EXPORT_IGNORED_DIRS.intersection(Path(rel).parts):
-                continue
-            target = _resolve_import_target(session_root, rel)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with zf.open(member) as src, open(target, "wb") as dst:
-                shutil.copyfileobj(src, dst)
-    except Exception as exc:
-        raise HTTPException(500, f"解压失败: {exc}") from exc
-    finally:
-        zf.close()
-
-    # Restore vibe_coding_config if present
-    vibe_cfg = metadata.get("vibe_coding_config")
-    if template_id == TemplateId.VIBE_CODING and isinstance(vibe_cfg, dict):
-        try:
-            get_vibe_coding_store().create(
-                session_id=session_id,
-                name=vibe_cfg.get("name", ""),
-                coding_template=vibe_cfg.get("coding_template", ""),
-                test_port=None,
-                deploy_port=vibe_cfg.get("deploy_port"),
-                deploy_version=vibe_cfg.get("deploy_version"),
-                max_version=vibe_cfg.get("max_version"),
-                test_service=vibe_cfg.get("test_service"),
-                deploy_service=vibe_cfg.get("deploy_service"),
-            )
-        except Exception:
-            pass
-
-    return {"session_id": session_id}
+    return import_session_archive(engine, file, name, user_id)
 
 
 @router.get("/{session_id}/files/{file_path:path}")

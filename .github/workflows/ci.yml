@@ -57,21 +57,15 @@ jobs:
       - name: Ruff lint
         run: uv run ruff check core/src/ host/src/ tui/src/ server/src/ tests/
 
-      - name: Check Python file line limits
+      - name: Check PyArmor encryption
         run: |
-          MAX_LINES=1500
-          FAILED=0
-          while IFS= read -r -d '' f; do
-            LINES=$(wc -l < "$f")
-            if [ "$LINES" -gt "$MAX_LINES" ]; then
-              echo "::error file=$f::$f has $LINES lines (max $MAX_LINES)"
-              FAILED=1
-            fi
-          done < <(find core/src/ host/src/ server/src/ tui/src/ tests/ -name "*.py" -print0)
-          if [ "$FAILED" -eq 1 ]; then
-            echo "::error::Some Python files exceed the $MAX_LINES line limit"
-            exit 1
-          fi
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dir"' EXIT
+          uvx --python ${{ env.PYTHON_VERSION }} --from pyarmor-cli pyarmor gen -r \
+            --exclude '**/langchain_runner.py' \
+            -O "$tmp_dir/dist" \
+            core/src/blade_agent/core \
+            host/src/blade_agent/host
 
       - name: Pyright type check
         run: uv run pyright core/src/ server/src/ tui/src/

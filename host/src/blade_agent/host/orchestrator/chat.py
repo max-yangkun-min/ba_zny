@@ -259,8 +259,6 @@ def _replace_current_user_content(
 
 
 class ChatOrchestrator:
-    """Coordinate chat execution across host services."""
-
     def __init__(
         self,
         *,

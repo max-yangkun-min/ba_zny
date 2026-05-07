@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import io
 import json
 import logging
 import re
@@ -43,6 +42,7 @@ from .frontmatter import (
 from .info import read_skill_id
 from .registry_resources import list_remote_scenario_resources as _list_remote_scenario_resources
 from .registry_url import normalized_registry_url, registry_enabled
+from .registry_download import download_skill_impl
 
 logger = logging.getLogger(__name__)
 
@@ -893,118 +893,16 @@ class SkillRegistry:
         return None
 
     def download_skill(self, skill_name: str, dest_dir: Path | None = None) -> SkillMeta | None:
-        if not registry_enabled(self._registry_url):
-            return None
-        target_dir = Path(dest_dir).resolve() if dest_dir is not None else self._download_cache_path
-        if target_dir is None:
-            raise RuntimeError(
-                "no writable skill source; configure a writable BLADE_SKILL_PATHS entry "
-                "or set BLADE_SKILL_DOWNLOAD_CACHE"
-            )
-        try:
-            response = None
-            resolved_skill_id = skill_name
-            for candidate in self._id_candidates(skill_name):
-                try:
-                    encoded_path = quote(candidate, safe="/")
-                    response = httpx.get(
-                        f"{self._registry_url}/api/skills/{encoded_path}/download",
-                        timeout=30,
-                        verify=get_ssl_verify(),
-                    )
-                    response.raise_for_status()
-                    resolved_skill_id = candidate
-                    break
-                except Exception:
-                    response = None
-            if response is None:
-                raise RuntimeError(f"Download failed for all candidates of '{skill_name}'")
-
-            org, skill_basename = _skill_id_parts(resolved_skill_id)
-            resolved_skill_id = f"{org}/{skill_basename}"
-            target_dir.mkdir(parents=True, exist_ok=True)
-            safe_tmp_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"{org}_{skill_basename}")
-            extract_dir = target_dir / f".tmp_{safe_tmp_name}"
-            if extract_dir.exists():
-                shutil.rmtree(extract_dir)
-            extract_dir.mkdir(parents=True, exist_ok=True)
-            try:
-                with ZipFile(io.BytesIO(response.content)) as zf:
-                    top_level_dirs = _extract_skill_zip(zf, extract_dir)
-
-                if "_common" in top_level_dirs:
-                    source_common = extract_dir / "_common"
-                    if not source_common.is_dir():
-                        raise ValueError("Downloaded _common entry must be a directory")
-                    dest_common = target_dir / org / "_common"
-                    if dest_common.exists():
-                        if not _directories_match(source_common, dest_common):
-                            raise ValueError(
-                                f"Conflicting _common content for organization '{org}'"
-                            )
-                    else:
-                        dest_common.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.move(str(source_common), str(dest_common))
-
-                skill_dirs = sorted(
-                    name
-                    for name in top_level_dirs
-                    if name != "_common" and (extract_dir / name).is_dir()
-                )
-                if skill_basename not in skill_dirs:
-                    raise ValueError(
-                        f"Downloaded skill zip does not contain '{skill_basename}/'"
-                    )
-
-                for basename in skill_dirs:
-                    source_skill_dir = extract_dir / basename
-                    dest_skill_dir = target_dir / org / basename
-                    if dest_skill_dir.exists():
-                        shutil.rmtree(dest_skill_dir)
-                    dest_skill_dir.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.move(str(source_skill_dir), str(dest_skill_dir))
-            finally:
-                shutil.rmtree(extract_dir, ignore_errors=True)
-
-            canonical_dir = target_dir / org / skill_basename
-            final_md = None
-            for md_name in ("SKILL.md", "COMMAND.md"):
-                candidate = canonical_dir / md_name
-                if candidate.exists():
-                    final_md = candidate
-                    break
-            if final_md is None:
-                logger.warning("Downloaded skill '%s' has no SKILL.md/COMMAND.md", skill_name)
-                return None
-
-            content = final_md.read_text(encoding="utf-8")
-            parsed_name, description, sandbox_type, agent, stages, parallel_modes = (
-                _extract_skill_attrs_from_content(content, resolved_skill_id)
-            )
-            final_skill_id = read_skill_id(canonical_dir) or resolved_skill_id
-            final_dir_name = canonical_to_disk(final_skill_id)
-            return SkillMeta(
-                skill_id=final_skill_id,
-                display_name=(
-                    parsed_name
-                    if parsed_name and parsed_name != final_skill_id
-                    else ""
-                ),
-                dir_name=final_dir_name,
-                description=description,
-                md_path=str(final_md),
-                local=False,
-                sandbox_type=sandbox_type,
-                agent=agent,
-                _parsed_name=parsed_name or "",
-                source_root=target_dir,
-                source_dir=(target_dir / final_dir_name).resolve(),
-                stages=stages,
-                parallel_modes=parallel_modes,
-            )
-        except Exception as exc:
-            logger.warning("Failed to download skill '%s': %s", skill_name, exc)
-            return None
+        return download_skill_impl(
+            self,
+            skill_name,
+            dest_dir,
+            skill_meta_type=SkillMeta,
+            skill_id_parts=_skill_id_parts,
+            canonical_to_disk=canonical_to_disk,
+            extract_skill_zip=_extract_skill_zip,
+            directories_match=_directories_match,
+        )
 
     def resolve_skill(self, skill_name: str, dest_dir: Path) -> SkillMeta | None:
         source_meta = self.get(skill_name) if self.has(skill_name) else None
