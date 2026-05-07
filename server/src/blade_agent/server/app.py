@@ -201,6 +201,17 @@ def create_app(
             await get_engine().reap_sandbox_orphans()
         except Exception:
             logger.debug("orphan reap at startup failed (non-fatal)", exc_info=True)
+        try:
+            warmup = get_engine().warmup_tokenizer_assets()
+            logger.info("tokenizer warmup finished: model_dir=%s", warmup.get("model"))
+        except Exception:
+            logger.warning("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!")
+            logger.warning("TOKENIZER WARMUP FAILED AT STARTUP")
+            logger.warning("Service will continue to start (non-fatal).")
+            logger.warning(
+                "Token counting may fail until tokenizer.json is downloaded successfully."
+            )
+            logger.warning("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!", exc_info=True)
         yield
 
     # FastAPI app — disable default /docs (CDN); use routes/swagger + local /static

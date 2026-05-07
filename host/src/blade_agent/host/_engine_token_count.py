@@ -30,6 +30,11 @@ class EngineTokenCountMixin:
             )
         )
 
+    def warmup_tokenizer_assets(self, *, model: str | None = None) -> dict[str, str]:
+        """Eagerly initialize tokenizer assets (download if missing)."""
+        client = self._build_tokenizer_client(model=model)
+        return {"model": client.model_dir}
+
     def tokenize_prompt(
         self,
         prompt: str,

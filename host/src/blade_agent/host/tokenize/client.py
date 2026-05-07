@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -31,15 +32,42 @@ class TokenizerClient:
         "minimax-m2": "minimax-m2",
         "qwen3.5": "qwen3.5",
     }
+    _MODEL_ID_RULES: tuple[tuple[str, str], ...] = (
+        # Qwen 3.5/3.6 系列共用 qwen3.5 tokenizer
+        ("qwen3.6", "qwen3.5"),
+        ("qwen3.5", "qwen3.5"),
+        # GLM 5.x 与 4.7-Flash 归到 glm5
+        ("glm-5", "glm5"),
+        ("glm5", "glm5"),
+        ("glm-4.7-flash", "glm5"),
+        # GLM 4.5/4.6/4.7/4.5v/4.6v 归到 glm4.5
+        ("glm-4.7", "glm4.5"),
+        ("glm-4.6", "glm4.5"),
+        ("glm-4.5", "glm4.5"),
+        ("glm4.5", "glm4.5"),
+        # MiniMax M2 系列
+        ("minimax-m2", "minimax-m2"),
+        ("minimax m2", "minimax-m2"),
+    )
     _MODELSCOPE_FALLBACK_MODELS = {
-        "glm4.5": ["zai-org/GLM-4.5"],
-        "glm5": ["zai-org/GLM-5"],
-        "minimax-m2": ["MiniMaxAI/MiniMax-M2"],
+        "glm4.5": ["ZhipuAI/GLM-4.7"],
+        "glm5": ["ZhipuAI/GLM-5"],
+        "minimax-m2": ["miniMax/MiniMax-M2"],
         "qwen3.5": ["Qwen/Qwen3.5-122B-A10B"],
+    }
+    _EXPECTED_TOKENIZER_SHA256 = {
+        "glm4.5": "9340665016419c825c4bdabbcc9acc43b7ca2c68ce142724afa829abb1be5efd",
+        "glm5": "19e773648cb4e65de8660ea6365e10acca112d42a854923df93db4a6f333a82d",
+        "minimax-m2": "757622126525aeeb131756849d93298070ff3f0319c455ec8c5bb0f6b1cebbe8",
+        "qwen3.5": "5f9e4d4901a92b997e463c1f46055088b6cca5ca61a6522d1b9f64c4bb81cb42",
     }
 
     def __init__(self, config: TokenizerClientConfig | None = None) -> None:
         self.config = config or TokenizerClientConfig()
+        # model 来源链路：
+        # .env 的 MODEL_ID -> EngineConfig.model (host/llm/config.py)
+        # -> Engine._build_tokenizer_client() 传入 TokenizerClientConfig.model
+        # -> 这里做 tokenizer 目录匹配（支持按 MODEL_ID 关键词映射）。
         self.model_dir = self._resolve_model_dir(self.config.model)
 
         base_dir = Path(__file__).resolve().parent / "data" / self.model_dir
@@ -80,6 +108,10 @@ class TokenizerClient:
         if lowered in cls._SUPPORTED_MODEL_DIRS:
             return cls._SUPPORTED_MODEL_DIRS[lowered]
 
+        for pattern, value in cls._MODEL_ID_RULES:
+            if pattern in lowered:
+                return value
+
         for key, value in cls._SUPPORTED_MODEL_DIRS.items():
             if key in lowered:
                 return value
@@ -97,6 +129,7 @@ class TokenizerClient:
 
     def _ensure_tokenizer_json(self, model_data_dir: Path) -> Path:
         tokenizer_path = model_data_dir / "tokenizer.json"
+        expected_sha256 = self._EXPECTED_TOKENIZER_SHA256.get(self.model_dir)
         if tokenizer_path.exists():
             return tokenizer_path
 
@@ -104,15 +137,13 @@ class TokenizerClient:
         download_errors: list[str] = []
         for url in self._candidate_tokenizer_urls():
             try:
-                self._download_tokenizer_json(url, tokenizer_path)
+                self._download_tokenizer_json(url, tokenizer_path, expected_sha256=expected_sha256)
                 return tokenizer_path
             except (HTTPError, URLError, OSError, TimeoutError, ValueError) as exc:
                 download_errors.append(f"{url}: {exc}")
 
         detail = "; ".join(download_errors) if download_errors else "no candidate URL"
-        raise FileNotFoundError(
-            f"tokenizer.json not found in {model_data_dir}, and auto-download failed: {detail}"
-        )
+        raise FileNotFoundError(f"tokenizer.json not found in {model_data_dir}, and auto-download failed: {detail}")
 
     def _candidate_tokenizer_urls(self) -> list[str]:
         urls: list[str] = []
@@ -133,7 +164,12 @@ class TokenizerClient:
         return f"https://www.modelscope.cn/models/{model_id}/resolve/master/tokenizer.json"
 
     @staticmethod
-    def _download_tokenizer_json(url: str, target_path: Path) -> None:
+    def _download_tokenizer_json(
+        url: str,
+        target_path: Path,
+        *,
+        expected_sha256: str | None = None,
+    ) -> None:
         req = Request(url, headers={"User-Agent": "blade-agent-tokenizer-bootstrap/1.0"})
         with urlopen(req, timeout=20) as response:
             if response.status != 200:
@@ -141,7 +177,14 @@ class TokenizerClient:
             content = response.read()
             if not content:
                 raise ValueError("empty response body")
+        actual_sha256 = TokenizerClient._sha256_hex(content)
+        if expected_sha256 and actual_sha256 != expected_sha256:
+            raise ValueError(f"sha256 mismatch: expected {expected_sha256}, got {actual_sha256}")
         target_path.write_bytes(content)
+
+    @staticmethod
+    def _sha256_hex(content: bytes) -> str:
+        return hashlib.sha256(content).hexdigest()
 
     def build_prompt_from_messages(
         self,
@@ -263,7 +306,6 @@ class TokenizerClient:
                 "tools_tokens": tools_tokens,
             },
         }
-
 
     def estimate_system_tokens(
         self,
