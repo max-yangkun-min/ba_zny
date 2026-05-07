@@ -335,9 +335,24 @@ export function parseAskUserQuestion(
         return null
       }
     }
-    if (Array.isArray(questions)) return { ...parsed, questions } as AskUserQuestionData
+    if (Array.isArray(questions) && questions.every(isQuestionItem)) {
+      return { ...parsed, questions } as AskUserQuestionData
+    }
   } catch {
     // not JSON
   }
   return null
+}
+
+function isQuestionItem(value: unknown): value is QuestionItem {
+  if (!value || typeof value !== "object") return false
+  const question = (value as { question?: unknown }).question
+  const options = (value as { options?: unknown }).options
+  return typeof question === "string" && Array.isArray(options) && options.every(isOptionItem)
+}
+
+function isOptionItem(value: unknown): value is OptionItem {
+  if (!value || typeof value !== "object") return false
+  const option = value as { label?: unknown; description?: unknown }
+  return typeof option.label === "string" && typeof option.description === "string"
 }

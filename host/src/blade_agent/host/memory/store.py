@@ -28,6 +28,9 @@ _UNSET = _Sentinel()
 _CORRECTION_KEYWORDS = re.compile(
     r"不对|错了|不是这样|应该是|改成|不要|换一种|别用|搞错|重新来|不行"
 )
+_MEMORY_REQUEST_KEYWORDS = re.compile(
+    r"记下|记住|记录|remember|偏好|喜欢用|习惯用|而非|而不是|优先用"
+)
 _EXTRACTION_SYSTEM_PROMPT = """\
 你是一个经验提取助手。分析对话记录，提取两类可复用的经验：
 
@@ -575,7 +578,10 @@ def should_extract(
             continue
         if role == "tool" and "error" in content.lower():
             return True
-        if role == "user" and _CORRECTION_KEYWORDS.search(content):
+        if role == "user" and (
+            _CORRECTION_KEYWORDS.search(content)
+            or _MEMORY_REQUEST_KEYWORDS.search(content)
+        ):
             return True
     return False
 

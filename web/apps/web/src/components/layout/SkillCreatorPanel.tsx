@@ -12,6 +12,8 @@ import { FileText, GitBranch, PanelRightOpen, TestTube2 } from "lucide-react"
 import type { ComponentType } from "react"
 import { Suspense, lazy, useCallback, useMemo } from "react"
 import { SkillExistingResources } from "../skill-editor/SkillExistingResources"
+import { DetailPanel } from "../skill-editor/DetailPanel"
+import { useSkillCreatorStore } from "../../stores/skill-creator-store"
 
 const EMPTY_MESSAGES: never[] = []
 
@@ -80,6 +82,10 @@ export function SkillCreatorPanel() {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const tab = useUiStore((state) => state.activeRightTab)
   const setTab = useUiStore((state) => state.setActiveRightTab)
+  const selectedResource = useSkillCreatorStore((state) => state.selectedResource)
+  const detailPanelOpen = useSkillCreatorStore((state) => state.detailPanelOpen)
+  const setSelectedResource = useSkillCreatorStore((state) => state.setSelectedResource)
+  const setDetailPanelOpen = useSkillCreatorStore((state) => state.setDetailPanelOpen)
   const { exists: hasSkillTest } = useCheckSkillFile(activeSessionId)
 
   // Check if there are planning messages to decide whether to show the "规划" tab
@@ -103,8 +109,9 @@ export function SkillCreatorPanel() {
   const effectiveTab =
     tab === "situation" && !hasPlan ? "text-editor" : tab === "skill-test" && !hasSkillTest ? "text-editor" : (tab as string)
   const handleSelectResource = useCallback((resource: ResourceBase) => {
-    void resource
-  }, [])
+    setSelectedResource(resource)
+    setDetailPanelOpen(true)
+  }, [setDetailPanelOpen, setSelectedResource])
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-[hsl(var(--background))]">
@@ -145,6 +152,15 @@ export function SkillCreatorPanel() {
         )}
       </div>
       {activeSessionId && effectiveTab !== "skill-test" ? <SkillExistingResources sessionId={activeSessionId} /> : null}
+      {detailPanelOpen ? (
+        <DetailPanel
+          resource={selectedResource}
+          onClose={() => {
+            setDetailPanelOpen(false)
+            setSelectedResource(null)
+          }}
+        />
+      ) : null}
     </div>
   )
 }

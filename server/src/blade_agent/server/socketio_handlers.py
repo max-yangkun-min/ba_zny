@@ -238,7 +238,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         session = engine.get_session(session_id)
         if not session:
             return None
-        if session.user_id in (None, user_id):
+        if session.user_id == user_id:
             return "owner"
         if session.shared:
             return "viewer"

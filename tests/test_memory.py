@@ -132,6 +132,15 @@ class TestShouldExtract:
         ]
         assert should_extract(messages) is True
 
+    def test_user_memory_request_triggers(self):
+        messages = [
+            {"role": "user", "content": "帮我看一下项目"},
+            {"role": "assistant", "content": "好的"},
+            {"role": "user", "content": "你帮我记下，我喜欢用 bun + ts，而不是 curl"},
+            {"role": "assistant", "content": "已了解"},
+        ]
+        assert should_extract(messages) is True
+
     def test_no_signal_skips(self):
         messages = [
             {"role": "user", "content": "帮我写一个函数"},

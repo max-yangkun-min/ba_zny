@@ -20,6 +20,8 @@ class _FakeEngine:
             shared=False,
             status=SimpleNamespace(value="waiting_for_input"),
             intent="intent",
+            solution_id="default",
+            template_id=None,
         )
 
     def get_session(self, session_id: str) -> SimpleNamespace | None:
@@ -430,3 +432,43 @@ async def test_chat_send_rejects_shared_viewer(
 
     assert emitted == [("system:error", {"message": "Access denied for session"})]
     assert background_sessions == {}
+
+
+@pytest.mark.asyncio
+async def test_chat_send_rejects_session_without_owner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+
+    engine = _FakeEngine()
+    engine._session.user_id = None
+    emitted: list[tuple[str, dict[str, object]]] = []
+
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
+    monkeypatch.setattr(socketio_handlers, "get_background_sessions", lambda: {})
+
+    async def fake_get_session(sid: str) -> dict[str, str]:
+        assert sid == "sid-ownerless"
+        return {"user_id": "user-1"}
+
+    async def fake_emit(
+        event: str,
+        data: dict[str, object],
+        to: str | None = None,
+        room: str | None = None,
+    ) -> None:
+        del room
+        emitted.append((event, data))
+        assert to == "sid-ownerless"
+
+    sio.get_session = fake_get_session  # type: ignore[method-assign]
+    sio.emit = fake_emit  # type: ignore[method-assign]
+
+    await sio.handlers["/"]["chat:send"](
+        "sid-ownerless",
+        {"session_id": "session01", "message": "blocked"},
+    )
+
+    assert emitted == [("system:error", {"message": "Access denied for session"})]
+    assert engine.chat_calls == []

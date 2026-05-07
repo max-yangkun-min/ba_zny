@@ -178,6 +178,7 @@ export function SkillCreatorWorkspace({
   const clearDiffs = useCoEditStore((state) => state.clearDiffs)
   const clearQuotes = useCoEditStore((state) => state.clearQuotes)
   const finalizeSentDiffs = useCoEditStore((state) => state.finalizeSentDiffs)
+  const finalizeSentQuotes = useCoEditStore((state) => state.finalizeSentQuotes)
   const resetDiffStatus = useCoEditStore((state) => state.resetDiffStatus)
   const pendingDiffs = useMemo(() => Object.values(pendingDiffMap), [pendingDiffMap])
 
@@ -267,10 +268,11 @@ export function SkillCreatorWorkspace({
     const socket = getSocket()
     const handleChatEnd = (data?: { session_id?: string; status?: string }) => {
       if (!data?.session_id || data.session_id === sessionId) {
-        const succeeded = (data?.status ?? "completed") === "completed"
+        const status = data?.status ?? "completed"
+        const succeeded = status === "completed" || status === "paused"
         if (succeeded) {
           finalizeSentDiffs()
-          clearQuotes()
+          finalizeSentQuotes()
         } else {
           resetDiffStatus()
         }
@@ -288,7 +290,7 @@ export function SkillCreatorWorkspace({
       socket.off("chat:end", handleChatEnd)
       socket.off("system:error", handleSystemError)
     }
-  }, [clearQuotes, finalizeSentDiffs, resetDiffStatus, sessionId])
+  }, [finalizeSentDiffs, finalizeSentQuotes, resetDiffStatus, sessionId])
 
   const renderAttachments = useCallback(() => {
     if (pendingDiffs.length === 0 && pendingQuotes.length === 0) {
@@ -320,7 +322,7 @@ export function SkillCreatorWorkspace({
       return content
     }
 
-    if (diffText) {
+    if (diffText || quotesText) {
       coEditStore.markSending()
     }
 

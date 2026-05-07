@@ -59,11 +59,13 @@ export interface CoEditStoreState {
   diffStatus: CoEditDiffStatus
   sendingDiffs: Record<string, FileDiff>
   pendingQuotes: QuotePayload[]
+  sendingQuotes: QuotePayload[]
   upsertDiff: (diff: FileDiff) => void
   removeDiff: (filePath: string) => void
   clearDiffs: () => void
   markSending: () => void
   finalizeSentDiffs: () => void
+  finalizeSentQuotes: () => void
   resetDiffStatus: () => void
   addQuote: (quote: QuotePayload) => void
   removeQuote: (index: number) => void

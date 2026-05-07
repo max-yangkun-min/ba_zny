@@ -18,6 +18,19 @@ function withNextDiffs(
   return rest
 }
 
+function removeSentQuotes(pendingQuotes: QuotePayload[], sentQuotes: QuotePayload[]) {
+  const nextQuotes = [...pendingQuotes]
+  for (const sentQuote of sentQuotes) {
+    const index = nextQuotes.findIndex(
+      (quote) => quote.filePath === sentQuote.filePath && quote.text === sentQuote.text,
+    )
+    if (index !== -1) {
+      nextQuotes.splice(index, 1)
+    }
+  }
+  return nextQuotes
+}
+
 export function serializeQuotesForAgent(quotes: QuotePayload[]) {
   if (quotes.length === 0) {
     return ""
@@ -40,6 +53,7 @@ export const useCoEditStore = create<CoEditStoreState>((set, get) => ({
   diffStatus: "idle",
   sendingDiffs: {},
   pendingQuotes: [],
+  sendingQuotes: [],
 
   upsertDiff: (diff) => {
     set((state) => ({
@@ -69,11 +83,12 @@ export const useCoEditStore = create<CoEditStoreState>((set, get) => ({
     set((state) => ({
       diffStatus: "sending",
       sendingDiffs: state.pendingDiffs,
+      sendingQuotes: state.pendingQuotes,
     }))
   },
 
   resetDiffStatus: () => {
-    set({ diffStatus: "idle", sendingDiffs: {} })
+    set({ diffStatus: "idle", sendingDiffs: {}, sendingQuotes: [] })
   },
 
   finalizeSentDiffs: () => {
@@ -101,6 +116,19 @@ export const useCoEditStore = create<CoEditStoreState>((set, get) => ({
     })
   },
 
+  finalizeSentQuotes: () => {
+    set((state) => {
+      const sentQuotes = state.sendingQuotes
+      if (sentQuotes.length === 0) {
+        return {}
+      }
+      return {
+        pendingQuotes: removeSentQuotes(state.pendingQuotes, sentQuotes),
+        sendingQuotes: [],
+      }
+    })
+  },
+
   addQuote: (quote) => {
     set((state) => ({
       pendingQuotes: [...state.pendingQuotes, quote],
@@ -116,6 +144,7 @@ export const useCoEditStore = create<CoEditStoreState>((set, get) => ({
   clearQuotes: () => {
     set({
       pendingQuotes: [],
+      sendingQuotes: [],
     })
   },
 
