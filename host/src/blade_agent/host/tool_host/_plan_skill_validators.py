@@ -17,7 +17,6 @@ from blade_agent.host.paths import (
 _PLANNING_WRITE_ALLOWLIST = frozenset({"PLAN.yaml"})
 _MERMAID_FLOWCHART_PATTERN = re.compile(r"^flowchart\s+(?:TB|TD|BT|LR|RL)\b")
 _MERMAID_NODE_LABEL_WITH_ASCII_QUOTE = re.compile(r"[\[\(\{][^\]\)\}\n]*\"[^\]\)\}\n]*[\]\)\}]")
-_MERMAID_VALIDATOR_TIMEOUT_SECONDS = 8
 
 
 def count_plan_steps(items: list[Any]) -> int:
@@ -204,33 +203,9 @@ def validate_skill_md(content: str) -> tuple[str | None, str | None]:
 
 
 def validate_mermaid_flowchart_block(block: str) -> str | None:
-    cli_error = _validate_mermaid_with_mmdc(block)
-    if cli_error is not None:
-        return cli_error
-
     if _MERMAID_NODE_LABEL_WITH_ASCII_QUOTE.search(block):
         return (
             "SKILL.md 的 Mermaid 节点文本不能直接包含英文双引号。"
             "请改用中文引号（如 B[回复“喵”]），或去掉引号。"
         )
     return None
-
-
-def _validate_mermaid_with_mmdc(block: str) -> str | None:
-    try:
-        svg = _render_mermaid_svg(block)
-    except TimeoutError:
-        return "SKILL.md 的 Mermaid 校验超时，请简化流程图后重试。"
-    except Exception as exc:
-        return f"SKILL.md 的 Mermaid 校验器执行失败：{exc}"
-    if svg:
-        return None
-    return "SKILL.md 的 Mermaid 语法不合法。"
-
-
-def _render_mermaid_svg(block: str) -> str | None:
-    from mmdc import MermaidConverter
-
-    renderable_block = re.sub(r"^\s*flowchart\b", "graph", block, count=1)
-    result = MermaidConverter(timeout=_MERMAID_VALIDATOR_TIMEOUT_SECONDS).convert(input=renderable_block)
-    return result if isinstance(result, str) else None

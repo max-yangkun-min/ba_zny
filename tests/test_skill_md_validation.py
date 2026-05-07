@@ -17,7 +17,6 @@ from blade_agent.core.protocols.execution import (
 from blade_agent.core.runtime.types import ToolCallContext
 from blade_agent.host.tool_host import FileToolProvider
 from blade_agent.host.tool_host.file_ops import _validate_skill_md
-import blade_agent.host.tool_host._plan_skill_validators as skill_validators
 from blade_agent.host.tool_host._plan_skill_validators import validate_mermaid_flowchart_block
 
 
@@ -182,20 +181,12 @@ def test_validate_skill_md(content: str, expected_error: str | None) -> None:
         assert summary is None
 
 
-def test_validate_mermaid_uses_mmdc_python_api(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls: list[str] = []
-
-    def _fake_render(block: str) -> str | None:
-        calls.append(block)
-        return None if "BAD" in block else "<svg />"
-
-    monkeypatch.setattr(skill_validators, "_render_mermaid_svg", _fake_render)
-
+def test_validate_mermaid_flowchart_block_rejects_ascii_quotes() -> None:
     assert validate_mermaid_flowchart_block("flowchart TD\nA-->B") is None
-    assert validate_mermaid_flowchart_block("flowchart TD\nA[BAD]") == "SKILL.md 的 Mermaid 语法不合法。"
-    assert calls == ["flowchart TD\nA-->B", "flowchart TD\nA[BAD]"]
+    assert validate_mermaid_flowchart_block('flowchart TD\nA["BAD"]') == (
+        "SKILL.md 的 Mermaid 节点文本不能直接包含英文双引号。"
+        "请改用中文引号（如 B[回复“喵”]），或去掉引号。"
+    )
 
 
 @pytest.mark.asyncio
