@@ -90,14 +90,19 @@ class TokenizerClient:
         self._jinja_env.filters["tojson"] = self._tojson_filter
 
     @staticmethod
-    def _tojson_filter(value: Any, indent: int | None = None) -> Markup:
+    def _tojson_filter(
+        value: Any,
+        indent: int | None = None,
+        **kwargs: Any,
+    ) -> Markup:
         """tojson filter that uses plain json.dumps (no HTML-safe escaping).
 
         HuggingFace transformers 的 apply_chat_template 内部直接用
         json.dumps，不经过 Jinja2 的 htmlsafe_json_dumps。默认的
         htmlsafe_json_dumps 会将 ' → \\u0027 等，导致 token 计数偏差。
         """
-        return Markup(json.dumps(value, ensure_ascii=False, sort_keys=False, indent=indent))
+        dumps_kwargs = {"ensure_ascii": False, "sort_keys": False, **kwargs}
+        return Markup(json.dumps(value, indent=indent, **dumps_kwargs))
 
     @classmethod
     def _resolve_model_dir(cls, model: str | None) -> str:

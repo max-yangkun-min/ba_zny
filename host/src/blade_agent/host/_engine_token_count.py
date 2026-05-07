@@ -131,7 +131,12 @@ class EngineTokenCountMixin:
             else:
                 solution = self._solution_registry.get(resolved.id)
         else:
-            template = TEMPLATES[TemplateId(resolved.id)]
+            if resolved.id == TemplateId.DEFAULT.value:
+                template = DEFAULT_TEMPLATE
+            elif resolved.id == TemplateId.SKILL_EDITOR.value:
+                template = SKILL_EDITOR_TEMPLATE
+            else:
+                template = TEMPLATES[TemplateId(resolved.id)]
 
         mode_id = self._session_manager.get_mode(session_id)
         mode = self._session_manager.mode_manager.get_spec(mode_id)
@@ -208,7 +213,12 @@ class EngineTokenCountMixin:
                 if solution.id == TemplateId.SKILL_EDITOR.value:
                     extra_tools = SKILL_EDITOR_TEMPLATE.extra_tools
         else:
-            template = TEMPLATES[TemplateId(resolved_id)]
+            if resolved_id == TemplateId.DEFAULT.value:
+                template = DEFAULT_TEMPLATE
+            elif resolved_id == TemplateId.SKILL_EDITOR.value:
+                template = SKILL_EDITOR_TEMPLATE
+            else:
+                template = TEMPLATES[TemplateId(resolved_id)]
             extra_tools = template.extra_tools
 
         mode_id = self._session_manager.get_mode(session_id)
