@@ -28,7 +28,18 @@ import {
   type SuggestionProps,
   exitSuggestion,
 } from "@tiptap/suggestion"
-import { ArrowUp, Code2, Lightbulb, Mic, MicOff, Paperclip, X } from "lucide-react"
+import {
+  ArrowUp,
+  CircleHelp,
+  Code2,
+  FolderUp,
+  Lightbulb,
+  Mic,
+  MicOff,
+  Paperclip,
+  Plus,
+  X,
+} from "lucide-react"
 import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { toast } from "sonner"
@@ -66,17 +77,6 @@ interface EditorJSON {
   text?: string
   attrs?: Record<string, unknown>
   content?: EditorJSON[]
-}
-
-function ShortcutHint({ trigger, label }: { trigger: string; label: string }) {
-  return (
-    <div className="flex items-center gap-1 text-[11px] text-[hsl(var(--muted-foreground))]">
-      <span className="rounded-[4px] bg-[hsl(var(--accent))] px-1.5 py-0.5 leading-none text-[hsl(var(--muted-foreground))]">
-        {trigger}
-      </span>
-      <span>{label}</span>
-    </div>
-  )
 }
 
 function showVoiceInputErrorToast(error: VoiceInputError) {
@@ -206,6 +206,8 @@ export function HomeInput({
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [selectedModel, setSelectedModel] = useState("")
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const folderInputRef = useRef<HTMLInputElement>(null)
+  const actionMenuRef = useRef<HTMLDetailsElement>(null)
   const editorRef = useRef<TiptapEditor | null>(null)
   const isControlled = value !== undefined
   const draft = value ?? uncontrolledValue
@@ -456,6 +458,29 @@ export function HomeInput({
     }
   }, [editor, isControlled, value])
 
+  useEffect(() => {
+    const closeActionMenu = (event: PointerEvent) => {
+      const menu = actionMenuRef.current
+      if (!menu?.open || !event.target || menu.contains(event.target as Node)) {
+        return
+      }
+      menu.removeAttribute("open")
+    }
+
+    const closeActionMenuOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        actionMenuRef.current?.removeAttribute("open")
+      }
+    }
+
+    document.addEventListener("pointerdown", closeActionMenu)
+    document.addEventListener("keydown", closeActionMenuOnEscape)
+    return () => {
+      document.removeEventListener("pointerdown", closeActionMenu)
+      document.removeEventListener("keydown", closeActionMenuOnEscape)
+    }
+  }, [])
+
   // ASR 语音输入
   const viteEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {}
   const asrEnabled = useRuntimeFeaturesStore((s) => s.asrEnabled)
@@ -548,6 +573,7 @@ export function HomeInput({
             <input
               ref={fileInputRef}
               type="file"
+              accept="*/*"
               className="hidden"
               tabIndex={-1}
               aria-hidden="true"
@@ -560,30 +586,71 @@ export function HomeInput({
                 event.target.value = ""
               }}
             />
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={isSubmitting}
-              className="flex items-center justify-center gap-1 rounded-lg p-1.5 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--muted-foreground))]"
-            >
-              <Paperclip size={18} aria-hidden="true" />
-              <span className="text-xs">附件</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setIsPlanningMode((current) => !current)}
-              aria-pressed={isPlanningMode}
-              disabled={isSubmitting}
-              className={`flex items-center gap-1.5 rounded-lg px-2.5 py-[5px] text-xs font-medium transition-colors ${
-                isPlanningMode
-                  ? "bg-[hsl(var(--accent))] text-[hsl(var(--foreground))]"
-                  : "bg-[hsl(var(--accent))] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))]"
-              }`}
-            >
-              <Lightbulb size={14} className="text-[#F97316]" aria-hidden="true" />
-              <span>规划模式</span>
-            </button>
+            <input
+              ref={folderInputRef}
+              type="file"
+              className="hidden"
+              tabIndex={-1}
+              aria-hidden="true"
+              multiple
+              onChange={(event) => {
+                const files = event.target.files
+                if (files?.length) {
+                  void appendFiles(files)
+                }
+                event.target.value = ""
+              }}
+              // biome-ignore lint/suspicious/noExplicitAny: webkitdirectory is a non-standard HTML attribute
+              {...({ webkitdirectory: "" } as any)}
+            />
+            <details ref={actionMenuRef} className="group relative">
+              <summary
+                aria-label="添加内容"
+                title="添加内容"
+                className="flex h-[34px] w-[34px] cursor-pointer list-none items-center justify-center rounded-lg border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))] [&::-webkit-details-marker]:hidden"
+              >
+                <Plus size={16} aria-hidden="true" />
+              </summary>
+              <div className="absolute bottom-full left-0 z-30 mb-2 min-w-36 overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 text-xs text-[hsl(var(--popover-foreground))] shadow-lg">
+                <button
+                  type="button"
+                  onClick={() => {
+                    actionMenuRef.current?.removeAttribute("open")
+                    fileInputRef.current?.click()
+                  }}
+                  disabled={isSubmitting}
+                  className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Paperclip size={14} aria-hidden="true" />
+                  上传文件
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    actionMenuRef.current?.removeAttribute("open")
+                    folderInputRef.current?.click()
+                  }}
+                  disabled={isSubmitting}
+                  className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <FolderUp size={14} aria-hidden="true" />
+                  上传文件夹
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    actionMenuRef.current?.removeAttribute("open")
+                    setIsPlanningMode((current) => !current)
+                  }}
+                  aria-pressed={isPlanningMode}
+                  disabled={isSubmitting}
+                  className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Lightbulb size={14} className="text-[#F97316]" aria-hidden="true" />
+                  {isPlanningMode ? "关闭规划模式" : "开启规划模式"}
+                </button>
+              </div>
+            </details>
 
             {isAppDevMode && (
               <div className="flex items-center gap-1 rounded-lg bg-[#06B6D4]/10 px-2.5 py-[5px] text-xs font-medium text-[#06B6D4]">
@@ -616,6 +683,18 @@ export function HomeInput({
           </div>
 
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              aria-label="查看输入提示"
+              className="group/help relative flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-lg text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
+            >
+              <CircleHelp size={14} aria-hidden="true" />
+              <span className="pointer-events-none absolute bottom-full right-0 z-30 mb-2 hidden min-w-40 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] px-3 py-2 text-left text-[11px] leading-5 text-[hsl(var(--popover-foreground))] shadow-lg group-hover/help:block group-focus/help:block">
+                Enter 发送
+                <br />/ 调用技能
+                <br />@ 引用文件
+              </span>
+            </button>
             <ModelSelector
               value={selectedModel}
               onValueChange={setSelectedModel}
@@ -660,12 +739,6 @@ export function HomeInput({
             </button>
           </div>
         </div>
-        </div>
-
-        <div className="flex w-full flex-wrap items-center justify-center gap-x-4 gap-y-2">
-          <ShortcutHint trigger="Enter" label="发送" />
-          <ShortcutHint trigger="@" label="引用文件" />
-          <ShortcutHint trigger="/" label="调用技能" />
         </div>
       </div>
       <FileSizeLimitDialog

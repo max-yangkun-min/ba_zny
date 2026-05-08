@@ -17,8 +17,8 @@ function applyTheme(theme: ThemeValue) {
 
 // Initialize theme from localStorage before store creation
 const storedTheme = isBrowser
-  ? (localStorage.getItem("blade-theme") as ThemeValue | null) ?? "dark"
-  : "dark"
+  ? (localStorage.getItem("blade-theme") as ThemeValue | null) ?? "light"
+  : "light"
 applyTheme(storedTheme)
 
 // Listen for system preference changes
@@ -82,6 +82,7 @@ interface UiState {
   setLeftPanelSize: (size: number) => void
   setRightPanelSize: (size: number) => void
   setLeftPanelCollapsed: (collapsed: boolean) => void
+  setRightPanelCollapsed: (collapsed: boolean) => void
   toggleLeftPanel: () => void
   toggleRightPanel: () => void
   setActiveRightTab: (tab: ActiveRightTab) => void
@@ -161,6 +162,7 @@ export const useUiStore = create<UiState>()((set) => ({
   setLeftPanelSize: (size) => set({ leftPanelSize: size }),
   setRightPanelSize: (size) => set({ rightPanelSize: size }),
   setLeftPanelCollapsed: (collapsed) => set({ leftPanelCollapsed: collapsed }),
+  setRightPanelCollapsed: (collapsed) => set({ rightPanelCollapsed: collapsed }),
   toggleLeftPanel: () => set((s) => ({ leftPanelCollapsed: !s.leftPanelCollapsed })),
   toggleRightPanel: () => set((s) => ({ rightPanelCollapsed: !s.rightPanelCollapsed })),
   setActiveRightTab: (tab) => set({ activeRightTab: tab }),

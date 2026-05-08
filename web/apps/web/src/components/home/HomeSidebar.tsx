@@ -154,7 +154,7 @@ export function HomeSidebar() {
           <img
             src={effectiveTheme === "dark" ? "/images/logo-dark.png" : "/images/logo.png"}
             alt="Blade AI"
-            className="h-7"
+            className="h-14"
           />
         </Link>
       </div>

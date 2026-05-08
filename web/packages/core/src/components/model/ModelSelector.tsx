@@ -1,4 +1,4 @@
-import { Sparkles } from "lucide-react"
+import { Loader2, Sparkles } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { getModelsConfig } from "../../api/models"
 
@@ -19,12 +19,14 @@ export function ModelSelector({
 }: ModelSelectorProps) {
   const [defaultModel, setDefaultModel] = useState("")
   const [models, setModels] = useState<string[]>([])
+  const [isLoading, setIsLoading] = useState(true)
   const [isOpen, setIsOpen] = useState(false)
   const [query, setQuery] = useState("")
   const rootRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     let active = true
+    setIsLoading(true)
     void getModelsConfig()
       .then((config) => {
         if (!active) return
@@ -42,6 +44,11 @@ export function ModelSelector({
         setDefaultModel("")
         setModels([])
         onValueChange("")
+      })
+      .finally(() => {
+        if (active) {
+          setIsLoading(false)
+        }
       })
     return () => {
       active = false
@@ -66,7 +73,7 @@ export function ModelSelector({
   }, [models, query])
 
   const canSelect = models.length > 0
-  const label = value.trim() || defaultModel || "未连接到模型"
+  const label = isLoading ? "正在加载模型..." : value.trim() || defaultModel || "未连接到模型"
   const dropdownPosition =
     placement === "top" ? "bottom-[calc(100%+8px)]" : "top-[calc(100%+8px)]"
 
@@ -76,8 +83,12 @@ export function ModelSelector({
         className="flex min-w-0 items-center gap-1 rounded-lg px-2.5 py-[5px] text-[hsl(var(--muted-foreground))]"
         title={label}
       >
-        <Sparkles size={14} aria-hidden="true" />
-        <span className={`truncate text-xs ${compact ? "max-w-[120px]" : "max-w-[180px]"}`}>
+        {isLoading ? (
+          <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+        ) : (
+          <Sparkles size={14} aria-hidden="true" />
+        )}
+        <span className={`whitespace-nowrap text-xs ${compact ? "" : "max-w-[180px]"}`}>
           {label}
         </span>
       </div>
@@ -94,7 +105,7 @@ export function ModelSelector({
         title={label}
       >
         <Sparkles size={14} aria-hidden="true" />
-        <span className={`truncate text-xs ${compact ? "max-w-[120px]" : "max-w-[180px]"}`}>
+        <span className={`whitespace-nowrap text-xs ${compact ? "" : "max-w-[180px]"}`}>
           {label}
         </span>
       </button>

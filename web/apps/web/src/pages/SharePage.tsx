@@ -65,8 +65,8 @@ export function SharePage({ token }: SharePageProps) {
 
   return (
     <div className="flex h-screen flex-col bg-[hsl(var(--background))]">
-      <header className="flex h-11 items-center border-b border-[hsl(var(--border))] bg-header-bg px-5">
-        <img src="/images/logo-dark.png" alt="Blade AI" className="h-6 dark:block" />
+      <header className="flex h-14 items-center border-b border-[hsl(var(--border))] bg-header-bg px-5">
+        <img src="/images/logo-dark.png" alt="Blade AI" className="h-7 dark:block" />
       </header>
       <ChatView sessionId={sessionId} />
     </div>

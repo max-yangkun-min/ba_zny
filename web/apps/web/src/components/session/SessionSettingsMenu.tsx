@@ -3,7 +3,7 @@ import * as Tooltip from "@radix-ui/react-tooltip"
 import { cn, copyToClipboard, sessionsApi, useSessionStore } from "@agent/core"
 import type { SessionInfo } from "@agent/core"
 import { useQueryClient } from "@tanstack/react-query"
-import { Check, Link2, Loader2, Play, Settings } from "lucide-react"
+import { Check, Download, Link2, Loader2, Play, Settings } from "lucide-react"
 import { useEffect, useState } from "react"
 
 type ReplaySpeed = 1 | 2 | 5
@@ -24,6 +24,7 @@ export function SessionSettingsMenu({ session }: { session: SessionInfo }) {
   const [replaySpeed, setReplaySpeed] = useState<ReplaySpeed>(initialSpeed)
   const [isSavingName, setIsSavingName] = useState(false)
   const [isStartingReplay, setIsStartingReplay] = useState(false)
+  const [isExporting, setIsExporting] = useState(false)
   const [linkCopied, setLinkCopied] = useState(false)
   const queryClient = useQueryClient()
   const patchSession = useSessionStore((state) => state.patchSession)
@@ -65,6 +66,16 @@ export function SessionSettingsMenu({ session }: { session: SessionInfo }) {
       window.location.href = `/chat/${result.session_id}`
     } finally {
       setIsStartingReplay(false)
+    }
+  }
+
+  async function exportSession() {
+    if (isExporting) return
+    setIsExporting(true)
+    try {
+      await sessionsApi.exportSession(session.id)
+    } finally {
+      setIsExporting(false)
     }
   }
 
@@ -144,17 +155,17 @@ export function SessionSettingsMenu({ session }: { session: SessionInfo }) {
         </div>
 
         <div className="mt-3 border-t border-[hsl(var(--border))] pt-3">
-          <div className="mb-2 text-[11px] font-medium text-[hsl(var(--muted-foreground))]">
+          <div className="mb-2 text-[10px] font-medium text-[hsl(var(--muted-foreground))]">
             回放速度
           </div>
-          <div className="grid grid-cols-3 gap-1 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-1">
+          <div className="grid grid-cols-3 gap-1 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-0.5">
             {SPEED_OPTIONS.map((option) => (
               <button
                 key={option.value}
                 type="button"
                 onClick={() => void updateReplaySpeed(option.value)}
                 className={cn(
-                  "h-7 rounded text-xs font-medium transition-colors",
+                  "h-6 rounded text-[11px] font-medium transition-colors",
                   replaySpeed === option.value
                     ? "bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))]"
                     : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]",
@@ -166,19 +177,28 @@ export function SessionSettingsMenu({ session }: { session: SessionInfo }) {
           </div>
         </div>
 
-        <div className="mt-3 flex gap-2">
+        <div className="mt-3 grid grid-cols-[1fr_auto_auto] gap-1.5">
           <button
             type="button"
             onClick={() => void startReplaySession()}
             disabled={isStartingReplay}
-            className="flex h-9 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-md bg-[hsl(var(--primary))] px-3 text-xs font-medium text-[hsl(var(--primary-foreground))] transition-colors hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+            className="flex h-8 min-w-0 items-center justify-center gap-1.5 rounded-md bg-[hsl(var(--primary))] px-2.5 text-[11px] font-medium text-[hsl(var(--primary-foreground))] transition-colors hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {isStartingReplay ? (
-              <Loader2 size={14} className="animate-spin" />
+              <Loader2 size={13} className="animate-spin" />
             ) : (
-              <Play size={14} />
+              <Play size={13} />
             )}
             <span className="truncate">{isStartingReplay ? "创建中..." : "开启回放模式的新会话"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void exportSession()}
+            disabled={isExporting}
+            className="inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-md border border-[hsl(var(--border))] px-2 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {isExporting ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
+            导出会话
           </button>
           <Tooltip.Provider delayDuration={150}>
             <Tooltip.Root>
@@ -186,10 +206,10 @@ export function SessionSettingsMenu({ session }: { session: SessionInfo }) {
                 <button
                   type="button"
                   onClick={() => void copyReplayLink()}
-                  className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
                   aria-label="复制回放模式链接"
                 >
-                  {linkCopied ? <Check size={14} /> : <Link2 size={14} />}
+                  {linkCopied ? <Check size={13} /> : <Link2 size={13} />}
                 </button>
               </Tooltip.Trigger>
               <Tooltip.Portal>

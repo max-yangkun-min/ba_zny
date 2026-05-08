@@ -1,11 +1,12 @@
 import {
   getSocket,
   useChatStore,
+  useRuntimeFeaturesStore,
   useSessionStore,
   type MessageContent,
 } from "@agent/core"
 import { ChatView } from "@agent/core/chat"
-import { Loader2, MessageSquare, Scissors } from "lucide-react"
+import { MessageSquare } from "lucide-react"
 import type { ReactNode } from "react"
 import { toast } from "sonner"
 import { useResyncSessionSkills } from "../session/useResyncSessionSkills"
@@ -20,7 +21,10 @@ export function CenterPanel({
   onBeforeSend,
 }: CenterPanelProps = {}) {
   const activeSessionId = useSessionStore((s) => s.activeSessionId)
-  const sessions = useSessionStore((s) => s.sessions)
+  const activeSession = useSessionStore((s) =>
+    s.sessions.find((session) => session.id === activeSessionId),
+  )
+  const publicSharingEnabled = useRuntimeFeaturesStore((s) => s.publicSharingEnabled)
   const activeCompaction = useChatStore((s) =>
     activeSessionId ? (s.activeCompactions[activeSessionId] ?? null) : null,
   )
@@ -44,9 +48,6 @@ export function CenterPanel({
       </div>
     )
   }
-
-  const activeSession = sessions.find((session) => session.id === activeSessionId) ?? null
-  const isViewer = activeSession?.viewer_role === "viewer"
 
   const handleCompact = async () => {
     try {
@@ -73,33 +74,31 @@ export function CenterPanel({
 
   return (
     <div className="flex h-full flex-col">
-      {!isViewer ? (
-        <div className="flex items-center justify-end gap-3 border-b border-[hsl(var(--border))] px-5 py-2">
-          <button
-            type="button"
-            onClick={() => void handleCompact()}
-            disabled={Boolean(activeCompaction) || isStreaming}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 text-xs text-[hsl(var(--foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:bg-[hsl(var(--accent))] disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {activeCompaction || isStreaming ? (
-              <Loader2 size={13} className="animate-spin" />
-            ) : (
-              <Scissors size={13} />
-            )}
-            <span>{activeCompaction ? "整理中…" : isStreaming ? "对话中…" : "整理对话"}</span>
-          </button>
-        </div>
-      ) : null}
       <ChatView
         sessionId={activeSessionId}
         renderAttachments={renderAttachments}
         onBeforeSend={onBeforeSend}
         onResyncSkills={() => void resync()}
         isResyncingSkills={isResyncing}
+        canShareSession={publicSharingEnabled && activeSession?.viewer_role !== "viewer"}
         onCommand={(commandId) => {
           if (commandId === "resync") {
             void resync()
+            return
           }
+          if (commandId === "compact") {
+            if (activeCompaction || isStreaming) {
+              toast.info(activeCompaction ? "对话正在整理中" : "对话中，稍后再整理")
+              return
+            }
+            void handleCompact()
+            return
+          }
+          window.dispatchEvent(
+            new CustomEvent("blade:session-action", {
+              detail: { commandId, sessionId: activeSessionId },
+            }),
+          )
         }}
       />
     </div>

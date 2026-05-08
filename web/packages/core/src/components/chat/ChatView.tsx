@@ -13,6 +13,7 @@ interface ChatViewProps {
   renderAttachments?: () => ReactNode
   onBeforeSend?: (content: MessageContent) => MessageContent
   onCommand?: (commandId: string) => void | Promise<void>
+  canShareSession?: boolean
   onResyncSkills?: () => void
   isResyncingSkills?: boolean
 }
@@ -22,6 +23,7 @@ export function ChatView({
   renderAttachments,
   onBeforeSend,
   onCommand,
+  canShareSession = false,
   onResyncSkills,
   isResyncingSkills = false,
 }: ChatViewProps) {
@@ -91,6 +93,7 @@ export function ChatView({
           renderAttachments={renderAttachments}
           onBeforeSend={onBeforeSend}
           onCommand={onCommand}
+          canShareSession={canShareSession}
         />
       )}
     </div>

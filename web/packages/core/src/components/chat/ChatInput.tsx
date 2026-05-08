@@ -13,6 +13,9 @@ import {
   FileText,
   Film,
   FolderUp,
+  CircleHelp,
+  Download,
+  FlaskConical,
   Import,
   Lightbulb,
   Loader2,
@@ -21,7 +24,10 @@ import {
   Music,
   Paperclip,
   Plus,
+  Rocket,
+  Scissors,
   Send,
+  Share2,
   Square,
   X,
 } from "lucide-react"
@@ -91,6 +97,7 @@ interface Props {
    */
   ensureSession?: (draftText: string) => Promise<string>
   onCommand?: (commandId: string) => void | Promise<void>
+  canShareSession?: boolean
   /**
    * Optional slot rendered directly above the textarea (below any file-pill
    * bar). ship-attack uses this to mount QuoteChipList for R4.
@@ -847,6 +854,7 @@ export function ChatInput({
   onBeforeSend,
   ensureSession,
   onCommand,
+  canShareSession = false,
   slotAboveTextarea,
   externalDraft,
   externalAttachments,
@@ -925,6 +933,7 @@ export function ChatInput({
   const [oversizedFiles, setOversizedFiles] = useState<OversizedFileInfo[]>([])
   const [selectedModel, setSelectedModel] = useState("")
   const queryClient = useQueryClient()
+  const actionMenuRef = useRef<HTMLDetailsElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
   const editorRef = useRef<TiptapEditor | null>(null)
@@ -952,6 +961,28 @@ export function ChatInput({
   const getSessionId = useEffectEvent(() => activeSessionId)
   const handleSlashCommand = useEffectEvent((commandId: string) => onCommand?.(commandId))
   const [localImageUrls, setLocalImageUrls] = useState<Record<string, string>>({})
+
+  useEffect(() => {
+    const closeActionMenu = (event: PointerEvent) => {
+      const menu = actionMenuRef.current
+      if (!menu?.open || menu.contains(event.target as Node)) {
+        return
+      }
+      menu.removeAttribute("open")
+    }
+    const closeActionMenuOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        actionMenuRef.current?.removeAttribute("open")
+      }
+    }
+
+    window.addEventListener("pointerdown", closeActionMenu)
+    window.addEventListener("keydown", closeActionMenuOnEscape)
+    return () => {
+      window.removeEventListener("pointerdown", closeActionMenu)
+      window.removeEventListener("keydown", closeActionMenuOnEscape)
+    }
+  }, [])
 
   const getMentionSuggestionItems = useEffectEvent(
     async (query: string): Promise<SkillSuggestionItem[]> => {
@@ -1734,42 +1765,129 @@ export function ChatInput({
                   // biome-ignore lint/suspicious/noExplicitAny: webkitdirectory is a non-standard HTML attribute
                   {...({ webkitdirectory: "" } as any)}
                 />
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  title="添加文件"
-                  className="flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[hsl(var(--border))] px-2 text-[10px] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))]"
-                >
-                  <Paperclip size={12} />
-                  <span>文件</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => folderInputRef.current?.click()}
-                  title="添加文件夹"
-                  className="flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[hsl(var(--border))] px-2 text-[10px] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))]"
-                >
-                  <FolderUp size={12} />
-                  <span>文件夹</span>
-                </button>
+                <details ref={actionMenuRef} className="group relative">
+                  <summary
+                    aria-label="添加内容"
+                    title="添加内容"
+                    className="flex h-7 w-7 shrink-0 cursor-pointer list-none items-center justify-center rounded-lg border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))] [&::-webkit-details-marker]:hidden"
+                  >
+                    <Plus size={14} />
+                  </summary>
+                  <div className="absolute bottom-full left-0 z-30 mb-2 min-w-36 overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 text-[11px] text-[hsl(var(--popover-foreground))] shadow-lg">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        actionMenuRef.current?.removeAttribute("open")
+                        fileInputRef.current?.click()
+                      }}
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
+                    >
+                      <Paperclip size={13} />
+                      上传文件
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        actionMenuRef.current?.removeAttribute("open")
+                        folderInputRef.current?.click()
+                      }}
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
+                    >
+                      <FolderUp size={13} />
+                      上传文件夹
+                    </button>
+                    {onCommand ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            actionMenuRef.current?.removeAttribute("open")
+                            void onCommand("compact")
+                          }}
+                          disabled={isStreaming}
+                          className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))] disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {isStreaming ? <Loader2 size={13} className="animate-spin" /> : <Scissors size={13} />}
+                          整理对话
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            actionMenuRef.current?.removeAttribute("open")
+                            void onCommand("download_session")
+                          }}
+                          className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
+                        >
+                          <Download size={13} />
+                          导出会话
+                        </button>
+                        {canShareSession ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              actionMenuRef.current?.removeAttribute("open")
+                              void onCommand("share_session")
+                            }}
+                            className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
+                          >
+                            <Share2 size={13} />
+                            分享会话
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            actionMenuRef.current?.removeAttribute("open")
+                            void onCommand("extract_skill")
+                          }}
+                          className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
+                        >
+                          <FlaskConical size={13} />
+                          提取技能
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            actionMenuRef.current?.removeAttribute("open")
+                            void onCommand("generate_app")
+                          }}
+                          className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
+                        >
+                          <Rocket size={13} />
+                          生成应用
+                        </button>
+                      </>
+                    ) : null}
+                  </div>
+                </details>
                 <button
                   type="button"
                   onClick={onToggleMode}
-                  disabled={isStreaming}
-                  className={`flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 text-[10px] transition-colors ${
+                  disabled={isStreaming || !onToggleMode}
+                  aria-pressed={isPlanning}
+                  aria-label={isPlanning ? "关闭规划模式" : "开启规划模式"}
+                  title={isPlanning ? "规划模式已开启" : "开启规划模式"}
+                  className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition-colors ${
                     isPlanning
-                      ? "border-amber-500/45 bg-amber-500 text-black"
+                      ? "border-amber-500/45 bg-amber-500/15 text-amber-400"
                       : "border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:border-amber-500/35 hover:text-[hsl(var(--foreground))]"
-                  } disabled:opacity-50`}
+                  } disabled:cursor-not-allowed disabled:opacity-50`}
                 >
-                  <Lightbulb size={12} />
-                  <span>{isPlanning ? "规划中" : "开启规划"}</span>
+                  <Lightbulb size={13} />
                 </button>
-                <span className="text-[10px] text-[hsl(var(--muted-foreground))]">
-                  Shift+Enter 换行 · / 调用技能 · @ 引用文件
-                </span>
               </div>
               <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-label="查看输入提示"
+                  className="group/help relative flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
+                >
+                  <CircleHelp size={13} />
+                  <span className="pointer-events-none absolute bottom-full right-0 z-30 mb-2 hidden min-w-48 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] px-3 py-2 text-left text-[11px] leading-5 text-[hsl(var(--popover-foreground))] shadow-lg group-hover/help:block group-focus/help:block">
+                    Shift+Enter 换行<br />
+                    / 调用技能<br />@ 引用文件
+                  </span>
+                </button>
                 <ModelSelector
                   value={selectedModel}
                   onValueChange={setSelectedModel}

@@ -824,23 +824,25 @@ export function QuickScenarioCards({
 
         <button
           type="button"
-          onClick={() => {
-            setEditingScenario(null)
-            setShowModal(true)
-          }}
-          className="flex items-center gap-0 rounded-[20px] border border-[hsl(var(--border))] px-4 py-2 transition-colors hover:bg-[hsl(var(--accent))]"
-        >
-          <Plus size={16} color="hsl(var(--muted-foreground))" aria-hidden="true" />
-          <span className="text-[13px] font-medium text-[hsl(var(--muted-foreground))]">更多场景</span>
-        </button>
-
-        <button
-          type="button"
           onClick={onSelectAppDev}
           className="flex items-center gap-0 rounded-[20px] border border-[hsl(var(--border))] px-4 py-2 transition-colors hover:bg-[hsl(var(--accent))]"
         >
           <Code2 size={16} color="#06B6D4" aria-hidden="true" />
           <span className="text-[13px] font-medium text-[hsl(var(--muted-foreground))]">应用开发</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setEditingScenario(null)
+            setShowModal(true)
+          }}
+          className="flex items-center gap-1.5 rounded-[20px] border border-[hsl(var(--border))] px-4 py-2 transition-colors hover:bg-[hsl(var(--accent))]"
+        >
+          <Plus size={16} color="hsl(var(--muted-foreground))" aria-hidden="true" />
+          <span className="text-[13px] font-medium text-[hsl(var(--muted-foreground))]">
+            添加自定义提示词
+          </span>
         </button>
       </div>
 

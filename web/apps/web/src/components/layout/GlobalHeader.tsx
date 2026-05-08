@@ -10,8 +10,8 @@ import {
   copyToClipboard,
 } from "@agent/core"
 import { createVibeCodingSession } from "@agent/core/api/vibe-coding"
-import { Check, Copy, Download, FlaskConical, Lightbulb, Loader2, LogOut, PenTool, Rocket, Share2, Star } from "lucide-react"
-import { useEffect, useState } from "react"
+import { Check, Copy, Lightbulb, Loader2, Rocket, Star } from "lucide-react"
+import { useCallback, useEffect, useState } from "react"
 import { toast } from "sonner"
 import { Link } from "wouter"
 import { HeaderActions } from "./HeaderActions"
@@ -525,7 +525,6 @@ export function GlobalHeader() {
   const [showExtractSkill, setShowExtractSkill] = useState(false)
   const [showGenerateApp, setShowGenerateApp] = useState(false)
   const [showShareDialog, setShowShareDialog] = useState(false)
-  const [downloading, setDownloading] = useState(false)
 
   const title = session?.intent?.trim() || "Blade"
   const isOwner = session?.viewer_role !== "viewer"
@@ -555,119 +554,74 @@ export function GlobalHeader() {
     handledReconnectAt,
   ])
 
-  const handleDownloadSession = async () => {
+  const handleDownloadSession = useCallback(async () => {
     if (!activeSessionId) return
-    setDownloading(true)
     try {
       await sessionsApi.exportSession(activeSessionId)
     } catch (err) {
-      toast.error(`下载失败: ${(err as Error).message}`)
-    } finally {
-      setDownloading(false)
+      toast.error(`导出失败: ${(err as Error).message}`)
     }
-  }
+  }, [activeSessionId])
+
+  useEffect(() => {
+    const handleSessionAction = (event: Event) => {
+      const detail = (event as CustomEvent<{ commandId?: string; sessionId?: string }>).detail
+      if (!detail?.commandId || detail.sessionId !== activeSessionId || !isOwner) {
+        return
+      }
+
+      if (detail.commandId === "download_session") {
+        void handleDownloadSession()
+      } else if (detail.commandId === "extract_skill") {
+        setShowExtractSkill(true)
+      } else if (detail.commandId === "generate_app") {
+        setShowGenerateApp(true)
+      } else if (detail.commandId === "share_session" && publicSharingEnabled) {
+        setShowShareDialog(true)
+      }
+    }
+
+    window.addEventListener("blade:session-action", handleSessionAction)
+    return () => window.removeEventListener("blade:session-action", handleSessionAction)
+  }, [activeSessionId, handleDownloadSession, isOwner, publicSharingEnabled])
 
   return (
     <>
-      <header className="flex h-11 items-center justify-between border-b border-[hsl(var(--border))] bg-header-bg px-5">
+      <header className="flex h-14 items-center justify-between border-b border-[hsl(var(--border))] bg-header-bg px-5">
         <div className="flex items-center gap-2.5">
           <Link
             href="/chat"
             className="flex items-center gap-1.5 transition-opacity hover:opacity-80"
           >
-            <img src={effectiveTheme === "dark" ? "/images/logo-dark.png" : "/images/logo.png"} alt="Blade AI" className="h-6" />
+            <img src={effectiveTheme === "dark" ? "/images/logo-dark.png" : "/images/logo.png"} alt="Blade AI" className="h-7" />
           </Link>
         </div>
 
         <div className="flex min-w-0 items-center gap-2 px-4">
           {activeSessionId && mode === "planning" && (
-            <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/12 px-2.5 py-1 font-mono text-[10px] text-amber-300">
-              <Lightbulb size={10} />
+            <span className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/12 px-3 font-mono text-[11px] text-amber-300">
+              <Lightbulb size={12} />
               规划模式
             </span>
           )}
-          <div className="truncate font-mono text-[12px] text-[hsl(var(--muted-foreground))]">
+          <div className="truncate font-mono text-[13px] text-[hsl(var(--muted-foreground))]">
             {title}
           </div>
-          {session && activeSessionId && isOwner && (
-            <div className="flex items-center gap-1.5">
-              {publicSharingEnabled && (
-                <button
-                  type="button"
-                  onClick={() => setShowShareDialog(true)}
-                  className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-                >
-                  <Share2 size={12} />
-                  生成分享链接
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => void handleDownloadSession()}
-                disabled={downloading}
-                className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:opacity-50"
-                title="下载会话"
-              >
-                {downloading ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />}
-                下载
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowExtractSkill(true)}
-                className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-                title="基于当前对话提取技能"
-              >
-                <FlaskConical size={12} />
-                提取技能
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowGenerateApp(true)}
-                className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-                title="基于当前对话生成应用"
-              >
-                <Rocket size={12} />
-                生成应用
-              </button>
-            </div>
-          )}
         </div>
 
-        <div className="flex items-center gap-3 text-[12px] text-[hsl(var(--foreground))]">
+        <div className="flex items-center gap-3 text-[13px] text-[hsl(var(--foreground))]">
           <div
-            className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-1 font-mono text-[10px] ${connectionMeta.pillClass}`}
+            className={`inline-flex h-8 items-center gap-1.5 rounded-full border px-2.5 font-mono text-[11px] ${connectionMeta.pillClass}`}
             title={connectionMeta.label}
           >
-            <span className={`inline-block h-1.5 w-1.5 rounded-full ${connectionMeta.dotClass}`} />
+            <span className={`inline-block h-2 w-2 rounded-full ${connectionMeta.dotClass}`} />
             <span className="hidden sm:inline">{connectionMeta.label}</span>
           </div>
-          {user?.avatar_url ? (
-            <img
-              src={user.avatar_url}
-              alt={user.username}
-              className="h-6 w-6 rounded-full object-cover"
-              referrerPolicy="no-referrer"
-            />
-          ) : null}
-          <span className="font-mono text-[11px] text-[hsl(var(--foreground))]">
-            {user?.username || "未登录"}
-          </span>
-          <HeaderActions />
-          <Link
-            href="/studio/skill-editor"
-            className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-          >
-            <PenTool size={12} />
-            编辑技能
-          </Link>
-          <button
-            type="button"
-            onClick={logout}
-            className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-          >
-            <LogOut size={12} />
-            退出
-          </button>
+          <HeaderActions
+            avatarUrl={user?.avatar_url}
+            username={user?.username}
+            onLogout={logout}
+          />
         </div>
       </header>
       {showExtractSkill && activeSessionId && (

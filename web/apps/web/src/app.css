@@ -4,6 +4,44 @@
 @source "../../../packages/core/src";
 
 :root {
+  --background: 0 0% 100%;
+  --foreground: 0 0% 27%;
+  --card: 0 0% 100%;
+  --card-foreground: 0 0% 27%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 0 0% 27%;
+  --primary: 223 100% 54%;
+  --primary-foreground: 0 0% 100%;
+  --secondary: 220 100% 96%;
+  --secondary-foreground: 220 40% 30%;
+  --muted: 220 40% 95%;
+  --muted-foreground: 0 0% 50%;
+  --accent: 220 100% 92%;
+  --accent-foreground: 0 0% 27%;
+  --destructive: 0 100% 50%;
+  --destructive-foreground: 0 0% 100%;
+  --border: 220 20% 90%;
+  --input: 220 20% 96%;
+  --ring: 223 100% 54%;
+  --radius: 0.4rem;
+  --sidebar: 220 20% 97%;
+  --sidebar-foreground: 0 0% 27%;
+
+  --sidebar-bg: 220 20% 97%;
+  --sidebar-border: 220 20% 90%;
+  --sidebar-item-hover: 220 20% 93%;
+  --sidebar-item-active: 220 20% 90%;
+
+  /* Message bubble colors */
+  --user-msg-bg: 220 20% 94%;
+  --user-msg-fg: 220 30% 30%;
+  --user-msg-border: 220 15% 85%;
+
+  /* Header */
+  --header-bg: 0 0% 100%;
+}
+
+[data-theme="dark"] {
   --background: 222 22% 5%;
   --foreground: 210 18% 88%;
   --card: 222 20% 8%;
@@ -372,6 +410,46 @@
 [data-theme="light"] .text-orange-200 {
   color: hsl(24 70% 40%);
 }
+[data-theme="light"] .text-amber-100,
+[data-theme="light"] .text-amber-100\/55,
+[data-theme="light"] .text-amber-100\/75,
+[data-theme="light"] .text-amber-200,
+[data-theme="light"] .text-amber-200\/90,
+[data-theme="light"] .text-amber-300,
+[data-theme="light"] .text-amber-300\/75,
+[data-theme="light"] .text-amber-300\/80,
+[data-theme="light"] .text-amber-300\/90,
+[data-theme="light"] .text-amber-400,
+[data-theme="light"] .text-yellow-400,
+[data-theme="light"] .text-yellow-400\/80 {
+  color: hsl(38 92% 34%);
+}
+[data-theme="light"] .text-rose-100,
+[data-theme="light"] .text-rose-200,
+[data-theme="light"] .text-rose-300,
+[data-theme="light"] .text-rose-400,
+[data-theme="light"] .text-red-400,
+[data-theme="light"] .text-red-400\/80,
+[data-theme="light"] .text-red-500 {
+  color: hsl(350 72% 42%);
+}
+[data-theme="light"] .text-emerald-100,
+[data-theme="light"] .text-emerald-200,
+[data-theme="light"] .text-emerald-300,
+[data-theme="light"] .text-emerald-400,
+[data-theme="light"] .text-green-400 {
+  color: hsl(151 60% 32%);
+}
+[data-theme="light"] .text-sky-300,
+[data-theme="light"] .text-sky-400 {
+  color: hsl(201 82% 32%);
+}
+[data-theme="light"] .bg-sky-500\/8 {
+  background-color: hsl(201 94% 42% / 0.14);
+}
+[data-theme="light"] .border-sky-500\/20 {
+  border-color: hsl(201 94% 42% / 0.34);
+}
 
 /* --- SkillsPage tip backgrounds (dark hex → light pastels) ------ */
 [data-theme="light"] .bg-\[\#172554\]\/40 {
@@ -457,6 +535,10 @@
   border-color: hsl(var(--border));
   box-sizing: border-box;
   scrollbar-width: thin;
+  scrollbar-color: hsl(220 8% 72% / 0.6) hsl(220 14% 92% / 0.3);
+}
+
+[data-theme="dark"] * {
   scrollbar-color: hsl(222 12% 28% / 0.6) hsl(222 12% 10% / 0.3);
 }
 
@@ -470,11 +552,21 @@ body {
 }
 
 ::selection {
+  background: hsl(214 80% 80% / 0.6);
+  color: hsl(0 0% 10%);
+}
+
+::-moz-selection {
+  background: hsl(214 80% 80% / 0.6);
+  color: hsl(0 0% 10%);
+}
+
+[data-theme="dark"] ::selection {
   background: hsl(214 72% 34% / 0.9);
   color: hsl(210 18% 96%);
 }
 
-::-moz-selection {
+[data-theme="dark"] ::-moz-selection {
   background: hsl(214 72% 34% / 0.9);
   color: hsl(210 18% 96%);
 }
@@ -486,16 +578,28 @@ body {
 }
 
 ::-webkit-scrollbar-track {
-  background: hsl(222 12% 10% / 0.3);
+  background: hsl(220 14% 92% / 0.3);
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: hsl(222 12% 28% / 0.6);
+  background: hsl(220 8% 72% / 0.6);
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
+  background: hsl(220 8% 58% / 0.8);
+}
+
+[data-theme="dark"] ::-webkit-scrollbar-track {
+  background: hsl(222 12% 10% / 0.3);
+}
+
+[data-theme="dark"] ::-webkit-scrollbar-thumb {
+  background: hsl(222 12% 28% / 0.6);
+}
+
+[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
   background: hsl(222 12% 40% / 0.8);
 }
 

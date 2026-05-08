@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from typing import Any
 
 from fastapi import APIRouter
@@ -13,6 +14,13 @@ from blade_agent.server.asr.factory import is_asr_enabled, resolve_asr_provider
 from blade_agent.host.llm.config import EngineConfig, get_ssl_verify
 
 router = APIRouter(prefix="/api/config", tags=["config"])
+MODELS_CACHE_TTL_SECONDS = 600
+
+
+class _ModelsCacheEntry(BaseModel):
+    key: tuple[str, str, bool | str]
+    models: list[str]
+    expires_at: float
 
 
 class RuntimeConfig(BaseModel):
@@ -29,6 +37,14 @@ class RuntimeConfig(BaseModel):
 class ModelsConfig(BaseModel):
     default: str = ""
     models: list[str] = []
+
+
+_models_cache: _ModelsCacheEntry | None = None
+
+
+def _clear_models_cache_for_tests() -> None:
+    global _models_cache
+    _models_cache = None
 
 
 def _extract_model_ids(payload: Any) -> list[str]:
@@ -72,24 +88,43 @@ def get_runtime_config() -> RuntimeConfig:
 
 @router.get("/models")
 def get_models_config() -> ModelsConfig:
+    global _models_cache
     config = EngineConfig()
     default_model = config.model.strip()
     if not config.base_url.strip():
         return ModelsConfig(default=default_model, models=[])
 
+    base_url = config.base_url.rstrip("/")
+    api_key = config.api_key.strip()
+    ssl_verify = get_ssl_verify()
+    cache_key = (base_url, api_key, ssl_verify)
+    now = time.monotonic()
+    if (
+        _models_cache is not None
+        and _models_cache.key == cache_key
+        and _models_cache.expires_at > now
+    ):
+        return ModelsConfig(default=default_model, models=_models_cache.models)
+
     headers: dict[str, str] = {}
-    if config.api_key.strip():
-        headers["Authorization"] = f"Bearer {config.api_key.strip()}"
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
 
     try:
         response = httpx.get(
-            f"{config.base_url.rstrip('/')}/models",
+            f"{base_url}/models",
             headers=headers,
             timeout=5,
-            verify=get_ssl_verify(),
+            verify=ssl_verify,
         )
         if response.status_code != 200:
             return ModelsConfig(default=default_model, models=[])
-        return ModelsConfig(default=default_model, models=_extract_model_ids(response.json()))
+        models = _extract_model_ids(response.json())
+        _models_cache = _ModelsCacheEntry(
+            key=cache_key,
+            models=models,
+            expires_at=now + MODELS_CACHE_TTL_SECONDS,
+        )
+        return ModelsConfig(default=default_model, models=models)
     except Exception:
         return ModelsConfig(default=default_model, models=[])

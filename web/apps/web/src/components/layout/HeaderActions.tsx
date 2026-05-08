@@ -1,14 +1,22 @@
 import { cn } from "@/lib/utils"
 import { useConfigStore } from "@/stores/config-store"
 import { resolveEffectiveTheme, useUiStore } from "@agent/core"
-import { Moon, Settings, Sun, X } from "lucide-react"
-import { useEffect, useState } from "react"
+import { ChevronDown, LogOut, Moon, Settings, Sun, X } from "lucide-react"
+import { useEffect, useRef, useState } from "react"
 
 interface HeaderActionsProps {
   className?: string
+  avatarUrl?: string | null
+  username?: string | null
+  onLogout: () => void
 }
 
-export function HeaderActions({ className }: HeaderActionsProps) {
+export function HeaderActions({
+  className,
+  avatarUrl,
+  username,
+  onLogout,
+}: HeaderActionsProps) {
   const backendUrl = useConfigStore((state) => state.backendUrl)
   const browserUrl = useConfigStore((state) => state.browserUrl)
   const saveConfig = useConfigStore((state) => state.saveConfig)
@@ -16,10 +24,14 @@ export function HeaderActions({ className }: HeaderActionsProps) {
   const theme = useUiStore((state) => state.theme)
   const setTheme = useUiStore((state) => state.setTheme)
   const effectiveTheme = resolveEffectiveTheme(theme)
+  const [menuOpen, setMenuOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [backendUrlDraft, setBackendUrlDraft] = useState("")
   const [browserUrlDraft, setBrowserUrlDraft] = useState("")
   const [isSavingConfig, setIsSavingConfig] = useState(false)
+  const menuRef = useRef<HTMLDivElement>(null)
+  const displayName = username || "未登录"
+  const initial = displayName.trim().charAt(0).toUpperCase() || "U"
 
   useEffect(() => {
     if (!settingsOpen) return
@@ -40,25 +52,96 @@ export function HeaderActions({ className }: HeaderActionsProps) {
     }
   }
 
+  useEffect(() => {
+    if (!menuOpen) return
+    const closeOnPointerDown = (event: PointerEvent) => {
+      if (!menuRef.current?.contains(event.target as Node)) {
+        setMenuOpen(false)
+      }
+    }
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setMenuOpen(false)
+      }
+    }
+    window.addEventListener("pointerdown", closeOnPointerDown)
+    window.addEventListener("keydown", closeOnEscape)
+    return () => {
+      window.removeEventListener("pointerdown", closeOnPointerDown)
+      window.removeEventListener("keydown", closeOnEscape)
+    }
+  }, [menuOpen])
+
   return (
     <>
-      <div className={cn("flex items-center gap-2", className)}>
+      <div ref={menuRef} className={cn("relative", className)}>
         <button
           type="button"
-          onClick={() => setTheme(effectiveTheme === "dark" ? "light" : "dark")}
-          className="inline-flex items-center justify-center rounded-md px-2 py-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-          title={effectiveTheme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
+          onClick={() => setMenuOpen((current) => !current)}
+          className="inline-flex h-8 items-center gap-2 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] pl-1 pr-2.5 text-[12px] text-[hsl(var(--foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:bg-[hsl(var(--accent))]"
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          title="用户菜单"
         >
-          {effectiveTheme === "dark" ? <Sun size={12} /> : <Moon size={12} />}
+          {avatarUrl ? (
+            <img
+              src={avatarUrl}
+              alt={displayName}
+              className="h-6 w-6 rounded-full object-cover"
+              referrerPolicy="no-referrer"
+            />
+          ) : (
+            <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[hsl(var(--primary))/0.12] text-[11px] font-medium text-[hsl(var(--primary))]">
+              {initial}
+            </span>
+          )}
+          <span className="max-w-24 truncate font-mono">{displayName}</span>
+          <ChevronDown size={13} className="text-[hsl(var(--muted-foreground))]" />
         </button>
-        <button
-          type="button"
-          onClick={() => setSettingsOpen(true)}
-          className="inline-flex items-center justify-center rounded-md px-2 py-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-          title="设置"
-        >
-          <Settings size={12} />
-        </button>
+
+        {menuOpen && (
+          <div
+            role="menu"
+            className="absolute right-0 top-[calc(100%+8px)] z-40 min-w-40 overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 text-[11px] text-[hsl(var(--popover-foreground))] shadow-lg"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false)
+                setSettingsOpen(true)
+              }}
+              className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
+              role="menuitem"
+            >
+              <Settings size={13} />
+              设置
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTheme(effectiveTheme === "dark" ? "light" : "dark")
+                setMenuOpen(false)
+              }}
+              className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
+              role="menuitem"
+            >
+              {effectiveTheme === "dark" ? <Sun size={13} /> : <Moon size={13} />}
+              {effectiveTheme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false)
+                onLogout()
+              }}
+              className="flex w-full items-center gap-2 px-3 py-2 text-left text-[hsl(var(--destructive))] transition-colors hover:bg-[hsl(var(--accent))]"
+              role="menuitem"
+            >
+              <LogOut size={13} />
+              退出登录
+            </button>
+          </div>
+        )}
       </div>
 
       {settingsOpen && (
