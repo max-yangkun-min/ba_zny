@@ -408,7 +408,6 @@ export function HistoryPage() {
       kind: "message",
       role: "system",
       timestamp: roots[0]?.timestamp ?? "",
-      preview: "初始上下文",
       preview: "初始上下文（系统+工具）",
       content: "",
       tool_calls: null,
