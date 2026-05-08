@@ -37,15 +37,15 @@ CODING_TEMPLATE_CONFIGS: dict[str, dict[str, str]] = {
     "basic-app": {
         "debug_command": (
             'bash -c "'
-            "cd /vibe_coding_workspace/backend && python -m pip install -r requirements.txt && python -m uvicorn app:app --port 80 --reload --host 0.0.0.0 &\n"
-            "        cd /vibe_coding_workspace/frontend && npm install && npm run dev -- --port 5173 --host 0.0.0.0 &\n"
+            "        cd /workspace/frontend && npm install && npm run dev -- --port 5173 --host 0.0.0.0 &\n"
+            "cd /workspace/backend && python -m pip install -r requirements.txt && python -m uvicorn app:app --port 80 --reload --host 0.0.0.0 &\n"
             "        wait\n"
             '      "'
         ),
         "deploy_command": (
             'bash -c "'
-            "cd /vibe_coding_workspace/backend && python -m pip install -r requirements.txt && python -m uvicorn app:app --port 80 --reload --host 0.0.0.0 &\n"
-            "        cd /vibe_coding_workspace/frontend && npm install && npm run dev -- --port 5173 --host 0.0.0.0 &\n"
+            "        cd /workspace/frontend && npm install && npm run dev -- --port 5173 --host 0.0.0.0 &\n"
+            "cd /workspace/backend && python -m pip install -r requirements.txt && python -m uvicorn app:app --port 80 --reload --host 0.0.0.0 &\n"
             "        wait\n"
             '      "'
         ),
@@ -53,12 +53,12 @@ CODING_TEMPLATE_CONFIGS: dict[str, dict[str, str]] = {
     "electron-app": {
         "debug_command": (
             'bash -c "'
-            "cd /vibe_coding_workspace && npm install && npm run dev -- --port 5173 --host 0.0.0.0\n"
+            "cd /workspace && npm install && npm run dev -- --port 5173 --host 0.0.0.0\n"
             '      "'
         ),
         "deploy_command": (
             'bash -c "'
-            "cd /vibe_coding_workspace && npm install && npm run dev -- --port 5173 --host 0.0.0.0\n"
+            "cd /workspace && npm install && npm run dev -- --port 5173 --host 0.0.0.0\n"
             '      "'
         ),
     },
@@ -69,9 +69,9 @@ services:
   {debug_service_name}:
     image: {sandbox_image}
     volumes:
-      - {volume_prefix}/vibe_coding_workspace:/vibe_coding_workspace
+      - {volume_prefix}:/workspace
     restart: always
-    working_dir: /vibe_coding_workspace
+    working_dir: /workspace
     ports:
       - "{test_port}:5173"
     extra_hosts:
@@ -88,9 +88,9 @@ services:
   {service_name}:
     image: {sandbox_image}
     volumes:
-      - {volume_mount}/vibe_coding_workspace:/vibe_coding_workspace
+      - {volume_mount}:/workspace
     restart: always
-    working_dir: /vibe_coding_workspace
+    working_dir: /workspace
     ports:
       - "{deploy_port}:5173"
     extra_hosts:
@@ -319,19 +319,17 @@ def _ignore_release_entries(path: str, names: list[str]) -> list[str]:
 
 
 def snapshot_to_release(session_dir: Path, session_id: str, version: str) -> Path:
-    workspace_dir = session_dir / "vibe_coding_workspace"
+    workspace_dir = session_dir
     if not workspace_dir.is_dir():
         raise FileNotFoundError("Workspace directory missing")
 
     target = release_dir(session_dir, session_id, version)
-    workspace_target = target / "vibe_coding_workspace"
 
     if target.exists():
         shutil.rmtree(target)
-    target.mkdir(parents=True, exist_ok=True)
     shutil.copytree(
         workspace_dir,
-        workspace_target,
+        target,
         ignore=_ignore_release_entries,
         ignore_dangling_symlinks=False,
     )
