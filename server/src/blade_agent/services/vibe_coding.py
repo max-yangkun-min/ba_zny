@@ -38,14 +38,14 @@ CODING_TEMPLATE_CONFIGS: dict[str, dict[str, str]] = {
         "debug_command": (
             'bash -c "'
             "        cd /workspace/frontend && npm install && npm run dev -- --port 5173 --host 0.0.0.0 &\n"
-            "cd /workspace/backend && python -m pip install -r requirements.txt && python -m uvicorn app:app --port 80 --reload --host 0.0.0.0 &\n"
+            "        cd /workspace/backend && python -m pip install -r requirements.txt && python -m uvicorn app:app --port 80 --reload --host 0.0.0.0 &\n"
             "        wait\n"
             '      "'
         ),
         "deploy_command": (
             'bash -c "'
             "        cd /workspace/frontend && npm install && npm run dev -- --port 5173 --host 0.0.0.0 &\n"
-            "cd /workspace/backend && python -m pip install -r requirements.txt && python -m uvicorn app:app --port 80 --reload --host 0.0.0.0 &\n"
+            "        cd /workspace/backend && python -m pip install -r requirements.txt && python -m uvicorn app:app --port 80 --reload --host 0.0.0.0 &\n"
             "        wait\n"
             '      "'
         ),
