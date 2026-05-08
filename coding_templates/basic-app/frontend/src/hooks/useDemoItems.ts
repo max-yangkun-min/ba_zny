@@ -15,6 +15,21 @@ export interface UseDemoItemsResult {
   refetch: () => Promise<void>
 }
 
+function extractServerErrorMessage(payload: unknown): string | null {
+  if (!payload || typeof payload !== 'object') return null
+  const data = payload as Record<string, unknown>
+  const message = typeof data.message === 'string' ? data.message : null
+  const traceback = typeof data.traceback === 'string' ? data.traceback : null
+
+  if (message && traceback) {
+    return `${message}\n\n${traceback}`
+  }
+  if (message) {
+    return message
+  }
+  return null
+}
+
 export function useDemoItems(): UseDemoItemsResult {
   const [items, setItems] = useState<DemoItem[]>([])
   const [loading, setLoading] = useState(true)
@@ -27,7 +42,19 @@ export function useDemoItems(): UseDemoItemsResult {
 
       const response = await fetch('/api/v1/demo/items')
       if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`)
+        let serverMessage: string | null = null
+        try {
+          const payload = (await response.json()) as unknown
+          serverMessage = extractServerErrorMessage(payload)
+        } catch {
+          serverMessage = null
+        }
+
+        if (response.status === 500 && serverMessage) {
+          throw new Error(serverMessage)
+        }
+
+        throw new Error(serverMessage ?? `HTTP error! status: ${response.status}`)
       }
 
       const data = (await response.json()) as DemoItem[]

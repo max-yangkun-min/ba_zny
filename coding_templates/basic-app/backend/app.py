@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import logging
+import traceback
 from datetime import datetime
 from pathlib import Path
 
 from apis import router as api_router
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.requests import Request
+from fastapi.responses import JSONResponse
 
 LOG_DIR = Path(__file__).resolve().parent / "logs"
 LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -59,6 +62,20 @@ app.include_router(api_router)
 @app.on_event("startup")
 async def on_startup() -> None:
     logger.info("service started")
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(_request: Request, exc: Exception) -> JSONResponse:
+    stack = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    logger.exception("unhandled exception")
+    return JSONResponse(
+        status_code=500,
+        content={
+            "error": "internal_server_error",
+            "message": str(exc),
+            "traceback": stack,
+        },
+    )
 
 
 # 根路径

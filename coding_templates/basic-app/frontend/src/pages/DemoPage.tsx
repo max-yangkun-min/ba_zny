@@ -20,7 +20,9 @@ export function DemoPage(): ReactElement {
       <div className="min-h-screen flex items-center justify-center">
         <div className="text-center space-y-4">
           <div className="text-red-600 text-lg">加载失败</div>
-          <p className="text-gray-600">{error}</p>
+          <pre className="max-w-3xl whitespace-pre-wrap break-words rounded bg-red-50 p-3 text-left text-sm text-gray-700">
+            {error}
+          </pre>
           <button
             onClick={refetch}
             className="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 transition-colors"
