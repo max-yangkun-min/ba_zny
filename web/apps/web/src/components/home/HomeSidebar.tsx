@@ -9,14 +9,11 @@ import {
 } from "@agent/core"
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query"
 import {
-  Factory,
   Loader2,
   LogOut,
   MessageCircle,
-  MessageSquare,
   Pencil,
   Search,
-  WandSparkles,
 } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
 import { useInView } from "react-intersection-observer"
@@ -162,50 +159,7 @@ export function HomeSidebar() {
         </Link>
       </div>
 
-      <nav className="border-t border-sidebar-border pt-3">
-        <div className="space-y-0.5">
-          <Link
-            href="/chat"
-            className={`flex items-center gap-2.5 rounded-lg px-3 py-2.5 ${SIDEBAR_PRIMARY_TEXT_CLASS} transition-colors ${
-              location === "/chat"
-                ? "bg-sidebar-item-active text-[hsl(var(--foreground))]"
-                : "text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
-            }`}
-            aria-current={location === "/chat" ? "page" : undefined}
-          >
-            <MessageSquare size={18} aria-hidden="true" />
-            <span className="font-medium">对话</span>
-          </Link>
-
-          <Link
-            href="/studio/skill-editor"
-            className={`flex items-center gap-2.5 rounded-lg px-3 py-2.5 ${SIDEBAR_PRIMARY_TEXT_CLASS} transition-colors ${
-              location === "/studio/skill-editor"
-                ? "bg-sidebar-item-active text-[hsl(var(--foreground))]"
-                : "text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
-            }`}
-            aria-current={location === "/studio/skill-editor" ? "page" : undefined}
-          >
-            <WandSparkles size={18} aria-hidden="true" />
-            <span>创建技能</span>
-          </Link>
-
-          <Link
-            href="/studio/vibe-coding"
-            className={`flex items-center gap-2.5 rounded-lg px-3 py-2.5 ${SIDEBAR_PRIMARY_TEXT_CLASS} transition-colors ${
-              location === "/studio/vibe-coding"
-                ? "bg-sidebar-item-active text-[hsl(var(--foreground))]"
-                : "text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
-            }`}
-            aria-current={location === "/studio/vibe-coding" ? "page" : undefined}
-          >
-            <Factory size={18} aria-hidden="true" />
-            <span>软件工厂</span>
-          </Link>
-        </div>
-      </nav>
-
-      <section className="flex min-h-0 flex-1 flex-col pt-6">
+      <section className="flex min-h-0 flex-1 flex-col border-t border-sidebar-border pt-6">
         <div className={`px-1 font-medium text-[hsl(var(--muted-foreground))] ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>
           历史记录
         </div>

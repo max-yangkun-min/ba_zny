@@ -12,11 +12,21 @@ class _FakeEngine:
     def __init__(self) -> None:
         self.calls: list[dict[str, object]] = []
 
-    def create_session(self, intent, *, user_id=None, solution_id=None, template_id=None, primary_skill_id=None):
+    def create_session(
+        self,
+        intent,
+        *,
+        user_id=None,
+        model=None,
+        solution_id=None,
+        template_id=None,
+        primary_skill_id=None,
+    ):
         self.calls.append(
             {
                 "intent": intent,
                 "user_id": user_id,
+                "model": model,
                 "solution_id": solution_id,
                 "template_id": template_id,
                 "primary_skill_id": primary_skill_id,
@@ -47,11 +57,22 @@ def test_create_session_defaults_to_plain_chat(monkeypatch) -> None:
         {
             "intent": "demo",
             "user_id": "user-1",
+            "model": None,
             "solution_id": None,
             "template_id": None,
             "primary_skill_id": None,
         }
     ]
+
+
+def test_create_session_passes_model(monkeypatch) -> None:
+    engine = _FakeEngine()
+
+    with _client(engine, monkeypatch) as client:
+        response = client.post("/api/sessions", json={"intent": "demo", "model": "qwen3"})
+
+    assert response.status_code == 200
+    assert engine.calls[0]["model"] == "qwen3"
 
 
 def test_create_session_accepts_template_path_without_solution(monkeypatch) -> None:
@@ -102,6 +123,7 @@ def test_create_session_primary_skill_does_not_default_to_solution(monkeypatch) 
         {
             "intent": "",
             "user_id": "user-1",
+            "model": None,
             "solution_id": None,
             "template_id": None,
             "primary_skill_id": "demo/skill",

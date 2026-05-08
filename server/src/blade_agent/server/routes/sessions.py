@@ -278,6 +278,7 @@ class CreateSessionRequest(BaseModel):
     solution_id: str | None = None
     template_id: TemplateId | None = None
     primary_skill_id: str | None = None
+    model: str | None = None
 
     @model_validator(mode="after")
     def validate_top_level_ids(self) -> CreateSessionRequest:
@@ -435,6 +436,7 @@ def create_session(body: CreateSessionRequest, user_id: str = Depends(get_curren
         template_id = body.template_id
         create_kwargs = {
             "user_id": user_id,
+            "model": body.model,
             "solution_id": solution_id,
             "primary_skill_id": body.primary_skill_id,
         }

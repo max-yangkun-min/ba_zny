@@ -84,8 +84,6 @@ export function App() {
         <Route path="/share/:token" component={ShareRoute} />
         <Route path="/plan-dev" component={PlanDevPage} />
         <Route path="/chat-dev" component={ChatDevPage} />
-        <Route path="/studio/skill-editor" component={SkillsPage} />
-        <Route path="/studio/vibe-coding" component={VibeCodingPage} />
         <Route>{() => <MainApp />}</Route>
       </Switch>
     </Suspense>
@@ -117,6 +115,8 @@ function MainApp() {
   return (
     <Switch>
       <Route path="/memories" component={MemoriesPage} />
+      <Route path="/studio/skill-editor" component={SkillsPage} />
+      <Route path="/studio/vibe-coding" component={VibeCodingPage} />
       <Route path="/ship-attack" component={ShipAttackPage} />
       <Route path="/skill_test" component={SkillTestPage} />
       <Route path="/env" component={EnvPage} />

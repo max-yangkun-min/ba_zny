@@ -209,7 +209,10 @@ export function SkillEditorLanding() {
     setIsCreating(true)
 
     try {
-      const { session_id: sessionId } = await sessionsApi.createSession("技能编辑", "skill_editor")
+      const { session_id: sessionId } = await sessionsApi.createSessionWithRequest({
+        intent: "技能编辑",
+        solution_id: "skill_editor",
+      })
       const now = new Date().toISOString()
       useSessionStore.getState().registerCreatedSession({
         id: sessionId,
@@ -217,7 +220,7 @@ export function SkillEditorLanding() {
         status: "created",
         created_at: now,
         updated_at: now,
-        template_id: "skill_editor",
+        solution_id: "skill_editor",
       })
 
       if (pendingFiles.length > 0) {

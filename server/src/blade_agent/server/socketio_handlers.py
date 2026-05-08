@@ -276,6 +276,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         message = data.get("message", "")
         askuser_answer = data.get("askuser_answer")
         mode = data.get("mode")  # optional: "planning" | "executing"
+        model = data.get("model")
         whatif = data.get("whatif")  # optional: {from_step, quotes, deprecate_entry_ids}
         replay_decision = data.get("replay_decision")
         if not session_id or message in ("", None, []):
@@ -487,6 +488,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                     message,
                     askuser_answer=askuser_answer if has_resume_payload else None,
                     event_handler=bridge,
+                    model_override=model.strip() if isinstance(model, str) and model.strip() else None,
                     registry_token=socket_session.get("registry_token") if socket_session else None,
                 )
                 engine_chat_started = True

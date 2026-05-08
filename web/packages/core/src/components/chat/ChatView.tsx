@@ -81,7 +81,9 @@ export function ChatView({
       )}
       {!isViewer && (
         <ChatInput
-          onSend={(msg) => send(msg, mode)}
+          onSend={(msg, _targetSessionId, model) =>
+            send(msg, mode, undefined, { model: model || undefined })
+          }
           onStop={stop}
           isStreaming={isStreaming}
           mode={mode}

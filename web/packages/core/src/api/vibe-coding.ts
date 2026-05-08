@@ -45,6 +45,7 @@ export type DeployBumpMode = "major" | "minor" | "patch"
 export interface CreateVibeCodingSessionParams {
   name?: string
   coding_template?: string
+  model?: string | null
 }
 
 export interface CreateVibeCodingSessionResult {

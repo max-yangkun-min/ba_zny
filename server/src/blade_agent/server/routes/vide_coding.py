@@ -62,6 +62,7 @@ class CreateVibeCodingSessionRequest(BaseModel):
     name: str = ""
     coding_template: str = "basic-app"
     test_port: int | None = None
+    model: str | None = None
 
 
 class DeploySessionRequest(BaseModel):
@@ -91,7 +92,12 @@ def create_vibe_coding_session(
         raise HTTPException(404, str(exc)) from exc
 
     engine = get_engine()
-    session_id = engine.create_session("", user_id=user_id, template_id=TemplateId.VIBE_CODING)
+    session_id = engine.create_session(
+        "",
+        user_id=user_id,
+        model=body.model,
+        template_id=TemplateId.VIBE_CODING,
+    )
 
     session_dir = engine.get_session_sandbox(session_id)
     workspace_dir = session_dir / "vibe_coding_workspace"

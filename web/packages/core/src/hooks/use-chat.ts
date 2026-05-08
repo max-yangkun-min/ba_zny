@@ -14,10 +14,15 @@ export function useChat(sessionId: string) {
   const setAnswerCallback = useAnswerCallbackStore((s) => s.setAnswerCallback)
 
   const send = useCallback(
-    (msg: MessageContent, mode?: string, askuserAnswer?: Record<string, unknown>) => {
+    (
+      msg: MessageContent,
+      mode?: string,
+      askuserAnswer?: Record<string, unknown>,
+      options?: { model?: string },
+    ) => {
       const synthesizedAnswer =
         askuserAnswer ?? buildPendingAskUserAnswer(sessionId, msg)
-      getSocket().send(sessionId, msg, mode, synthesizedAnswer)
+      getSocket().send(sessionId, msg, mode, synthesizedAnswer, options)
     },
     [sessionId],
   )

@@ -136,6 +136,7 @@ async function loadSocketModule(
     addUserMessage,
     setAskAnswers,
     setStreaming,
+    emit,
   }
 }
 
@@ -209,5 +210,22 @@ describe("socket auth bootstrap", () => {
     expect(addUserMessage).not.toHaveBeenCalled()
     expect(addEvent).not.toHaveBeenCalled()
     expect(setStreaming).toHaveBeenCalledWith("session-1", true)
+  })
+
+  it("includes model override in chat send payload", async () => {
+    const { module, emit } = await loadSocketModule({
+      token: null,
+      user: { id: "cookie-user" },
+    })
+
+    module.initSocket("http://localhost:8020")
+    module.getSocket().send("session-1", "hello", "executing", undefined, {
+      model: "qwen3",
+    })
+
+    expect(emit).toHaveBeenCalledWith("chat:send", expect.objectContaining({
+      model: "qwen3",
+      session_id: "session-1",
+    }))
   })
 })

@@ -1,6 +1,7 @@
 import {
   ATTACHMENT_SIZE_LIMIT_BYTES,
   FileSizeLimitDialog,
+  ModelSelector,
   SkillCompletionMenu,
   SkillMention,
   formatFileSize,
@@ -27,7 +28,7 @@ import {
   type SuggestionProps,
   exitSuggestion,
 } from "@tiptap/suggestion"
-import { ArrowUp, Code2, Lightbulb, Mic, MicOff, Paperclip, Sparkles, X } from "lucide-react"
+import { ArrowUp, Code2, Lightbulb, Mic, MicOff, Paperclip, X } from "lucide-react"
 import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { toast } from "sonner"
@@ -39,6 +40,7 @@ interface HomeInputProps {
     isPlanningMode: boolean,
     isAppDevMode: boolean,
     selectedScenario: QuickScenario | null,
+    model: string | null,
   ) => Promise<void> | void
   value?: string
   onValueChange?: (text: string) => void
@@ -202,13 +204,16 @@ export function HomeInput({
   const [oversizedFiles, setOversizedFiles] = useState<OversizedFileInfo[]>([])
   const [isPlanningMode, setIsPlanningMode] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [selectedModel, setSelectedModel] = useState("")
   const fileInputRef = useRef<HTMLInputElement>(null)
   const editorRef = useRef<TiptapEditor | null>(null)
   const isControlled = value !== undefined
   const draft = value ?? uncontrolledValue
+  const [editorText, setEditorText] = useState(draft)
   const inputHistory = useInputHistory("home")
 
   const syncValue = (nextValue: string) => {
+    setEditorText(nextValue)
     if (!isControlled) {
       setUncontrolledValue(nextValue)
     }
@@ -479,7 +484,14 @@ export function HomeInput({
 
     setIsSubmitting(true)
     try {
-      await onSend(text, attachments, isPlanningMode, isAppDevMode, selectedScenario)
+      await onSend(
+        text,
+        attachments,
+        isPlanningMode,
+        isAppDevMode,
+        selectedScenario,
+        selectedModel || null,
+      )
       if (text) {
         inputHistory.addEntry(text)
       }
@@ -604,10 +616,13 @@ export function HomeInput({
           </div>
 
           <div className="flex items-center gap-2">
-            <div className="flex items-center gap-1 rounded-lg px-2.5 py-[5px] text-[hsl(var(--muted-foreground))]">
-              <Sparkles size={14} aria-hidden="true" />
-              <span className="text-xs">MiniMax</span>
-            </div>
+            <ModelSelector
+              value={selectedModel}
+              onValueChange={setSelectedModel}
+              disabled={isSubmitting}
+              compact
+              placement="top"
+            />
 
             <button
               type="button"
@@ -636,7 +651,9 @@ export function HomeInput({
             <button
               type="button"
               onClick={() => void handleSend()}
-              disabled={(!draft.trim() && attachments.length === 0) || isSubmitting || isRecording}
+              disabled={
+                (!editorText.trim() && attachments.length === 0) || isSubmitting || isRecording
+              }
               className="flex h-[34px] w-[34px] items-center justify-center rounded-full bg-[#A855F7] text-[hsl(var(--background))] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <ArrowUp size={18} aria-hidden="true" />

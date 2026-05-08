@@ -329,6 +329,17 @@ class AgentSocket {
     }
   }
 
+  private _ensureConnected() {
+    if (this.socket.connected || this.socket.active) {
+      return
+    }
+    if (!hasAuthenticatedSession()) {
+      return
+    }
+    useConnectionStore.getState().markConnecting()
+    this.socket.connect()
+  }
+
   private _resolveSessionId(data?: { session_id?: string | null }): string | null {
     return data?.session_id ?? this.subscribedSession
   }
@@ -858,6 +869,7 @@ class AgentSocket {
     mode?: string,
     askuserAnswer?: Record<string, unknown>,
     extras?: {
+      model?: string
       whatif?: {
         from_step: number
         quotes: Array<Record<string, unknown>>
@@ -866,6 +878,7 @@ class AgentSocket {
       replay_decision?: "keep_replay" | "continue_replay"
     },
   ) {
+    this._ensureConnected()
     const suppressOptimisticUserMessage = shouldSuppressOptimisticUserMessage(
       sessionId,
       askuserAnswer,
@@ -901,6 +914,7 @@ class AgentSocket {
       message,
       mode,
       askuser_answer: askuserAnswer,
+      model: extras?.model,
       whatif: extras?.whatif,
       replay_decision: extras?.replay_decision,
     })

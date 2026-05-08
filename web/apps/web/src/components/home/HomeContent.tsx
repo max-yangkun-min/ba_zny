@@ -13,6 +13,7 @@ interface HomeContentProps {
     isPlanningMode: boolean,
     isAppDevMode: boolean,
     selectedScenario: QuickScenario | null,
+    model: string | null,
   ) => Promise<void> | void
 }
 

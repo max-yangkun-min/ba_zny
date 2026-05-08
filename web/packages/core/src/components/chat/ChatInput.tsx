@@ -32,6 +32,7 @@ import { toast } from "sonner"
 import { useTiptapVoiceInput } from "../../asr/use-tiptap-voice-input"
 import type { VoiceInputError } from "../../asr/voice-input-support"
 import { VoiceWaveform } from "../../asr/VoiceWaveform"
+import { ModelSelector } from "../model/ModelSelector"
 import { useRuntimeFeaturesStore } from "../../stores/runtime-features-store"
 import { getAuthedUrl } from "../../api/client"
 import { getSessionTurns, listSessions, uploadFiles, writeFile } from "../../api/sessions"
@@ -74,7 +75,7 @@ import {
 } from "./extensions/skill-mention"
 
 interface Props {
-  onSend: (message: MessageContent, targetSessionId?: string) => void
+  onSend: (message: MessageContent, targetSessionId?: string, model?: string | null) => void
   onStop: () => void
   isStreaming: boolean
   mode?: SessionMode
@@ -922,6 +923,7 @@ export function ChatInput({
   const [dragging, setDragging] = useState(false)
   const [isEditorFocused, setIsEditorFocused] = useState(false)
   const [oversizedFiles, setOversizedFiles] = useState<OversizedFileInfo[]>([])
+  const [selectedModel, setSelectedModel] = useState("")
   const queryClient = useQueryClient()
   const fileInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
@@ -1534,7 +1536,7 @@ export function ChatInput({
       if (activeSessionId && activePendingContexts.length > 0) {
         consumePendingContexts(activeSessionId)
       }
-      onSend(nextPayload, uploadTargetSessionId)
+      onSend(nextPayload, uploadTargetSessionId, selectedModel || null)
       if (text.trim()) {
         inputHistory.addEntry(text)
       }
@@ -1591,7 +1593,7 @@ export function ChatInput({
             }}
           >
             <div
-              className={`overflow-hidden rounded-2xl border bg-[hsl(var(--card))] transition-[box-shadow,border-color] duration-300 ${
+              className={`overflow-visible rounded-2xl border bg-[hsl(var(--card))] transition-[box-shadow,border-color] duration-300 ${
                 isRecording
                   ? "border-emerald-400/70! shadow-[0_0_0_3px_rgba(52,211,153,0.18),0_0_24px_rgba(52,211,153,0.28)]"
                   : dragging
@@ -1768,6 +1770,12 @@ export function ChatInput({
                 </span>
               </div>
               <div className="flex items-center gap-1.5">
+                <ModelSelector
+                  value={selectedModel}
+                  onValueChange={setSelectedModel}
+                  compact
+                  placement="top"
+                />
                 <button
                   type="button"
                   onClick={asrEnabled ? voice.toggle : handleMicDisabledClick}
