@@ -322,10 +322,18 @@ async def maybe_generate_session_title(
 
     config = LLMRequestConfig(model=profile.model)
     trace_session_id, chat_run_id, _ = extract_trace_context(trace_context)
-    if trace_session_id and chat_run_id:
-        config = config.with_extra_headers(
-            build_trace_headers(trace_session_id, chat_run_id, "meta:title")
+    headers = (
+        build_trace_headers(trace_session_id, chat_run_id, "meta:title")
+        if trace_session_id and chat_run_id
+        else None
+    )
+    from .eval_headers import ROOT_AGENT_ID, merge_eval_headers
+    config = config.with_extra_headers(
+        merge_eval_headers(
+            headers, trace_session_id,
+            agent_id=ROOT_AGENT_ID, agent_kind="main", call_role="meta:title",
         )
+    )
 
     try:
         response = await llm.complete(
@@ -467,10 +475,23 @@ async def spawn_fork_agent(
         if parent_chat_run_id
         else None
     )
+    # 评测可观测性：fork 子 agent 是独立 agent 实例（agent_id = loop_name）
+    # 父 agent_id 取自 request.context.loop_name；call_role 仍是 "main"（在 fork 视角它就是 main）。
+    from .eval_headers import agent_id_from_loop_name, merge_eval_headers
+    child_agent_id = agent_id_from_loop_name(loop_name)
+    parent_agent_id = agent_id_from_loop_name(getattr(request.context, "loop_name", None))
+    eval_extra = merge_eval_headers(
+        child_trace_context,
+        session_id,
+        agent_id=child_agent_id,
+        parent_agent_id=parent_agent_id,
+        agent_kind="fork",
+        call_role="main",
+    )
     llm_config = LLMRequestConfig(
         model=session_config.model,
         enable_thinking=session_config.enable_thinking,
-        extra_headers=child_trace_context,
+        extra_headers=eval_extra,
     )
     turn_id_factory = build_loop_turn_id_factory(loop_name)
     emit(

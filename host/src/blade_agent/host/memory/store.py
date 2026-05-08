@@ -693,10 +693,18 @@ async def extract_memories(
     client = llm_client or OpenAICompatLLMClient(profile)
     config = LLMRequestConfig(model=profile.model)
     trace_session_id, chat_run_id, _ = extract_trace_context(trace_context)
-    if trace_session_id and chat_run_id:
-        config = config.with_extra_headers(
-            build_trace_headers(trace_session_id, chat_run_id, "meta:memory")
+    headers = (
+        build_trace_headers(trace_session_id, chat_run_id, "meta:memory")
+        if trace_session_id and chat_run_id
+        else None
+    )
+    from ..eval_headers import ROOT_AGENT_ID, merge_eval_headers
+    config = config.with_extra_headers(
+        merge_eval_headers(
+            headers, trace_session_id,
+            agent_id=ROOT_AGENT_ID, agent_kind="main", call_role="meta:memory",
         )
+    )
     response = await client.complete(
         [
             {"role": "system", "content": _EXTRACTION_SYSTEM_PROMPT},
@@ -788,10 +796,18 @@ async def dedupe_memories(
     client = llm_client or OpenAICompatLLMClient(profile)
     config = LLMRequestConfig(model=profile.model)
     trace_session_id, chat_run_id, _ = extract_trace_context(trace_context)
-    if trace_session_id and chat_run_id:
-        config = config.with_extra_headers(
-            build_trace_headers(trace_session_id, chat_run_id, "meta:memory-dedupe")
+    headers = (
+        build_trace_headers(trace_session_id, chat_run_id, "meta:memory-dedupe")
+        if trace_session_id and chat_run_id
+        else None
+    )
+    from ..eval_headers import ROOT_AGENT_ID, merge_eval_headers
+    config = config.with_extra_headers(
+        merge_eval_headers(
+            headers, trace_session_id,
+            agent_id=ROOT_AGENT_ID, agent_kind="main", call_role="meta:memory",
         )
+    )
 
     try:
         response = await client.complete(

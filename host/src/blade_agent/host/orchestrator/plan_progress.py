@@ -349,10 +349,21 @@ class PlanProgressTracker:
         ]
         config = LLMRequestConfig(model=self._profile.model)
         _, chat_run_id, _ = extract_trace_context(self._trace_context)
-        if chat_run_id:
-            config = config.with_extra_headers(
-                build_trace_headers(self._session_id, chat_run_id, loop_name)
+        headers = (
+            build_trace_headers(self._session_id, chat_run_id, loop_name)
+            if chat_run_id
+            else None
+        )
+        from ..eval_headers import agent_id_from_loop_name, merge_eval_headers
+        config = config.with_extra_headers(
+            merge_eval_headers(
+                headers, self._session_id,
+                # plan 跟踪在哪个 loop 跑就归哪个 agent；默认 root → main
+                agent_id=agent_id_from_loop_name(loop_name),
+                agent_kind="main" if loop_name == "root" else "fork",
+                call_role="meta:plan",
             )
+        )
         result = await llm.complete(
             messages,
             tools=[

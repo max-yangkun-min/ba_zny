@@ -533,6 +533,18 @@ class ChatOrchestrator:
             existing_headers = dict(llm_config.extra_headers or {})
             existing_headers.update(tracing_headers)
             llm_config = llm_config.with_extra_headers(existing_headers)
+
+        # 评测可观测性：主 agent (agent_id=main) 的主对话调用（详见 host/eval_headers.py）
+        from ..eval_headers import ROOT_AGENT_ID, merge_eval_headers
+        llm_config = llm_config.with_extra_headers(
+            merge_eval_headers(
+                llm_config.extra_headers,
+                request.session_id,
+                agent_id=ROOT_AGENT_ID,
+                agent_kind="main",
+                call_role="main",
+            )
+        )
         runtime_user_message: dict[str, Any] | None = None
         interaction_messages: list[dict[str, Any]] = []
         if request.message is not None:

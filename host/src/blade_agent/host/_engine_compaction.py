@@ -9,6 +9,7 @@ from blade_agent.core.events import EventHandler
 from blade_agent.core.runtime.types import LLMRequestConfig
 from blade_agent.core.protocols.llm import LLMClient as LLMClientProtocol
 
+from .eval_headers import build_eval_headers
 from .llm import LLMProfile
 from .sessions import SessionManager
 from .sessions.compaction import CompactionConfig, Compactor
@@ -73,6 +74,8 @@ def build_compactor_factory(
                     model=profile.model,
                     enable_thinking=False,
                     context_window=compaction_window,
+                    # 主 agent 触发的压缩；agent_id 默认 main、role=compaction
+                    extra_headers=build_eval_headers(session_id, call_role="compaction") or None,
                 ),
             ),
             config=config,
