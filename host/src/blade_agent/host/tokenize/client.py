@@ -49,11 +49,23 @@ class TokenizerClient:
         ("minimax-m2", "minimax-m2"),
         ("minimax m2", "minimax-m2"),
     )
-    _MODELSCOPE_FALLBACK_MODELS = {
-        "glm4.5": ["ZhipuAI/GLM-4.7"],
-        "glm5": ["ZhipuAI/GLM-5"],
-        "minimax-m2": ["miniMax/MiniMax-M2"],
-        "qwen3.5": ["Qwen/Qwen3.5-122B-A10B"],
+    _FALLBACK_TOKENIZER_URLS: dict[str, list[str]] = {
+        "glm4.5": [
+            "https://www.modelscope.cn/models/ZhipuAI/GLM-4.7/resolve/master/tokenizer.json",
+            "https://huggingface.co/zai-org/GLM-4.7/resolve/main/tokenizer.json",
+        ],
+        "glm5": [
+            "https://www.modelscope.cn/models/ZhipuAI/GLM-5/resolve/master/tokenizer.json",
+            "https://huggingface.co/zai-org/GLM-5/resolve/main/tokenizer.json",
+        ],
+        "minimax-m2": [
+            "https://www.modelscope.cn/models/miniMax/MiniMax-M2/resolve/master/tokenizer.json",
+            "https://huggingface.co/MiniMaxAI/MiniMax-M2/resolve/main/tokenizer.json",
+        ],
+        "qwen3.5": [
+            "https://www.modelscope.cn/models/Qwen/Qwen3.5-122B-A10B/resolve/master/tokenizer.json",
+            "https://huggingface.co/Qwen/Qwen3.5-122B-A10B/resolve/main/tokenizer.json",
+        ],
     }
     _EXPECTED_TOKENIZER_SHA256 = {
         "glm4.5": "9340665016419c825c4bdabbcc9acc43b7ca2c68ce142724afa829abb1be5efd",
@@ -151,22 +163,7 @@ class TokenizerClient:
         raise FileNotFoundError(f"tokenizer.json not found in {model_data_dir}, and auto-download failed: {detail}")
 
     def _candidate_tokenizer_urls(self) -> list[str]:
-        urls: list[str] = []
-
-        configured_model = (self.config.model or "").strip()
-        if "/" in configured_model:
-            urls.append(self._build_modelscope_tokenizer_url(configured_model))
-
-        for model_id in self._MODELSCOPE_FALLBACK_MODELS.get(self.model_dir, []):
-            url = self._build_modelscope_tokenizer_url(model_id)
-            if url not in urls:
-                urls.append(url)
-
-        return urls
-
-    @staticmethod
-    def _build_modelscope_tokenizer_url(model_id: str) -> str:
-        return f"https://www.modelscope.cn/models/{model_id}/resolve/master/tokenizer.json"
+        return self._FALLBACK_TOKENIZER_URLS.get(self.model_dir, [])
 
     @staticmethod
     def _download_tokenizer_json(
