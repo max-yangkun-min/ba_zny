@@ -101,9 +101,7 @@ def _session_solution_subset(engine, session: SessionInfo) -> dict[str, str | No
         raise HTTPException(422, str(exc)) from exc
 
 
-def _session_to_dict(
-    session: SessionInfo, viewer_user_id: str | None = None
-) -> dict[str, Any]:
+def _session_to_dict(session: SessionInfo, viewer_user_id: str | None = None) -> dict[str, Any]:
     is_owner = viewer_user_id is None or session.user_id == viewer_user_id
     d = {
         "id": session.id,
@@ -320,6 +318,19 @@ class UpdateReplaySessionRequest(BaseModel):
     status: Literal["autonomous"] | None = None
 
 
+class TokenizePromptRequest(BaseModel):
+    prompt: str
+    model: str | None = None
+
+
+class TokenizeMessagesRequest(BaseModel):
+    messages: list[dict[str, Any]]
+    model: str | None = None
+    add_generation_prompt: bool = True
+    enable_thinking: bool | None = None
+    tools: list[dict[str, Any]] | None = None
+
+
 def _get_session_or_404(engine, session_id: str):
     session = engine.get_session(session_id)
     if not session:
@@ -343,6 +354,41 @@ def _get_readable_session(engine, session_id: str, user_id: str):
 
 def _get_session_turns(engine, session_id: str):
     return engine.get_messages(session_id)
+
+
+def _fallback_system_prompt_tokens(nodes: list[dict[str, Any]]) -> int:
+    if not nodes:
+        return 0
+    node_ids = {str(node.get("id")) for node in nodes if node.get("id")}
+    roots = [node for node in nodes if not node.get("parent_id") or str(node.get("parent_id")) not in node_ids]
+
+    def _prompt_tokens(node: dict[str, Any]) -> int:
+        usage = node.get("usage")
+        if not isinstance(usage, dict):
+            return 0
+        value = usage.get("prompt_tokens")
+        return value if isinstance(value, int) and value > 0 else 0
+
+    root_prompts = [_prompt_tokens(node) for node in roots]
+    root_candidates = [value for value in root_prompts if value > 0]
+    if root_candidates:
+        return min(root_candidates)
+
+    all_prompts = [_prompt_tokens(node) for node in nodes]
+    all_candidates = [value for value in all_prompts if value > 0]
+    return min(all_candidates) if all_candidates else 0
+
+
+def _fallback_history_token_breakdown(nodes: list[dict[str, Any]]) -> dict[str, int]:
+    """Fallback for split token fields in history response.
+
+    When accurate decomposition is unavailable, keep consistency by assigning
+    the whole baseline to `system_prompt_tokens` and `tools_tokens` to 0.
+    """
+    return {
+        "system_prompt_tokens": _fallback_system_prompt_tokens(nodes),
+        "tools_tokens": 0,
+    }
 
 
 class SharingRequest(BaseModel):
@@ -376,9 +422,7 @@ def list_sessions(
 
 
 @router.post("")
-def create_session(
-    body: CreateSessionRequest, user_id: str = Depends(get_current_user_id)
-):
+def create_session(body: CreateSessionRequest, user_id: str = Depends(get_current_user_id)):
     # Check license if enabled
     if is_license_check_enabled():
         result = check_license()
@@ -518,29 +562,79 @@ def get_replay_preview(session_id: str, user_id: str = Depends(get_current_user_
         "supported": True,
         "reason": None,
     }
-
 @router.get("/{session_id}/context-stats")
 def get_session_context_stats(session_id: str, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
     _get_readable_session(engine, session_id, user_id)
     return engine.get_context_stats(session_id)
+
+
 @router.get("/{session_id}/checkpoints")
 def list_checkpoints(session_id: str, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
     _get_owned_session(engine, session_id, user_id)
     return engine.list_checkpoints(session_id)
 
+
 @router.get("/{session_id}/history")
 def get_session_history(session_id: str, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
     _get_readable_session(engine, session_id, user_id)
-    return engine.list_history(session_id)
+    payload = engine.list_history(session_id)
+    nodes = payload.get("nodes", [])
+    try:
+        system_stats = engine.get_session_system_prompt_tokens(session_id)
+        tools_stats = engine.estimate_session_tools_tokens(session_id)
+        system_tokens = system_stats.get("system_prompt_tokens")
+        tools_tokens = tools_stats.get("tools_tokens_estimate")
+        if (
+            not isinstance(system_tokens, int) or system_tokens < 0
+            or not isinstance(tools_tokens, int) or tools_tokens < 0
+        ):
+            raise ValueError("invalid history token breakdown")
+        payload["system_prompt_tokens"] = system_tokens
+        payload["tools_tokens"] = tools_tokens
+        payload["tokenizer_model"] = system_stats.get("model")
+    except Exception:
+        payload.update(_fallback_history_token_breakdown(nodes))
+        payload["tokenizer_model"] = None
+    return payload
+
+
+@router.post("/tokenize/prompt")
+def tokenize_prompt(
+    body: TokenizePromptRequest,
+):
+    engine = get_engine()
+    try:
+        return engine.tokenize_prompt(body.prompt, model=body.model)
+    except Exception as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/tokenize/messages")
+def tokenize_messages(
+    body: TokenizeMessagesRequest,
+):
+    engine = get_engine()
+    try:
+        return engine.tokenize_messages_detail(
+            body.messages,
+            model=body.model,
+            add_generation_prompt=body.add_generation_prompt,
+            enable_thinking=body.enable_thinking,
+            tools=body.tools,
+        )
+    except Exception as exc:
+        raise HTTPException(400, str(exc)) from exc
+
 
 @router.post("/{session_id}/rewind")
 async def rewind(session_id: str, body: RewindRequest, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
     _get_owned_session(engine, session_id, user_id)
     return await engine.rewind(session_id, body.checkpoint_id)
+
 
 @router.post("/{session_id}/compact")
 async def compact_session(session_id: str, user_id: str = Depends(get_current_user_id)):
@@ -551,6 +645,7 @@ async def compact_session(session_id: str, user_id: str = Depends(get_current_us
     except ManualCompactionConflictError as exc:
         raise HTTPException(exc.status_code, str(exc)) from exc
 
+
 @router.post("/{session_id}/checkout")
 async def checkout(session_id: str, body: CheckoutRequest, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
@@ -560,6 +655,7 @@ async def checkout(session_id: str, body: CheckoutRequest, user_id: str = Depend
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
+
 @router.post("/{session_id}/switch-branch")
 async def switch_branch(session_id: str, body: RewindRequest, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
@@ -568,6 +664,7 @@ async def switch_branch(session_id: str, body: RewindRequest, user_id: str = Dep
         return await engine.switch_branch(session_id, body.checkpoint_id)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+
 
 @router.get("/{session_id}/tasks")
 def get_tasks(session_id: str, user_id: str = Depends(get_current_user_id)):
@@ -651,9 +748,7 @@ async def stop_background_task(
 
 
 @router.get("/{session_id}/ls/{dir_path:path}")
-def list_dir(
-    session_id: str, dir_path: str, user_id: str = Depends(get_current_user_id)
-):
+def list_dir(session_id: str, dir_path: str, user_id: str = Depends(get_current_user_id)):
     """List files in a directory under a session's sandbox."""
     sandbox = _require_session_sandbox(session_id, user_id)
     resolved = _resolve_sandbox_path(sandbox, dir_path)
@@ -691,9 +786,7 @@ async def upload_files(
             parsed_paths = json.loads(paths)
         except json.JSONDecodeError as exc:
             raise HTTPException(400, "Invalid paths payload") from exc
-        if not isinstance(parsed_paths, list) or any(
-            not isinstance(path, str) for path in parsed_paths
-        ):
+        if not isinstance(parsed_paths, list) or any(not isinstance(path, str) for path in parsed_paths):
             raise HTTPException(400, "Invalid paths payload")
         if len(parsed_paths) != len(files):
             raise HTTPException(400, "Paths count does not match files count")
@@ -965,6 +1058,7 @@ def import_session(
 
     engine = get_engine()
     return import_session_archive(engine, file, name, user_id)
+
 
 
 @router.get("/{session_id}/files/{file_path:path}")

@@ -47,3 +47,6 @@ htmlcov/
 **/node_modules/*
 **/.pnpm-store/
 .claude/settings.local.json
+
+# === Tokenizer 本地缓存 ===
+host/src/blade_agent/host/tokenize/data/**/tokenizer.json

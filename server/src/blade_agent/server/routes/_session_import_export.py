@@ -16,6 +16,7 @@ from fastapi import HTTPException, UploadFile
 from starlette.responses import StreamingResponse
 
 from blade_agent.host.sessions import TemplateId
+from blade_agent.services import vibe_coding as vibe_svc
 from blade_agent.server.deps import get_vibe_coding_store
 
 _EXPORT_IGNORED_DIRS = {"node_modules", ".venv", "__pycache__"}
@@ -140,17 +141,26 @@ def import_session_archive(engine, file: UploadFile, name: str, user_id: str) ->
     vibe_cfg = metadata.get("vibe_coding_config")
     if template_id == TemplateId.VIBE_CODING and isinstance(vibe_cfg, dict):
         try:
-            get_vibe_coding_store().create(
+            coding_template = vibe_cfg.get("coding_template", "")
+            debug_service = f"{vibe_svc.DEBUG_SERVICE_PREFIX}-{session_id}"
+            config = get_vibe_coding_store().create(
                 session_id=session_id,
                 name=vibe_cfg.get("name", ""),
-                coding_template=vibe_cfg.get("coding_template", ""),
+                coding_template=coding_template,
                 test_port=None,
                 deploy_port=vibe_cfg.get("deploy_port"),
                 deploy_version=vibe_cfg.get("deploy_version"),
                 max_version=vibe_cfg.get("max_version"),
-                test_service=vibe_cfg.get("test_service"),
+                test_service=debug_service,
                 deploy_service=vibe_cfg.get("deploy_service"),
             )
+            compose_content = vibe_svc.generate_debug_compose_content(
+                debug_service,
+                config.test_port,
+                session_id,
+                coding_template,
+            )
+            (session_root / vibe_svc.COMPOSE_FILE).write_text(compose_content, encoding="utf-8")
         except Exception:
             pass
 
