@@ -58,6 +58,18 @@ COPY tui ./tui
 RUN --mount=type=cache,id=blade-agent-uv-cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev
 
+# 预热 tokenizer 资源：构建期下载并固化到镜像，避免运行时首次请求再联网下载。
+# 当前固定覆盖 4 个模型目录：qwen3.5 / glm4.5 / glm5 / minimax-m2
+RUN --mount=type=cache,id=blade-agent-uv-cache,target=/root/.cache/uv \
+    .venv/bin/python - <<'PY'
+from blade_agent.host.tokenize.client import TokenizerClient, TokenizerClientConfig
+
+models = ("qwen3.5", "glm4.5", "glm5", "minimax-m2")
+for model in models:
+    client = TokenizerClient(TokenizerClientConfig(model=model))
+    print(f"tokenizer ready: model={model} resolved_dir={client.model_dir}")
+PY
+
 
 # ── 可选加密阶段：PyArmor 混淆 core + host ──
 FROM python-build AS python-final
