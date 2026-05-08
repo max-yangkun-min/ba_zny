@@ -86,21 +86,12 @@ export function AgentLoopBlock({ toolCall, sessionId }: Props) {
   }, [hasAwaitingAnswer])
 
   const description = safeParseDescription(toolCall.arguments)
-  const status =
-    hasAwaitingAnswer
+  const status: LoopStatus =
+    hasAwaitingAnswer || toolCall.status === "awaiting_answer"
       ? "awaiting_answer"
-      : loopEntry?.info.status === "error" && toolCall.status === "cancelled"
-      ? "cancelled"
-      : (loopEntry?.info.status ??
-        (toolCall.status === "pending"
-          ? "running"
-          : toolCall.status === "awaiting_answer"
-            ? "awaiting_answer"
-          : toolCall.status === "cancelled"
-            ? "cancelled"
-            : toolCall.status === "error"
-              ? "error"
-              : "done"))
+      : toolCall.status === "pending" || loopEntry?.info.status === "running"
+        ? "running"
+        : "done"
   const cardStyles = getLoopCardStyles(status)
   return (
     <div
@@ -195,14 +186,9 @@ export function AgentLoopBlock({ toolCall, sessionId }: Props) {
               )}
             >
               <div className="min-w-0 flex items-center gap-2">
-                {status === "done" ? (
-                  <Check size={14} className="shrink-0 text-emerald-500" />
-                ) : (
-                  <X size={14} className={cn("shrink-0", cardStyles.iconClass)} />
-                )}
+                <Check size={14} className="shrink-0 text-emerald-500" />
                 <span className="truncate text-sm font-medium text-[hsl(var(--foreground))]">
                   {description}
-                  {status === "cancelled" ? " — 已中断" : status === "error" ? " — 出错" : ""}
                 </span>
               </div>
               <ChevronRight
