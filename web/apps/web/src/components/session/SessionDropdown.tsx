@@ -1,7 +1,21 @@
 import { cn } from "@/lib/utils"
 import { type SessionInfo, sessionsApi, useChatStore, useSession, useSessionStore } from "@agent/core"
+import { useQueryClient } from "@tanstack/react-query"
 import * as Tooltip from "@radix-ui/react-tooltip"
-import { ChevronDown, ChevronRight, FileText, Layout, Loader2, PenTool, Plus, Search, Trash2, Upload, Wrench } from "lucide-react"
+import {
+  ChevronDown,
+  ChevronRight,
+  FileText,
+  Layout,
+  Loader2,
+  Pencil,
+  PenTool,
+  Plus,
+  Search,
+  Trash2,
+  Upload,
+  Wrench,
+} from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
 import { useLocation } from "wouter"
@@ -19,8 +33,14 @@ import {
   type SessionGroupKey,
 } from "./session-utils"
 
+function focusTitleInputOnMount(element: HTMLInputElement | null) {
+  element?.focus()
+}
+
 export function SessionDropdown() {
   const { sessions, activeSessionId, loading, createSession, deleteSession } = useSession()
+  const queryClient = useQueryClient()
+  const patchSession = useSessionStore((state) => state.patchSession)
   const activeMessages = useChatStore((state) =>
     activeSessionId ? state.messages[activeSessionId] : undefined,
   )
@@ -34,6 +54,9 @@ export function SessionDropdown() {
   const [menuStyle, setMenuStyle] = useState<React.CSSProperties>({})
   const [importing, setImporting] = useState(false)
   const [previewing, setPreviewing] = useState(false)
+  const [editingSessionId, setEditingSessionId] = useState<string | null>(null)
+  const [titleDraft, setTitleDraft] = useState("")
+  const [titleSaving, setTitleSaving] = useState(false)
   const [previewData, setPreviewData] = useState<sessionsApi.ImportPreview | null>(null)
   const [previewFile, setPreviewFile] = useState<File | null>(null)
   const importFileRef = useRef<HTMLInputElement | null>(null)
@@ -44,7 +67,40 @@ export function SessionDropdown() {
   const close = useCallback(() => {
     setOpen(false)
     setSearchQuery("")
+    setEditingSessionId(null)
+    setTitleDraft("")
   }, [])
+
+  function beginEditTitle(session: SessionInfo) {
+    setEditingSessionId(session.id)
+    setTitleDraft(session.intent?.trim() ?? "")
+  }
+
+  function cancelEditTitle() {
+    setEditingSessionId(null)
+    setTitleDraft("")
+  }
+
+  async function saveTitle(session: SessionInfo) {
+    const next = titleDraft.trim()
+    if (titleSaving) return
+    if (next === (session.intent ?? "").trim()) {
+      cancelEditTitle()
+      return
+    }
+    setTitleSaving(true)
+    try {
+      const updated = await sessionsApi.updateSession(session.id, { intent: next })
+      patchSession(session.id, {
+        intent: updated.intent,
+        updated_at: updated.updated_at,
+      })
+      await queryClient.invalidateQueries({ queryKey: ["sessions"] })
+      cancelEditTitle()
+    } finally {
+      setTitleSaving(false)
+    }
+  }
 
   useEffect(() => {
     if (!open) return
@@ -315,9 +371,16 @@ export function SessionDropdown() {
                           session={session}
                           active={session.id === activeSessionId}
                           deleting={deletingId === session.id}
+                          isEditing={editingSessionId === session.id}
+                          titleDraft={titleDraft}
+                          titleSaving={titleSaving}
                           relativeTime={formatRelativeTime(getSessionTimestamp(session))}
                           onClick={() => handleSelectSession(session.id)}
                           onDelete={(event) => void handleDeleteSession(event, session.id)}
+                          onBeginEdit={() => beginEditTitle(session)}
+                          onCancelEdit={cancelEditTitle}
+                          onDraftChange={setTitleDraft}
+                          onSaveTitle={() => void saveTitle(session)}
                         />
                       ))}
                     </div>
@@ -597,16 +660,30 @@ function SessionItem({
   session,
   active,
   deleting,
+  isEditing,
+  titleDraft,
+  titleSaving,
   relativeTime,
   onClick,
   onDelete,
+  onBeginEdit,
+  onCancelEdit,
+  onDraftChange,
+  onSaveTitle,
 }: {
   session: SessionInfo
   active: boolean
   deleting: boolean
+  isEditing: boolean
+  titleDraft: string
+  titleSaving: boolean
   relativeTime: string
   onClick: () => void
   onDelete: (event: React.MouseEvent) => void
+  onBeginEdit: () => void
+  onCancelEdit: () => void
+  onDraftChange: (value: string) => void
+  onSaveTitle: () => void
 }) {
   const isViewer = session.viewer_role === "viewer"
   const statusMeta = getStatusMeta(getDisplaySessionStatus(session))
@@ -615,78 +692,123 @@ function SessionItem({
   return (
     <div
       role="menuitem"
-      tabIndex={0}
-      onClick={deleting ? undefined : onClick}
+      tabIndex={isEditing ? -1 : 0}
+      onClick={deleting || isEditing ? undefined : onClick}
       onKeyDown={(event) => {
-        if (!deleting && (event.key === "Enter" || event.key === " ")) {
+        if (deleting || isEditing) {
+          return
+        }
+        if (event.key === "Enter" || event.key === " ") {
           event.preventDefault()
           onClick()
         }
       }}
       className={cn(
-        "group flex w-full cursor-pointer items-center gap-2 rounded-xl border-l-2 px-3 py-2.5 text-left text-sm transition-colors hover:bg-[hsl(var(--accent))]",
+        "group flex w-full items-center gap-2 rounded-xl border-l-2 px-3 py-2.5 text-left text-sm transition-colors hover:bg-[hsl(var(--accent))]",
+        !isEditing && "cursor-pointer",
         active ? "border-l-[hsl(var(--primary))] bg-[hsl(var(--accent))]" : "border-l-transparent",
         deleting && "pointer-events-none opacity-50",
       )}
       aria-current={active ? "true" : undefined}
     >
-      <div className="min-w-0 flex-1">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <div className="truncate text-[13px] font-medium leading-snug text-[hsl(var(--foreground))]">
-            {getSessionLabel(session)}
+      {isEditing ? (
+        <div className="min-w-0 flex-1">
+          <input
+            ref={focusTitleInputOnMount}
+            type="text"
+            aria-label="编辑对话名称"
+            value={titleDraft}
+            disabled={titleSaving}
+            onChange={(event) => onDraftChange(event.target.value)}
+            onKeyDown={(event) => {
+              event.stopPropagation()
+              if (event.key === "Enter") {
+                event.preventDefault()
+                onSaveTitle()
+              }
+              if (event.key === "Escape") {
+                event.preventDefault()
+                onCancelEdit()
+              }
+            }}
+            onClick={(event) => event.stopPropagation()}
+            className="w-full min-w-0 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1.5 text-[13px] text-[hsl(var(--foreground))] outline-none transition-colors focus:border-[hsl(var(--ring))] disabled:opacity-60"
+            placeholder="对话名称"
+          />
+        </div>
+      ) : (
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <div className="truncate text-[13px] font-medium leading-snug text-[hsl(var(--foreground))]">
+              {getSessionLabel(session)}
+            </div>
+            {isReplay ? (
+              <Tooltip.Provider delayDuration={150}>
+                <Tooltip.Root>
+                  <Tooltip.Trigger asChild>
+                    <span
+                      className="h-[5px] w-[5px] shrink-0 rounded-full bg-amber-400"
+                      aria-label="当前属于回放模式"
+                    />
+                  </Tooltip.Trigger>
+                  <Tooltip.Portal>
+                    <Tooltip.Content
+                      side="top"
+                      className="z-[60] rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--popover))] px-2 py-1 text-[11px] text-[hsl(var(--popover-foreground))] shadow-lg"
+                    >
+                      当前属于回放模式
+                      <Tooltip.Arrow className="fill-[hsl(var(--popover))]" />
+                    </Tooltip.Content>
+                  </Tooltip.Portal>
+                </Tooltip.Root>
+              </Tooltip.Provider>
+            ) : null}
           </div>
-          {isReplay ? (
-            <Tooltip.Provider delayDuration={150}>
-              <Tooltip.Root>
-                <Tooltip.Trigger asChild>
-                  <span
-                    className="h-[5px] w-[5px] shrink-0 rounded-full bg-amber-400"
-                    aria-label="当前属于回放模式"
-                  />
-                </Tooltip.Trigger>
-                <Tooltip.Portal>
-                  <Tooltip.Content
-                    side="top"
-                    className="z-[60] rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--popover))] px-2 py-1 text-[11px] text-[hsl(var(--popover-foreground))] shadow-lg"
-                  >
-                    当前属于回放模式
-                    <Tooltip.Arrow className="fill-[hsl(var(--popover))]" />
-                  </Tooltip.Content>
-                </Tooltip.Portal>
-              </Tooltip.Root>
-            </Tooltip.Provider>
-          ) : null}
-        </div>
-        <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-[hsl(var(--muted-foreground))]">
-          <span
-            className={cn(
-              "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5",
-              statusMeta.toneClass,
-            )}
-          >
-            <span className={cn("inline-block h-1.5 w-1.5 rounded-full", statusMeta.dotClass)} />
-            <span>{statusMeta.label}</span>
-          </span>
-          <span>{relativeTime}</span>
-          {isViewer ? (
-            <span className="rounded-full border border-[hsl(var(--border))] px-2 py-0.5">
-              只读
+          <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-[hsl(var(--muted-foreground))]">
+            <span
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5",
+                statusMeta.toneClass,
+              )}
+            >
+              <span className={cn("inline-block h-1.5 w-1.5 rounded-full", statusMeta.dotClass)} />
+              <span>{statusMeta.label}</span>
             </span>
-          ) : null}
+            <span>{relativeTime}</span>
+            {isViewer ? (
+              <span className="rounded-full border border-[hsl(var(--border))] px-2 py-0.5">
+                只读
+              </span>
+            ) : null}
+          </div>
         </div>
-      </div>
+      )}
 
       {deleting ? (
         <Loader2 size={14} className="shrink-0 animate-spin text-[hsl(var(--muted-foreground))]" />
-      ) : !isViewer ? (
-        <button
-          type="button"
-          onClick={onDelete}
-          className="shrink-0 rounded-md p-1 text-[hsl(var(--muted-foreground))] opacity-0 transition-[opacity,background-color,color] hover:bg-[hsl(var(--destructive)/0.1)] hover:text-[hsl(var(--destructive))] group-hover:opacity-100"
-          aria-label="删除会话"
-        >
-          <Trash2 size={13} />
-        </button>
+      ) : isEditing ? null : !isViewer ? (
+        <div className="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation()
+              onBeginEdit()
+            }}
+            className="rounded-md p-1 text-[hsl(var(--muted-foreground))] opacity-0 transition-[opacity,background-color,color] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] group-hover:opacity-100"
+            aria-label="修改对话名称"
+            title="修改名称"
+          >
+            <Pencil size={13} />
+          </button>
+          <button
+            type="button"
+            onClick={onDelete}
+            className="rounded-md p-1 text-[hsl(var(--muted-foreground))] opacity-0 transition-[opacity,background-color,color] hover:bg-[hsl(var(--destructive)/0.1)] hover:text-[hsl(var(--destructive))] group-hover:opacity-100"
+            aria-label="删除会话"
+          >
+            <Trash2 size={13} />
+          </button>
+        </div>
       ) : null}
     </div>
   )

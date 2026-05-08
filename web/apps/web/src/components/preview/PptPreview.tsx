@@ -191,7 +191,7 @@ export function PptPreview({ fileUrl, sourceUrl, title, fileKey, revision }: Pro
         }
 
         const firstSlideSize = extractSlideSize(slidesHtml[0]) ?? DEFAULT_SLIDE_SIZE
-        const nextSlides = slidesHtml.map((html) => {
+        const nextSlides = slidesHtml.map((html: string) => {
           const parsedSize = extractSlideSize(html)
           return {
             html,

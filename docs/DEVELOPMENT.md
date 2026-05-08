@@ -31,29 +31,22 @@ UV workspace monorepo，5 个 Python 包通过 namespace package `blade_agent` �
 
 ## 第一步：启动统一登录（Casdoor）
 
-两项目联调只启动一套 Casdoor。使用本仓库的 `docker-compose.casdoor.yml` 作为本地统一登录入口，它会同时预置：
+两项目联调只启动一套 Casdoor。**推荐**使用独立仓库 [blade-oauth](https://github.com/blade-hq/blade-oauth)（`./deploy.sh`，默认 `http://localhost:19000`）。它会预置 Blade Agent / Skill Registry 等应用的 OAuth 回调（正则匹配本机端口），并在 `credentials.env` 里导出各应用的 `client_id` / `client_secret`。
 
-- Blade Agent callback: `http://localhost:8020/api/auth/oauth/casdoor/callback`
+- Blade Agent callback（须与 Casdoor 应用配置一致）: `http://localhost:8020/api/auth/oauth/casdoor/callback`
 - Skill Registry callback: `http://localhost:8010/api/auth/oauth/casdoor/callback`
-- 默认用户: `admin / blade123`、`user / blade123`
+- 业务组织 `blade-hq` 预置用户: **`osadmin` / `osadmin123`**（应用登录页使用）
+- Casdoor 管理控制台（built-in 组织）: **`admin` / `superadmin123`**（见 blade-oauth README）
 
 ```bash
-cd /Users/4paradigm/github/blade-agent
-
-# 首次或地址变化时生成 casdoor/rendered/app.conf 和 init_data.json
-CASDOOR_MACHINE_IP=localhost uv run python scripts/render_casdoor_bootstrap.py
-
-# 启动 Casdoor（宿主机 http://localhost:9000）
-docker compose -f docker-compose.casdoor.yml up -d
+cd /path/to/blade-oauth
+cp .env.example .env   # 按需改 CASDOOR_ORIGIN / CASDOOR_PORT
+./deploy.sh
 ```
 
-如果曾经用旧配置启动过 Casdoor，`init_data.json` 中的 callback 不会自动覆盖已有数据库。需要清空重来时执行：
+清空 Casdoor 数据重来：`./deploy.sh reset` 后再 `./deploy.sh`。
 
-```bash
-docker compose -f docker-compose.casdoor.yml down -v
-```
-
-然后重新生成 rendered 文件并启动。
+> 本仓库仍保留 `docker-compose.casdoor.yml` 与 `scripts/render_casdoor_bootstrap.py` 作为历史/备用路径；新环境请优先跟团队统一走 **blade-oauth**。
 
 ---
 
@@ -73,7 +66,8 @@ cd skill_registry
 uv sync
 cp .env.example .env
 
-# 统一登录模式：使用本地模板，指向上一步启动的 Casdoor
+# 统一登录：oauth_config.local.yaml 中 Casdoor 地址与 blade-oauth 的 CASDOOR_ORIGIN 一致；
+# client 凭据与 blade-oauth/credentials.env 中 SKILL_REGISTRY_* 一致
 OAUTH_CONFIG_YAML_PATH=configs/oauth_config.local.yaml uv run python -m skill_registry
 ```
 
@@ -105,7 +99,10 @@ BASE_URL=https://openrouter.ai/api/v1
 MODEL_ID=minimax/minimax-m2.5
 SKILL_REGISTRY_URL=http://localhost:8010
 OAUTH_CONFIG_YAML_PATH=configs/oauth_config.local.yaml
+BLADE_AUTH_SESSION_SECRET=change-me-to-a-random-secret
 ```
+
+`configs/oauth_config.local.yaml` 中 **`internal_endpoint` / `public_endpoint` / `public_port`** 须与 Casdoor 实际地址一致（blade-oauth 默认 **19000** 端口）；**`client_id` / `client_secret`** 须与 `blade-oauth/credentials.env` 里的 **`BLADE_AGENT_*`** 一致（若 reset 后凭据有变，请同步修改 yaml）。
 
 启动后端（必须用 `uv run`，直接用 `uvicorn` 会缺依赖）：
 
@@ -129,7 +126,7 @@ pnpm dev
 
 ## 验证
 
-打开 `http://localhost:5927`，使用 `admin / blade123` 或 `user / blade123` 登录，发送消息并确认 Agent 正常响应。随后打开 `http://localhost:6173`（如已启动 Skill Registry 前端），应该复用同一套 Casdoor 登录态。
+打开 `http://localhost:5927`，使用 **`osadmin` / `osadmin123`**（blade-oauth 预置的 blade-hq 用户）登录，发送消息并确认 Agent 正常响应。随后打开 Skill Registry 前端（如 `http://localhost:6173`），应能复用同一套 Casdoor 登录态。
 
 ## 常见问题
 

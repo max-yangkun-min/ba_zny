@@ -125,6 +125,92 @@ def _install_fake_async_client(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("blade_agent.host.llm.client.httpx.AsyncClient", FakeAsyncClient)
 
 
+def test_prepare_messages_openrouter_replays_reasoning_content_with_tool_calls() -> None:
+    """OpenRouter + thinking 要求历史中 assistant tool_calls 消息带 reasoning_content。"""
+    compat = resolve_compat(
+        "deepseek/deepseek-chat-v3-0324",
+        "https://openrouter.ai/api/v1",
+        "",
+    )
+    messages = [
+        {
+            "role": "assistant",
+            "content": "",
+            "_reasoning": "plan: list files first",
+            "tool_calls": [
+                {
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {"name": "bash", "arguments": "{}"},
+                }
+            ],
+        }
+    ]
+    prepared = _prepare_messages_for_request(messages, compat)
+    assert prepared[0]["reasoning"] == "plan: list files first"
+    assert prepared[0]["reasoning_content"] == "plan: list files first"
+    assert "_reasoning" not in prepared[0]
+
+
+def test_prepare_messages_openrouter_tool_calls_without_reasoning_gets_empty_reasoning_content() -> (
+    None
+):
+    compat = resolve_compat(
+        "deepseek/deepseek-chat-v3-0324",
+        "https://openrouter.ai/api/v1",
+        "",
+    )
+    messages = [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {"name": "bash", "arguments": "{}"},
+                }
+            ],
+        }
+    ]
+    prepared = _prepare_messages_for_request(messages, compat)
+    assert prepared[0].get("reasoning_content") == ""
+
+
+def test_resolve_compat_moonshot_official_base_enables_reasoning_replay() -> None:
+    c = resolve_compat("kimi-k2-5-001", "https://api.moonshot.cn/v1", "")
+    assert c.family == "moonshot-official"
+    assert c.requires_reasoning_replay is True
+    assert c.replay_assistant_reasoning_content is True
+
+
+def test_resolve_compat_deepseek_official_base_enables_reasoning_replay() -> None:
+    c = resolve_compat("deepseek-chat", "https://api.deepseek.com/v1", "")
+    assert c.family == "deepseek-official"
+    assert c.requires_reasoning_replay is True
+    assert c.replay_assistant_reasoning_content is True
+
+
+def test_prepare_messages_moonshot_official_replays_reasoning_content() -> None:
+    compat = resolve_compat("kimi-k2-5-001", "https://api.moonshot.cn/v1", "")
+    messages = [
+        {
+            "role": "assistant",
+            "content": "",
+            "_reasoning": "think",
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {"name": "bash", "arguments": "{}"},
+                }
+            ],
+        }
+    ]
+    prepared = _prepare_messages_for_request(messages, compat)
+    assert prepared[0]["reasoning_content"] == "think"
+
+
 def test_prepare_history_replays_reasoning_for_provider_override() -> None:
     client = OpenAICompatLLMClient(
         LLMProfile(model="openai/gpt-5", api_base="https://api.example.com")

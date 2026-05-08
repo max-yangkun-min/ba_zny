@@ -52,6 +52,64 @@ _SESSION_TITLE_SYSTEM_PROMPT = (
     "标题尽量控制在 25 个中文字符以内。"
 )
 
+_SESSION_TITLE_SYSTEM_PROMPT_MULTI = (
+    "你是一个会话标题生成器。"
+    "请根据下方前几轮用户与助手的对话摘录，概括用户的主要意图，生成一个简短的中文标题。"
+    "只输出标题本身，不要解释，不要换行，不要引号，不要前缀。"
+    "标题尽量控制在 25 个中文字符以内。"
+)
+
+# 在第 N 条用户消息写入后的该轮对话结束时，若 intent 仍为空，则触发一次自动标题（仅一次）
+AUTO_TITLE_AFTER_USER_MESSAGES = 3
+
+
+def count_user_message_entries(entries: list[dict[str, Any]]) -> int:
+    n = 0
+    for entry in entries:
+        if entry.get("kind") != "message":
+            continue
+        msg = entry.get("message")
+        if isinstance(msg, dict) and msg.get("role") == "user":
+            n += 1
+    return n
+
+
+def build_auto_title_conversation_excerpt(
+    entries: list[dict[str, Any]],
+    *,
+    max_rounds: int = 3,
+    max_chars_per_turn: int = 450,
+) -> str:
+    """从 history entries 抽取前几轮 user/assistant 文本，供自动标题 LLM 使用。"""
+    message_entries: list[dict[str, Any]] = [
+        e
+        for e in entries
+        if e.get("kind") == "message" and isinstance(e.get("message"), dict)
+    ]
+    parts: list[str] = []
+    i = 0
+    rounds = 0
+    while i < len(message_entries) and rounds < max_rounds:
+        msg = message_entries[i]["message"]
+        if msg.get("role") != "user":
+            i += 1
+            continue
+        utext = extract_message_text(msg.get("content", ""))[:max_chars_per_turn]
+        parts.append(f"用户：{utext or '（空）'}")
+        i += 1
+        while i < len(message_entries):
+            am = message_entries[i]["message"]
+            if am.get("role") == "assistant":
+                atext = extract_message_text(am.get("content", ""))[:max_chars_per_turn]
+                parts.append(f"助手：{atext or '（空）'}")
+                i += 1
+                break
+            if am.get("role") == "user":
+                break
+            i += 1
+        rounds += 1
+    return "\n".join(parts)
+
 _CHILD_AGENT_ASKUSER_INSTRUCTION = (
     "重要说明：你是一个子智能体。你的文本输出只会作为任务结论返回给父智能体，用户不会直接看到。"
     "如果你需要向用户提问、确认信息或请求澄清，必须调用 AskUserQuestion 工具；这是你与用户沟通的唯一渠道。"
@@ -244,16 +302,23 @@ async def maybe_generate_session_title(
     first_user_input: str,
     first_assistant_output: str,
     *,
+    conversation_excerpt: str = "",
     trace_context: dict[str, str] | None = None,
 ) -> str | None:
+    excerpt = conversation_excerpt.strip()
     fallback_title = fallback_session_title(first_user_input)
-    prompt = (
-        "第一次用户输入：\n"
-        f"{first_user_input.strip() or '(空)'}\n\n"
-        "第一次助手输出：\n"
-        f"{first_assistant_output.strip() or '(空)'}\n\n"
-        "请生成标题。"
-    )
+    if excerpt:
+        system_prompt = _SESSION_TITLE_SYSTEM_PROMPT_MULTI
+        user_content = f"对话摘录：\n{excerpt}\n\n请生成标题。"
+    else:
+        system_prompt = _SESSION_TITLE_SYSTEM_PROMPT
+        user_content = (
+            "第一次用户输入：\n"
+            f"{first_user_input.strip() or '(空)'}\n\n"
+            "第一次助手输出：\n"
+            f"{first_assistant_output.strip() or '(空)'}\n\n"
+            "请生成标题。"
+        )
 
     config = LLMRequestConfig(model=profile.model)
     trace_session_id, chat_run_id, _ = extract_trace_context(trace_context)
@@ -265,8 +330,8 @@ async def maybe_generate_session_title(
     try:
         response = await llm.complete(
             [
-                {"role": "system", "content": _SESSION_TITLE_SYSTEM_PROMPT},
-                {"role": "user", "content": prompt},
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_content},
             ],
             config=config,
         )
@@ -280,7 +345,7 @@ async def maybe_generate_session_title(
     title = re.sub(r"^\s*(?:标题|title)\s*[:：-]\s*", "", title, flags=re.IGNORECASE)
     title = title.strip("\"'`""''「」『』[]()（）【】<>《》")
     title = re.sub(r"\s+", " ", title).strip().rstrip("。．.!！？?：:;,，；")
-    title = title[:16].strip()
+    title = title[:28].strip()
     return title or fallback_title
 
 
@@ -727,9 +792,22 @@ class EngineHelperMixin:
                 ),
                 "",
             )
+            all_entries = history.entries()
+            excerpt = build_auto_title_conversation_excerpt(all_entries)
+            first_user_for_fallback = ""
+            for entry in all_entries:
+                if entry.get("kind") != "message":
+                    continue
+                msg = entry.get("message")
+                if isinstance(msg, dict) and msg.get("role") == "user":
+                    first_user_for_fallback = extract_message_text(msg.get("content", ""))
+                    break
+            if not first_user_for_fallback.strip():
+                first_user_for_fallback = extract_message_text(message)
             self._pending_session_titles[session_id] = {
-                "first_user_input": extract_message_text(message),
+                "first_user_input": first_user_for_fallback,
                 "first_assistant_output": first_assistant_output,
+                "conversation_excerpt": excerpt,
                 "trace_context": dict(trace_context or {}),
             }
 

@@ -73,8 +73,9 @@ class _FakeEngine:
         del session_id
         return None
 
-    async def finalize_pending_session_title(self, session_id: str, pending) -> None:
+    async def finalize_pending_session_title(self, session_id: str, pending):
         del session_id, pending
+        return None
 
     async def finalize_pending_memory_extraction(self, session_id: str, pending) -> None:
         del session_id, pending

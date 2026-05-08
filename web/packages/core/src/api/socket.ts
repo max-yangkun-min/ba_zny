@@ -11,7 +11,11 @@ import { useCardStateStore } from "../stores/card-state-store"
 import { useChatStore } from "../stores/chat-store"
 import { useConnectionStore } from "../stores/connection-store"
 import { useRuntimeStore } from "../stores/runtime-store"
-import { setOnSessionChange, useSessionStore } from "../stores/session-store"
+import {
+  invalidateHomeSidebarSessions,
+  setOnSessionChange,
+  useSessionStore,
+} from "../stores/session-store"
 import { useGisStore } from "../stores/gis-store"
 import { useTaskStore } from "../stores/task-store"
 import { useUiBridgeStore } from "../stores/ui-bridge-store"
@@ -522,6 +526,9 @@ class AgentSocket {
         if ("replay_state" in data) patch.replay_state = data.replay_state
         if (Object.keys(patch).length > 0) {
           useSessionStore.getState().patchSession(sessionId, patch)
+        }
+        if (typeof data.intent === "string") {
+          invalidateHomeSidebarSessions()
         }
         // 同步失效 session detail 缓存：绑定后 primary_skill_snapshot 从 null
         // 变为 skill 快照，useSessionSkillMeta 需重新拉取才能让中间栏阶段徽章

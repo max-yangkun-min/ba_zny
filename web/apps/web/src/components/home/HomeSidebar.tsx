@@ -1,12 +1,20 @@
 import { cn } from "@/lib/utils"
-import { resolveEffectiveTheme, type SessionInfo, sessionsApi, useAuthStore, useUiStore } from "@agent/core"
-import { useInfiniteQuery } from "@tanstack/react-query"
+import {
+  resolveEffectiveTheme,
+  type SessionInfo,
+  sessionsApi,
+  useAuthStore,
+  useSessionStore,
+  useUiStore,
+} from "@agent/core"
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query"
 import {
   Factory,
   Loader2,
   LogOut,
   MessageCircle,
   MessageSquare,
+  Pencil,
   Search,
   WandSparkles,
 } from "lucide-react"
@@ -30,13 +38,22 @@ const SIDEBAR_PRIMARY_TEXT_CLASS = "text-sm"
 const SIDEBAR_HISTORY_ITEM_TEXT_CLASS = "text-[13px]"
 const SIDEBAR_SECONDARY_TEXT_CLASS = "text-xs"
 
+function focusInputOnMount(element: HTMLInputElement | null) {
+  element?.focus()
+}
+
 export function HomeSidebar() {
   const user = useAuthStore((state) => state.user)
   const theme = useUiStore((state) => state.theme)
   const effectiveTheme = resolveEffectiveTheme(theme)
   const [location, navigate] = useLocation()
+  const queryClient = useQueryClient()
+  const patchSession = useSessionStore((state) => state.patchSession)
   const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null)
   const [searchQuery, setSearchQuery] = useState("")
+  const [editingSessionId, setEditingSessionId] = useState<string | null>(null)
+  const [titleDraft, setTitleDraft] = useState("")
+  const [titleSaving, setTitleSaving] = useState(false)
   const { ref: loadMoreRef, inView } = useInView({
     root: scrollRoot,
     rootMargin: "120px 0px",
@@ -101,6 +118,37 @@ export function HomeSidebar() {
     })).filter((group) => group.sessions.length > 0)
   }, [searchQuery, sessions])
   const visibleSessionCount = groupedSessions.reduce((sum, group) => sum + group.sessions.length, 0)
+
+  function beginEditTitle(session: SessionInfo) {
+    setEditingSessionId(session.id)
+    setTitleDraft(session.intent?.trim() ?? "")
+  }
+
+  function cancelEditTitle() {
+    setEditingSessionId(null)
+    setTitleDraft("")
+  }
+
+  async function saveTitle(session: SessionInfo) {
+    const next = titleDraft.trim()
+    if (titleSaving) return
+    if (next === (session.intent ?? "").trim()) {
+      cancelEditTitle()
+      return
+    }
+    setTitleSaving(true)
+    try {
+      const updated = await sessionsApi.updateSession(session.id, { intent: next })
+      patchSession(session.id, {
+        intent: updated.intent,
+        updated_at: updated.updated_at,
+      })
+      await queryClient.invalidateQueries({ queryKey: ["sessions"] })
+      cancelEditTitle()
+    } finally {
+      setTitleSaving(false)
+    }
+  }
 
   return (
     <aside className="flex h-full w-[240px] shrink-0 flex-col border-r border-sidebar-border bg-sidebar-bg px-4 py-5">
@@ -212,37 +260,85 @@ export function HomeSidebar() {
                         const statusMeta = getStatusMeta(session.status)
                         const relativeTime = formatRelativeTime(getSessionTimestamp(session))
 
+                        const isEditing = editingSessionId === session.id
+
                         return (
-                          <button
+                          <div
                             key={session.id}
-                            type="button"
-                            onClick={() => void navigate(`/chat/${session.id}`)}
                             className={cn(
                               "flex w-full flex-col rounded-lg px-2 py-2 text-left transition-colors",
-                              "text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
+                              !isEditing &&
+                                "text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
                               location === `/chat/${session.id}` &&
                                 "bg-sidebar-item-active text-[hsl(var(--foreground))]",
                             )}
-                            title={`${label} · ${statusMeta.label} · ${relativeTime}`}
+                            title={isEditing ? undefined : `${label} · ${statusMeta.label} · ${relativeTime}`}
                           >
-                            <div className="flex min-w-0 items-center gap-2">
-                              <MessageCircle
-                                size={14}
-                                className="shrink-0 text-[hsl(var(--muted-foreground))]"
-                                aria-hidden="true"
-                              />
-                              <span className={`min-w-0 flex-1 truncate leading-snug text-[hsl(var(--foreground))] ${SIDEBAR_HISTORY_ITEM_TEXT_CLASS}`}>
-                                {label}
-                              </span>
-                            </div>
-                            <div className={`mt-1 flex items-center gap-1.5 pl-5 text-[hsl(var(--muted-foreground))] ${SIDEBAR_SECONDARY_TEXT_CLASS}`}>
+                            {isEditing ? (
+                              <div className="flex min-w-0 flex-col gap-2 pl-5">
+                                <input
+                                  ref={focusInputOnMount}
+                                  type="text"
+                                  aria-label="编辑对话名称"
+                                  value={titleDraft}
+                                  disabled={titleSaving}
+                                  onChange={(event) => setTitleDraft(event.target.value)}
+                                  onKeyDown={(event) => {
+                                    if (event.key === "Enter") {
+                                      event.preventDefault()
+                                      void saveTitle(session)
+                                    }
+                                    if (event.key === "Escape") {
+                                      event.preventDefault()
+                                      cancelEditTitle()
+                                    }
+                                  }}
+                                  className="min-w-0 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2 py-1.5 text-[hsl(var(--foreground))] outline-none transition-colors focus:border-[hsl(var(--ring))] disabled:opacity-60"
+                                  placeholder="对话名称"
+                                />
+                              </div>
+                            ) : (
+                              <div className="flex min-w-0 items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => void navigate(`/chat/${session.id}`)}
+                                  className="flex min-w-0 flex-1 items-center gap-2 rounded-md py-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))]"
+                                >
+                                  <MessageCircle
+                                    size={14}
+                                    className="shrink-0 text-[hsl(var(--muted-foreground))]"
+                                    aria-hidden="true"
+                                  />
+                                  <span
+                                    className={`min-w-0 flex-1 truncate leading-snug text-[hsl(var(--foreground))] ${SIDEBAR_HISTORY_ITEM_TEXT_CLASS}`}
+                                  >
+                                    {label}
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(event) => {
+                                    event.stopPropagation()
+                                    beginEditTitle(session)
+                                  }}
+                                  className="shrink-0 rounded-md p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+                                  aria-label="修改对话名称"
+                                  title="修改名称"
+                                >
+                                  <Pencil size={13} aria-hidden="true" />
+                                </button>
+                              </div>
+                            )}
+                            <div
+                              className={`mt-1 flex items-center gap-1.5 pl-5 text-[hsl(var(--muted-foreground))] ${SIDEBAR_SECONDARY_TEXT_CLASS}`}
+                            >
                               <span
                                 className={cn("inline-block h-1.5 w-1.5 rounded-full", statusMeta.dotClass)}
                                 aria-hidden="true"
                               />
                               <span>{relativeTime}</span>
                             </div>
-                          </button>
+                          </div>
                         )
                       })}
                     </div>

@@ -2,17 +2,18 @@
 # Copy this file to configs/oauth_config.yaml or set:
 #   OAUTH_CONFIG_YAML_PATH=configs/oauth_config.local.yaml
 #
-# This config expects the shared Casdoor instance from docker-compose.casdoor.yml
-# to be available at http://localhost:9000.
+# Casdoor 由 blade-oauth 部署时默认 http://localhost:19000（见 blade-oauth/.env）。
+# client_id / client_secret 须与 blade-oauth/credentials.env 里 BLADE_AGENT_* 一致
+#（若你 ./deploy.sh reset 过而 init 里凭据未变，通常仍是下面这一对）。
 
 oauth:
   client_id: 313e69d7a7f2d1bf5506
   client_secret: 4aea83f45fec62a27269f01ccaf338b9
-  internal_endpoint: http://127.0.0.1:9000
+  internal_endpoint: http://127.0.0.1:19000
   mock: false
   deploy_mode: server
-  public_port: 9000
-  public_endpoint: http://localhost:9000
+  public_port: 19000
+  public_endpoint: http://localhost:19000
   fallback_endpoint: null
 
 cookie:

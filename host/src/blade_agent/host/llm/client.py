@@ -178,6 +178,16 @@ def _prepare_messages_for_request(
             if compat.replay_reasoning_mode == "keep":
                 if reasoning:
                     converted["reasoning"] = reasoning
+                    # OpenRouter / Kimi / DeepSeek 等在开启 thinking 后常要求历史中
+                    # 带 tool_calls 的 assistant 含 reasoning_content（见 compat 标志）。
+                    if compat.replay_assistant_reasoning_content:
+                        converted["reasoning_content"] = reasoning
+                elif (
+                    compat.replay_assistant_reasoning_content
+                    and message.get("tool_calls")
+                ):
+                    # 少数模型同一轮只出 tool_calls、流里未单独给推理段，仍须带空串以满足校验。
+                    converted["reasoning_content"] = ""
                 if reasoning_details:
                     converted["reasoning_details"] = reasoning_details
             elif compat.replay_reasoning_mode == "textify" and reasoning:

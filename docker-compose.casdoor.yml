@@ -7,8 +7,8 @@ services:
     ports:
       - "9000:8000"
     volumes:
-      - ./casdoor/rendered/app.conf:/conf/app.conf
-      - ./casdoor/rendered/init_data.json:/init_data.json:ro
+      # - ./casdoor/rendered/app.conf:/conf/app.conf
+      # - ./casdoor/rendered/init_data.json:/init_data.json:ro
       - casdoor_data:/conf
 
 volumes:

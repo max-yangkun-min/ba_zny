@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 import blade_agent.host._engine_helpers as helpers_module
+import blade_agent.host._engine_memory as engine_memory_module
 import blade_agent.host.engine as engine_module
 from blade_agent.core.runtime.types import AgentLoopResult, ToolCallContext
 from blade_agent.core.tracing import TracingLLMClient
@@ -359,16 +360,23 @@ async def test_engine_queues_and_finalizes_title_and_memory(
         "detect_skill_from_messages",
         lambda messages: "skill/demo",
     )
+
+    async def fake_maybe_title(
+        llm: Any,
+        profile: Any,
+        first_user_input: str,
+        first_assistant_output: str,
+        *,
+        conversation_excerpt: str = "",
+        trace_context: dict[str, str] | None = None,
+    ) -> str:
+        captured["title_trace_context"] = trace_context
+        captured["conversation_excerpt"] = conversation_excerpt
+        return "生成标题"
+
+    monkeypatch.setattr(engine_module, "maybe_generate_session_title", fake_maybe_title)
     monkeypatch.setattr(
-        engine_module,
-        "maybe_generate_session_title",
-        lambda llm, profile, first_user_input, first_assistant_output, trace_context=None: (
-            captured.update({"title_trace_context": trace_context})
-            or asyncio.sleep(0, result="生成标题")
-        ),
-    )
-    monkeypatch.setattr(
-        engine_module,
+        engine_memory_module,
         "extract_memories",
         lambda profile, messages, llm_client=None, trace_context=None: (
             captured.update(
@@ -397,15 +405,22 @@ async def test_engine_queues_and_finalizes_title_and_memory(
     session_id = engine.create_session("")
 
     await engine.chat(session_id, "hello")
+    assert engine.take_pending_session_title(session_id) is None
+
+    await engine.chat(session_id, "second")
+    assert engine.take_pending_session_title(session_id) is None
+
+    await engine.chat(session_id, "third")
 
     pending_title = engine.take_pending_session_title(session_id)
     pending_memory = engine.take_pending_memory_extraction(session_id)
 
-    assert pending_title == {
-        "first_user_input": "hello",
-        "first_assistant_output": "assistant-output",
-        "trace_context": pending_title["trace_context"],
-    }
+    assert pending_title is not None
+    assert pending_title["first_user_input"] == "hello"
+    assert pending_title["first_assistant_output"] == "assistant-output"
+    assert "conversation_excerpt" in pending_title
+    assert "用户：hello" in pending_title["conversation_excerpt"]
+    assert "用户：third" in pending_title["conversation_excerpt"]
     assert set(pending_title["trace_context"]) == {
         "X-Trace-Chat-Run-Id",
         "X-Trace-Loop-Name",
@@ -416,6 +431,10 @@ async def test_engine_queues_and_finalizes_title_and_memory(
     assert pending_memory == {
         "messages": [
             {"role": "user", "content": "hello"},
+            {"role": "assistant", "content": "assistant-output"},
+            {"role": "user", "content": "second"},
+            {"role": "assistant", "content": "assistant-output"},
+            {"role": "user", "content": "third"},
             {"role": "assistant", "content": "assistant-output"},
         ],
         "user_id": None,
@@ -429,6 +448,7 @@ async def test_engine_queues_and_finalizes_title_and_memory(
 
     assert engine.get_session(session_id).intent == "生成标题"
     assert captured["title_trace_context"] == pending_title["trace_context"]
+    assert captured["conversation_excerpt"] == pending_title["conversation_excerpt"]
     assert captured["extract_profile"] is engine._profile
     assert captured["extract_messages"] == pending_memory["messages"]
     assert captured["extract_llm_client"] is engine._llm
@@ -440,6 +460,28 @@ async def test_engine_queues_and_finalizes_title_and_memory(
     assert memories[0]["content"] == "记住这个偏好"
     assert memories[0]["source_session"] == session_id
     assert memories[0]["skill_name"] == "skill/demo"
+
+
+def test_auto_title_user_count_and_excerpt_helpers() -> None:
+    from blade_agent.host._engine_helpers import (
+        AUTO_TITLE_AFTER_USER_MESSAGES,
+        build_auto_title_conversation_excerpt,
+        count_user_message_entries,
+    )
+
+    entries: list[dict[str, Any]] = [
+        {"kind": "message", "message": {"role": "user", "content": "hi"}},
+        {"kind": "message", "message": {"role": "assistant", "content": "hey"}},
+        {"kind": "message", "message": {"role": "user", "content": "real task"}},
+    ]
+    assert AUTO_TITLE_AFTER_USER_MESSAGES == 3
+    assert count_user_message_entries(entries) == 2
+    full_turn = entries + [
+        {"kind": "message", "message": {"role": "assistant", "content": "done"}},
+    ]
+    excerpt = build_auto_title_conversation_excerpt(full_turn)
+    assert "用户：hi" in excerpt
+    assert "用户：real task" in excerpt
 
 
 def test_engine_registers_tool_providers_by_capability(
@@ -607,8 +649,9 @@ async def test_engine_background_completion_triggers_chat_when_idle(
     monkeypatch.setattr(engine, "take_pending_session_title", lambda session_id_arg: None)
     monkeypatch.setattr(engine, "take_pending_memory_extraction", lambda session_id_arg: None)
 
-    async def _noop_finalize(session_id_arg: str, pending: Any) -> None:
+    async def _noop_finalize(session_id_arg: str, pending: Any) -> str | None:
         del session_id_arg, pending
+        return None
 
     monkeypatch.setattr(engine, "finalize_pending_session_title", _noop_finalize)
     monkeypatch.setattr(engine, "finalize_pending_memory_extraction", _noop_finalize)

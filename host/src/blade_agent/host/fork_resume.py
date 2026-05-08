@@ -10,7 +10,12 @@ from blade_agent.core.events import emit
 from blade_agent.core.runtime.loop import agent_loop
 from blade_agent.core.runtime.types import ToolCallContext
 
-from ._engine_helpers import build_loop_turn_id_factory, extract_message_text
+from ._engine_helpers import (
+    AUTO_TITLE_AFTER_USER_MESSAGES,
+    build_loop_turn_id_factory,
+    count_user_message_entries,
+    extract_message_text,
+)
 from .fork_pause import ChildPauseState, build_child_pause_entry
 from .orchestrator import ChatRequest, ChatResult
 from .sessions import SessionStatus
@@ -120,10 +125,12 @@ class ForkResumeMixin:
                 branch_tip=next_branch_tip
             )
             interaction_start = len(pre_history_entries)
+            user_msgs_before = count_user_message_entries(pre_history_entries)
+            intent_empty = not (session.intent if session is not None else "").strip()
             should_generate_title = (
                 message is not None
-                and not any(entry.get("kind") == "message" for entry in pre_history_entries)
-                and not (session.intent if session is not None else "")
+                and intent_empty
+                and user_msgs_before + 1 == AUTO_TITLE_AFTER_USER_MESSAGES
             )
             result = await self._chat_orchestrator.chat(
                 ChatRequest(

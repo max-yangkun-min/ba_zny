@@ -51,7 +51,8 @@ export function setOnSessionChange(fn: (sessionId: string | null) => void) {
   onSessionChange = fn
 }
 
-function invalidateHomeSidebarSessions() {
+/** 侧栏等使用 React Query 拉取会话列表时，与 zustand patch 同步失效。 */
+export function invalidateHomeSidebarSessions() {
   const queryClient = (globalThis as { __agentQueryClient?: QueryClientLike }).__agentQueryClient
   if (!queryClient) return
   void queryClient.invalidateQueries({ queryKey: ["sessions", "home-sidebar"] })

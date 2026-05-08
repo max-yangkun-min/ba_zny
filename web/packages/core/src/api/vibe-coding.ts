@@ -187,14 +187,11 @@ export async function exportVibeCodingSession(sessionId: string): Promise<void> 
     } catch { /* not JSON */ }
     throw new Error(detail || `API ${res.status}: ${body}`)
   }
-  const disposition = res.headers.get("Content-Disposition") || ""
-  const match = disposition.match(/filename="?(.+?)"?$/i)
-  const filename = match?.[1] || `${sessionId}.zip`
   const blob = await res.blob()
   const url = URL.createObjectURL(blob)
   const a = document.createElement("a")
   a.href = url
-  a.download = filename
+  a.download = `${sessionId}.zip`
   document.body.appendChild(a)
   a.click()
   a.remove()

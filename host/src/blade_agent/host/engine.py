@@ -716,23 +716,26 @@ class Engine(
         self,
         session_id: str,
         pending: dict[str, Any] | None,
-    ) -> None:
+    ) -> str | None:
         if not pending:
-            return
+            return None
 
         session = self.get_session(session_id)
         if session is None or session.intent:
-            return
+            return None
 
         generated_title = await maybe_generate_session_title(
             self._llm,
             self._profile,
             pending.get("first_user_input", ""),
             pending.get("first_assistant_output", ""),
+            conversation_excerpt=str(pending.get("conversation_excerpt") or ""),
             trace_context=pending.get("trace_context"),
         )
         if generated_title:
             self._session_manager.index.update_intent(session_id, generated_title)
+            return generated_title
+        return None
 
     def _register_builtin_providers(self, runtime: Any) -> None:
         self._tool_registry.register(BuiltinToolProvider(self._session_manager))

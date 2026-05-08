@@ -549,7 +549,22 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             finally:
                 bg.pop(session_id, None)
                 try:
-                    await engine.finalize_pending_session_title(session_id, pending_title)
+                    new_intent = await engine.finalize_pending_session_title(
+                        session_id, pending_title
+                    )
+                    if isinstance(new_intent, str) and new_intent.strip():
+                        intent_payload = {
+                            "session_id": session_id,
+                            "intent": new_intent,
+                        }
+                        await sio.emit("session:updated", intent_payload, room=session_id)
+                        current = engine.get_session(session_id)
+                        if current is not None and current.shared:
+                            await sio.emit(
+                                "session:updated",
+                                intent_payload,
+                                room=shared_viewer_room(session_id),
+                            )
                 except Exception:
                     log.exception(
                         "session title generation failed for session %s",
