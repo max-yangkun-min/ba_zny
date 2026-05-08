@@ -270,31 +270,6 @@ export async function getSessionHistory(
   return apiFetch(`/api/sessions/${sessionId}/history`, init)
 }
 
-export async function getSessionSystemContextTokens(
-  sessionId: string,
-  init?: RequestInit,
-): Promise<{
-  session_id: string
-  model: string
-  system_prompt: string
-  system_prompt_tokens: number
-}> {
-  return apiFetch(`/api/sessions/${sessionId}/system-context-tokens`, init)
-}
-
-export async function getSessionToolsTokensEstimate(
-  sessionId: string,
-  init?: RequestInit,
-): Promise<{
-  session_id: string
-  model: string
-  tools_tokens_estimate: number
-  with_tools_prompt_tokens: number
-  without_tools_prompt_tokens: number
-}> {
-  return apiFetch(`/api/sessions/${sessionId}/tools-tokens-estimate`, init)
-}
-
 export async function tokenizePrompt(
   prompt: string,
   model?: string,
