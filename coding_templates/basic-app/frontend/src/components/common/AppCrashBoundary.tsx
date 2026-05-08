@@ -1,4 +1,4 @@
-import { AlertTriangle, Copy, RefreshCcw } from 'lucide-react'
+import { AlertTriangle, Copy, RefreshCcw, Wrench } from 'lucide-react'
 import { Component, type ErrorInfo, type ReactNode } from 'react'
 
 interface AppCrashBoundaryProps {
@@ -25,6 +25,14 @@ async function copyText(text: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text)
     return true
+  } catch {
+    return false
+  }
+}
+
+function isInIframe(): boolean {
+  try {
+    return window.self !== window.top
   } catch {
     return false
   }
@@ -75,6 +83,22 @@ export class AppCrashBoundary extends Component<AppCrashBoundaryProps, AppCrashB
     }, 2000)
   }
 
+  handleAiFix = () => {
+    const { error, componentStack } = this.state
+    if (!error || !isInIframe()) return
+
+    window.parent.postMessage(
+      {
+        type: 'ai_fix_request',
+        source: 'app_crash_boundary',
+        payload: {
+          summary: buildErrorSummary(error, componentStack),
+        },
+      },
+      '*',
+    )
+  }
+
   handleRefresh = () => {
     window.location.reload()
   }
@@ -88,22 +112,16 @@ export class AppCrashBoundary extends Component<AppCrashBoundaryProps, AppCrashB
     }
 
     return (
-      <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-[radial-gradient(circle_at_top,rgba(249,115,22,0.2),transparent_35%),radial-gradient(circle_at_bottom_right,rgba(59,130,246,0.18),transparent_30%),hsl(var(--background))] px-6 py-10">
-        <div className="absolute inset-0 bg-[linear-gradient(135deg,transparent_0%,rgba(255,255,255,0.02)_50%,transparent_100%)]" />
-        <div className="relative w-full max-w-2xl rounded-[28px] border border-[hsl(var(--border))] bg-[hsl(var(--card))/0.92] p-8 shadow-[0_24px_80px_rgba(0,0,0,0.35)] backdrop-blur">
+      <div className="flex min-h-screen items-center justify-center bg-white px-6 py-10">
+        <div className="w-full max-w-2xl rounded-2xl border border-gray-200 bg-white p-8 shadow-lg">
           <div className="flex items-start gap-4">
-            <div className="rounded-2xl border border-amber-500/30 bg-amber-500/12 p-3 text-amber-300">
+            <div className="rounded-2xl border border-amber-300 bg-amber-50 p-3 text-amber-700">
               <AlertTriangle className="h-6 w-6" />
             </div>
             <div className="min-w-0 flex-1 space-y-3">
               <div className="space-y-1">
-                <p className="text-xs font-medium uppercase tracking-[0.32em] text-amber-300/80">
-                  system alert
-                </p>
-                <h1 className="text-2xl font-semibold text-[hsl(var(--foreground))]">
-                  页面渲染中断
-                </h1>
-                <p className="max-w-xl text-sm leading-6 text-[hsl(var(--muted-foreground))]">
+                <h1 className="text-2xl font-semibold text-black">页面渲染中断</h1>
+                <p className="max-w-xl text-sm leading-6 text-gray-700">
                   {error.message || '页面遇到异常，请刷新后重试。'}
                 </p>
               </div>
@@ -112,27 +130,37 @@ export class AppCrashBoundary extends Component<AppCrashBoundaryProps, AppCrashB
                 <button
                   type="button"
                   onClick={() => void this.handleCopy()}
-                  className="inline-flex items-center gap-2 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--background))/0.7] px-4 py-2 text-sm text-[hsl(var(--foreground))] transition-colors hover:border-amber-400/40 hover:bg-amber-500/10"
+                  className="inline-flex items-center gap-2 rounded-full border border-gray-300 bg-white px-4 py-2 text-sm text-black transition-colors hover:bg-gray-100"
                 >
                   <Copy className="h-4 w-4" />
                   {copied ? '已复制错误信息' : '复制错误信息'}
                 </button>
+                {isInIframe() ? (
+                  <button
+                    type="button"
+                    onClick={this.handleAiFix}
+                    className="inline-flex items-center gap-2 rounded-full border border-gray-300 bg-white px-4 py-2 text-sm text-black transition-colors hover:bg-gray-100"
+                  >
+                    <Wrench className="h-4 w-4" />
+                    AI修复
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   onClick={this.handleRefresh}
-                  className="inline-flex items-center gap-2 rounded-full bg-[hsl(var(--primary))] px-4 py-2 text-sm font-medium text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90"
+                  className="inline-flex items-center gap-2 rounded-full bg-black px-4 py-2 text-sm font-medium text-white transition-opacity hover:opacity-90"
                 >
                   <RefreshCcw className="h-4 w-4" />
                   刷新页面
                 </button>
               </div>
 
-              <details className="group rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--background))/0.72] p-4">
-                <summary className="cursor-pointer list-none text-sm font-medium text-[hsl(var(--foreground))] [&::-webkit-details-marker]:hidden">
+              <details className="group rounded-xl border border-gray-200 bg-gray-50 p-3">
+                <summary className="cursor-pointer list-none text-sm font-medium text-black [&::-webkit-details-marker]:hidden">
                   <span className="group-open:hidden">查看详细错误</span>
                   <span className="hidden group-open:inline">收起详细错误</span>
                 </summary>
-                <pre className="mt-4 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--muted))] p-4 text-xs leading-6 text-[hsl(var(--muted-foreground))]">
+                <pre className="mt-3 max-h-80 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-gray-200 bg-white p-3 text-xs leading-6 text-black">
                   {buildErrorSummary(error, componentStack)}
                 </pre>
               </details>

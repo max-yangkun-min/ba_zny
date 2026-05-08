@@ -1,7 +1,6 @@
 import { StrictMode, Suspense, lazy } from 'react'
 import { createRoot } from 'react-dom/client'
-import { AppCrashBoundary } from './components/common/AppCrashBoundary'
-import { StartupCrashGate } from './components/common/StartupCrashGate'
+import { AppCrashBoundary, GlobalErrorDialog, StartupCrashGate } from './components/common'
 import './index.css'
 
 const App = lazy(() => import('./App'))
@@ -13,6 +12,7 @@ createRoot(document.getElementById('root')!).render(
         <Suspense fallback={<div className="min-h-screen bg-background" />}>
           <App />
         </Suspense>
+        <GlobalErrorDialog />
       </AppCrashBoundary>
     </StartupCrashGate>
   </StrictMode>,

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { emitGlobalError } from '@/lib/global-error'
 
 export interface DemoItem {
   id: number
@@ -51,6 +52,11 @@ export function useDemoItems(): UseDemoItemsResult {
         }
 
         if (response.status === 500 && serverMessage) {
+          emitGlobalError({
+            message: serverMessage,
+            source: 'GET /api/v1/demo/items',
+            status: 500,
+          })
           throw new Error(serverMessage)
         }
 
