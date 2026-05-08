@@ -31,6 +31,7 @@ def download_skill_impl(
     canonical_to_disk: Any,
     extract_skill_zip: Any,
     directories_match: Any,
+    registry_token: str | None = None,
 ) -> Any | None:
     if not registry_enabled(registry._registry_url):
         return None
@@ -48,6 +49,11 @@ def download_skill_impl(
                 encoded_path = quote(candidate, safe="/")
                 response = httpx.get(
                     f"{registry._registry_url}/api/skills/{encoded_path}/download",
+                    headers=(
+                        {"Authorization": f"Bearer {registry_token}"}
+                        if registry_token
+                        else None
+                    ),
                     timeout=30,
                     verify=get_ssl_verify(),
                 )

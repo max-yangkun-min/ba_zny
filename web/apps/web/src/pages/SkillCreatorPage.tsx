@@ -960,6 +960,12 @@ function PublishDialog({ sessionId, onClose }: { sessionId: string; onClose: () 
     queryFn: () => listSkillOrgs(),
   })
   const orgs = orgsData?.orgs ?? []
+  const orgOptions = orgsData?.org_options ?? orgs.map((id) => ({
+    id,
+    display_name: id,
+    kind: "org" as const,
+    is_mine: false,
+  }))
 
   const handlePublish = async () => {
     if (!org || !version) return
@@ -1012,8 +1018,8 @@ function PublishDialog({ sessionId, onClose }: { sessionId: string; onClose: () 
               className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm text-[hsl(var(--foreground))] outline-none focus-visible:border-[hsl(var(--ring))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))]"
             >
               <option value="">选择组织...</option>
-              {orgs.map((o) => (
-                <option key={o} value={o}>{o}</option>
+              {orgOptions.map((option) => (
+                <option key={option.id} value={option.id}>{option.display_name}</option>
               ))}
             </select>
           </div>

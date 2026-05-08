@@ -105,6 +105,10 @@ def _skill_id_parts(skill_id: str) -> tuple[str, str]:
     return org, basename
 
 
+def _registry_auth_headers(token: str | None) -> dict[str, str] | None:
+    return {"Authorization": f"Bearer {token}"} if token else None
+
+
 def _common_destination(dest_root: Path, dir_name: str) -> Path | None:
     parts = Path(dir_name).parts
     if len(parts) < 2:
@@ -830,7 +834,7 @@ class SkillRegistry:
                 response = httpx.get(
                     f"{self._registry_url}/api/skills/search",
                     params=params,
-                    headers={"Authorization": f"Bearer {registry_token}"},
+                    headers=_registry_auth_headers(registry_token),
                     timeout=20,
                     verify=get_ssl_verify(),
                 )
@@ -874,7 +878,12 @@ class SkillRegistry:
             registry_token=registry_token,
         )
 
-    def fetch_remote_content(self, remote_id: str) -> str | None:
+    def fetch_remote_content(
+        self,
+        remote_id: str,
+        *,
+        registry_token: str | None = None,
+    ) -> str | None:
         if not registry_enabled(self._registry_url):
             return None
         for candidate in self._id_candidates(remote_id):
@@ -882,6 +891,7 @@ class SkillRegistry:
                 encoded_path = quote(candidate, safe="/")
                 response = httpx.get(
                     f"{self._registry_url}/api/skills/{encoded_path}",
+                    headers=_registry_auth_headers(registry_token),
                     timeout=10,
                     verify=get_ssl_verify(),
                 )
@@ -892,7 +902,13 @@ class SkillRegistry:
         logger.warning("Failed to fetch skill '%s'", remote_id)
         return None
 
-    def download_skill(self, skill_name: str, dest_dir: Path | None = None) -> SkillMeta | None:
+    def download_skill(
+        self,
+        skill_name: str,
+        dest_dir: Path | None = None,
+        *,
+        registry_token: str | None = None,
+    ) -> SkillMeta | None:
         return download_skill_impl(
             self,
             skill_name,
@@ -902,9 +918,16 @@ class SkillRegistry:
             canonical_to_disk=canonical_to_disk,
             extract_skill_zip=_extract_skill_zip,
             directories_match=_directories_match,
+            registry_token=registry_token,
         )
 
-    def resolve_skill(self, skill_name: str, dest_dir: Path) -> SkillMeta | None:
+    def resolve_skill(
+        self,
+        skill_name: str,
+        dest_dir: Path,
+        *,
+        registry_token: str | None = None,
+    ) -> SkillMeta | None:
         source_meta = self.get(skill_name) if self.has(skill_name) else None
         resolved_name = source_meta.skill_id if source_meta is not None else skill_name
         flat_name = canonical_to_disk(resolved_name)
@@ -966,4 +989,4 @@ class SkillRegistry:
                     parallel_modes=meta.parallel_modes,
                 )
 
-        return self.download_skill(skill_name, dest_dir)
+        return self.download_skill(skill_name, dest_dir, registry_token=registry_token)

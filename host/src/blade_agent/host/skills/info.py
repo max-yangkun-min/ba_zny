@@ -323,6 +323,7 @@ def add_skill_resource(
     *,
     skill_registry: SkillRegistry | None = None,
     registry_url: str | None = None,
+    registry_token: str | None = None,
     sandbox_path: Path | None = None,
 ) -> dict[str, Any]:
     """Add a resource config to the flat resource/ directory.
@@ -364,7 +365,11 @@ def add_skill_resource(
 
     # --- Fetch plaintext config from registry (avoids masked passwords) ---
     resource_id = resource_data.get("id")
-    registry_detail = _fetch_resource_detail(resource_id, registry_url)
+    registry_detail = _fetch_resource_detail(
+        resource_id,
+        registry_url,
+        registry_token=registry_token,
+    )
 
     # Build the pure-config payload to write to disk (no metadata)
     config_payload = _build_config_payload(resource_data, registry_detail)
@@ -398,6 +403,7 @@ def add_skill_resource(
     if official_skill_id and skill_registry and sandbox_path:
         result["skill_downloaded"] = _download_associated_skill(
             official_skill_id, skill_registry, sandbox_path,
+            registry_token=registry_token,
         )
 
     # --- Regenerate README ---
@@ -412,6 +418,8 @@ def add_skill_resource(
 def _fetch_resource_detail(
     resource_id: str | None,
     registry_url: str | None,
+    *,
+    registry_token: str | None = None,
 ) -> dict[str, Any] | None:
     """Fetch full resource detail (with plaintext config) from skill_registry."""
     if not resource_id:
@@ -420,7 +428,15 @@ def _fetch_resource_detail(
     if not registry_enabled(url):
         return None
     try:
-        resp = httpx.get(f"{url.rstrip('/')}/api/resources/{resource_id}", timeout=10)
+        resp = httpx.get(
+            f"{url.rstrip('/')}/api/resources/{resource_id}",
+            headers=(
+                {"Authorization": f"Bearer {registry_token}"}
+                if registry_token
+                else None
+            ),
+            timeout=10,
+        )
         resp.raise_for_status()
         return resp.json()
     except Exception as exc:
@@ -484,6 +500,8 @@ def _download_associated_skill(
     official_skill_id: str,
     skill_registry: SkillRegistry,
     sandbox_path: Path,
+    *,
+    registry_token: str | None = None,
 ) -> bool:
     """Download the official skill to .agent/skills/ if not already present."""
     from .registry import canonical_to_disk
@@ -498,7 +516,11 @@ def _download_associated_skill(
 
     skills_dir.mkdir(parents=True, exist_ok=True)
     try:
-        meta = skill_registry.download_skill(official_skill_id, skills_dir)
+        meta = skill_registry.download_skill(
+            official_skill_id,
+            skills_dir,
+            registry_token=registry_token,
+        )
         if meta:
             logger.info("Downloaded skill '%s' to %s", official_skill_id, skills_dir / disk_name)
             return True

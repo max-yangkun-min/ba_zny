@@ -61,13 +61,21 @@ class EngineSkillMixin:
         )
         return [self._skill_summary(meta) for meta in skills]
 
-    def get_skill(self, skill_name: str) -> dict[str, Any] | None:
+    def get_skill(
+        self,
+        skill_name: str,
+        *,
+        registry_token: str | None = None,
+    ) -> dict[str, Any] | None:
         if self._skill_registry.has(skill_name):
             meta = self._skill_registry.get(skill_name)
             content = self._skill_registry.get_content(skill_name)
             return self._skill_detail(meta, content)
 
-        content = self._skill_registry.fetch_remote_content(skill_name)
+        content = self._skill_registry.fetch_remote_content(
+            skill_name,
+            registry_token=registry_token,
+        )
         if content is None:
             return None
         return {

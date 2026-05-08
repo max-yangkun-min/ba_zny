@@ -138,7 +138,7 @@ def get_skill_info(
 def skill_add_resource(
     session_id: str,
     body: SkillAddResourceRequest,
-    user_id: str = Depends(get_current_user_id),
+    auth_user: AuthenticatedUser = Depends(get_current_auth),
 ) -> dict:
     from blade_agent.host.skills import add_skill_resource
 
@@ -147,6 +147,7 @@ def skill_add_resource(
         raise HTTPException(503, "skill registry disabled")
 
     engine = get_engine()
+    user_id = auth_user.user_id
     _get_owned_session(engine, session_id, user_id)
     sandbox = engine.get_session_sandbox(session_id).resolve()
     skill_data_dir = sandbox / "skill_data"
@@ -160,6 +161,7 @@ def skill_add_resource(
             body.model_dump(),
             skill_registry=engine.skill_registry,
             registry_url=registry_url,
+            registry_token=auth_user.token,
             sandbox_path=sandbox,
         )
         if result["success"]:
@@ -364,7 +366,7 @@ description: "{skill_description}"
 def init_skill_from_registry(
     session_id: str,
     body: dict,
-    user_id: str = Depends(get_current_user_id),
+    auth_user: AuthenticatedUser = Depends(get_current_auth),
 ) -> dict:
     from blade_agent.host.skills import SKILL_ID_FILENAME
 
@@ -373,12 +375,17 @@ def init_skill_from_registry(
         raise HTTPException(400, "skill_id required")
 
     engine = get_engine()
+    user_id = auth_user.user_id
     _get_owned_session(engine, session_id, user_id)
     sandbox = engine.get_session_sandbox(session_id).resolve()
     skill_data = sandbox / "skill_data"
 
     try:
-        resolved = engine.skill_registry.resolve_skill(skill_id, sandbox / ".tmp_skills")
+        resolved = engine.skill_registry.resolve_skill(
+            skill_id,
+            sandbox / ".tmp_skills",
+            registry_token=auth_user.token,
+        )
         if not resolved:
             raise HTTPException(404, f"Skill '{skill_id}' not found")
 

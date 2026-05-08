@@ -94,7 +94,19 @@ export const toolApi = createResourceApi<ToolResource>("tool")
 export const knowledgeApi = createResourceApi<KnowledgeResource>("knowledgebase")
 export const agentApi = createResourceApi<AgentResource>("agent")
 
-export function listSkillOrgs(): Promise<{ orgs: string[] }> {
+export type SkillOrgOption = {
+  id: string
+  display_name: string
+  kind: "personal" | "org"
+  is_mine: boolean
+}
+
+export type SkillOrgListResponse = {
+  orgs: string[]
+  org_options?: SkillOrgOption[]
+}
+
+export function listSkillOrgs(): Promise<SkillOrgListResponse> {
   return apiFetch(`${REGISTRY_PREFIX}/skills/orgs`)
 }
 

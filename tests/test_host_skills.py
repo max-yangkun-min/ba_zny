@@ -175,6 +175,34 @@ def test_skill_registry_search_without_scenario_config_skips_candidates(
     assert "candidates" not in captured["params"]
 
 
+def test_skill_registry_fetch_remote_content_sends_registry_token(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    registry = SkillRegistry(tmp_path / "builtin", registry_url="https://skills.example")
+    captured: dict[str, Any] = {}
+
+    class _FakeResponse:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, Any]:
+            return {"content": "---\nname: demo\n---\nbody\n"}
+
+    def _fake_httpx_get(url: str, *args: Any, **kwargs: Any) -> _FakeResponse:
+        captured["url"] = url
+        captured["headers"] = kwargs.get("headers")
+        return _FakeResponse()
+
+    monkeypatch.setattr("blade_agent.host.skills.registry.httpx.get", _fake_httpx_get)
+
+    content = registry.fetch_remote_content("user123/private", registry_token="token")
+
+    assert content == "---\nname: demo\n---\nbody\n"
+    assert captured["url"].endswith("/api/skills/user123/private")
+    assert captured["headers"]["Authorization"] == "Bearer token"
+
+
 def test_skill_registry_list_remote_scenario_resources(
     tmp_path: Path, monkeypatch,
 ) -> None:

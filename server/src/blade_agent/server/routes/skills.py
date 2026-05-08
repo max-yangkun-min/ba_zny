@@ -61,9 +61,12 @@ def get_global_skill_stats(auth: AuthenticatedUser = Depends(get_current_auth)):
 
 
 @router.get("/{skill_id:path}")
-def get_skill(skill_id: str, user_id: str = Depends(get_current_user_id)):
+def get_skill(
+    skill_id: str,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
     engine = get_engine()
-    skill = engine.get_skill(skill_id)
+    skill = engine.get_skill(skill_id, registry_token=_registry_token(auth))
     if not skill:
         raise HTTPException(404, "Skill not found")
     return skill

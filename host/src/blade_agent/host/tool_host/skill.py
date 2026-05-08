@@ -424,7 +424,16 @@ class SkillToolProvider:
         if self._skill_registry.has(skill_name):
             return self._skill_registry.get(skill_name)
         session_skill_root.mkdir(parents=True, exist_ok=True)
-        return self._skill_registry.resolve_skill(skill_name, session_skill_root)
+        registry_token = (
+            self._registry_token_resolver(context.session_id)
+            if self._registry_token_resolver
+            else None
+        )
+        return self._skill_registry.resolve_skill(
+            skill_name,
+            session_skill_root,
+            registry_token=registry_token,
+        )
 
     def _get_skill_content(
         self,

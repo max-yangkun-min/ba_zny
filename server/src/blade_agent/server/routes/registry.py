@@ -9,13 +9,14 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from blade_agent.host.skills.registry_url import normalized_registry_url, registry_enabled
-from blade_agent.server.deps import get_current_user_id
+from blade_agent.server.auth import AuthenticatedUser
+from blade_agent.server.deps import get_current_auth
 
 router = APIRouter(tags=["registry"])
 
 _TIMEOUT_SECONDS = 10
 
-async def _proxy(target: str) -> Any:
+async def _proxy(target: str, *, registry_token: str | None = None) -> Any:
     registry_url = normalized_registry_url()
     if not registry_enabled(registry_url):
         raise HTTPException(503, "skill registry disabled")
@@ -25,7 +26,12 @@ async def _proxy(target: str) -> Any:
 
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
-            resp = await client.get(upstream_url)
+            headers = (
+                {"Authorization": f"Bearer {registry_token}"}
+                if registry_token
+                else None
+            )
+            resp = await client.get(upstream_url, headers=headers)
             try:
                 resp.raise_for_status()
             except httpx.HTTPStatusError as exc:
@@ -50,7 +56,7 @@ async def list_resources(
     subtype: str | None = Query(None),
     limit: int = Query(200),
     offset: int = Query(0),
-    _user_id: str = Depends(get_current_user_id),
+    auth: AuthenticatedUser = Depends(get_current_auth),
 ):
     params: dict[str, str] = {}
     if type:
@@ -59,32 +65,32 @@ async def list_resources(
         params["subtype"] = subtype
     params["limit"] = str(limit)
     params["offset"] = str(offset)
-    return await _proxy(f"resources?{urlencode(params)}")
+    return await _proxy(f"resources?{urlencode(params)}", registry_token=auth.token)
 
 
 @router.get("/api-registry/resources/{resource_id}")
 @router.get("/api/registry/resources/{resource_id}")
 async def get_resource(
     resource_id: str,
-    _user_id: str = Depends(get_current_user_id),
+    auth: AuthenticatedUser = Depends(get_current_auth),
 ):
-    return await _proxy(f"resources/{resource_id}")
+    return await _proxy(f"resources/{resource_id}", registry_token=auth.token)
 
 
 @router.get("/api-registry/skills/orgs")
 @router.get("/api/registry/skills/orgs")
 async def list_skill_orgs(
-    _user_id: str = Depends(get_current_user_id),
+    auth: AuthenticatedUser = Depends(get_current_auth),
 ):
-    return await _proxy("skills/orgs")
+    return await _proxy("skills/orgs", registry_token=auth.token)
 
 
 @router.get("/api-registry/templates")
 @router.get("/api/registry/templates")
 async def list_templates(
-    _user_id: str = Depends(get_current_user_id),
+    auth: AuthenticatedUser = Depends(get_current_auth),
 ):
-    return await _proxy("templates")
+    return await _proxy("templates", registry_token=auth.token)
 
 
 @router.get("/api-registry/templates/{type_key}/{subtype}")
@@ -93,9 +99,9 @@ async def get_template(
     type_key: str,
     subtype: str,
     driver: str | None = Query(None),
-    _user_id: str = Depends(get_current_user_id),
+    auth: AuthenticatedUser = Depends(get_current_auth),
 ):
     target = f"templates/{type_key}/{subtype}"
     if driver:
         target += f"?driver={driver}"
-    return await _proxy(target)
+    return await _proxy(target, registry_token=auth.token)

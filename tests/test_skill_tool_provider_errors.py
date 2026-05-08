@@ -99,6 +99,45 @@ async def test_get_skill_content_not_found_without_local_skills_prompts_search(
     assert "SearchSkills" in payload["hint"]
 
 
+@pytest.mark.asyncio
+async def test_get_skill_content_passes_registry_token_to_remote_resolve(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    registry_dir = tmp_path / "skills"
+    registry_dir.mkdir(parents=True, exist_ok=True)
+    registry = SkillRegistry(registry_dir, registry_url="https://skills.example")
+    provider = SkillToolProvider(
+        registry,
+        FakeSkillRunner(),
+        registry_token_resolver=lambda session_id: f"token-for-{session_id}",
+    )
+    captured: dict[str, Any] = {}
+
+    def fake_resolve_skill(
+        skill_name: str,
+        dest_dir: Path,
+        *,
+        registry_token: str | None = None,
+    ):
+        captured["skill_name"] = skill_name
+        captured["dest_dir"] = dest_dir
+        captured["registry_token"] = registry_token
+        return None
+
+    monkeypatch.setattr(registry, "resolve_skill", fake_resolve_skill)
+
+    result = await provider.call_tool(
+        "GetSkillContent",
+        {"skill_id": "user123/private"},
+        context=_context(tmp_path),
+    )
+
+    assert result.is_error is True
+    assert captured["skill_name"] == "user123/private"
+    assert captured["registry_token"] == "token-for-s1"
+
+
 @pytest.mark.skill_list_gate
 @pytest.mark.asyncio
 async def test_run_skill_tool_requires_list_skill_tools_first(tmp_path: Path) -> None:
