@@ -154,6 +154,207 @@ async def test_run_skill_tool_injects_session_local_skill_state_dir(tmp_path: Pa
     }
 
 
+@pytest.mark.asyncio
+async def test_skill_tools_fallback_to_compact_skill_name(tmp_path: Path) -> None:
+    sessions_root = tmp_path / "sessions"
+    builtin_root = tmp_path / "builtin"
+    builtin_root.mkdir(parents=True, exist_ok=True)
+
+    manager = SessionManager(sessions_root)
+    session_id = "session-spaced-skill-name"
+    manager.create_session(session_id, "spaced skill name")
+    user_workspace = manager.user_workspace(session_id)
+    skill_root = manager.skill_root(session_id)
+    _write_session_skill(
+        skill_root,
+        "PPT创作",
+        'from langchain_core.tools import tool\n\n'
+        '@tool("make_title")\n'
+        'def make_title(topic: str) -> str:\n'
+        '    """Make a slide title."""\n'
+        '    return f"{topic} 汇报"\n',
+    )
+
+    registry = SkillRegistry(builtin_root, registry_url="")
+    runtime = LocalExecutionRuntime(user_workspace)
+    skill_provider = SkillToolProvider(
+        registry,
+        runtime,
+        session_workspace_resolver=manager.user_workspace,
+        session_skill_root_resolver=manager.skill_root,
+    )
+    ctx = _context(session_id, user_workspace)
+
+    content_result = await skill_provider.call_tool(
+        "GetSkillContent",
+        {"skill_id": "PPT 创作"},
+        context=ctx,
+    )
+    assert content_result.is_error is False
+    content_payload = json.loads(content_result.output)
+    assert content_payload["skill_id"] == "PPT创作"
+
+    list_result = await skill_provider.call_tool(
+        "ListSkillTools",
+        {"skill_id": "PPT 创作"},
+        context=ctx,
+    )
+    assert list_result.is_error is False
+    list_payload = json.loads(list_result.output)
+    assert list_payload["skill_id"] == "PPT创作"
+    assert [tool["name"] for tool in list_payload["tools"]] == ["make_title"]
+
+    run_result = await skill_provider.call_tool(
+        "RunSkillTool",
+        {"skill_id": "PPT 创作", "tool_name": "make_title", "args": {"topic": "年度经营"}},
+        context=ctx,
+    )
+    assert run_result.is_error is False
+    run_payload = json.loads(run_result.output)
+    assert run_payload["skill_id"] == "PPT创作"
+    assert run_payload["result"] == "年度经营 汇报"
+
+
+@pytest.mark.asyncio
+async def test_skill_tools_fallback_to_compact_alias_when_request_has_no_spaces(
+    tmp_path: Path,
+) -> None:
+    sessions_root = tmp_path / "sessions"
+    builtin_root = tmp_path / "builtin"
+    builtin_root.mkdir(parents=True, exist_ok=True)
+
+    manager = SessionManager(sessions_root)
+    session_id = "session-missing-space-skill-name"
+    manager.create_session(session_id, "missing space skill name")
+    user_workspace = manager.user_workspace(session_id)
+    skill_root = manager.skill_root(session_id)
+    _write_session_skill(skill_root, "PPT 创作", "")
+
+    registry = SkillRegistry(builtin_root, registry_url="")
+    runtime = LocalExecutionRuntime(user_workspace)
+    skill_provider = SkillToolProvider(
+        registry,
+        runtime,
+        session_workspace_resolver=manager.user_workspace,
+        session_skill_root_resolver=manager.skill_root,
+    )
+
+    result = await skill_provider.call_tool(
+        "GetSkillContent",
+        {"skill_id": "PPT创作"},
+        context=_context(session_id, user_workspace),
+    )
+
+    assert result.is_error is False
+    payload = json.loads(result.output)
+    assert payload["skill_id"] == "PPT 创作"
+
+
+@pytest.mark.asyncio
+async def test_skill_name_compact_fallback_prefers_session_before_registry_exact(
+    tmp_path: Path,
+) -> None:
+    sessions_root = tmp_path / "sessions"
+    builtin_root = tmp_path / "builtin"
+    builtin_root.mkdir(parents=True, exist_ok=True)
+    _write_session_skill(builtin_root, "PPT创作", "")
+
+    manager = SessionManager(sessions_root)
+    session_id = "session-compact-before-registry"
+    manager.create_session(session_id, "compact before registry")
+    user_workspace = manager.user_workspace(session_id)
+    skill_root = manager.skill_root(session_id)
+    _write_session_skill(skill_root, "PPT 创作", "")
+
+    registry = SkillRegistry(builtin_root, registry_url="")
+    runtime = LocalExecutionRuntime(user_workspace)
+    skill_provider = SkillToolProvider(
+        registry,
+        runtime,
+        session_workspace_resolver=manager.user_workspace,
+        session_skill_root_resolver=manager.skill_root,
+    )
+
+    result = await skill_provider.call_tool(
+        "GetSkillContent",
+        {"skill_id": "PPT创作"},
+        context=_context(session_id, user_workspace),
+    )
+
+    assert result.is_error is False
+    payload = json.loads(result.output)
+    assert payload["skill_id"] == "PPT 创作"
+
+
+@pytest.mark.asyncio
+async def test_skill_name_compact_fallback_supports_default_org_shorthand(
+    tmp_path: Path,
+) -> None:
+    sessions_root = tmp_path / "sessions"
+    builtin_root = tmp_path / "builtin"
+    builtin_root.mkdir(parents=True, exist_ok=True)
+    _write_session_skill(builtin_root, "default/PPT创作", "")
+
+    manager = SessionManager(sessions_root)
+    session_id = "session-default-org-shorthand"
+    manager.create_session(session_id, "default org shorthand")
+    user_workspace = manager.user_workspace(session_id)
+
+    registry = SkillRegistry(builtin_root, registry_url="")
+    runtime = LocalExecutionRuntime(user_workspace)
+    skill_provider = SkillToolProvider(
+        registry,
+        runtime,
+        session_workspace_resolver=manager.user_workspace,
+        session_skill_root_resolver=manager.skill_root,
+    )
+
+    result = await skill_provider.call_tool(
+        "GetSkillContent",
+        {"skill_id": "PPT 创作"},
+        context=_context(session_id, user_workspace),
+    )
+
+    assert result.is_error is False
+    payload = json.loads(result.output)
+    assert payload["skill_id"] == "default/PPT创作"
+
+
+@pytest.mark.asyncio
+async def test_skill_name_compact_fallback_rejects_ambiguous_matches(tmp_path: Path) -> None:
+    sessions_root = tmp_path / "sessions"
+    builtin_root = tmp_path / "builtin"
+    builtin_root.mkdir(parents=True, exist_ok=True)
+
+    manager = SessionManager(sessions_root)
+    session_id = "session-ambiguous-spaced-skill-name"
+    manager.create_session(session_id, "ambiguous spaced skill name")
+    user_workspace = manager.user_workspace(session_id)
+    skill_root = manager.skill_root(session_id)
+    _write_session_skill(skill_root, "PPT创作", "")
+    _write_session_skill(skill_root, "PPT 创作", "")
+
+    registry = SkillRegistry(builtin_root, registry_url="")
+    runtime = LocalExecutionRuntime(user_workspace)
+    skill_provider = SkillToolProvider(
+        registry,
+        runtime,
+        session_workspace_resolver=manager.user_workspace,
+        session_skill_root_resolver=manager.skill_root,
+    )
+
+    result = await skill_provider.call_tool(
+        "GetSkillContent",
+        {"skill_id": "PPT  创作"},
+        context=_context(session_id, user_workspace),
+    )
+
+    assert result.is_error is True
+    payload = json.loads(result.output)
+    assert payload["matching_skill_ids"] == ["PPT 创作", "PPT创作"]
+    assert "完整 skill_id" in payload["hint"]
+
+
 def test_resolve_skill_source_paths_uses_default_when_no_explicit_source(tmp_path: Path) -> None:
     repo_root = tmp_path / "repo"
     default_skills = repo_root / "agent_env" / "skills"

@@ -44,6 +44,7 @@ _LLM_FUNCTION_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 # 探测性工具（SearchSkills / ListSkillTools）不在此集合——绑定过早会导致 session
 # 被锁定到 LLM 尚未选定的 skill 上。
 _SKILL_TRIGGER_TOOL_NAMES = frozenset({"GetSkillContent", "RunSkillTool"})
+_SKILL_NAME_WHITESPACE_RE = re.compile(r"\s+")
 
 
 def _json_error(message: str) -> ToolResult:
@@ -55,6 +56,17 @@ def _is_validation_error(parsed_output: Any) -> bool:
         return False
     error_text = str(parsed_output.get("error", ""))
     return "validation error" in error_text.lower() or "Field required" in error_text
+
+
+def _compact_skill_name(value: str) -> str:
+    return _SKILL_NAME_WHITESPACE_RE.sub("", value)
+
+
+class AmbiguousSkillNameError(Exception):
+    def __init__(self, requested_name: str, skill_ids: list[str]) -> None:
+        self.requested_name = requested_name
+        self.skill_ids = skill_ids
+        super().__init__(requested_name)
 
 
 def _one_sentence_description(value: str) -> str:
@@ -286,11 +298,14 @@ class SkillToolProvider:
             skill_id = str(arguments.get("skill_id") or arguments.get("skill_name") or "").strip()
             if not skill_id:
                 return _json_error("skill_id 参数必填")
-            meta, content, downloaded = self._get_skill_content(
-                skill_id,
-                session_skill_root,
-                context,
-            )
+            try:
+                meta, content, downloaded = self._get_skill_content(
+                    skill_id,
+                    session_skill_root,
+                    context,
+                )
+            except AmbiguousSkillNameError as exc:
+                return self._skill_ambiguous_error(exc)
             if meta is None or content is None:
                 return self._skill_not_found_error(skill_id, session_skill_root, context)
             # ship-attack v2：skill_id 校验 + registry resolve 都通过后，才算
@@ -334,7 +349,10 @@ class SkillToolProvider:
             skill_id = str(arguments.get("skill_id", "")).strip()
             if not skill_id:
                 return _json_error("skill_id 参数必填")
-            meta = self._resolve_skill(skill_id, session_skill_root, context)
+            try:
+                meta = self._resolve_skill(skill_id, session_skill_root, context)
+            except AmbiguousSkillNameError as exc:
+                return self._skill_ambiguous_error(exc)
             if meta is None:
                 return self._skill_not_found_error(skill_id, session_skill_root, context)
             skill_dir = Path(meta.md_path).parent
@@ -379,7 +397,10 @@ class SkillToolProvider:
                 if raw_tool_names:
                     tool_names = [str(item).strip() for item in raw_tool_names]
 
-            meta = self._resolve_skill(skill_id, session_skill_root, context)
+            try:
+                meta = self._resolve_skill(skill_id, session_skill_root, context)
+            except AmbiguousSkillNameError as exc:
+                return self._skill_ambiguous_error(exc)
             if meta is None:
                 return self._skill_not_found_error(skill_id, session_skill_root, context)
             skill_dir = Path(meta.md_path).parent
@@ -459,7 +480,10 @@ class SkillToolProvider:
                 return _json_error("tool_name 参数必填")
             if not isinstance(tool_args, dict):
                 return _json_error("args 必须是对象")
-            meta = self._resolve_skill(skill_id, session_skill_root, context)
+            try:
+                meta = self._resolve_skill(skill_id, session_skill_root, context)
+            except AmbiguousSkillNameError as exc:
+                return self._skill_ambiguous_error(exc)
             if meta is None:
                 return self._skill_not_found_error(skill_id, session_skill_root, context)
             resolved_skill_id = meta.skill_id or skill_id
@@ -533,13 +557,11 @@ class SkillToolProvider:
         session_skill_root: Path,
         context: ToolCallContext,
     ) -> SkillMeta | None:
-        session_skill = self._find_session_skill(skill_name, session_skill_root)
-        if session_skill is not None:
-            return session_skill
+        local_skill = self._resolve_local_skill(skill_name, session_skill_root, context)
+        if local_skill is not None:
+            return local_skill
         if self._session_only(context):
             return None
-        if self._skill_registry.has(skill_name):
-            return self._skill_registry.get(skill_name)
         session_skill_root.mkdir(parents=True, exist_ok=True)
         registry_token = (
             self._registry_token_resolver(context.session_id)
@@ -558,14 +580,11 @@ class SkillToolProvider:
         session_skill_root: Path,
         context: ToolCallContext,
     ) -> tuple[SkillMeta | None, str | None, bool]:
-        session_skill = self._find_session_skill(skill_name, session_skill_root)
-        if session_skill is not None:
-            return session_skill, Path(session_skill.md_path).read_text(encoding="utf-8"), False
+        local_skill = self._resolve_local_skill(skill_name, session_skill_root, context)
+        if local_skill is not None:
+            return local_skill, Path(local_skill.md_path).read_text(encoding="utf-8"), False
         if self._session_only(context):
             return None, None, False
-        if self._skill_registry.has(skill_name):
-            meta = self._skill_registry.get(skill_name)
-            return meta, self._skill_registry.get_content(skill_name), False
         meta = self._resolve_skill(skill_name, session_skill_root, context)
         if meta is None:
             return None, None, False
@@ -614,11 +633,69 @@ class SkillToolProvider:
             # Commit hit_count only once, for the final chosen result
             coordinator.commit_hit_count(result)
 
-    def _find_session_skill(self, skill_name: str, session_skill_root: Path) -> SkillMeta | None:
+    def _resolve_local_skill(
+        self,
+        skill_name: str,
+        session_skill_root: Path,
+        context: ToolCallContext,
+    ) -> SkillMeta | None:
         for meta in self._skill_registry.get_session_skills(session_skill_root):
             if skill_name in meta.aliases():
                 return meta
+        compact_name = _compact_skill_name(skill_name)
+        session_matches = self._compact_skill_matches(
+            self._skill_registry.get_session_skills(session_skill_root),
+            compact_name,
+        )
+        if len(session_matches) == 1:
+            return session_matches[0]
+        if len(session_matches) > 1:
+            raise AmbiguousSkillNameError(
+                skill_name, [meta.skill_id for meta in session_matches if meta.skill_id],
+            )
+        if self._session_only(context):
+            return None
+        if self._skill_registry.has(skill_name):
+            return self._skill_registry.get(skill_name)
+        registry_matches = self._compact_skill_matches(
+            self._skill_registry.all_unique(),
+            compact_name,
+        )
+        if len(registry_matches) == 1:
+            return registry_matches[0]
+        if len(registry_matches) > 1:
+            raise AmbiguousSkillNameError(
+                skill_name, [meta.skill_id for meta in registry_matches if meta.skill_id],
+            )
         return None
+
+    @staticmethod
+    def _compact_skill_matches(
+        metas: list[SkillMeta],
+        compact_name: str,
+    ) -> list[SkillMeta]:
+        matches: list[SkillMeta] = []
+        seen: set[int] = set()
+        for meta in metas:
+            if id(meta) in seen:
+                continue
+            if not any(
+                _compact_skill_name(alias) == compact_name
+                for alias in SkillToolProvider._skill_alias_candidates(meta)
+            ):
+                continue
+            seen.add(id(meta))
+            matches.append(meta)
+        return matches
+
+    @staticmethod
+    def _skill_alias_candidates(meta: SkillMeta) -> list[str]:
+        aliases: list[str] = []
+        for alias in meta.aliases():
+            aliases.append(alias)
+            if alias.startswith("default/"):
+                aliases.append(alias.split("/", 1)[1])
+        return aliases
 
     def _skill_not_found_error(
         self,
@@ -643,6 +720,14 @@ class SkillToolProvider:
                 "如果需要其它技能，请先调用 SearchSkills 搜索，"
                 "再使用返回的 skill_id 调用 GetSkillContent。"
             )
+        return ToolResult(output=json.dumps(payload, ensure_ascii=False), is_error=True)
+
+    def _skill_ambiguous_error(self, exc: AmbiguousSkillNameError) -> ToolResult:
+        payload = {
+            "error": f"Skill '{exc.requested_name}' matches multiple local skills",
+            "matching_skill_ids": sorted(exc.skill_ids),
+            "hint": "技能名称去掉空白后命中多个本地技能，请改用 matching_skill_ids 中的完整 skill_id。",
+        }
         return ToolResult(output=json.dumps(payload, ensure_ascii=False), is_error=True)
 
     def _available_local_skill_ids(

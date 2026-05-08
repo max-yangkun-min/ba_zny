@@ -245,6 +245,36 @@ async def test_load_skill_tools_does_not_require_list_skill_tools_first(tmp_path
 
 
 @pytest.mark.asyncio
+async def test_load_skill_tools_rejects_ambiguous_compact_skill_name(tmp_path: Path) -> None:
+    skills_dir = tmp_path / "skills"
+    session_dir = tmp_path / ".agent" / "skills"
+    _write_skill(session_dir, "PPT创作", "PPT创作")
+    _write_skill(session_dir, "PPT 创作", "PPT 创作")
+    registry = SkillRegistry(skills_dir, registry_url="")
+    provider = SkillToolProvider(registry, FakeSkillRunner())
+    loop_registry = MutableLoopToolRegistry(ToolRegistry())
+    ctx = ToolCallContext(
+        session_id="s1",
+        loop_name="root",
+        cwd=str(tmp_path),
+        event_handler=None,
+        mode="executing",
+        tool_registry=loop_registry,
+    )
+
+    result = await provider.call_tool(
+        "LoadSkillTools",
+        {"skill_id": "PPT  创作"},
+        context=ctx,
+    )
+
+    assert result.is_error is True
+    payload = json.loads(result.output)
+    assert payload["matching_skill_ids"] == ["PPT 创作", "PPT创作"]
+    assert "完整 skill_id" in payload["hint"]
+
+
+@pytest.mark.asyncio
 async def test_load_skill_tools_rejects_unknown_tool_name(tmp_path: Path) -> None:
     skills_dir = tmp_path / "skills"
     _write_skill(skills_dir, "demo", "demo")
