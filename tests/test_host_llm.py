@@ -309,6 +309,24 @@ def test_prepare_messages_user_message_mode_keeps_tool_results_contiguous() -> N
     ]
 
 
+def test_prepare_messages_strips_internal_tool_metadata() -> None:
+    compat = OpenAICompat()
+    messages = [
+        {
+            "role": "tool",
+            "tool_call_id": "call-1",
+            "name": "skill_dynamic:demo:demo_tool",
+            "content": "ok",
+            "_skill_origin": {"skill_id": "demo", "tool_name": "demo_tool"},
+            "_duration_ms": 12,
+        }
+    ]
+
+    prepared = _prepare_messages_for_request(messages, compat)
+
+    assert prepared == [{"role": "tool", "tool_call_id": "call-1", "content": "ok"}]
+
+
 @pytest.mark.asyncio
 async def test_complete_uses_per_request_config_without_cross_session_leak(
     monkeypatch: pytest.MonkeyPatch,

@@ -382,8 +382,9 @@ class AutotuneEventHandler(EventHandler):
         label = self._loop_name_to_label(loop_name)
         function_name = self._stringify(payload.get("function", {}).get("name"))
         content = self._stringify(payload.get("content"))
-        self._collect_coverage(function_name, content)
-        if function_name == "RunSkillTool":
+        skill_origin = payload.get("skill_origin")
+        self._collect_coverage(function_name, content, skill_origin)
+        if function_name == "RunSkillTool" or isinstance(skill_origin, dict):
             stats = self._loop_stats.setdefault(loop_name, _LoopStats())
             stats.run_skill_tools += 1
         self._write_block(label, "📤 result: ", self._truncate_tool_result(content))
@@ -404,15 +405,23 @@ class AutotuneEventHandler(EventHandler):
                     self._loop_name_to_label(loop_name), "📝 content: ", content
                 )
 
-    def _collect_coverage(self, function_name: str, content: str) -> None:
+    def _collect_coverage(
+        self,
+        function_name: str,
+        content: str,
+        skill_origin: Any = None,
+    ) -> None:
         if not content:
             return
         data = self._parse_json(content)
-        if function_name == "RunSkillTool":
-            if isinstance(data, dict) and (
-                "error" in data
-                or (isinstance(data.get("result"), dict) and "error" in data["result"])
-            ):
+        if isinstance(skill_origin, dict):
+            if self._is_failed_skill_tool_payload(data):
+                return
+            tool_name = self._stringify(skill_origin.get("tool_name")) or function_name
+            if tool_name:
+                self._called_tools.add(tool_name)
+        elif function_name == "RunSkillTool":
+            if self._is_failed_skill_tool_payload(data):
                 return  # Exclude failed calls
             tool_name = self._stringify(data.get("tool_name") if isinstance(data, dict) else None)
             if tool_name:
@@ -496,17 +505,18 @@ class AutotuneEventHandler(EventHandler):
                 function_name, arguments = call_map.get(tool_call_id, ("", {}))
                 content = self._read_tool_content(history_dir, message.get("content"))
                 data = self._parse_json(content)
+                skill_origin = message.get("_skill_origin")
 
-                if function_name == "RunSkillTool":
+                if isinstance(skill_origin, dict):
+                    if self._is_failed_skill_tool_payload(data):
+                        continue
+                    tool_name = self._stringify(skill_origin.get("tool_name")) or function_name
+                    if tool_name:
+                        called_tools.add(tool_name)
+                        file_called_tools.add(tool_name)
+                elif function_name == "RunSkillTool":
                     # Exclude failed calls from coverage
-                    is_error = isinstance(data, dict) and (
-                        "error" in data
-                        or (
-                            isinstance(data.get("result"), dict)
-                            and "error" in data["result"]
-                        )
-                    )
-                    if is_error:
+                    if self._is_failed_skill_tool_payload(data):
                         continue
                     tool_name = self._stringify(arguments.get("tool_name"))
                     if not tool_name and isinstance(data, dict):
@@ -548,6 +558,16 @@ class AutotuneEventHandler(EventHandler):
             "available_tools": available_tools,
             "subagent_stats": subagent_stats,
         }
+
+    @staticmethod
+    def _is_failed_skill_tool_payload(data: Any) -> bool:
+        return isinstance(data, dict) and (
+            "error" in data
+            or (
+                isinstance(data.get("result"), dict)
+                and "error" in data["result"]
+            )
+        )
 
     def _read_tool_content(self, history_dir: Path, content: Any) -> str:
         text = self._stringify(content)

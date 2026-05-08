@@ -217,17 +217,15 @@ def _archive_payload(
     include_all_large_tools: bool = False,
 ) -> str | None:
     """
-    仅归档 RunSkillTool 的大型结果（> 10KB）。RunSkillTool 返回的是 skill 工具链的业务执行
-    结果（高价值、无法再次复现），值得持久化。其他工具（Read / Bash / GetSkillContent 等）
-    要么可重试（再读一次文件），要么是静态内容（skill 定义），不归档。
+    仅归档 skill 工具链的大型结果（> 10KB）。legacy `RunSkillTool` 与
+    动态注入的 first-class skill tools 都属于高价值、无法再次复现的结果，
+    值得持久化；其他工具（Read / Bash / GetSkillContent 等）要么可重试，
+    要么是静态内容，不归档。
     """
     if message.get("role") != "tool":
         return None
-    if tool_name_by_call_id is not None:
-        call_id = message.get("tool_call_id")
-        outer = tool_name_by_call_id.get(call_id) if isinstance(call_id, str) else None
-        if outer != "RunSkillTool" and not include_all_large_tools:
-            return None
+    if not include_all_large_tools and not _is_skill_tool_message(message, tool_name_by_call_id):
+        return None
     payload = json.dumps(message.get("content"), ensure_ascii=False)
     if len(payload.encode("utf-8")) <= ARCHIVE_THRESHOLD_BYTES:
         return None
@@ -314,6 +312,11 @@ def _resolve_archived_tool_name(
     - RunSkillTool：content 是 JSON，尝试提取内部 tool_name 字段（业务工具名）
     """
     call_id = message.get("tool_call_id")
+    skill_origin = _message_skill_origin(message)
+    if skill_origin is not None:
+        tool_name = skill_origin.get("tool_name")
+        if isinstance(tool_name, str) and tool_name:
+            return tool_name
     outer = tool_name_by_call_id.get(call_id) if isinstance(call_id, str) else None
     if outer is None:
         fallback = message.get("name")
@@ -342,6 +345,24 @@ def _extract_inner_tool_name(content: Any) -> str | None:
             name = parsed.get("tool_name")
             return name if isinstance(name, str) and name else None
     return None
+
+
+def _message_skill_origin(message: dict[str, Any]) -> dict[str, Any] | None:
+    origin = message.get("_skill_origin")
+    return dict(origin) if isinstance(origin, dict) else None
+
+
+def _is_skill_tool_message(
+    message: dict[str, Any],
+    tool_name_by_call_id: dict[str, str] | None = None,
+) -> bool:
+    if _message_skill_origin(message) is not None:
+        return True
+    if tool_name_by_call_id is None:
+        return False
+    call_id = message.get("tool_call_id")
+    outer = tool_name_by_call_id.get(call_id) if isinstance(call_id, str) else None
+    return outer == "RunSkillTool"
 
 
 def _resolve_archived_call_id(message: dict[str, Any]) -> str:

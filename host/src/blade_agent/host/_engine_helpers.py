@@ -488,7 +488,7 @@ async def spawn_fork_agent(
             llm_config=llm_config,
             system_prompt=system_prompt,
             history=[*llm_history, {"role": "user", "content": user_prompt}],
-            tool_specs=request.tool_registry.to_llm_schema(),
+            get_tool_specs=request.tool_registry.to_llm_schema,
             call_tool=request.tool_registry.call_tool,
             resolve_tool_name=request.tool_registry.resolve_from_llm,
             context=ToolCallContext(
@@ -527,6 +527,14 @@ async def spawn_fork_agent(
                 history_store = session_manager.history_store(session_id)
                 history_store.append(child_pause_entry)
             if child_pause_tool_call_id and on_child_pause is not None:
+                dynamic_entries: tuple[Any, ...] = ()
+                dynamic_snapshot = getattr(
+                    request.tool_registry,
+                    "dynamic_tool_entries",
+                    None,
+                )
+                if callable(dynamic_snapshot):
+                    dynamic_entries = tuple(dynamic_snapshot())
                 on_child_pause(
                     ChildPauseState(
                         session_id=session_id,
@@ -551,6 +559,7 @@ async def spawn_fork_agent(
                         parent_llm_history_snapshot=[dict(message) for message in llm_history],
                         pause_tool=child_pause_tool,
                         runtime_tool_names=frozenset(request.tool_registry.list_runtime_names()),
+                        dynamic_tool_entries=dynamic_entries,
                         include_providers=request.include_providers,
                         exclude_tools=request.exclude_tools,
                     )

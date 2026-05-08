@@ -380,10 +380,11 @@ async def agent_loop(
     llm_config: LLMRequestConfig | None,
     system_prompt: str,
     history: list[dict[str, Any]],
-    tool_specs: list[dict[str, Any]],
     call_tool: Callable[..., Any],
     resolve_tool_name: Callable[[str], str | None],
     context: ToolCallContext,
+    tool_specs: list[dict[str, Any]] | None = None,
+    get_tool_specs: Callable[[], list[dict[str, Any]]] | None = None,
     pause_on_tools: set[str] | None = None,
     max_turns: int = 100,
     tool_approval: ToolApproval | None = None,
@@ -499,10 +500,15 @@ async def agent_loop(
                     conversation = copy_messages(llm_request_hook_output.messages)
                     hook_ctx.history = conversation
             prepared_history = llm.prepare_history(conversation, config=llm_config)
+            current_tool_specs = (
+                get_tool_specs()
+                if get_tool_specs is not None
+                else tool_specs or []
+            )
             try:
                 raw_response = await llm.complete(
                     prepared_history,
-                    tools=tool_specs or None,
+                    tools=current_tool_specs or None,
                     config=llm_config,
                     on_delta=_on_delta,
                     on_reasoning_delta=_on_reasoning_delta,
@@ -737,11 +743,19 @@ async def agent_loop(
                     ]
                 else:
                     tool_content = tool_result.output
+                skill_origin = None
+                if tool_result.metadata:
+                    raw_skill_origin = tool_result.metadata.get("skill_origin")
+                    if isinstance(raw_skill_origin, dict):
+                        skill_origin = dict(raw_skill_origin)
                 tool_message: dict[str, Any] = {
                     "role": "tool",
                     "tool_call_id": tool_call_id,
+                    "name": resolved_tool_name or llm_tool_name,
                     "content": tool_content,
                 }
+                if skill_origin is not None:
+                    tool_message["_skill_origin"] = skill_origin
                 if tool_duration_ms is not None:
                     tool_message["_duration_ms"] = round(tool_duration_ms)
                 _append_entry(conversation, tool_message, on_entry)
@@ -765,6 +779,7 @@ async def agent_loop(
                     content=tool_content,
                     is_error=tool_result.is_error,
                     duration_ms=tool_duration_ms,
+                    skill_origin=skill_origin,
                 )
                 if tool_result.metadata and tool_result.metadata.get("workspace_changed") is True:
                     emit(

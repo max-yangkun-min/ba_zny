@@ -19,6 +19,7 @@ from ._engine_helpers import (
 from .fork_pause import ChildPauseState, build_child_pause_entry
 from .orchestrator import ChatRequest, ChatResult
 from .sessions import SessionStatus
+from .tool_host import MutableLoopToolRegistry
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,7 +215,7 @@ class ForkResumeMixin:
                 llm_config=child_llm_config,
                 system_prompt=pause_state.system_prompt,
                 history=child_history,
-                tool_specs=child_tool_registry.to_llm_schema(),
+                get_tool_specs=child_tool_registry.to_llm_schema,
                 call_tool=child_tool_registry.call_tool,
                 resolve_tool_name=child_tool_registry.resolve_from_llm,
                 context=ToolCallContext(
@@ -252,11 +253,25 @@ class ForkResumeMixin:
             new_tool_call_id = str(new_pause_tool.get("tool_call_id") or "")
             self._pop_fork_pause_state(pause_state.child_pause_tool_call_id)
             if new_tool_call_id:
+                dynamic_snapshot = getattr(
+                    child_tool_registry,
+                    "dynamic_tool_entries",
+                    None,
+                )
+                dynamic_entries = (
+                    tuple(dynamic_snapshot())
+                    if callable(dynamic_snapshot)
+                    else ()
+                )
                 self._set_fork_pause_state(
                     replace(
                         pause_state,
                         child_pause_tool_call_id=new_tool_call_id,
                         pause_tool=dict(child_result.pause_tool),
+                        runtime_tool_names=frozenset(
+                            child_tool_registry.list_runtime_names()
+                        ),
+                        dynamic_tool_entries=dynamic_entries,
                         max_turns_remaining=max(
                             pause_state.max_turns_remaining - child_result.turns_used,
                             0,
@@ -485,16 +500,30 @@ class ForkResumeMixin:
 
     def _child_tool_registry_from_pause_state(self, pause_state: ChildPauseState) -> Any:
         if pause_state.runtime_tool_names:
-            return self._tool_registry.subset(
-                include_tools=set(pause_state.runtime_tool_names),
+            registry = MutableLoopToolRegistry(
+                self._tool_registry.subset(
+                    include_tools={
+                        name for name in pause_state.runtime_tool_names
+                        if not name.startswith("skill_dynamic:")
+                    },
+                )
             )
-        return self._tool_registry.subset(
-            include_providers=(
-                set(pause_state.include_providers)
-                if pause_state.include_providers is not None
-                else None
-            ),
-            exclude_tools=set(pause_state.exclude_tools) or None,
+            dynamic_entries = [
+                entry for entry in pause_state.dynamic_tool_entries
+                if getattr(entry, "runtime_name", "") in pause_state.runtime_tool_names
+            ]
+            if dynamic_entries:
+                registry.load_dynamic_tools(dynamic_entries)
+            return registry
+        return MutableLoopToolRegistry(
+            self._tool_registry.subset(
+                include_providers=(
+                    set(pause_state.include_providers)
+                    if pause_state.include_providers is not None
+                    else None
+                ),
+                exclude_tools=set(pause_state.exclude_tools) or None,
+            )
         )
 
     def _session_history_entries(self, session_id: str) -> list[dict[str, Any]]:

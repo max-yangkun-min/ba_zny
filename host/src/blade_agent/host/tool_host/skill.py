@@ -5,12 +5,13 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import shlex
 import shutil
 import uuid
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from blade_agent.core.events import emit
 from blade_agent.core.protocols.execution import SkillRunner
@@ -21,6 +22,7 @@ from ..memory import MemoryInjectionCoordinator, MemoryStore
 from ..skills import SkillMeta, SkillRegistry, canonical_to_disk
 from .file_ops import scrub_host_path
 from .langchain import LangChainToolAdapter
+from .registry import DynamicToolEntry, SupportsDynamicToolLoading, ToolConflictError
 
 if TYPE_CHECKING:
     from ..execution.local import LocalExecutionRuntime
@@ -29,6 +31,14 @@ logger = logging.getLogger(__name__)
 
 RuntimeResolver = Callable[[str], "LocalExecutionRuntime | None"]
 PathResolver = Callable[[str], Path]
+_DESCRIPTION_SECTION_RE = re.compile(
+    r"^\s*(args|arguments|parameters|returns|raises|examples?)\s*:?\s*$",
+    re.IGNORECASE,
+)
+_FIRST_SENTENCE_RE = re.compile(
+    r"^(.+?[。！？!?])(?:\s|$)|^(.+?\.)(?:\s|$)"
+)
+_LLM_FUNCTION_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 # ship-attack v2：哪些工具调用算"真正触发 skill"（触发 on_first_skill_use 回调）。
 # 探测性工具（SearchSkills / ListSkillTools）不在此集合——绑定过早会导致 session
@@ -45,6 +55,72 @@ def _is_validation_error(parsed_output: Any) -> bool:
         return False
     error_text = str(parsed_output.get("error", ""))
     return "validation error" in error_text.lower() or "Field required" in error_text
+
+
+def _one_sentence_description(value: str) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+
+    lines: list[str] = []
+    for raw_line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        line = raw_line.strip()
+        if not line:
+            if lines:
+                break
+            continue
+        if _DESCRIPTION_SECTION_RE.match(line):
+            break
+        lines.append(line)
+
+    compact = " ".join(" ".join(lines or [text]).split())
+    match = _FIRST_SENTENCE_RE.match(compact)
+    summary = next((group for group in match.groups() if group), compact) if match else compact
+    return summary[:200].rstrip()
+
+
+def _is_valid_llm_function_name(value: str) -> bool:
+    return bool(_LLM_FUNCTION_NAME_RE.fullmatch(str(value or "")))
+
+
+class _LoadedSkillToolProvider:
+    def __init__(
+        self,
+        owner: "SkillToolProvider",
+        *,
+        meta: SkillMeta,
+        skill_dir: Path,
+        specs: list[ToolSpec],
+    ) -> None:
+        self._owner = owner
+        self._meta = meta
+        self._skill_dir = skill_dir
+        self._specs = {spec.name: spec for spec in specs}
+        self.name = f"skill_dynamic:{meta.skill_id}"
+
+    def list_tools(self) -> list[ToolSpec]:
+        return list(self._specs.values())
+
+    async def call_tool(
+        self,
+        tool_name: str,
+        arguments: dict[str, Any],
+        *,
+        context: ToolCallContext,
+    ) -> ToolResult:
+        if tool_name not in self._specs:
+            return _json_error(f"未知技能工具: {tool_name}")
+        if not isinstance(arguments, dict):
+            return _json_error("工具参数必须是对象")
+        return await self._owner._invoke_skill_tool(
+            meta=self._meta,
+            skill_dir=self._skill_dir,
+            requested_skill_id=self._meta.skill_id,
+            tool_local_name=tool_name,
+            tool_args=arguments,
+            context=context,
+            invocation_mode="dynamic_tool",
+        )
 
 
 class SkillToolProvider:
@@ -115,11 +191,31 @@ class SkillToolProvider:
             ToolSpec(
                 name="ListSkillTools",
                 display_name="列出技能工具",
-                description="列出技能中的 LangChain 工具及参数 Schema。",
+                description="列出技能中的 LangChain 工具摘要。",
                 parameters={
                     "type": "object",
                     "properties": {
                         "skill_id": {"type": "string", "description": "技能 ID"},
+                    },
+                    "required": ["skill_id"],
+                },
+            ),
+            ToolSpec(
+                name="LoadSkillTools",
+                display_name="加载技能工具",
+                description=(
+                    "将指定 skill 中的工具动态加载为可直接调用的 function，"
+                    "加载后无需再通过 RunSkillTool 包装，可在下一轮直接调用。"
+                ),
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "skill_id": {"type": "string"},
+                        "tool_names": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "要加载的工具名列表；不传或传空则加载该 skill 的全部工具",
+                        },
                     },
                     "required": ["skill_id"],
                 },
@@ -218,9 +314,9 @@ class SkillToolProvider:
             if (skill_dir / "tools.py").exists():
                 payload["has_tools"] = True
                 payload["tools_hint"] = (
-                    f"本技能包含工具，使用前必须先调用 "
+                    f"本技能包含工具，推荐先调用 "
                     f"ListSkillTools(skill_id=\"{meta.skill_id}\") "
-                    f"获取工具列表与参数 Schema，再用 RunSkillTool 调用。"
+                    "查看工具摘要，再用 LoadSkillTools 把需要的工具加载到当前 loop。"
                 )
             else:
                 payload["has_tools"] = False
@@ -242,28 +338,17 @@ class SkillToolProvider:
             if meta is None:
                 return self._skill_not_found_error(skill_id, session_skill_root, context)
             skill_dir = Path(meta.md_path).parent
-
-            rt = self._resolve_runtime(context.session_id)
-            if rt is not None and rt.sandbox.supports_deps_install():
-                try:
-                    tools = await self._list_tools_via_sandbox(meta, skill_dir, rt)
-                except Exception as exc:
-                    logger.warning("ListSkillTools 沙盒读取失败: skill=%s, error=%s", skill_id, exc)
-                    return _json_error(
-                        f"技能工具读取失败: "
-                        f"{self._scrub_sandbox_error(str(exc), session_workspace, rt)}"
-                    )
-            else:
-                adapter = self._adapter_for(skill_dir)
-                tools = adapter.list_tools()
+            tools = await self._list_skill_tools(
+                meta=meta,
+                skill_dir=skill_dir,
+                session_id=context.session_id,
+                session_workspace=session_workspace,
+            )
+            if isinstance(tools, ToolResult):
+                return tools
             resolved_skill_id = meta.skill_id or skill_id
             tool_payloads = [
-                {
-                    "name": item.name,
-                    "display_name": item.display_name,
-                    "description": item.description,
-                    "args_schema": item.parameters,
-                }
+                self._tool_summary_payload(item)
                 for item in tools
             ]
             payload = {
@@ -271,12 +356,97 @@ class SkillToolProvider:
                 "tools": tool_payloads,
             }
             if tools:
-                payload["instruction"] = (
-                    f"本技能共有 {len(tools)} 个工具，请按需逐个调用。"
-                    "调用 RunSkillTool 时使用 skill_id、tool_name、display_name 和 args；"
-                    "内部工具参数放在 args 对象中。"
-                )
+                payload["hint"] = "请调用 LoadSkillTools 将需要的工具加载后直接调用"
             self._mark_tools_listed(context, meta.skill_id or skill_id)
+            return ToolResult(output=json.dumps(payload, ensure_ascii=False))
+
+        if local_name == "LoadSkillTools":
+            skill_id = str(arguments.get("skill_id", "")).strip()
+            if not skill_id:
+                return _json_error("skill_id 参数必填")
+            registry = context.tool_registry
+            if not isinstance(registry, SupportsDynamicToolLoading):
+                return _json_error("当前 loop 不支持动态加载技能工具")
+
+            raw_tool_names = arguments.get("tool_names")
+            tool_names: list[str] | None = None
+            if raw_tool_names is not None:
+                if not isinstance(raw_tool_names, list) or any(
+                    not isinstance(item, str) or not item.strip()
+                    for item in raw_tool_names
+                ):
+                    return _json_error("tool_names 必须是非空字符串数组")
+                if raw_tool_names:
+                    tool_names = [str(item).strip() for item in raw_tool_names]
+
+            meta = self._resolve_skill(skill_id, session_skill_root, context)
+            if meta is None:
+                return self._skill_not_found_error(skill_id, session_skill_root, context)
+            skill_dir = Path(meta.md_path).parent
+            tools = await self._list_skill_tools(
+                meta=meta,
+                skill_dir=skill_dir,
+                session_id=context.session_id,
+                session_workspace=session_workspace,
+            )
+            if isinstance(tools, ToolResult):
+                return tools
+            if not tools:
+                return _json_error(f"技能 '{meta.skill_id or skill_id}' 不包含可加载工具")
+
+            tools_by_name = {item.name: item for item in tools}
+            selected_tools = tools
+            if tool_names is not None:
+                missing = [name for name in tool_names if name not in tools_by_name]
+                if missing:
+                    return _json_error(f"技能工具不存在: {', '.join(missing)}")
+                selected_tools = [tools_by_name[name] for name in tool_names]
+            invalid_tool_names = [
+                item.name for item in selected_tools
+                if not _is_valid_llm_function_name(item.name)
+            ]
+            if invalid_tool_names:
+                return _json_error(
+                    "技能工具名称不能作为 function 调用: "
+                    f"{', '.join(invalid_tool_names)}。"
+                    "工具名只能包含英文字母、数字、下划线或连字符，且长度不超过 64。"
+                )
+
+            dynamic_provider = _LoadedSkillToolProvider(
+                self,
+                meta=meta,
+                skill_dir=skill_dir,
+                specs=selected_tools,
+            )
+            try:
+                registry.load_dynamic_tools(
+                    [
+                        DynamicToolEntry(
+                            runtime_name=self._dynamic_runtime_name(meta.skill_id or skill_id, item.name),
+                            llm_name=item.name,
+                            spec=item,
+                            provider=dynamic_provider,
+                            local_name=item.name,
+                            origin={
+                                "skill_id": meta.skill_id or skill_id,
+                                "tool_name": item.name,
+                                "invocation_mode": "dynamic_tool",
+                            },
+                        )
+                        for item in selected_tools
+                    ]
+                )
+            except ToolConflictError as exc:
+                return _json_error(f"技能工具加载失败: {exc}")
+
+            payload = {
+                "skill_id": meta.skill_id or skill_id,
+                "loaded_tools": [
+                    self._tool_summary_payload(item)
+                    for item in selected_tools
+                ],
+                "instruction": "上述工具已加载到当前 loop，下一轮可直接调用。",
+            }
             return ToolResult(output=json.dumps(payload, ensure_ascii=False))
 
         if local_name == "RunSkillTool":
@@ -296,70 +466,17 @@ class SkillToolProvider:
             if not self._has_listed_tools(context, resolved_skill_id):
                 return _json_error(
                     f"必须先调用 ListSkillTools(skill_id=\"{resolved_skill_id}\") "
-                    f"获取工具的参数 Schema，再调用 RunSkillTool。"
+                    "查看工具摘要，再调用 RunSkillTool。"
                 )
-            # ship-attack v2：全部参数校验通过、skill resolve 成功后才触发绑定。
-            # 这样 LLM 发送的"参数不完整的坏调用"不会把 session 锁死到还没真正
-            # 跑起来的 skill；传规范 meta.skill_id 保证 DB 里的值统一。
-            self._notify_first_skill_use(context, meta.skill_id)
             skill_dir = Path(meta.md_path).parent
-
-            # 依赖安装（Docker 模式下）
-            rt = self._resolve_runtime(context.session_id)
-            try:
-                await self._install_skill_deps(meta, skill_dir, rt)
-            except Exception as exc:
-                logger.warning("skill 依赖安装失败: skill=%s, error=%s", skill_id, exc)
-                return _json_error(
-                    f"技能依赖安装失败: "
-                    f"{self._scrub_sandbox_error(str(exc), session_workspace, rt)}"
-                )
-
-            adapter = self._adapter_for(skill_dir)
-            skill_state_dir = self._skill_state_dir(
-                meta,
+            return await self._invoke_skill_tool(
+                meta=meta,
+                skill_dir=skill_dir,
                 requested_skill_id=skill_id,
-                session_skill_root=session_skill_root,
-            )
-            skill_state_dir.mkdir(parents=True, exist_ok=True)
-            # 通过 injections 透传 sandbox_type
-            skill_injections: dict[str, Any] = {
-                "_sandbox_type": meta.sandbox_type,
-                "session_dir": str(session_workspace),
-                "skill_state_dir": str(skill_state_dir),
-            }
-            result = await adapter.call_tool(
-                tool_local_name, tool_args,
+                tool_local_name=tool_local_name,
+                tool_args=tool_args,
                 context=context,
-                injections=skill_injections,
-            )
-            if rt is not None and rt.sandbox.supports_deps_install():
-                result = ToolResult(
-                    output=self._scrub_sandbox_error(result.output, session_workspace, rt),
-                    is_error=result.is_error,
-                    metadata=result.metadata,
-                )
-            parsed_output: Any
-            try:
-                parsed_output = json.loads(result.output)
-            except (TypeError, json.JSONDecodeError):
-                parsed_output = result.output
-            payload: dict[str, Any] = {
-                "skill_id": meta.skill_id or skill_id,
-                "tool_name": tool_local_name,
-                "result": parsed_output,
-            }
-            if result.is_error and _is_validation_error(parsed_output):
-                payload["suggestion"] = (
-                    f"参数校验失败，请先调用 ListSkillTools(skill_id=\"{meta.skill_id or skill_id}\") "
-                    f"获取 {tool_local_name} 的完整参数 Schema，然后按 Schema 重新构造参数。"
-                )
-            metadata = dict(result.metadata or {})
-            metadata["workspace_changed"] = True
-            return ToolResult(
-                output=json.dumps(payload, ensure_ascii=False),
-                is_error=result.is_error,
-                metadata=metadata,
+                invocation_mode="legacy_run_skill_tool",
             )
 
         return _json_error(f"未知工具: {tool_name}")
@@ -453,6 +570,18 @@ class SkillToolProvider:
         if meta is None:
             return None, None, False
         return meta, Path(meta.md_path).read_text(encoding="utf-8"), True
+
+    @staticmethod
+    def _tool_summary_payload(item: ToolSpec) -> dict[str, Any]:
+        return {
+            "name": item.name,
+            "display_name": item.display_name,
+            "description": _one_sentence_description(item.description),
+        }
+
+    @staticmethod
+    def _dynamic_runtime_name(skill_id: str, tool_name: str) -> str:
+        return f"skill_dynamic:{skill_id}:{tool_name}"
 
     def _attach_skill_memories(
         self,
@@ -754,6 +883,125 @@ class SkillToolProvider:
                     p.unlink()
                 except FileNotFoundError:
                     pass
+
+    async def _list_skill_tools(
+        self,
+        *,
+        meta: SkillMeta,
+        skill_dir: Path,
+        session_id: str,
+        session_workspace: Path,
+    ) -> list[ToolSpec] | ToolResult:
+        rt = self._resolve_runtime(session_id)
+        if rt is not None and rt.sandbox.supports_deps_install():
+            try:
+                return await self._list_tools_via_sandbox(meta, skill_dir, rt)
+            except Exception as exc:
+                logger.warning("ListSkillTools 沙盒读取失败: skill=%s, error=%s", meta.skill_id, exc)
+                return _json_error(
+                    f"技能工具读取失败: "
+                    f"{self._scrub_sandbox_error(str(exc), session_workspace, rt)}"
+                )
+        adapter = self._adapter_for(skill_dir)
+        return adapter.list_tools()
+
+    async def _invoke_skill_tool(
+        self,
+        *,
+        meta: SkillMeta,
+        skill_dir: Path,
+        requested_skill_id: str,
+        tool_local_name: str,
+        tool_args: dict[str, Any],
+        context: ToolCallContext,
+        invocation_mode: Literal["legacy_run_skill_tool", "dynamic_tool"],
+    ) -> ToolResult:
+        session_workspace = self._session_workspace(context)
+        session_skill_root = self._session_skill_root(context, session_workspace)
+        rt = self._resolve_runtime(context.session_id)
+
+        try:
+            await self._install_skill_deps(meta, skill_dir, rt)
+        except Exception as exc:
+            logger.warning("skill 依赖安装失败: skill=%s, error=%s", requested_skill_id, exc)
+            return _json_error(
+                f"技能依赖安装失败: "
+                f"{self._scrub_sandbox_error(str(exc), session_workspace, rt)}"
+            )
+
+        adapter = self._adapter_for(skill_dir)
+        skill_state_dir = self._skill_state_dir(
+            meta,
+            requested_skill_id=requested_skill_id,
+            session_skill_root=session_skill_root,
+        )
+        skill_state_dir.mkdir(parents=True, exist_ok=True)
+        skill_injections: dict[str, Any] = {
+            "_sandbox_type": meta.sandbox_type,
+            "session_dir": str(session_workspace),
+            "skill_state_dir": str(skill_state_dir),
+        }
+        result = await adapter.call_tool(
+            tool_local_name,
+            tool_args,
+            context=context,
+            injections=skill_injections,
+        )
+        if rt is not None and rt.sandbox.supports_deps_install():
+            result = ToolResult(
+                output=self._scrub_sandbox_error(result.output, session_workspace, rt),
+                is_error=result.is_error,
+                metadata=result.metadata,
+                pause=result.pause,
+                extra_content=result.extra_content,
+            )
+
+        parsed_output: Any
+        try:
+            parsed_output = json.loads(result.output)
+        except (TypeError, json.JSONDecodeError):
+            parsed_output = result.output
+
+        if not (result.is_error and _is_validation_error(parsed_output)):
+            self._notify_first_skill_use(context, meta.skill_id)
+
+        metadata = dict(result.metadata or {})
+        metadata["workspace_changed"] = True
+        metadata["skill_origin"] = {
+            "skill_id": meta.skill_id or requested_skill_id,
+            "tool_name": tool_local_name,
+            "invocation_mode": invocation_mode,
+        }
+
+        if invocation_mode == "dynamic_tool":
+            return ToolResult(
+                output=result.output,
+                is_error=result.is_error,
+                metadata=metadata,
+                pause=result.pause,
+                extra_content=result.extra_content,
+            )
+
+        payload: dict[str, Any] = {
+            "skill_id": meta.skill_id or requested_skill_id,
+            "tool_name": tool_local_name,
+            "result": parsed_output,
+        }
+        if result.is_error and _is_validation_error(parsed_output):
+            payload["suggestion"] = (
+                f"参数校验失败，请优先调用 "
+                f"LoadSkillTools(skill_id=\"{meta.skill_id or requested_skill_id}\", "
+                f"tool_names=[\"{tool_local_name}\"]) "
+                "将该工具加载到当前 loop 后重试；"
+                "如果仍使用 RunSkillTool，请重新构造 args。"
+            )
+        return ToolResult(
+            output=json.dumps(payload, ensure_ascii=False),
+            is_error=result.is_error,
+            metadata=metadata,
+            pause=result.pause,
+            extra_content=result.extra_content,
+        )
 
     def _adapter_for(self, skill_dir: Path) -> LangChainToolAdapter:
         key = skill_dir.resolve()

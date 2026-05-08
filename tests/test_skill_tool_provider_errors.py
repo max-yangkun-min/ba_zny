@@ -8,7 +8,7 @@ import pytest
 
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult
 from blade_agent.host.skills import SkillRegistry
-from blade_agent.host.tool_host import SkillToolProvider
+from blade_agent.host.tool_host import MutableLoopToolRegistry, SkillToolProvider, ToolRegistry
 from tests._helpers import make_skill_disk_path
 
 
@@ -215,3 +215,94 @@ async def test_run_skill_tool_gate_isolates_loops(tmp_path: Path) -> None:
         context=fork_ctx,
     )
     assert blocked.is_error is True
+
+
+@pytest.mark.asyncio
+async def test_load_skill_tools_does_not_require_list_skill_tools_first(tmp_path: Path) -> None:
+    skills_dir = tmp_path / "skills"
+    _write_skill(skills_dir, "demo", "demo")
+    registry = SkillRegistry(skills_dir, registry_url="")
+    provider = SkillToolProvider(registry, FakeSkillRunner())
+    loop_registry = MutableLoopToolRegistry(ToolRegistry())
+    ctx = ToolCallContext(
+        session_id="s1",
+        loop_name="root",
+        cwd=str(tmp_path),
+        event_handler=None,
+        mode="executing",
+        tool_registry=loop_registry,
+    )
+
+    result = await provider.call_tool(
+        "LoadSkillTools",
+        {"skill_id": "demo", "tool_names": ["demo_tool"]},
+        context=ctx,
+    )
+
+    assert result.is_error is False
+    payload = json.loads(result.output)
+    assert payload["loaded_tools"][0]["name"] == "demo_tool"
+
+
+@pytest.mark.asyncio
+async def test_load_skill_tools_rejects_unknown_tool_name(tmp_path: Path) -> None:
+    skills_dir = tmp_path / "skills"
+    _write_skill(skills_dir, "demo", "demo")
+    registry = SkillRegistry(skills_dir, registry_url="")
+    provider = SkillToolProvider(registry, FakeSkillRunner())
+    loop_registry = MutableLoopToolRegistry(ToolRegistry())
+    ctx = ToolCallContext(
+        session_id="s1",
+        loop_name="root",
+        cwd=str(tmp_path),
+        event_handler=None,
+        mode="executing",
+        tool_registry=loop_registry,
+    )
+
+    result = await provider.call_tool(
+        "LoadSkillTools",
+        {"skill_id": "demo", "tool_names": ["missing_tool"]},
+        context=ctx,
+    )
+
+    assert result.is_error is True
+    payload = json.loads(result.output)
+    assert "missing_tool" in payload["error"]
+
+
+@pytest.mark.asyncio
+async def test_load_skill_tools_rejects_invalid_function_name(tmp_path: Path) -> None:
+    skills_dir = tmp_path / "skills"
+    _write_skill(skills_dir, "demo", "demo")
+    tools_py = skills_dir / "demo" / "tools.py"
+    tools_py.write_text(
+        "from langchain_core.tools import tool\n\n"
+        "@tool(\"bad.name\")\n"
+        "def bad_name(city: str) -> dict:\n"
+        "    \"\"\"Return a city payload.\"\"\"\n"
+        "    return {\"city\": city}\n",
+        encoding="utf-8",
+    )
+    registry = SkillRegistry(skills_dir, registry_url="")
+    provider = SkillToolProvider(registry, FakeSkillRunner())
+    loop_registry = MutableLoopToolRegistry(ToolRegistry())
+    ctx = ToolCallContext(
+        session_id="s1",
+        loop_name="root",
+        cwd=str(tmp_path),
+        event_handler=None,
+        mode="executing",
+        tool_registry=loop_registry,
+    )
+
+    result = await provider.call_tool(
+        "LoadSkillTools",
+        {"skill_id": "demo"},
+        context=ctx,
+    )
+
+    assert result.is_error is True
+    payload = json.loads(result.output)
+    assert "bad.name" in payload["error"]
+    assert loop_registry.resolve_from_llm("bad.name") is None

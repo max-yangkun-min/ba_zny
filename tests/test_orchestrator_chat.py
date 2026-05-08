@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from blade_agent.core.events import Event
-from blade_agent.core.runtime.types import AgentLoopResult, LLMRequestConfig, ToolSpec
+from blade_agent.core.runtime.types import AgentLoopResult, LLMRequestConfig, ToolResult, ToolSpec
 from blade_agent.core.tracing import TracingLLMClient
 from blade_agent.host.orchestrator import (
     ChatOrchestrator,
@@ -20,6 +20,7 @@ from blade_agent.host.orchestrator import (
 )
 from blade_agent.host.sessions import ModeId, ModeSpec, SessionConfig, SessionStatus, TemplateId
 from blade_agent.host.sessions.modes import ToolFilter
+from blade_agent.host.tool_host import DynamicToolEntry
 
 
 @dataclass
@@ -178,6 +179,12 @@ class _ScopedRegistry:
             )
         ]
 
+    def get_tool_spec(self, runtime_name: str) -> ToolSpec | None:
+        for tool in self.list_tools():
+            if tool.name == runtime_name:
+                return tool
+        return None
+
     def resolve_from_llm(self, name: str) -> str | None:
         if name == "AskUserQuestion":
             return "builtin:AskUserQuestion"
@@ -259,6 +266,23 @@ class _RecordingMemoryStore:
 
 class _StubLLM:
     default_model = "default-model"
+
+
+class _DynamicProvider:
+    name = "skill_dynamic:demo"
+
+    def list_tools(self) -> list[ToolSpec]:
+        return []
+
+    async def call_tool(
+        self,
+        tool_name: str,
+        arguments: dict[str, Any],
+        *,
+        context: Any,
+    ) -> ToolResult:
+        del tool_name, arguments, context
+        return ToolResult(output="ok")
 
 
 class _RecordingTracingProvider:
@@ -868,6 +892,130 @@ async def test_chat_orchestrator_emits_pause_tool_name_on_chat_end(
             "tool_call_id": "call-1",
         },
     }
+
+
+@pytest.mark.asyncio
+async def test_chat_orchestrator_restores_dynamic_tools_after_root_pause(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    calls = 0
+    captured_second_tools: list[str] = []
+
+    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            kwargs["context"].tool_registry.load_dynamic_tools([
+                DynamicToolEntry(
+                    runtime_name="skill_dynamic:demo:DemoTool",
+                    llm_name="DemoTool",
+                    spec=ToolSpec(
+                        name="DemoTool",
+                        display_name="demo tool",
+                        description="demo",
+                        parameters={},
+                    ),
+                    provider=_DynamicProvider(),
+                    local_name="DemoTool",
+                )
+            ])
+            kwargs["on_entry"]({"role": "assistant", "content": ""})
+            return AgentLoopResult(
+                output="",
+                turns_used=1,
+                finish_reason="paused",
+                pause_tool={
+                    "name": "builtin:AskUserQuestion",
+                    "tool_call_id": "ask-1",
+                    "arguments": {"questions": [{"question": "继续？"}]},
+                },
+            )
+
+        captured_second_tools.extend(
+            item["function"]["name"] for item in kwargs["get_tool_specs"]()
+        )
+        kwargs["on_entry"]({"role": "assistant", "content": "done"})
+        return AgentLoopResult(output="done", turns_used=1)
+
+    monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
+
+    orchestrator = ChatOrchestrator(
+        llm=_StubLLM(),
+        session_manager=_RecordingSessionManager(tmp_path),
+        tool_registry=_RecordingToolRegistry(),
+        prompt_builder=_RecordingPromptBuilder(),
+        skill_registry=_RecordingSkillRegistry(),
+    )
+
+    paused = await orchestrator.chat(ChatRequest(session_id="session-1", message="hello"))
+    completed = await orchestrator.chat(ChatRequest(session_id="session-1", message="hello"))
+
+    assert paused.status == "paused"
+    assert completed.status == "completed"
+    assert "DemoTool" in captured_second_tools
+
+
+@pytest.mark.asyncio
+async def test_chat_orchestrator_keeps_root_dynamic_tools_when_resume_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    calls = 0
+    captured_retry_tools: list[str] = []
+
+    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            kwargs["context"].tool_registry.load_dynamic_tools([
+                DynamicToolEntry(
+                    runtime_name="skill_dynamic:demo:DemoTool",
+                    llm_name="DemoTool",
+                    spec=ToolSpec(
+                        name="DemoTool",
+                        display_name="demo tool",
+                        description="demo",
+                        parameters={},
+                    ),
+                    provider=_DynamicProvider(),
+                    local_name="DemoTool",
+                )
+            ])
+            kwargs["on_entry"]({"role": "assistant", "content": ""})
+            return AgentLoopResult(
+                output="",
+                turns_used=1,
+                finish_reason="paused",
+                pause_tool={"name": "builtin:AskUserQuestion", "tool_call_id": "ask-1"},
+            )
+        if calls == 2:
+            raise RuntimeError("transient llm error")
+
+        captured_retry_tools.extend(
+            item["function"]["name"] for item in kwargs["get_tool_specs"]()
+        )
+        kwargs["on_entry"]({"role": "assistant", "content": "done"})
+        return AgentLoopResult(output="done", turns_used=1)
+
+    monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
+
+    orchestrator = ChatOrchestrator(
+        llm=_StubLLM(),
+        session_manager=_RecordingSessionManager(tmp_path),
+        tool_registry=_RecordingToolRegistry(),
+        prompt_builder=_RecordingPromptBuilder(),
+        skill_registry=_RecordingSkillRegistry(),
+    )
+
+    paused = await orchestrator.chat(ChatRequest(session_id="session-1", message="hello"))
+    with pytest.raises(RuntimeError, match="transient llm error"):
+        await orchestrator.chat(ChatRequest(session_id="session-1", message="hello"))
+    completed = await orchestrator.chat(ChatRequest(session_id="session-1", message="hello"))
+
+    assert paused.status == "paused"
+    assert completed.status == "completed"
+    assert "DemoTool" in captured_retry_tools
 
 
 @pytest.mark.asyncio

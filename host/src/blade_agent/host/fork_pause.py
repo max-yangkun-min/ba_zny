@@ -28,6 +28,7 @@ class ChildPauseState:
     parent_llm_history_snapshot: list[dict[str, Any]]
     pause_tool: dict[str, Any]
     runtime_tool_names: frozenset[str] = frozenset()
+    dynamic_tool_entries: tuple[Any, ...] = ()
     include_providers: frozenset[str] | None = None
     exclude_tools: frozenset[str] = frozenset()
 

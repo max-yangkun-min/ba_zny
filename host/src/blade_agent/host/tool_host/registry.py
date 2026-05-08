@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
 from blade_agent.core.protocols.tool_host import ToolProvider
 from blade_agent.core.runtime.types import BUILTIN_PROVIDERS, ToolCallContext, ToolResult, ToolSpec
@@ -23,6 +23,21 @@ class _RegisteredTool:
     local_name: str
     spec: ToolSpec
     provider: ToolProvider
+
+
+@dataclass(frozen=True, slots=True)
+class DynamicToolEntry:
+    runtime_name: str
+    llm_name: str
+    spec: ToolSpec
+    provider: ToolProvider
+    local_name: str
+    origin: dict[str, Any] | None = None
+
+
+@runtime_checkable
+class SupportsDynamicToolLoading(Protocol):
+    def load_dynamic_tools(self, entries: list[DynamicToolEntry]) -> None: ...
 
 
 class _ProviderSubset:
@@ -230,3 +245,188 @@ class ToolRegistry:
         if raw_name.startswith(prefix):
             return raw_name[len(prefix) :]
         return raw_name
+
+
+class MutableLoopToolRegistry(SupportsDynamicToolLoading):
+    """Loop-local registry wrapper that supports runtime skill-tool injection."""
+
+    def __init__(self, base: ToolRegistry) -> None:
+        if isinstance(base, MutableLoopToolRegistry):
+            base = base._base
+        self._base = base
+        self._dynamic_tools: OrderedDict[str, _RegisteredTool] = OrderedDict()
+        self._dynamic_llm_to_runtime: dict[str, str] = {}
+
+    def load_dynamic_tools(self, entries: list[DynamicToolEntry]) -> None:
+        pending_runtime: set[str] = set()
+        pending_llm: set[str] = set()
+        normalized: list[_RegisteredTool] = []
+
+        for item in entries:
+            existing_runtime = self._dynamic_tools.get(item.runtime_name)
+            existing_llm = self._dynamic_llm_to_runtime.get(item.llm_name)
+            if existing_runtime is not None or existing_llm is not None:
+                if existing_runtime is not None and existing_runtime.llm_name == item.llm_name:
+                    continue
+                if existing_llm == item.runtime_name:
+                    continue
+                raise ToolConflictError(
+                    f"Dynamic tool conflict: runtime='{item.runtime_name}', llm='{item.llm_name}'"
+                )
+
+            if self._base.resolve_from_llm(item.llm_name) is not None:
+                raise ToolConflictError(f"LLM tool name conflict: '{item.llm_name}'")
+            if self._base.get_tool_spec(item.runtime_name) is not None:
+                raise ToolConflictError(f"Runtime tool name conflict: '{item.runtime_name}'")
+            if item.runtime_name in pending_runtime:
+                raise ToolConflictError(f"Runtime tool name conflict: '{item.runtime_name}'")
+            if item.llm_name in pending_llm:
+                raise ToolConflictError(f"LLM tool name conflict: '{item.llm_name}'")
+
+            pending_runtime.add(item.runtime_name)
+            pending_llm.add(item.llm_name)
+            normalized.append(
+                _RegisteredTool(
+                    runtime_name=item.runtime_name,
+                    llm_name=item.llm_name,
+                    provider_name=item.provider.name,
+                    local_name=item.local_name,
+                    spec=item.spec,
+                    provider=item.provider,
+                )
+            )
+
+        for entry in normalized:
+            self._dynamic_tools[entry.runtime_name] = entry
+            self._dynamic_llm_to_runtime[entry.llm_name] = entry.runtime_name
+
+    def dynamic_tool_entries(
+        self,
+        *,
+        include_tools: set[str] | None = None,
+    ) -> list[DynamicToolEntry]:
+        entries: list[DynamicToolEntry] = []
+        for entry in self._dynamic_tools.values():
+            if include_tools is not None and entry.runtime_name not in include_tools:
+                continue
+            entries.append(
+                DynamicToolEntry(
+                    runtime_name=entry.runtime_name,
+                    llm_name=entry.llm_name,
+                    spec=entry.spec,
+                    provider=entry.provider,
+                    local_name=entry.local_name,
+                )
+            )
+        return entries
+
+    def provider_names(self) -> list[str]:
+        return self._base.provider_names()
+
+    def list_runtime_names(self, *, include_providers: set[str] | None = None) -> list[str]:
+        try:
+            names = self._base.list_runtime_names(include_providers=include_providers)
+        except TypeError:
+            names = self._base.list_runtime_names()
+        if include_providers is not None:
+            return names
+        return [*names, *self._dynamic_tools]
+
+    def list_tool_names(self, *, include_providers: set[str] | None = None) -> list[str]:
+        return self.list_runtime_names(include_providers=include_providers)
+
+    def tool_names(self) -> list[str]:
+        return self.list_runtime_names()
+
+    def get_tool_spec(self, runtime_name: str) -> ToolSpec | None:
+        entry = self._dynamic_tools.get(runtime_name)
+        if entry is not None:
+            return ToolSpec(
+                name=entry.runtime_name,
+                display_name=entry.spec.display_name,
+                description=entry.spec.description,
+                parameters=entry.spec.parameters,
+            )
+        getter = getattr(self._base, "get_tool_spec", None)
+        if callable(getter):
+            return getter(runtime_name)
+        return None
+
+    def list_tools(self, *, include_providers: set[str] | None = None) -> list[ToolSpec]:
+        try:
+            tools = self._base.list_tools(include_providers=include_providers)
+        except TypeError:
+            tools = self._base.list_tools()
+        if include_providers is not None:
+            return tools
+        tools.extend(
+            ToolSpec(
+                name=entry.runtime_name,
+                display_name=entry.spec.display_name,
+                description=entry.spec.description,
+                parameters=entry.spec.parameters,
+            )
+            for entry in self._dynamic_tools.values()
+        )
+        return tools
+
+    def to_llm_schema(self, *, include_providers: set[str] | None = None) -> list[dict[str, Any]]:
+        try:
+            schema = self._base.to_llm_schema(include_providers=include_providers)
+        except TypeError:
+            schema = self._base.to_llm_schema()
+        if include_providers is not None:
+            return schema
+        schema.extend(
+            {
+                "type": "function",
+                "function": {
+                    "name": entry.llm_name,
+                    "description": entry.spec.description,
+                    "parameters": entry.spec.parameters,
+                },
+            }
+            for entry in self._dynamic_tools.values()
+        )
+        return schema
+
+    def resolve_from_llm(self, llm_tool_name: str) -> str | None:
+        if llm_tool_name in self._dynamic_llm_to_runtime:
+            return self._dynamic_llm_to_runtime[llm_tool_name]
+        if llm_tool_name in self._dynamic_tools:
+            return llm_tool_name
+        return self._base.resolve_from_llm(llm_tool_name)
+
+    async def call_tool(
+        self,
+        tool_name: str,
+        arguments: dict[str, Any],
+        *,
+        context: ToolCallContext,
+    ) -> ToolResult:
+        entry = self._dynamic_tools.get(tool_name)
+        if entry is not None:
+            return await entry.provider.call_tool(entry.local_name, arguments, context=context)
+        return await self._base.call_tool(tool_name, arguments, context=context)
+
+    def subset(
+        self,
+        *,
+        include_providers: set[str] | None = None,
+        include_tools: set[str] | None = None,
+        exclude_tools: set[str] | None = None,
+    ) -> MutableLoopToolRegistry:
+        try:
+            subset = self._base.subset(
+                include_providers=include_providers,
+                include_tools=include_tools,
+                exclude_tools=exclude_tools,
+            )
+        except TypeError:
+            if include_tools is not None:
+                raise
+            subset = self._base.subset(
+                include_providers=include_providers,
+                exclude_tools=exclude_tools,
+            )
+        return MutableLoopToolRegistry(subset)

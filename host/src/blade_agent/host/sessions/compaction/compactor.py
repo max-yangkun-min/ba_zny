@@ -486,6 +486,8 @@ def _has_large_regular_tool_result(messages: list[dict[str, Any]]) -> bool:
     for message in messages:
         if message.get("role") != "tool":
             continue
+        if isinstance(message.get("_skill_origin"), dict):
+            continue
         call_id = message.get("tool_call_id")
         tool_name = tool_name_by_call_id.get(call_id) if isinstance(call_id, str) else None
         if tool_name == "RunSkillTool":

@@ -206,8 +206,11 @@ def _prepare_messages_for_request(
         converted.pop("_reasoning_details", None)
         converted.pop("_blocks", None)
         converted.pop("_duration_ms", None)
+        converted.pop("_skill_origin", None)
         if converted.get("content") is None:
             converted["content"] = ""
+        if converted.get("role") == "tool":
+            converted.pop("name", None)
         if converted.get("role") == "tool" and isinstance(
             converted.get("content"), list
         ):

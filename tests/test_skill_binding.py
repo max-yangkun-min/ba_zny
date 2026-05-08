@@ -18,7 +18,7 @@ import pytest
 
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult
 from blade_agent.host.skills import SkillRegistry
-from blade_agent.host.tool_host import SkillToolProvider
+from blade_agent.host.tool_host import MutableLoopToolRegistry, SkillToolProvider, ToolRegistry
 from blade_agent.host.tool_host.fork import ForkRequest, ForkToolProvider
 from tests._helpers import make_skill_disk_path
 
@@ -214,6 +214,118 @@ async def test_skill_provider_does_not_trigger_on_run_skill_tool_before_validati
         {"skill_id": "demo-skill"},  # 缺 tool_name
         context=_ctx(tmp_path),
     )
+    assert result.is_error is True
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_dynamic_skill_tool_triggers_callback_after_successful_load_and_run(
+    tmp_path: Path,
+) -> None:
+    skills_dir = tmp_path / "skills"
+    _write_skill(skills_dir, "demo-skill", "demo-skill")
+    (skills_dir / "demo-skill" / "tools.py").write_text(
+        "from langchain_core.tools import tool\n\n"
+        "@tool(\"demo_tool\")\n"
+        "def demo_tool(city: str) -> dict:\n"
+        "    \"\"\"Return a city payload.\"\"\"\n"
+        "    return {\"city\": city}\n",
+        encoding="utf-8",
+    )
+    registry = SkillRegistry(skills_dir, registry_url="")
+
+    calls: list[tuple[str, str]] = []
+    provider = SkillToolProvider(
+        registry,
+        _FakeSkillRunner(),
+        on_first_skill_use=lambda s, k: calls.append((s, k)),
+    )
+    loop_registry = MutableLoopToolRegistry(ToolRegistry())
+    ctx = ToolCallContext(
+        session_id="s1",
+        loop_name="root",
+        cwd=str(tmp_path),
+        event_handler=None,
+        mode="executing",
+        tool_registry=loop_registry,
+    )
+
+    load_result = await provider.call_tool(
+        "LoadSkillTools",
+        {"skill_id": "demo-skill", "tool_names": ["demo_tool"]},
+        context=ctx,
+    )
+    assert load_result.is_error is False
+
+    await loop_registry.call_tool(
+        "skill_dynamic:demo-skill:demo_tool",
+        {"city": "shanghai"},
+        context=ctx,
+    )
+
+    assert calls == [("s1", "demo-skill")]
+
+
+@pytest.mark.asyncio
+async def test_dynamic_skill_tool_validation_error_does_not_trigger_callback(
+    tmp_path: Path,
+) -> None:
+    skills_dir = tmp_path / "skills"
+    _write_skill(skills_dir, "demo-skill", "demo-skill")
+    (skills_dir / "demo-skill" / "tools.py").write_text(
+        "from langchain_core.tools import tool\n\n"
+        "@tool(\"demo_tool\")\n"
+        "def demo_tool(city: str) -> dict:\n"
+        "    \"\"\"Return a city payload.\"\"\"\n"
+        "    return {\"city\": city}\n",
+        encoding="utf-8",
+    )
+    registry = SkillRegistry(skills_dir, registry_url="")
+
+    class _ValidationErrorRunner:
+        async def run_skill_tool(
+            self,
+            skill_dir: Path,
+            tool_name: str,
+            arguments: dict[str, Any],
+            *,
+            injections: dict[str, Any] | None = None,
+        ) -> ToolResult:
+            del skill_dir, tool_name, arguments, injections
+            return ToolResult(
+                output=json.dumps({"error": "validation error: Field required"}, ensure_ascii=False),
+                is_error=True,
+            )
+
+    calls: list[tuple[str, str]] = []
+    provider = SkillToolProvider(
+        registry,
+        _ValidationErrorRunner(),
+        on_first_skill_use=lambda s, k: calls.append((s, k)),
+    )
+    loop_registry = MutableLoopToolRegistry(ToolRegistry())
+    ctx = ToolCallContext(
+        session_id="s1",
+        loop_name="root",
+        cwd=str(tmp_path),
+        event_handler=None,
+        mode="executing",
+        tool_registry=loop_registry,
+    )
+
+    load_result = await provider.call_tool(
+        "LoadSkillTools",
+        {"skill_id": "demo-skill", "tool_names": ["demo_tool"]},
+        context=ctx,
+    )
+    assert load_result.is_error is False
+
+    result = await loop_registry.call_tool(
+        "skill_dynamic:demo-skill:demo_tool",
+        {},
+        context=ctx,
+    )
+
     assert result.is_error is True
     assert calls == []
 

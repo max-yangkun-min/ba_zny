@@ -16,7 +16,7 @@ from blade_agent.host.orchestrator.replay import (
     validate_replay_source,
 )
 from blade_agent.host.sessions import SessionManager, SessionStatus
-from blade_agent.host.tool_host.registry import ToolRegistry
+from blade_agent.host.tool_host.registry import DynamicToolEntry, ToolRegistry
 
 
 class _CollectingHandler:
@@ -52,6 +52,47 @@ class _WorkspaceChangingProvider:
     ) -> ToolResult:
         self.modes.append(context.mode)
         return ToolResult(output="ok", metadata={"workspace_changed": True})
+
+
+class _ReplayLoadProvider:
+    name = "skill"
+
+    def __init__(self, dynamic_provider: _WorkspaceChangingProvider) -> None:
+        self._dynamic_provider = dynamic_provider
+
+    def list_tools(self) -> list[ToolSpec]:
+        return [
+            ToolSpec(
+                name="LoadSkillTools",
+                display_name="加载技能工具",
+                description="",
+                parameters={},
+            )
+        ]
+
+    async def call_tool(
+        self,
+        tool_name: str,
+        arguments: dict[str, object],
+        *,
+        context: ToolCallContext,
+    ) -> ToolResult:
+        del tool_name, arguments
+        context.tool_registry.load_dynamic_tools([
+            DynamicToolEntry(
+                runtime_name="skill_dynamic:demo:DemoTool",
+                llm_name="DemoTool",
+                spec=ToolSpec(
+                    name="DemoTool",
+                    display_name="demo tool",
+                    description="",
+                    parameters={},
+                ),
+                provider=self._dynamic_provider,
+                local_name="Write",
+            )
+        ])
+        return ToolResult(output="loaded")
 
 
 def _create_session(manager: SessionManager, session_id: str) -> None:
@@ -434,6 +475,90 @@ async def test_run_replay_slice_emits_workspace_changed_for_replayed_tools(tmp_p
 
     assert "workspace:changed" in [event.type for event in handler.events]
     assert provider.modes == ["executing"]
+
+
+@pytest.mark.asyncio
+async def test_run_replay_slice_supports_dynamic_skill_tools(tmp_path: Path) -> None:
+    manager = SessionManager(tmp_path)
+    _create_session(manager, "source")
+    _create_session(manager, "replay")
+    source_history = manager.history_store("source")
+    first_id = source_history.append(
+        {"kind": "message", "loop_name": "root", "message": {"role": "user", "content": "写文件"}}
+    )
+    source_history.append(
+        {
+            "kind": "message",
+            "loop_name": "root",
+            "message": {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call_load",
+                        "type": "function",
+                        "function": {"name": "skill:LoadSkillTools", "arguments": "{}"},
+                    }
+                ],
+            },
+        }
+    )
+    source_history.append(
+        {
+            "kind": "message",
+            "loop_name": "root",
+            "message": {"role": "tool", "tool_call_id": "call_load", "content": "loaded"},
+        }
+    )
+    source_history.append(
+        {
+            "kind": "message",
+            "loop_name": "root",
+            "message": {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call_dynamic",
+                        "type": "function",
+                        "function": {"name": "DemoTool", "arguments": "{}"},
+                    }
+                ],
+            },
+        }
+    )
+    source_history.append(
+        {
+            "kind": "message",
+            "loop_name": "root",
+            "message": {"role": "tool", "tool_call_id": "call_dynamic", "content": "ok"},
+        }
+    )
+    dynamic_provider = _WorkspaceChangingProvider()
+    registry = ToolRegistry()
+    registry.register(_ReplayLoadProvider(dynamic_provider))
+    handler = _CollectingHandler()
+
+    await run_replay_slice(
+        session_manager=manager,
+        tool_registry=registry,
+        session_id="replay",
+        user_message="写文件",
+        replay_state={
+            "source_session_id": "source",
+            "status": "replay",
+            "speed": 5,
+            "next_source_entry_id": first_id,
+        },
+        event_handler=handler,
+    )
+
+    assert dynamic_provider.modes == ["executing"]
+    workspace_events = [
+        event for event in handler.events
+        if event.type == "workspace:changed"
+    ]
+    assert workspace_events[-1].payload["tool_call_id"] == "call_dynamic"
 
 
 @pytest.mark.asyncio

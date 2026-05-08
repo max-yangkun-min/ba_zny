@@ -10,10 +10,11 @@ import pytest
 from blade_agent.core.runtime.types import LLMRequestConfig
 import blade_agent.host.fork_resume as fork_resume_module
 from blade_agent.host.engine import Engine
-from blade_agent.host.fork_pause import build_child_pause_entry
+from blade_agent.host.fork_pause import ChildPauseState, build_child_pause_entry
 from blade_agent.host.llm import EngineConfig
 from blade_agent.host.projections import ProjectionBuilder
 from blade_agent.core.runtime.types import ToolResult, ToolSpec
+from blade_agent.host.tool_host import DynamicToolEntry
 from tests.test_orchestrator_chat import _RecordingEventHandler
 
 
@@ -369,6 +370,72 @@ async def test_fork_resume_paused_emits_loop_child_pause_event(tmp_path: Path) -
     ]
     assert child_pause_events[-1].payload.get("parent_fork_tool_call_id") == "fork-call-1"
     assert child_pause_events[-1].payload.get("pause_tool_data", {}).get("tool_call_id") == "ask-child-2"
+
+
+@pytest.mark.asyncio
+async def test_fork_resume_repause_refreshes_dynamic_tool_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    llm = _QueuedLLM([_fork_call(), _ask_call("ask-child-1")])
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=llm,
+        execution_runtime=_FileOnlyRuntime(),
+    )
+    session_id = engine.create_session("intent")
+
+    first_pause = await engine.chat(session_id, "开始处理")
+    assert first_pause.status == "paused"
+
+    async def _repause_agent_loop(**kwargs: Any):
+        registry = kwargs["context"].tool_registry
+        registry.load_dynamic_tools([
+            DynamicToolEntry(
+                runtime_name="skill_dynamic:demo:DemoTool",
+                llm_name="DemoTool",
+                spec=ToolSpec(
+                    name="DemoTool",
+                    display_name="demo tool",
+                    description="demo",
+                    parameters={},
+                ),
+                provider=_provider("dynamic"),
+                local_name="DynamicTool",
+            )
+        ])
+        return type("Result", (), {
+            "output": "",
+            "turns_used": 1,
+            "finish_reason": "paused",
+            "pause_tool": {
+                "name": "builtin:AskUserQuestion",
+                "tool_call_id": "ask-child-2",
+                "arguments": {"questions": [{"question": "继续？"}]},
+            },
+        })()
+
+    monkeypatch.setattr(fork_resume_module, "agent_loop", _repause_agent_loop)
+
+    second_pause = await engine.chat(
+        session_id,
+        "关于需要确认的问题，用户的回答如下：\n- 订单编号是什么？ -> A-001",
+        askuser_answer={
+            "tool_call_id": "ask-child-1",
+            "selections": {"0": [0]},
+            "custom": {},
+        },
+    )
+
+    pause_state = engine._get_fork_pause_state("ask-child-2")
+    assert second_pause.status == "paused"
+    assert pause_state is not None
+    assert "skill_dynamic:demo:DemoTool" in pause_state.runtime_tool_names
+    assert [
+        entry.runtime_name for entry in pause_state.dynamic_tool_entries
+    ] == ["skill_dynamic:demo:DemoTool"]
 
 
 @pytest.mark.asyncio
@@ -734,3 +801,58 @@ async def test_fork_pause_resume_preserves_child_runtime_tool_snapshot(
     assert result.output == "parent completed"
     assert captured["runtime_names"] == expected_runtime_names
     assert "delta:DeltaTool" not in captured["runtime_names"]
+
+
+def test_child_tool_registry_from_pause_state_restores_dynamic_tools(tmp_path: Path) -> None:
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_QueuedLLM([]),
+        execution_runtime=_FileOnlyRuntime(),
+    )
+    engine.tool_registry.register(_provider("alpha"))
+    dynamic_entry = DynamicToolEntry(
+        runtime_name="skill_dynamic:demo:DemoTool",
+        llm_name="DemoTool",
+        spec=ToolSpec(
+            name="DemoTool",
+            display_name="demo tool",
+            description="demo",
+            parameters={},
+        ),
+        provider=_provider("dynamic"),
+        local_name="DynamicTool",
+    )
+    pause_state = ChildPauseState(
+        session_id="s1",
+        child_loop_name="agent:child",
+        child_pause_tool_call_id="ask-1",
+        parent_loop_name="root",
+        parent_tool_call_id="fork-1",
+        description="检查订单数据",
+        skill_id=None,
+        system_prompt="system",
+        tool_registry_token=None,
+        llm_config=LLMRequestConfig(model="engine-model"),
+        mode="executing",
+        cwd=str(tmp_path),
+        max_turns_remaining=10,
+        parent_trace_context=None,
+        initial_user_prompt="prompt",
+        parent_llm_history_snapshot=[],
+        pause_tool={"tool_call_id": "ask-1"},
+        runtime_tool_names=frozenset({
+            "alpha:AlphaTool",
+            "skill_dynamic:demo:DemoTool",
+        }),
+        dynamic_tool_entries=(dynamic_entry,),
+    )
+
+    registry = engine._child_tool_registry_from_pause_state(pause_state)
+
+    assert registry.list_runtime_names() == [
+        "alpha:AlphaTool",
+        "skill_dynamic:demo:DemoTool",
+    ]
+    assert registry.resolve_from_llm("DemoTool") == "skill_dynamic:demo:DemoTool"

@@ -14,7 +14,7 @@ from blade_agent.core.events import EventHandler, emit
 from blade_agent.core.runtime.types import ToolCallContext
 
 from ..sessions import SessionManager, SessionStatus
-from ..tool_host.registry import ToolRegistry
+from ..tool_host.registry import MutableLoopToolRegistry, ToolRegistry
 
 
 class ReplayModeError(ValueError):
@@ -154,6 +154,7 @@ async def run_replay_slice(
         return None
 
     history = session_manager.history_store(session_id)
+    replay_tool_registry = MutableLoopToolRegistry(tool_registry)
     session_manager.index.update_status(session_id, SessionStatus.RUNNING)
     emit(event_handler, "chat:start", session_id, loop_name="root")
     history.append(
@@ -194,7 +195,7 @@ async def run_replay_slice(
                     }
                 )
                 await _execute_recorded_tools(
-                    tool_registry=tool_registry,
+                    tool_registry=replay_tool_registry,
                     session_manager=session_manager,
                     session_id=session_id,
                     message=message,

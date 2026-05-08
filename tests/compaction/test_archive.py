@@ -170,6 +170,41 @@ def test_archiver_uses_inner_tool_name_when_run_skill_tool_content_has_tool_name
     assert [item.filename for item in plan] == ["add_scenario_unit-abc123.json"]
 
 
+def test_archiver_plans_large_dynamic_skill_tool_results(
+    monkeypatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr("blade_agent.host.sessions.compaction.archive.secrets.token_hex", lambda _: "abc123")
+    archiver = Archiver(tmp_path)
+    messages = [
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {"name": "demo_tool", "arguments": "{}"},
+                }
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "call-1",
+            "name": "skill_dynamic:demo:demo_tool",
+            "_skill_origin": {
+                "skill_id": "demo",
+                "tool_name": "demo_tool",
+                "invocation_mode": "dynamic_tool",
+            },
+            "content": "x" * LARGE_RESULT,
+        },
+    ]
+
+    plan = archiver.plan(messages, "cmp-dynamic")
+
+    assert [item.filename for item in plan] == ["demo_tool-abc123.json"]
+
+
 def test_archiver_write_recreates_existing_temp_dir_and_commit_is_idempotent(
     monkeypatch, tmp_path: Path
 ) -> None:

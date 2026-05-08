@@ -48,7 +48,7 @@ from ..sessions.templates import DEFAULT_TEMPLATE, SKILL_EDITOR_TEMPLATE
 from ..sessions.modes import ToolFilter
 from ..skills import SkillRegistry
 from ..solutions import Solution, SolutionRegistry, resolve_for_db
-from ..tool_host import ToolRegistry
+from ..tool_host import MutableLoopToolRegistry, ToolRegistry
 from .chat_compaction import (
     CompactionTaskState,
     _bind_event_handler,
@@ -104,7 +104,7 @@ def _build_mode_tool_registry(
     extra_tools: frozenset[str],
     *,
     expose_skill_search: bool = True,
-) -> ToolRegistry:
+) -> MutableLoopToolRegistry:
     template_scoped_tools = frozenset().union(
         *(template.extra_tools for template in TEMPLATES.values()),
         SKILL_EDITOR_TEMPLATE.extra_tools,
@@ -116,14 +116,14 @@ def _build_mode_tool_registry(
     if include_names is None:
         exclude_names.update(template_scoped_tools - set(extra_tools))
         if not exclude_names:
-            return registry
-        return registry.subset(exclude_tools=exclude_names)
+            return MutableLoopToolRegistry(registry)
+        return MutableLoopToolRegistry(registry.subset(exclude_tools=exclude_names))
 
     allowed = set(include_names)
     allowed.update(extra_tools)
     exclude = set(registry.list_runtime_names()) - allowed
     exclude.update(exclude_names)
-    return registry.subset(exclude_tools=exclude or None)
+    return MutableLoopToolRegistry(registry.subset(exclude_tools=exclude or None))
 
 
 _MODE_MAX_TURNS_DEFAULT = int(ModeSpec.__dataclass_fields__["max_turns"].default)
@@ -305,6 +305,7 @@ class ChatOrchestrator:
         self._compaction_enabled = compaction_enabled
         self._running_tasks: dict[str, asyncio.Task[ChatResult]] = {}
         self._compaction_tasks: dict[str, CompactionTaskState] = {}
+        self._paused_root_dynamic_tools: dict[str, tuple[Any, ...]] = {}
 
     @property
     def running_tasks(self) -> dict[str, asyncio.Task[ChatResult]]:
@@ -447,8 +448,10 @@ class ChatOrchestrator:
             extra_tools,
             expose_skill_search=resolved_kind != "solution",
         )
+        paused_dynamic_tools = self._paused_root_dynamic_tools.get(request.session_id, ())
+        if paused_dynamic_tools:
+            mode_registry.load_dynamic_tools(list(paused_dynamic_tools))
         effective_max_turns = self._resolve_max_turns(mode)
-        tool_specs = mode_registry.to_llm_schema()
         available_tools = mode_registry.list_tools()
 
         current_branch_tip = (
@@ -668,7 +671,7 @@ class ChatOrchestrator:
                 llm_config=llm_config,
                 system_prompt=prompt.system_prompt,
                 history=history,
-                tool_specs=tool_specs,
+                get_tool_specs=mode_registry.to_llm_schema,
                 call_tool=mode_registry.call_tool,
                 resolve_tool_name=mode_registry.resolve_from_llm,
                 context=ToolCallContext(
@@ -812,6 +815,19 @@ class ChatOrchestrator:
 
         duration_ms = int((time.monotonic() - started) * 1000)
         paused = loop_result.pause_tool is not None
+        if paused:
+            dynamic_snapshot = getattr(mode_registry, "dynamic_tool_entries", None)
+            dynamic_entries = (
+                tuple(dynamic_snapshot())
+                if callable(dynamic_snapshot)
+                else ()
+            )
+            if dynamic_entries:
+                self._paused_root_dynamic_tools[request.session_id] = dynamic_entries
+            else:
+                self._paused_root_dynamic_tools.pop(request.session_id, None)
+        else:
+            self._paused_root_dynamic_tools.pop(request.session_id, None)
         empty_output = not paused and not (loop_result.output or "").strip()
         if not paused and not empty_output:
             try:

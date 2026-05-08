@@ -12,6 +12,7 @@ from blade_agent.host.tool_host import (
     BuiltinToolProvider,
     ForkRequest,
     ForkToolProvider,
+    MutableLoopToolRegistry,
     SkillToolProvider,
     ToolRegistry,
 )
@@ -31,7 +32,12 @@ async def test_skill_tool_provider_lists_and_runs_skill_tools(tmp_path: Path) ->
     registry = SkillRegistry(builtin_dir, registry_url="")
     runner = FakeSkillRunner()
     provider = SkillToolProvider(registry, runner)
-    run_skill_spec = next(tool for tool in provider.list_tools() if tool.name == "RunSkillTool")
+    run_skill_spec = next(
+        tool for tool in provider.list_tools() if tool.name == "RunSkillTool"
+    )
+    load_skill_spec = next(
+        tool for tool in provider.list_tools() if tool.name == "LoadSkillTools"
+    )
 
     search_result = await provider.call_tool(
         "SearchSkills",
@@ -67,6 +73,34 @@ async def test_skill_tool_provider_lists_and_runs_skill_tools(tmp_path: Path) ->
         "display_name",
         "args",
     }
+    assert load_skill_spec.description == (
+        "将指定 skill 中的工具动态加载为可直接调用的 function，"
+        "加载后无需再通过 RunSkillTool 包装，可在下一轮直接调用。"
+    )
+    assert load_skill_spec.parameters == {
+        "type": "object",
+        "properties": {
+            "skill_id": {"type": "string"},
+            "tool_names": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "要加载的工具名列表；不传或传空则加载该 skill 的全部工具",
+            },
+        },
+        "required": ["skill_id"],
+    }
+    tool_registry = ToolRegistry()
+    tool_registry.register(provider)
+    load_skill_schema = next(
+        item["function"]
+        for item in tool_registry.to_llm_schema()
+        if item["function"]["name"] == "LoadSkillTools"
+    )
+    assert load_skill_schema == {
+        "name": "LoadSkillTools",
+        "description": load_skill_spec.description,
+        "parameters": load_skill_spec.parameters,
+    }
     assert json.loads(search_result.output)["results"][0] == {
         "skill_id": "demo",
         "description": "演示技能",
@@ -74,15 +108,123 @@ async def test_skill_tool_provider_lists_and_runs_skill_tools(tmp_path: Path) ->
     assert json.loads(content_result.output)["skill_id"] == "demo"
     list_payload = json.loads(list_result.output)
     assert list_payload["tools"][0]["display_name"] == "演示工具"
+    assert set(list_payload["tools"][0]) == {"name", "display_name", "description"}
     assert "run_example" not in list_payload
     assert "run_example" not in list_payload["tools"][0]
-    assert "内部工具参数放在 args 对象中" in list_payload["instruction"]
+    assert list_payload["hint"] == "请调用 LoadSkillTools 将需要的工具加载后直接调用"
+    assert "instruction" not in list_payload
+    assert "args_schema" not in list_payload["tools"][0]
+    assert "parameters" not in list_payload["tools"][0]
     assert json.loads(run_result.output)["result"] == {"value": 3}
-    assert run_result.metadata == {"workspace_changed": True}
+    assert run_result.metadata == {
+        "workspace_changed": True,
+        "skill_origin": {
+            "skill_id": "demo",
+            "tool_name": "demo_tool",
+            "invocation_mode": "legacy_run_skill_tool",
+        },
+    }
     assert runner.calls[0][1] == "demo_tool"
     assert runner.calls[0][2] == {"city": "shanghai"}
     assert runner.calls[0][3]["session_dir"] == str(tmp_path)
     assert runner.calls[0][3]["_sandbox_type"] == "default"
+
+
+@pytest.mark.asyncio
+async def test_skill_tool_provider_loads_dynamic_tools_into_loop_registry(tmp_path: Path) -> None:
+    builtin_dir = tmp_path / "skills"
+    _write_skill(builtin_dir, "demo", "demo")
+    registry = SkillRegistry(builtin_dir, registry_url="")
+    runner = FakeSkillRunner()
+    provider = SkillToolProvider(registry, runner)
+    loop_registry = MutableLoopToolRegistry(ToolRegistry())
+    ctx = ToolCallContext(
+        session_id="s1",
+        loop_name="root",
+        cwd=str(tmp_path),
+        event_handler=None,
+        mode="executing",
+        tool_registry=loop_registry,
+    )
+
+    load_result = await provider.call_tool(
+        "LoadSkillTools",
+        {"skill_id": "demo", "tool_names": ["demo_tool"]},
+        context=ctx,
+    )
+
+    payload = json.loads(load_result.output)
+    assert payload["loaded_tools"][0]["name"] == "demo_tool"
+    assert "下一轮可直接调用" in payload["instruction"]
+    runtime_name = loop_registry.resolve_from_llm("demo_tool")
+    assert runtime_name == "skill_dynamic:demo:demo_tool"
+
+    dynamic_result = await loop_registry.call_tool(
+        runtime_name,
+        {"city": "shanghai"},
+        context=ctx,
+    )
+
+    assert dynamic_result.is_error is False
+    assert json.loads(dynamic_result.output) == {"value": 3}
+    assert dynamic_result.metadata == {
+        "workspace_changed": True,
+        "skill_origin": {
+            "skill_id": "demo",
+            "tool_name": "demo_tool",
+            "invocation_mode": "dynamic_tool",
+        },
+    }
+    assert runner.calls[0][1] == "demo_tool"
+    assert runner.calls[0][2] == {"city": "shanghai"}
+
+
+@pytest.mark.asyncio
+async def test_list_skill_tools_returns_one_sentence_description(tmp_path: Path) -> None:
+    skills_dir = tmp_path / "skills"
+    skill_dir = skills_dir / "demo"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: 演示技能\n---\nbody\n",
+        encoding="utf-8",
+    )
+    (skill_dir / "tools.py").write_text(
+        """
+from langchain_core.tools import tool
+
+
+@tool("demo_tool")
+def demo_tool(city: str) -> dict:
+    \"\"\"生成城市报告。
+
+    Args:
+        city: 城市名称。
+
+    Returns:
+        报告内容。
+    \"\"\"
+    return {"city": city}
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+    provider = SkillToolProvider(
+        SkillRegistry(skills_dir, registry_url=""),
+        FakeSkillRunner(),
+    )
+
+    result = await provider.call_tool(
+        "ListSkillTools",
+        {"skill_id": "demo"},
+        context=_context(tmp_path),
+    )
+
+    payload = json.loads(result.output)
+    assert payload["tools"][0] == {
+        "name": "demo_tool",
+        "display_name": "demo_tool",
+        "description": "生成城市报告。",
+    }
 
 
 @pytest.mark.asyncio

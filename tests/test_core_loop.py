@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -47,6 +48,34 @@ class _PrepareLimitLLM(_FakeLLM):
         if any("原始大上下文" in str(message.get("content", "")) for message in messages):
             raise RuntimeError("context length exceeded before hook")
         return super().prepare_history(messages, config=config)
+
+
+class _ToolCapturingLLM(_FakeLLM):
+    def __init__(self, responses: list[Any]) -> None:
+        super().__init__(responses)
+        self.tools_calls: list[list[dict[str, Any]] | None] = []
+
+    async def complete(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        config: Any = None,
+        on_delta: Any = None,
+        on_reasoning_delta: Any = None,
+        on_tool_call_created: Any = None,
+    ) -> dict[str, Any]:
+        self.tools_calls.append(
+            None if tools is None else [dict(item) for item in tools]
+        )
+        return await super().complete(
+            messages,
+            tools=tools,
+            config=config,
+            on_delta=on_delta,
+            on_reasoning_delta=on_reasoning_delta,
+            on_tool_call_created=on_tool_call_created,
+        )
 
 
 def test_parse_arguments_extracts_json_from_wrapped_text() -> None:
@@ -138,6 +167,82 @@ async def test_agent_loop_completes_after_tool_result() -> None:
     assert tool_start_event.payload["arguments"] == {"text": "hello"}
     assert tool_done_event.payload["is_error"] is False
     assert tool_done_event.payload["duration_ms"] >= 0
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_refreshes_tools_between_turns_and_persists_skill_origin() -> None:
+    recorder = _EventRecorder()
+    llm = _ToolCapturingLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_tool_call("LoadSkillTools", {"skill_id": "demo"})],
+            },
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_tool_call("demo_tool", {"city": "shanghai"}, tool_call_id="tool-2")],
+            },
+            {"role": "assistant", "content": "已完成"},
+        ]
+    )
+    tool_specs_holder = [
+        {"type": "function", "function": {"name": "LoadSkillTools"}}
+    ]
+    entries: list[dict[str, Any]] = []
+
+    async def _caller(
+        tool_name: str,
+        arguments: dict[str, Any],
+        *,
+        context: ToolCallContext,
+    ) -> ToolResult:
+        del context
+        if tool_name == "LoadSkillTools":
+            tool_specs_holder.append({"type": "function", "function": {"name": "demo_tool"}})
+            return ToolResult(output=json.dumps({"loaded": True}, ensure_ascii=False))
+        return ToolResult(
+            output=json.dumps({"ok": True}, ensure_ascii=False),
+            metadata={
+                "skill_origin": {
+                    "skill_id": "demo",
+                    "tool_name": "demo_tool",
+                    "invocation_mode": "dynamic_tool",
+                }
+            },
+        )
+
+    result = await agent_loop(
+        llm=llm,
+        llm_config=LLMRequestConfig(model="test-model"),
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "执行任务"}],
+        call_tool=_caller,
+        resolve_tool_name=lambda name: name,
+        context=_context(recorder),
+        get_tool_specs=lambda: list(tool_specs_holder),
+        on_entry=entries.append,
+        event_handler=recorder,
+    )
+
+    assert result.output == "已完成"
+    assert [item["function"]["name"] for item in llm.tools_calls[0] or []] == ["LoadSkillTools"]
+    assert [item["function"]["name"] for item in llm.tools_calls[1] or []] == [
+        "LoadSkillTools",
+        "demo_tool",
+    ]
+    dynamic_tool_entry = next(
+        entry for entry in entries
+        if entry.get("role") == "tool" and entry.get("tool_call_id") == "tool-2"
+    )
+    assert dynamic_tool_entry["_skill_origin"]["tool_name"] == "demo_tool"
+    tool_done_event = next(
+        event for event in recorder.events
+        if event.type == "tool:result:done"
+        and event.payload["function"]["name"] == "demo_tool"
+    )
+    assert tool_done_event.payload["skill_origin"]["skill_id"] == "demo"
 
 
 @pytest.mark.asyncio
