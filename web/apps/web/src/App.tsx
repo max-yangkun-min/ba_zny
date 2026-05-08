@@ -28,6 +28,7 @@ const GisLandingRouteComponent = lazyNamed(() => import("./pages/GisPage"), "Gis
 const HomePage = lazyNamed(() => import("./pages/HomePage"), "HomePage")
 const LicenseView = lazyNamed(() => import("./pages/LicenseView"), "LicenseView")
 const LoginPage = lazyNamed(() => import("./pages/LoginPage"), "LoginPage")
+const LauncherPage = lazyNamed(() => import("./pages/LauncherPage"), "LauncherPage")
 const SolutionShell = lazyNamed(() => import("./layouts/SolutionShell"), "SolutionShell")
 const SkillsPage = lazyNamed(
   () => import("./components/studio/skills/SkillsPage"),
@@ -115,6 +116,8 @@ function MainApp() {
   return (
     <Switch>
       <Route path="/memories" component={MemoriesPage} />
+      <Route path="/sol/skill_editor/create">{() => <LauncherPage kind="skill-editor" />}</Route>
+      <Route path="/vibe-coding/new">{() => <LauncherPage kind="vibe-coding" />}</Route>
       <Route path="/studio/skill-editor" component={SkillsPage} />
       <Route path="/studio/vibe-coding" component={VibeCodingPage} />
       <Route path="/ship-attack" component={ShipAttackPage} />
