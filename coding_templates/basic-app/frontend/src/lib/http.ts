@@ -21,7 +21,7 @@ function extractServerErrorMessage(payload: unknown): string | null {
 }
 
 function shouldEmitGlobalError(status: number): boolean {
-  return status === 422 || status >= 500
+  return status >= 400
 }
 
 export async function requestJson<T>(
