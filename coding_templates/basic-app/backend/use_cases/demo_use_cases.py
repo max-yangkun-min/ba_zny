@@ -13,3 +13,6 @@ class DemoUseCases:
 
     def get_demo_item(self, item_id: int) -> DemoItemEntity | None:
         return self._service.get_demo_item(item_id)
+
+    def create_demo_item(self, title: str, content: str, category: str) -> DemoItemEntity:
+        return self._service.create_demo_item(title, content, category)

@@ -1,8 +1,29 @@
-import { type ReactElement } from 'react'
+import { type ReactElement, useState } from 'react'
 import { useDemoItems } from '../hooks/useDemoItems'
 
 export function DemoPage(): ReactElement {
-  const { items, loading, error, refetch } = useDemoItems()
+  const { items, loading, error, refetch, addDemo } = useDemoItems()
+  const [title, setTitle] = useState('')
+  const [content, setContent] = useState('')
+  const [category, setCategory] = useState('general')
+  const [submitting, setSubmitting] = useState(false)
+
+  const onSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!title.trim() || !content.trim()) return
+
+    try {
+      setSubmitting(true)
+      await addDemo({ title: title.trim(), content: content.trim(), category: category.trim() || 'general' })
+      setTitle('')
+      setContent('')
+      setCategory('general')
+    } catch {
+      // 500 错误会被全局错误弹窗接管，这里不重复提示
+    } finally {
+      setSubmitting(false)
+    }
+  }
 
   if (loading) {
     return (
@@ -36,11 +57,44 @@ export function DemoPage(): ReactElement {
 
   return (
     <div className="min-h-screen bg-gray-50 py-8">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="mb-8">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
+        <div>
           <h1 className="text-3xl font-bold text-gray-900">业务演示页</h1>
           <p className="mt-2 text-gray-600">用于展示脚手架前后端联通与分层结构</p>
         </div>
+
+        <form onSubmit={onSubmit} className="bg-white shadow rounded-lg p-6 space-y-4">
+          <h2 className="text-lg font-medium text-gray-900">新增 Demo</h2>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <input
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="标题"
+              className="border border-gray-300 rounded px-3 py-2"
+              required
+            />
+            <input
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+              placeholder="分类"
+              className="border border-gray-300 rounded px-3 py-2"
+            />
+            <button
+              type="submit"
+              disabled={submitting}
+              className="bg-black text-white rounded px-4 py-2 disabled:opacity-60"
+            >
+              {submitting ? '提交中...' : '添加'}
+            </button>
+          </div>
+          <textarea
+            value={content}
+            onChange={(e) => setContent(e.target.value)}
+            placeholder="内容（输入“错误数据”可触发后端 500）"
+            className="w-full min-h-24 border border-gray-300 rounded px-3 py-2"
+            required
+          />
+        </form>
 
         <div className="bg-white shadow rounded-lg">
           <div className="px-6 py-4 border-b border-gray-200">

@@ -13,3 +13,16 @@ class DemoService:
 
     def get_demo_item(self, item_id: int) -> DemoItemEntity | None:
         return self._repository.get_item(item_id)
+
+    def create_demo_item(self, title: str, content: str, category: str) -> DemoItemEntity:
+        if content == "错误数据":
+            raise RuntimeError("demo content cannot be 错误数据")
+
+        entity = DemoItemEntity(
+            id=0,
+            title=title,
+            summary=content,
+            category=category,
+            details={},
+        )
+        return self._repository.create_item(entity)

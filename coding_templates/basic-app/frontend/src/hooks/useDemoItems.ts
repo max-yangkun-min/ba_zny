@@ -9,11 +9,18 @@ export interface DemoItem {
   details: Record<string, unknown>
 }
 
+export interface CreateDemoData {
+  title: string
+  content: string
+  category: string
+}
+
 export interface UseDemoItemsResult {
   items: DemoItem[]
   loading: boolean
   error: string | null
   refetch: () => Promise<void>
+  addDemo: (data: CreateDemoData) => Promise<DemoItem>
 }
 
 export function useDemoItems(): UseDemoItemsResult {
@@ -36,6 +43,21 @@ export function useDemoItems(): UseDemoItemsResult {
     }
   }
 
+  const addDemo = async (data: CreateDemoData): Promise<DemoItem> => {
+    const item = await requestJson<DemoItem>(
+      '/api/v1/demo/items',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+      },
+      { source: 'POST /api/v1/demo/items' },
+    )
+
+    setItems((prev) => [...prev, item])
+    return item
+  }
+
   useEffect(() => {
     void fetchDemoItems()
   }, [])
@@ -45,5 +67,6 @@ export function useDemoItems(): UseDemoItemsResult {
     loading,
     error,
     refetch: fetchDemoItems,
+    addDemo,
   }
 }

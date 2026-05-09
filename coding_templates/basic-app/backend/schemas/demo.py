@@ -9,3 +9,9 @@ class DemoItemResponse(BaseModel):
     summary: str = ""
     category: str = "general"
     details: dict[str, Any] = Field(default_factory=dict)
+
+
+class CreateDemoItemRequest(BaseModel):
+    title: str
+    content: str
+    category: str = "general"

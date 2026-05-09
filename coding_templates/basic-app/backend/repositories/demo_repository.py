@@ -98,6 +98,31 @@ class DemoRepository:
             return None
         return self._row_to_entity(row)
 
+    def create_item(self, entity: DemoItemEntity) -> DemoItemEntity:
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO demo_items (title, summary, category, details)
+                VALUES (?, ?, ?, ?)
+                """,
+                (
+                    entity.title,
+                    entity.summary,
+                    entity.category,
+                    json.dumps(entity.details, ensure_ascii=False),
+                ),
+            )
+            conn.commit()
+            new_id = cursor.lastrowid
+
+        return DemoItemEntity(
+            id=int(new_id),
+            title=entity.title,
+            summary=entity.summary,
+            category=entity.category,
+            details=entity.details,
+        )
+
     @staticmethod
     def _row_to_entity(row: sqlite3.Row) -> DemoItemEntity:
         return DemoItemEntity(
