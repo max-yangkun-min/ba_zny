@@ -1,7 +1,7 @@
 import { emitGlobalError } from '@/lib/global-error'
 
 interface RequestErrorConfig {
-  enableGlobal500?: boolean
+  enableGlobalError?: boolean
   source?: string
 }
 
@@ -20,6 +20,10 @@ function extractServerErrorMessage(payload: unknown): string | null {
   return null
 }
 
+function shouldEmitGlobalError(status: number): boolean {
+  return status === 422 || status >= 500
+}
+
 export async function requestJson<T>(
   url: string,
   options?: RequestInit,
@@ -36,7 +40,7 @@ export async function requestJson<T>(
       serverMessage = null
     }
 
-    if ((config?.enableGlobal500 ?? true) && response.status >= 500) {
+    if ((config?.enableGlobalError ?? true) && shouldEmitGlobalError(response.status)) {
       emitGlobalError({
         message: serverMessage ?? `HTTP error! status: ${response.status}`,
         source: config?.source ?? `${options?.method ?? 'GET'} ${url}`,
