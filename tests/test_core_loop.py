@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import asyncio
+import time
 from typing import Any
 
 import pytest
@@ -120,6 +122,180 @@ def test_build_max_turns_summary_cleans_markdown_content() -> None:
     assert "<b>" not in summary
     assert "Write`Tool" not in summary
     assert "Write'Tool" in summary
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_runs_multiple_fork_agents_in_parallel() -> None:
+    recorder = _EventRecorder()
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    _tool_call(
+                        "fork:Agent",
+                        {"description": "前端", "prompt": "实现前端"},
+                        tool_call_id="fork-frontend",
+                    ),
+                    _tool_call(
+                        "fork:Agent",
+                        {"description": "后端", "prompt": "实现后端"},
+                        tool_call_id="fork-backend",
+                    ),
+                ],
+            },
+            {"role": "assistant", "content": "完成"},
+        ]
+    )
+    started: list[tuple[str, float]] = []
+
+    async def call_tool(
+        tool_name: str,
+        arguments: dict[str, Any],
+        *,
+        context: ToolCallContext,
+    ) -> ToolResult:
+        del tool_name, arguments
+        started.append((context.tool_call_id or "", time.monotonic()))
+        await asyncio.sleep(0.2)
+        return ToolResult(output=f"{context.tool_call_id} done")
+
+    started_at = time.monotonic()
+    result = await agent_loop(
+        llm=llm,
+        llm_config=LLMRequestConfig(model="fake"),
+        system_prompt="system",
+        history=[],
+        call_tool=call_tool,
+        resolve_tool_name=lambda name: name,
+        context=_context(recorder),
+        max_turns=3,
+        event_handler=recorder,
+    )
+    elapsed = time.monotonic() - started_at
+
+    assert result.output == "完成"
+    assert [item[0] for item in started] == ["fork-frontend", "fork-backend"]
+    assert abs(started[0][1] - started[1][1]) < 0.05
+    assert elapsed < 0.35
+    start_events = [event for event in recorder.events if event.type == "tool:start"]
+    assert [event.payload["tool_call_id"] for event in start_events] == [
+        "fork-frontend",
+        "fork-backend",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_records_all_parallel_fork_results_before_pause() -> None:
+    recorder = _EventRecorder()
+    appended: list[dict[str, Any]] = []
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    _tool_call(
+                        "fork:Agent",
+                        {"description": "前端", "prompt": "实现前端"},
+                        tool_call_id="fork-frontend",
+                    ),
+                    _tool_call(
+                        "fork:Agent",
+                        {"description": "后端", "prompt": "实现后端"},
+                        tool_call_id="fork-backend",
+                    ),
+                ],
+            },
+        ]
+    )
+
+    async def call_tool(
+        tool_name: str,
+        arguments: dict[str, Any],
+        *,
+        context: ToolCallContext,
+    ) -> ToolResult:
+        del tool_name, arguments
+        if context.tool_call_id == "fork-frontend":
+            return ToolResult(
+                output="frontend paused",
+                pause={"kind": "askuser", "tool_call_id": context.tool_call_id},
+            )
+        return ToolResult(output="backend done")
+
+    result = await agent_loop(
+        llm=llm,
+        llm_config=LLMRequestConfig(model="fake"),
+        system_prompt="system",
+        history=[],
+        call_tool=call_tool,
+        resolve_tool_name=lambda name: name,
+        context=_context(recorder),
+        max_turns=3,
+        event_handler=recorder,
+        on_entry=appended.append,
+    )
+
+    assert result.finish_reason == "paused"
+    assert result.pause_tool == {"kind": "askuser", "tool_call_id": "fork-frontend"}
+    tool_messages = [entry for entry in appended if entry.get("role") == "tool"]
+    assert [entry["tool_call_id"] for entry in tool_messages] == ["fork-frontend", "fork-backend"]
+    done_events = [event for event in recorder.events if event.type == "tool:result:done"]
+    assert [event.payload["tool_call_id"] for event in done_events] == [
+        "fork-frontend",
+        "fork-backend",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_stops_sequential_tools_after_pause() -> None:
+    recorder = _EventRecorder()
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    _tool_call("AskUserQuestion", {"question": "确认吗"}, tool_call_id="ask-1"),
+                    _tool_call("Write", {"content": "should not run"}, tool_call_id="write-1"),
+                ],
+            },
+        ]
+    )
+    called: list[str] = []
+
+    async def call_tool(
+        tool_name: str,
+        arguments: dict[str, Any],
+        *,
+        context: ToolCallContext,
+    ) -> ToolResult:
+        del arguments, context
+        called.append(tool_name)
+        return ToolResult(output=f"{tool_name} done")
+
+    result = await agent_loop(
+        llm=llm,
+        llm_config=LLMRequestConfig(model="fake"),
+        system_prompt="system",
+        history=[],
+        call_tool=call_tool,
+        resolve_tool_name=lambda name: name,
+        context=_context(recorder),
+        max_turns=3,
+        event_handler=recorder,
+        pause_on_tools={"AskUserQuestion"},
+    )
+
+    assert result.finish_reason == "paused"
+    assert called == ["AskUserQuestion"]
+    assert result.pause_tool == {
+        "name": "AskUserQuestion",
+        "arguments": {"question": "确认吗"},
+        "tool_call_id": "ask-1",
+    }
 
 
 @pytest.mark.asyncio

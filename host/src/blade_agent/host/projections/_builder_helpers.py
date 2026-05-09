@@ -48,6 +48,7 @@ def projection_from_assistant_message(
         model=as_optional_str(message.get("_model")),
         usage=message.get("_usage") if isinstance(message.get("_usage"), dict) else None,
         duration_ms=0,
+        parent_fork_tool_call_id=as_optional_str(message.get("_parent_fork_tool_call_id")),
     )
 
 

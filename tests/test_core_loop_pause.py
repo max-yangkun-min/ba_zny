@@ -324,6 +324,47 @@ async def test_agent_loop_pauses_when_tool_approval_requires_user() -> None:
 
 
 @pytest.mark.asyncio
+async def test_agent_loop_does_not_parallelize_fork_calls_when_approval_requires_user() -> None:
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    _tool_call("fork:Agent", {"description": "前端"}, tool_call_id="fork-frontend"),
+                    _tool_call("fork:Agent", {"description": "后端"}, tool_call_id="fork-backend"),
+                ],
+            }
+        ]
+    )
+    caller = _ToolCaller(lambda _tool_name, _arguments: ToolResult(output="should-not-run"))
+    approval = _StaticApproval(
+        ApprovalResult(
+            decision=ApprovalDecision.ASK_USER,
+            reason="需要用户确认",
+        )
+    )
+
+    result = await agent_loop(
+        llm=llm,
+        llm_config=None,
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "写值班系统"}],
+        tool_specs=[{"type": "function", "function": {"name": "fork:Agent"}}],
+        call_tool=caller,
+        resolve_tool_name=lambda name: name,
+        context=_context(),
+        tool_approval=approval,
+    )
+
+    assert result.finish_reason == "approval_required"
+    assert result.pause_tool is not None
+    assert result.pause_tool["tool_call_id"] == "fork-frontend"
+    assert not caller.calls
+    assert len(approval.calls) == 1
+
+
+@pytest.mark.asyncio
 async def test_agent_loop_turns_argument_parse_failure_into_tool_error() -> None:
     llm = _FakeLLM(
         [

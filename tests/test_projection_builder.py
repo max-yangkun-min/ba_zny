@@ -234,6 +234,51 @@ def test_projection_builder_emits_system_notification_turns() -> None:
     }
 
 
+def test_projection_builder_keeps_agent_parent_tool_call_id() -> None:
+    builder = ProjectionBuilder()
+
+    projection = builder.on_event(
+        event(
+            "agent:start",
+            seconds=0,
+            payload={
+                "loop_name": "agent:child",
+                "description": "前端",
+                "prompt": "实现前端",
+                "parent_fork_tool_call_id": "fork-frontend",
+            },
+        )
+    )
+
+    assert isinstance(projection, TurnProjection)
+    content = projection.blocks[0].content
+    assert isinstance(content, dict)
+    assert content["metadata"]["parent_fork_tool_call_id"] == "fork-frontend"
+
+
+def test_projection_builder_restores_parent_fork_tool_call_id_from_history_message() -> None:
+    builder = ProjectionBuilder()
+    store = FakeHistoryStore(
+        [
+            {
+                "id": "child-message",
+                "kind": "message",
+                "loop_name": "agent:frontend",
+                "message": {
+                    "role": "assistant",
+                    "content": "完成前端",
+                    "_parent_fork_tool_call_id": "fork-frontend",
+                },
+            },
+        ]
+    )
+
+    projections = builder.from_history(store)
+
+    assert projections[0].loop_id == "agent:frontend"
+    assert projections[0].parent_fork_tool_call_id == "fork-frontend"
+
+
 def test_projection_builder_workspace_changed_uses_patch_envelope() -> None:
     builder = ProjectionBuilder()
 

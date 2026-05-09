@@ -61,6 +61,45 @@ function inferLoopStatusFromMessages(messages: ChatMessage[]): AgentLoopInfo["st
   return "done"
 }
 
+function inferLoopStatusFromTurns(turns: TurnProjection[], messages: ChatMessage[]): AgentLoopInfo["status"] {
+  const latestAgentNotification = [...turns]
+    .reverse()
+    .flatMap((turn) => turn.blocks)
+    .find((block) => {
+      if (block.type !== "system_notification" || !isRecord(block.content)) return false
+      return block.content.notification_type === "agent:start" || block.content.notification_type === "agent:end"
+    })
+  if (
+    latestAgentNotification?.type === "system_notification" &&
+    isRecord(latestAgentNotification.content)
+  ) {
+    const notificationType = latestAgentNotification.content.notification_type
+    const status = latestAgentNotification.content.status
+    if (notificationType === "agent:start" || status === "running") return "running"
+    if (status === "error") return "error"
+    if (status === "cancelled") return "cancelled"
+  }
+  return inferLoopStatusFromMessages(messages)
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function parentForkToolCallIdFromTurn(turn: TurnProjection): string | null {
+  if (typeof turn.parent_fork_tool_call_id === "string" && turn.parent_fork_tool_call_id.length > 0) {
+    return turn.parent_fork_tool_call_id
+  }
+  for (const block of turn.blocks) {
+    if (block.type !== "system_notification" || !isRecord(block.content)) continue
+    const metadata = block.content.metadata
+    if (!isRecord(metadata)) continue
+    const parentId = metadata.parent_fork_tool_call_id
+    if (typeof parentId === "string" && parentId.length > 0) return parentId
+  }
+  return null
+}
+
 function buildMessageContent(turn: TurnProjection): MessageContent {
   const textBlocks = turn.blocks.filter((block) => block.type === "text")
   if (textBlocks.length === 0) return ""
@@ -211,7 +250,7 @@ function projectionToMessage(turn: TurnProjection): ChatMessage | null {
 
 function rebuildAgentLoops(turns: TurnProjection[]): Record<string, AgentLoopInfo> {
   const messages = turns.map(projectionToMessage).filter(Boolean) as ChatMessage[]
-  const childLoopNames = [...new Set(messages.map((msg) => msg.loop_name ?? "root").filter((name) => name !== "root"))]
+  const childLoopNames = [...new Set(turns.map((turn) => turn.loop_id).filter((name) => name !== "root"))]
   if (childLoopNames.length === 0) return {}
 
   const agentToolCalls = messages
@@ -220,14 +259,32 @@ function rebuildAgentLoops(turns: TurnProjection[]): Record<string, AgentLoopInf
     .filter((toolCall) => formatToolName(toolCall.name) === "Agent")
 
   const loops: Record<string, AgentLoopInfo> = {}
-  for (let index = 0; index < childLoopNames.length && index < agentToolCalls.length; index += 1) {
-    const toolCall = agentToolCalls[index]
-    const loopName = childLoopNames[index]
+  const agentToolCallsById = new Map(agentToolCalls.map((toolCall) => [toolCall.id, toolCall]))
+  const explicitParentToolCallIds = new Set(
+    turns.map(parentForkToolCallIdFromTurn).filter((id): id is string => id !== null),
+  )
+  const usedToolCallIds = new Set<string>()
+  for (const loopName of childLoopNames) {
     const loopMessages = messages.filter((message) => (message.loop_name ?? "root") === loopName)
-    loops[childLoopNames[index]] = {
+    const loopTurns = turns.filter((turn) => turn.loop_id === loopName)
+    const parentToolCallId = loopTurns.map(parentForkToolCallIdFromTurn).find(Boolean)
+    const explicitToolCall =
+      parentToolCallId && !usedToolCallIds.has(parentToolCallId)
+        ? (agentToolCallsById.get(parentToolCallId) ?? null)
+        : null
+    const fallbackToolCall =
+      explicitToolCall === null
+        ? agentToolCalls.find(
+            (toolCall) => !usedToolCallIds.has(toolCall.id) && !explicitParentToolCallIds.has(toolCall.id),
+          )
+        : null
+    const toolCall = explicitToolCall ?? fallbackToolCall
+    if (!toolCall) continue
+    usedToolCallIds.add(toolCall.id)
+    loops[loopName] = {
       toolCallId: toolCall.id,
       description: parseAgentDescription(toolCall.arguments),
-      status: inferLoopStatusFromMessages(loopMessages),
+      status: inferLoopStatusFromTurns(loopTurns, loopMessages),
     }
   }
   return loops

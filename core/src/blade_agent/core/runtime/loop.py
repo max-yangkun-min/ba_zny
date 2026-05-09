@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -580,7 +581,7 @@ async def agent_loop(
                 final_output = last_output
                 return AgentLoopResult(output=last_output, turns_used=turns_used)
 
-            for tool_call in tool_calls:
+            async def _execute_tool_call(tool_call: dict[str, Any]) -> dict[str, Any]:
                 tool_call_id = str(tool_call.get("id", ""))
                 function = tool_call.get("function", {})
                 llm_tool_name = str(function.get("name", ""))
@@ -590,7 +591,6 @@ async def agent_loop(
                     tool_name=resolved_tool_name or llm_tool_name,
                 )
 
-                call_index += 1
                 raw_args = (
                     parsed_arguments
                     if not isinstance(parsed_arguments, ToolResult)
@@ -603,13 +603,10 @@ async def agent_loop(
                         or raw_args.get("description")
                         or ""
                     ).strip()
-                tool_call_log.append(
-                    (call_index, resolved_tool_name or llm_tool_name, tool_desc, _summarize_args(raw_args))
-                )
-
                 tool_result: ToolResult
-                pause_payload: dict[str, Any] | None = None
+                pause_result: AgentLoopResult | None = None
                 tool_duration_ms = 0.0
+                exec_arguments: dict[str, Any] | None = None
 
                 if resolved_tool_name is None:
                     tool_result = _error_result(f"Tool '{llm_tool_name}' is not registered")
@@ -664,13 +661,14 @@ async def agent_loop(
                                 tool_name=resolved_tool_name,
                                 reason=approval_result.reason,
                             )
-                            final_output = last_output
-                            return AgentLoopResult(
+                            pause_result = AgentLoopResult(
                                 output=last_output,
                                 turns_used=turns_used,
                                 pause_tool=pause_payload,
                                 finish_reason="approval_required",
                             )
+                            tool_result = ToolResult(output="")
+                            should_call_tool = False
 
                     if should_call_tool:
                         tool_started_at = time.monotonic()
@@ -736,6 +734,18 @@ async def agent_loop(
                                 )
                             except Exception:
                                 pass
+                if pause_result is not None:
+                    return {
+                        "tool_call_id": tool_call_id,
+                        "llm_tool_name": llm_tool_name,
+                        "resolved_tool_name": resolved_tool_name,
+                        "raw_args": raw_args,
+                        "tool_desc": tool_desc,
+                        "tool_result": tool_result,
+                        "tool_duration_ms": tool_duration_ms,
+                        "exec_arguments": exec_arguments,
+                        "pause_result": pause_result,
+                    }
                 if tool_result.extra_content:
                     tool_content: Any = [
                         {"type": "text", "text": tool_result.output},
@@ -758,64 +768,157 @@ async def agent_loop(
                     tool_message["_skill_origin"] = skill_origin
                 if tool_duration_ms is not None:
                     tool_message["_duration_ms"] = round(tool_duration_ms)
-                _append_entry(conversation, tool_message, on_entry)
-                if (
-                    plan_progress_tracker is not None
-                    and tool_result.metadata
-                    and tool_result.metadata.get("workspace_changed") is True
-                ):
-                    plan_progress_tracker.schedule_update(
-                        conversation=list(conversation),
-                        loop_name=context.loop_name,
-                        trigger_tool=resolved_tool_name or llm_tool_name,
+                return {
+                    "tool_call_id": tool_call_id,
+                    "llm_tool_name": llm_tool_name,
+                    "resolved_tool_name": resolved_tool_name,
+                    "raw_args": raw_args,
+                    "tool_desc": tool_desc,
+                    "tool_result": tool_result,
+                    "tool_content": tool_content,
+                    "tool_message": tool_message,
+                    "tool_duration_ms": tool_duration_ms,
+                    "skill_origin": skill_origin,
+                    "exec_arguments": exec_arguments,
+                    "pause_result": None,
+                }
+
+            async def _run_tool_batch(
+                batch: list[dict[str, Any]],
+            ) -> AgentLoopResult | None:
+                nonlocal call_index, final_output
+                if not batch:
+                    return None
+
+                should_run_parallel = (
+                    len(batch) > 1
+                    and tool_approval is None
+                    and all(
+                        resolve_tool_name(str((tool_call.get("function") or {}).get("name", "")))
+                        == "fork:Agent"
+                        for tool_call in batch
                     )
-                emit(
-                    handler,
-                    "tool:result:done",
-                    context.session_id,
-                    loop_name=context.loop_name,
-                    tool_call_id=tool_call_id,
-                    function={"name": resolved_tool_name or llm_tool_name},
-                    content=tool_content,
-                    is_error=tool_result.is_error,
-                    duration_ms=tool_duration_ms,
-                    skill_origin=skill_origin,
                 )
-                if tool_result.metadata and tool_result.metadata.get("workspace_changed") is True:
+                def _apply_tool_result(item: dict[str, Any]) -> AgentLoopResult | None:
+                    nonlocal call_index, final_output
+                    call_index += 1
+                    tool_call_log.append(
+                        (
+                            call_index,
+                            item["resolved_tool_name"] or item["llm_tool_name"],
+                            item["tool_desc"],
+                            _summarize_args(item["raw_args"]),
+                        )
+                    )
+                    pause_result = item.get("pause_result")
+                    if isinstance(pause_result, AgentLoopResult):
+                        final_output = last_output
+                        return pause_result
+
+                    tool_result = item["tool_result"]
+                    resolved_tool_name = item["resolved_tool_name"]
+                    llm_tool_name = item["llm_tool_name"]
+                    tool_call_id = item["tool_call_id"]
+                    tool_content = item["tool_content"]
+                    tool_duration_ms = item["tool_duration_ms"]
+                    skill_origin = item["skill_origin"]
+                    _append_entry(conversation, item["tool_message"], on_entry)
+                    if (
+                        plan_progress_tracker is not None
+                        and tool_result.metadata
+                        and tool_result.metadata.get("workspace_changed") is True
+                    ):
+                        plan_progress_tracker.schedule_update(
+                            conversation=list(conversation),
+                            loop_name=context.loop_name,
+                            trigger_tool=resolved_tool_name or llm_tool_name,
+                        )
                     emit(
                         handler,
-                        "workspace:changed",
+                        "tool:result:done",
                         context.session_id,
                         loop_name=context.loop_name,
                         tool_call_id=tool_call_id,
                         function={"name": resolved_tool_name or llm_tool_name},
+                        content=tool_content,
+                        is_error=tool_result.is_error,
+                        duration_ms=tool_duration_ms,
+                        skill_origin=skill_origin,
                     )
-                if tool_result.pause is not None and not tool_result.is_error:
-                    final_output = last_output
-                    return AgentLoopResult(
-                        output=last_output,
-                        turns_used=turns_used,
-                        pause_tool=dict(tool_result.pause),
-                        finish_reason="paused",
-                    )
+                    if tool_result.metadata and tool_result.metadata.get("workspace_changed") is True:
+                        emit(
+                            handler,
+                            "workspace:changed",
+                            context.session_id,
+                            loop_name=context.loop_name,
+                            tool_call_id=tool_call_id,
+                            function={"name": resolved_tool_name or llm_tool_name},
+                        )
+                    if tool_result.pause is not None and not tool_result.is_error:
+                        final_output = last_output
+                        return AgentLoopResult(
+                            output=last_output,
+                            turns_used=turns_used,
+                            pause_tool=dict(tool_result.pause),
+                            finish_reason="paused",
+                        )
 
-                if (
-                    resolved_tool_name is not None
-                    and pause_on_tools is not None
-                    and resolved_tool_name in pause_on_tools
-                    and not tool_result.is_error
-                ):
-                    final_output = last_output
-                    return AgentLoopResult(
-                        output=last_output,
-                        turns_used=turns_used,
-                        pause_tool={
-                            "name": resolved_tool_name,
-                            "arguments": exec_arguments,
-                            "tool_call_id": tool_call_id,
-                        },
-                        finish_reason="paused",
+                    exec_arguments = item["exec_arguments"]
+                    if (
+                        resolved_tool_name is not None
+                        and pause_on_tools is not None
+                        and resolved_tool_name in pause_on_tools
+                        and not tool_result.is_error
+                        and exec_arguments is not None
+                    ):
+                        final_output = last_output
+                        return AgentLoopResult(
+                            output=last_output,
+                            turns_used=turns_used,
+                            pause_tool={
+                                "name": resolved_tool_name,
+                                "arguments": exec_arguments,
+                                "tool_call_id": tool_call_id,
+                            },
+                            finish_reason="paused",
+                        )
+                    return None
+
+                if should_run_parallel:
+                    batch_results = await asyncio.gather(
+                        *(_execute_tool_call(tool_call) for tool_call in batch)
                     )
+                    pending_pause_result: AgentLoopResult | None = None
+                    for item in batch_results:
+                        maybe_result = _apply_tool_result(item)
+                        if pending_pause_result is None:
+                            pending_pause_result = maybe_result
+                    if pending_pause_result is not None:
+                        return pending_pause_result
+                else:
+                    for tool_call in batch:
+                        maybe_result = _apply_tool_result(await _execute_tool_call(tool_call))
+                        if maybe_result is not None:
+                            return maybe_result
+                return None
+
+            current_batch: list[dict[str, Any]] = []
+            current_parallel_key: str | None = None
+            for tool_call in tool_calls:
+                function = tool_call.get("function") or {}
+                resolved_name = resolve_tool_name(str(function.get("name", "")))
+                parallel_key = "fork:Agent" if resolved_name == "fork:Agent" else None
+                if current_batch and parallel_key != current_parallel_key:
+                    maybe_result = await _run_tool_batch(current_batch)
+                    if maybe_result is not None:
+                        return maybe_result
+                    current_batch = []
+                current_batch.append(tool_call)
+                current_parallel_key = parallel_key
+
+            maybe_result = await _run_tool_batch(current_batch)
+            if maybe_result is not None:
+                return maybe_result
             turn_index += 1
 
         final_output = _build_max_turns_summary(tool_call_log, turn_limit, last_output)

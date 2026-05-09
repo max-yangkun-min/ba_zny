@@ -80,6 +80,7 @@ class TurnProjection(BaseModel):
     started_at: str | None = None
     context_window: int = 0
     memory_refs: list[MemoryRef] | None = None
+    parent_fork_tool_call_id: str | None = None
     compaction_id: str | None = None
     summary_preview: str | None = None
     summary_full: str | None = None

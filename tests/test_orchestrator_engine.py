@@ -69,6 +69,19 @@ def _write_skill_doc(skills_dir: Path, dir_name: str | Path, title: str, descrip
     )
 
 
+def test_with_parent_fork_tool_call_id_supports_raw_and_wrapped_entries() -> None:
+    raw_entry = {"role": "assistant", "content": "完成"}
+    wrapped_entry = {"kind": "message", "message": {"role": "assistant", "content": "完成"}}
+
+    enriched_raw = helpers_module._with_parent_fork_tool_call_id(raw_entry, "fork-1")
+    enriched_wrapped = helpers_module._with_parent_fork_tool_call_id(wrapped_entry, "fork-1")
+
+    assert enriched_raw["_parent_fork_tool_call_id"] == "fork-1"
+    assert enriched_wrapped["message"]["_parent_fork_tool_call_id"] == "fork-1"
+    assert "_parent_fork_tool_call_id" not in raw_entry
+    assert "_parent_fork_tool_call_id" not in wrapped_entry["message"]
+
+
 @pytest.mark.asyncio
 async def test_engine_assembles_services_and_delegates_chat(
     monkeypatch: pytest.MonkeyPatch,

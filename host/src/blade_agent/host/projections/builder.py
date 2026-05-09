@@ -175,6 +175,9 @@ class ProjectionBuilder:
                 metadata={
                     "skill_id": self._as_optional_str(payload.get("skill_id")),
                     "description": self._as_optional_str(payload.get("description")),
+                    "parent_fork_tool_call_id": self._as_optional_str(
+                        payload.get("parent_fork_tool_call_id")
+                    ),
                 },
             )
 
@@ -246,6 +249,9 @@ class ProjectionBuilder:
                     metadata={
                         "skill_id": self._as_optional_str(payload.get("skill_id")),
                         "description": self._as_optional_str(payload.get("description")),
+                        "parent_fork_tool_call_id": self._as_optional_str(
+                            payload.get("parent_fork_tool_call_id")
+                        ),
                         "ok": bool(payload.get("ok", True)),
                     },
                 )
@@ -453,6 +459,9 @@ class ProjectionBuilder:
                     metadata={
                         "skill_id": self._as_optional_str(payload.get("skill_id")),
                         "description": self._as_optional_str(payload.get("description")),
+                        "parent_fork_tool_call_id": self._as_optional_str(
+                            payload.get("parent_fork_tool_call_id")
+                        ),
                         "ok": bool(payload.get("ok", True)),
                     },
                 )

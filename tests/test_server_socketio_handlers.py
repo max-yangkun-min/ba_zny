@@ -1,12 +1,19 @@
 from __future__ import annotations
 
+import asyncio
+import time
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 import socketio
 
+from blade_agent.core.events import emit
+from blade_agent.core.runtime.loop import agent_loop
+from blade_agent.core.runtime.types import LLMRequestConfig, ToolCallContext, ToolResult
 from blade_agent.server.bridge import shared_viewer_room
 from blade_agent.server import socketio_handlers
+from _core_loop_helpers import _FakeLLM, _tool_call
 
 
 class _FakeEngine:
@@ -54,8 +61,9 @@ class _FakeEngine:
         askuser_answer: dict[str, object] | None = None,
         registry_token: str | None = None,
         event_handler=None,
+        model_override: str | None = None,
     ) -> None:
-        del event_handler, registry_token
+        del event_handler, registry_token, model_override
         self.call_order.append("chat")
         self.chat_calls.append(
             {
@@ -201,6 +209,165 @@ async def test_chat_send_allows_executing_resume_with_askuser_answer(
     assert engine.switch_mode_calls == [("session01", "executing")]
     assert engine.call_order[:2] == ["switch:executing", "chat"]
     assert not any(event == "system:error" for event, _ in emitted)
+
+
+@pytest.mark.asyncio
+async def test_chat_send_api_starts_multiple_fork_agents_in_parallel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _ParallelForkEngine(_FakeEngine):
+        def __init__(self) -> None:
+            super().__init__(mode="executing")
+            self.started: list[tuple[str, float]] = []
+            self._sequence = 0
+            self.session_manager = SimpleNamespace(next_sequence=self._next_sequence)
+
+        def _next_sequence(self, session_id: str) -> int:
+            assert session_id == "session01"
+            self._sequence += 1
+            return self._sequence
+
+        async def chat(
+            self,
+            session_id: str,
+            message: object,
+            *,
+            askuser_answer: dict[str, object] | None = None,
+            registry_token: str | None = None,
+            event_handler=None,
+            model_override: str | None = None,
+        ) -> None:
+            del message, askuser_answer, registry_token, model_override
+            llm = _FakeLLM(
+                [
+                    {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            _tool_call(
+                                "fork:Agent",
+                                {"description": "开发前端页面", "prompt": "写前端"},
+                                tool_call_id="fork-frontend",
+                            ),
+                            _tool_call(
+                                "fork:Agent",
+                                {"description": "开发后端 API", "prompt": "写后端"},
+                                tool_call_id="fork-backend",
+                            ),
+                        ],
+                    },
+                    {"role": "assistant", "content": "完成"},
+                ]
+            )
+
+            async def call_tool(
+                tool_name: str,
+                arguments: dict[str, Any],
+                *,
+                context: ToolCallContext,
+            ) -> ToolResult:
+                del tool_name, arguments
+                self.started.append((context.tool_call_id or "", time.monotonic()))
+                emit(
+                    event_handler,
+                    "agent:start",
+                    session_id,
+                    loop_name=f"agent:{context.tool_call_id}",
+                    description=context.tool_call_id,
+                    parent_fork_tool_call_id=context.tool_call_id,
+                )
+                await asyncio.sleep(0.2)
+                emit(
+                    event_handler,
+                    "agent:end",
+                    session_id,
+                    loop_name=f"agent:{context.tool_call_id}",
+                    description=context.tool_call_id,
+                    parent_fork_tool_call_id=context.tool_call_id,
+                    ok=True,
+                )
+                return ToolResult(output=f"{context.tool_call_id} done")
+
+            await agent_loop(
+                llm=llm,
+                llm_config=LLMRequestConfig(model="fake"),
+                system_prompt="system",
+                history=[],
+                call_tool=call_tool,
+                resolve_tool_name=lambda name: name,
+                context=ToolCallContext(
+                    session_id=session_id,
+                    loop_name="root",
+                    cwd="/tmp/workspace",
+                    event_handler=event_handler,
+                ),
+                event_handler=event_handler,
+                max_turns=3,
+            )
+
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+
+    engine = _ParallelForkEngine()
+    background_sessions: dict[str, object] = {}
+    emitted: list[tuple[str, dict[str, object]]] = []
+
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        socketio_handlers,
+        "get_background_sessions",
+        lambda: background_sessions,
+    )
+
+    async def fake_get_session(sid: str) -> dict[str, str]:
+        assert sid == "sid-1"
+        return {"user_id": "user-1"}
+
+    async def fake_emit(
+        event: str,
+        data: dict[str, object],
+        to: str | None = None,
+        room: str | None = None,
+    ) -> None:
+        del to, room
+        emitted.append((event, data))
+
+    sio.get_session = fake_get_session  # type: ignore[method-assign]
+    sio.emit = fake_emit  # type: ignore[method-assign]
+
+    started_at = time.monotonic()
+    await sio.handlers["/"]["chat:send"](
+        "sid-1",
+        {
+            "session_id": "session01",
+            "message": "用两个子智能体，一个写前端代码，一个写后端代码，写个值班系统",
+            "mode": "executing",
+        },
+    )
+
+    task = background_sessions["session01"]
+    await task
+    await asyncio.sleep(0)
+    elapsed = time.monotonic() - started_at
+
+    assert [item[0] for item in engine.started] == ["fork-frontend", "fork-backend"]
+    assert abs(engine.started[0][1] - engine.started[1][1]) < 0.05
+    assert elapsed < 0.35
+    agent_start_turns = []
+    for event, data in emitted:
+        blocks = data.get("blocks")
+        if event != "turn:end" or not isinstance(blocks, list) or not blocks:
+            continue
+        first_block = blocks[0]
+        if not isinstance(first_block, dict):
+            continue
+        content = first_block.get("content")
+        if isinstance(content, dict) and content.get("notification_type") == "agent:start":
+            agent_start_turns.append(data)
+    assert {
+        turn["blocks"][0]["content"]["metadata"]["parent_fork_tool_call_id"]
+        for turn in agent_start_turns
+    } == {"fork-frontend", "fork-backend"}
 
 
 @pytest.mark.asyncio

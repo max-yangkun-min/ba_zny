@@ -74,6 +74,27 @@ def count_user_message_entries(entries: list[dict[str, Any]]) -> int:
     return n
 
 
+def _with_parent_fork_tool_call_id(
+    entry: dict[str, Any],
+    parent_tool_call_id: str | None,
+) -> dict[str, Any]:
+    parent_id = str(parent_tool_call_id or "")
+    message = entry.get("message")
+    if not parent_id:
+        return entry
+    if not isinstance(message, dict) and isinstance(entry.get("role"), str):
+        enriched = dict(entry)
+        enriched["_parent_fork_tool_call_id"] = parent_id
+        return enriched
+    if not isinstance(message, dict):
+        return entry
+    enriched = dict(entry)
+    enriched_message = dict(message)
+    enriched_message["_parent_fork_tool_call_id"] = parent_id
+    enriched["message"] = enriched_message
+    return enriched
+
+
 def build_auto_title_conversation_excerpt(
     entries: list[dict[str, Any]],
     *,
@@ -502,6 +523,7 @@ async def spawn_fork_agent(
         skill_id=request.skill_id,
         description=request.description,
         prompt=request.prompt,
+        parent_fork_tool_call_id=str(request.parent_tool_call_id or ""),
     )
     try:
         result = await agent_loop(
@@ -528,7 +550,14 @@ async def spawn_fork_agent(
             pause_on_tools={"builtin:AskUserQuestion"},
             max_turns=request.max_turns,
             event_handler=handler,
-            on_entry=(lambda entry: on_entry(loop_name, entry)) if on_entry is not None else None,
+            on_entry=(
+                lambda entry: on_entry(
+                    loop_name,
+                    _with_parent_fork_tool_call_id(entry, request.parent_tool_call_id),
+                )
+            )
+            if on_entry is not None
+            else None,
             plan_progress_tracker=request.plan_progress_tracker,
             tracing_provider=tracing_provider,
         )
@@ -626,6 +655,7 @@ async def spawn_fork_agent(
             loop_name=loop_name,
             skill_id=request.skill_id,
             description=request.description,
+            parent_fork_tool_call_id=str(request.parent_tool_call_id or ""),
             ok=ok,
             error=error,
         )
