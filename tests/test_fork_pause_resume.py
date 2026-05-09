@@ -856,3 +856,50 @@ def test_child_tool_registry_from_pause_state_restores_dynamic_tools(tmp_path: P
         "skill_dynamic:demo:DemoTool",
     ]
     assert registry.resolve_from_llm("DemoTool") == "skill_dynamic:demo:DemoTool"
+
+
+def test_record_fork_entry_normalizes_tool_ui_side_channel(tmp_path: Path) -> None:
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_QueuedLLM([]),
+        execution_runtime=_FileOnlyRuntime(),
+    )
+    session_id = engine.create_session("intent")
+    handler = _RecordingEventHandler()
+
+    engine._record_fork_entry(
+        session_id,
+        "agent:child",
+        {
+            "role": "tool",
+            "tool_call_id": "call-1",
+            "content": json.dumps(
+                {
+                    "message": "ok",
+                    "_meta": {
+                        "ui": {"resourceHTML": "x", "target": "inline", "height": 360},
+                    },
+                },
+                ensure_ascii=False,
+            ),
+        },
+        handler,
+    )
+
+    entries = engine.session_manager.history_store(session_id).all_entries()
+    tool_message = next(
+        entry
+        for entry in entries
+        if entry.get("kind") == "message"
+        and entry.get("message", {}).get("role") == "tool"
+    )
+    tool_ui = next(entry for entry in entries if entry.get("kind") == "tool_ui")
+
+    assert tool_message["loop_name"] == "agent:child"
+    assert json.loads(tool_message["message"]["content"]) == {"message": "ok"}
+    assert tool_ui["loop_name"] == "agent:child"
+    assert tool_ui["parent_id"] == tool_message["id"]
+    assert tool_ui["data"]["ui"] == {"resourceHTML": "x", "target": "inline", "height": 360}
+    assert any(event.type == "loop:tool_ui" for event in handler.events)

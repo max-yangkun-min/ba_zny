@@ -236,6 +236,7 @@ class ForkResumeMixin:
                     session_id,
                     pause_state.child_loop_name,
                     entry,
+                    handler,
                 ),
                 plan_progress_tracker=self._get_plan_tracker(session_id),
                 tracing_provider=self._tracing_provider,

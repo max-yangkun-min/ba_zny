@@ -44,6 +44,14 @@ def test_prompt_builder_builds_prompt_in_fixed_order() -> None:
         "base",
         TEMPLATES[TemplateId.SKILL_EDITOR].prompt.strip(),
         MODES[ModeId.PLANNING].prompt.strip(),
+        PromptBuilder.build_tool_guidance([
+            ToolSpec(
+                name="builtin:AskUserQuestion",
+                display_name="提问",
+                description="向用户提问",
+                parameters={},
+            )
+        ]),
         PromptBuilder.build_skills_prompt([skill]),
         "memory",
         PromptBuilder.build_date_reminder(date(2026, 4, 8)),
@@ -84,7 +92,7 @@ def test_prompt_builder_tool_guidance_uses_llm_visible_tool_names() -> None:
 
     assert "`Read`" in guidance
     assert "`AskUserQuestion`" in guidance
-    assert "`mcp:github:search_issues`" in guidance
+    assert "`mcp__github_search_issues`" in guidance
     assert "file_ops:Read" not in guidance
     assert "builtin:AskUserQuestion" not in guidance
     assert "优先使用 `Read`" in guidance
@@ -92,6 +100,24 @@ def test_prompt_builder_tool_guidance_uses_llm_visible_tool_names() -> None:
     assert "严禁用 `Write`" in guidance
     assert ".docx" in guidance
     assert "仅支持写入纯文本格式" in guidance
+
+
+def test_prompt_builder_tool_guidance_recommends_render_html() -> None:
+    guidance = PromptBuilder.build_tool_guidance(
+        [
+            ToolSpec(
+                name="builtin:RenderHtml",
+                display_name="渲染 HTML",
+                description="渲染一段业务界面或报告卡片 HTML",
+                parameters={},
+            )
+        ]
+    )
+
+    assert "`RenderHtml`" in guidance
+    assert "看板、报告卡片" in guidance
+    assert "优先调用 `RenderHtml`" in guidance
+    assert "避免技术术语、emoji" in guidance
 
 
 def test_planning_mode_constraint_references_read_file() -> None:

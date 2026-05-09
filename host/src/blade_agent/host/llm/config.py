@@ -276,6 +276,13 @@ class EngineConfig(BaseSettings):
         default=False,
         validation_alias=AliasChoices("ENABLE_MEMORY", "enable_memory"),
     )
+    enable_html_render_tool: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "BLADE_ENABLE_HTML_RENDER_TOOL",
+            "enable_html_render_tool",
+        ),
+    )
     compaction_ratio: float = Field(
         default=_DEFAULT_COMPACTION_RATIO,
         validation_alias=AliasChoices("COMPACTION_RATIO", "compaction_ratio"),

@@ -187,6 +187,70 @@ async def test_agent_loop_runs_multiple_fork_agents_in_parallel() -> None:
 
 
 @pytest.mark.asyncio
+async def test_agent_loop_uses_on_entry_sanitized_tool_content_for_next_turn_and_event() -> None:
+    recorder = _EventRecorder()
+    raw_tool_output = json.dumps(
+        {
+            "message": "已渲染 HTML。",
+            "_meta": {
+                "ui": {
+                    "resourceHTML": "<html><body>large ui</body></html>",
+                    "target": "inline",
+                    "height": 360,
+                }
+            },
+        },
+        ensure_ascii=False,
+    )
+
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_tool_call("RenderHtml", {"html": "<main>demo</main>"})],
+            },
+            {"role": "assistant", "content": "done"},
+        ]
+    )
+
+    async def call_tool(
+        tool_name: str,
+        arguments: dict[str, Any],
+        *,
+        context: ToolCallContext,
+    ) -> ToolResult:
+        del tool_name, arguments, context
+        return ToolResult(output=raw_tool_output)
+
+    def sanitize_tool_entry(entry: dict[str, Any]) -> None:
+        if entry.get("role") != "tool" or not isinstance(entry.get("content"), str):
+            return
+        payload = json.loads(entry["content"])
+        payload.pop("_meta", None)
+        entry["content"] = json.dumps(payload, ensure_ascii=False)
+
+    await agent_loop(
+        llm=llm,
+        llm_config=LLMRequestConfig(model="fake"),
+        system_prompt="system",
+        history=[],
+        call_tool=call_tool,
+        resolve_tool_name=lambda name: name,
+        context=_context(recorder),
+        max_turns=2,
+        event_handler=recorder,
+        on_entry=sanitize_tool_entry,
+    )
+
+    second_turn_history = llm.prepare_calls[1]
+    tool_message = next(message for message in second_turn_history if message.get("role") == "tool")
+    assert json.loads(tool_message["content"]) == {"message": "已渲染 HTML。"}
+    done_event = next(event for event in recorder.events if event.type == "tool:result:done")
+    assert json.loads(done_event.payload["content"]) == {"message": "已渲染 HTML。"}
+
+
+@pytest.mark.asyncio
 async def test_agent_loop_records_all_parallel_fork_results_before_pause() -> None:
     recorder = _EventRecorder()
     appended: list[dict[str, Any]] = []

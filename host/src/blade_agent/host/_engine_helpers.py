@@ -33,6 +33,11 @@ from .memory import (
     should_extract,
 )
 from .orchestrator import load_tasks_from_plan_yaml
+from .orchestrator.chat_history import (
+    _emit_and_persist_tool_bridge,
+    _emit_and_persist_tool_ui,
+    normalize_runtime_entry_in_place,
+)
 from .orchestrator.prompt import DEFAULT_BASE_PROMPT
 from .paths import to_display_cwd
 from .sandbox import SandboxConfig
@@ -934,14 +939,11 @@ class EngineHelperMixin:
         session_id: str,
         loop_name: str,
         entry: dict[str, Any],
+        event_handler: EventHandler | None = None,
     ) -> str:
         history_store = self._session_manager.history_store(session_id)
-        entry_payload = dict(entry)
-        turn_id = (
-            str(entry_payload.pop("_turn_id"))
-            if isinstance(entry_payload.get("_turn_id"), str)
-            else None
-        )
+        normalized = normalize_runtime_entry_in_place(entry)
+        entry_payload = dict(normalized.entry)
         if isinstance(entry_payload.get("kind"), str):
             payload = dict(entry_payload)
             payload["loop_name"] = loop_name
@@ -951,9 +953,31 @@ class EngineHelperMixin:
                 "loop_name": loop_name,
                 "message": entry_payload,
             }
-        if turn_id:
-            payload["id"] = turn_id
-        return history_store.append(payload)
+        if normalized.turn_id:
+            payload["id"] = normalized.turn_id
+        entry_id = history_store.append(payload)
+        current_branch_tip_ref = [entry_id]
+        if normalized.ui is not None:
+            _emit_and_persist_tool_ui(
+                entry_payload,
+                normalized.ui,
+                history_store=history_store,
+                current_branch_tip_ref=current_branch_tip_ref,
+                session_id=session_id,
+                event_handler=event_handler,
+                loop_name=loop_name,
+            )
+        if normalized.bridges:
+            _emit_and_persist_tool_bridge(
+                entry_payload,
+                list(normalized.bridges),
+                history_store=history_store,
+                current_branch_tip_ref=current_branch_tip_ref,
+                session_id=session_id,
+                event_handler=event_handler,
+                loop_name=loop_name,
+            )
+        return entry_id
 
     def _set_fork_pause_state(self, state: ChildPauseState) -> None:
         self._fork_pause_registry[state.child_pause_tool_call_id] = state

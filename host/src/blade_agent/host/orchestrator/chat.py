@@ -65,8 +65,7 @@ from .chat_history import (
     _emit_and_persist_tool_ui,
     _inject_image_attachments,
     _persist_runtime_entry,
-    _sanitize_tool_bridge_in_place,
-    _sanitize_tool_ui_in_place,
+    normalize_runtime_entry_in_place,
 )
 from .plan_progress import PlanProgressTracker
 from .prompt import DEFAULT_BASE_PROMPT, PromptBuildResult, PromptBuilder
@@ -738,14 +737,8 @@ class ChatOrchestrator:
             *,
             record_interaction: bool = False,
         ) -> str:
-            entry_payload = dict(entry)
-            turn_id = (
-                str(entry_payload.pop("_turn_id"))
-                if isinstance(entry_payload.get("_turn_id"), str)
-                else None
-            )
-            ui = _sanitize_tool_ui_in_place(entry_payload)
-            bridges = _sanitize_tool_bridge_in_place(entry_payload)
+            normalized = normalize_runtime_entry_in_place(entry)
+            entry_payload = dict(normalized.entry)
             if record_interaction and not isinstance(entry_payload.get("kind"), str):
                 interaction_messages.append(dict(entry_payload))
             if isinstance(entry_payload.get("kind"), str):
@@ -757,27 +750,27 @@ class ChatOrchestrator:
                     "loop_name": loop_name,
                     "message": entry_payload,
                 }
-            if turn_id:
-                payload["id"] = turn_id
+            if normalized.turn_id:
+                payload["id"] = normalized.turn_id
             entry_id = _persist_runtime_entry(
                 history_store,
                 payload,
                 current_branch_tip_ref=current_branch_tip_ref,
             )
-            if ui is not None:
+            if normalized.ui is not None:
                 _emit_and_persist_tool_ui(
                     entry_payload,
-                    ui,
+                    normalized.ui,
                     history_store=history_store,
                     current_branch_tip_ref=current_branch_tip_ref,
                     session_id=request.session_id,
                     event_handler=handler,
                     loop_name=loop_name,
                 )
-            if bridges:
+            if normalized.bridges:
                 _emit_and_persist_tool_bridge(
                     entry_payload,
-                    bridges,
+                    list(normalized.bridges),
                     history_store=history_store,
                     current_branch_tip_ref=current_branch_tip_ref,
                     session_id=request.session_id,

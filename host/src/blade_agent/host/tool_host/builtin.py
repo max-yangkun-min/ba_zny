@@ -9,6 +9,12 @@ from typing import Any
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
 
 from ..sessions import SessionManager
+from .html_render import (
+    HTML_RENDER_TOOL_NAME,
+    disabled_html_render_tool_result,
+    make_html_render_tool_spec,
+    render_html,
+)
 
 _TOOL_RESULT_MAX_CHARS = 2000
 _TOOL_RESULT_HEAD_CHARS = 800
@@ -75,11 +81,17 @@ def _has_visible_content(content: Any) -> bool:
 class BuiltinToolProvider:
     name = "builtin"
 
-    def __init__(self, session_manager: SessionManager | None = None) -> None:
+    def __init__(
+        self,
+        session_manager: SessionManager | None = None,
+        *,
+        enable_html_render_tool: bool = False,
+    ) -> None:
         self._session_manager = session_manager
+        self._enable_html_render_tool = enable_html_render_tool
 
     def list_tools(self) -> list[ToolSpec]:
-        return [
+        tools = [
             ToolSpec(
                 name="AskUserQuestion",
                 display_name="向用户提问",
@@ -172,6 +184,9 @@ class BuiltinToolProvider:
                 },
             ),
         ]
+        if self._enable_html_render_tool:
+            tools.append(make_html_render_tool_spec())
+        return tools
 
     async def call_tool(
         self,
@@ -365,5 +380,10 @@ class BuiltinToolProvider:
                 "messages": messages,
             }
             return ToolResult(output=json.dumps(payload, ensure_ascii=False))
+
+        if local_name == HTML_RENDER_TOOL_NAME:
+            if not self._enable_html_render_tool:
+                return disabled_html_render_tool_result()
+            return render_html(arguments)
 
         return _json_error(f"未知工具: {tool_name}")

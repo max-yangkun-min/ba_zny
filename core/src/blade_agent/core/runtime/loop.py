@@ -305,9 +305,9 @@ def _append_entry(
     entry: Entry,
     on_entry: Callable[[Entry], None] | None,
 ) -> None:
-    history.append(entry)
     if on_entry is not None:
         on_entry(entry)
+    history.append(entry)
 
 
 def _append_background_completion_reminder(
@@ -823,6 +823,7 @@ async def agent_loop(
                     tool_duration_ms = item["tool_duration_ms"]
                     skill_origin = item["skill_origin"]
                     _append_entry(conversation, item["tool_message"], on_entry)
+                    tool_content = item["tool_message"].get("content", tool_content)
                     if (
                         plan_progress_tracker is not None
                         and tool_result.metadata

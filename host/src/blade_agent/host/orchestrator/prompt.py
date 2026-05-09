@@ -122,6 +122,7 @@ class PromptBuilder:
             base_prompt,
             top_level_prompt,
             mode.prompt,
+            self._build_tool_guidance(tools),
             self._build_skills_prompt(
                 skills,
                 user_workspace=user_workspace,
@@ -189,6 +190,14 @@ class PromptBuilder:
                     "- `Write` 仅支持写入纯文本格式（如 .md、.txt、.yaml、.json、.csv、.py 等），写入的内容会按字节原样保存。",
                     "- 严禁用 `Write` 生成 .docx、.pdf、.xlsx、.pptx、.doc、.xls、.ppt 等二进制格式——把纯文本写入这些扩展名只会生成后缀伪造的假文件，绝不要向用户声称这是 Word/PDF/Excel 文档。",
                     "- 用户要求输出 Word/PDF/Excel 时，请生成 .md 文件并在回复中说明当前只能提供 Markdown 版本。",
+                ]
+            )
+        if "RenderHtml" in llm_visible_names:
+            lines.extend(
+                [
+                    "- 当用户需要看板、报告卡片、流程说明、对比表、分析结论摘要等适合可视化呈现的结果时，优先调用 `RenderHtml` 生成业务友好的 HTML，而不是只用纯文字描述。",
+                    "- `RenderHtml` 适合呈现最终结果或阶段性成果；不要为简单问答、纯文本说明、代码修改进度或无需可视化的内容调用它。",
+                    "- 使用 `RenderHtml` 时，文案面向非技术业务用户，避免技术术语、emoji 和开发者视角表达。",
                 ]
             )
         lines.append("</tool-guidance>")

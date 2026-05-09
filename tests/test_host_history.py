@@ -4,12 +4,13 @@ import json
 from pathlib import Path
 
 from blade_agent.core.protocols.history import CheckpointGranularity
-from blade_agent.host.orchestrator.chat import (
+from blade_agent.host.orchestrator.chat_history import (
     _emit_and_persist_tool_bridge,
     _emit_and_persist_tool_ui,
     _persist_runtime_entry,
     _sanitize_tool_bridge_in_place,
     _sanitize_tool_ui_in_place,
+    normalize_runtime_entry_in_place,
 )
 from blade_agent.host.sessions import ContextBuilder, JsonlHistoryStore
 
@@ -403,3 +404,30 @@ def test_persist_runtime_entry_sanitizes_tool_ui_and_tool_bridge_together(tmp_pa
     assert all_entries[chain_ids[2]]["parent_id"] == tool_id
     assert all_entries[chain_ids[3]]["kind"] == "tool_bridge"
     assert all_entries[chain_ids[3]]["parent_id"] == chain_ids[2]
+
+
+def test_normalize_runtime_entry_splits_ui_side_channels_before_persisting() -> None:
+    entry = {
+        "role": "tool",
+        "tool_call_id": "call-1",
+        "_turn_id": "turn-1",
+        "content": json.dumps(
+            {
+                "message": "ok",
+                "_meta": {
+                    "ui": {"resourceHTML": "x", "target": "inline", "height": 360},
+                    "bridge": {"action": "appendInput", "payload": {"text": "继续"}},
+                },
+            },
+            ensure_ascii=False,
+        ),
+    }
+
+    normalized = normalize_runtime_entry_in_place(entry)
+
+    assert normalized.entry is entry
+    assert normalized.turn_id == "turn-1"
+    assert normalized.ui == {"resourceHTML": "x", "target": "inline", "height": 360}
+    assert normalized.bridges == ({"action": "appendInput", "payload": {"text": "继续"}},)
+    assert "_turn_id" not in entry
+    assert json.loads(entry["content"]) == {"message": "ok"}

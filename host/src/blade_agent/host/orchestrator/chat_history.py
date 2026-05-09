@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import mimetypes
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,14 @@ _IMAGE_ATTACHMENT_EXTENSIONS = {
     ".bmp",
 }
 _IMAGE_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024
+
+
+@dataclass(frozen=True, slots=True)
+class RuntimeEntryNormalization:
+    entry: dict[str, Any]
+    turn_id: str | None = None
+    ui: dict[str, Any] | None = None
+    bridges: tuple[dict[str, Any], ...] = ()
 
 
 def _sanitize_tool_ui_in_place(entry: dict[str, Any]) -> dict[str, Any] | None:
@@ -64,6 +73,27 @@ def _sanitize_tool_bridge_in_place(entry: dict[str, Any]) -> list[dict[str, Any]
         return None
     entry["content"] = sanitized
     return bridges
+
+
+def normalize_runtime_entry_in_place(entry: dict[str, Any]) -> RuntimeEntryNormalization:
+    """Canonicalize one runtime entry before it enters live/history context.
+
+    Tool UI/bridge payloads are split into side-channel entries, while the
+    returned/mutated entry remains the compact LLM-visible message.
+    """
+    turn_id = (
+        str(entry.pop("_turn_id"))
+        if isinstance(entry.get("_turn_id"), str)
+        else None
+    )
+    ui = _sanitize_tool_ui_in_place(entry)
+    bridges = _sanitize_tool_bridge_in_place(entry) or []
+    return RuntimeEntryNormalization(
+        entry=entry,
+        turn_id=turn_id,
+        ui=ui,
+        bridges=tuple(dict(bridge) for bridge in bridges),
+    )
 
 
 def _emit_and_persist_tool_ui(
