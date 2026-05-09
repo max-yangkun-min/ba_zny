@@ -1,5 +1,6 @@
-import { AlertTriangle, Copy, RefreshCcw, Wrench } from 'lucide-react'
+import { AlertTriangle, Copy, RefreshCcw } from 'lucide-react'
 import { Component, type ErrorInfo, type ReactNode } from 'react'
+import { AiFixButton } from './AiFixButton'
 
 interface AppCrashBoundaryProps {
   children: ReactNode
@@ -25,14 +26,6 @@ async function copyText(text: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text)
     return true
-  } catch {
-    return false
-  }
-}
-
-function isInIframe(): boolean {
-  try {
-    return window.self !== window.top
   } catch {
     return false
   }
@@ -83,22 +76,6 @@ export class AppCrashBoundary extends Component<AppCrashBoundaryProps, AppCrashB
     }, 2000)
   }
 
-  handleAiFix = () => {
-    const { error, componentStack } = this.state
-    if (!error || !isInIframe()) return
-
-    window.parent.postMessage(
-      {
-        type: 'ai_fix_request',
-        source: 'app_crash_boundary',
-        payload: {
-          summary: buildErrorSummary(error, componentStack),
-        },
-      },
-      '*',
-    )
-  }
-
   handleRefresh = () => {
     window.location.reload()
   }
@@ -110,6 +87,8 @@ export class AppCrashBoundary extends Component<AppCrashBoundaryProps, AppCrashB
     if (!error) {
       return children
     }
+
+    const summary = buildErrorSummary(error, componentStack)
 
     return (
       <div className="flex min-h-screen items-center justify-center bg-white px-6 py-10">
@@ -135,16 +114,10 @@ export class AppCrashBoundary extends Component<AppCrashBoundaryProps, AppCrashB
                   <Copy className="h-4 w-4" />
                   {copied ? '已复制错误信息' : '复制错误信息'}
                 </button>
-                {isInIframe() ? (
-                  <button
-                    type="button"
-                    onClick={this.handleAiFix}
-                    className="inline-flex items-center gap-2 rounded-full border border-gray-300 bg-white px-4 py-2 text-sm text-black transition-colors hover:bg-gray-100"
-                  >
-                    <Wrench className="h-4 w-4" />
-                    AI修复
-                  </button>
-                ) : null}
+                <AiFixButton
+                  errorContent={summary}
+                  className="inline-flex items-center gap-2 rounded-full border border-gray-300 bg-white px-4 py-2 text-sm text-black transition-colors hover:bg-gray-100"
+                />
                 <button
                   type="button"
                   onClick={this.handleRefresh}
@@ -161,7 +134,7 @@ export class AppCrashBoundary extends Component<AppCrashBoundaryProps, AppCrashB
                   <span className="hidden group-open:inline">收起详细错误</span>
                 </summary>
                 <pre className="mt-3 max-h-80 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-gray-200 bg-white p-3 text-xs leading-6 text-black">
-                  {buildErrorSummary(error, componentStack)}
+                  {summary}
                 </pre>
               </details>
             </div>

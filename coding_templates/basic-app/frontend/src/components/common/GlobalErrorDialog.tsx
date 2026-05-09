@@ -1,4 +1,4 @@
-import { AlertTriangle, Copy, Wrench } from 'lucide-react'
+import { AlertTriangle, Copy } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import {
   Dialog,
@@ -9,14 +9,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { GLOBAL_ERROR_EVENT, type GlobalErrorDetail } from '@/lib/global-error'
-
-function isInIframe(): boolean {
-  try {
-    return window.self !== window.top
-  } catch {
-    return false
-  }
-}
+import { AiFixButton } from './AiFixButton'
 
 async function copyText(text: string): Promise<boolean> {
   try {
@@ -62,18 +55,6 @@ export function GlobalErrorDialog() {
     window.setTimeout(() => setCopied(false), 2000)
   }
 
-  const handleAiFix = () => {
-    if (!summary || !isInIframe()) return
-    window.parent.postMessage(
-      {
-        type: 'ai_fix_request',
-        source: 'global_error_dialog',
-        payload: { summary },
-      },
-      '*',
-    )
-  }
-
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent className="w-[min(92vw,960px)] max-w-[min(92vw,960px)] rounded-2xl border border-gray-200 bg-white p-6 shadow-lg md:p-8">
@@ -113,16 +94,10 @@ export function GlobalErrorDialog() {
                 <Copy className="h-4 w-4" />
                 {copied ? '已复制错误信息' : '复制错误信息'}
               </button>
-              {isInIframe() ? (
-                <button
-                  type="button"
-                  onClick={handleAiFix}
-                  className="inline-flex items-center gap-2 rounded-full border border-gray-300 bg-white px-4 py-2 text-sm text-black transition-colors hover:bg-gray-100"
-                >
-                  <Wrench className="h-4 w-4" />
-                  AI修复
-                </button>
-              ) : null}
+              <AiFixButton
+                errorContent={summary}
+                className="inline-flex items-center gap-2 rounded-full border border-gray-300 bg-white px-4 py-2 text-sm text-black transition-colors hover:bg-gray-100"
+              />
               <button
                 type="button"
                 onClick={() => setOpen(false)}
