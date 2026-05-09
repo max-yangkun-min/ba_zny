@@ -5,7 +5,7 @@ import {
   resolveSessionFilePreviewTarget,
   useAuthStore,
   useUiStore,
-} from "@agent/core"
+} from "@bladeai/agent-kit"
 import { useQueries, useQuery } from "@tanstack/react-query"
 import {
   ChevronDown,
@@ -18,7 +18,7 @@ import {
   FileText,
 } from "lucide-react"
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
-import { ImageLightbox } from "@agent/core/chat"
+import { ImageLightbox } from "@bladeai/agent-kit/chat"
 
 const BASE_DISPLAY_NAME: Record<string, string> = {
   summary: "阶段总结",

@@ -1,4 +1,4 @@
-import type { StageSpec } from "@agent/core"
+import type { StageSpec } from "@bladeai/agent-kit"
 import { useMemo } from "react"
 import type { TaskGroupStatus } from "../../task/task-hierarchy"
 import type { StepInfo } from "../types"

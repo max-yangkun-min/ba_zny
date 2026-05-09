@@ -1,0 +1,35 @@
+{
+  "name": "@bladeai/agent-kit",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./client": "./src/client.ts",
+    "./react": "./src/react.ts",
+    "./ui": "./src/ui.ts",
+    "./api/licenses": "./src/api-licenses.ts",
+    "./api/vibe-coding": "./src/api-vibe-coding.ts",
+    "./chat": "./src/chat.ts",
+    "./plan": "./src/plan.ts",
+    "./cards/register": "./src/cards-register.ts",
+    "./devtools/bridge-devtools": "./src/devtools-bridge.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@bladeai/agent-core": "workspace:*"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "typescript": "^5.7.0"
+  }
+}

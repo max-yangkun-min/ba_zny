@@ -1,4 +1,4 @@
-import { type GisMapCommand, useGisStore } from "@agent/core"
+import { type GisMapCommand, useGisStore } from "@bladeai/agent-kit"
 import { MapPinned } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 

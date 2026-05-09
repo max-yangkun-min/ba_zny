@@ -1,4 +1,4 @@
-import type { SessionInfo } from "@agent/core"
+import type { SessionInfo } from "@bladeai/agent-kit"
 
 export type SessionGroupKey = "today" | "yesterday" | "week" | "older"
 

@@ -1,4 +1,4 @@
-import type { Task } from "@agent/core"
+import type { Task } from "@bladeai/agent-kit"
 import { ChevronDown, ChevronRight } from "lucide-react"
 import { StatusBadge } from "../common/StatusBadge"
 import type { TaskGroupStatus } from "./task-hierarchy"

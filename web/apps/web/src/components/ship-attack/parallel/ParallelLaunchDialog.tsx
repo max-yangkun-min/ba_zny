@@ -1,4 +1,4 @@
-import type { PrimarySkillParallelMode as ParallelMode } from "@agent/core"
+import type { PrimarySkillParallelMode as ParallelMode } from "@bladeai/agent-kit"
 import { X } from "lucide-react"
 import { useEffect, useState } from "react"
 

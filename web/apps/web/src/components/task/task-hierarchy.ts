@@ -1,4 +1,4 @@
-import type { Task } from "@agent/core"
+import type { Task } from "@bladeai/agent-kit"
 
 export type TaskGroupStatus = "done" | "in_progress" | "pending" | "failed"
 

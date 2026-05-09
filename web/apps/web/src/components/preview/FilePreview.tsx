@@ -1,4 +1,4 @@
-import { useHighlightedCodeHtml } from "@agent/core"
+import { useHighlightedCodeHtml } from "@bladeai/agent-kit"
 
 const EXT_TO_LANG: Record<string, string> = {
   ".js": "javascript",

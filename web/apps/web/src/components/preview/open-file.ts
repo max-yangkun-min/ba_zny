@@ -1,5 +1,5 @@
-import type { PreviewTarget } from "@agent/core"
-import { resolveSessionFilePreviewTarget } from "@agent/core"
+import type { PreviewTarget } from "@bladeai/agent-kit"
+import { resolveSessionFilePreviewTarget } from "@bladeai/agent-kit"
 
 type PushArtifact = (target: PreviewTarget) => void
 

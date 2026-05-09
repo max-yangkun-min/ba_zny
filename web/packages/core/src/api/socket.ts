@@ -22,6 +22,7 @@ import { useTaskStore } from "../stores/task-store"
 import { useUiBridgeStore } from "../stores/ui-bridge-store"
 import { type PreviewTarget, useUiStore } from "../stores/ui-store"
 import { getAuthedUrl } from "./client"
+import { resolveSocketToken } from "./auth-resolve"
 
 type QueryClientLike = {
   invalidateQueries: (
@@ -306,8 +307,7 @@ class AgentSocket {
       autoConnect: false,
       withCredentials: true,
       auth: (cb) => {
-        const { token, socketAuthToken } = useAuthStore.getState()
-        const authToken = token ?? socketAuthToken
+        const authToken = resolveSocketToken()
         cb(authToken ? { token: authToken } : {})
       },
     })

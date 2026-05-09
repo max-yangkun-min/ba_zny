@@ -6,7 +6,7 @@ import {
   useChatStore,
   useSessionStore,
   useUiStore,
-} from "@agent/core"
+} from "@bladeai/agent-kit"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   ChevronRight,

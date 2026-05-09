@@ -20,7 +20,7 @@ import {
   useInputHistory,
   useModelPreferencesStore,
   type QuickScenario,
-} from "@agent/core"
+} from "@bladeai/agent-kit"
 import Placeholder from "@tiptap/extension-placeholder"
 import { EditorContent, type Editor as TiptapEditor, useEditor } from "@tiptap/react"
 import StarterKit from "@tiptap/starter-kit"

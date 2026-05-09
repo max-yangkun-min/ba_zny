@@ -1,4 +1,4 @@
-import { apiFetchText, skillDisplayName } from "@agent/core"
+import { apiFetchText, skillDisplayName } from "@bladeai/agent-kit"
 import { useQuery } from "@tanstack/react-query"
 import {
   AlertTriangle,

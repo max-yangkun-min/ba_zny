@@ -1,5 +1,5 @@
-import { cn, sessionsApi, useChatStore, useSessionStore } from "@agent/core"
-import type { SessionInfo } from "@agent/core"
+import { cn, sessionsApi, useChatStore, useSessionStore } from "@bladeai/agent-kit"
+import type { SessionInfo } from "@bladeai/agent-kit"
 import * as Tooltip from "@radix-ui/react-tooltip"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { HelpCircle } from "lucide-react"

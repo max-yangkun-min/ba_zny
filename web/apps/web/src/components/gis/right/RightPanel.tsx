@@ -1,4 +1,4 @@
-import { ChatView } from "@agent/core/chat"
+import { ChatView } from "@bladeai/agent-kit/chat"
 
 export function RightPanel({ sessionId }: { sessionId: string }) {
   return (

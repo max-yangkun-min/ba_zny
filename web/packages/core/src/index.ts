@@ -37,6 +37,7 @@ export {
   setSocketBaseUrl,
 } from "./api/socket"
 // Hooks
+export { AgentKitProvider, type AgentKitProviderProps } from "./react/AgentKitProvider"
 export { useChat } from "./hooks/use-chat"
 export { useBackgroundTasks } from "./hooks/use-background-tasks"
 export { useGisState, useRuntimeConfig } from "./hooks/use-gis"

@@ -4,7 +4,7 @@ import {
   skillDisplayName,
   useSessionStore,
   useUiStore,
-} from "@agent/core"
+} from "@bladeai/agent-kit"
 import { useQuery } from "@tanstack/react-query"
 import { Share2 } from "lucide-react"
 import { useEffect, useRef, useState } from "react"

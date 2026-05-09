@@ -1,5 +1,5 @@
 import { cn } from "@/lib/utils"
-import type { SessionInfo } from "@agent/core"
+import type { SessionInfo } from "@bladeai/agent-kit"
 import { Loader2 } from "lucide-react"
 import { StatusBadge } from "../common/StatusBadge"
 import { getDisplaySessionStatus, getSessionLabel, isReplaySession } from "./session-utils"

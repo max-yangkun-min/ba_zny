@@ -1,4 +1,4 @@
-import { useUiStore } from "@agent/core"
+import { useUiStore } from "@bladeai/agent-kit"
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels"
 import { PreviewPanel } from "../../preview/PreviewPanel"
 import { WorkspaceFilesPanel } from "../../workspace/WorkspaceFilesPanel"

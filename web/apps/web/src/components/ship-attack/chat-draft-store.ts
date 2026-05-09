@@ -1,4 +1,4 @@
-import type { FileComposerAttachment } from "@agent/core/chat"
+import type { FileComposerAttachment } from "@bladeai/agent-kit/chat"
 import { create } from "zustand"
 
 /**

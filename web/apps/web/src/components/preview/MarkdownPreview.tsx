@@ -1,4 +1,4 @@
-import { MarkdownContent } from "@agent/core"
+import { MarkdownContent } from "@bladeai/agent-kit"
 
 export function MarkdownPreview({ content }: { content: string }) {
   return (

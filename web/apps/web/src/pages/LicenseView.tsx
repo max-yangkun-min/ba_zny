@@ -5,7 +5,7 @@ import {
   validateLicense,
   getLicenseStatus,
   uploadLicense,
-} from "@agent/core/api/licenses"
+} from "@bladeai/agent-kit/api/licenses"
 
 interface ValidateResult {
   version?: string

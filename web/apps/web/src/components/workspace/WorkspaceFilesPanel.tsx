@@ -1,4 +1,10 @@
-import { isUiMeta, type PreviewTarget, uploadFiles, useChatStore, useUiStore } from "@agent/core"
+import {
+  isUiMeta,
+  type PreviewTarget,
+  uploadFiles,
+  useChatStore,
+  useUiStore,
+} from "@bladeai/agent-kit"
 import { useQueryClient } from "@tanstack/react-query"
 import { FolderTree, FolderUp, Loader2, RefreshCw, Upload } from "lucide-react"
 import { FileText, PanelRightOpen } from "lucide-react"

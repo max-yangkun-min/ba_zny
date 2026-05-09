@@ -14,7 +14,7 @@ import {
   useToolProviders,
   useUiBridgeStore,
   useUiStore,
-} from "@agent/core"
+} from "@bladeai/agent-kit"
 import {
   DiffAttachment,
   QuoteAttachment,

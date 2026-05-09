@@ -6,8 +6,8 @@ import {
   useSessionStore,
   useSkills,
   useUiStore,
-} from "@agent/core"
-import { extractLatestPlanMessages } from "@agent/core/plan"
+} from "@bladeai/agent-kit"
+import { extractLatestPlanMessages } from "@bladeai/agent-kit/plan"
 import {
   FileText,
   PanelRightOpen,
@@ -23,7 +23,7 @@ import {
   deployVibeCodingSession,
   getVibeCodingSessionStatus,
   listVibeCodingDeployVersions,
-} from "@agent/core/api/vibe-coding"
+} from "@bladeai/agent-kit/api/vibe-coding"
 
 const EMPTY_MESSAGES: never[] = []
 
@@ -35,7 +35,7 @@ function lazyNamed<TName extends string>(
   return lazy(async () => ({ default: (await loader())[name] }))
 }
 
-const PlanVisualization = lazyNamed(() => import("@agent/core/plan"), "PlanVisualization")
+const PlanVisualization = lazyNamed(() => import("@bladeai/agent-kit/plan"), "PlanVisualization")
 const PreviewPanel = lazyNamed(() => import("../preview/PreviewPanel"), "PreviewPanel")
 const SkillTestPanel = lazyNamed(() => import("./SkillTestPanel"), "SkillTestPanel")
 const VibeCodingServicePanel = lazyNamed(

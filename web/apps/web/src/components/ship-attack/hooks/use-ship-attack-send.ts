@@ -1,4 +1,4 @@
-import { buildWhatIfPrompt, type MessageContent, sessionsApi, useChat, useSessionStore } from "@agent/core"
+import { buildWhatIfPrompt, type MessageContent, sessionsApi, useChat, useSessionStore } from "@bladeai/agent-kit"
 import { useCallback, useEffect, useState } from "react"
 import { DRAFT_PLACEHOLDER_KEY, useChatDraftStore } from "../chat-draft-store"
 
@@ -130,7 +130,7 @@ export function useShipAttackSend() {
 
   // createSession 完成后立刻 migrate；migrateDraftKey 内部会同时更新 draftKey。
   // 必须紧跟 createSession 之后同步调用，因为 createSession 内部已经把
-  // activeSessionId 切到 newId（见 @agent/core session-store createSession 实现），
+  // activeSessionId 切到 newId（见 @bladeai/agent-kit session-store createSession 实现），
   // 而 ChatInput 的 reverse-sync useEffect 在下一个 commit 才会跑——把 migrate
   // 放在这里能保证 store 的 drafts[newKey] 就位后再让 external value 变化。
   const migrateToNewSession = useCallback(
@@ -186,7 +186,7 @@ export function useShipAttackSend() {
         // only when we need to thread extras (whatif) through.
         send(outboundMessage, mode)
       } else {
-        const { getSocket } = await import("@agent/core")
+        const { getSocket } = await import("@bladeai/agent-kit")
         getSocket().send(targetId, outboundMessage, mode, undefined, extras)
       }
     },

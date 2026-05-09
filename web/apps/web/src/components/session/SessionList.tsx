@@ -1,5 +1,5 @@
-import type { SessionInfo } from "@agent/core"
-import { useSession } from "@agent/core"
+import type { SessionInfo } from "@bladeai/agent-kit"
+import { useSession } from "@bladeai/agent-kit"
 import { Plus } from "lucide-react"
 import { useState } from "react"
 import { useLocation } from "wouter"

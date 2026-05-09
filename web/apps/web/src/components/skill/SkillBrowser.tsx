@@ -1,4 +1,4 @@
-import { skillDisplayName, skillsApi, useSkills } from "@agent/core"
+import { skillDisplayName, skillsApi, useSkills } from "@bladeai/agent-kit"
 import { useQuery } from "@tanstack/react-query"
 import { Loader2, Play } from "lucide-react"
 import { useMemo, useState } from "react"

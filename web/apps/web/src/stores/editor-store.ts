@@ -1,4 +1,4 @@
-import { apiFetchText } from "@agent/core"
+import { apiFetchText } from "@bladeai/agent-kit"
 import { create } from "zustand"
 
 export interface OpenedFile {

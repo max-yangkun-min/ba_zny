@@ -42,9 +42,9 @@ importers:
       '@agent/collab-editor':
         specifier: workspace:*
         version: link:../../packages/collab-editor
-      '@agent/core':
+      '@bladeai/agent-kit':
         specifier: workspace:*
-        version: link:../../packages/core
+        version: link:../../packages/agent-kit
       '@jvmr/pptx-to-html':
         specifier: ^1.0.1
         version: 1.0.1
@@ -175,6 +175,28 @@ importers:
       vite:
         specifier: ^6.0.0
         version: 6.4.1(@types/node@25.6.0)(jiti@2.6.1)(lightningcss@1.31.1)(yaml@2.8.2)
+
+  packages/agent-kit:
+    dependencies:
+      '@bladeai/agent-core':
+        specifier: workspace:*
+        version: link:../core
+      react:
+        specifier: ^19.0.0
+        version: 19.2.4
+      react-dom:
+        specifier: ^19.0.0
+        version: 19.2.4(react@19.2.4)
+    devDependencies:
+      '@types/react':
+        specifier: ^19.0.0
+        version: 19.2.14
+      '@types/react-dom':
+        specifier: ^19.0.0
+        version: 19.2.3(@types/react@19.2.14)
+      typescript:
+        specifier: ^5.7.0
+        version: 5.9.3
 
   packages/collab-editor:
     dependencies:
