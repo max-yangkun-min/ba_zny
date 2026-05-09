@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 import yaml
 
-from .loader import _extract_schema, load_langchain_tools
+from .loader import langchain_tool_parameters_schema, load_langchain_tools
 from .registry_url import normalized_registry_url, registry_enabled
 
 if TYPE_CHECKING:
@@ -241,7 +241,7 @@ def _load_tools_by_skill(skill_data_path: Path) -> list[dict[str, Any]]:
         {
             "name": lc_tool.name,
             "description": (lc_tool.description or "").strip(),
-            "parameters": _extract_schema(lc_tool),
+            "parameters": langchain_tool_parameters_schema(lc_tool),
         }
         for lc_tool in lc_tools
     ]

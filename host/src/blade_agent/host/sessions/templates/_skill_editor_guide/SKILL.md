@@ -34,6 +34,28 @@ description: >-
 - `name`：技能的唯一标识名称，不能为空
 - `description`：简洁描述技能用途，不能为空；如果包含引号、冒号、换行或复杂中文标点，必须使用 `>-` block scalar 写法
 
+#### 可选：为技能声明 MCP 端点（`mcp`）
+
+当技能需要调用外部 MCP 服务时，可在 frontmatter 增加 `mcp` 字段。推荐使用**列表**写法（支持声明多个 MCP）：
+
+```yaml
+---
+name: 技能名称
+description: "一句话描述技能的用途"
+mcp:
+  - url: http://127.0.0.1:8009/mcp/
+    provider: example_mcp
+    transport: streamable_http
+  - url: http://127.0.0.1:8010/mcp/
+    provider: other_mcp
+---
+```
+
+字段说明：
+- `url`：必填，MCP 端点地址（建议以 `/mcp/` 结尾）
+- `provider`：可选，工具命名空间前缀；不填时会根据 skill_id 推导，避免多技能冲突
+- `transport`：可选，默认 `streamable_http`
+
 ### ## 何时使用（必选）
 
 描述该技能的适用场景和触发条件。帮助系统判断何时自动推荐此技能。

@@ -94,7 +94,16 @@ class MemoryInjectionCoordinator:
 _SKILL_TOOL_KEYS: dict[str, list[str]] = {
     "Agent": ["skill_id"],
     "GetSkillContent": ["skill_name", "skill_id"],
+    "RunSkillTool": ["skill_id"],
 }
+
+
+def _llm_tool_base_name(name: str) -> str:
+    """去掉 ToolRegistry 暴露给模型时的命名空间前缀（如 ``skill:GetSkillContent``）。"""
+    n = str(name or "").strip()
+    if ":" in n:
+        return n.split(":", 1)[-1].strip()
+    return n
 
 
 def detect_latest_skill_for_injection(
@@ -116,7 +125,7 @@ def detect_latest_skill_for_injection(
             continue
         for tc in msg.get("tool_calls", []):
             fn = tc.get("function", {})
-            keys = _SKILL_TOOL_KEYS.get(fn.get("name", ""))
+            keys = _SKILL_TOOL_KEYS.get(_llm_tool_base_name(str(fn.get("name", ""))))
             if not keys:
                 continue
             try:

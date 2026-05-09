@@ -3,12 +3,39 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
 from blade_agent.core.protocols.tool_host import ToolProvider
 from blade_agent.core.runtime.types import BUILTIN_PROVIDERS, ToolCallContext, ToolResult, ToolSpec
+
+_OPENAI_FUNCTION_NAME_RE = re.compile(r"[^a-zA-Z0-9_-]+")
+
+
+def llm_visible_tool_name(runtime_name: str) -> str:
+    """Map a runtime tool name into an OpenAI-compatible function name.
+
+    We keep runtime names globally unique (e.g. ``{provider}:{tool}``) for dispatch,
+    but OpenAI-compatible chat-completions APIs often restrict ``function.name`` to
+    ``[a-zA-Z0-9_-]+``. For non-builtin providers, we expose a sanitized name to the LLM
+    and map it back via ``ToolRegistry.resolve_from_llm``.
+    """
+
+    def _sanitize(fragment: str) -> str:
+        s = _OPENAI_FUNCTION_NAME_RE.sub("_", (fragment or "").strip())
+        s = re.sub(r"_+", "_", s).strip("_")
+        return s or "x"
+
+    provider, sep, local = runtime_name.partition(":")
+    if sep and provider in BUILTIN_PROVIDERS:
+        # Builtins are exposed without namespace (historical behavior).
+        return local
+    if not sep:
+        return _sanitize(runtime_name)
+    # Keep the namespace information, but expose a safe delimiter.
+    return f"{_sanitize(provider)}__{_sanitize(local)}"
 
 
 class ToolConflictError(ValueError):
@@ -79,7 +106,14 @@ class ToolRegistry:
         for spec in provider.list_tools():
             local_name = self._local_name(provider_name, spec.name)
             runtime_name = self._runtime_name(provider_name, local_name)
-            llm_name = self._llm_name(provider_name, local_name)
+            llm_base = self._llm_name(provider_name, local_name)
+            llm_name = llm_base
+            # Defensive: for non-builtin providers (e.g. MCP) we may sanitize names; avoid collisions by suffix.
+            if provider_name not in BUILTIN_PROVIDERS:
+                suffix = 2
+                while llm_name in self._llm_to_runtime or llm_name in pending_llm:
+                    llm_name = f"{llm_base}_{suffix}"
+                    suffix += 1
 
             if runtime_name in self._runtime_tools or runtime_name in pending_runtime:
                 raise ToolConflictError(f"Runtime tool name conflict: '{runtime_name}'")
@@ -121,6 +155,33 @@ class ToolRegistry:
 
     def provider_names(self) -> list[str]:
         return list(self._providers)
+
+    def mcp_provider_names(self) -> frozenset[str]:
+        """标记为 MCP 源的 provider 命名空间（``McpToolProvider``），用于按会话收紧 LLM 可见工具。"""
+        names: set[str] = set()
+        for pname, prov in self._providers.items():
+            if getattr(type(prov), "_blade_agent_mcp_source", False):
+                names.add(pname)
+        return frozenset(names)
+
+    def provider_as_dynamic_entries(self, provider_name: str) -> list[DynamicToolEntry]:
+        """返回指定 provider 的工具列表，格式为 DynamicToolEntry，供注入 MutableLoopToolRegistry。
+
+        用于 MCP mid-turn 注入：在 agent loop 运行中途注册了新 MCP provider 后，
+        调用此方法获取其工具列表，再通过 MutableLoopToolRegistry.load_dynamic_tools()
+        注入到当前 turn 的工具集，使 LLM 在同一 turn 内即可调用新工具。
+        """
+        entries = self._provider_tools.get(provider_name, [])
+        return [
+            DynamicToolEntry(
+                runtime_name=e.runtime_name,
+                llm_name=e.llm_name,
+                local_name=e.local_name,
+                spec=e.spec,
+                provider=e.provider,
+            )
+            for e in entries
+        ]
 
     def list_runtime_names(self, *, include_providers: set[str] | None = None) -> list[str]:
         return [tool.name for tool in self.list_tools(include_providers=include_providers)]
@@ -237,7 +298,7 @@ class ToolRegistry:
     def _llm_name(provider_name: str, local_name: str) -> str:
         if provider_name in BUILTIN_PROVIDERS:
             return local_name
-        return ToolRegistry._runtime_name(provider_name, local_name)
+        return llm_visible_tool_name(ToolRegistry._runtime_name(provider_name, local_name))
 
     @staticmethod
     def _local_name(provider_name: str, raw_name: str) -> str:

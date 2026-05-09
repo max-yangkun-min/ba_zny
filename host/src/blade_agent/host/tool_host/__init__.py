@@ -5,6 +5,12 @@ from .builtin import BuiltinToolProvider
 from .file_ops import FileToolProvider
 from .fork import ForkRequest, ForkToolProvider
 from .langchain import LangChainToolAdapter
+from .mcp import (
+    McpToolProvider,
+    SkillMcpBinding,
+    connect_mcp_tool_provider,
+    ensure_mcp_providers_for_session_skills,
+)
 from .registry import (DynamicToolEntry, MutableLoopToolRegistry,
                        SupportsDynamicToolLoading, ToolConflictError,
                        ToolRegistry)
@@ -22,9 +28,13 @@ __all__ = [
     "LangChainToolAdapter",
     "DynamicToolEntry",
     "MutableLoopToolRegistry",
+    "SupportsDynamicToolLoading",
+    "McpToolProvider",
+    "SkillMcpBinding",
+    "connect_mcp_tool_provider",
     "SearchToolProvider",
     "SkillToolProvider",
-    "SupportsDynamicToolLoading",
+    "ensure_mcp_providers_for_session_skills",
     "ToolConflictError",
     "ToolRegistry",
 ]

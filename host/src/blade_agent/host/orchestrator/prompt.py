@@ -8,10 +8,11 @@ from html import escape
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Sequence
 
-from blade_agent.core.runtime.types import BUILTIN_PROVIDERS, ToolSpec
+from blade_agent.core.runtime.types import ToolSpec
 from blade_agent.host.sessions.modes import ModeSpec
 from blade_agent.host.sessions.templates import SessionTemplate
 from blade_agent.host.solutions import Solution, SolutionRenderContext, render
+from blade_agent.host.tool_host.registry import llm_visible_tool_name
 
 if TYPE_CHECKING:
     from ..skills import SkillMeta
@@ -199,10 +200,9 @@ class PromptBuilder:
 
     @staticmethod
     def _llm_visible_tool_name(name: str) -> str:
-        provider_name, separator, local_name = name.partition(":")
-        if separator and provider_name in BUILTIN_PROVIDERS:
-            return local_name
-        return name
+        # Keep consistent with ToolRegistry.to_llm_schema() for non-builtin providers.
+        # Builtins remain exposed without namespace.
+        return llm_visible_tool_name(name)
 
     @staticmethod
     def _build_skills_prompt(

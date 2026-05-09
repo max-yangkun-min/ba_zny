@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -47,8 +48,10 @@ from ..sessions import (
 from ..sessions.templates import DEFAULT_TEMPLATE, SKILL_EDITOR_TEMPLATE
 from ..sessions.modes import ToolFilter
 from ..skills import SkillRegistry
+
 from ..solutions import Solution, SolutionRegistry, resolve_for_db
-from ..tool_host import MutableLoopToolRegistry, ToolRegistry
+from ..tool_host import MutableLoopToolRegistry, ToolConflictError, ToolRegistry, ensure_mcp_providers_for_session_skills
+from ..tool_host.mcp import discover_mcp_provider_names_for_session_skills, narrow_mode_registry_to_session_mcp
 from .chat_compaction import (
     CompactionTaskState,
     _bind_event_handler,
@@ -185,6 +188,96 @@ class _CompressLlmRequestHook:
                 *copy_messages(prepared_history),
             ],
         )
+
+
+# ---------------------------------------------------------------------------
+# MCP mid-turn 注入 hook
+# ---------------------------------------------------------------------------
+
+# GetSkillContent / Agent / RunSkillTool 调用时使用的 skill_id 参数名映射
+_SKILL_LOAD_TOOL_KEYS: dict[str, list[str]] = {
+    "Agent": ["skill_id"],
+    "GetSkillContent": ["skill_name", "skill_id"],
+    "RunSkillTool": ["skill_id"],
+}
+
+
+def _extract_skill_ids_from_messages(messages: list[dict[str, Any]]) -> frozenset[str]:
+    """从对话消息中提取所有已加载的 Skill ID（支持有/无命名空间前缀的工具名）。"""
+    ids: set[str] = set()
+    for msg in messages:
+        if msg.get("role") != "assistant":
+            continue
+        for tc in msg.get("tool_calls", []):
+            fn = tc.get("function", {})
+            name = str(fn.get("name", ""))
+            # 去掉命名空间前缀，例如 "skill:GetSkillContent" → "GetSkillContent"
+            base = name.split(":", 1)[-1].strip() if ":" in name else name
+            arg_keys = _SKILL_LOAD_TOOL_KEYS.get(base)
+            if not arg_keys:
+                continue
+            try:
+                args = json.loads(fn.get("arguments", "{}"))
+            except (json.JSONDecodeError, TypeError):
+                continue
+            for k in arg_keys:
+                sid = args.get(k, "")
+                if isinstance(sid, str) and sid.strip():
+                    ids.add(sid.strip())
+    return frozenset(ids)
+
+
+@dataclass(slots=True)
+class _McpInjectionLlmRequestHook:
+    """在当前 turn 内首次加载含 MCP 声明的 Skill 后，于下一次 LLM 请求前自动连接
+    MCP 并将工具注入 mode_registry，使同一 turn 内即可调用，无需等到下一轮对话。
+
+    注入对 mode_registry 是幂等的：同一 provider 第二次注入时静默跳过。
+    """
+
+    skill_registry: SkillRegistry
+    global_tool_registry: ToolRegistry
+    mode_registry: MutableLoopToolRegistry
+    session_workspace: Path | None
+    _seen_skill_ids: set[str] = field(default_factory=set)
+    _injected_providers: set[str] = field(default_factory=set)
+
+    async def prepare_llm_request(
+        self, request: LlmRequestHookInput
+    ) -> LlmRequestHookOutput | None:
+        new_ids = _extract_skill_ids_from_messages(request.messages) - self._seen_skill_ids
+        if not new_ids:
+            return None
+        self._seen_skill_ids.update(new_ids)
+
+        # 为新 Skill 连接 MCP（幂等：已注册 provider 会跳过）
+        await ensure_mcp_providers_for_session_skills(
+            skill_registry=self.skill_registry,
+            tool_registry=self.global_tool_registry,
+            primary_skill_id=None,
+            bound_skill_id=None,
+            extra_skill_ids=list(new_ids),
+            session_workspace=self.session_workspace,
+        )
+
+        # 将 global registry 中新增的 MCP provider 工具注入 mode_registry
+        for provider_name in self.global_tool_registry.mcp_provider_names():
+            if provider_name in self._injected_providers:
+                continue
+            entries = self.global_tool_registry.provider_as_dynamic_entries(provider_name)
+            if not entries:
+                continue
+            try:
+                self.mode_registry.load_dynamic_tools(entries)
+                logger.debug(
+                    "MCP 工具已注入 mode_registry provider=%s count=%d", provider_name, len(entries)
+                )
+            except ToolConflictError:
+                pass
+            # 无论注入是否冲突，记录已尝试，避免后续循环重复
+            self._injected_providers.add(provider_name)
+
+        return None
 
 
 def _latest_branch_tip(history_store: Any, branch_tip: str | None) -> str | None:
@@ -460,6 +553,40 @@ class ChatOrchestrator:
             else history_store.active_branch
         )
         llm_history = context_builder.build_llm_context(branch_tip=current_branch_tip)
+
+        skill_hint_for_mcp = detect_latest_skill_for_injection(llm_history)
+        allowed_mcp_providers: frozenset[str] = frozenset()
+        if self._skill_registry is not None:
+            allowed_mcp_providers = discover_mcp_provider_names_for_session_skills(
+                skill_registry=self._skill_registry,
+                primary_skill_id=session_info.primary_skill_id,
+                bound_skill_id=session_info.bound_skill_id,
+                extra_skill_ids=(skill_hint_for_mcp,) if skill_hint_for_mcp else (),
+                session_workspace=user_workspace,
+            )
+            await ensure_mcp_providers_for_session_skills(
+                skill_registry=self._skill_registry,
+                tool_registry=self._tool_registry,
+                primary_skill_id=session_info.primary_skill_id,
+                bound_skill_id=session_info.bound_skill_id,
+                extra_skill_ids=(skill_hint_for_mcp,) if skill_hint_for_mcp else (),
+                session_workspace=user_workspace,
+            )
+
+        mode_registry = _build_mode_tool_registry(
+            self._tool_registry,
+            mode.tool_filter,
+            template.extra_tools,
+        )
+        mode_registry = narrow_mode_registry_to_session_mcp(
+            mode_registry,
+            global_registry=self._tool_registry,
+            allowed_mcp_providers=allowed_mcp_providers,
+        )
+        effective_max_turns = self._resolve_max_turns(mode)
+        # 该变量未使用
+        # tool_specs = mode_registry.to_llm_schema()
+        available_tools = mode_registry.list_tools()
         compactor = (
             self._compactor_factory(
                 request.session_id,
@@ -670,6 +797,15 @@ class ChatOrchestrator:
                         context_builder=context_builder,
                         current_branch_tip_ref=current_branch_tip_ref,
                         current_turn_start_entry_id=current_turn_start_entry_id,
+                    )
+                )
+            if self._skill_registry is not None:
+                llm_request_hooks.append(
+                    _McpInjectionLlmRequestHook(
+                        skill_registry=self._skill_registry,
+                        global_tool_registry=self._tool_registry,
+                        mode_registry=mode_registry,
+                        session_workspace=user_workspace,
                     )
                 )
             hook_runner = (

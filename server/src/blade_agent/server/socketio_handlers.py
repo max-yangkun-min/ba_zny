@@ -173,6 +173,223 @@ _asr_bridges: dict[str, tuple[str, AsrBridge]] = {}
 _COMPOSE_FILE = ".vibe_coding.docker-compose.yaml"
 _DEPLOY_COMPOSE_FILE = "docker-compose.yaml"
 
+# GIS → BA 态势分析：与 MA 对齐的幂等窗口与按会话串行（秒，事件循环单调时钟）
+_gis_analysis_seen_message_ids: dict[str, float] = {}
+_GIS_ANALYSIS_MESSAGE_TTL_SECONDS = 300.0
+_GIS_ANALYSIS_MESSAGE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{8,128}$")
+_gis_analysis_session_locks: dict[str, asyncio.Lock] = {}
+
+
+def _gis_analysis_session_lock(session_id: str) -> asyncio.Lock:
+    lock = _gis_analysis_session_locks.get(session_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _gis_analysis_session_locks[session_id] = lock
+    return lock
+
+
+def _prune_gis_analysis_seen_message_ids(now: float) -> None:
+    ttl = _GIS_ANALYSIS_MESSAGE_TTL_SECONDS
+    stale = [mid for mid, ts in _gis_analysis_seen_message_ids.items() if now - ts > ttl]
+    for mid in stale:
+        _gis_analysis_seen_message_ids.pop(mid, None)
+
+
+def _gis_analysis_user_message_from_payload(data: dict[str, Any]) -> str:
+    """与 multi-agent `chat_handlers._build_gis_input_text` 语义对齐，并附加完整 JSON 供模型引用。"""
+    trigger_mode = str(data.get("trigger_mode", "")).strip()
+    user_prompt = str(data.get("user_prompt", "")).strip()
+    if trigger_mode == "selection_only":
+        intro = (
+            "这是来自 GIS 的态势分析触发。"
+            "请基于当前选中目标进行快速态势分析，给出要点结论与下一步建议。"
+        )
+    elif trigger_mode == "text_only":
+        intro = (
+            "这是来自 GIS 的态势分析触发。"
+            f"用户诉求：{user_prompt}。"
+            "请先基于视口上下文完成首轮分析，必要时再补充查询。"
+        )
+    else:
+        intro = (
+            "这是来自 GIS 的态势分析触发。"
+            f"用户诉求：{user_prompt}。"
+            "请结合选中目标与诉求进行联合分析，并给出结构化结论。"
+        )
+    json_block = json.dumps(data, ensure_ascii=False)
+    return f"{intro}\n\n---GIS分析载荷(JSON)---\n{json_block}"
+
+
+def _validate_gis_analysis_request_payload(data: Any) -> tuple[dict[str, Any] | None, str]:
+    """最小校验 GIS 载荷；失败返回 (None, reason_code)。"""
+    if not isinstance(data, dict):
+        return None, "not_object"
+    event_type = data.get("event_type")
+    if event_type != "analysis_request":
+        return None, "bad_event_type"
+    mid = data.get("message_id")
+    if not isinstance(mid, str) or not _GIS_ANALYSIS_MESSAGE_ID_RE.fullmatch(mid.strip()):
+        return None, "bad_message_id"
+    wid = data.get("workspace_id")
+    if not isinstance(wid, str) or not wid.strip():
+        return None, "bad_workspace_id"
+    tm = data.get("trigger_mode")
+    if tm not in ("selection_plus_text", "selection_only", "text_only"):
+        return None, "bad_trigger_mode"
+    if not isinstance(data.get("scope"), dict):
+        return None, "bad_scope"
+    return data, ""
+
+
+async def _run_gis_analysis_chat_background(
+    sio: socketio.AsyncServer,
+    sid: str,
+    session_id: str,
+    user_message: str,
+) -> None:
+    """GIS 推送的态势分析：不切换规划/执行模式，仅场景初始化（若有）+ engine.chat。"""
+    engine = get_engine()
+    bg = get_background_sessions()
+    session = engine.get_session(session_id)
+    if session is None:
+        bg.pop(session_id, None)
+        return
+
+    def sequence_provider() -> int:
+        return engine.session_manager.next_sequence(session_id)
+
+    projection_builder = ProjectionBuilder(
+        engine.display_name_for_tool,
+        sequence_provider=sequence_provider,
+    )
+    viewer_projection_builder = ProjectionBuilder(
+        engine.display_name_for_tool,
+        sequence_provider=sequence_provider,
+    )
+    session_manager = getattr(engine, "session_manager", None)
+    history_store_factory = getattr(session_manager, "history_store", None)
+    if callable(history_store_factory):
+        history_store = history_store_factory(session_id)
+        projection_builder.bootstrap(history_store)
+        viewer_projection_builder.bootstrap(history_store)
+    bridge = SocketBridge(
+        sio,
+        session_id,
+        projection_builder=projection_builder,
+        viewer_projection_builder=viewer_projection_builder,
+        is_session_shared=lambda sid: bool(
+            (shared_session := engine.get_session(sid)) and shared_session.shared
+        ),
+    )
+
+    async def _emit_workspace_files_changed() -> None:
+        payload = {"session_id": session_id}
+        await sio.emit("workspace:files_changed", payload, room=session_id)
+        if session.shared:
+            await sio.emit(
+                "workspace:files_changed",
+                payload,
+                room=shared_viewer_room(session_id),
+            )
+
+    pending_title: dict[str, Any] | None = None
+    pending_memory: dict[str, Any] | None = None
+    engine_chat_started = False
+    try:
+        scenario_workspace = engine.get_session_sandbox(session_id)
+        try:
+            scenario_workspace_changed = await _ensure_scenario_init_script(
+                session_id,
+                scenario_workspace,
+            )
+        except Exception as exc:
+            log.warning(
+                "scenario init script failed for session %s: %s",
+                session_id,
+                exc,
+            )
+            notification_payload = {
+                "session_id": session_id,
+                "notification_type": "scenario:init_script_failed",
+                "title": "初始化脚本执行失败，已跳过",
+                "detail": str(exc),
+                "status": "error",
+            }
+            await sio.emit("system:notification", notification_payload, room=session_id)
+            if session.shared:
+                await sio.emit(
+                    "system:notification",
+                    notification_payload,
+                    room=shared_viewer_room(session_id),
+                )
+        else:
+            if scenario_workspace_changed:
+                await _emit_workspace_files_changed()
+
+        socket_session = await sio.get_session(sid)
+        reg_token = (
+            socket_session.get("registry_token")
+            if isinstance(socket_session, dict)
+            else None
+        )
+        # engine.chat 内部失败时 ChatOrchestrator 可能已 emit system:error/chat:end 并 re-raise，
+        # 这里提前置位避免后续 fallback 补发终态事件。
+        engine_chat_started = True
+        await engine.chat(
+            session_id,
+            user_message,
+            askuser_answer=None,
+            event_handler=bridge,
+            registry_token=reg_token,
+        )
+        pending_title = engine.take_pending_session_title(session_id)
+        pending_memory = engine.take_pending_memory_extraction(session_id)
+    except LegacySessionLayoutError:
+        log.warning("legacy session layout rejected for session %s", session_id)
+        if engine_chat_started:
+            return
+        await sio.emit(
+            "chat:error",
+            {
+                "message": "session uses a legacy layout and cannot be opened",
+                "session_id": session_id,
+                "code": "legacy_session_layout",
+            },
+            room=session_id,
+        )
+        chat_end_payload = {"session_id": session_id, "status": "failed"}
+        await sio.emit("chat:end", chat_end_payload, room=session_id)
+        current_session = engine.get_session(session_id)
+        if current_session is not None and current_session.shared:
+            await sio.emit("chat:end", chat_end_payload, room=shared_viewer_room(session_id))
+    except Exception as e:
+        log.exception("GIS 态势分析 engine.chat 失败 session=%s", session_id)
+        if engine_chat_started:
+            return
+        await sio.emit(
+            "system:error",
+            {"message": str(e), "session_id": session_id},
+            room=session_id,
+        )
+        chat_end_payload = {"session_id": session_id, "status": "failed"}
+        await sio.emit("chat:end", chat_end_payload, room=session_id)
+        current_session = engine.get_session(session_id)
+        if current_session is not None and current_session.shared:
+            await sio.emit("chat:end", chat_end_payload, room=shared_viewer_room(session_id))
+    finally:
+        bg.pop(session_id, None)
+        try:
+            await engine.finalize_pending_session_title(session_id, pending_title)
+        except Exception:
+            log.exception(
+                "session title generation failed for session %s",
+                session_id,
+            )
+        try:
+            await engine.finalize_pending_memory_extraction(session_id, pending_memory)
+        except Exception:
+            log.exception("memory extraction failed for session %s", session_id)
+
 
 def _stop_log_task(sid: str) -> None:
     task = _log_tasks.pop(sid, None)
@@ -579,6 +796,86 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
         task = asyncio.create_task(_run())
         bg[session_id] = task
+
+    @sio.on("gis.event.analysis.request")  # type: ignore[misc]
+    async def gis_event_analysis_request(sid: str, data: dict[str, Any]) -> dict[str, Any]:
+        log.warning(
+            "[GIS→BA] gis.event.analysis.request sid=%s keys=%s",
+            sid,
+            list(data.keys()) if isinstance(data, dict) else type(data).__name__,
+        )
+        socket_session = await sio.get_session(sid)
+        if not isinstance(socket_session, dict) or not socket_session.get("user_id"):
+            log.warning("[GIS→BA] unauthorized sid=%s", sid)
+            return {"ok": False, "error": "unauthorized"}
+
+        valid, err = _validate_gis_analysis_request_payload(data)
+        if valid is None:
+            log.warning("[GIS→BA] invalid_payload sid=%s err=%s", sid, err)
+            return {"ok": False, "error": "invalid_payload", "detail": err}
+
+        session_id_raw = valid.get("session_id")
+        session_id = session_id_raw.strip() if isinstance(session_id_raw, str) else ""
+        message_id = str(valid.get("message_id", "")).strip()
+        if not session_id or not _SESSION_ID_RE.fullmatch(session_id):
+            return {
+                "ok": True,
+                "accepted": False,
+                "message_id": message_id,
+                "reason": "missing_or_invalid_session_id",
+            }
+
+        async with _gis_analysis_session_lock(session_id):
+            now = asyncio.get_running_loop().time()
+            _prune_gis_analysis_seen_message_ids(now)
+            if message_id in _gis_analysis_seen_message_ids:
+                return {
+                    "ok": True,
+                    "accepted": False,
+                    "idempotent_hit": True,
+                    "message_id": message_id,
+                }
+
+            engine = get_engine()
+            bg = get_background_sessions()
+            if session_id in bg and not bg[session_id].done():
+                return {
+                    "ok": True,
+                    "accepted": False,
+                    "message_id": message_id,
+                    "reason": "session_busy",
+                }
+
+            if not await _require_session_owner(sid, session_id):
+                return {
+                    "ok": False,
+                    "error": "permission_denied",
+                    "message_id": message_id,
+                    "detail": "Access denied for session",
+                }
+
+            if engine.get_session(session_id) is None:
+                return {
+                    "ok": False,
+                    "error": "session_not_found",
+                    "message_id": message_id,
+                }
+
+            # Only record idempotency once we are about to schedule a background run.
+            _gis_analysis_seen_message_ids[message_id] = now
+            user_text = _gis_analysis_user_message_from_payload(valid)
+            task = asyncio.create_task(
+                _run_gis_analysis_chat_background(sio, sid, session_id, user_text),
+            )
+            bg[session_id] = task
+
+        log.warning("[GIS→BA] accepted session_id=%s message_id=%s", session_id, message_id)
+        return {
+            "ok": True,
+            "accepted": True,
+            "message_id": message_id,
+            "session_id": session_id,
+        }
 
     @sio.on("chat:stop")  # type: ignore[misc]
     async def chat_stop(sid: str, data: dict) -> None:

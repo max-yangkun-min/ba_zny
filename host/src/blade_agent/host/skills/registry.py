@@ -435,6 +435,11 @@ class SkillRegistry:
 
     def _id_candidates(self, skill_name: str) -> list[str]:
         candidates = [skill_name]
+        # skill_registry 侧常为 ``org/skill``（如 ``data/gis-plot-demo``）；本地扫描得到的 skill_id 多为最后一层目录名
+        if "/" in skill_name:
+            basename = skill_name.rsplit("/", 1)[-1].strip()
+            if basename and basename not in candidates:
+                candidates.append(basename)
         if "/" not in skill_name:
             candidates.append(f"{self._DEFAULT_ORG}/{skill_name}")
         return candidates

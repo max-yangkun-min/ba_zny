@@ -95,7 +95,8 @@ def _configure_server_file_logging(log_path: Path | None = None) -> Path:
     formatter = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
     root_logger = logging.getLogger()
-    if root_logger.level > logging.INFO:
+    # NOTSET(0) 时 ``level > INFO`` 为假，会导致 root 仍为 WARNING，blade_agent 的 INFO 进不了 FileHandler
+    if root_logger.level == logging.NOTSET or root_logger.level > logging.INFO:
         root_logger.setLevel(logging.INFO)
 
     if not _logger_has_file_handler(root_logger, resolved_log_path):
@@ -111,6 +112,9 @@ def _configure_server_file_logging(log_path: Path | None = None) -> Path:
             file_handler.setLevel(logging.INFO)
             file_handler.setFormatter(formatter)
             target_logger.addHandler(file_handler)
+
+    # 宿主包显式 INFO，避免中间层 logger 级别过高拦住子记录（尤其 MCP / 工具链）
+    logging.getLogger("blade_agent").setLevel(logging.INFO)
 
     logger.info("server file logging enabled: %s", resolved_log_path)
     return resolved_log_path

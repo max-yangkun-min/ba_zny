@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+
 logger = logging.getLogger(__name__)
 
 
@@ -188,6 +189,11 @@ def _extract_schema(lc_tool: Any) -> dict[str, Any]:
     return schema
 
 
+def langchain_tool_parameters_schema(lc_tool: Any) -> dict[str, Any]:
+    """从 LangChain 工具对象提取 JSON Schema，供 ToolSpec、MCP 等复用。"""
+    return _extract_schema(lc_tool)
+
+
 class ToolLoader:
     """Load and cache LangChain tools from skill directories."""
 
@@ -215,7 +221,7 @@ class ToolLoader:
                 ToolDef(
                     name=lc_tool.name,
                     description=(lc_tool.description or "").strip()[:800],
-                    parameters=_extract_schema(lc_tool),
+                    parameters=langchain_tool_parameters_schema(lc_tool),
                     display_name=metadata.get("display_name", ""),
                 )
             )

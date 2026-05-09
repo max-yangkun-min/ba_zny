@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from ._types import SessionTemplate, TemplateId
 from .ship_attack import SHIP_ATTACK_TEMPLATE
+from .skill_editor import SKILL_EDITOR_TEMPLATE
 from .vibe_coding import VIBE_CODING_TEMPLATE
 
 LEGACY_ENTRY_TYPE_TO_TEMPLATE_ID: dict[str, TemplateId] = {
@@ -31,6 +32,7 @@ _DEPRECATED_TO_CANONICAL: dict[str, TemplateId] = {
 _REGISTERED_TEMPLATES: tuple[SessionTemplate, ...] = (
     VIBE_CODING_TEMPLATE,
     SHIP_ATTACK_TEMPLATE,
+    SKILL_EDITOR_TEMPLATE,
 )
 
 TEMPLATES: dict[TemplateId, SessionTemplate] = {
