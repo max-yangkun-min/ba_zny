@@ -19,5 +19,20 @@ export default tseslint.config([
       ecmaVersion: 2020,
       globals: globals.browser,
     },
+    rules: {
+      'no-restricted-globals': [
+        'error',
+        {
+          name: 'fetch',
+          message: '请统一使用 requestJson（frontend/src/lib/http.ts），不要在业务代码直接调用 fetch。',
+        },
+      ],
+    },
+  },
+  {
+    files: ['src/lib/http.ts', 'src/lib/sse-streaming/hooks/use-sse-streaming.ts', 'src/lib/utils.ts'],
+    rules: {
+      'no-restricted-globals': 'off',
+    },
   },
 ])
