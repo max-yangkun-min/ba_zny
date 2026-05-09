@@ -1,10 +1,19 @@
-import { StrictMode } from 'react'
+import { StrictMode, Suspense, lazy } from 'react'
 import { createRoot } from 'react-dom/client'
+import { AppCrashBoundary, GlobalErrorDialog, StartupCrashGate } from './components/common'
 import './index.css'
-import App from './App.tsx'
+
+const App = lazy(() => import('./App'))
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    <StartupCrashGate>
+      <AppCrashBoundary>
+        <Suspense fallback={<div className="min-h-screen bg-background" />}>
+          <App />
+        </Suspense>
+        <GlobalErrorDialog />
+      </AppCrashBoundary>
+    </StartupCrashGate>
   </StrictMode>,
 )

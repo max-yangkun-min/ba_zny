@@ -1,1 +1,1 @@
-export { ObjectsPage } from './ObjectsPage';
+export { DemoPage } from './DemoPage'

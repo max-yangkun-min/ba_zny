@@ -19,6 +19,27 @@ export default defineConfig({
                 target: 'http://localhost:80',
                 changeOrigin: true,
             },
+            '/docs': {
+                target: 'http://localhost:80',
+                changeOrigin: true,
+            },
+            '/redoc': {
+                target: 'http://localhost:80',
+                changeOrigin: true,
+            },
+            '/openapi.json': {
+                target: 'http://localhost:80',
+                changeOrigin: true,
+            },
+            '/socket.io': {
+                target: 'http://localhost:80',
+                changeOrigin: true,
+                ws: true,
+            },
+            '/events': {
+                target: 'http://localhost:80',
+                changeOrigin: true,
+            },
         },
     },
 });

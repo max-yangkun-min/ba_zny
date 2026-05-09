@@ -1,6 +1,42 @@
+from __future__ import annotations
+
+import logging
+import traceback
+from datetime import datetime
+from pathlib import Path
+
 from apis import router as api_router
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.requests import Request
+from fastapi.responses import JSONResponse
+
+LOG_DIR = Path(__file__).resolve().parent / "logs"
+LOG_DIR.mkdir(parents=True, exist_ok=True)
+LOG_FILE = LOG_DIR / f"server-{datetime.now().strftime('%Y%m%d')}.log"
+
+def setup_daily_file_logging() -> logging.FileHandler:
+    file_handler = logging.FileHandler(LOG_FILE, encoding="utf-8")
+    formatter = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s - %(message)s")
+    file_handler.setFormatter(formatter)
+
+    for logger_name in ("backend", "uvicorn.error", "uvicorn.access"):
+        target_logger = logging.getLogger(logger_name)
+        has_same_handler = any(
+            isinstance(handler, logging.FileHandler)
+            and getattr(handler, "baseFilename", "") == file_handler.baseFilename
+            for handler in target_logger.handlers
+        )
+        if has_same_handler:
+            continue
+        target_logger.setLevel(logging.INFO)
+        target_logger.addHandler(file_handler)
+
+    return file_handler
+
+
+setup_daily_file_logging()
+logger = logging.getLogger("backend.startup")
 
 # 创建FastAPI应用
 app = FastAPI(
@@ -23,6 +59,25 @@ app.add_middleware(
 app.include_router(api_router)
 
 
+@app.on_event("startup")
+async def on_startup() -> None:
+    logger.info("service started")
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(_request: Request, exc: Exception) -> JSONResponse:
+    stack = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    logger.exception("unhandled exception")
+    return JSONResponse(
+        status_code=500,
+        content={
+            "error": "internal_server_error",
+            "message": str(exc),
+            "traceback": stack,
+        },
+    )
+
+
 # 根路径
 @app.get("/")
 async def root():
@@ -38,4 +93,9 @@ async def health_check():
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host="0.0.0.0", port=80)
+    logger.info("service startup requested on 0.0.0.0:80")
+    try:
+        uvicorn.run(app, host="0.0.0.0", port=80)
+    except Exception:
+        logger.exception("service startup failed")
+        raise

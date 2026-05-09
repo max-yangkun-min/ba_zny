@@ -100,7 +100,7 @@ def create_vibe_coding_session(
     )
 
     session_dir = engine.get_session_sandbox(session_id)
-    workspace_dir = session_dir / "vibe_coding_workspace"
+    workspace_dir = session_dir
     workspace_dir.mkdir(parents=True, exist_ok=True)
 
     try:
