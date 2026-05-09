@@ -53,3 +53,19 @@ export async function requestJson<T>(
 
   return (await response.json()) as T
 }
+
+export async function requestForm<T>(
+  url: string,
+  formData: FormData,
+  options?: Omit<RequestInit, 'body' | 'headers'> & { headers?: HeadersInit },
+  config?: RequestErrorConfig,
+): Promise<T> {
+  const requestOptions: RequestInit = {
+    method: options?.method ?? 'POST',
+    ...options,
+    headers: options?.headers,
+    body: formData,
+  }
+
+  return requestJson<T>(url, requestOptions, config)
+}
