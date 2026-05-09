@@ -185,6 +185,15 @@ class BashToolProvider:
                 return _json_error(str(exc))
             display_cwd = cwd.as_display(sandbox=self._sandbox_enabled)
             display_root = root_cwd.as_display(sandbox=self._sandbox_enabled)
+            if not (result.output or "").strip():
+                logger.warning(
+                    "Bash tool captured empty output: exit_code=%s timed_out=%s sandbox=%s cwd=%r cmd=%r",
+                    result.exit_code,
+                    result.timed_out,
+                    self._sandbox_enabled,
+                    display_cwd,
+                    command[:800],
+                )
             payload: dict[str, Any] = {
                 "command": command,
                 "cwd": display_cwd,

@@ -82,11 +82,13 @@ function PreviewContent({
   textState?: TextArtifactDraftState
   onTextStateChange: (target: PreviewTarget, nextState: TextArtifactDraftState) => void
 }) {
+  const artifactId = getArtifactId(target)
   const content = (() => {
     switch (target.type) {
       case "file":
         return (
           <TextArtifactView
+            key={`text-${artifactId}`}
             target={target}
             state={resolveTextArtifactState(target, textState)}
             onStateChange={(nextState) => onTextStateChange(target, nextState)}
@@ -95,6 +97,7 @@ function PreviewContent({
       case "markdown":
         return (
           <TextArtifactView
+            key={`text-${artifactId}`}
             target={target}
             state={resolveTextArtifactState(target, textState)}
             onStateChange={(nextState) => onTextStateChange(target, nextState)}
@@ -291,6 +294,7 @@ export function PreviewPanel({ artifacts, activeIndex }: Props) {
         <div className="h-full overflow-auto">
           {active ? (
             <PreviewContent
+              key={activeArtifactId ?? "active-preview"}
               target={active}
               textState={activeTextState}
               onTextStateChange={handleTextStateChange}

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
-
 def main() -> None:
+    from blade_agent.host.asyncio_windows import configure_windows_subprocess_asyncio
+
+    configure_windows_subprocess_asyncio()
+
     import uvicorn
 
     uvicorn.run(

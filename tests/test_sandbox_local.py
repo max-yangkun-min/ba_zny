@@ -9,17 +9,30 @@ This file verifies the non-Docker fallback implementation:
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from blade_agent.core.protocols.execution import GrepMatch, LsEntry
 from blade_agent.host.sandbox import LocalSandboxProvider, Sandbox
+from blade_agent.host.sandbox import local as sandbox_local
 
 
 def _md5(content: str) -> str:
     return hashlib.md5(content.encode("utf-8")).hexdigest()
+
+
+def _posix_path(p: str) -> str:
+    return p.replace(os.sep, "/")
+
+
+def _norm_grep_matches(matches: list[GrepMatch]) -> list[GrepMatch]:
+    return [GrepMatch(path=_posix_path(m.path), line_number=m.line_number, line=m.line) for m in matches]
 
 
 def _sandbox(
@@ -79,10 +92,20 @@ async def test_execute_uses_default_timeout_when_timeout_is_none(tmp_path: Path)
 
 
 @pytest.mark.asyncio
-async def test_execute_truncates_large_output(tmp_path: Path):
-    sandbox = _sandbox(tmp_path, max_output_bytes=32)
+async def test_execute_truncates_large_output(tmp_path: Path, monkeypatch):
+    if sys.platform == "win32":
+        monkeypatch.setattr(sandbox_local.shutil, "which", lambda _name: None)
 
-    result = await sandbox.execute("python -c 'print(\"x\" * 200)'")
+    sandbox = _sandbox(tmp_path, max_output_bytes=32)
+    emit = tmp_path / "_emit_wide.py"
+    emit.write_text('print("x" * 200)\n', encoding="utf-8")
+
+    if sys.platform == "win32":
+        cmd_line = subprocess.list2cmdline([sys.executable, "_emit_wide.py"])
+    else:
+        cmd_line = f"'{sys.executable}' _emit_wide.py"
+
+    result = await sandbox.execute(cmd_line)
 
     assert result.exit_code == 0
     assert result.truncated is True
@@ -98,14 +121,32 @@ async def test_execute_custom_cwd(tmp_path: Path):
     result = await sandbox.execute("pwd", cwd="nested")
 
     assert result.exit_code == 0
-    assert str(subdir.resolve()) in result.output.strip()
+    out = result.output.strip().replace("\\", "/")
+    assert tmp_path.name in out
+    assert "nested" in out
 
 
 @pytest.mark.asyncio
-async def test_execute_custom_env(tmp_path: Path):
-    sandbox = _sandbox(tmp_path)
+async def test_execute_custom_env(tmp_path: Path, monkeypatch):
+    if sys.platform == "win32":
+        monkeypatch.setattr(sandbox_local.shutil, "which", lambda _name: None)
 
-    result = await sandbox.execute('printf "%s" "$MY_VAR"', env={"MY_VAR": "sandbox-value"})
+    sandbox = _sandbox(tmp_path)
+    script = tmp_path / "_env_echo.py"
+    script.write_text(
+        'import os\nprint(os.environ.get("MY_VAR", ""), end="")\n',
+        encoding="utf-8",
+    )
+
+    if sys.platform == "win32":
+        cmd_line = subprocess.list2cmdline([sys.executable, "_env_echo.py"])
+    else:
+        cmd_line = f"'{sys.executable}' _env_echo.py"
+
+    result = await sandbox.execute(
+        cmd_line,
+        env={"MY_VAR": "sandbox-value"},
+    )
 
     assert result.exit_code == 0
     assert result.output == "sandbox-value"
@@ -318,7 +359,7 @@ async def test_grep_regex_matches_recursively(tmp_path: Path):
 
     result = await sandbox.grep(r"value_\d", ".", fixed_string=False)
 
-    assert result == [
+    assert _norm_grep_matches(result) == [
         GrepMatch(path="pkg/code.py", line_number=1, line="value_1"),
         GrepMatch(path="pkg/code.py", line_number=2, line="value_2"),
     ]
@@ -385,7 +426,7 @@ async def test_glob_matches_nested_recursive_pattern(tmp_path: Path):
 
     result = await sandbox.glob("**/*.py")
 
-    assert result == ["pkg/sub/nested.py", "root.py"]
+    assert sorted(_posix_path(p) for p in result) == ["pkg/sub/nested.py", "root.py"]
 
 
 @pytest.mark.asyncio
@@ -564,3 +605,54 @@ async def test_start_stop_are_noop(tmp_path: Path):
 
     await sandbox.start()
     await sandbox.stop()
+
+
+@pytest.mark.asyncio
+async def test_blocking_fallback_cancel_propagates(tmp_path: Path, monkeypatch):
+    """强制走 ``to_thread`` 阻塞兜底；取消 awaiting 任务时应抛出 CancelledError（且子进程会被兜底路径 kill）。
+
+    说明：正常 Windows 服务若已启用 Proactor，UI 里点停止走的是 asyncio 子进程路径，
+    本用例通过 monkeypatch 在任何平台上复现兜底分支便于 CI。
+
+    Windows 上若走 bash，``list2cmdline`` 生成的命令串常被误判导致瞬间退出，因此与同类测试一致强制 ``cmd``。
+    """
+    monkeypatch.setattr(sandbox_local, "_windows_asyncio_subprocess_supported", lambda: False)
+    if sys.platform == "win32":
+        monkeypatch.setattr(sandbox_local.shutil, "which", lambda _name: None)
+    slow = tmp_path / "_slow.py"
+    # 需长于 cancel 前的 asyncio.sleep；过短会误判。约 3s 量级便于 CI（asyncio.to_thread 往往在子进程结束后才投递 CancelledError）。
+    slow.write_text("import time\ntime.sleep(3)\n", encoding="utf-8")
+    sandbox = _sandbox(tmp_path, default_timeout=120)
+    cmd = subprocess.list2cmdline([sys.executable, "_slow.py"])
+    task = asyncio.create_task(sandbox.execute(cmd))
+    await asyncio.sleep(0.4)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+def test_shell_command_windows_respects_blade_windows_bash(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr(sandbox_local.sys, "platform", "win32")
+    monkeypatch.setattr(sandbox_local.shutil, "which", lambda _name: None)
+    bash = tmp_path / "custom-bash.exe"
+    bash.write_bytes(b"")
+    monkeypatch.setenv("BLADE_WINDOWS_BASH", str(bash))
+    assert sandbox_local._shell_command("echo hi") == [str(bash), "-lc", "echo hi"]
+
+
+def test_shell_command_windows_uses_which_bash(monkeypatch):
+    monkeypatch.setattr(sandbox_local.sys, "platform", "win32")
+    monkeypatch.delenv("BLADE_WINDOWS_BASH", raising=False)
+    monkeypatch.setattr(
+        sandbox_local.shutil,
+        "which",
+        lambda name: r"C:\Sys\bash.exe" if name == "bash" else None,
+    )
+    assert sandbox_local._shell_command("x") == [r"C:\Sys\bash.exe", "-lc", "x"]
+
+
+def test_shell_command_windows_falls_back_to_cmd(monkeypatch):
+    monkeypatch.setattr(sandbox_local.sys, "platform", "win32")
+    monkeypatch.delenv("BLADE_WINDOWS_BASH", raising=False)
+    monkeypatch.setattr(sandbox_local.shutil, "which", lambda _name: None)
+    assert sandbox_local._shell_command("echo") == ["cmd.exe", "/d", "/s", "/c", "echo"]

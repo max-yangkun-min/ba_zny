@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from .local import LocalSandboxProvider
+from .local import DEFAULT_MAX_PIPE_CAPTURE_BYTES, LocalSandboxProvider
 from .protocol import (
     BackgroundProvider,
     DepsInstallProvider,
@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     )
 
 __all__ = [
+    "DEFAULT_MAX_PIPE_CAPTURE_BYTES",
     "DepsInstallProvider",
     "BackgroundProvider",
     "DockerSandboxProvider",

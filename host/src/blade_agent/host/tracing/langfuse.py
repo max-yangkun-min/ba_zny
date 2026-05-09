@@ -90,15 +90,17 @@ class LangfuseTracingProvider:
         metadata = {"loop_name": loop_name, "turn_index": turn_index}
         root_span = self._root_spans.get(chat_run_id)
         if root_span is not None:
-            span = root_span.start_span(
+            span = root_span.start_observation(
                 name=f"turn:{loop_name}",
                 metadata=metadata,
+                as_type="span",
             )
         else:
-            span = self._client.start_span(
+            span = self._client.start_observation(
                 trace_context={"trace_id": self._trace_id_for(chat_run_id)},
                 name=f"turn:{loop_name}",
                 metadata=metadata,
+                as_type="span",
             )
         self._turn_spans[turn_key] = span
         return span
@@ -113,11 +115,12 @@ class LangfuseTracingProvider:
     ) -> None:
         try:
             del loop_name
-            root_span = self._client.start_span(
+            root_span = self._client.start_observation(
                 trace_context={"trace_id": self._trace_id_for(chat_run_id)},
                 name="chat",
                 input={"session_id": session_id, "chat_run_id": chat_run_id},
                 metadata=metadata,
+                as_type="span",
             )
             self._root_spans[chat_run_id] = root_span
             self._chat_metadata[chat_run_id] = dict(metadata)
@@ -213,8 +216,9 @@ class LangfuseTracingProvider:
             gen_key = (chat_run_id, loop_name)
             gen_index = self._gen_counters.get(gen_key, 0) + 1
             self._gen_counters[gen_key] = gen_index
-            generation = turn_span.start_generation(
+            generation = turn_span.start_observation(
                 name=f"llm:{loop_name}",
+                as_type="generation",
                 model=model,
                 input={"messages": messages, "tools": tools or []},
                 metadata={"loop_name": loop_name, "gen_index": gen_index},
@@ -302,8 +306,9 @@ class LangfuseTracingProvider:
                 chat_run_id=chat_run_id,
                 loop_name=loop_name,
             )
-            span = turn_span.start_span(
+            span = turn_span.start_observation(
                 name=f"tool:{tool_name}",
+                as_type="span",
                 input=arguments,
                 metadata={"loop_name": loop_name, "tool_name": tool_name},
             )

@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from blade_agent.host.asyncio_windows import configure_windows_subprocess_asyncio
+
+configure_windows_subprocess_asyncio()
+
 import logging
 import os
 from collections.abc import AsyncIterator
@@ -88,11 +92,47 @@ def _logger_has_file_handler(target_logger: logging.Logger, log_path: Path) -> b
     return False
 
 
+def _apply_formatter_to_stream_handlers(
+    target_logger: logging.Logger,
+    formatter: logging.Formatter,
+) -> None:
+    for handler in target_logger.handlers:
+        if isinstance(handler, logging.FileHandler):
+            continue
+        if isinstance(handler, logging.StreamHandler):
+            handler.setFormatter(formatter)
+
+
+def _logger_has_non_file_stream_handler(logger: logging.Logger) -> bool:
+    return any(
+        isinstance(h, logging.StreamHandler) and not isinstance(h, logging.FileHandler)
+        for h in logger.handlers
+    )
+
+
+def _ensure_blade_agent_console_mirror(formatter: logging.Formatter) -> None:
+    """将 ``blade_agent.*`` 日志镜像到 stderr，同时继续在 root 上写文件。
+
+    启动后 root 往往只有 :class:`logging.FileHandler`：日志写入 ``server.log``，
+    但不会出现在 stderr；运行 uvicorn 的终端主要靠自带的 StreamHandler，
+    因此看不到 Blade 工具链异常，此处单独补一层控制台输出。
+    """
+    blade = logging.getLogger("blade_agent")
+    if _logger_has_non_file_stream_handler(blade):
+        return
+    stream = logging.StreamHandler()
+    stream.setLevel(logging.INFO)
+    stream.setFormatter(formatter)
+    blade.addHandler(stream)
+
+
 def _configure_server_file_logging(log_path: Path | None = None) -> Path:
     resolved_log_path = (log_path or _resolve_server_log_path()).resolve()
     resolved_log_path.parent.mkdir(parents=True, exist_ok=True)
 
-    formatter = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+    formatter = logging.Formatter(
+        "%(asctime)s [%(levelname)s] %(name)s (%(filename)s:%(lineno)d): %(message)s"
+    )
 
     root_logger = logging.getLogger()
     # NOTSET(0) 时 ``level > INFO`` 为假，会导致 root 仍为 WARNING，blade_agent 的 INFO 进不了 FileHandler
@@ -104,6 +144,7 @@ def _configure_server_file_logging(log_path: Path | None = None) -> Path:
         file_handler.setLevel(logging.INFO)
         file_handler.setFormatter(formatter)
         root_logger.addHandler(file_handler)
+    _apply_formatter_to_stream_handlers(root_logger, formatter)
 
     for logger_name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
         target_logger = logging.getLogger(logger_name)
@@ -112,9 +153,11 @@ def _configure_server_file_logging(log_path: Path | None = None) -> Path:
             file_handler.setLevel(logging.INFO)
             file_handler.setFormatter(formatter)
             target_logger.addHandler(file_handler)
+        _apply_formatter_to_stream_handlers(target_logger, formatter)
 
     # 宿主包显式 INFO，避免中间层 logger 级别过高拦住子记录（尤其 MCP / 工具链）
     logging.getLogger("blade_agent").setLevel(logging.INFO)
+    _ensure_blade_agent_console_mirror(formatter)
 
     logger.info("server file logging enabled: %s", resolved_log_path)
     return resolved_log_path

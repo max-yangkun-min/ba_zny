@@ -33,6 +33,7 @@ dev = [
     "rank-bm25>=0.2.2",
     "respx>=0.23.1",
     "ruff>=0.9.0",
+    "watchfiles>=1.1.1",
 ]
 
 [tool.pytest.ini_options]
@@ -48,3 +49,9 @@ markers = [
 
 [tool.ruff]
 src = ["core/src", "host/src", "tui/src", "server/src"]
+
+[tool.ruff.lint.per-file-ignores]
+# Windows 上须在其余 import 之前先注入 asyncio 子进程策略，否则触发 E402。
+"server/src/blade_agent/server/app.py" = ["E402"]
+"tui/src/blade_agent/tui/cli.py" = ["E402"]
+"tests/conftest.py" = ["E402"]

@@ -28,7 +28,7 @@ from blade_agent.core.runtime.types import ToolResult
 from blade_agent.host.sandbox._background_ids import validate_background_id
 from blade_agent.host.sandbox.protocol import BackgroundProvider
 
-from ..sandbox import LocalSandboxProvider, Sandbox, SandboxProvider
+from ..sandbox import DEFAULT_MAX_PIPE_CAPTURE_BYTES, LocalSandboxProvider, Sandbox, SandboxProvider
 from ..tool_host.file_ops import scrub_host_path
 
 from .background import BackgroundManager
@@ -50,12 +50,17 @@ class LocalExecutionRuntime(ExecutionRuntime):
         *,
         provider: SandboxProvider | None = None,
         background_manager: BackgroundManager | None = None,
+        max_pipe_capture_bytes: int = DEFAULT_MAX_PIPE_CAPTURE_BYTES,
     ) -> None:
         self._workspace_root = workspace_root.resolve()
         self._workspace_root.mkdir(parents=True, exist_ok=True)
         self._provider = provider
         self._sandbox = Sandbox(
-            provider or LocalSandboxProvider(self._workspace_root),
+            provider
+            or LocalSandboxProvider(
+                self._workspace_root,
+                max_pipe_capture_bytes=max_pipe_capture_bytes,
+            ),
         )
         self._host_background_manager = background_manager or BackgroundManager()
         self._sandbox_background_manager = SandboxBgTracker(self._sandbox, emit_event=None)

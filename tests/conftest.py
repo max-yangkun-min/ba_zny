@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import sqlite3
 import sys
+
+from blade_agent.host.asyncio_windows import configure_windows_subprocess_asyncio
+
+configure_windows_subprocess_asyncio()
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any

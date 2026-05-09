@@ -307,6 +307,7 @@ async def _run_gis_analysis_chat_background(
                 "scenario init script failed for session %s: %s",
                 session_id,
                 exc,
+                exc_info=True,
             )
             notification_payload = {
                 "session_id": session_id,
@@ -627,6 +628,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                                 "scenario init script failed for session %s: %s",
                                 session_id,
                                 exc,
+                                exc_info=True,
                             )
                             notification_payload = {
                                 "session_id": session_id,

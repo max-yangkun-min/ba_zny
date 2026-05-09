@@ -963,33 +963,6 @@ class ChatOrchestrator:
         else:
             self._paused_root_dynamic_tools.pop(request.session_id, None)
         empty_output = not paused and not (loop_result.output or "").strip()
-        if not paused and not empty_output:
-            try:
-                await maybe_run_auto_compaction(
-                    compactor=compactor,
-                    session_id=request.session_id,
-                    branch_tip=current_branch_tip_ref[0],
-                    history_store=history_store,
-                    context_builder=context_builder,
-                    phase="exit",
-                    event_handler=handler,
-                )
-            except asyncio.CancelledError:
-                duration_ms = int((time.monotonic() - started) * 1000)
-                self._session_manager.index.update_status(
-                    request.session_id,
-                    SessionStatus.INTERRUPTED,
-                )
-                emit(
-                    handler,
-                    "chat:end",
-                    request.session_id,
-                    status="interrupted",
-                    duration_ms=duration_ms,
-                )
-                _finish_tracing("interrupted", duration_ms)
-                raise
-            duration_ms = int((time.monotonic() - started) * 1000)
         if empty_output:
             diagnostic = (
                 "LLM 返回空响应（无文本、无工具调用）。请检查 LLM 服务是否可用、"
@@ -1019,6 +992,30 @@ class ChatOrchestrator:
             request.session_id,
             **end_payload,
         )
+        if not paused and not empty_output:
+            async def _run_exit_auto_compaction() -> None:
+                try:
+                    await maybe_run_auto_compaction(
+                        compactor=compactor,
+                        session_id=request.session_id,
+                        branch_tip=current_branch_tip_ref[0],
+                        history_store=history_store,
+                        context_builder=context_builder,
+                        phase="exit",
+                        event_handler=handler,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception(
+                        "auto compaction failed after chat:end for session %s",
+                        request.session_id,
+                    )
+
+            asyncio.create_task(
+                _run_exit_auto_compaction(),
+                name=f"auto-compact-exit:{request.session_id}",
+            )
         _finish_tracing(status, duration_ms)
         return ChatResult(
             output=loop_result.output,

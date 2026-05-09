@@ -19,6 +19,12 @@ TOOL_RESULT_ARCHIVE_KIND = "tool_result_archive"
 # and a full rerun is required.
 DEPRECATED_PREFIX = "[已作废 · whatif 重跑] "
 
+# Same JSON shape as core.runtime.loop._error_result(loop._TOOL_INTERRUPT_USER_MESSAGE).
+_SYNTHETIC_INTERRUPT_TOOL_CONTENT = json.dumps(
+    {"error": "执行已被中止（用户选择了停止）。"},
+    ensure_ascii=False,
+)
+
 
 class ContextBuilder:
     """Build host-level derived context from a pure history store."""
@@ -31,7 +37,7 @@ class ContextBuilder:
         *,
         branch_tip: str | None = None,
     ) -> list[dict[str, Any]]:
-        return self._entries_to_messages(
+        messages = self._entries_to_messages(
             self.build_llm_context_entries(branch_tip=branch_tip),
             include_non_root_synthetic=False,
             # 按 branch_tip 过滤 deprecated：rewind 到 what-if rerun 之前的
@@ -39,6 +45,7 @@ class ContextBuilder:
             # 链里，不应用其 ids —— 让 LLM 看到用户刻意回到的原始时间线。
             deprecated_ids=self._deprecated_ids(branch_tip=branch_tip),
         )
+        return self._repair_openai_tool_sequences(messages)
 
     def _deprecated_ids(self, *, branch_tip: str | None = None) -> frozenset[str]:
         """Read deprecated set via the optional HistoryStore.deprecated_ids() hook.
@@ -109,11 +116,12 @@ class ContextBuilder:
             self._apply_tool_result_archives([*child_entries, *archive_entries]),
             include_non_root_synthetic=True,
         )
-        return [
+        merged = [
             *[dict(message) for message in parent_history_snapshot],
             {"role": "user", "content": initial_user_prompt},
             *child_messages,
         ]
+        return self._repair_openai_tool_sequences(merged)
 
     def _apply_planning_folding(
         self,
@@ -386,6 +394,45 @@ class ContextBuilder:
                 content=content,
             )
         return result
+
+    @staticmethod
+    def _repair_openai_tool_sequences(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Insert synthetic tool replies so assistant.tool_calls never lacks paired tool rows."""
+
+        out: list[dict[str, Any]] = []
+        index = 0
+        while index < len(messages):
+            message = messages[index]
+            if message.get("role") == "assistant" and message.get("tool_calls"):
+                out.append(message)
+                index += 1
+                raw_calls = message.get("tool_calls")
+                expected_ids = [
+                    str(tc.get("id", ""))
+                    for tc in (raw_calls if isinstance(raw_calls, list) else [])
+                    if isinstance(tc, dict) and tc.get("id")
+                ]
+                satisfied: set[str] = set()
+                while index < len(messages) and messages[index].get("role") == "tool":
+                    current = messages[index]
+                    out.append(current)
+                    tid = str(current.get("tool_call_id") or "")
+                    if tid:
+                        satisfied.add(tid)
+                    index += 1
+                for tid in expected_ids:
+                    if tid and tid not in satisfied:
+                        out.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": tid,
+                                "content": _SYNTHETIC_INTERRUPT_TOOL_CONTENT,
+                            }
+                        )
+                continue
+            out.append(message)
+            index += 1
+        return out
 
     @staticmethod
     def _prefix_deprecated(content: Any) -> Any:

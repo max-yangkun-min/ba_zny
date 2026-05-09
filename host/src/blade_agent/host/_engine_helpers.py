@@ -147,6 +147,7 @@ def build_sandbox_config(host_config: Any) -> SandboxConfig:
     return SandboxConfig(
         image=host_config.sandbox_image,
         local_registry=host_config.sandbox_local_registry,
+        max_pipe_capture_bytes=host_config.sandbox_max_pipe_capture_bytes,
     )
 
 

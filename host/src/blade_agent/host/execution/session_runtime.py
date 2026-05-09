@@ -21,6 +21,7 @@ from blade_agent.core.protocols.execution import (
     WriteResult,
 )
 from blade_agent.core.runtime.types import ToolResult
+from blade_agent.host.sandbox.local import DEFAULT_MAX_PIPE_CAPTURE_BYTES
 from blade_agent.host.sandbox.protocol import SandboxProvider
 
 from .local import LocalExecutionRuntime
@@ -65,11 +66,13 @@ class SessionExecutionRuntime(ExecutionRuntime):
         *,
         session_dir_resolver: SessionDirResolver,
         sandbox_provider_factory: SandboxProviderFactory | None = None,
+        sandbox_max_pipe_capture_bytes: int = DEFAULT_MAX_PIPE_CAPTURE_BYTES,
     ) -> None:
         self._workspace_root = Path(workspace_root).resolve()
         self._workspace_root.mkdir(parents=True, exist_ok=True)
         self._session_dir_resolver = session_dir_resolver
         self._sandbox_provider_factory = sandbox_provider_factory
+        self._sandbox_max_pipe_capture_bytes = max(1, sandbox_max_pipe_capture_bytes)
         self._runtimes: dict[str, LocalExecutionRuntime] = {}
         self._session_locks: dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()  # protects _session_locks
@@ -107,7 +110,9 @@ class SessionExecutionRuntime(ExecutionRuntime):
                 else None
             )
             runtime = LocalExecutionRuntime(
-                session_dir, provider=sandbox_provider,
+                session_dir,
+                provider=sandbox_provider,
+                max_pipe_capture_bytes=self._sandbox_max_pipe_capture_bytes,
             )
             self._runtimes[session_id] = runtime
             return runtime

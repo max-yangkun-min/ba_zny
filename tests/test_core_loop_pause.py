@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 
 import pytest
 
 from blade_agent.core.protocols.tool_host import ApprovalDecision, ApprovalResult
 from blade_agent.core.runtime.loop import agent_loop
-from blade_agent.core.runtime.types import ToolResult
+from blade_agent.core.runtime.types import ToolCallContext, ToolResult
 
 from _core_loop_helpers import (
     _FakeLLM,
@@ -237,6 +238,54 @@ async def test_agent_loop_propagates_cancelled_error() -> None:
             resolve_tool_name=lambda name: name,
             context=_context(),
         )
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_persists_tool_reply_when_call_tool_cancelled() -> None:
+    """User stop during tool execution must still emit tool-role entries so the next LLM call is valid."""
+
+    recorded: list[dict[str, Any]] = []
+
+    def on_entry(entry: dict[str, Any]) -> None:
+        recorded.append(dict(entry))
+
+    async def interrupting_call_tool(
+        _tool_name: str,
+        _arguments: dict[str, Any],
+        *,
+        context: ToolCallContext,
+    ) -> ToolResult:
+        del context
+        raise asyncio.CancelledError()
+
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_tool_call("Bash", {"command": "echo hi"}, tool_call_id="Bash:1")],
+            },
+        ]
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        await agent_loop(
+            llm=llm,
+            llm_config=None,
+            system_prompt="system prompt",
+            history=[{"role": "user", "content": "run"}],
+            tool_specs=[{"type": "function", "function": {"name": "Bash"}}],
+            call_tool=interrupting_call_tool,
+            resolve_tool_name=lambda name: name,
+            context=_context(),
+            on_entry=on_entry,
+            max_turns=2,
+        )
+
+    tool_msgs = [row for row in recorded if row.get("role") == "tool"]
+    assert len(tool_msgs) == 1
+    assert tool_msgs[0].get("tool_call_id") == "Bash:1"
+    assert "中止" in str(tool_msgs[0].get("content", ""))
 
 
 @pytest.mark.asyncio

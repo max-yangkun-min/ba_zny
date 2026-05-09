@@ -272,6 +272,18 @@ class EngineConfig(BaseSettings):
         default=False,
         validation_alias=AliasChoices("SANDBOX_LOCAL_REGISTRY", "sandbox_local_registry"),
     )
+    sandbox_max_pipe_capture_bytes: int = Field(
+        default=10 * 1024 * 1024,
+        ge=1,
+        description=(
+            "本地沙盒子进程每条 stdout/stderr 管道最多缓冲的原始字节数（渐进分配）；"
+            "超限则终止子进程，防止无界内存。"
+        ),
+        validation_alias=AliasChoices(
+            "SANDBOX_MAX_PIPE_CAPTURE_BYTES",
+            "sandbox_max_pipe_capture_bytes",
+        ),
+    )
     enable_memory: bool = Field(
         default=False,
         validation_alias=AliasChoices("ENABLE_MEMORY", "enable_memory"),

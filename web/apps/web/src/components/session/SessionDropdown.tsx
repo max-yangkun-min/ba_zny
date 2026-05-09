@@ -239,8 +239,16 @@ export function SessionDropdown() {
     navigate(`/chat/${sessionId}`)
   }
 
-  const handleDeleteSession = async (event: React.MouseEvent, sessionId: string) => {
+  const handleDeleteSession = async (
+    event: React.MouseEvent,
+    sessionId: string,
+    sessionTitle?: string,
+  ) => {
     event.stopPropagation()
+    const label = (sessionTitle ?? "").trim() || "该对话"
+    if (!window.confirm(`确定删除「${label}」吗？删除后不可恢复。`)) {
+      return
+    }
     setDeletingId(sessionId)
     const wasActive = sessionId === activeSessionId
 
@@ -376,7 +384,9 @@ export function SessionDropdown() {
                           titleSaving={titleSaving}
                           relativeTime={formatRelativeTime(getSessionTimestamp(session))}
                           onClick={() => handleSelectSession(session.id)}
-                          onDelete={(event) => void handleDeleteSession(event, session.id)}
+                          onDelete={(event) =>
+                            void handleDeleteSession(event, session.id, getSessionLabel(session))
+                          }
                           onBeginEdit={() => beginEditTitle(session)}
                           onCancelEdit={cancelEditTitle}
                           onDraftChange={setTitleDraft}

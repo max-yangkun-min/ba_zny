@@ -127,6 +127,7 @@ class Engine(
                 root=root,
                 session_id=session_id,
             ),
+            sandbox_max_pipe_capture_bytes=config.sandbox_max_pipe_capture_bytes,
         )
         self._plan_trackers: dict[str, Any] = {}
         self._active_registry_tokens: dict[str, str] = {}

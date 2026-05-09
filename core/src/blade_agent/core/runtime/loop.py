@@ -27,6 +27,10 @@ from .types import (
 _BG_TASK_COMPLETION_WAIT_SECONDS = 5.0
 _MARKDOWN_CODE_BLOCK_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
 
+# Shown to the model when the host cancels an in-flight tool (user stop). Keep in
+# sync with host ContextBuilder repair helper for corrupted histories.
+_TOOL_INTERRUPT_USER_MESSAGE = "执行已被中止（用户选择了停止）。"
+
 logger = logging.getLogger(__name__)
 
 
@@ -261,6 +265,62 @@ def _error_result(message: str) -> ToolResult:
         output=json.dumps({"error": message}, ensure_ascii=False),
         is_error=True,
     )
+
+
+def _conversation_has_tool_message(conversation: list[Any], tool_call_id: str) -> bool:
+    if not tool_call_id:
+        return False
+    for entry in reversed(conversation):
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("role") != "tool":
+            continue
+        if str(entry.get("tool_call_id") or "") == tool_call_id:
+            return True
+    return False
+
+
+def _synthetic_interrupted_tool_batch_item(
+    tool_call: dict[str, Any],
+    *,
+    resolve_tool_name: Callable[[str], str | None],
+    interrupt_message: str,
+) -> dict[str, Any]:
+    """Build an `_execute_tool_call` result dict for an interrupted / skipped tool."""
+    tool_call_id = str(tool_call.get("id", ""))
+    function = tool_call.get("function", {}) or {}
+    llm_tool_name = str(function.get("name", ""))
+    resolved_tool_name = resolve_tool_name(llm_tool_name)
+    raw_args = function.get("arguments")
+    tool_desc = ""
+    tool_result = _error_result(interrupt_message)
+    tool_content: Any = tool_result.output
+    if tool_result.extra_content:
+        tool_content = [
+            {"type": "text", "text": tool_result.output},
+            *tool_result.extra_content,
+        ]
+    tool_message: dict[str, Any] = {
+        "role": "tool",
+        "tool_call_id": tool_call_id,
+        "name": resolved_tool_name or llm_tool_name,
+        "content": tool_content,
+    }
+    tool_message["_duration_ms"] = 0
+    return {
+        "tool_call_id": tool_call_id,
+        "llm_tool_name": llm_tool_name,
+        "resolved_tool_name": resolved_tool_name,
+        "raw_args": raw_args,
+        "tool_desc": tool_desc,
+        "tool_result": tool_result,
+        "tool_content": tool_content,
+        "tool_message": tool_message,
+        "tool_duration_ms": 0.0,
+        "skill_origin": None,
+        "exec_arguments": None,
+        "pause_result": None,
+    }
 
 
 def _should_trigger_plan_review(text: str) -> bool:
@@ -560,6 +620,7 @@ async def agent_loop(
             )
 
             tool_calls = assistant_message.get("tool_calls") or []
+            cancellation_requested = False
             if not tool_calls:
                 if hook_runner is not None and hook_ctx is not None:
                     stop_result = await hook_runner.check_stop(hook_ctx, last_output)
@@ -582,6 +643,7 @@ async def agent_loop(
                 return AgentLoopResult(output=last_output, turns_used=turns_used)
 
             async def _execute_tool_call(tool_call: dict[str, Any]) -> dict[str, Any]:
+                nonlocal cancellation_requested
                 tool_call_id = str(tool_call.get("id", ""))
                 function = tool_call.get("function", {})
                 llm_tool_name = str(function.get("name", ""))
@@ -616,59 +678,63 @@ async def agent_loop(
                     exec_arguments = parsed_arguments
                     should_call_tool = True
 
-                    if hook_runner is not None and hook_ctx is not None:
-                        pre_result = await hook_runner.check_pre_tool_use(
-                            hook_ctx,
-                            resolved_tool_name,
-                            exec_arguments,
-                        )
-                        if pre_result.decision == "deny":
-                            tool_result = _error_result(
-                                pre_result.reason
-                                or f"Tool '{resolved_tool_name}' blocked by hook"
+                    if cancellation_requested:
+                        tool_result = _error_result(_TOOL_INTERRUPT_USER_MESSAGE)
+                        should_call_tool = False
+                    else:
+                        if hook_runner is not None and hook_ctx is not None:
+                            pre_result = await hook_runner.check_pre_tool_use(
+                                hook_ctx,
+                                resolved_tool_name,
+                                exec_arguments,
                             )
-                            should_call_tool = False
-                        else:
-                            if pre_result.tool_input is not None:
-                                exec_arguments = pre_result.tool_input
-                    if tool_approval is not None and should_call_tool:
-                        approval_result = await tool_approval.check(
-                            resolved_tool_name,
-                            exec_arguments,
-                            context,
-                        )
-                        if approval_result.modified_arguments is not None:
-                            exec_arguments = approval_result.modified_arguments
-                        if approval_result.decision == ApprovalDecision.DENY:
-                            tool_result = _error_result(
-                                approval_result.reason
-                                or f"Tool '{resolved_tool_name}' denied by approval"
+                            if pre_result.decision == "deny":
+                                tool_result = _error_result(
+                                    pre_result.reason
+                                    or f"Tool '{resolved_tool_name}' blocked by hook"
+                                )
+                                should_call_tool = False
+                            else:
+                                if pre_result.tool_input is not None:
+                                    exec_arguments = pre_result.tool_input
+                        if tool_approval is not None and should_call_tool:
+                            approval_result = await tool_approval.check(
+                                resolved_tool_name,
+                                exec_arguments,
+                                context,
                             )
-                            should_call_tool = False
-                        elif approval_result.decision == ApprovalDecision.ASK_USER:
-                            pause_payload = {
-                                "name": resolved_tool_name,
-                                "arguments": exec_arguments,
-                                "tool_call_id": tool_call_id,
-                                "reason": approval_result.reason,
-                            }
-                            emit(
-                                handler,
-                                "tool:approval:required",
-                                context.session_id,
-                                loop_name=context.loop_name,
-                                tool_call_id=tool_call_id,
-                                tool_name=resolved_tool_name,
-                                reason=approval_result.reason,
-                            )
-                            pause_result = AgentLoopResult(
-                                output=last_output,
-                                turns_used=turns_used,
-                                pause_tool=pause_payload,
-                                finish_reason="approval_required",
-                            )
-                            tool_result = ToolResult(output="")
-                            should_call_tool = False
+                            if approval_result.modified_arguments is not None:
+                                exec_arguments = approval_result.modified_arguments
+                            if approval_result.decision == ApprovalDecision.DENY:
+                                tool_result = _error_result(
+                                    approval_result.reason
+                                    or f"Tool '{resolved_tool_name}' denied by approval"
+                                )
+                                should_call_tool = False
+                            elif approval_result.decision == ApprovalDecision.ASK_USER:
+                                pause_payload = {
+                                    "name": resolved_tool_name,
+                                    "arguments": exec_arguments,
+                                    "tool_call_id": tool_call_id,
+                                    "reason": approval_result.reason,
+                                }
+                                emit(
+                                    handler,
+                                    "tool:approval:required",
+                                    context.session_id,
+                                    loop_name=context.loop_name,
+                                    tool_call_id=tool_call_id,
+                                    tool_name=resolved_tool_name,
+                                    reason=approval_result.reason,
+                                )
+                                pause_result = AgentLoopResult(
+                                    output=last_output,
+                                    turns_used=turns_used,
+                                    pause_tool=pause_payload,
+                                    finish_reason="approval_required",
+                                )
+                                tool_result = ToolResult(output="")
+                                should_call_tool = False
 
                     if should_call_tool:
                         tool_started_at = time.monotonic()
@@ -698,6 +764,9 @@ async def agent_loop(
                                 exec_arguments,
                                 context=replace(context, tool_call_id=tool_call_id),
                             )
+                        except asyncio.CancelledError:
+                            cancellation_requested = True
+                            tool_result = _error_result(_TOOL_INTERRUPT_USER_MESSAGE)
                         except Exception as exc:
                             tool_result = _error_result(str(exc))
                         tool_duration_ms = (time.monotonic() - tool_started_at) * 1000
@@ -786,7 +855,7 @@ async def agent_loop(
             async def _run_tool_batch(
                 batch: list[dict[str, Any]],
             ) -> AgentLoopResult | None:
-                nonlocal call_index, final_output
+                nonlocal call_index, final_output, cancellation_requested
                 if not batch:
                     return None
 
@@ -886,9 +955,25 @@ async def agent_loop(
                     return None
 
                 if should_run_parallel:
-                    batch_results = await asyncio.gather(
-                        *(_execute_tool_call(tool_call) for tool_call in batch)
-                    )
+                    try:
+                        batch_results = await asyncio.gather(
+                            *(_execute_tool_call(tool_call) for tool_call in batch)
+                        )
+                    except asyncio.CancelledError:
+                        cancellation_requested = True
+                        for tool_call in batch:
+                            tid = str(tool_call.get("id", ""))
+                            if _conversation_has_tool_message(conversation, tid):
+                                continue
+                            item = _synthetic_interrupted_tool_batch_item(
+                                tool_call,
+                                resolve_tool_name=resolve_tool_name,
+                                interrupt_message=_TOOL_INTERRUPT_USER_MESSAGE,
+                            )
+                            maybe_result = _apply_tool_result(item)
+                            if maybe_result is not None:
+                                raise asyncio.CancelledError from None
+                        raise
                     pending_pause_result: AgentLoopResult | None = None
                     for item in batch_results:
                         maybe_result = _apply_tool_result(item)
@@ -901,6 +986,8 @@ async def agent_loop(
                         maybe_result = _apply_tool_result(await _execute_tool_call(tool_call))
                         if maybe_result is not None:
                             return maybe_result
+                if cancellation_requested:
+                    raise asyncio.CancelledError
                 return None
 
             current_batch: list[dict[str, Any]] = []

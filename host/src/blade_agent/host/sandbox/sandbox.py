@@ -21,6 +21,7 @@ from blade_agent.core.protocols.execution import (
     WriteResult,
 )
 
+from ._shell_output_text import decode_shell_output
 from .protocol import (
     BackgroundProvider,
     DepsInstallProvider,
@@ -374,11 +375,11 @@ class Sandbox:
         )
         stdout, stderr = await proc.communicate()
         if proc.returncode not in (0, 1):
-            detail = stderr.decode("utf-8", errors="replace").strip() or f"ripgrep failed: {proc.returncode}"
+            detail = decode_shell_output(stderr).strip() or f"ripgrep failed: {proc.returncode}"
             raise RuntimeError(detail)
 
         matches: list[GrepMatch] = []
-        for line in stdout.decode("utf-8", errors="replace").splitlines():
+        for line in decode_shell_output(stdout).splitlines():
             if not line.strip():
                 continue
             try:

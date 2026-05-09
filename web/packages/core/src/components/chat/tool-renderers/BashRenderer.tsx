@@ -5,10 +5,20 @@ import {
   extractErrorMessage,
   getBooleanValue,
   getNumberValue,
+  getResultText,
   getStringValue,
   isPlainObject,
   parseJsonValue,
 } from "./shared"
+
+function pickOutputField(data: Record<string, unknown> | null): string | null {
+  if (!data) return null
+  for (const key of ["output", "stdout", "stderr"] as const) {
+    const value = data[key]
+    if (typeof value === "string") return value
+  }
+  return null
+}
 
 function MetaPill({ label }: { label: string }) {
   return (
@@ -20,7 +30,9 @@ function MetaPill({ label }: { label: string }) {
 
 export function BashRenderer({ toolCall }: ToolRendererProps) {
   const argsValue = parseJsonValue(toolCall.arguments)
-  const resultStr = typeof toolCall.result === "string" ? toolCall.result : null
+  const rawText = getResultText(toolCall.result)
+  const resultStr =
+    typeof rawText === "string" && rawText.trim().length > 0 ? rawText : null
   const resultValue = parseJsonValue(resultStr)
   const args = isPlainObject(argsValue) ? argsValue : null
   const result = isPlainObject(resultValue) ? resultValue : null
@@ -38,10 +50,15 @@ export function BashRenderer({ toolCall }: ToolRendererProps) {
   const errorMessage =
     extractErrorMessage(toolCall.result) ??
     (toolCall.status === "error" ? resultStr?.trim() ?? null : null)
+  const structuredOutput = pickOutputField(result)
+  const rawFallbackOutput =
+    result === null && typeof resultStr === "string" && resultStr.trim().length > 0
+      ? resultStr
+      : null
   const output =
-    (typeof result?.output === "string" ? result.output : null) ??
-    errorMessage ??
-    (normalizedName === "BgBash" ? "" : null)
+    structuredOutput !== null
+      ? structuredOutput
+      : errorMessage ?? rawFallbackOutput ?? (normalizedName === "BgBash" ? "" : null)
   const hasFailure =
     toolCall.status === "error" || timedOut || (exitCode !== null && exitCode !== 0)
 
@@ -85,11 +102,13 @@ export function BashRenderer({ toolCall }: ToolRendererProps) {
         </div>
         <pre className="max-h-[280px] overflow-auto px-3 py-3 font-mono text-[11px] leading-5 text-foreground">
           <code className="whitespace-pre-wrap break-words">
-            {output?.trim()
+            {output !== null && output.trim().length > 0
               ? output
               : normalizedName === "BgBash"
                 ? "任务已进入后台执行，输出会在后台任务面板中继续更新。"
-                : "命令未返回输出。"}
+                : output !== null && output.trim().length === 0 && hasFailure
+                  ? "命令已结束，但未捕获到终端输出（请查看退出码）。"
+                  : "命令未返回输出。"}
           </code>
         </pre>
       </div>

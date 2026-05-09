@@ -39,7 +39,7 @@ from .docker_runtime import (
     resolve_mount_source,
     safe_resolve_dir,
 )
-from .local import LocalSandboxProvider
+from .local import DEFAULT_MAX_PIPE_CAPTURE_BYTES, LocalSandboxProvider
 from .protocol import SandboxExecChunk
 
 if TYPE_CHECKING:
@@ -65,6 +65,8 @@ class SandboxConfig:
     session_cleanup_timeout_sec: int = 1800
     orphan_grace_period_sec: int = 300
     local_registry: bool = False
+    #: 本地嵌套 LocalSandboxProvider 每条 PIPE 原始捕获字节上限（与 SANDBOX_MAX_PIPE_CAPTURE_BYTES 对齐）。
+    max_pipe_capture_bytes: int = DEFAULT_MAX_PIPE_CAPTURE_BYTES
     env_passthrough_prefixes: list[str] = field(default_factory=lambda: [
         "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
         "http_proxy", "https_proxy", "no_proxy",
@@ -114,7 +116,11 @@ class DockerSandboxProvider(DockerBackgroundMixin):
         self._id = f"docker-{uuid.uuid4().hex[:12]}"
 
         # 文件 I/O 委托
-        self._local = LocalSandboxProvider(root=self._root, max_output_bytes=max_output_bytes)
+        self._local = LocalSandboxProvider(
+            root=self._root,
+            max_output_bytes=max_output_bytes,
+            max_pipe_capture_bytes=self._config.max_pipe_capture_bytes,
+        )
 
         # 容器池
         self._containers: dict[str, docker.models.containers.Container] = {}

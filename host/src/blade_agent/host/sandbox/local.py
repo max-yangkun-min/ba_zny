@@ -6,7 +6,9 @@ import asyncio
 import contextlib
 import os
 import shutil
+import subprocess
 import sys
+import threading
 import time
 import uuid
 from collections.abc import AsyncIterator, Mapping
@@ -18,16 +20,120 @@ from blade_agent.core.protocols.execution import ExecuteResult, LsEntry
 from blade_agent.host.execution.background import BackgroundManager, BgTaskStatus
 
 from ._background_ids import background_dir
+from ._shell_output_text import decode_shell_output
 from .protocol import SandboxExecChunk
+
+# 单条管道允许缓冲的原始字节上限（在 execute_command 按 UTF-8 长度截断之前先卡住内存）。
+# headroom 覆盖解码/BOM 等与「字符上限」不完全对齐的情况。
+_RAW_PIPE_BYTE_HEADROOM = 65536
+
+# 单条 stdout/stderr 管道原始字节上限默认（高级配置可覆盖）；渐进增长，非预分配。
+DEFAULT_MAX_PIPE_CAPTURE_BYTES = 10 * 1024 * 1024
+
+
+def _per_stream_pipe_byte_cap(max_output_bytes: int, max_pipe_capture_bytes: int) -> int:
+    return min(max_output_bytes + _RAW_PIPE_BYTE_HEADROOM, max_pipe_capture_bytes)
+
+
+def _windows_asyncio_subprocess_supported() -> bool:
+    """If the current event loop is Selector, asyncio cannot create subprocess transports on Windows."""
+    if sys.platform != "win32":
+        return True
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return True
+    proactor_cls = getattr(asyncio, "ProactorEventLoop", None)
+    return proactor_cls is not None and isinstance(loop, proactor_cls)
 
 
 def _shell_command(command: str) -> list[str]:
     if sys.platform == "win32":
+        override = (os.environ.get("BLADE_WINDOWS_BASH") or "").strip()
+        if override and Path(override).is_file():
+            return [override, "-lc", command]
+        bash_or_sh = shutil.which("bash") or shutil.which("sh")
+        if bash_or_sh:
+            return [bash_or_sh, "-lc", command]
         return ["cmd.exe", "/d", "/s", "/c", command]
     shell = shutil.which("bash") or shutil.which("sh")
-    if shell is None:
-        raise RuntimeError("No shell available for local sandbox")
-    return [shell, "-lc", command]
+    if shell is not None:
+        return [shell, "-lc", command]
+    raise RuntimeError("No shell available for local sandbox")
+
+
+def _blocking_subprocess_capped(
+    argv: list[str],
+    *,
+    cwd: str,
+    env: dict[str, str],
+    creationflags: int,
+    timeout: float,
+    cap_out: int,
+    cap_err: int,
+    proc_sink: dict[str, Any] | None = None,
+) -> tuple[int | None, bytes, bytes, bool]:
+    """阻塞执行子进程；每条 PIPE 最多读取 cap_* 字节，超限则 kill，避免 communicate() 无界缓冲。"""
+    proc = subprocess.Popen(
+        argv,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=cwd,
+        env=env,
+        creationflags=creationflags,
+    )
+    if proc_sink is not None:
+        proc_sink["proc"] = proc
+    assert proc.stdout is not None and proc.stderr is not None
+
+    out_box: dict[str, bytes] = {"v": b""}
+    err_box: dict[str, bytes] = {"v": b""}
+    overflow = threading.Event()
+
+    def read_pipe(pipe: Any, cap: int, box: dict[str, bytes]) -> None:
+        buf = bytearray()
+        try:
+            while len(buf) < cap:
+                chunk = pipe.read(min(8192, cap - len(buf)))
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                if len(buf) >= cap:
+                    overflow.set()
+                    try:
+                        proc.kill()
+                    except ProcessLookupError:
+                        pass
+                    break
+        finally:
+            try:
+                pipe.close()
+            except OSError:
+                pass
+        box["v"] = bytes(buf)
+
+    t_out = threading.Thread(target=read_pipe, args=(proc.stdout, cap_out, out_box), daemon=True)
+    t_err = threading.Thread(target=read_pipe, args=(proc.stderr, cap_err, err_box), daemon=True)
+    t_out.start()
+    t_err.start()
+
+    timed_out = False
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=5)
+
+    t_out.join(timeout=30)
+    t_err.join(timeout=30)
+
+    return proc.returncode, out_box["v"], err_box["v"], timed_out
 
 
 class LocalSandboxProvider:
@@ -39,6 +145,7 @@ class LocalSandboxProvider:
         *,
         bg_logs_dir: Path | None = None,
         max_output_bytes: int = 100 * 1024,
+        max_pipe_capture_bytes: int = DEFAULT_MAX_PIPE_CAPTURE_BYTES,
         sandbox_id: str | None = None,
     ) -> None:
         self._root = root.resolve()
@@ -49,6 +156,7 @@ class LocalSandboxProvider:
             else (self._root / ".agent" / "bg_logs").resolve()
         )
         self._max_output_bytes = max_output_bytes
+        self._max_pipe_capture_bytes = max(1, max_pipe_capture_bytes)
         self._id = sandbox_id or f"local-{uuid.uuid4().hex}"
         self._background_manager = BackgroundManager()
         self._bg_task_ids: dict[str, str] = {}
@@ -120,32 +228,81 @@ class LocalSandboxProvider:
     ) -> AsyncIterator[SandboxExecChunk]:
         actual_cwd = (self._root / cwd).resolve()
         actual_cwd.relative_to(self._root)
+        if not _windows_asyncio_subprocess_supported():
+            async for chunk in self._execute_stream_blocking_fallback(
+                command,
+                actual_cwd=actual_cwd,
+                timeout=timeout,
+                env=env,
+                sandbox_type=sandbox_type,
+            ):
+                yield chunk
+            return
+
+        exec_kwargs: dict[str, Any] = {}
+        if sys.platform == "win32":
+            # 服务进程继承的 stdin 无输入时，子进程可能异常阻塞（常见于 uvicorn）；
+            # 同时为控制台类工具避免额外弹出窗口。
+            exec_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+
         process = await asyncio.create_subprocess_exec(
             *_shell_command(command),
+            stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=str(actual_cwd),
             env={**os.environ, **dict(env or {})},
+            **exec_kwargs,
         )
 
         queue: asyncio.Queue[SandboxExecChunk | None] = asyncio.Queue()
+        stdout_buf = bytearray()
+        stderr_buf = bytearray()
+        cap_out = cap_err = _per_stream_pipe_byte_cap(
+            self._max_output_bytes,
+            self._max_pipe_capture_bytes,
+        )
+        kill_lock = asyncio.Lock()
+        killed = False
 
-        async def _read_stream(stream: asyncio.StreamReader | None, kind: str) -> None:
+        async def _kill_process_once() -> None:
+            nonlocal killed
+            async with kill_lock:
+                if killed:
+                    return
+                killed = True
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
+
+        async def _accumulate_stream(
+            stream: asyncio.StreamReader | None,
+            buf: bytearray,
+            *,
+            cap: int,
+        ) -> None:
             if stream is None:
                 return
             while True:
-                chunk = await stream.read(8192)
-                if not chunk:
+                if len(buf) >= cap:
+                    await _kill_process_once()
                     break
-                await queue.put(
-                    SandboxExecChunk(
-                        kind=kind,
-                        data=chunk.decode("utf-8", errors="replace"),
-                    )
-                )
+                block = await stream.read(8192)
+                if not block:
+                    break
+                space = cap - len(buf)
+                if space <= 0:
+                    await _kill_process_once()
+                    break
+                take = block if len(block) <= space else block[:space]
+                buf.extend(take)
+                if len(block) > space or len(buf) >= cap:
+                    await _kill_process_once()
+                    break
 
-        stdout_task = asyncio.create_task(_read_stream(process.stdout, "stdout"))
-        stderr_task = asyncio.create_task(_read_stream(process.stderr, "stderr"))
+        stdout_task = asyncio.create_task(_accumulate_stream(process.stdout, stdout_buf, cap=cap_out))
+        stderr_task = asyncio.create_task(_accumulate_stream(process.stderr, stderr_buf, cap=cap_err))
 
         async def _wait_process() -> tuple[int | None, bool]:
             try:
@@ -156,8 +313,6 @@ class LocalSandboxProvider:
                 with contextlib.suppress(ProcessLookupError):
                     await process.wait()
                 return -1, True
-
-        done_event = asyncio.Event()
 
         async def _wait_and_signal() -> tuple[int | None, bool]:
             try:
@@ -173,9 +328,13 @@ class LocalSandboxProvider:
                             await t
                 raise
             finally:
-                # Always signal the consumer so queue.get() never blocks forever.
+                text_out = decode_shell_output(bytes(stdout_buf))
+                text_err = decode_shell_output(bytes(stderr_buf))
+                if text_out:
+                    await queue.put(SandboxExecChunk(kind="stdout", data=text_out))
+                if text_err:
+                    await queue.put(SandboxExecChunk(kind="stderr", data=text_err))
                 await queue.put(None)
-                done_event.set()
 
         waiter = asyncio.create_task(_wait_and_signal())
 
@@ -200,8 +359,71 @@ class LocalSandboxProvider:
             for task in (stdout_task, stderr_task, waiter):
                 if not task.done():
                     task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await task
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+
+    async def _execute_stream_blocking_fallback(
+        self,
+        command: str,
+        *,
+        actual_cwd: Path,
+        timeout: float,
+        env: Mapping[str, str] | None,
+        sandbox_type: str,
+    ) -> AsyncIterator[SandboxExecChunk]:
+        """Fallback path for Windows Selector loop: execute in a thread with blocking subprocess."""
+        del sandbox_type
+        argv = _shell_command(command)
+        merged_env = {**os.environ, **dict(env or {})}
+        creation = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+        cap_out = cap_err = _per_stream_pipe_byte_cap(
+            self._max_output_bytes,
+            self._max_pipe_capture_bytes,
+        )
+
+        proc_holder: dict[str, Any] = {}
+
+        def _run_capped() -> tuple[int | None, bytes, bytes, bool]:
+            return _blocking_subprocess_capped(
+                argv,
+                cwd=str(actual_cwd),
+                env=merged_env,
+                creationflags=creation,
+                timeout=timeout,
+                cap_out=cap_out,
+                cap_err=cap_err,
+                proc_sink=proc_holder,
+            )
+
+        try:
+            exit_code, out_b, err_b, timed_out = await asyncio.to_thread(_run_capped)
+        except asyncio.CancelledError:
+            proc = proc_holder.get("proc")
+            if isinstance(proc, subprocess.Popen):
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+            raise
+
+        if out_b:
+            yield SandboxExecChunk(
+                kind="stdout",
+                data=decode_shell_output(out_b),
+            )
+        if err_b:
+            yield SandboxExecChunk(
+                kind="stderr",
+                data=decode_shell_output(err_b),
+            )
+        if timed_out:
+            yield SandboxExecChunk(
+                kind="stdout",
+                data=f"命令在 {timeout} 秒后超时",
+            )
+        yield SandboxExecChunk(
+            kind="end",
+            exit_code=exit_code if exit_code is not None else (-1 if timed_out else None),
+            timed_out=timed_out,
+        )
 
     async def read_file(self, path: str) -> str:
         resolved = (self._root / path).resolve()

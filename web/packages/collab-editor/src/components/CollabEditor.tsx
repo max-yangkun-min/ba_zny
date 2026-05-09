@@ -318,40 +318,40 @@ export function CollabEditor({
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
-      <div className="flex items-center justify-between gap-3 border-b border-[hsl(var(--border))] bg-muted/50 px-4 py-2">
-        <div className="min-w-0 flex items-center gap-2 text-xs text-[hsl(var(--muted-foreground))]">
-          <span className="truncate">{filePath}</span>
-          {isLoading && <span className="text-[hsl(var(--foreground))]">加载中...</span>}
+      <div className="border-b border-[hsl(var(--border))] bg-muted/50 px-4 py-2">
+        <div className="flex min-w-0 items-center gap-2 text-xs text-[hsl(var(--muted-foreground))]">
+          <span className="min-w-0 flex-1 truncate">{filePath}</span>
+          {isLoading && <span className="shrink-0 text-[hsl(var(--foreground))]">加载中...</span>}
           {shouldDisableWysiwyg && markdownFile && (
-            <span className="rounded-full border border-[hsl(var(--border))] px-2 py-0.5">
+            <span className="shrink-0 rounded-full border border-[hsl(var(--border))] px-2 py-0.5">
               大文件已禁用 WYSIWYG
             </span>
           )}
-          {headerStatus}
+          {headerStatus ? <span className="shrink-0">{headerStatus}</span> : null}
         </div>
-        <div className="flex items-center gap-2">
-        <div className="flex items-center gap-1 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))/0.7] p-1">
-          {availableModes.map((nextMode) => {
-            const active = effectiveMode === nextMode
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))/0.7] p-1">
+            {availableModes.map((nextMode) => {
+              const active = effectiveMode === nextMode
 
-            return (
-              <button
-                key={nextMode}
-                type="button"
-                onClick={() => setMode(nextMode)}
-                className={[
-                  "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors",
-                  active
-                    ? "bg-[hsl(var(--foreground))/0.1] text-[hsl(var(--foreground))]"
-                    : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]",
-                ].join(" ")}
-              >
-                {getModeLabel(nextMode)}
-              </button>
-            )
-          })}
-        </div>
-        {headerActions}
+              return (
+                <button
+                  key={nextMode}
+                  type="button"
+                  onClick={() => setMode(nextMode)}
+                  className={[
+                    "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors",
+                    active
+                      ? "bg-[hsl(var(--foreground))/0.1] text-[hsl(var(--foreground))]"
+                      : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]",
+                  ].join(" ")}
+                >
+                  {getModeLabel(nextMode)}
+                </button>
+              )
+            })}
+          </div>
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-2">{headerActions}</div>
         </div>
       </div>
 

@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from blade_agent.host.asyncio_windows import configure_windows_subprocess_asyncio
+
+configure_windows_subprocess_asyncio()
+
 import asyncio
 import logging
 import os
