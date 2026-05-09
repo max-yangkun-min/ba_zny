@@ -297,7 +297,10 @@ def narrow_mode_registry_to_session_mcp(
     allowed_mcp_providers: frozenset[str],
 ) -> ToolRegistry:
     """从模式注册表中去掉「非本会话候选 Skill」所声明的 MCP 命名空间（不修改全局注册表）。"""
-    mcp_names = global_registry.mcp_provider_names()
+    mcp_provider_names = getattr(global_registry, "mcp_provider_names", None)
+    if not callable(mcp_provider_names):
+        return mode_registry
+    mcp_names = mcp_provider_names()
     if not mcp_names:
         return mode_registry
     base_names = frozenset(mode_registry.provider_names())

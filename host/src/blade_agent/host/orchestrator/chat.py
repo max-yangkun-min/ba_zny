@@ -534,17 +534,7 @@ class ChatOrchestrator:
         )
         mode = mode_manager.get_spec(mode_id)
 
-        mode_registry = _build_mode_tool_registry(
-            self._tool_registry,
-            mode.tool_filter,
-            extra_tools,
-            expose_skill_search=resolved_kind != "solution",
-        )
         paused_dynamic_tools = self._paused_root_dynamic_tools.get(request.session_id, ())
-        if paused_dynamic_tools:
-            mode_registry.load_dynamic_tools(list(paused_dynamic_tools))
-        effective_max_turns = self._resolve_max_turns(mode)
-        available_tools = mode_registry.list_tools()
 
         current_branch_tip = (
             request.branch_tip
@@ -558,16 +548,16 @@ class ChatOrchestrator:
         if self._skill_registry is not None:
             allowed_mcp_providers = discover_mcp_provider_names_for_session_skills(
                 skill_registry=self._skill_registry,
-                primary_skill_id=session_info.primary_skill_id,
-                bound_skill_id=session_info.bound_skill_id,
+                primary_skill_id=getattr(session_info, "primary_skill_id", None),
+                bound_skill_id=getattr(session_info, "bound_skill_id", None),
                 extra_skill_ids=(skill_hint_for_mcp,) if skill_hint_for_mcp else (),
                 session_workspace=user_workspace,
             )
             await ensure_mcp_providers_for_session_skills(
                 skill_registry=self._skill_registry,
                 tool_registry=self._tool_registry,
-                primary_skill_id=session_info.primary_skill_id,
-                bound_skill_id=session_info.bound_skill_id,
+                primary_skill_id=getattr(session_info, "primary_skill_id", None),
+                bound_skill_id=getattr(session_info, "bound_skill_id", None),
                 extra_skill_ids=(skill_hint_for_mcp,) if skill_hint_for_mcp else (),
                 session_workspace=user_workspace,
             )
@@ -575,13 +565,16 @@ class ChatOrchestrator:
         mode_registry = _build_mode_tool_registry(
             self._tool_registry,
             mode.tool_filter,
-            template.extra_tools,
+            extra_tools,
+            expose_skill_search=resolved_kind != "solution",
         )
         mode_registry = narrow_mode_registry_to_session_mcp(
             mode_registry,
             global_registry=self._tool_registry,
             allowed_mcp_providers=allowed_mcp_providers,
         )
+        if paused_dynamic_tools:
+            mode_registry.load_dynamic_tools(list(paused_dynamic_tools))
         effective_max_turns = self._resolve_max_turns(mode)
         # 该变量未使用
         # tool_specs = mode_registry.to_llm_schema()
