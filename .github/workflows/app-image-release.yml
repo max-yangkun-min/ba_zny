@@ -44,7 +44,7 @@ jobs:
     needs: prepare
     uses: blade-hq/.github/.github/workflows/docker-build-archive.yml@main
     with:
-      runner: blacksmith-4vcpu-ubuntu-2404
+      runner: ubuntu-latest
       context: .
       file: cicd/Dockerfile
       artifact_name: ${{ needs.prepare.outputs.artifact_name }}

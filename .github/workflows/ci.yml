@@ -36,20 +36,36 @@ jobs:
               - 'pyproject.toml'
               - 'uv.lock'
               - 'pyrightconfig.json'
+              - '.github/workflows/ci.yml'
             web:
               - 'web/**'
+              - '.github/workflows/ci.yml'
 
   validate-python:
     needs: changes
     if: needs.changes.outputs.python == 'true'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, gpu23]
     steps:
-      - uses: actions/checkout@v4
+      - name: Seed git objects from local cache
+        shell: bash
+        run: |
+          src=/home/ai/code-space/blade-agent
+          if [ ! -d .git ] && [ -d "${src}" ]; then
+            cp -a "${src}/." . 2>/dev/null || true
+          fi
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v4
         with:
-          enable-cache: true
-          python-version: ${{ env.PYTHON_VERSION }}
+          clean: false
+
+      - name: Configure local toolchain
+        shell: bash
+        run: |
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "UV_INDEX_URL=http://127.0.0.1:8081/repository/pypi-proxy/simple" >> "$GITHUB_ENV"
+          export PATH="$HOME/.local/bin:$PATH"
+          uv --version
+          python3 --version
 
       - name: Install dependencies
         run: uv sync --group dev
@@ -73,19 +89,29 @@ jobs:
   validate-web:
     needs: changes
     if: needs.changes.outputs.web == 'true'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, gpu23]
     steps:
+      - name: Seed git objects from local cache
+        shell: bash
+        run: |
+          src=/home/ai/code-space/blade-agent
+          if [ ! -d .git ] && [ -d "${src}" ]; then
+            cp -a "${src}/." . 2>/dev/null || true
+          fi
+
       - uses: actions/checkout@v4
-
-      - uses: pnpm/action-setup@v4
         with:
-          version: 10
+          clean: false
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: pnpm
-          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Configure local toolchain
+        shell: bash
+        run: |
+          echo "$HOME/.local/node24/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "NPM_CONFIG_REGISTRY=http://127.0.0.1:8081/repository/npm-proxy/" >> "$GITHUB_ENV"
+          export PATH="$HOME/.local/node24/bin:$HOME/.local/bin:$PATH"
+          node --version
+          pnpm --version
 
       - name: Install dependencies
         working-directory: web

@@ -36,13 +36,14 @@ jobs:
       image: ${{ steps.meta.outputs.image }}
       main_tag: ${{ steps.meta.outputs.main_tag }}
       runner: ${{ steps.meta.outputs.runner }}
+      runs_on: ${{ steps.meta.outputs.runs_on }}
       platforms: ${{ steps.meta.outputs.platforms }}
     steps:
       - name: Validate dispatch branch
         shell: bash
         run: |
-          if [ "${GITHUB_REF_NAME}" != "main" ]; then
-            echo "::error::app-image-develop only supports manual rebuilds from main."
+          if [ "${GITHUB_REF_NAME}" != "main" ] && [[ "${GITHUB_REF_NAME}" != ci/gpu23-* ]]; then
+            echo "::error::app-image-develop only supports manual rebuilds from main or ci/gpu23-* test branches."
             exit 1
           fi
 
@@ -57,19 +58,22 @@ jobs:
           run_suffix="${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
           case "${ARCH}" in
             amd64)
-              runner="blacksmith-4vcpu-ubuntu-2404"
+              runner="ubuntu-latest"
+              runs_on='"ubuntu-latest"'
               platforms="linux/amd64"
               main_tag="main-${run_suffix}-amd64"
               ;;
             arm64)
-              runner="blacksmith-4vcpu-ubuntu-2404-arm"
+              runner="gpu23"
+              runs_on='["self-hosted","gpu23"]'
               platforms="linux/arm64"
               main_tag="main-${run_suffix}-arm64"
               ;;
             both)
               # both 模式用 x86 runner + arm64 走 QEMU，与 release workflow 一致。
               # 不反过来：arm runner + QEMU amd64 会让 pnpm/Node build 在 QEMU 下不稳定。
-              runner="blacksmith-4vcpu-ubuntu-2404"
+              runner="ubuntu-latest"
+              runs_on='"ubuntu-latest"'
               platforms="linux/amd64,linux/arm64"
               main_tag="main-${run_suffix}"
               ;;
@@ -82,6 +86,7 @@ jobs:
             echo "image=${image}"
             echo "main_tag=${main_tag}"
             echo "runner=${runner}"
+            echo "runs_on=${runs_on}"
             echo "platforms=${platforms}"
           } >> "${GITHUB_OUTPUT}"
 
@@ -90,21 +95,70 @@ jobs:
     permissions:
       contents: read
       packages: write
-    uses: blade-hq/.github/.github/workflows/docker-build-publish.yml@main
-    with:
-      runner: ${{ needs.prepare.outputs.runner }}
-      context: .
-      file: cicd/Dockerfile
-      registry: ghcr.io
-      registry_username: ${{ github.actor }}
-      tags: |
-        ${{ needs.prepare.outputs.image }}:${{ needs.prepare.outputs.main_tag }}
-      platforms: ${{ needs.prepare.outputs.platforms }}
-      push: true
-      build_args: |
-        ENCRYPT=false
-    secrets:
-      registry_password: ${{ secrets.GITHUB_TOKEN }}
+    runs-on: ${{ fromJSON(needs.prepare.outputs.runs_on) }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Prepare QEMU and Buildx
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ '${{ needs.prepare.outputs.runner }}' = 'gpu23' ]; then
+            docker run --privileged --rm 127.0.0.1:5001/tonistiigi/binfmt:latest --install arm64 || true
+            docker buildx use default
+          else
+            docker run --privileged --rm tonistiigi/binfmt:latest --install arm64 || true
+            docker buildx create --use
+          fi
+          docker buildx inspect
+
+      - name: Login to GHCR
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "${GITHUB_TOKEN}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Build and push image
+        shell: bash
+        env:
+          RUNNER_KIND: ${{ needs.prepare.outputs.runner }}
+        run: |
+          set -euo pipefail
+          if [ "${RUNNER_KIND}" = "gpu23" ]; then
+            apt_mirror="mirrors.tuna.tsinghua.edu.cn"
+            # Docker build RUN steps execute inside build containers, so 127.0.0.1
+            # would point at the container itself. Use gpu23's LAN address for Nexus.
+            uv_index_url="http://192.168.130.23:8081/repository/pypi-proxy/simple"
+            npm_registry="http://192.168.130.23:8081/repository/npm-proxy/"
+            python_index_trusted_host="192.168.130.23"
+            node_image="node:24-alpine"
+            python_image="python:3.12-slim"
+            docker_cli_image="docker:27-cli"
+          else
+            apt_mirror="deb.debian.org"
+            uv_index_url="https://pypi.org/simple"
+            npm_registry="https://registry.npmjs.org"
+            python_index_trusted_host=""
+            node_image="node:24-alpine"
+            python_image="python:3.12-slim"
+            docker_cli_image="docker:27-cli"
+          fi
+
+          docker buildx build \
+            --platform '${{ needs.prepare.outputs.platforms }}' \
+            --build-arg ENCRYPT=false \
+            --build-arg APT_MIRROR="${apt_mirror}" \
+            --build-arg UV_INDEX_URL="${uv_index_url}" \
+            --build-arg PYTHON_INDEX_TRUSTED_HOST="${python_index_trusted_host}" \
+            --build-arg NPM_CONFIG_REGISTRY="${npm_registry}" \
+            --build-arg NODE_IMAGE="${node_image}" \
+            --build-arg PYTHON_IMAGE="${python_image}" \
+            --build-arg DOCKER_CLI_IMAGE="${docker_cli_image}" \
+            -f cicd/Dockerfile \
+            -t '${{ needs.prepare.outputs.image }}:${{ needs.prepare.outputs.main_tag }}' \
+            --push \
+            .
 
   notify:
     needs:

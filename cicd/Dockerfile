@@ -1,13 +1,20 @@
-# syntax=docker/dockerfile:1.7
+ARG NODE_IMAGE=node:24-alpine
+ARG PYTHON_IMAGE=python:3.12-slim
+ARG DOCKER_CLI_IMAGE=docker:27-cli
 
-FROM node:24-alpine AS web-build
+FROM ${NODE_IMAGE} AS web-build
 
+ARG NPM_CONFIG_REGISTRY=https://registry.npmmirror.com
 ENV PNPM_HOME=/pnpm
 ENV PATH=$PNPM_HOME:$PATH
+ENV NPM_CONFIG_REGISTRY=${NPM_CONFIG_REGISTRY}
 
 WORKDIR /app/web
 
-RUN corepack enable
+# Corepack builds an incompatible pnpm tarball URL for Nexus npm proxy
+# (/<name>-<version>/-/<name>-<version>.tgz). Install pnpm through npm so
+# the configured registry resolves the package metadata and tarball URL.
+RUN npm install -g pnpm@10.33.0 --registry="${NPM_CONFIG_REGISTRY}"
 
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
 COPY web/apps/web/package.json apps/web/package.json
@@ -24,21 +31,29 @@ RUN --mount=type=cache,id=blade-agent-pnpm-store,target=/pnpm/store \
     pnpm build
 
 
-FROM python:3.12-slim AS python-build
+FROM ${PYTHON_IMAGE} AS python-build
 
+ARG APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
+ARG UV_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+ARG PYTHON_INDEX_TRUSTED_HOST=
 ENV PYTHONUNBUFFERED=1 \
     UV_COMPILE_BYTECODE=1 \
-    UV_LINK_MODE=copy
+    UV_LINK_MODE=copy \
+    UV_INDEX_URL=${UV_INDEX_URL} \
+    UV_INSECURE_HOST=${PYTHON_INDEX_TRUSTED_HOST} \
+    PIP_INDEX_URL=${UV_INDEX_URL} \
+    PIP_TRUSTED_HOST=${PYTHON_INDEX_TRUSTED_HOST}
 
 WORKDIR /app
 
-RUN apt-get update && \
+RUN sed -i "s|deb.debian.org|${APT_MIRROR}|g; s|security.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources && \
+    apt-get update && \
     apt-get install -y --no-install-recommends \
         curl git pandoc \
         g++ libgeos-dev libproj-dev && \
     rm -rf /var/lib/apt/lists/*
 
-COPY --from=ghcr.io/astral-sh/uv:0.11.11 /uv /uvx /usr/local/bin/
+RUN pip install --no-cache-dir uv==0.11.11
 
 COPY pyproject.toml uv.lock ./
 COPY core/pyproject.toml core/pyproject.toml
@@ -87,19 +102,27 @@ RUN if [ "$ENCRYPT" = "true" ]; then \
     fi
 
 
-FROM python:3.12-slim AS third-party-build
+FROM ${PYTHON_IMAGE} AS third-party-build
 
+ARG APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
+ARG UV_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+ARG PYTHON_INDEX_TRUSTED_HOST=
 ENV PYTHONUNBUFFERED=1 \
-    UV_COMPILE_BYTECODE=1
+    UV_COMPILE_BYTECODE=1 \
+    UV_INDEX_URL=${UV_INDEX_URL} \
+    UV_INSECURE_HOST=${PYTHON_INDEX_TRUSTED_HOST} \
+    PIP_INDEX_URL=${UV_INDEX_URL} \
+    PIP_TRUSTED_HOST=${PYTHON_INDEX_TRUSTED_HOST}
 
 WORKDIR /third-party
 
-RUN apt-get update && \
+RUN sed -i "s|deb.debian.org|${APT_MIRROR}|g; s|security.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources && \
+    apt-get update && \
     apt-get install -y --no-install-recommends \
         g++ libgeos-dev libproj-dev && \
     rm -rf /var/lib/apt/lists/*
 
-COPY --from=ghcr.io/astral-sh/uv:0.11.11 /uv /uvx /usr/local/bin/
+RUN pip install --no-cache-dir uv==0.11.11
 
 COPY cicd/third-party/pyproject.toml ./
 
@@ -116,8 +139,11 @@ pathlib.Path('packages.txt').write_text('\n'.join(deps))" && \
     done < packages.txt
 
 
-FROM python:3.12-slim AS runtime
+FROM ${DOCKER_CLI_IMAGE} AS docker-cli
 
+FROM ${PYTHON_IMAGE} AS runtime
+
+ARG APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     BLADE_AGENT_HOST=0.0.0.0 \
@@ -132,6 +158,7 @@ ENV PATH="/app/.venv/bin:$PATH" \
 WORKDIR /app
 
 RUN sed -i 's/^Components: main$/Components: main contrib/' /etc/apt/sources.list.d/debian.sources && \
+    sed -i "s|deb.debian.org|${APT_MIRROR}|g; s|security.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources && \
     apt-get update && \
     echo "ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula select true" \
         | debconf-set-selections && \
@@ -155,8 +182,8 @@ RUN sed -i 's/^Components: main$/Components: main contrib/' /etc/apt/sources.lis
 COPY --from=python-final /app /app
 COPY --from=web-build /app/web/apps/web/dist /app/web/apps/web/dist
 COPY --from=third-party-build /third-party/.venv /app/third-party/.venv
-COPY --from=docker:27-cli /usr/local/bin/docker /usr/local/bin/docker
-COPY --from=docker:27-cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
+COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
+COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
 
 # 将 third-party venv 的 site-packages 链入主 venv，使 skill 依赖（sympy 等）全局可用
 RUN MAIN_SP=$(.venv/bin/python -c "import site; print(site.getsitepackages()[0])") && \
