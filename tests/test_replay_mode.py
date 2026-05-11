@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -329,6 +330,54 @@ async def test_run_replay_slice_marks_non_final_turn_completed(tmp_path: Path) -
     assert next_state["status"] == "replay"
     assert next_state["next_source_entry_id"] == second_id
     assert manager.index.get("replay").status == SessionStatus.COMPLETED
+
+
+@pytest.mark.asyncio
+async def test_run_replay_slice_cancel_marks_session_interrupted(tmp_path: Path) -> None:
+    manager = SessionManager(tmp_path)
+    _create_session(manager, "source")
+    _create_session(manager, "replay")
+    source_history = manager.history_store("source")
+    first_id = source_history.append(
+        {"kind": "message", "loop_name": "root", "message": {"role": "user", "content": "开始"}}
+    )
+    source_history.append(
+        {
+            "kind": "message",
+            "loop_name": "root",
+            "message": {"role": "assistant", "content": "这是一段足够长的回放内容，用来保证取消发生在回放过程中。"},
+        }
+    )
+    handler = _CollectingHandler()
+    state = {
+        "source_session_id": "source",
+        "status": "replay",
+        "speed": 1,
+        "next_source_entry_id": first_id,
+    }
+
+    task = asyncio.create_task(
+        run_replay_slice(
+            session_manager=manager,
+            tool_registry=ToolRegistry(),
+            session_id="replay",
+            user_message="现场提问",
+            replay_state=state,
+            event_handler=handler,
+        )
+    )
+    while not any(event.type == "chat:start" for event in handler.events):
+        await asyncio.sleep(0)
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert manager.index.get("replay").status == SessionStatus.INTERRUPTED
+    assert any(
+        event.type == "chat:end" and event.payload.get("status") == "interrupted"
+        for event in handler.events
+    )
 
 
 @pytest.mark.asyncio

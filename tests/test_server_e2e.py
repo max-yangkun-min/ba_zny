@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 import socket
 from collections import defaultdict
 from collections.abc import AsyncIterator
@@ -15,7 +16,9 @@ import socketio
 import uvicorn
 
 from blade_agent.server.app import create_app
+from blade_agent.server import socketio_handlers
 from blade_agent.server.deps import get_background_sessions, get_engine
+from blade_agent.host.sessions import SessionStatus
 from auth_test_utils import get_current_auth_harness
 
 
@@ -175,6 +178,13 @@ async def _run_server(tmp_path: Path) -> AsyncIterator[str]:
     skills = tmp_path / "skills"
     workspace.mkdir()
     skills.mkdir()
+    old_skill_env = {
+        key: os.environ.get(key)
+        for key in ("BLADE_SKILL_PATHS", "SKILLS_PATH", "BLADE_SKILL_DOWNLOAD_CACHE")
+    }
+    os.environ["BLADE_SKILL_PATHS"] = str(skills)
+    os.environ.pop("SKILLS_PATH", None)
+    os.environ["BLADE_SKILL_DOWNLOAD_CACHE"] = str(skills)
     app = create_app(workspace=workspace, skills_path=skills)
     engine = get_engine()
     fake_llm = _FakeLLM()
@@ -199,6 +209,11 @@ async def _run_server(tmp_path: Path) -> AsyncIterator[str]:
         server.should_exit = True
         await task
         get_background_sessions().clear()
+        for key, value in old_skill_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
 
 async def _register_user(base_url: str, *, username: str = "e2e-user") -> str:
@@ -835,6 +850,199 @@ async def test_server_socket_stop_emits_interrupted_turn(tmp_path: Path) -> None
             )
             assert interrupted["status"] == "interrupted"
             assert interrupted["turn_id"]
+        finally:
+            await sio.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_server_socket_stop_cancels_outer_task_before_engine_chat(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    init_started = asyncio.Event()
+    release_init = asyncio.Event()
+
+    async def _blocking_scenario_init(session_id: str, scenario_workspace: Path) -> bool:
+        del session_id, scenario_workspace
+        init_started.set()
+        await release_init.wait()
+        return False
+
+    monkeypatch.setattr(
+        socketio_handlers,
+        "_ensure_scenario_init_script",
+        _blocking_scenario_init,
+    )
+
+    async with _run_server(tmp_path) as base_url:
+        token = await _register_user(base_url, username="stop-before-chat")
+        session_id = await _create_session(base_url, token, intent="stop before chat")
+
+        collector = _SocketCollector()
+        sio = socketio.AsyncClient()
+        collector.bind(sio)
+        await sio.connect(base_url, auth={"token": token}, socketio_path="/socket.io")
+        try:
+            await sio.emit("session:subscribe", {"session_id": session_id})
+            await sio.emit("chat:send", {"session_id": session_id, "message": "say hello"})
+            await asyncio.wait_for(init_started.wait(), timeout=5)
+
+            outer_task = get_background_sessions()[session_id]
+            assert not outer_task.done()
+
+            await sio.emit("chat:stop", {"session_id": session_id})
+            chat_end = await collector.wait_for(
+                "chat:end",
+                predicate=lambda payload: payload.get("session_id") == session_id,
+            )
+
+            assert chat_end["status"] == "interrupted"
+            with contextlib.suppress(asyncio.CancelledError):
+                await outer_task
+            assert outer_task.cancelled()
+            assert get_engine().session_manager.index.get(session_id).status == SessionStatus.INTERRUPTED
+        finally:
+            release_init.set()
+            await sio.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_server_socket_stop_during_engine_chat_setup_emits_interrupted_chat_end(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chat_called = asyncio.Event()
+    release_chat = asyncio.Event()
+
+    async with _run_server(tmp_path) as base_url:
+        token = await _register_user(base_url, username="stop-during-chat-setup")
+        session_id = await _create_session(base_url, token, intent="stop during chat setup")
+        engine = get_engine()
+
+        async def _blocking_chat(*args: Any, **kwargs: Any) -> None:
+            del args, kwargs
+            chat_called.set()
+            await release_chat.wait()
+
+        monkeypatch.setattr(engine, "chat", _blocking_chat)
+
+        collector = _SocketCollector()
+        sio = socketio.AsyncClient()
+        collector.bind(sio)
+        await sio.connect(base_url, auth={"token": token}, socketio_path="/socket.io")
+        try:
+            await sio.emit("session:subscribe", {"session_id": session_id})
+            await sio.emit("chat:send", {"session_id": session_id, "message": "say hello"})
+            await asyncio.wait_for(chat_called.wait(), timeout=5)
+
+            await sio.emit("chat:stop", {"session_id": session_id})
+            chat_end = await collector.wait_for(
+                "chat:end",
+                predicate=lambda payload: payload.get("session_id") == session_id,
+            )
+
+            assert chat_end["status"] == "interrupted"
+            assert engine.session_manager.index.get(session_id).status == SessionStatus.INTERRUPTED
+        finally:
+            release_chat.set()
+            await sio.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_server_socket_stop_gis_before_chat_emits_interrupted_chat_end(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    init_started = asyncio.Event()
+    release_init = asyncio.Event()
+
+    async def _blocking_scenario_init(session_id: str, scenario_workspace: Path) -> bool:
+        del session_id, scenario_workspace
+        init_started.set()
+        await release_init.wait()
+        return False
+
+    monkeypatch.setattr(
+        socketio_handlers,
+        "_ensure_scenario_init_script",
+        _blocking_scenario_init,
+    )
+
+    async with _run_server(tmp_path) as base_url:
+        token = await _register_user(base_url, username="gis-stop-before-chat")
+        session_id = await _create_session(base_url, token, intent="gis stop before chat")
+        engine = get_engine()
+
+        collector = _SocketCollector()
+        sio = socketio.AsyncClient()
+        collector.bind(sio)
+        await sio.connect(base_url, auth={"token": token}, socketio_path="/socket.io")
+        try:
+            await sio.emit("session:subscribe", {"session_id": session_id})
+            response = await sio.call(
+                "gis.event.analysis.request",
+                {
+                    "event_type": "analysis_request",
+                    "message_id": "gis-stop-before-chat-001",
+                    "workspace_id": "workspace-1",
+                    "session_id": session_id,
+                    "trigger_mode": "text_only",
+                    "user_prompt": "分析当前态势",
+                    "scope": {},
+                },
+                timeout=5,
+            )
+            assert response["accepted"] is True
+            await asyncio.wait_for(init_started.wait(), timeout=5)
+
+            await sio.emit("chat:stop", {"session_id": session_id})
+            chat_end = await collector.wait_for(
+                "chat:end",
+                predicate=lambda payload: payload.get("session_id") == session_id,
+            )
+
+            assert chat_end["status"] == "interrupted"
+            assert engine.session_manager.index.get(session_id).status == SessionStatus.INTERRUPTED
+        finally:
+            release_init.set()
+            await sio.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_server_socket_engine_chat_setup_error_emits_failed_chat_end(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with _run_server(tmp_path) as base_url:
+        token = await _register_user(base_url, username="chat-setup-error")
+        session_id = await _create_session(base_url, token, intent="chat setup error")
+        engine = get_engine()
+
+        async def _raise_setup_error(*args: Any, **kwargs: Any) -> None:
+            del args, kwargs
+            raise RuntimeError("chat setup failed")
+
+        monkeypatch.setattr(engine, "chat", _raise_setup_error)
+
+        collector = _SocketCollector()
+        sio = socketio.AsyncClient()
+        collector.bind(sio)
+        await sio.connect(base_url, auth={"token": token}, socketio_path="/socket.io")
+        try:
+            await sio.emit("session:subscribe", {"session_id": session_id})
+            await sio.emit("chat:send", {"session_id": session_id, "message": "say hello"})
+
+            error = await collector.wait_for(
+                "system:error",
+                predicate=lambda payload: payload.get("session_id") == session_id,
+            )
+            chat_end = await collector.wait_for(
+                "chat:end",
+                predicate=lambda payload: payload.get("session_id") == session_id,
+            )
+
+            assert error["message"] == "chat setup failed"
+            assert chat_end["status"] == "failed"
         finally:
             await sio.disconnect()
 

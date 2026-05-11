@@ -15,7 +15,7 @@ from typing import Any
 
 import socketio
 
-from blade_agent.host.sessions import ModeId
+from blade_agent.host.sessions import ModeId, SessionStatus
 from blade_agent.host.sessions import LegacySessionLayoutError
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
 from blade_agent.host.sessions.compaction import CompactionSkipped
@@ -295,7 +295,6 @@ async def _run_gis_analysis_chat_background(
 
     pending_title: dict[str, Any] | None = None
     pending_memory: dict[str, Any] | None = None
-    engine_chat_started = False
     try:
         scenario_workspace = engine.get_session_sandbox(session_id)
         try:
@@ -334,9 +333,6 @@ async def _run_gis_analysis_chat_background(
             if isinstance(socket_session, dict)
             else None
         )
-        # engine.chat 内部失败时 ChatOrchestrator 可能已 emit system:error/chat:end 并 re-raise，
-        # 这里提前置位避免后续 fallback 补发终态事件。
-        engine_chat_started = True
         await engine.chat(
             session_id,
             user_message,
@@ -346,9 +342,19 @@ async def _run_gis_analysis_chat_background(
         )
         pending_title = engine.take_pending_session_title(session_id)
         pending_memory = engine.take_pending_memory_extraction(session_id)
+    except asyncio.CancelledError:
+        engine.stop(session_id)
+        if not bridge.chat_ended:
+            engine.session_manager.index.update_status(session_id, SessionStatus.INTERRUPTED)
+            chat_end_payload = {"session_id": session_id, "status": "interrupted"}
+            await sio.emit("chat:end", chat_end_payload, room=session_id)
+            current_session = engine.get_session(session_id)
+            if current_session is not None and current_session.shared:
+                await sio.emit("chat:end", chat_end_payload, room=shared_viewer_room(session_id))
+        raise
     except LegacySessionLayoutError:
         log.warning("legacy session layout rejected for session %s", session_id)
-        if engine_chat_started:
+        if bridge.chat_ended:
             return
         await sio.emit(
             "chat:error",
@@ -366,7 +372,7 @@ async def _run_gis_analysis_chat_background(
             await sio.emit("chat:end", chat_end_payload, room=shared_viewer_room(session_id))
     except Exception as e:
         log.exception("GIS 态势分析 engine.chat 失败 session=%s", session_id)
-        if engine_chat_started:
+        if bridge.chat_ended:
             return
         await sio.emit(
             "system:error",
@@ -634,7 +640,6 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             pending_memory: dict[str, Any] | None = None
             nonlocal message
             whatif_tx = None
-            engine_chat_started = False
             try:
                 get_session_sandbox = getattr(engine, "get_session_sandbox", None)
                 if callable(get_session_sandbox):
@@ -732,9 +737,32 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                     model_override=model_override,
                     registry_token=socket_session.get("registry_token") if socket_session else None,
                 )
-                engine_chat_started = True
                 pending_title = engine.take_pending_session_title(session_id)
                 pending_memory = engine.take_pending_memory_extraction(session_id)
+            except asyncio.CancelledError:
+                engine.stop(session_id)
+                if not bridge.chat_ended:
+                    if whatif_tx is not None and whatif_tx.applied:
+                        try:
+                            rolled_back = whatif_tx.rollback()
+                        except Exception:
+                            log.exception("whatif rollback failed for session %s", session_id)
+                        else:
+                            if rolled_back:
+                                await _emit_workspace_files_changed()
+                    engine.session_manager.index.update_status(
+                        session_id, SessionStatus.INTERRUPTED
+                    )
+                    chat_end_payload = {"session_id": session_id, "status": "interrupted"}
+                    await sio.emit("chat:end", chat_end_payload, room=session_id)
+                    current_session = engine.get_session(session_id)
+                    if current_session is not None and current_session.shared:
+                        await sio.emit(
+                            "chat:end",
+                            chat_end_payload,
+                            room=shared_viewer_room(session_id),
+                        )
+                raise
             except LegacySessionLayoutError:
                 log.warning("legacy session layout rejected for session %s", session_id)
                 if whatif_tx is not None and whatif_tx.applied:
@@ -773,7 +801,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                     else:
                         if rolled_back:
                             await _emit_workspace_files_changed()
-                if engine_chat_started:
+                if bridge.chat_ended:
                     return
                 await sio.emit(
                     "system:error",
@@ -912,6 +940,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         if task and not task.done():
             engine = get_engine()
             engine.stop(session_id)
+            task.cancel()
 
     @sio.on("chat:compact")  # type: ignore[misc]
     async def chat_compact(sid: str, data: dict[str, Any]) -> dict[str, Any] | Any:

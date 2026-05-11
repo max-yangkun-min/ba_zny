@@ -84,8 +84,15 @@ class SocketBridge(EventHandler):
         self._is_session_shared = is_session_shared or (lambda _session_id: False)
         self._solution_id = solution_id
         self._template_id = template_id
+        self.chat_started = False
+        self.chat_ended = False
 
     def on_event(self, event: Event) -> None:
+        if event.type == "chat:start":
+            self.chat_started = True
+        elif event.type == "chat:end":
+            self.chat_ended = True
+
         if event.type in _FORWARDED_CONTROL_EVENTS:
             payload = (
                 {**event.payload, "session_id": event.session_id}

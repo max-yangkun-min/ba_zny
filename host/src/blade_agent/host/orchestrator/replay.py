@@ -157,91 +157,96 @@ async def run_replay_slice(
     replay_tool_registry = MutableLoopToolRegistry(tool_registry)
     session_manager.index.update_status(session_id, SessionStatus.RUNNING)
     emit(event_handler, "chat:start", session_id, loop_name="root")
-    history.append(
-        {
-            "kind": "message",
-            "loop_name": "root",
-            "message": {"role": "user", "content": user_message},
+    try:
+        history.append(
+            {
+                "kind": "message",
+                "loop_name": "root",
+                "message": {"role": "user", "content": user_message},
+            }
+        )
+
+        tool_results_by_id = _tool_results_by_call_id(replay_slice.following_entries)
+        current_mode = str(replay_state.get("mode") or "executing")
+        for entry in replay_slice.following_entries:
+            kind = str(entry.get("kind") or "message")
+            if kind == "mode_change":
+                data = entry.get("data")
+                if isinstance(data, dict):
+                    next_mode = str(data.get("to") or "")
+                    if next_mode:
+                        current_mode = next_mode
+            if kind == "message":
+                message = entry.get("message")
+                if not isinstance(message, dict):
+                    continue
+                role = str(message.get("role") or "")
+                if role == "assistant":
+                    await _replay_assistant_message(
+                        session_id=session_id,
+                        message=message,
+                        speed=int(replay_state.get("speed") or 5),
+                        event_handler=event_handler,
+                    )
+                    history.append(
+                        {
+                            "kind": "message",
+                            "loop_name": "root",
+                            "message": _copy_message(message),
+                        }
+                    )
+                    await _execute_recorded_tools(
+                        tool_registry=replay_tool_registry,
+                        session_manager=session_manager,
+                        session_id=session_id,
+                        message=message,
+                        tool_results_by_id=tool_results_by_id,
+                        mode=current_mode,
+                        event_handler=event_handler,
+                    )
+                    continue
+                if role == "tool":
+                    history.append(
+                        {
+                            "kind": "message",
+                            "loop_name": "root",
+                            "message": _copy_message(message),
+                        }
+                    )
+                    continue
+            if kind in {
+                "tool_ui",
+                "tool_bridge",
+                "tool_result",
+                "mode_change",
+                "plan_status",
+                "ask_user_answer",
+            }:
+                history.append(_copy_history_entry(entry))
+                _emit_replayed_entry(session_id, entry, event_handler)
+
+        next_state = {
+            **replay_state,
+            "mode": current_mode,
+            "next_source_entry_id": replay_slice.next_source_entry_id,
         }
-    )
-
-    tool_results_by_id = _tool_results_by_call_id(replay_slice.following_entries)
-    current_mode = str(replay_state.get("mode") or "executing")
-    for entry in replay_slice.following_entries:
-        kind = str(entry.get("kind") or "message")
-        if kind == "mode_change":
-            data = entry.get("data")
-            if isinstance(data, dict):
-                next_mode = str(data.get("to") or "")
-                if next_mode:
-                    current_mode = next_mode
-        if kind == "message":
-            message = entry.get("message")
-            if not isinstance(message, dict):
-                continue
-            role = str(message.get("role") or "")
-            if role == "assistant":
-                await _replay_assistant_message(
-                    session_id=session_id,
-                    message=message,
-                    speed=int(replay_state.get("speed") or 5),
-                    event_handler=event_handler,
-                )
-                history.append(
-                    {
-                        "kind": "message",
-                        "loop_name": "root",
-                        "message": _copy_message(message),
-                    }
-                )
-                await _execute_recorded_tools(
-                    tool_registry=replay_tool_registry,
-                    session_manager=session_manager,
-                    session_id=session_id,
-                    message=message,
-                    tool_results_by_id=tool_results_by_id,
-                    mode=current_mode,
-                    event_handler=event_handler,
-                )
-                continue
-            if role == "tool":
-                history.append(
-                    {
-                        "kind": "message",
-                        "loop_name": "root",
-                        "message": _copy_message(message),
-                    }
-                )
-                continue
-        if kind in {
-            "tool_ui",
-            "tool_bridge",
-            "tool_result",
-            "mode_change",
-            "plan_status",
-            "ask_user_answer",
-        }:
-            history.append(_copy_history_entry(entry))
-            _emit_replayed_entry(session_id, entry, event_handler)
-
-    next_state = {
-        **replay_state,
-        "mode": current_mode,
-        "next_source_entry_id": replay_slice.next_source_entry_id,
-    }
-    if replay_slice.next_source_entry_id is None:
-        next_state = mark_autonomous(next_state, reason="completed")
-    session_manager.index.update_status(session_id, SessionStatus.COMPLETED)
-    session_manager.update_replay_state(session_id, next_state)
-    emit(
-        event_handler,
-        "session:updated",
-        session_id,
-        loop_name="root",
-        replay_state=next_state,
-    )
-    emit(event_handler, "chat:end", session_id, loop_name="root", status="completed")
-    return next_state
+        if replay_slice.next_source_entry_id is None:
+            next_state = mark_autonomous(next_state, reason="completed")
+        session_manager.index.update_status(session_id, SessionStatus.COMPLETED)
+        session_manager.update_replay_state(session_id, next_state)
+        emit(
+            event_handler,
+            "session:updated",
+            session_id,
+            loop_name="root",
+            replay_state=next_state,
+        )
+        emit(event_handler, "chat:end", session_id, loop_name="root", status="completed")
+        return next_state
+    except asyncio.CancelledError:
+        session_manager.index.update_status(session_id, SessionStatus.INTERRUPTED)
+        emit(event_handler, "chat:end", session_id, loop_name="root", status="interrupted")
+        raise
 
 
 def _emit_replayed_entry(
