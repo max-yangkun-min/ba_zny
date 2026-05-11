@@ -1,0 +1,85 @@
+import { sessionsApi } from "@agent/core"
+import { useQueryClient } from "@tanstack/react-query"
+import { useRef, useState } from "react"
+import { toast } from "sonner"
+import { useLocation } from "wouter"
+import { getSessionRoute } from "./session-list-utils"
+import { ImportPreviewDialog } from "./SessionImportPreviewDialog"
+
+export function useSessionImport(options: { solutionId?: string | null } = {}) {
+  const [, navigate] = useLocation()
+  const queryClient = useQueryClient()
+  const importFileRef = useRef<HTMLInputElement | null>(null)
+  const [importing, setImporting] = useState(false)
+  const [previewing, setPreviewing] = useState(false)
+  const [previewData, setPreviewData] = useState<sessionsApi.ImportPreview | null>(null)
+  const [previewFile, setPreviewFile] = useState<File | null>(null)
+  const solutionId = options.solutionId ?? null
+
+  const handleImportFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    event.target.value = ""
+    if (!file) return
+
+    setPreviewing(true)
+    try {
+      const preview = await sessionsApi.previewImport(file)
+      setPreviewData(preview)
+      setPreviewFile(file)
+    } catch (err) {
+      toast.error(`解析失败: ${(err as Error).message}`)
+    } finally {
+      setPreviewing(false)
+    }
+  }
+
+  const handleConfirmImport = async () => {
+    if (!previewFile) return
+    setImporting(true)
+    try {
+      const name = previewFile.name.replace(/\.zip$/i, "")
+      const { session_id: sessionId } = await sessionsApi.importSession(previewFile, name, solutionId)
+      const session = await sessionsApi.getSession(sessionId)
+      await queryClient.invalidateQueries({ queryKey: ["sessions"] })
+      toast.success("会话导入成功")
+      setPreviewData(null)
+      setPreviewFile(null)
+      navigate(getSessionRoute(session))
+    } catch (err) {
+      toast.error(`导入失败: ${(err as Error).message}`)
+    } finally {
+      setImporting(false)
+    }
+  }
+
+  const input = (
+    <>
+      <input
+        ref={importFileRef}
+        type="file"
+        accept=".zip"
+        className="hidden"
+        onChange={(event) => void handleImportFileChange(event)}
+      />
+      {previewData && previewFile ? (
+        <ImportPreviewDialog
+          fileName={previewFile.name}
+          preview={previewData}
+          importing={importing}
+          onConfirm={() => void handleConfirmImport()}
+          onCancel={() => {
+            setPreviewData(null)
+            setPreviewFile(null)
+          }}
+        />
+      ) : null}
+    </>
+  )
+
+  return {
+    input,
+    importing,
+    previewing,
+    openImportFile: () => importFileRef.current?.click(),
+  }
+}

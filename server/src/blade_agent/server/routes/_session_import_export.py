@@ -40,6 +40,7 @@ def build_session_export_response(engine, session_id: str) -> StreamingResponse:
         metadata: dict[str, Any] = {}
         if session_info:
             metadata["template_id"] = session_info.template_id
+            metadata["solution_id"] = session_info.solution_id
         if session_info and session_info.template_id == TemplateId.VIBE_CODING:
             vibe_config = get_vibe_coding_store().get(session_id)
             if vibe_config:
@@ -90,7 +91,13 @@ def preview_session_import(file: UploadFile) -> dict[str, Any]:
     }
 
 
-def import_session_archive(engine, file: UploadFile, name: str, user_id: str) -> dict[str, str]:
+def import_session_archive(
+    engine,
+    file: UploadFile,
+    name: str,
+    user_id: str,
+    solution_id: str | None = None,
+) -> dict[str, str]:
     content = file.file.read()
     try:
         zf = zipfile.ZipFile(io.BytesIO(content))
@@ -109,11 +116,16 @@ def import_session_archive(engine, file: UploadFile, name: str, user_id: str) ->
         except Exception:
             pass
 
-    template_id = metadata.get("template_id")
+    metadata_solution_id = metadata.get("solution_id")
+    imported_solution_id = solution_id or (
+        metadata_solution_id if isinstance(metadata_solution_id, str) else None
+    )
+    template_id = None if imported_solution_id else metadata.get("template_id")
     session_id = engine.create_session(
         name or "",
         user_id=user_id,
         template_id=template_id or TemplateId.DEFAULT,
+        solution_id=imported_solution_id,
     )
 
     session_root = engine.get_session_sandbox(session_id).parent.resolve()

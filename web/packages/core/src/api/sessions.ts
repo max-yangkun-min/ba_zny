@@ -570,6 +570,7 @@ export async function previewImport(file: File): Promise<ImportPreview> {
 export async function importSession(
   file: File,
   name?: string,
+  solutionId?: string | null,
 ): Promise<{ session_id: string }> {
   const token = useAuthStore.getState().token
   const headers: Record<string, string> = {}
@@ -579,6 +580,7 @@ export async function importSession(
   const form = new FormData()
   form.append("file", file)
   if (name) form.append("name", name)
+  if (solutionId) form.append("solution_id", solutionId)
   const res = await fetch(`${getBaseUrl()}/api/sessions/import`, {
     method: "POST",
     credentials: "include",

@@ -1113,6 +1113,7 @@ def preview_import(
 def import_session(
     file: UploadFile = File(...),
     name: str = Form(""),
+    solution_id: str | None = Form(None),
     user_id: str = Depends(get_current_user_id),
 ):
     """从导出的 zip 创建新 session。"""
@@ -1122,7 +1123,7 @@ def import_session(
             raise HTTPException(500, "License无效  " + result.get("message", ""))
 
     engine = get_engine()
-    return import_session_archive(engine, file, name, user_id)
+    return import_session_archive(engine, file, name, user_id, solution_id=solution_id)
 
 
 

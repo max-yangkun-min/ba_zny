@@ -1,0 +1,108 @@
+import type { SessionInfo } from "@agent/core"
+import {
+  SESSION_GROUP_LABELS,
+  SESSION_GROUPS,
+  getSessionGroup,
+  getSessionTimestamp,
+  shouldShowSessionInHistory,
+  type SessionGroupKey,
+} from "./session-utils"
+
+export interface SessionGroupView {
+  key: "pinned" | SessionGroupKey
+  label: string
+  sessions: SessionInfo[]
+}
+
+export function sessionBelongsToSolution(session: SessionInfo, solutionId: string | null) {
+  const sessionSolutionId = session.solution_id?.trim() || null
+  const templateId = session.template_id?.trim() || null
+
+  if (solutionId) {
+    return sessionSolutionId === solutionId || (!sessionSolutionId && templateId === solutionId)
+  }
+
+  return !sessionSolutionId && (templateId == null || templateId === "default")
+}
+
+export function filterSessionsForList(sessions: SessionInfo[], solutionId: string | null) {
+  return sessions
+    .filter(shouldShowSessionInHistory)
+    .filter((session) => sessionBelongsToSolution(session, solutionId))
+}
+
+export function getSessionListScope(session: SessionInfo | null | undefined) {
+  const solutionId = session?.solution_id?.trim()
+  if (solutionId) {
+    return solutionId
+  }
+
+  const templateId = session?.template_id?.trim()
+  if (templateId && templateId !== "default") {
+    return templateId
+  }
+
+  return null
+}
+
+export function getSessionRoute(session: SessionInfo) {
+  return session.solution_id ? `/sol/${session.solution_id}/sess/${session.id}` : `/chat/${session.id}`
+}
+
+export function findNextSessionInScope(
+  sessions: SessionInfo[],
+  deletedSessionId: string,
+  solutionId: string | null,
+) {
+  return filterSessionsForList(sessions, solutionId).find((session) => session.id !== deletedSessionId)
+}
+
+export function groupSessionsByTime(
+  sessions: SessionInfo[],
+  options: { includePinned?: boolean } = {},
+): SessionGroupView[] {
+  const includePinned = options.includePinned ?? false
+  const sortedSessions = [...sessions].sort((left, right) => {
+    if (!includePinned) {
+      return getSessionTimestamp(right) - getSessionTimestamp(left)
+    }
+    if (left.is_pinned !== right.is_pinned) {
+      return left.is_pinned ? -1 : 1
+    }
+    if (left.is_pinned && right.is_pinned) {
+      const leftPinned = left.pinned_at ? Date.parse(left.pinned_at) : 0
+      const rightPinned = right.pinned_at ? Date.parse(right.pinned_at) : 0
+      if (rightPinned !== leftPinned) {
+        return rightPinned - leftPinned
+      }
+    }
+    return getSessionTimestamp(right) - getSessionTimestamp(left)
+  })
+  const now = new Date()
+  const buckets: Record<SessionGroupKey, SessionInfo[]> = {
+    today: [],
+    yesterday: [],
+    week: [],
+    older: [],
+  }
+  const pinnedSessions: SessionInfo[] = []
+
+  for (const session of sortedSessions) {
+    if (includePinned && session.is_pinned) {
+      pinnedSessions.push(session)
+      continue
+    }
+    buckets[getSessionGroup(getSessionTimestamp(session), now)].push(session)
+  }
+
+  const result: SessionGroupView[] = []
+  if (includePinned && pinnedSessions.length > 0) {
+    result.push({ key: "pinned", label: "置顶", sessions: pinnedSessions })
+  }
+  for (const key of SESSION_GROUPS) {
+    if (buckets[key].length > 0) {
+      result.push({ key, label: SESSION_GROUP_LABELS[key], sessions: buckets[key] })
+    }
+  }
+  return result
+}

@@ -9,6 +9,7 @@ import {
 } from "@agent/core"
 import { createVibeCodingSession } from "@agent/core/api/vibe-coding"
 import { useEffect } from "react"
+import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels"
 import { useLocation } from "wouter"
 import { HomeContent } from "../components/home/HomeContent"
 import type { HomeAttachment } from "../components/home/HomeInput"
@@ -150,8 +151,13 @@ export function HomePage() {
 
   return (
     <div className="flex h-screen w-full overflow-hidden bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
-      <HomeSidebar />
-      <main className="relative flex min-w-0 flex-1 items-center justify-center bg-[hsl(var(--background))] px-6 py-10">
+      <PanelGroup direction="horizontal" className="h-full w-full">
+        <Panel defaultSize={18} minSize={14} maxSize={34}>
+          <HomeSidebar />
+        </Panel>
+        <PanelResizeHandle className="w-px cursor-col-resize bg-sidebar-border transition-colors hover:bg-[hsl(var(--ring)/0.6)]" />
+        <Panel minSize={40}>
+          <main className="relative flex h-full min-w-0 flex-1 items-center justify-center bg-[hsl(var(--background))] px-6 py-10">
         <div className="absolute right-6 top-6 z-10 flex max-w-[calc(100%-3rem)] items-center gap-3">
           <HeaderActions
             avatarUrl={user?.avatar_url}
@@ -160,7 +166,9 @@ export function HomePage() {
           />
         </div>
         <HomeContent onSendMessage={handleSend} />
-      </main>
+          </main>
+        </Panel>
+      </PanelGroup>
     </div>
   )
 }

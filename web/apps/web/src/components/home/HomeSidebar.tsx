@@ -8,29 +8,18 @@ import {
   useUiStore,
 } from "@agent/core"
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query"
-import { Loader2, LogOut, Pin, Search } from "lucide-react"
+import { Loader2, LogOut, Pin, Search, Upload } from "lucide-react"
 import { useDeferredValue, useEffect, useMemo, useState } from "react"
 import { useInView } from "react-intersection-observer"
 import { Link, useLocation } from "wouter"
-import {
-  SESSION_GROUP_LABELS,
-  SESSION_GROUPS,
-  getSessionGroup,
-  getSessionTimestamp,
-  shouldShowSessionInHistory,
-  type SessionGroupKey,
-} from "../session/session-utils"
+import { filterSessionsForList, groupSessionsByTime } from "../session/session-list-utils"
+import { useSessionImport } from "../session/useSessionImport"
 import { HomeSessionItem } from "./HomeSessionItem"
 
 const SESSION_PAGE_SIZE = 20
 const SIDEBAR_PRIMARY_TEXT_CLASS = "text-sm"
 const SIDEBAR_SECONDARY_TEXT_CLASS = "text-xs"
 
-interface SessionGroupView {
-  key: "pinned" | SessionGroupKey
-  label: string
-  sessions: SessionInfo[]
-}
 
 export function HomeSidebar() {
   const user = useAuthStore((state) => state.user)
@@ -48,6 +37,7 @@ export function HomeSidebar() {
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null)
   const [titleDraft, setTitleDraft] = useState("")
   const [titleSaving, setTitleSaving] = useState(false)
+  const sessionImport = useSessionImport()
   const { ref: loadMoreRef, inView } = useInView({
     root: scrollRoot,
     rootMargin: "120px 0px",
@@ -95,47 +85,10 @@ export function HomeSidebar() {
     [data?.pages, trimmedQuery],
   )
   const sessions = useMemo(
-    () => allLoadedSessions.filter(shouldShowSessionInHistory),
+    () => filterSessionsForList(allLoadedSessions, null),
     [allLoadedSessions],
   )
-  const groupedSessions = useMemo<SessionGroupView[]>(() => {
-    const pinnedSessions = [...sessions]
-      .filter((session) => session.is_pinned)
-      .sort((left, right) => {
-        const leftPinned = left.pinned_at ? Date.parse(left.pinned_at) : 0
-        const rightPinned = right.pinned_at ? Date.parse(right.pinned_at) : 0
-        if (rightPinned !== leftPinned) {
-          return rightPinned - leftPinned
-        }
-        return getSessionTimestamp(right) - getSessionTimestamp(left)
-      })
-    const unpinnedSessions = [...sessions]
-      .filter((session) => !session.is_pinned)
-      .sort((left, right) => getSessionTimestamp(right) - getSessionTimestamp(left))
-
-    const now = new Date()
-    const buckets: Record<SessionGroupKey, SessionInfo[]> = {
-      today: [],
-      yesterday: [],
-      week: [],
-      older: [],
-    }
-
-    for (const session of unpinnedSessions) {
-      buckets[getSessionGroup(getSessionTimestamp(session), now)].push(session)
-    }
-
-    const result: SessionGroupView[] = []
-    if (pinnedSessions.length > 0) {
-      result.push({ key: "pinned", label: "置顶", sessions: pinnedSessions })
-    }
-    for (const key of SESSION_GROUPS) {
-      if (buckets[key].length > 0) {
-        result.push({ key, label: SESSION_GROUP_LABELS[key], sessions: buckets[key] })
-      }
-    }
-    return result
-  }, [sessions])
+  const groupedSessions = useMemo(() => groupSessionsByTime(sessions, { includePinned: true }), [sessions])
   const visibleSessionCount = groupedSessions.reduce((sum, group) => sum + group.sessions.length, 0)
 
   function beginEditTitle(session: SessionInfo) {
@@ -184,7 +137,7 @@ export function HomeSidebar() {
   }
 
   return (
-    <aside className="flex h-full w-[240px] shrink-0 flex-col border-r border-sidebar-border bg-sidebar-bg px-4 py-5">
+    <aside className="flex h-full w-full flex-col border-r border-sidebar-border bg-sidebar-bg px-4 py-5">
       <div className="flex items-center pb-4">
         <Link href="/chat" className="flex items-center gap-2.5">
           <img
@@ -195,9 +148,26 @@ export function HomeSidebar() {
         </Link>
       </div>
 
-      <section className="flex min-h-0 flex-1 flex-col border-t border-sidebar-border pt-6">
-        <div className={`px-1 font-medium text-[hsl(var(--muted-foreground))] ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>
-          历史记录
+      <section className="group/history flex min-h-0 flex-1 flex-col border-t border-sidebar-border pt-6">
+        <div className="flex items-center justify-between gap-2 px-1">
+          <div className={`font-medium text-[hsl(var(--muted-foreground))] ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>
+            历史记录
+          </div>
+          <button
+            type="button"
+            onClick={() => sessionImport.openImportFile()}
+            disabled={sessionImport.importing || sessionImport.previewing}
+            className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-[hsl(var(--muted-foreground))] opacity-0 transition-all hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))] disabled:opacity-50 group-hover/history:opacity-100 group-focus-within/history:opacity-100"
+            aria-label="导入对话"
+            title="导入对话"
+          >
+            {sessionImport.importing || sessionImport.previewing ? (
+              <Loader2 size={12} className="animate-spin" />
+            ) : (
+              <Upload size={12} />
+            )}
+            <span>导入</span>
+          </button>
         </div>
         <div className="mt-2 px-1">
           <label className={`flex items-center gap-2 rounded-lg border border-sidebar-border bg-sidebar-item-active px-2.5 py-2 text-[hsl(var(--muted-foreground))] transition-colors focus-within:border-[hsl(var(--ring))] focus-within:text-[hsl(var(--foreground))] ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>
@@ -325,6 +295,7 @@ export function HomeSidebar() {
         </div>
       </div>
 
+      {sessionImport.input}
     </aside>
   )
 }
