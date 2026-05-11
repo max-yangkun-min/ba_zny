@@ -46,6 +46,7 @@ export const SessionInfo = type({
   "shared?": "boolean",
   "viewer_role?": "'owner' | 'viewer'",
   "template_id?": "string | null",
+  "model?": "string | null",
   "solution_id?": "string | null",
   "solution?": "unknown",
   "plan_summary?": "string | null",
@@ -62,6 +63,7 @@ export type SessionInfo = Omit<typeof SessionInfo.infer, "template_id" | "soluti
   shared?: boolean
   viewer_role?: "owner" | "viewer"
   template_id?: TemplateId | null
+  model?: string | null
   solution_id?: string | null
   solution?: Solution | null
   primary_skill_id?: string | null

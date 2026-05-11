@@ -370,6 +370,9 @@ class Engine(
     def update_session_shared(self, session_id: str, shared: bool) -> None:
         self._session_manager.index.update_shared(session_id, shared)
 
+    def update_session_model(self, session_id: str, model: str) -> None:
+        self._session_manager.update_model(session_id, model)
+
     def set_bound_skill(self, session_id: str, skill_id: str) -> bool:
         """ship-attack v2：首次绑定 skill 的原子写入入口。实现见
         `_engine_bound_skill.set_bound_skill`（因行数上限拆出）。

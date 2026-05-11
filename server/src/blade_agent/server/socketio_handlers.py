@@ -26,6 +26,7 @@ from blade_agent.host import ProjectionBuilder
 from blade_agent.server.auth_setup import extract_socket_token, get_auth
 from blade_agent.server.bridge import SocketBridge, shared_viewer_room
 from blade_agent.server.deps import get_background_sessions, get_engine, get_vibe_coding_store
+from blade_agent.server.model_options import validate_allowed_model
 
 log = logging.getLogger(__name__)
 
@@ -520,6 +521,27 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         if not session:
             await sio.emit("system:error", {"message": "Session not found"}, to=sid)
             return
+        try:
+            validate_allowed_model(model if isinstance(model, str) else None)
+        except ValueError as exc:
+            await sio.emit("system:error", {"message": str(exc)}, to=sid)
+            return
+        model_override = model.strip() if isinstance(model, str) and model.strip() else None
+        if model_override is not None and model_override != getattr(session, "model", None):
+            update_session_model = getattr(engine, "update_session_model", None)
+            if callable(update_session_model):
+                update_session_model(session_id, model_override)
+                await sio.emit(
+                    "session:updated",
+                    {"session_id": session_id, "model": model_override},
+                    room=session_id,
+                )
+                if session.shared:
+                    await sio.emit(
+                        "session:updated",
+                        {"session_id": session_id, "model": model_override},
+                        room=shared_viewer_room(session_id),
+                    )
 
         current_mode = engine.get_mode(session_id)
         has_resume_payload = isinstance(askuser_answer, dict) and bool(askuser_answer)
@@ -707,7 +729,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                     message,
                     askuser_answer=askuser_answer if has_resume_payload else None,
                     event_handler=bridge,
-                    model_override=model.strip() if isinstance(model, str) and model.strip() else None,
+                    model_override=model_override,
                     registry_token=socket_session.get("registry_token") if socket_session else None,
                 )
                 engine_chat_started = True

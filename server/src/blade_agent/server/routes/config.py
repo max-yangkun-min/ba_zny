@@ -6,12 +6,18 @@ import os
 import time
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 import httpx
 from pydantic import BaseModel
 
 from blade_agent.server.asr.factory import is_asr_enabled, resolve_asr_provider
 from blade_agent.host.llm.config import EngineConfig, get_ssl_verify
+from blade_agent.server.model_options import (
+    ModelOption,
+    build_model_options,
+    choose_default_model,
+    filter_allowed_model_ids,
+)
 
 router = APIRouter(prefix="/api/config", tags=["config"])
 MODELS_CACHE_TTL_SECONDS = 600
@@ -37,7 +43,7 @@ class RuntimeConfig(BaseModel):
 
 class ModelsConfig(BaseModel):
     default: str = ""
-    models: list[str] = []
+    models: list[ModelOption] = []
 
 
 _models_cache: _ModelsCacheEntry | None = None
@@ -94,7 +100,7 @@ def get_models_config() -> ModelsConfig:
     config = EngineConfig()
     default_model = config.model.strip()
     if not config.base_url.strip():
-        return ModelsConfig(default=default_model, models=[])
+        return _build_models_config(default_model, [])
 
     base_url = config.base_url.rstrip("/")
     api_key = config.api_key.strip()
@@ -106,7 +112,7 @@ def get_models_config() -> ModelsConfig:
         and _models_cache.key == cache_key
         and _models_cache.expires_at > now
     ):
-        return ModelsConfig(default=default_model, models=_models_cache.models)
+        return _build_models_config(default_model, _models_cache.models)
 
     headers: dict[str, str] = {}
     if api_key:
@@ -120,13 +126,24 @@ def get_models_config() -> ModelsConfig:
             verify=ssl_verify,
         )
         if response.status_code != 200:
-            return ModelsConfig(default=default_model, models=[])
+            return _build_models_config(default_model, [])
         models = _extract_model_ids(response.json())
         _models_cache = _ModelsCacheEntry(
             key=cache_key,
             models=models,
             expires_at=now + MODELS_CACHE_TTL_SECONDS,
         )
-        return ModelsConfig(default=default_model, models=models)
+        return _build_models_config(default_model, models)
     except Exception:
-        return ModelsConfig(default=default_model, models=[])
+        return _build_models_config(default_model, [])
+
+
+def _build_models_config(default_model: str, model_ids: list[str]) -> ModelsConfig:
+    filtered_ids = filter_allowed_model_ids(model_ids)
+    if not filtered_ids and default_model:
+        filtered_ids = filter_allowed_model_ids([default_model])
+    try:
+        resolved_default = choose_default_model(default_model, filtered_ids)
+    except ValueError as exc:
+        raise HTTPException(500, str(exc)) from exc
+    return ModelsConfig(default=resolved_default, models=build_model_options(filtered_ids))

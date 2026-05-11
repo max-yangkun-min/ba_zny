@@ -5,6 +5,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from blade_agent.server.model_options import parse_allowed_model_patterns, parse_model_aliases
 from blade_agent.server.routes import config
 
 
@@ -46,7 +47,13 @@ def test_models_config_returns_default_and_remote_models(monkeypatch) -> None:
         response = client.get("/api/config/models")
 
     assert response.status_code == 200
-    assert response.json() == {"default": "model-b", "models": ["model-a", "model-b"]}
+    assert response.json() == {
+        "default": "model-b",
+        "models": [
+            {"id": "model-a", "label": "model-a"},
+            {"id": "model-b", "label": "model-b"},
+        ],
+    }
 
 
 def test_models_config_degrades_to_default_when_base_url_missing(monkeypatch) -> None:
@@ -57,20 +64,30 @@ def test_models_config_degrades_to_default_when_base_url_missing(monkeypatch) ->
         response = client.get("/api/config/models")
 
     assert response.status_code == 200
-    assert response.json() == {"default": "env-model", "models": []}
+    assert response.json() == {
+        "default": "env-model",
+        "models": [{"id": "env-model", "label": "env-model"}],
+    }
 
 
 def test_models_config_degrades_on_bad_response(monkeypatch) -> None:
     monkeypatch.setenv("MODEL_ID", "env-model")
     monkeypatch.setenv("BASE_URL", "http://model.test/v1")
 
-    monkeypatch.setattr(config.httpx, "get", lambda *args, **kwargs: httpx.Response(200, json={"items": []}))
+    monkeypatch.setattr(
+        config.httpx,
+        "get",
+        lambda *args, **kwargs: httpx.Response(200, json={"items": []}),
+    )
 
     with _client() as client:
         response = client.get("/api/config/models")
 
     assert response.status_code == 200
-    assert response.json() == {"default": "env-model", "models": []}
+    assert response.json() == {
+        "default": "env-model",
+        "models": [{"id": "env-model", "label": "env-model"}],
+    }
 
 
 def test_models_config_degrades_on_request_error(monkeypatch) -> None:
@@ -86,7 +103,10 @@ def test_models_config_degrades_on_request_error(monkeypatch) -> None:
         response = client.get("/api/config/models")
 
     assert response.status_code == 200
-    assert response.json() == {"default": "env-model", "models": []}
+    assert response.json() == {
+        "default": "env-model",
+        "models": [{"id": "env-model", "label": "env-model"}],
+    }
 
 
 def test_models_config_caches_remote_models_for_ten_minutes(monkeypatch) -> None:
@@ -108,8 +128,9 @@ def test_models_config_caches_remote_models_for_ten_minutes(monkeypatch) -> None
         first = client.get("/api/config/models")
         second = client.get("/api/config/models")
 
-    assert first.json() == {"default": "model-a", "models": ["model-1"]}
-    assert second.json() == {"default": "model-a", "models": ["model-1"]}
+    expected = {"default": "model-1", "models": [{"id": "model-1", "label": "model-1"}]}
+    assert first.json() == expected
+    assert second.json() == expected
     assert calls == 1
 
 
@@ -133,6 +154,61 @@ def test_models_config_refreshes_cache_after_ttl(monkeypatch) -> None:
         now += config.MODELS_CACHE_TTL_SECONDS + 1
         second = client.get("/api/config/models")
 
-    assert first.json() == {"default": "model-a", "models": ["model-1"]}
-    assert second.json() == {"default": "model-a", "models": ["model-2"]}
+    assert first.json() == {
+        "default": "model-1",
+        "models": [{"id": "model-1", "label": "model-1"}],
+    }
+    assert second.json() == {
+        "default": "model-2",
+        "models": [{"id": "model-2", "label": "model-2"}],
+    }
     assert calls == 2
+
+
+def test_parse_allowed_model_patterns() -> None:
+    assert parse_allowed_model_patterns(" deepseek, claude-sonnet,, kimi ") == [
+        "deepseek",
+        "claude-sonnet",
+        "kimi",
+    ]
+
+
+def test_parse_model_aliases_uses_first_colon() -> None:
+    assert parse_model_aliases("model-a:Alpha, provider/model-b:Beta:Plus, broken") == {
+        "model-a": "Alpha",
+        "provider/model-b": "Beta:Plus",
+    }
+
+
+def test_models_config_filters_and_labels_models(monkeypatch) -> None:
+    monkeypatch.setenv("MODEL_ID", "provider/deepseek-v4")
+    monkeypatch.setenv("BASE_URL", "http://model.test/v1")
+    monkeypatch.setenv("BLADE_ALLOWED_MODELS", "deepseek,kimi")
+    monkeypatch.setenv("BLADE_MODEL_ALIASES", "provider/deepseek-v4:DeepSeek V4")
+
+    monkeypatch.setattr(
+        config.httpx,
+        "get",
+        lambda *args, **kwargs: httpx.Response(
+            200,
+            json={
+                "data": [
+                    {"id": "provider/deepseek-v4"},
+                    {"id": "anthropic/claude-opus"},
+                    {"id": "moonshot/kimi-k2"},
+                ]
+            },
+        ),
+    )
+
+    with _client() as client:
+        response = client.get("/api/config/models")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "default": "provider/deepseek-v4",
+        "models": [
+            {"id": "provider/deepseek-v4", "label": "DeepSeek V4"},
+            {"id": "moonshot/kimi-k2", "label": "moonshot/kimi-k2"},
+        ],
+    }

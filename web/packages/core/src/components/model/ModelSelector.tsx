@@ -1,11 +1,10 @@
 import { Loader2, Sparkles } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
-import { getModelsConfig } from "../../api/models"
+import { useModelPreferencesStore } from "../../stores/model-preferences-store"
 
 type ModelSelectorProps = {
   value: string
   onValueChange: (model: string) => void
-  onLoadingChange?: (loading: boolean) => void
   disabled?: boolean
   compact?: boolean
   placement?: "top" | "bottom"
@@ -14,50 +13,16 @@ type ModelSelectorProps = {
 export function ModelSelector({
   value,
   onValueChange,
-  onLoadingChange,
   disabled = false,
   compact = false,
   placement = "bottom",
 }: ModelSelectorProps) {
-  const [defaultModel, setDefaultModel] = useState("")
-  const [models, setModels] = useState<string[]>([])
-  const [isLoading, setIsLoading] = useState(true)
+  const defaultModel = useModelPreferencesStore((state) => state.defaultModel)
+  const models = useModelPreferencesStore((state) => state.availableModels)
+  const isLoading = useModelPreferencesStore((state) => state.loading)
   const [isOpen, setIsOpen] = useState(false)
   const [query, setQuery] = useState("")
   const rootRef = useRef<HTMLDivElement | null>(null)
-
-  useEffect(() => {
-    let active = true
-    setIsLoading(true)
-    onLoadingChange?.(true)
-    void getModelsConfig()
-      .then((config) => {
-        if (!active) return
-        const nextDefault = config.default.trim()
-        const nextModels = config.models.map((model) => model.trim()).filter(Boolean)
-        const nextSelected = nextModels.includes(nextDefault)
-          ? nextDefault
-          : nextModels[0] || nextDefault
-        setDefaultModel(nextDefault)
-        setModels(nextModels)
-        onValueChange(nextSelected)
-      })
-      .catch(() => {
-        if (!active) return
-        setDefaultModel("")
-        setModels([])
-        onValueChange("")
-      })
-      .finally(() => {
-        if (active) {
-          setIsLoading(false)
-          onLoadingChange?.(false)
-        }
-      })
-    return () => {
-      active = false
-    }
-  }, [onValueChange, onLoadingChange])
 
   useEffect(() => {
     if (!isOpen) return
@@ -73,11 +38,19 @@ export function ModelSelector({
   const filteredModels = useMemo(() => {
     const normalized = query.trim().toLowerCase()
     if (!normalized) return models
-    return models.filter((model) => model.toLowerCase().includes(normalized))
+    return models.filter(
+      (model) =>
+        model.id.toLowerCase().includes(normalized) ||
+        model.label.toLowerCase().includes(normalized),
+    )
   }, [models, query])
 
   const canSelect = models.length > 0
-  const label = isLoading ? "正在加载模型..." : value.trim() || defaultModel || "未连接到模型"
+  const selectedLabel = models.find((model) => model.id === value)?.label
+  const defaultLabel = models.find((model) => model.id === defaultModel)?.label
+  const label = isLoading
+    ? "正在加载模型..."
+    : selectedLabel || defaultLabel || value.trim() || defaultModel || "未连接到模型"
   const dropdownPosition =
     placement === "top" ? "bottom-[calc(100%+8px)]" : "top-[calc(100%+8px)]"
 
@@ -136,21 +109,21 @@ export function ModelSelector({
             ) : (
               filteredModels.map((model) => (
                 <button
-                  key={model}
+                  key={model.id}
                   type="button"
                   onClick={() => {
-                    onValueChange(model)
+                    onValueChange(model.id)
                     setIsOpen(false)
                     setQuery("")
                   }}
                   className={`block w-full truncate rounded-lg px-3 py-2 text-left text-xs transition-colors ${
-                    model === value
+                    model.id === value
                       ? "bg-[hsl(var(--accent))] text-[hsl(var(--foreground))]"
                       : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
                   }`}
-                  title={model}
+                  title={model.id === model.label ? model.id : `${model.label} (${model.id})`}
                 >
-                  {model}
+                  {model.label}
                 </button>
               ))
             )}

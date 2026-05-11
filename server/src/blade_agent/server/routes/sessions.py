@@ -28,6 +28,7 @@ from blade_agent.server.deps import (
     get_current_user_id_with_query_token,
     get_engine,
 )
+from blade_agent.server.model_options import validate_allowed_model
 from blade_agent.server.routes._session_file_helpers import (
     _build_copy_path,
     _deduplicate_filename,
@@ -113,6 +114,7 @@ def _session_to_dict(session: SessionInfo, viewer_user_id: str | None = None) ->
         "user_id": session.user_id if is_owner else None,
         "solution_id": getattr(session, "solution_id", None),
         "template_id": session.template_id,
+        "model": getattr(session, "model", None),
         "shared": session.shared,
         # v2：列表视图里轻量字段就够了，snapshot 只在 session detail 里附加
         "primary_skill_id": getattr(session, "primary_skill_id", None),
@@ -473,6 +475,11 @@ def create_session(body: CreateSessionRequest, user_id: str = Depends(get_curren
             raise HTTPException(500, "License无效  " + result.get("message", ""))
 
     engine = get_engine()
+    try:
+        validate_allowed_model(body.model)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
     try:
         solution_id = body.solution_id
         template_id = body.template_id

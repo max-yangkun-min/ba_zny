@@ -521,6 +521,7 @@ class AgentSocket {
       (data: {
         session_id?: string
         intent?: string
+        model?: string | null
         bound_skill_id?: string | null
         replay_state?: Record<string, unknown> | null
       }) => {
@@ -528,10 +529,12 @@ class AgentSocket {
         if (!sessionId) return
         const patch: {
           intent?: string
+          model?: string | null
           bound_skill_id?: string | null
           replay_state?: Record<string, unknown> | null
         } = {}
         if (typeof data.intent === "string") patch.intent = data.intent
+        if ("model" in data) patch.model = data.model
         if ("bound_skill_id" in data) patch.bound_skill_id = data.bound_skill_id
         if ("replay_state" in data) patch.replay_state = data.replay_state
         if (Object.keys(patch).length > 0) {

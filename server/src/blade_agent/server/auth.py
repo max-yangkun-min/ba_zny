@@ -98,7 +98,40 @@ class UserDB:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_oauth_accounts_union_id ON oauth_accounts(union_id)"
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS user_preferences (
+                user_id TEXT NOT NULL,
+                key TEXT NOT NULL,
+                value TEXT NOT NULL,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (user_id, key)
+            )
+            """
+        )
         conn.commit()
+
+    def get_preference(self, user_id: str, key: str) -> str | None:
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT value FROM user_preferences WHERE user_id = ? AND key = ?",
+                (user_id, key),
+            ).fetchone()
+            return None if row is None else str(row[0])
+
+    def set_preference(self, user_id: str, key: str, value: str) -> None:
+        with self._connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO user_preferences (user_id, key, value, updated_at)
+                VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(user_id, key) DO UPDATE SET
+                    value = excluded.value,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (user_id, key, value),
+            )
+            conn.commit()
 
     def get_by_id(self, user_id: str) -> User | None:
         with self._connection() as conn:

@@ -40,6 +40,10 @@ class _FakeEngine:
         assert session_id == "session01"
         return self._mode
 
+    def update_session_model(self, session_id: str, model: str) -> None:
+        assert session_id == "session01"
+        self._session.model = model
+
     def display_name_for_tool(self, runtime_name: str) -> str:
         return runtime_name
 
@@ -600,6 +604,52 @@ async def test_chat_send_rejects_shared_viewer(
 
     assert emitted == [("system:error", {"message": "Access denied for session"})]
     assert background_sessions == {}
+
+
+@pytest.mark.asyncio
+async def test_chat_send_rejects_model_outside_allowlist(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+
+    engine = _FakeEngine()
+    background_sessions: dict[str, object] = {}
+    emitted: list[tuple[str, dict[str, object]]] = []
+
+    monkeypatch.setenv("BLADE_ALLOWED_MODELS", "deepseek,kimi")
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        socketio_handlers,
+        "get_background_sessions",
+        lambda: background_sessions,
+    )
+
+    async def fake_get_session(sid: str) -> dict[str, str]:
+        assert sid == "sid-1"
+        return {"user_id": "user-1"}
+
+    async def fake_emit(
+        event: str,
+        data: dict[str, object],
+        to: str | None = None,
+        room: str | None = None,
+    ) -> None:
+        del room
+        emitted.append((event, data))
+        assert to == "sid-1"
+
+    sio.get_session = fake_get_session  # type: ignore[method-assign]
+    sio.emit = fake_emit  # type: ignore[method-assign]
+
+    await sio.handlers["/"]["chat:send"](
+        "sid-1",
+        {"session_id": "session01", "message": "hello", "model": "claude-opus"},
+    )
+
+    assert emitted == [("system:error", {"message": "Selected model is not allowed"})]
+    assert background_sessions == {}
+    assert engine.chat_calls == []
 
 
 @pytest.mark.asyncio

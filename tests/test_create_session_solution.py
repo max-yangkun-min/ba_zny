@@ -75,6 +75,18 @@ def test_create_session_passes_model(monkeypatch) -> None:
     assert engine.calls[0]["model"] == "qwen3"
 
 
+def test_create_session_rejects_model_outside_allowlist(monkeypatch) -> None:
+    engine = _FakeEngine()
+    monkeypatch.setenv("BLADE_ALLOWED_MODELS", "deepseek,kimi")
+
+    with _client(engine, monkeypatch) as client:
+        response = client.post("/api/sessions", json={"intent": "demo", "model": "claude-opus"})
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Selected model is not allowed"}
+    assert engine.calls == []
+
+
 def test_create_session_accepts_template_path_without_solution(monkeypatch) -> None:
     engine = _FakeEngine()
 

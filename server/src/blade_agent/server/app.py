@@ -41,6 +41,7 @@ from .routes import (
     skills,
     solutions,
     swagger,
+    user_preferences,
     vide_coding,
 )
 from .socketio_handlers import register_handlers
@@ -299,6 +300,7 @@ def create_app(
     app.include_router(gis.router)
     app.include_router(skill_data.router)
     app.include_router(sessions.router)
+    app.include_router(user_preferences.router)
     app.include_router(solutions.router)
     if share.is_public_sharing_enabled():
         app.include_router(share.router)

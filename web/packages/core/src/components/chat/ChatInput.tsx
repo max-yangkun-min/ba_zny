@@ -27,12 +27,13 @@ import {
   Rocket,
   Scissors,
   Send,
+  Sparkles,
   Share2,
   Square,
   X,
 } from "lucide-react"
 import { useQueryClient } from "@tanstack/react-query"
-import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react"
+import { useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from "react"
 import { createRoot } from "react-dom/client"
 import { toast } from "sonner"
 import { useTiptapVoiceInput } from "../../asr/use-tiptap-voice-input"
@@ -40,6 +41,7 @@ import type { VoiceInputError } from "../../asr/voice-input-support"
 import { VoiceWaveform } from "../../asr/VoiceWaveform"
 import { ModelSelector } from "../model/ModelSelector"
 import { useRuntimeFeaturesStore } from "../../stores/runtime-features-store"
+import { useModelPreferencesStore } from "../../stores/model-preferences-store"
 import { getAuthedUrl } from "../../api/client"
 import { getSessionTurns, listSessions, uploadFiles, writeFile } from "../../api/sessions"
 import { listSessionSkills, searchSkills } from "../../api/skills"
@@ -937,6 +939,9 @@ export function ChatInput({
   const [isEditorFocused, setIsEditorFocused] = useState(false)
   const [oversizedFiles, setOversizedFiles] = useState<OversizedFileInfo[]>([])
   const [selectedModel, setSelectedModel] = useState("")
+  const defaultModel = useModelPreferencesStore((state) => state.defaultModel)
+  const initializeModels = useModelPreferencesStore((state) => state.initialize)
+  const setPreferredModel = useModelPreferencesStore((state) => state.setPreferredModel)
   const queryClient = useQueryClient()
   const actionMenuRef = useRef<HTMLDetailsElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -944,9 +949,15 @@ export function ChatInput({
   const editorRef = useRef<TiptapEditor | null>(null)
   const localImageUrlsRef = useRef(new Map<string, string>())
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
+  const sessions = useSessionStore((state) => state.sessions)
+  const activeSessionModel = useMemo(
+    () => sessions.find((session) => session.id === activeSessionId)?.model ?? null,
+    [activeSessionId, sessions],
+  )
   const rewindDraft = useSessionStore((state) =>
     activeSessionId ? state.rewindDrafts[activeSessionId] : undefined,
   )
+  const patchSession = useSessionStore((state) => state.patchSession)
   const setRewindDraft = useSessionStore((state) => state.setRewindDraft)
   const pendingContexts = useUiBridgeStore((state) =>
     activeSessionId ? state.pendingContexts[activeSessionId] : undefined,
@@ -954,6 +965,13 @@ export function ChatInput({
   const draftAppends = useUiBridgeStore((state) =>
     activeSessionId ? state.draftAppends[activeSessionId] : undefined,
   )
+  useEffect(() => {
+    void initializeModels()
+  }, [initializeModels])
+
+  useEffect(() => {
+    setSelectedModel(activeSessionModel || defaultModel)
+  }, [activeSessionModel, defaultModel])
   const sendRequests = useUiBridgeStore((state) =>
     activeSessionId ? state.sendRequests[activeSessionId] : undefined,
   )
@@ -1863,6 +1881,22 @@ export function ChatInput({
                         </button>
                       </>
                     ) : null}
+                    <div className="flex items-center gap-2 px-3 py-2">
+                      <Sparkles size={13} />
+                      <span className="shrink-0">模型</span>
+                      <ModelSelector
+                        value={selectedModel}
+                        onValueChange={(model) => {
+                          setSelectedModel(model)
+                          if (activeSessionId) {
+                            patchSession(activeSessionId, { model })
+                          }
+                          void setPreferredModel(model)
+                        }}
+                        compact
+                        placement="top"
+                      />
+                    </div>
                   </div>
                 </details>
                 <button
@@ -1910,12 +1944,6 @@ export function ChatInput({
                     </div>
                   </div>
                 </div>
-                <ModelSelector
-                  value={selectedModel}
-                  onValueChange={setSelectedModel}
-                  compact
-                  placement="top"
-                />
                 <button
                   type="button"
                   onClick={asrEnabled ? voice.toggle : handleMicDisabledClick}

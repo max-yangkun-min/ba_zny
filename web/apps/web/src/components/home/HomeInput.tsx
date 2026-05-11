@@ -18,6 +18,7 @@ import {
   type SkillCompletionMenuRef,
   type SkillSuggestionItem,
   useInputHistory,
+  useModelPreferencesStore,
   type QuickScenario,
 } from "@agent/core"
 import Placeholder from "@tiptap/extension-placeholder"
@@ -38,9 +39,10 @@ import {
   MicOff,
   Paperclip,
   Plus,
+  Sparkles,
   X,
 } from "lucide-react"
-import { useEffect, useEffectEvent, useRef, useState } from "react"
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { toast } from "sonner"
 
@@ -204,8 +206,12 @@ export function HomeInput({
   const [oversizedFiles, setOversizedFiles] = useState<OversizedFileInfo[]>([])
   const [isPlanningMode, setIsPlanningMode] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
-  const [selectedModel, setSelectedModel] = useState("")
-  const [isModelLoading, setIsModelLoading] = useState(true)
+  const preferredModel = useModelPreferencesStore((state) => state.preferredModel)
+  const availableModels = useModelPreferencesStore((state) => state.availableModels)
+  const defaultModel = useModelPreferencesStore((state) => state.defaultModel)
+  const isModelLoading = useModelPreferencesStore((state) => state.loading)
+  const initializeModels = useModelPreferencesStore((state) => state.initialize)
+  const setPreferredModel = useModelPreferencesStore((state) => state.setPreferredModel)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
   const actionMenuRef = useRef<HTMLDetailsElement>(null)
@@ -214,6 +220,16 @@ export function HomeInput({
   const draft = value ?? uncontrolledValue
   const [editorText, setEditorText] = useState(draft)
   const inputHistory = useInputHistory("home")
+  const selectedModel = useMemo(() => {
+    if (preferredModel && availableModels.some((model) => model.id === preferredModel)) {
+      return preferredModel
+    }
+    return defaultModel
+  }, [availableModels, defaultModel, preferredModel])
+
+  useEffect(() => {
+    void initializeModels()
+  }, [initializeModels])
 
   const syncValue = (nextValue: string) => {
     setEditorText(nextValue)
@@ -650,6 +666,19 @@ export function HomeInput({
                   <Lightbulb size={14} className="text-[#F97316]" aria-hidden="true" />
                   {isPlanningMode ? "关闭规划模式" : "开启规划模式"}
                 </button>
+                <div className="flex items-center gap-2 px-3 py-2">
+                  <Sparkles size={14} aria-hidden="true" />
+                  <span className="shrink-0">模型</span>
+                  <ModelSelector
+                    value={selectedModel}
+                    onValueChange={(model) => {
+                      void setPreferredModel(model)
+                    }}
+                    disabled={isSubmitting}
+                    compact
+                    placement="top"
+                  />
+                </div>
               </div>
             </details>
 
@@ -696,15 +725,6 @@ export function HomeInput({
                 <br />@ 引用文件
               </span>
             </button>
-            <ModelSelector
-              value={selectedModel}
-              onValueChange={setSelectedModel}
-              onLoadingChange={setIsModelLoading}
-              disabled={isSubmitting}
-              compact
-              placement="top"
-            />
-
             <button
               type="button"
               onClick={asrEnabled ? voice.toggle : handleMicDisabledClick}

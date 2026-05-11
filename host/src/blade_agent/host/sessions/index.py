@@ -50,6 +50,7 @@ class SessionInfo:
     user_id: str | None = None
     solution_id: str | None = None
     template_id: str | None = None
+    model: str | None = None
     shared: bool = False
     legacy: bool = False
     # v2：ship-attack 页面骨架来源。创建 session 时显式写入后不再变更；
@@ -79,7 +80,7 @@ class SessionIndex:
 
     _SELECT_COLUMNS = (
         "id, intent, status, created_at, updated_at, plan_summary, user_id, "
-        "solution_id, template_id, shared, primary_skill_id, bound_skill_id, "
+        "solution_id, template_id, model, shared, primary_skill_id, bound_skill_id, "
         "replay_state, is_pinned, pinned_at"
     )
 
@@ -130,6 +131,7 @@ class SessionIndex:
         self._ensure_column("user_id", "TEXT")
         self._migrate_add_solution_id()
         self._ensure_column("template_id", "TEXT")
+        self._ensure_column("model", "TEXT")
         self._ensure_column("entry_type", "TEXT")
         self._ensure_column("shared", "INTEGER NOT NULL DEFAULT 0")
         self._ensure_column("primary_skill_id", "TEXT")
@@ -209,6 +211,7 @@ class SessionIndex:
         user_id: str | None = None,
         solution_id: str | None = None,
         template_id: str | None = None,
+        model: str | None = None,
         primary_skill_id: str | None = None,
     ) -> SessionInfo:
         now = _now()
@@ -228,8 +231,8 @@ class SessionIndex:
             self._conn.execute(
                 "INSERT INTO sessions "
                 "(id, intent, status, created_at, updated_at, user_id, "
-                "solution_id, template_id, entry_type, primary_skill_id) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "solution_id, template_id, model, entry_type, primary_skill_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     session_id,
                     intent,
@@ -239,6 +242,7 @@ class SessionIndex:
                     user_id,
                     solution_id,
                     template_id,
+                    model,
                     legacy_entry_type,
                     primary_skill_id,
                 ),
@@ -253,6 +257,7 @@ class SessionIndex:
             user_id=user_id,
             solution_id=solution_id,
             template_id=template_id,
+            model=model,
             primary_skill_id=primary_skill_id,
         )
 
@@ -307,6 +312,14 @@ class SessionIndex:
             self._conn.execute(
                 "UPDATE sessions SET intent=?, updated_at=? WHERE id=?",
                 (intent, _now().isoformat(), session_id),
+            )
+            self._conn.commit()
+
+    def update_model(self, session_id: str, model: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE sessions SET model=?, updated_at=? WHERE id=?",
+                (model, _now().isoformat(), session_id),
             )
             self._conn.commit()
 
@@ -595,6 +608,7 @@ class SessionIndex:
             uid,
             solution_id,
             template_id,
+            model,
             shared,
             primary_skill_id,
             bound_skill_id,
@@ -637,6 +651,7 @@ class SessionIndex:
             user_id=None if uid is None else str(uid),
             solution_id=clean_solution_id,
             template_id=clean_template_id,
+            model=None if model is None else str(model),
             shared=bool(shared) if shared is not None else False,
             legacy=self._legacy_checker(session_id) if self._legacy_checker is not None else False,
             primary_skill_id=None if primary_skill_id is None else str(primary_skill_id),

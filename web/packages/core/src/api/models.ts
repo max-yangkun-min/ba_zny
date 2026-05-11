@@ -1,10 +1,20 @@
+import { type } from "arktype"
 import { apiFetch } from "./client"
 
-export interface ModelsConfig {
-  default: string
-  models: string[]
-}
+export const ModelOption = type({
+  id: "string",
+  label: "string",
+})
+export type ModelOption = typeof ModelOption.infer
+
+export const ModelsConfig = type({
+  default: "string",
+  models: ModelOption.array(),
+})
+
+export type ModelsConfig = typeof ModelsConfig.infer
 
 export async function getModelsConfig(init?: RequestInit): Promise<ModelsConfig> {
-  return apiFetch("/api/config/models", init)
+  const data = await apiFetch<unknown>("/api/config/models", init)
+  return ModelsConfig.assert(data)
 }

@@ -137,6 +137,7 @@ class SessionManager:
             user_id=user_id,
             solution_id=solution_id,
             template_id=template_id,
+            model=model or self._default_model or None,
             primary_skill_id=primary_skill_id,
         )
         history = self.history_store(session_id)
@@ -208,7 +209,11 @@ class SessionManager:
 
     def get_session_config(self, session_id: str) -> SessionConfig:
         header = self.history_store(session_id).session_header() or {}
-        model = header.get("model")
+        # Index model (user's latest selection) takes precedence over header
+        index_info = self._index.get(session_id)
+        index_model = getattr(index_info, "model", None) if index_info else None
+        header_model = header.get("model")
+        model = index_model or header_model
         enable_thinking = header.get("enable_thinking")
         return SessionConfig(
             model=(
@@ -238,6 +243,9 @@ class SessionManager:
 
     def update_intent(self, session_id: str, intent: str) -> None:
         self._index.update_intent(session_id, intent)
+
+    def update_model(self, session_id: str, model: str) -> None:
+        self._index.update_model(session_id, model)
 
     def delete_session(self, session_id: str) -> bool:
         deleted = self._index.delete(session_id)
