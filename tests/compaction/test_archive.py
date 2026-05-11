@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 
 from blade_agent.host.sessions.compaction.archive import Archiver
+from blade_agent.host.sessions.compaction.compactor import _has_large_regular_tool_result
 
 LARGE_RESULT = 12_000
 
@@ -136,6 +137,29 @@ def test_archiver_inline_archives_large_read_results(monkeypatch, tmp_path: Path
     assert "不要读取归档路径" in result.rewritten_messages[1]["content"]
     archiver.commit(result.txn)
     assert (tmp_path / ".agent" / "artifacts" / "cmp-read" / "read-1.json").exists()
+
+
+@pytest.mark.parametrize("agent_tool_name", ["Agent", "fork:Agent"])
+def test_agent_tool_result_is_never_inline_archived(
+    tmp_path: Path, agent_tool_name: str
+) -> None:
+    messages = [
+        {
+            "role": "assistant",
+            "tool_calls": [
+                {
+                    "id": "agent-1",
+                    "type": "function",
+                    "function": {"name": agent_tool_name, "arguments": "{}"},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "agent-1", "content": "x" * LARGE_RESULT},
+    ]
+
+    assert _has_large_regular_tool_result(messages) is False
+    result = Archiver(tmp_path).inline_archive_messages(messages, "test-id")
+    assert result.archived_files == []
 
 
 def test_archiver_plan_avoids_filename_collisions_with_same_tool_name(

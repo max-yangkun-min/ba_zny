@@ -224,6 +224,13 @@ def _archive_payload(
     """
     if message.get("role") != "tool":
         return None
+    tool_call_id = message.get("tool_call_id")
+    if (
+        isinstance(tool_call_id, str)
+        and tool_name_by_call_id is not None
+        and tool_name_by_call_id.get(tool_call_id) in {"Agent", "fork:Agent"}
+    ):
+        return None
     if not include_all_large_tools and not _is_skill_tool_message(message, tool_name_by_call_id):
         return None
     payload = json.dumps(message.get("content"), ensure_ascii=False)

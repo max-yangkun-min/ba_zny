@@ -490,7 +490,7 @@ def _has_large_regular_tool_result(messages: list[dict[str, Any]]) -> bool:
             continue
         call_id = message.get("tool_call_id")
         tool_name = tool_name_by_call_id.get(call_id) if isinstance(call_id, str) else None
-        if tool_name == "RunSkillTool":
+        if tool_name in {"Agent", "fork:Agent", "RunSkillTool"}:
             continue
         payload = json.dumps(message.get("content"), ensure_ascii=False)
         if len(payload.encode("utf-8")) > ARCHIVE_THRESHOLD_BYTES:
