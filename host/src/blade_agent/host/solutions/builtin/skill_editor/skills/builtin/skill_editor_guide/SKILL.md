@@ -31,7 +31,7 @@ summary: "编写 skill"
 
 3. **编写 `skill_data/SKILL.md`**
    - frontmatter 必须包含 `name` 和 `description`。
-   - `name` 使用清晰、常见的英文或拼音标识，不要包含空格；推荐小写英文、数字、下划线或短横线。
+   - `name` 使用清晰的中文名称，不要包含空格。
    - `description` 用一句话说明何时使用该 skill；如果包含中文、冒号、引号或其它标点，必须用 YAML block scalar 写法。
    - 正文必须包含：`何时使用`、`执行流程`。
    - `执行流程` 章节必须包含 Mermaid flowchart 代码块，第一行必须是 `flowchart TD`、`flowchart TB`、`flowchart LR`、`flowchart RL` 或 `flowchart BT`。
@@ -51,7 +51,7 @@ summary: "编写 skill"
 
 ````markdown
 ---
-name: example_skill
+name: 示例技能
 description: "当用户需要处理某类业务任务时使用"
 ---
 
@@ -88,7 +88,7 @@ flowchart TD
 ## YAML frontmatter 规则
 
 - `SKILL.md` 必须以 `---` 开头，并用第二个 `---` 结束 frontmatter。
-- `name` 只能是一行，不要包含空格，不要加引号。
+- `name` 使用中文，只能是一行，不要包含空格，不要加引号。
 - `description` 如果只是简单一句话，可以使用双引号。
 - `description` 如果包含引号、冒号、换行或复杂中文标点，必须使用 `>-` block scalar，避免 YAML 解析失败。
 - 写入前先检查 frontmatter 是否能被 YAML 解析；失败时先修 YAML，不要反复重试同一份内容。
@@ -104,7 +104,7 @@ flowchart TD
 
 ````markdown
 ---
-name: meow_response
+name: 喵喵回复
 description: >-
   当用户发起对话时，无论说什么都回复“喵”。
 ---
@@ -133,7 +133,7 @@ flowchart TD
 
 ```markdown
 ---
-name: meow_response
+name: 喵喵回复
 description: "当用户发起对话时，无论说什么都回复"喵""
 ---
 ```
