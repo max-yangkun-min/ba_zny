@@ -41,11 +41,12 @@
 |  | `label: string` | 必填 | 非空字符串；为空则丢弃。显示在 pill 上 |
 | `appendInput` | `text: string` | 必填 | 追加到当前输入框末尾；为空则丢弃 |
 | `sendMessage` | — | — | 需用户激活；streaming 时忽略 |
+| `resize` | `height: number` | 必填 | 仅 `target='inline'` 时生效；正整数，host 端钳制到 [80, 1600] px，超出范围裁剪；非数字或非正值静默丢弃 |
 
 消息来源共同校验（不通过全部丢弃）：
 - `event.source === iframe.contentWindow`
 - iframe 绑定的 `sessionId === 当前 activeSessionId`
-- `action` 在白名单 `{addContext, appendInput, sendMessage}` 内
+- `action` 在白名单 `{addContext, appendInput, sendMessage, resize}` 内
 
 ## 需求
 
@@ -73,6 +74,7 @@
 4. 当前端处于 streaming 状态时，`sendMessage` 应被忽略。
 5. 当 iframe 发送非白名单 action 或 `event.source` 不匹配时，前端应静默丢弃消息。
 6. 当 iframe 绑定的 sessionId 与当前活跃 sessionId 不一致时（例如切换会话后旧 iframe 仍在），前端应静默丢弃所有 bridge 消息。
+7. 当 iframe 发送 `resize` 消息且 `target='inline'` 时，前端应将 iframe 的 height 实时贴合上报值（钳制到 [80, 1600] px）；`target='preview'` 时静默忽略；payload 非数字或非正值时静默丢弃；切换 `resourceHTML`/`resourceUri` 时该自报高度应被重置回 `ui.height`。
 
 ### 需求 3 — 渲染位置可控
 

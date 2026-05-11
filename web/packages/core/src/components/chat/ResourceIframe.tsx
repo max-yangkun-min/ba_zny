@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef } from "react"
+import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { registerBridgeIframe, tapBridgeEvent } from "../../devtools/bridge-devtools/tap"
 import { resourceBridgeDispatch } from "../../lib/resource-bridge"
 import type { UiMeta } from "../../lib/ui-meta"
@@ -17,6 +17,10 @@ function isResourceBridgeMessage(
   )
 }
 
+// inline target 的 height 上下限，避免恶意/失误内容把 iframe 撑爆或缩没
+const INLINE_HEIGHT_MIN = 80
+const INLINE_HEIGHT_MAX = 1600
+
 export function ResourceIframe({ ui, sessionId }: { ui: UiMeta; sessionId: string }) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
   const iframeKeyRef = useRef<string>(
@@ -26,6 +30,14 @@ export function ResourceIframe({ ui, sessionId }: { ui: UiMeta; sessionId: strin
   const isStreaming = useChatStore((state) => state.isStreaming[sessionId] ?? false)
   const theme = useUiStore((state) => state.theme)
   const iframeLabel = ui.title ?? ui.resourceUri ?? "工具界面"
+  // 由 iframe 内容自报的高度（resize 消息）。null 表示沿用工具声明的 ui.height。
+  const [autoHeight, setAutoHeight] = useState<number | null>(null)
+
+  // 工具更换 / 切换会话时重置自报高度（依赖列举的内容变化即触发重置）
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 此处依赖只用于触发重置，body 内无需引用
+  useEffect(() => {
+    setAutoHeight(null)
+  }, [ui.resourceHTML, ui.resourceUri])
 
   const effectiveTheme =
     theme === "system"
@@ -53,6 +65,23 @@ export function ResourceIframe({ ui, sessionId }: { ui: UiMeta; sessionId: strin
       iframeKey: iframeKeyRef.current,
       iframeLabel,
     })
+
+    // inline target 下，iframe 内容可通过 resize 消息上报真实高度，由 host 实时贴合
+    if (event.data.action === "resize" && ui.target !== "preview") {
+      const payload = event.data.payload
+      const rawHeight =
+        payload && typeof payload === "object"
+          ? (payload as { height?: unknown }).height
+          : undefined
+      if (typeof rawHeight === "number" && Number.isFinite(rawHeight) && rawHeight > 0) {
+        const clamped = Math.min(
+          Math.max(Math.ceil(rawHeight), INLINE_HEIGHT_MIN),
+          INLINE_HEIGHT_MAX,
+        )
+        setAutoHeight((prev) => (prev === clamped ? prev : clamped))
+      }
+      return
+    }
 
     resourceBridgeDispatch({
       sessionId,
@@ -114,6 +143,7 @@ export function ResourceIframe({ ui, sessionId }: { ui: UiMeta; sessionId: strin
     return null
   }
 
+  const inlineHeight = autoHeight ?? ui.height
   return (
     <iframe
       ref={iframeRef}
@@ -123,7 +153,7 @@ export function ResourceIframe({ ui, sessionId }: { ui: UiMeta; sessionId: strin
       sandbox="allow-scripts"
       loading="lazy"
       className="w-full rounded-xl border border-[hsl(var(--border))] bg-white"
-      style={{ height: ui.target === "preview" ? "100%" : ui.height }}
+      style={{ height: ui.target === "preview" ? "100%" : inlineHeight }}
       onLoad={() => {
         postTheme(effectiveTheme)
       }}
