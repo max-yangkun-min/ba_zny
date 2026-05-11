@@ -205,6 +205,7 @@ export function HomeInput({
   const [isPlanningMode, setIsPlanningMode] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [selectedModel, setSelectedModel] = useState("")
+  const [isModelLoading, setIsModelLoading] = useState(true)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
   const actionMenuRef = useRef<HTMLDetailsElement>(null)
@@ -494,7 +495,7 @@ export function HomeInput({
     toast.info("语音输入功能未开启，请在后端 .env 配置 ASR_API_KEY")
 
   const handleSend = async () => {
-    if (isSubmitting) {
+    if (isSubmitting || isModelLoading) {
       return
     }
 
@@ -698,6 +699,7 @@ export function HomeInput({
             <ModelSelector
               value={selectedModel}
               onValueChange={setSelectedModel}
+              onLoadingChange={setIsModelLoading}
               disabled={isSubmitting}
               compact
               placement="top"
@@ -731,7 +733,10 @@ export function HomeInput({
               type="button"
               onClick={() => void handleSend()}
               disabled={
-                (!editorText.trim() && attachments.length === 0) || isSubmitting || isRecording
+                (!editorText.trim() && attachments.length === 0) ||
+                isSubmitting ||
+                isModelLoading ||
+                isRecording
               }
               className="flex h-[34px] w-[34px] items-center justify-center rounded-full bg-[#A855F7] text-[hsl(var(--background))] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
             >

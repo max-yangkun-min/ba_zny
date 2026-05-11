@@ -5,6 +5,7 @@ import { getModelsConfig } from "../../api/models"
 type ModelSelectorProps = {
   value: string
   onValueChange: (model: string) => void
+  onLoadingChange?: (loading: boolean) => void
   disabled?: boolean
   compact?: boolean
   placement?: "top" | "bottom"
@@ -13,6 +14,7 @@ type ModelSelectorProps = {
 export function ModelSelector({
   value,
   onValueChange,
+  onLoadingChange,
   disabled = false,
   compact = false,
   placement = "bottom",
@@ -27,6 +29,7 @@ export function ModelSelector({
   useEffect(() => {
     let active = true
     setIsLoading(true)
+    onLoadingChange?.(true)
     void getModelsConfig()
       .then((config) => {
         if (!active) return
@@ -48,12 +51,13 @@ export function ModelSelector({
       .finally(() => {
         if (active) {
           setIsLoading(false)
+          onLoadingChange?.(false)
         }
       })
     return () => {
       active = false
     }
-  }, [onValueChange])
+  }, [onValueChange, onLoadingChange])
 
   useEffect(() => {
     if (!isOpen) return
