@@ -83,6 +83,7 @@ def test_me_accepts_cookie_fallback(client, auth_harness) -> None:
     assert response.json() == {
         "id": "casdoor-user-1",
         "username": "casdoor-user",
+        "display_name": "casdoor-user",
         "avatar_url": "https://example.com/casdoor.png",
         "token": token,
         "auth_type": "casdoor",
@@ -241,5 +242,4 @@ def test_build_registry_auth_headers_uses_casdoor_token() -> None:
     assert _build_registry_auth_headers(auth_user) == {
         "Authorization": "Bearer casdoor-access-token"
     }
-
 

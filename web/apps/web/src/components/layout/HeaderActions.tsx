@@ -7,14 +7,14 @@ import { useEffect, useRef, useState } from "react"
 interface HeaderActionsProps {
   className?: string
   avatarUrl?: string | null
-  username?: string | null
+  displayName?: string | null
   onLogout: () => void
 }
 
 export function HeaderActions({
   className,
   avatarUrl,
-  username,
+  displayName,
   onLogout,
 }: HeaderActionsProps) {
   const backendUrl = useConfigStore((state) => state.backendUrl)
@@ -30,8 +30,8 @@ export function HeaderActions({
   const [browserUrlDraft, setBrowserUrlDraft] = useState("")
   const [isSavingConfig, setIsSavingConfig] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
-  const displayName = username || "未登录"
-  const initial = displayName.trim().charAt(0).toUpperCase() || "U"
+  const userDisplayName = displayName?.trim() || "未登录"
+  const initial = userDisplayName.charAt(0).toUpperCase() || "U"
 
   useEffect(() => {
     if (!settingsOpen) return
@@ -86,7 +86,7 @@ export function HeaderActions({
           {avatarUrl ? (
             <img
               src={avatarUrl}
-              alt={displayName}
+              alt={userDisplayName}
               className="h-6 w-6 rounded-full object-cover"
               referrerPolicy="no-referrer"
             />
@@ -95,7 +95,7 @@ export function HeaderActions({
               {initial}
             </span>
           )}
-          <span className="max-w-24 truncate font-mono">{displayName}</span>
+          <span className="max-w-24 truncate font-mono">{userDisplayName}</span>
           <ChevronDown size={13} className="text-[hsl(var(--muted-foreground))]" />
         </button>
 

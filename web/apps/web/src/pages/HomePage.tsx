@@ -155,7 +155,7 @@ export function HomePage() {
         <div className="absolute right-6 top-6 z-10 flex max-w-[calc(100%-3rem)] items-center gap-3">
           <HeaderActions
             avatarUrl={user?.avatar_url}
-            username={user?.username}
+            displayName={user?.display_name || user?.username}
             onLogout={logout}
           />
         </div>

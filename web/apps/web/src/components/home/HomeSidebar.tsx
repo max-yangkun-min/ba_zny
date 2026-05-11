@@ -80,8 +80,8 @@ export function HomeSidebar() {
     void fetchNextPage()
   }, [fetchNextPage, hasNextPage, inView, isFetchingNextPage])
 
-  const username = user?.username?.trim() || "未登录"
-  const userInitial = username.charAt(0).toUpperCase() || "?"
+  const displayName = user?.display_name?.trim() || user?.username?.trim() || "未登录"
+  const userInitial = displayName.charAt(0).toUpperCase() || "?"
   const allLoadedSessions = useMemo(() => data?.pages.flatMap((page) => page.items) ?? [], [data?.pages])
   const sessions = useMemo(
     () => allLoadedSessions.filter(shouldShowSessionInHistory),
@@ -317,7 +317,7 @@ export function HomeSidebar() {
           {user?.avatar_url ? (
             <img
               src={user.avatar_url}
-              alt={username}
+              alt={displayName}
               className="h-8 w-8 shrink-0 rounded-full object-cover"
               referrerPolicy="no-referrer"
             />
@@ -327,7 +327,7 @@ export function HomeSidebar() {
             </div>
           )}
           <div className="min-w-0 flex-1 truncate text-[13px] font-medium text-[hsl(var(--foreground))]">
-            {username}
+            {displayName}
           </div>
           <button
             type="button"

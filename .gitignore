@@ -50,3 +50,4 @@ htmlcov/
 
 # === Tokenizer 本地缓存 ===
 host/src/blade_agent/host/tokenize/data/**/tokenizer.json
+.claude/scheduled_tasks.lock

@@ -619,7 +619,7 @@ export function GlobalHeader() {
           </div>
           <HeaderActions
             avatarUrl={user?.avatar_url}
-            username={user?.username}
+            displayName={user?.display_name || user?.username}
             onLogout={logout}
           />
         </div>

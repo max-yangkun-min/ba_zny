@@ -3,6 +3,7 @@ import { apiFetch } from "./client"
 export interface UserInfo {
   id: string
   username: string
+  display_name?: string | null
   avatar_url: string | null
   token: string
   auth_type: "casdoor"

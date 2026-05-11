@@ -7,6 +7,7 @@ import { useSessionStore } from "./session-store"
 interface User {
   id: string
   username: string
+  display_name?: string | null
   avatar_url: string | null
 }
 
@@ -97,6 +98,7 @@ function toUser(info: authApi.UserInfo): User {
   return {
     id: info.id,
     username: info.username,
+    display_name: info.display_name,
     avatar_url: info.avatar_url,
   }
 }
