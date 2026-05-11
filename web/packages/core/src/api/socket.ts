@@ -367,7 +367,6 @@ class AgentSocket {
       const sessionId = this._resolveSessionId(data)
       if (!sessionId) return
       useChatStore.getState().applyTurnPatch(sessionId, data)
-      invalidateContextStats(sessionId)
       if (data.data.workspace_changed) {
         notifyWorkspaceFilesChanged(sessionId)
       }
