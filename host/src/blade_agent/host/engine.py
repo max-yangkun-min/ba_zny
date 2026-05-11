@@ -420,6 +420,35 @@ class Engine(
             template_id_prefix=template_id_prefix,
         )
 
+    def set_session_pinned(
+        self,
+        session_id: str,
+        pinned: bool,
+    ) -> SessionInfo | None:
+        """置顶/取消置顶。仅更新 SessionIndex；不改 updated_at。"""
+        return self._session_manager.index.set_pinned(session_id, pinned)
+
+    def search_sessions(
+        self,
+        *,
+        q: str,
+        user_id: str | None = None,
+        template_id_prefix: str | None = None,
+        limit: int,
+        offset: int = 0,
+    ):
+        from .sessions._session_search import search_sessions as _search
+
+        return _search(
+            workspace=self._session_manager.workspace,
+            index=self._session_manager.index,
+            user_id=user_id,
+            template_id_prefix=template_id_prefix,
+            q=q,
+            limit=limit,
+            offset=offset,
+        )
+
     def delete_session(self, session_id: str) -> bool:
         """同步删除 session；已有事件循环时要求调用方改用 ``delete_session_async()``。"""
         try:

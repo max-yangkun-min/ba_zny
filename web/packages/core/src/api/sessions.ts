@@ -65,24 +65,32 @@ export interface PaginatedSessionsResult {
   total: number
   limit: number
   offset: number
+  /** 仅在带 `q` 搜索时可能出现：true 表示后端为控制开销跳过了部分历史扫描候选。 */
+  content_match_truncated?: boolean
 }
 
 interface ListSessionsPageParams {
   limit: number
   offset: number
   template_id_prefix?: string
+  q?: string
 }
 
 async function fetchSessionsPage({
   limit,
   offset,
   template_id_prefix,
+  q,
 }: ListSessionsPageParams): Promise<PaginatedSessionsResult> {
   const searchParams = new URLSearchParams()
   searchParams.set("limit", String(limit))
   searchParams.set("offset", String(offset))
   if (template_id_prefix) {
     searchParams.set("template_id_prefix", template_id_prefix)
+  }
+  const trimmedQuery = q?.trim()
+  if (trimmedQuery) {
+    searchParams.set("q", trimmedQuery)
   }
   return apiFetch(`/api/sessions?${searchParams.toString()}`)
 }
@@ -108,6 +116,7 @@ export async function listSessionsPaginated(params: {
   limit: number
   offset: number
   template_id_prefix?: string
+  q?: string
 }): Promise<PaginatedSessionsResult> {
   return fetchSessionsPage(params)
 }
@@ -165,6 +174,16 @@ export async function updateSession(
   return apiFetch(`/api/sessions/${sessionId}`, {
     method: "PATCH",
     body: JSON.stringify(payload),
+  })
+}
+
+export async function pinSession(
+  sessionId: string,
+  pinned: boolean,
+): Promise<SessionInfo> {
+  return apiFetch(`/api/sessions/${sessionId}/pin`, {
+    method: "PATCH",
+    body: JSON.stringify({ pinned }),
   })
 }
 

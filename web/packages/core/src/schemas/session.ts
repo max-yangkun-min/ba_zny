@@ -27,6 +27,16 @@ export interface ReplayState {
   autonomous_reason?: string | null
 }
 
+/**
+ * 列表搜索时单条会话的命中信息。
+ * - field='title'：关键词出现在 intent 里，snippet 为 null（标题本身就在 UI 上）
+ * - field='content'：关键词出现在历史消息里，snippet 含截窗预览与角色
+ */
+export interface SessionSearchMatch {
+  field: "title" | "content"
+  snippet: { role: string; text: string } | null
+}
+
 export const SessionInfo = type({
   id: "string",
   intent: "string",
@@ -44,8 +54,11 @@ export const SessionInfo = type({
   // 未绑定 / 非 ship-attack session 为 null。
   "bound_skill_id?": "string | null",
   "replay_state?": "unknown",
+  "is_pinned?": "boolean",
+  "pinned_at?": "string | null",
+  "match?": "unknown",
 })
-export type SessionInfo = Omit<typeof SessionInfo.infer, "template_id" | "solution"> & {
+export type SessionInfo = Omit<typeof SessionInfo.infer, "template_id" | "solution" | "match"> & {
   shared?: boolean
   viewer_role?: "owner" | "viewer"
   template_id?: TemplateId | null
@@ -54,6 +67,10 @@ export type SessionInfo = Omit<typeof SessionInfo.infer, "template_id" | "soluti
   primary_skill_id?: string | null
   bound_skill_id?: string | null
   replay_state?: ReplayState | null
+  is_pinned?: boolean
+  pinned_at?: string | null
+  /** 仅在带 q 搜索的列表响应中出现；普通列表里此字段缺省。 */
+  match?: SessionSearchMatch | null
 }
 
 /**

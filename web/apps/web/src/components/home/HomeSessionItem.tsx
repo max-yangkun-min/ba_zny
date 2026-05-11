@@ -1,0 +1,278 @@
+import { cn } from "@/lib/utils"
+import type { SessionInfo } from "@agent/core"
+import { Loader2, MessageCircle, Pencil, Pin, PinOff, Trash2 } from "lucide-react"
+import { useState, type MouseEvent as ReactMouseEvent } from "react"
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover"
+import {
+  formatRelativeTime,
+  getSessionLabel,
+  getSessionTimestamp,
+  getStatusMeta,
+} from "../session/session-utils"
+import { HighlightedText } from "./HighlightedText"
+
+const SIDEBAR_HISTORY_ITEM_TEXT_CLASS = "text-[13px]"
+const SIDEBAR_SECONDARY_TEXT_CLASS = "text-xs"
+
+function focusInputOnMount(element: HTMLInputElement | null) {
+  element?.focus()
+}
+
+export interface HomeSessionItemProps {
+  session: SessionInfo
+  isActive: boolean
+  isEditing: boolean
+  titleDraft: string
+  titleSaving: boolean
+  /** 当前搜索关键词；非空时驱动标题与片段的高亮渲染。 */
+  highlightQuery?: string
+  onNavigate: () => void
+  onBeginEdit: () => void
+  onCancelEdit: () => void
+  onDraftChange: (text: string) => void
+  onSaveTitle: () => Promise<void> | void
+  onTogglePin: () => Promise<void> | void
+  onConfirmDelete: () => Promise<void>
+}
+
+export function HomeSessionItem({
+  session,
+  isActive,
+  isEditing,
+  titleDraft,
+  titleSaving,
+  highlightQuery = "",
+  onNavigate,
+  onBeginEdit,
+  onCancelEdit,
+  onDraftChange,
+  onSaveTitle,
+  onTogglePin,
+  onConfirmDelete,
+}: HomeSessionItemProps) {
+  const [pinning, setPinning] = useState(false)
+  const [deleteOpen, setDeleteOpen] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
+
+  const label = getSessionLabel(session)
+  const statusMeta = getStatusMeta(session.status)
+  const relativeTime = formatRelativeTime(getSessionTimestamp(session))
+  const isPinned = Boolean(session.is_pinned)
+
+  async function handleTogglePin(event: ReactMouseEvent) {
+    event.stopPropagation()
+    if (pinning) return
+    setPinning(true)
+    try {
+      await onTogglePin()
+    } catch (error) {
+      // 不阻塞 UI；告知用户即可。
+      const message = error instanceof Error ? error.message : "操作失败"
+      window.alert(`${isPinned ? "取消置顶" : "置顶"}失败：${message}`)
+    } finally {
+      setPinning(false)
+    }
+  }
+
+  async function handleConfirmDelete(event: ReactMouseEvent) {
+    event.stopPropagation()
+    if (deleting) return
+    setDeleting(true)
+    setDeleteError(null)
+    try {
+      await onConfirmDelete()
+      setDeleteOpen(false)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "请稍后再试"
+      setDeleteError(`删除失败：${message}`)
+    } finally {
+      setDeleting(false)
+    }
+  }
+
+  return (
+    <div
+      className={cn(
+        "group flex w-full flex-col rounded-lg px-2 py-2 text-left transition-colors",
+        !isEditing &&
+          "text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
+        isActive && "bg-sidebar-item-active text-[hsl(var(--foreground))]",
+      )}
+      title={isEditing ? undefined : `${label} · ${statusMeta.label} · ${relativeTime}`}
+    >
+      {isEditing ? (
+        <div className="flex min-w-0 flex-col gap-2 pl-5">
+          <input
+            ref={focusInputOnMount}
+            type="text"
+            aria-label="编辑对话名称"
+            value={titleDraft}
+            disabled={titleSaving}
+            onChange={(event) => onDraftChange(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault()
+                void onSaveTitle()
+              }
+              if (event.key === "Escape") {
+                event.preventDefault()
+                onCancelEdit()
+              }
+            }}
+            className="min-w-0 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2 py-1.5 text-[hsl(var(--foreground))] outline-none transition-colors focus:border-[hsl(var(--ring))] disabled:opacity-60"
+            placeholder="对话名称"
+          />
+        </div>
+      ) : (
+        <div className="flex min-w-0 items-center gap-1">
+          <button
+            type="button"
+            onClick={onNavigate}
+            className="flex min-w-0 flex-1 items-center gap-2 rounded-md py-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))]"
+          >
+            {isPinned ? (
+              <Pin
+                size={14}
+                className="shrink-0 fill-[hsl(var(--primary))] text-[hsl(var(--primary))]"
+                aria-hidden="true"
+              />
+            ) : (
+              <MessageCircle
+                size={14}
+                className="shrink-0 text-[hsl(var(--muted-foreground))]"
+                aria-hidden="true"
+              />
+            )}
+            <span
+              className={`min-w-0 flex-1 truncate leading-snug text-[hsl(var(--foreground))] ${SIDEBAR_HISTORY_ITEM_TEXT_CLASS}`}
+            >
+              <HighlightedText text={label} query={highlightQuery} />
+            </span>
+          </button>
+          <div
+            className={cn(
+              "flex shrink-0 items-center gap-0.5 transition-opacity",
+              "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100",
+              (pinning || deleteOpen) && "opacity-100",
+            )}
+          >
+            <button
+              type="button"
+              onClick={(event) => void handleTogglePin(event)}
+              disabled={pinning}
+              className="rounded-md p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:opacity-60"
+              aria-label={isPinned ? "取消置顶对话" : "置顶对话"}
+              title={isPinned ? "取消置顶" : "置顶"}
+            >
+              {pinning ? (
+                <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+              ) : isPinned ? (
+                <PinOff size={13} aria-hidden="true" />
+              ) : (
+                <Pin size={13} aria-hidden="true" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation()
+                onBeginEdit()
+              }}
+              className="rounded-md p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+              aria-label="修改对话名称"
+              title="修改名称"
+            >
+              <Pencil size={13} aria-hidden="true" />
+            </button>
+            <Popover
+              open={deleteOpen}
+              onOpenChange={(next) => {
+                if (!next) {
+                  setDeleteError(null)
+                }
+                setDeleteOpen(next)
+              }}
+            >
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  onClick={(event) => event.stopPropagation()}
+                  className="rounded-md p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--destructive)/0.1)] hover:text-[hsl(var(--destructive))]"
+                  aria-label="删除对话"
+                  title="删除对话"
+                >
+                  <Trash2 size={13} aria-hidden="true" />
+                </button>
+              </PopoverTrigger>
+              <PopoverContent align="end" sideOffset={6} className="w-64 gap-3">
+                <div className="flex flex-col gap-1">
+                  <div className="text-sm font-medium text-[hsl(var(--foreground))]">
+                    确定要删除这个对话吗？
+                  </div>
+                  <p className="text-xs text-[hsl(var(--muted-foreground))]">
+                    删除后这个对话和它的所有内容都会消失，无法恢复。
+                  </p>
+                </div>
+                {deleteError ? (
+                  <p className="text-xs text-[hsl(var(--destructive))]">{deleteError}</p>
+                ) : null}
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      setDeleteOpen(false)
+                    }}
+                    disabled={deleting}
+                    className="rounded-md border border-[hsl(var(--border))] px-2.5 py-1 text-xs text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:opacity-50"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(event) => void handleConfirmDelete(event)}
+                    disabled={deleting}
+                    className="flex items-center gap-1 rounded-md bg-[hsl(var(--destructive))] px-2.5 py-1 text-xs font-medium text-white transition-colors hover:opacity-90 disabled:opacity-50"
+                  >
+                    {deleting ? (
+                      <Loader2 size={12} className="animate-spin" aria-hidden="true" />
+                    ) : null}
+                    删除
+                  </button>
+                </div>
+              </PopoverContent>
+            </Popover>
+          </div>
+        </div>
+      )}
+      {!isEditing && session.match?.snippet ? (
+        <div
+          className={cn(
+            "mt-1 line-clamp-2 break-words pl-5 leading-snug text-[hsl(var(--muted-foreground))]",
+            SIDEBAR_SECONDARY_TEXT_CLASS,
+          )}
+        >
+          <HighlightedText
+            text={session.match.snippet.text}
+            query={highlightQuery}
+            highlightClassName="rounded-sm bg-yellow-200/70 px-0.5 font-medium text-[hsl(var(--foreground))] dark:bg-yellow-400/40"
+          />
+        </div>
+      ) : null}
+      <div
+        className={`mt-1 flex items-center gap-1.5 pl-5 text-[hsl(var(--muted-foreground))] ${SIDEBAR_SECONDARY_TEXT_CLASS}`}
+      >
+        <span
+          className={cn("inline-block h-1.5 w-1.5 rounded-full", statusMeta.dotClass)}
+          aria-hidden="true"
+        />
+        <span>{relativeTime}</span>
+      </div>
+    </div>
+  )
+}

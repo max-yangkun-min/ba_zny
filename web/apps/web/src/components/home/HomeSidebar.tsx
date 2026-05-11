@@ -8,35 +8,28 @@ import {
   useUiStore,
 } from "@agent/core"
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query"
-import {
-  Loader2,
-  LogOut,
-  MessageCircle,
-  Pencil,
-  Search,
-} from "lucide-react"
-import { useEffect, useMemo, useState } from "react"
+import { Loader2, LogOut, Pin, Search } from "lucide-react"
+import { useDeferredValue, useEffect, useMemo, useState } from "react"
 import { useInView } from "react-intersection-observer"
 import { Link, useLocation } from "wouter"
 import {
   SESSION_GROUP_LABELS,
   SESSION_GROUPS,
-  formatRelativeTime,
-  getSessionLabel,
   getSessionGroup,
   getSessionTimestamp,
-  getStatusMeta,
   shouldShowSessionInHistory,
   type SessionGroupKey,
 } from "../session/session-utils"
+import { HomeSessionItem } from "./HomeSessionItem"
 
 const SESSION_PAGE_SIZE = 20
 const SIDEBAR_PRIMARY_TEXT_CLASS = "text-sm"
-const SIDEBAR_HISTORY_ITEM_TEXT_CLASS = "text-[13px]"
 const SIDEBAR_SECONDARY_TEXT_CLASS = "text-xs"
 
-function focusInputOnMount(element: HTMLInputElement | null) {
-  element?.focus()
+interface SessionGroupView {
+  key: "pinned" | SessionGroupKey
+  label: string
+  sessions: SessionInfo[]
 }
 
 export function HomeSidebar() {
@@ -46,8 +39,12 @@ export function HomeSidebar() {
   const [location, navigate] = useLocation()
   const queryClient = useQueryClient()
   const patchSession = useSessionStore((state) => state.patchSession)
+  const pinSessionAction = useSessionStore((state) => state.pinSession)
+  const deleteSessionAction = useSessionStore((state) => state.deleteSession)
   const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null)
   const [searchQuery, setSearchQuery] = useState("")
+  const deferredQuery = useDeferredValue(searchQuery)
+  const trimmedQuery = deferredQuery.trim()
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null)
   const [titleDraft, setTitleDraft] = useState("")
   const [titleSaving, setTitleSaving] = useState(false)
@@ -58,12 +55,19 @@ export function HomeSidebar() {
 
   const { data, isError, isFetchingNextPage, isPending, hasNextPage, fetchNextPage } =
     useInfiniteQuery({
-      queryKey: ["sessions", "home-sidebar", user?.id ?? "anonymous", "default"],
+      queryKey: [
+        "sessions",
+        "home-sidebar",
+        user?.id ?? "anonymous",
+        "default",
+        trimmedQuery,
+      ],
       queryFn: ({ pageParam }) =>
         sessionsApi.listSessionsPaginated({
           limit: SESSION_PAGE_SIZE,
           offset: pageParam,
           template_id_prefix: "default",
+          q: trimmedQuery || undefined,
         }),
       initialPageParam: 0,
       getNextPageParam: (lastPage, allPages) => {
@@ -82,19 +86,32 @@ export function HomeSidebar() {
 
   const displayName = user?.display_name?.trim() || user?.username?.trim() || "未登录"
   const userInitial = displayName.charAt(0).toUpperCase() || "?"
-  const allLoadedSessions = useMemo(() => data?.pages.flatMap((page) => page.items) ?? [], [data?.pages])
+  const allLoadedSessions = useMemo(
+    () => data?.pages.flatMap((page) => page.items) ?? [],
+    [data?.pages],
+  )
+  const contentMatchTruncated = useMemo(
+    () => Boolean(trimmedQuery) && Boolean(data?.pages.some((page) => page.content_match_truncated)),
+    [data?.pages, trimmedQuery],
+  )
   const sessions = useMemo(
     () => allLoadedSessions.filter(shouldShowSessionInHistory),
     [allLoadedSessions],
   )
-  const groupedSessions = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase()
-    const sortedSessions = [...sessions].sort((left, right) => {
-      return getSessionTimestamp(right) - getSessionTimestamp(left)
-    })
-    const filteredSessions = query
-      ? sortedSessions.filter((session) => (session.intent ?? "").toLowerCase().includes(query))
-      : sortedSessions
+  const groupedSessions = useMemo<SessionGroupView[]>(() => {
+    const pinnedSessions = [...sessions]
+      .filter((session) => session.is_pinned)
+      .sort((left, right) => {
+        const leftPinned = left.pinned_at ? Date.parse(left.pinned_at) : 0
+        const rightPinned = right.pinned_at ? Date.parse(right.pinned_at) : 0
+        if (rightPinned !== leftPinned) {
+          return rightPinned - leftPinned
+        }
+        return getSessionTimestamp(right) - getSessionTimestamp(left)
+      })
+    const unpinnedSessions = [...sessions]
+      .filter((session) => !session.is_pinned)
+      .sort((left, right) => getSessionTimestamp(right) - getSessionTimestamp(left))
 
     const now = new Date()
     const buckets: Record<SessionGroupKey, SessionInfo[]> = {
@@ -104,16 +121,21 @@ export function HomeSidebar() {
       older: [],
     }
 
-    for (const session of filteredSessions) {
+    for (const session of unpinnedSessions) {
       buckets[getSessionGroup(getSessionTimestamp(session), now)].push(session)
     }
 
-    return SESSION_GROUPS.map((key) => ({
-      key,
-      label: SESSION_GROUP_LABELS[key],
-      sessions: buckets[key],
-    })).filter((group) => group.sessions.length > 0)
-  }, [searchQuery, sessions])
+    const result: SessionGroupView[] = []
+    if (pinnedSessions.length > 0) {
+      result.push({ key: "pinned", label: "置顶", sessions: pinnedSessions })
+    }
+    for (const key of SESSION_GROUPS) {
+      if (buckets[key].length > 0) {
+        result.push({ key, label: SESSION_GROUP_LABELS[key], sessions: buckets[key] })
+      }
+    }
+    return result
+  }, [sessions])
   const visibleSessionCount = groupedSessions.reduce((sum, group) => sum + group.sessions.length, 0)
 
   function beginEditTitle(session: SessionInfo) {
@@ -147,6 +169,20 @@ export function HomeSidebar() {
     }
   }
 
+  async function handleTogglePin(session: SessionInfo) {
+    await pinSessionAction(session.id, !session.is_pinned)
+    await queryClient.invalidateQueries({ queryKey: ["sessions", "home-sidebar"] })
+  }
+
+  async function handleConfirmDelete(session: SessionInfo) {
+    const wasActive = location === `/chat/${session.id}`
+    await deleteSessionAction(session.id)
+    await queryClient.invalidateQueries({ queryKey: ["sessions", "home-sidebar"] })
+    if (wasActive) {
+      navigate("/chat", { replace: true })
+    }
+  }
+
   return (
     <aside className="flex h-full w-[240px] shrink-0 flex-col border-r border-sidebar-border bg-sidebar-bg px-4 py-5">
       <div className="flex items-center pb-4">
@@ -174,7 +210,7 @@ export function HomeSidebar() {
               spellCheck={false}
               value={searchQuery}
               onChange={(event) => setSearchQuery(event.target.value)}
-              placeholder="搜索对话主题…"
+              placeholder="搜索标题或聊过的内容…"
               className="w-full bg-transparent outline-none placeholder:text-[hsl(var(--muted-foreground))]"
             />
           </label>
@@ -205,106 +241,55 @@ export function HomeSidebar() {
               ) : (
                 groupedSessions.map((group) => (
                   <div key={group.key}>
-                    <div className={`px-2 pb-1 font-medium uppercase tracking-[0.12em] text-[hsl(var(--muted-foreground))] ${SIDEBAR_SECONDARY_TEXT_CLASS}`}>
+                    <div
+                      className={cn(
+                        "flex items-center gap-1 px-2 pb-1 font-medium uppercase tracking-[0.12em] text-[hsl(var(--muted-foreground))]",
+                        SIDEBAR_SECONDARY_TEXT_CLASS,
+                      )}
+                    >
+                      {group.key === "pinned" ? <Pin size={11} aria-hidden="true" /> : null}
                       {group.label}
                     </div>
                     <div className="space-y-1">
-                      {group.sessions.map((session) => {
-                        const label = getSessionLabel(session)
-                        const statusMeta = getStatusMeta(session.status)
-                        const relativeTime = formatRelativeTime(getSessionTimestamp(session))
-
-                        const isEditing = editingSessionId === session.id
-
-                        return (
-                          <div
-                            key={session.id}
-                            className={cn(
-                              "flex w-full flex-col rounded-lg px-2 py-2 text-left transition-colors",
-                              !isEditing &&
-                                "text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
-                              location === `/chat/${session.id}` &&
-                                "bg-sidebar-item-active text-[hsl(var(--foreground))]",
-                            )}
-                            title={isEditing ? undefined : `${label} · ${statusMeta.label} · ${relativeTime}`}
-                          >
-                            {isEditing ? (
-                              <div className="flex min-w-0 flex-col gap-2 pl-5">
-                                <input
-                                  ref={focusInputOnMount}
-                                  type="text"
-                                  aria-label="编辑对话名称"
-                                  value={titleDraft}
-                                  disabled={titleSaving}
-                                  onChange={(event) => setTitleDraft(event.target.value)}
-                                  onKeyDown={(event) => {
-                                    if (event.key === "Enter") {
-                                      event.preventDefault()
-                                      void saveTitle(session)
-                                    }
-                                    if (event.key === "Escape") {
-                                      event.preventDefault()
-                                      cancelEditTitle()
-                                    }
-                                  }}
-                                  className="min-w-0 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2 py-1.5 text-[hsl(var(--foreground))] outline-none transition-colors focus:border-[hsl(var(--ring))] disabled:opacity-60"
-                                  placeholder="对话名称"
-                                />
-                              </div>
-                            ) : (
-                              <div className="flex min-w-0 items-center gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() => void navigate(`/chat/${session.id}`)}
-                                  className="flex min-w-0 flex-1 items-center gap-2 rounded-md py-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))]"
-                                >
-                                  <MessageCircle
-                                    size={14}
-                                    className="shrink-0 text-[hsl(var(--muted-foreground))]"
-                                    aria-hidden="true"
-                                  />
-                                  <span
-                                    className={`min-w-0 flex-1 truncate leading-snug text-[hsl(var(--foreground))] ${SIDEBAR_HISTORY_ITEM_TEXT_CLASS}`}
-                                  >
-                                    {label}
-                                  </span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={(event) => {
-                                    event.stopPropagation()
-                                    beginEditTitle(session)
-                                  }}
-                                  className="shrink-0 rounded-md p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-                                  aria-label="修改对话名称"
-                                  title="修改名称"
-                                >
-                                  <Pencil size={13} aria-hidden="true" />
-                                </button>
-                              </div>
-                            )}
-                            <div
-                              className={`mt-1 flex items-center gap-1.5 pl-5 text-[hsl(var(--muted-foreground))] ${SIDEBAR_SECONDARY_TEXT_CLASS}`}
-                            >
-                              <span
-                                className={cn("inline-block h-1.5 w-1.5 rounded-full", statusMeta.dotClass)}
-                                aria-hidden="true"
-                              />
-                              <span>{relativeTime}</span>
-                            </div>
-                          </div>
-                        )
-                      })}
+                      {group.sessions.map((session) => (
+                        <HomeSessionItem
+                          key={session.id}
+                          session={session}
+                          isActive={location === `/chat/${session.id}`}
+                          isEditing={editingSessionId === session.id}
+                          titleDraft={titleDraft}
+                          titleSaving={titleSaving}
+                          highlightQuery={trimmedQuery}
+                          onNavigate={() => void navigate(`/chat/${session.id}`)}
+                          onBeginEdit={() => beginEditTitle(session)}
+                          onCancelEdit={cancelEditTitle}
+                          onDraftChange={setTitleDraft}
+                          onSaveTitle={() => saveTitle(session)}
+                          onTogglePin={() => handleTogglePin(session)}
+                          onConfirmDelete={() => handleConfirmDelete(session)}
+                        />
+                      ))}
                     </div>
                   </div>
                 ))
               )}
+              {trimmedQuery && contentMatchTruncated ? (
+                <div
+                  className={`px-2 pt-1 text-[hsl(var(--muted-foreground))] ${SIDEBAR_SECONDARY_TEXT_CLASS}`}
+                >
+                  对话太多，已优先展示最近的匹配，可输入更具体的关键词缩小范围。
+                </div>
+              ) : null}
               {hasNextPage ? <div ref={loadMoreRef} className="h-1" aria-hidden="true" /> : null}
               {isFetchingNextPage ? (
                 <div className="flex items-center justify-center py-3 text-[hsl(var(--muted-foreground))]">
                   <Loader2 size={14} className="animate-spin" />
                 </div>
               ) : null}
+            </div>
+          ) : trimmedQuery ? (
+            <div className={`px-2 py-2 text-[hsl(var(--muted-foreground))] ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>
+              没有匹配的对话
             </div>
           ) : (
             <div className={`px-2 py-2 text-[hsl(var(--muted-foreground))] ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>暂无历史会话</div>

@@ -38,6 +38,7 @@ interface SessionState {
    * 前端原地 patch sessions 缓存，而不需要重新拉整个列表。
    */
   patchSession: (sessionId: string, patch: Partial<SessionInfo>) => void
+  pinSession: (sessionId: string, pinned: boolean) => Promise<void>
   setRewindDraft: (sessionId: string, text: string | null) => void
   setMode: (sessionId: string, mode: SessionMode) => void
   togglePlanningMode: (sessionId: string) => void
@@ -430,6 +431,18 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
         s.id === sessionId ? { ...s, ...patch } : s,
       ),
     }))
+  },
+
+  pinSession: async (sessionId, pinned) => {
+    const updated = await sessionsApi.pinSession(sessionId, pinned)
+    set((state) => ({
+      sessions: state.sessions.map((s) =>
+        s.id === sessionId
+          ? { ...s, is_pinned: updated.is_pinned, pinned_at: updated.pinned_at }
+          : s,
+      ),
+    }))
+    invalidateHomeSidebarSessions()
   },
 
   setRewindDraft: (sessionId, text) => {

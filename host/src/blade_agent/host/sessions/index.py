@@ -60,6 +60,8 @@ class SessionInfo:
     # 的"延后绑定"场景（见 docs/specs/260424-ship-attack-v2/）。
     bound_skill_id: str | None = None
     replay_state: dict[str, object] | None = None
+    is_pinned: bool = False
+    pinned_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,7 +79,8 @@ class SessionIndex:
 
     _SELECT_COLUMNS = (
         "id, intent, status, created_at, updated_at, plan_summary, user_id, "
-        "solution_id, template_id, shared, primary_skill_id, bound_skill_id, replay_state"
+        "solution_id, template_id, shared, primary_skill_id, bound_skill_id, "
+        "replay_state, is_pinned, pinned_at"
     )
 
     def __init__(
@@ -133,6 +136,8 @@ class SessionIndex:
         self._ensure_column("bound_skill_id", "TEXT")
         self._ensure_column("replay_state", "TEXT")
         self._ensure_column("last_sequence", "INTEGER NOT NULL DEFAULT 0")
+        self._ensure_column("is_pinned", "INTEGER NOT NULL DEFAULT 0")
+        self._ensure_column("pinned_at", "TEXT")
         self._ensure_share_schema()
         self._migrate_entry_type_to_template_id()
         self._backfill_entry_type_from_template_id()
@@ -305,6 +310,22 @@ class SessionIndex:
             )
             self._conn.commit()
 
+    def set_pinned(self, session_id: str, pinned: bool) -> SessionInfo | None:
+        """置顶或取消置顶。pinned=True 时记录 pinned_at；False 时清空。
+
+        不更新 updated_at，避免置顶/取消置顶导致会话在时间分组里跳来跳去。
+        """
+        pinned_at_str = _now().isoformat() if pinned else None
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE sessions SET is_pinned=?, pinned_at=? WHERE id=?",
+                (1 if pinned else 0, pinned_at_str, session_id),
+            )
+            self._conn.commit()
+        if cursor.rowcount == 0:
+            return None
+        return self.get(session_id)
+
     def bind_skill_once(
         self,
         session_id: str,
@@ -401,7 +422,7 @@ class SessionIndex:
         )
         query = f"SELECT {self._SELECT_COLUMNS} FROM sessions{where_clause}"
         params: list[str | int] = list(filter_params)
-        query += " ORDER BY created_at DESC"
+        query += " ORDER BY is_pinned DESC, pinned_at DESC, created_at DESC"
         if limit is not None:
             query += " LIMIT ? OFFSET ?"
             params.extend((limit, offset))
@@ -578,6 +599,8 @@ class SessionIndex:
             primary_skill_id,
             bound_skill_id,
             replay_state,
+            is_pinned,
+            pinned_at,
         ) = row
         session_id = str(sid)
         clean_solution_id = _clean_optional(None if solution_id is None else str(solution_id))
@@ -619,6 +642,12 @@ class SessionIndex:
             primary_skill_id=None if primary_skill_id is None else str(primary_skill_id),
             bound_skill_id=None if bound_skill_id is None else str(bound_skill_id),
             replay_state=_load_replay_state(replay_state),
+            is_pinned=bool(is_pinned) if is_pinned is not None else False,
+            pinned_at=(
+                None
+                if pinned_at is None
+                else datetime.fromisoformat(str(pinned_at).replace("Z", "+00:00"))
+            ),
         )
 
     @staticmethod

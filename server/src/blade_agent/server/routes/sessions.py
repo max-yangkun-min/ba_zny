@@ -120,10 +120,31 @@ def _session_to_dict(session: SessionInfo, viewer_user_id: str | None = None) ->
         # engine.set_bound_skill）。历史 session / 非 ship-attack session 为 null。
         "bound_skill_id": getattr(session, "bound_skill_id", None),
         "replay_state": getattr(session, "replay_state", None),
+        "is_pinned": bool(getattr(session, "is_pinned", False)),
+        "pinned_at": getattr(session, "pinned_at", None),
     }
     if viewer_user_id is not None:
         d["viewer_role"] = "owner" if is_owner else "viewer"
     return d
+
+
+def _search_hit_to_dict(hit, viewer_user_id: str | None = None) -> dict[str, Any]:
+    """搜索结果项：在 SessionInfo 序列化基础上附加 ``match`` 字段。
+
+    ``match.snippet`` 仅在 field='content' 时非空；前端用它在会话项下方
+    渲染 "…关键词…" 的命中预览。
+    """
+    payload = _session_to_dict(hit.info, viewer_user_id)
+    snippet = hit.match.snippet
+    payload["match"] = {
+        "field": hit.match.field,
+        "snippet": (
+            None
+            if snippet is None
+            else {"role": snippet.role, "text": snippet.text}
+        ),
+    }
+    return payload
 
 
 def _safe_unlink_file(path: Path) -> None:
@@ -310,6 +331,10 @@ class UpdateSessionRequest(BaseModel):
     intent: str | None = None
 
 
+class PinSessionRequest(BaseModel):
+    pinned: bool
+
+
 class CreateReplaySessionRequest(BaseModel):
     speed: Literal[1, 2, 5] = 5
 
@@ -399,11 +424,28 @@ class SharingRequest(BaseModel):
 @router.get("")
 def list_sessions(
     template_id_prefix: str | None = None,
+    q: str | None = Query(None),
     limit: int = Query(20, ge=1),
     offset: int = Query(0, ge=0),
     user_id: str = Depends(get_current_user_id),
 ):
     engine = get_engine()
+    normalized_q = (q or "").strip()
+    if normalized_q:
+        result = engine.search_sessions(
+            q=normalized_q,
+            user_id=user_id,
+            template_id_prefix=template_id_prefix or None,
+            limit=limit,
+            offset=offset,
+        )
+        return {
+            "items": [_search_hit_to_dict(hit, user_id) for hit in result.hits],
+            "total": result.total,
+            "limit": limit,
+            "offset": offset,
+            "content_match_truncated": result.content_match_truncated,
+        }
     total = engine.count_sessions(
         user_id=user_id,
         template_id_prefix=template_id_prefix or None,
@@ -476,6 +518,20 @@ def update_session(
         engine.session_manager.update_intent(session_id, body.intent.strip())
     session = _get_session_or_404(engine, session_id)
     return _session_to_dict(session, user_id)
+
+
+@router.patch("/{session_id}/pin")
+def pin_session(
+    session_id: str,
+    body: PinSessionRequest,
+    user_id: str = Depends(get_current_user_id),
+):
+    engine = get_engine()
+    _get_owned_session(engine, session_id, user_id)
+    updated = engine.set_session_pinned(session_id, body.pinned)
+    if updated is None:
+        raise HTTPException(404, "Session not found")
+    return _session_to_dict(updated, user_id)
 
 
 @router.delete("/{session_id}")
