@@ -87,10 +87,12 @@ export function SkillStatusBar({
   sessionId,
   onResync,
   isResyncing = false,
+  vertical = false,
 }: {
   sessionId: string
   onResync?: () => void
   isResyncing?: boolean
+  vertical?: boolean
 }) {
   const { data: skillStats, error, loading } = useSkillStats(sessionId)
   const { data: sessionSkills = [] } = useQuery({
@@ -174,10 +176,18 @@ export function SkillStatusBar({
     }
   }, [contextStats.compaction_ratio, contextStats.context_window, contextStats.tokens_used, tokenPressure.level])
 
+  const containerClass = vertical
+    ? "text-[11px] text-[hsl(var(--muted-foreground))]"
+    : "bg-[hsl(var(--background))] px-5 pt-2"
+  const innerClass = vertical ? "" : "mx-auto max-w-3xl"
+  const listClass = vertical
+    ? "flex flex-col items-stretch gap-1.5 text-[11px] text-[hsl(var(--muted-foreground))]"
+    : "flex flex-wrap items-center gap-2 text-[10px] text-[hsl(var(--muted-foreground))]"
+
   return (
-    <div className="bg-[hsl(var(--background))] px-5 pt-2">
-      <div className="mx-auto max-w-3xl">
-        <div className="flex flex-wrap items-center gap-2 text-[10px] text-[hsl(var(--muted-foreground))]">
+    <div className={containerClass}>
+      <div className={innerClass}>
+        <div className={listClass}>
           {tokenSummary ? (
             <div className="flex items-center gap-2 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1">
               <ProgressCircle

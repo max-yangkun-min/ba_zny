@@ -67,6 +67,7 @@ import {
   type SkillCompletionMenuRef,
 } from "./SkillCompletionMenu"
 import { FileSizeLimitDialog } from "./FileSizeLimitDialog"
+import { SkillStatusBar } from "./SkillStatusBar"
 import {
   FileMention,
   type FileSuggestionItem,
@@ -125,6 +126,8 @@ interface Props {
   }
   /** Tailwind class for the inner max-width wrapper. Defaults to `max-w-3xl`. */
   maxWidthClassName?: string
+  onResyncSkills?: () => void
+  isResyncingSkills?: boolean
 }
 
 interface EditorJSON {
@@ -859,6 +862,8 @@ export function ChatInput({
   externalDraft,
   externalAttachments,
   maxWidthClassName = "max-w-3xl",
+  onResyncSkills,
+  isResyncingSkills = false,
 }: Props) {
   const [input, setInputInternal] = useState(externalDraft?.value ?? "")
   // Mirror every setInput into the optional external channel so the caller
@@ -1877,17 +1882,34 @@ export function ChatInput({
                 </button>
               </div>
               <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  aria-label="查看输入提示"
-                  className="group/help relative flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
-                >
-                  <CircleHelp size={13} />
-                  <span className="pointer-events-none absolute bottom-full right-0 z-30 mb-2 hidden min-w-48 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] px-3 py-2 text-left text-[11px] leading-5 text-[hsl(var(--popover-foreground))] shadow-lg group-hover/help:block group-focus/help:block">
-                    Shift+Enter 换行<br />
-                    / 调用技能<br />@ 引用文件
-                  </span>
-                </button>
+                <div className="group/help relative">
+                  <button
+                    type="button"
+                    aria-label="查看输入提示"
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
+                  >
+                    <CircleHelp size={13} />
+                  </button>
+                  <div className="pointer-events-auto absolute bottom-full right-0 z-30 hidden pb-2 group-hover/help:block group-focus-within/help:block">
+                    <div className="min-w-64 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-3 text-left text-[11px] leading-5 text-[hsl(var(--popover-foreground))] shadow-lg">
+                      {activeSessionId ? (
+                        <div className="mb-2 border-b border-[hsl(var(--border))] pb-2">
+                          <SkillStatusBar
+                            sessionId={activeSessionId}
+                            onResync={onResyncSkills}
+                            isResyncing={isResyncingSkills}
+                            vertical
+                          />
+                        </div>
+                      ) : null}
+                      <div className="space-y-0.5">
+                        <div>Shift+Enter 换行</div>
+                        <div>/ 调用技能</div>
+                        <div>@ 引用文件</div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
                 <ModelSelector
                   value={selectedModel}
                   onValueChange={setSelectedModel}

@@ -6,7 +6,6 @@ import { useSessionStore } from "../../stores/session-store"
 import { ChatInput } from "./ChatInput"
 import { ConnectionBanner } from "./ConnectionBanner"
 import { MessageList } from "./MessageList"
-import { SkillStatusBar } from "./SkillStatusBar"
 
 interface ChatViewProps {
   sessionId: string
@@ -75,13 +74,6 @@ export function ChatView({
         onConfirmPlan={isViewer ? undefined : onConfirmPlan}
       />
       {!isViewer && (
-        <SkillStatusBar
-          sessionId={sessionId}
-          onResync={onResyncSkills}
-          isResyncing={isResyncingSkills}
-        />
-      )}
-      {!isViewer && (
         <ChatInput
           onSend={(msg, _targetSessionId, model) =>
             send(msg, mode, undefined, { model: model || undefined })
@@ -94,6 +86,8 @@ export function ChatView({
           onBeforeSend={onBeforeSend}
           onCommand={onCommand}
           canShareSession={canShareSession}
+          onResyncSkills={onResyncSkills}
+          isResyncingSkills={isResyncingSkills}
         />
       )}
     </div>
