@@ -123,7 +123,12 @@ export function FilePreviewDialog({ file, sessionId, onClose }: FilePreviewDialo
 
     if (MD_EXTS.has(ext)) {
       return (
-        <MarkdownContent className="prose prose-sm prose-invert max-w-none">{content}</MarkdownContent>
+        <MarkdownContent
+          sessionId={sessionId}
+          className="prose prose-sm prose-invert max-w-none"
+        >
+          {content}
+        </MarkdownContent>
       )
     }
 

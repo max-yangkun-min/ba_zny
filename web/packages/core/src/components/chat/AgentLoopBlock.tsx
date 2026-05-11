@@ -296,7 +296,7 @@ function ExpandedChildAssistantMessage({
           <ReasoningContent>{message.reasoning}</ReasoningContent>
         </Reasoning>
       )}
-      {text ? <ChildText text={text} isStreaming={isStreaming} /> : null}
+      {text ? <ChildText text={text} isStreaming={isStreaming} sessionId={sessionId} /> : null}
       {!text && isStreaming && (
         <span className="pl-8 text-[12px] text-[hsl(var(--muted-foreground))]">正在生成...</span>
       )}
@@ -320,11 +320,16 @@ function ExpandedChildAssistantMessage({
   )
 }
 
-function ChildText({ text, isStreaming }: { text: string; isStreaming: boolean }) {
+function ChildText({
+  text,
+  isStreaming,
+  sessionId,
+}: { text: string; isStreaming: boolean; sessionId: string }) {
   return (
     <div className="pl-8 text-[12px] leading-6 text-[hsl(var(--foreground))]">
       <MarkdownContent
         mode="streaming"
+        sessionId={sessionId}
         className="prose prose-sm prose-invert max-w-none [&_li>p]:inline [&_p]:mb-2 [&_p:last-child]:mb-0"
         controls={{ code: true }}
       >

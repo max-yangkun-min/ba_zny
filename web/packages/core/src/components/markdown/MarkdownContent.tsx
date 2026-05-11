@@ -1,7 +1,15 @@
 import { mermaid } from "@streamdown/mermaid"
 import { Check, Copy, Download } from "lucide-react"
-import { type ComponentProps, type ComponentPropsWithRef, useEffect, useRef, useState } from "react"
+import {
+  type ComponentProps,
+  type ComponentPropsWithRef,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react"
 import { type ExtraProps, Streamdown } from "streamdown"
+import { getAuthedUrl } from "../../api/client"
 import { cn, copyToClipboard } from "../../lib/utils"
 import { CardCodeBlock } from "../card/CardCodeBlock"
 
@@ -85,13 +93,56 @@ function CodeBlockPre({ children, node: _node, ...props }: PreProps) {
   )
 }
 
+function isExternalImageSrc(src: string): boolean {
+  if (!src) return false
+  if (src.startsWith("data:") || src.startsWith("blob:")) return true
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(src)) return true
+  if (src.startsWith("/")) return true
+  return false
+}
+
+type ImgProps = ComponentProps<"img"> & ExtraProps
+
+function decodeMarkdownPath(src: string): string {
+  // markdown 解析器会把 `![](<file name.png>)` 渲染成 `src="file%20name.png"`。
+  // 我们要拿到原始文件名（含空格、中文等），再交给 encodeURIComponent 编一次，
+  // 否则会出现 `%20` → `%2520` 的双重编码。
+  try {
+    return decodeURIComponent(src)
+  } catch {
+    return src
+  }
+}
+
+function buildSessionImageComponent(sessionId: string) {
+  return function SessionImg({ src, alt, node: _node, ...rest }: ImgProps) {
+    const rawSrc = typeof src === "string" ? src : ""
+    const resolved = isExternalImageSrc(rawSrc)
+      ? rawSrc
+      : getAuthedUrl(
+          `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(decodeMarkdownPath(rawSrc))}`,
+        )
+    return <img {...rest} src={resolved} alt={alt ?? ""} />
+  }
+}
+
+type MarkdownContentProps = StreamdownProps & {
+  /** 当提供时，markdown 中相对路径的 <img> src 会解析为 session 工作区文件 URL */
+  sessionId?: string
+}
+
 export function MarkdownContent({
   allowedTags,
   components,
   mode,
   plugins,
+  sessionId,
   ...props
-}: StreamdownProps) {
+}: MarkdownContentProps) {
+  const sessionImageComponents = useMemo(
+    () => (sessionId ? { img: buildSessionImageComponent(sessionId) } : null),
+    [sessionId],
+  )
   return (
     <Streamdown
       {...props}
@@ -103,6 +154,7 @@ export function MarkdownContent({
       components={{
         code: CardCodeBlock,
         pre: CodeBlockPre,
+        ...(sessionImageComponents ?? {}),
         ...(components ?? {}),
         ...HIDDEN_SYSTEM_REMINDER_COMPONENTS,
       }}
