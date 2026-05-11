@@ -1,0 +1,205 @@
+import { memoriesApi } from "@agent/core"
+import { useMutation } from "@tanstack/react-query"
+import { Loader2, X } from "lucide-react"
+import { useState } from "react"
+
+interface MemoryCreateDialogProps {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onCreated: () => void
+}
+
+const MAX_CONTENT_LENGTH = 500
+
+export function MemoryCreateDialog({
+  open,
+  onOpenChange,
+  onCreated,
+}: MemoryCreateDialogProps) {
+  const [content, setContent] = useState("")
+  const [type, setType] = useState<"feedback" | "experience">("feedback")
+  const [skillName, setSkillName] = useState("")
+  const [submitError, setSubmitError] = useState<string | null>(null)
+
+  const trimmed = content.trim()
+  const contentError = !trimmed
+    ? "内容不能为空"
+    : content.length > MAX_CONTENT_LENGTH
+      ? `内容不能超过 ${MAX_CONTENT_LENGTH} 字`
+      : null
+
+  const reset = () => {
+    setContent("")
+    setType("feedback")
+    setSkillName("")
+    setSubmitError(null)
+  }
+
+  const closeDialog = () => {
+    reset()
+    onOpenChange(false)
+  }
+
+  const mutation = useMutation({
+    mutationFn: memoriesApi.createMemory,
+    onSuccess: () => {
+      onCreated()
+      reset()
+      onOpenChange(false)
+    },
+    onError: (err: Error) => {
+      setSubmitError(err.message || "保存失败，请稍后重试")
+    },
+  })
+
+  if (!open) return null
+
+  const submit = () => {
+    if (contentError || mutation.isPending) return
+    setSubmitError(null)
+    mutation.mutate({
+      content: trimmed,
+      type,
+      skill_name: skillName.trim() || null,
+    })
+  }
+
+  return (
+    // biome-ignore lint/a11y/useKeyWithClickEvents: backdrop overlay, not interactive
+    <div
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 p-4"
+      onClick={() => {
+        if (!mutation.isPending) closeDialog()
+      }}
+    >
+      {/* biome-ignore lint/a11y/useKeyWithClickEvents: stop propagation on modal container */}
+      <div
+        className="mt-20 w-full max-w-md rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-2xl"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-4 py-3">
+          <div className="font-mono text-sm font-semibold text-[hsl(var(--foreground))]">
+            新增记忆
+          </div>
+          <button
+            type="button"
+            onClick={closeDialog}
+            disabled={mutation.isPending}
+            className="rounded-md p-1.5 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:opacity-50"
+            aria-label="关闭新增记忆弹窗"
+          >
+            <X size={14} />
+          </button>
+        </div>
+
+        <div className="space-y-4 px-4 py-4">
+          <div className="space-y-2">
+            <label
+              htmlFor="memory-content-input"
+              className="block text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]"
+            >
+              内容
+            </label>
+            <textarea
+              id="memory-content-input"
+              value={content}
+              onChange={(e) => setContent(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && !mutation.isPending) {
+                  e.preventDefault()
+                  closeDialog()
+                }
+              }}
+              rows={4}
+              maxLength={MAX_CONTENT_LENGTH + 1}
+              placeholder="例如：所有 PPT 默认使用蓝白配色"
+              className="w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2 text-sm text-[hsl(var(--foreground))] placeholder:text-[hsl(var(--muted-foreground))] outline-none transition-colors focus:border-[hsl(var(--ring))]"
+              disabled={mutation.isPending}
+            />
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-[hsl(var(--muted-foreground))]">
+                简明扼要描述你希望 Agent 记住的偏好或经验
+              </span>
+              <span
+                className={
+                  content.length > MAX_CONTENT_LENGTH
+                    ? "text-red-400"
+                    : "text-[hsl(var(--muted-foreground))]"
+                }
+              >
+                {content.length}/{MAX_CONTENT_LENGTH}
+              </span>
+            </div>
+            {contentError && content.length > 0 && (
+              <p className="text-xs text-red-400">{contentError}</p>
+            )}
+          </div>
+
+          <div className="space-y-2">
+            <label
+              htmlFor="memory-type-select"
+              className="block text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]"
+            >
+              类型
+            </label>
+            <select
+              id="memory-type-select"
+              value={type}
+              onChange={(e) => setType(e.target.value as "feedback" | "experience")}
+              disabled={mutation.isPending}
+              className="w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2 text-sm text-[hsl(var(--foreground))] outline-none transition-colors focus:border-[hsl(var(--ring))]"
+            >
+              <option value="feedback">用户反馈（偏好、约束）</option>
+              <option value="experience">试错经验（实践总结）</option>
+            </select>
+          </div>
+
+          <div className="space-y-2">
+            <label
+              htmlFor="memory-skill-input"
+              className="block text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]"
+            >
+              关联技能（可选）
+            </label>
+            <input
+              id="memory-skill-input"
+              type="text"
+              value={skillName}
+              onChange={(e) => setSkillName(e.target.value)}
+              maxLength={255}
+              placeholder="留空表示通用经验，所有场景都会用到"
+              disabled={mutation.isPending}
+              className="w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2 text-sm text-[hsl(var(--foreground))] placeholder:text-[hsl(var(--muted-foreground))] outline-none transition-colors focus:border-[hsl(var(--ring))]"
+            />
+          </div>
+
+          {submitError && (
+            <div className="rounded-md border border-red-400/30 bg-red-400/10 px-3 py-2 text-xs text-red-400">
+              {submitError}
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center justify-end gap-2 border-t border-[hsl(var(--border))] px-4 py-3">
+          <button
+            type="button"
+            onClick={closeDialog}
+            disabled={mutation.isPending}
+            className="rounded-md px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            onClick={submit}
+            disabled={!!contentError || mutation.isPending}
+            className="inline-flex items-center gap-1.5 rounded-md bg-[hsl(var(--primary))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--primary-foreground))] transition-colors hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {mutation.isPending && <Loader2 className="h-3 w-3 animate-spin" />}
+            保存
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}

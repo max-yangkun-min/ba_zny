@@ -7,12 +7,14 @@ import {
   ChevronRight,
   Loader2,
   Pencil,
+  Plus,
   Search,
   Trash2,
   X,
 } from "lucide-react"
 import { useMemo, useState } from "react"
 import { useLocation } from "wouter"
+import { MemoryCreateDialog } from "@/components/memory/MemoryCreateDialog"
 
 const TYPE_LABELS: Record<string, string> = {
   feedback: "用户反馈",
@@ -50,6 +52,9 @@ export function MemoriesPage() {
 
   // Selection
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set())
+
+  // Create dialog
+  const [createOpen, setCreateOpen] = useState(false)
 
   // Edit state
   const [editingId, setEditingId] = useState<number | null>(null)
@@ -89,11 +94,17 @@ export function MemoriesPage() {
     [keyword, typeFilter, skillFilter, statusFilter, page],
   )
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, error, isError } = useQuery({
     queryKey: ["memories", queryParams],
     queryFn: () => memoriesApi.listMemories(queryParams),
+    retry: (failureCount, err) => {
+      if (/501|Memory feature not enabled/i.test(err?.message ?? "")) return false
+      return failureCount < 2
+    },
   })
 
+  const memoryDisabled =
+    isError && /501|Memory feature not enabled/i.test(error?.message ?? "")
   const items = data?.items ?? []
   const total = data?.total ?? 0
   const totalPages = Math.ceil(total / PAGE_SIZE)
@@ -193,10 +204,40 @@ export function MemoriesPage() {
           >
             <ArrowLeft className="h-5 w-5" />
           </button>
-          <h1 className="text-2xl font-bold text-foreground">历史经验</h1>
-          <span className="text-sm text-muted-foreground">共 {total} 条</span>
+          <h1 className="text-2xl font-bold text-foreground">我的记忆</h1>
+          <span className="text-sm text-muted-foreground">
+            {memoryDisabled ? "" : `共 ${total} 条`}
+          </span>
+          <button
+            type="button"
+            onClick={() => setCreateOpen(true)}
+            disabled={memoryDisabled}
+            className="ml-auto inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            新增记忆
+          </button>
         </div>
 
+        {memoryDisabled && (
+          <div className="mb-6 rounded-lg border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-sm">
+            <p className="font-medium text-amber-600 dark:text-amber-300">
+              记忆功能尚未启用
+            </p>
+            <p className="mt-1 text-muted-foreground">
+              请联系管理员开启该功能后再访问本页面。
+            </p>
+            <p className="mt-2 text-xs text-muted-foreground">
+              管理员：在项目根目录 <code className="rounded bg-muted px-1">.env</code>{" "}
+              中添加{" "}
+              <code className="rounded bg-muted px-1">ENABLE_MEMORY=true</code>
+              ，然后重启后端服务。
+            </p>
+          </div>
+        )}
+
+        {!memoryDisabled && (
+        <>
         {/* Filters */}
         <div className="mb-4 flex flex-wrap items-center gap-3">
           <div className="relative flex-1">
@@ -459,6 +500,14 @@ export function MemoriesPage() {
             </button>
           </div>
         )}
+        </>
+        )}
+
+        <MemoryCreateDialog
+          open={createOpen}
+          onOpenChange={setCreateOpen}
+          onCreated={invalidate}
+        />
       </div>
     </div>
   )

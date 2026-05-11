@@ -6,10 +6,12 @@ interface RuntimeFeaturesState {
   asrEnabled: boolean
   asrProvider: AsrProvider
   publicSharingEnabled: boolean
+  memoryEnabled: boolean
   setFeatures: (features: {
     asrEnabled?: boolean
     asrProvider?: AsrProvider
     publicSharingEnabled?: boolean
+    memoryEnabled?: boolean
   }) => void
 }
 
@@ -20,11 +22,13 @@ export const useRuntimeFeaturesStore = create<RuntimeFeaturesState>((set) => ({
   asrEnabled: false,
   asrProvider: "volcengine",
   publicSharingEnabled: false,
+  memoryEnabled: false,
   setFeatures: (features) =>
     set((prev) => ({
       asrEnabled: features.asrEnabled ?? prev.asrEnabled,
       asrProvider: features.asrProvider ?? prev.asrProvider,
       publicSharingEnabled:
         features.publicSharingEnabled ?? prev.publicSharingEnabled,
+      memoryEnabled: features.memoryEnabled ?? prev.memoryEnabled,
     })),
 }))

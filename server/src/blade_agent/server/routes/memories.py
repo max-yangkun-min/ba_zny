@@ -41,8 +41,17 @@ class MemoryUpdateBody(BaseModel):
     skill_name: str | None = Field(None, max_length=255)
 
 
+class MemoryCreateBody(BaseModel):
+    content: str = Field(..., min_length=1, max_length=500)
+    type: Literal["feedback", "experience"] = "feedback"
+    skill_name: str | None = Field(None, max_length=255)
+
+
 class MemoryPatchBody(BaseModel):
     disabled: bool
+
+
+MANUAL_SOURCE_SESSION = "manual"
 
 
 class BatchBody(BaseModel):
@@ -81,6 +90,26 @@ def _get_memory_store():
 # ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
+
+
+@router.post("", response_model=MemoryResponse, status_code=201)
+def create_memory(
+    body: MemoryCreateBody,
+    user_id: str = Depends(get_current_user_id),
+):
+    store = _get_memory_store()
+    skill_name = body.skill_name.strip() if body.skill_name else None
+    new_id = store.add(
+        type=body.type,
+        content=body.content,
+        source_session=MANUAL_SOURCE_SESSION,
+        user_id=user_id,
+        skill_name=skill_name or None,
+    )
+    mem = store.get(new_id, user_id=user_id)
+    if mem is None:
+        raise HTTPException(500, "Memory created but not retrievable")
+    return _to_response(mem)
 
 
 @router.get("", response_model=MemoryListResponse)

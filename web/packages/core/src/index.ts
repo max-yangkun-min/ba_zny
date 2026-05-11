@@ -15,7 +15,12 @@ export * as licensesApi from "./api/licenses"
 export * as memoriesApi from "./api/memories"
 export * as gisApi from "./api/gis-api"
 export * as modelsApi from "./api/models"
-export type { Memory, MemoryListParams, MemoryListResponse } from "./api/memories"
+export type {
+  Memory,
+  MemoryCreateBody,
+  MemoryListParams,
+  MemoryListResponse,
+} from "./api/memories"
 export * as partnerSkillApi from "./api/partner-skill"
 export * as sessionsApi from "./api/sessions"
 export * as solutionsApi from "./api/solutions"

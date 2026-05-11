@@ -365,3 +365,90 @@ class TestBatchOperation:
         )
         assert resp.status_code == 200
         assert resp.json()["count"] == 0
+
+
+class TestCreateMemory:
+    def test_create_success(self, tmp_path: Path):
+        client = _make_client(tmp_path)
+        resp = client.post(
+            "/api/memories",
+            json={"content": "PPT 默认使用蓝白配色", "type": "feedback"},
+            headers=_auth(),
+        )
+        assert resp.status_code == 201
+        data = resp.json()
+        assert data["content"] == "PPT 默认使用蓝白配色"
+        assert data["type"] == "feedback"
+        assert data["skill_name"] is None
+        assert data["source_session"] == "manual"
+        assert data["disabled"] is False
+
+        # Confirm it appears in the list for the same user.
+        list_resp = client.get("/api/memories", headers=_auth())
+        assert list_resp.json()["total"] == 1
+
+    def test_create_with_skill(self, tmp_path: Path):
+        client = _make_client(tmp_path)
+        resp = client.post(
+            "/api/memories",
+            json={
+                "content": "导出 Excel 时表头加粗",
+                "type": "experience",
+                "skill_name": "excel",
+            },
+            headers=_auth(),
+        )
+        assert resp.status_code == 201
+        assert resp.json()["skill_name"] == "excel"
+
+    def test_create_empty_content_rejected(self, tmp_path: Path):
+        client = _make_client(tmp_path)
+        resp = client.post(
+            "/api/memories",
+            json={"content": ""},
+            headers=_auth(),
+        )
+        assert resp.status_code == 422
+
+    def test_create_content_too_long_rejected(self, tmp_path: Path):
+        client = _make_client(tmp_path)
+        resp = client.post(
+            "/api/memories",
+            json={"content": "x" * 501},
+            headers=_auth(),
+        )
+        assert resp.status_code == 422
+
+    def test_create_requires_login(self, tmp_path: Path):
+        client = _make_client(tmp_path)
+        resp = client.post(
+            "/api/memories",
+            json={"content": "随便写点", "type": "feedback"},
+        )
+        assert resp.status_code == 401
+
+    def test_create_user_isolation(self, tmp_path: Path):
+        client = _make_client(tmp_path)
+        client.post(
+            "/api/memories",
+            json={"content": "u1 的偏好", "type": "feedback"},
+            headers=_auth("u1"),
+        )
+        u2_list = client.get("/api/memories", headers=_auth("u2"))
+        assert u2_list.json()["total"] == 0
+
+    def test_created_memory_is_injectable(self, tmp_path: Path):
+        client = _make_client(tmp_path)
+        resp = client.post(
+            "/api/memories",
+            json={"content": "可注入测试", "type": "feedback"},
+            headers=_auth(),
+        )
+        assert resp.status_code == 201
+
+        store = get_engine().memory_store
+        skill_mems, general_mems = store.list_for_injection(
+            user_id="u1", skill_name=None
+        )
+        all_contents = [m["content"] for m in skill_mems + general_mems]
+        assert "可注入测试" in all_contents

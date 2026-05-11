@@ -87,6 +87,7 @@ async function loadRuntimeConfig(baseUrl: string) {
       asrEnabled,
       asrProvider,
       publicSharingEnabled,
+      memoryEnabled,
     } = (await res.json()) as {
       sentryDsn?: string
       posthogKey?: string
@@ -94,6 +95,7 @@ async function loadRuntimeConfig(baseUrl: string) {
       asrEnabled?: boolean
       asrProvider?: "volcengine" | "qwen"
       publicSharingEnabled?: boolean
+      memoryEnabled?: boolean
     }
     if (sentryDsn) {
       Sentry.init({
@@ -106,6 +108,7 @@ async function loadRuntimeConfig(baseUrl: string) {
       asrEnabled: !!asrEnabled,
       asrProvider: asrProvider ?? "volcengine",
       publicSharingEnabled: !!publicSharingEnabled,
+      memoryEnabled: !!memoryEnabled,
     })
     if (posthogKey) {
       const apiHost = posthogHost || "https://us.i.posthog.com"

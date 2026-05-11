@@ -1,8 +1,13 @@
 import { cn } from "@/lib/utils"
 import { useConfigStore } from "@/stores/config-store"
-import { resolveEffectiveTheme, useUiStore } from "@agent/core"
-import { ChevronDown, LogOut, Moon, Settings, Sun, X } from "lucide-react"
+import {
+  resolveEffectiveTheme,
+  useRuntimeFeaturesStore,
+  useUiStore,
+} from "@agent/core"
+import { BookMarked, ChevronDown, LogOut, Moon, Settings, Sun, X } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
+import { useLocation } from "wouter"
 
 interface HeaderActionsProps {
   className?: string
@@ -17,6 +22,8 @@ export function HeaderActions({
   displayName,
   onLogout,
 }: HeaderActionsProps) {
+  const [, navigate] = useLocation()
+  const memoryEnabled = useRuntimeFeaturesStore((state) => state.memoryEnabled)
   const backendUrl = useConfigStore((state) => state.backendUrl)
   const browserUrl = useConfigStore((state) => state.browserUrl)
   const saveConfig = useConfigStore((state) => state.saveConfig)
@@ -116,6 +123,20 @@ export function HeaderActions({
               <Settings size={13} />
               设置
             </button>
+            {memoryEnabled && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false)
+                  navigate("/memories")
+                }}
+                className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
+                role="menuitem"
+              >
+                <BookMarked size={13} />
+                我的记忆
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {

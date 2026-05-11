@@ -27,6 +27,19 @@ export interface MemoryListParams {
   limit?: number
 }
 
+export interface MemoryCreateBody {
+  content: string
+  type?: "feedback" | "experience"
+  skill_name?: string | null
+}
+
+export async function createMemory(body: MemoryCreateBody): Promise<Memory> {
+  return apiFetch("/api/memories", {
+    method: "POST",
+    body: JSON.stringify(body),
+  })
+}
+
 export async function listMemories(params?: MemoryListParams): Promise<MemoryListResponse> {
   const search = new URLSearchParams()
   if (params?.keyword) search.set("keyword", params.keyword)
