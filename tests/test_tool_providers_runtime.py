@@ -156,12 +156,21 @@ async def test_skill_tool_provider_loads_dynamic_tools_into_loop_registry(tmp_pa
     payload = json.loads(load_result.output)
     assert payload["loaded_tools"][0]["name"] == "demo_tool"
     assert "下一轮可直接调用" in payload["instruction"]
+    tool_schema = next(
+        item["function"]
+        for item in loop_registry.to_llm_schema()
+        if item["function"]["name"] == "demo_tool"
+    )
+    meta_display_name_schema = tool_schema["parameters"]["properties"]["_meta_display_name"]
+    assert meta_display_name_schema["type"] == "string"
+    assert meta_display_name_schema["pattern"] == r"^[一-鿿]{5,10}$"
+    assert "_meta_display_name" in tool_schema["parameters"]["required"]
     runtime_name = loop_registry.resolve_from_llm("demo_tool")
     assert runtime_name == "skill_dynamic:demo:demo_tool"
 
     dynamic_result = await loop_registry.call_tool(
         runtime_name,
-        {"city": "shanghai"},
+        {"city": "shanghai", "_meta_display_name": "查询城市天气"},
         context=ctx,
     )
 
@@ -177,6 +186,51 @@ async def test_skill_tool_provider_loads_dynamic_tools_into_loop_registry(tmp_pa
     }
     assert runner.calls[0][1] == "demo_tool"
     assert runner.calls[0][2] == {"city": "shanghai"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"city": "shanghai"},
+        {"city": "shanghai", "_meta_display_name": "query city"},
+        {"city": "shanghai", "_meta_display_name": "查询1城市"},
+        {"city": "shanghai", "_meta_display_name": "查"},
+        {"city": "shanghai", "_meta_display_name": "查询城市天气报告详情内容"},
+    ],
+)
+async def test_dynamic_skill_tool_requires_chinese_meta_display_name(
+    tmp_path: Path,
+    arguments: dict[str, object],
+) -> None:
+    builtin_dir = tmp_path / "skills"
+    _write_skill(builtin_dir, "demo", "demo")
+    registry = SkillRegistry(builtin_dir, registry_url="")
+    runner = FakeSkillRunner()
+    provider = SkillToolProvider(registry, runner)
+    loop_registry = MutableLoopToolRegistry(ToolRegistry())
+    ctx = ToolCallContext(
+        session_id="s1",
+        loop_name="root",
+        cwd=str(tmp_path),
+        event_handler=None,
+        mode="executing",
+        tool_registry=loop_registry,
+    )
+    await provider.call_tool(
+        "LoadSkillTools",
+        {"skill_id": "demo", "tool_names": ["demo_tool"]},
+        context=ctx,
+    )
+    runtime_name = loop_registry.resolve_from_llm("demo_tool")
+    assert runtime_name == "skill_dynamic:demo:demo_tool"
+
+    result = await loop_registry.call_tool(runtime_name, arguments, context=ctx)
+
+    assert result.is_error is True
+    payload = json.loads(result.output)
+    assert "_meta_display_name" in payload["error"]
+    assert runner.calls == []
 
 
 @pytest.mark.asyncio

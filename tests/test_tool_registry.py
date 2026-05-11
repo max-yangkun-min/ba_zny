@@ -52,10 +52,10 @@ async def test_tool_registry_namespaces_and_dispatch() -> None:
     assert [item["function"]["name"] for item in registry.to_llm_schema()] == [
         "Bash",
         "BgBash",
-        "mcp:github:search_issues",
+        "mcp__github_search_issues",
     ]
     assert registry.resolve_from_llm("Bash") == "bash:Bash"
-    assert registry.resolve_from_llm("mcp:github:search_issues") == "mcp:github:search_issues"
+    assert registry.resolve_from_llm("mcp__github_search_issues") == "mcp:github:search_issues"
 
     context = ToolCallContext(session_id="s1", loop_name="root", cwd=".")
     result = await registry.call_tool(

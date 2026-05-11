@@ -215,6 +215,10 @@ export function getToolDisplayLabel(toolCall: ToolCallInfo): string {
   const args = safeParseJson(toolCall.arguments) as Record<string, unknown> | null
   const displayName = toolCall.display_name?.trim() ?? ""
   const baseLabel = displayName || TOOL_DISPLAY_LABELS[normalized] || normalized
+  const metaDisplayName = getStringArgValue(args, "_meta_display_name")
+  if (metaDisplayName) {
+    return `调用技能：${metaDisplayName}`
+  }
 
   switch (normalized) {
     case "RunSkillTool": {
