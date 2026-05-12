@@ -628,7 +628,7 @@ export function HomeInput({
               >
                 <Plus size={16} aria-hidden="true" />
               </summary>
-              <div className="absolute bottom-full left-0 z-30 mb-2 min-w-36 overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 text-xs text-[hsl(var(--popover-foreground))] shadow-lg">
+              <div className="absolute bottom-full left-0 z-30 mb-2 min-w-36 overflow-visible rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 text-xs text-[hsl(var(--popover-foreground))] shadow-lg">
                 <button
                   type="button"
                   onClick={() => {

@@ -67,12 +67,29 @@ export interface CompactionInfo {
   summary_preview?: string | null
   summary_full?: string | null
   archived_count?: number | null
+  archived_files?: ArchivedFileInfo[] | null
+  archived_tool_calls?: ArchivedToolCallInfo[] | null
   tokens_before?: number | null
   tokens_after?: number | null
   saved_ratio?: number | null
   trigger?: "auto" | "manual" | "forced_retry" | null
   failure_reason?: string | null
   fallback_applied?: boolean | null
+}
+
+export interface ArchivedFileInfo {
+  tool_name?: string | null
+  filename?: string | null
+  relative_path?: string | null
+  size_bytes?: number | null
+}
+
+export interface ArchivedToolCallInfo {
+  tool_call_id?: string | null
+  tool_name?: string | null
+  archive_path?: string | null
+  replacement_content?: string | null
+  entry_id?: string | null
 }
 
 export interface ChatMessage {

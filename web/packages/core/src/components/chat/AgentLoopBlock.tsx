@@ -1,7 +1,8 @@
-import { Bot, Check, ChevronRight, Loader2, MessageSquareMore, X } from "lucide-react"
+import { Bot, Check, ChevronRight, FileText, Loader2, MessageSquareMore } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
+import { isUiMeta } from "../../lib/ui-meta"
 import { cn } from "../../lib/utils"
-import { inferToolStatus, type ChatMessage, type ToolCallInfo } from "../../schemas/message"
+import type { ChatMessage, ToolCallInfo } from "../../schemas/message"
 import { useChatStore } from "../../stores/chat-store"
 import {
   Reasoning,
@@ -10,9 +11,10 @@ import {
   ThinkingBadge,
 } from "../ai-elements/reasoning"
 import { MarkdownContent } from "../markdown/MarkdownContent"
+import { ResourceIframe } from "./ResourceIframe"
 import { ToolCallBlock } from "./ToolCallBlock"
 import { type UserChatMessage, UserMessageBubble } from "./UserMessageBubble"
-import { formatToolName, getToolDisplayLabel } from "./display-utils"
+import { formatToolName, getToolDisplayLabel, getToolOutputTag } from "./display-utils"
 
 interface Props {
   toolCall: ToolCallInfo
@@ -32,12 +34,29 @@ const EMPTY_AGENT_LOOPS: Record<
   }
 > = {}
 
+const COLLAPSED_SUMMARY_HIDDEN_TOOLS = new Set([
+  "SearchSkills",
+  "GetSkillContent",
+  "ListSkillTools",
+  "LoadSkillTools",
+])
+
+type CompletedToolLabel = {
+  key: string
+  label: string
+  kind: "file" | "tool"
+}
+
 function safeParseDescription(argsStr: string): string {
   try {
     return JSON.parse(argsStr)?.description ?? "子智能体"
   } catch {
     return "子智能体"
   }
+}
+
+function stripFileExtension(fileName: string): string {
+  return fileName.replace(/\.[^.]+$/, "")
 }
 
 export function AgentLoopBlock({ toolCall, sessionId, reasoning }: Props) {
@@ -71,19 +90,55 @@ export function AgentLoopBlock({ toolCall, sessionId, reasoning }: Props) {
     [visibleLoopToolCalls],
   )
   const [expanded, setExpanded] = useState(hasAwaitingAnswer)
-  const completedToolLabels = useMemo(
+  const completedToolLabels = useMemo<CompletedToolLabel[]>(
     () =>
       visibleLoopToolCalls
-        .filter(
-          (childToolCall) =>
+        .flatMap((childToolCall): CompletedToolLabel[] => {
+          const isCompleted =
             childToolCall.status === "done" ||
             (childToolCall.status !== "pending" &&
               childToolCall.status !== "awaiting_answer" &&
               childToolCall.status !== "error" &&
-              childToolCall.status !== "cancelled"),
-        )
-        .map((childToolCall) => getToolDisplayLabel(childToolCall)),
+              childToolCall.status !== "cancelled")
+          if (!isCompleted) return []
+
+          const outputTag = getToolOutputTag(childToolCall)
+          if (outputTag) {
+            const fileName = outputTag.label.replace(/^[^\s]+\s+/, "")
+            return [
+              {
+                key: `${childToolCall.id}-${fileName}`,
+                label: stripFileExtension(fileName),
+                kind: "file",
+              },
+            ]
+          }
+          if (COLLAPSED_SUMMARY_HIDDEN_TOOLS.has(formatToolName(childToolCall.name))) {
+            return []
+          }
+          return [
+            {
+              key: childToolCall.id,
+              label: getToolDisplayLabel(childToolCall),
+              kind: "tool",
+            },
+          ]
+        }),
     [visibleLoopToolCalls],
+  )
+  const inlineToolUiBlocks = useMemo(
+    () =>
+      childMessages.flatMap((message) =>
+        (message.blocks ?? []).flatMap((block, index) =>
+          block.type === "tool_ui" &&
+          block.tool_call_id &&
+          isUiMeta(block.content) &&
+          block.content.target === "inline"
+            ? [{ key: `${message.entry_id ?? message.timestamp ?? "message"}-${block.tool_call_id}-${index}`, ui: block.content }]
+            : [],
+        ),
+      ),
+    [childMessages],
   )
   useEffect(() => {
     if (hasAwaitingAnswer) {
@@ -101,140 +156,141 @@ export function AgentLoopBlock({ toolCall, sessionId, reasoning }: Props) {
         : "done"
   const cardStyles = getLoopCardStyles(status)
   return (
-    <Reasoning defaultOpen={false} className="mb-0">
-      <div
-        className={cn(
-          "ml-4 overflow-hidden rounded-xl border border-[hsl(var(--border))] border-l-[3px] bg-[hsl(var(--card))]/50",
-          cardStyles.borderClass,
-        )}
-      >
-        {status === "running" || status === "awaiting_answer" ? (
-          <>
-            <div
-              className={cn(
-                "flex items-center justify-between gap-3 px-4 py-3 transition-colors",
-                cardStyles.headerClass,
-              )}
+    <div
+      className={cn(
+        "ml-4 overflow-visible rounded-xl border border-[hsl(var(--border))] border-l-[3px] bg-[hsl(var(--card))]/50",
+        cardStyles.borderClass,
+      )}
+    >
+      {status === "running" || status === "awaiting_answer" ? (
+        <>
+          <div
+            className={cn(
+              "flex items-center gap-3 px-4 py-3 transition-colors",
+              cardStyles.headerClass,
+            )}
+          >
+            <button
+              type="button"
+              onClick={toggleExpanded}
+              aria-expanded={expanded}
+              className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
             >
-              <button
-                type="button"
-                onClick={toggleExpanded}
-                aria-expanded={expanded}
-                className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
-              >
-                <span className="min-w-0 flex items-center gap-2">
-                  {status === "awaiting_answer" ? (
-                    <MessageSquareMore size={14} className="shrink-0 text-amber-500" />
-                  ) : (
-                    <Bot size={14} className="shrink-0 text-blue-500" />
-                  )}
-                  <span className="truncate text-sm font-medium text-[hsl(var(--foreground))]">
-                    {description}
-                    {status === "awaiting_answer" ? " — 等待回答" : ""}
-                  </span>
+              <span className="min-w-0 flex items-center gap-2">
+                {status === "awaiting_answer" ? (
+                  <MessageSquareMore size={14} className="shrink-0 text-amber-500" />
+                ) : (
+                  <Bot size={14} className="shrink-0 text-blue-500" />
+                )}
+                <span className="truncate text-sm font-medium text-[hsl(var(--foreground))]">
+                  {description}
+                  {status === "awaiting_answer" ? " — 等待回答" : ""}
                 </span>
-                <ChevronRight
-                  size={14}
-                  className={cn(
-                    "shrink-0 text-[hsl(var(--muted-foreground))] transition-transform",
-                    expanded && "rotate-90",
-                  )}
+              </span>
+              <ChevronRight
+                size={14}
+                className={cn(
+                  "shrink-0 text-[hsl(var(--muted-foreground))] transition-transform",
+                  expanded && "rotate-90",
+                )}
+              />
+            </button>
+            {reasoning ? <ThinkingBadge reasoning={reasoning} variant="block" /> : null}
+          </div>
+          <div className="flex flex-col gap-1 py-2">
+            {visibleLoopToolCalls.length > 0 ? (
+              visibleLoopToolCalls.map((childToolCall) => (
+                <ToolCallBlock
+                  key={childToolCall.id}
+                  toolCall={childToolCall}
+                  sessionId={sessionId}
+                  level={2}
                 />
-              </button>
-              {reasoning ? <AgentReasoningTrigger /> : null}
-            </div>
-            <div className="py-2">
-              {visibleLoopToolCalls.length > 0 ? (
-                visibleLoopToolCalls.map((childToolCall, tcIndex) => {
-                  const childStatus = getChildToolCallStatus(childToolCall)
-
-                  return (
-                    <div
-                      key={`${tcIndex}-${childToolCall.id}`}
-                      className="flex items-center gap-2 px-4 py-1 text-xs text-[hsl(var(--foreground))]"
-                    >
-                      {childStatus === "pending" ? (
-                        <Loader2 size={12} className="shrink-0 animate-spin text-blue-500" />
-                      ) : childStatus === "awaiting_answer" ? (
-                        <MessageSquareMore size={12} className="shrink-0 text-amber-500" />
-                      ) : childStatus === "error" ? (
-                        <X size={12} className="shrink-0 text-red-500" />
-                      ) : childStatus === "cancelled" ? (
-                        <X size={12} className="shrink-0 text-amber-500" />
-                      ) : (
-                        <Check size={12} className="shrink-0 text-emerald-500" />
-                      )}
-                      <span className="min-w-0 truncate">
-                        {getToolDisplayLabel(childToolCall)}
-                        {childStatus === "pending"
-                          ? "..."
-                          : childStatus === "awaiting_answer"
-                            ? " (等待回答)"
-                          : childStatus === "error"
-                            ? " (失败)"
-                            : childStatus === "cancelled"
-                              ? " (已中断)"
-                              : ""}
-                      </span>
-                    </div>
-                  )
-                })
-              ) : (
-                <div className="flex items-center gap-2 px-4 py-1 text-xs text-[hsl(var(--muted-foreground))]">
-                  <Loader2 size={12} className="shrink-0 animate-spin text-blue-500" />
-                  <span>正在启动...</span>
-                </div>
-              )}
-            </div>
-          </>
-        ) : (
-          <>
-            <div
-              className={cn(
-                "flex items-center justify-between gap-3 px-4 py-3 transition-colors",
-                cardStyles.headerClass,
-              )}
+              ))
+            ) : (
+              <div className="flex items-center gap-2 px-4 py-1 text-xs text-[hsl(var(--muted-foreground))]">
+                <Loader2 size={12} className="shrink-0 animate-spin text-blue-500" />
+                <span>正在启动...</span>
+              </div>
+            )}
+          </div>
+        </>
+      ) : (
+        <>
+          <div
+            className={cn(
+              "flex items-center gap-3 px-4 py-3 transition-colors",
+              cardStyles.headerClass,
+            )}
+          >
+            <button
+              type="button"
+              onClick={toggleExpanded}
+              aria-expanded={expanded}
+              className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
             >
-              <button
-                type="button"
-                onClick={toggleExpanded}
-                aria-expanded={expanded}
-                className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
-              >
-                <span className="min-w-0 flex items-center gap-2">
-                  <Check size={14} className="shrink-0 text-emerald-500" />
-                  <span className="truncate text-sm font-medium text-[hsl(var(--foreground))]">
-                    {description}
-                  </span>
+              <span className="min-w-0 flex items-center gap-2">
+                <Check size={14} className="shrink-0 text-emerald-500" />
+                <span className="truncate text-sm font-medium text-[hsl(var(--foreground))]">
+                  {description}
                 </span>
-                <ChevronRight
-                  size={14}
-                  className={cn(
-                    "shrink-0 text-[hsl(var(--muted-foreground))] transition-transform",
-                    expanded && "rotate-90",
-                  )}
-                />
-              </button>
-              {reasoning ? <AgentReasoningTrigger /> : null}
-            </div>
-            <div className="flex flex-wrap gap-1.5 px-4 py-2">
-              {completedToolLabels.length > 0 ? (
-                completedToolLabels.map((label, i) => (
+              </span>
+              <ChevronRight
+                size={14}
+                className={cn(
+                  "shrink-0 text-[hsl(var(--muted-foreground))] transition-transform",
+                  expanded && "rotate-90",
+                )}
+              />
+            </button>
+            {reasoning ? <ThinkingBadge reasoning={reasoning} variant="block" /> : null}
+          </div>
+          <div className="flex flex-wrap gap-1.5 px-4 py-2">
+            {completedToolLabels.length > 0 ? (
+              completedToolLabels.map((item) =>
+                item.kind === "file" ? (
                   <span
-                    key={`${i}-${label}`}
-                    className="inline-flex items-center rounded-md border border-[hsl(var(--primary)/0.25)] bg-[hsl(var(--primary)/0.1)] px-2 py-0.5 text-[10px] text-[hsl(var(--primary))]"
+                    key={item.key}
+                    className="inline-flex min-w-0 items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-semibold dark:border-emerald-500/25 dark:bg-emerald-500/10 dark:text-emerald-300"
+                    style={{
+                      backgroundColor: "#DCFCE7",
+                      borderColor: "#15803D",
+                      color: "#14532D",
+                    }}
+                    title={item.label}
                   >
-                    {label}
+                    <FileText size={12} className="shrink-0" aria-hidden="true" />
+                    <span className="truncate">{item.label}</span>
                   </span>
-                ))
-              ) : (
-                <span className="text-xs text-[hsl(var(--muted-foreground))]">暂无工具调用</span>
-              )}
+                ) : (
+                  <span
+                    key={item.key}
+                    className="inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-semibold dark:border-blue-300 dark:bg-blue-400/10 dark:text-blue-300"
+                    style={{
+                      backgroundColor: "#DBEAFE",
+                      borderColor: "#1D4ED8",
+                      color: "#1D4ED8",
+                    }}
+                  >
+                    {item.label}
+                  </span>
+                ),
+              )
+            ) : (
+              <span className="text-xs text-[hsl(var(--muted-foreground))]">暂无工具调用</span>
+            )}
+          </div>
+          {inlineToolUiBlocks.length > 0 ? (
+            <div className="flex flex-col gap-2 px-4 pb-3">
+              {inlineToolUiBlocks.map((block) => (
+                <ResourceIframe key={block.key} ui={block.ui} sessionId={sessionId} />
+              ))}
             </div>
-          </>
-        )}
-        {expanded && (
-          <div className="border-t border-[hsl(var(--border))] py-2">
+          ) : null}
+        </>
+      )}
+      {expanded && (
+        <div className="border-t border-[hsl(var(--border))] py-2">
             {childMessages.length > 0 ? (
               <div className="flex flex-col gap-3 px-3">
                 {childMessages.map((message, index) =>
@@ -272,32 +328,9 @@ export function AgentLoopBlock({ toolCall, sessionId, reasoning }: Props) {
                   : JSON.stringify(toolCall.result, null, 2)}
               </pre>
             ) : null}
-          </div>
-        )}
-      </div>
-
-      {reasoning ? (
-        <ReasoningContent className="ml-4 mt-1 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/30 px-3 py-2 text-[12px]">
-          {reasoning}
-        </ReasoningContent>
-      ) : null}
-    </Reasoning>
-  )
-}
-
-function AgentReasoningTrigger() {
-  return (
-    <ReasoningTrigger asChild>
-      <button
-        type="button"
-        onClick={(event) => event.stopPropagation()}
-        className="inline-flex shrink-0 items-center text-[11px] leading-none text-[hsl(var(--muted-foreground))]/60 transition-colors hover:text-[hsl(var(--muted-foreground))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
-        aria-label="查看深度思考"
-        title="查看深度思考"
-      >
-        🧠
-      </button>
-    </ReasoningTrigger>
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -378,6 +411,20 @@ function ExpandedChildAssistantMessage({
           )}
         </div>
       )}
+      {message.blocks?.some((block) => block.type === "tool_ui") ? (
+        <div className="flex flex-col gap-2">
+          {message.blocks.map((block, index) =>
+            block.type === "tool_ui" &&
+            block.tool_call_id &&
+            isUiMeta(block.content) &&
+            block.content.target === "inline" ? (
+              <div key={`${block.tool_call_id}-${index}`} className="ml-4">
+                <ResourceIframe ui={block.content} sessionId={sessionId} />
+              </div>
+            ) : null,
+          )}
+        </div>
+      ) : null}
     </div>
   )
 }
@@ -444,10 +491,4 @@ function getLoopCardStyles(status: LoopStatus) {
     headerClass: "bg-[hsl(var(--primary)/0.05)]",
     iconClass: "text-[hsl(var(--primary))]",
   }
-}
-
-function getChildToolCallStatus(toolCall: ToolCallInfo): NonNullable<ToolCallInfo["status"]> {
-  if (toolCall.status) return toolCall.status
-  if (toolCall.result != null) return inferToolStatus(typeof toolCall.result === "string" ? toolCall.result : "")
-  return "done"
 }

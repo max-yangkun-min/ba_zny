@@ -83,7 +83,8 @@ const PRIORITY_FILE_KEYS = [
   "filename",
 ]
 
-const PPT_PATH_PATTERN = /(?:^|[\s"'`])([^\s"'`,;:)\]}]+\.pptx?)(?=$|[\s"'`,.;:)\]}])/i
+const FILE_PATH_PATTERN =
+  /(?:^|[\s"'`：:])([^\s"'`,;:)\]}，。；、]+?\.[a-z0-9]{1,8})(?=$|[\s"'`,.;:)\]}，。；、])/i
 
 export type ToolTone = "emerald" | "blue" | "amber" | "red"
 
@@ -124,12 +125,14 @@ function getRunSkillDisplayName(
   const argDisplayName = getStringArgValue(args, "display_name")
   if (argDisplayName) return argDisplayName
 
-  const argToolName = getStringArgValue(args, "tool_name")
-  if (argToolName) return argToolName
-
   // Only use toolCall.display_name if it's not a generic spec label
   const displayName = toolCall.display_name?.trim() ?? ""
-  if (displayName && !GENERIC_DISPLAY_NAMES.has(displayName)) return displayName
+  if (displayName && (displayName === "写入文件" || !GENERIC_DISPLAY_NAMES.has(displayName))) {
+    return displayName
+  }
+
+  const argToolName = getStringArgValue(args, "tool_name")
+  if (argToolName) return argToolName
 
   return ""
 }
@@ -168,27 +171,51 @@ function findFileLikeValue(value: unknown, depth = 0, allowPlainString = false):
   return null
 }
 
-function extractPptPathFromResult(result: unknown): string | null {
+function extractFilePathFromText(text: string): string | null {
+  return text.match(FILE_PATH_PATTERN)?.[1] ?? null
+}
+
+function extractFilePathFromResult(result: unknown): string | null {
   if (typeof result === "string") {
     const parsed = safeParseJson(result)
     if (parsed != null && parsed !== result) {
-      const found = extractPptPathFromResult(parsed)
+      const found = extractFilePathFromResult(parsed)
       if (found) return found
     }
-    return result.match(PPT_PATH_PATTERN)?.[1] ?? null
+    return extractFilePathFromText(result)
   }
   if (Array.isArray(result)) {
     for (const item of result) {
-      const found = extractPptPathFromResult(item)
+      const found = extractFilePathFromResult(item)
       if (found) return found
     }
     return null
   }
   if (isPlainObject(result)) {
-    const filePath = findFileLikeValue(result)
-    return filePath?.match(/\.pptx?$/i) ? filePath : null
+    for (const key of PRIORITY_FILE_KEYS) {
+      const direct = findFileLikeValue(result[key], 0, true)
+      if (direct) return direct
+    }
+    for (const nested of Object.values(result)) {
+      const found = extractFilePathFromResult(nested)
+      if (found) return found
+    }
   }
   return null
+}
+
+function isWriteLikeRunSkillTool(label: string, args: Record<string, unknown> | null): boolean {
+  const normalizedLabel = label.trim()
+  if (normalizedLabel === "写入文件" || /write/i.test(normalizedLabel)) return true
+
+  const toolName = getStringArgValue(args, "tool_name")
+  if (/write/i.test(toolName)) return true
+
+  return false
+}
+
+function formatFileName(filePath: string): string {
+  return filePath.split("/").pop() ?? filePath
 }
 
 export function formatToolName(name: string): string {
@@ -217,13 +244,20 @@ export function getToolDisplayLabel(toolCall: ToolCallInfo): string {
   const baseLabel = displayName || TOOL_DISPLAY_LABELS[normalized] || normalized
   const metaDisplayName = getStringArgValue(args, "_meta_display_name")
   if (metaDisplayName) {
-    return `调用技能：${metaDisplayName}`
+    return metaDisplayName
   }
 
   switch (normalized) {
     case "RunSkillTool": {
       const runSkillDisplayName = getRunSkillDisplayName(toolCall, args)
-      return runSkillDisplayName ? `调用技能：${runSkillDisplayName}` : "调用技能工具"
+      if (runSkillDisplayName) {
+        const filePath = extractToolFilePath(toolCall)
+        if (filePath && isWriteLikeRunSkillTool(runSkillDisplayName, args)) {
+          return `${runSkillDisplayName}「${formatFileName(filePath)}」`
+        }
+        return runSkillDisplayName
+      }
+      return "执行技能工具"
     }
     case "Bash": {
       const description = getCommandDescription(args)
@@ -314,7 +348,9 @@ export function extractToolFilePath(toolCall: ToolCallInfo): string | null {
     return findFileLikeValue(argsValue)
   }
   if (formattedName === "RunSkillTool") {
-    return extractPptPathFromResult(toolCall.result)
+    const argsFilePath = findFileLikeValue(argsValue)
+    if (argsFilePath) return argsFilePath
+    return extractFilePathFromResult(toolCall.result)
   }
   return null
 }
@@ -367,9 +403,19 @@ export function summarizeToolCalls(toolCalls: ToolCallInfo[]): ToolSummaryTag[] 
 
     if (INDIVIDUAL_SUMMARY_TOOL_NAMES.has(normalized)) {
       if (normalized === "RunSkillTool") {
+        const runSkillDisplayName = getRunSkillDisplayName(toolCall, args)
+        const filePath = extractToolFilePath(toolCall)
+        if (filePath && isWriteLikeRunSkillTool(runSkillDisplayName, args)) {
+          individualTags.push({
+            key: `${individualTags.length}-${toolCall.id}`,
+            label: `📄 ${formatFileName(filePath)}`,
+            tone: "blue",
+          })
+          continue
+        }
         individualTags.push({
           key: `${individualTags.length}-${toolCall.id}`,
-          label: getRunSkillDisplayName(toolCall, args) || "调用技能工具",
+          label: runSkillDisplayName || "执行技能工具",
           tone: "emerald",
         })
         continue

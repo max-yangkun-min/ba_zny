@@ -10,7 +10,7 @@ import { cn } from "../../lib/utils"
 import { cjk } from "@streamdown/cjk"
 import { math } from "@streamdown/math"
 import { mermaid } from "@streamdown/mermaid"
-import { BrainIcon, ChevronDownIcon } from "lucide-react"
+import { BrainIcon, ChevronDownIcon, XIcon } from "lucide-react"
 import type { ComponentProps, ReactNode } from "react"
 import {
   createContext,
@@ -230,35 +230,66 @@ export type ThinkingBadgeProps = {
   onClick?: ComponentProps<"button">["onClick"]
 }
 
+function compactReasoningText(text: string): string {
+  return text
+    .split("\n")
+    .map((line) => line.trim())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()
+}
+
 export function ThinkingBadge({ reasoning, variant = "inline", onClick }: ThinkingBadgeProps) {
+  const compactReasoning = compactReasoningText(reasoning)
+  const [open, setOpen] = useState(false)
+
   return (
-    <Reasoning
-      defaultOpen={false}
-      className={cn(variant === "inline" ? "not-prose mt-1 mb-0 inline-block" : "mt-1 mb-0")}
+    <span
+      className={cn(
+        "relative inline-flex align-baseline",
+        variant === "inline" ? "ml-1" : "ml-1 shrink-0",
+      )}
     >
-      <ReasoningTrigger asChild>
-        <button
-          type="button"
-          onClick={onClick}
-          className={cn(
-            "inline-flex items-center align-baseline text-[11px] leading-none text-[hsl(var(--muted-foreground))]/60 transition-colors hover:text-[hsl(var(--muted-foreground))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none",
-            variant === "inline" ? "ml-1" : "ml-1 shrink-0",
-          )}
-          aria-label="查看深度思考"
-          title="查看深度思考"
-        >
-          🧠
-        </button>
-      </ReasoningTrigger>
-      <ReasoningContent
-        className={cn(
-          "mt-2 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/30 px-3 py-2 text-[12px]",
-          variant === "inline" ? "min-w-[240px]" : "ml-4",
-        )}
+      <button
+        type="button"
+        onClick={(event) => {
+          onClick?.(event)
+          setOpen(true)
+        }}
+        className="inline-flex items-center rounded-full bg-[hsl(var(--muted))]/40 px-2 py-0.5 text-[10px] leading-none text-[hsl(var(--muted-foreground))]/70 transition-colors hover:bg-[hsl(var(--muted))]/60 hover:text-[hsl(var(--muted-foreground))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
+        aria-label="查看深度思考"
+        aria-expanded={open}
       >
-        {reasoning}
-      </ReasoningContent>
-    </Reasoning>
+        思考详情
+      </button>
+      {open ? (
+        <dialog
+          open
+          className={cn(
+            "absolute top-[calc(100%+6px)] z-50 flex max-h-[520px] w-[min(760px,calc(100vw-48px))] flex-col overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] text-left text-[13px] leading-6 text-[hsl(var(--popover-foreground))] shadow-lg",
+            variant === "inline" ? "left-0" : "right-0",
+          )}
+          aria-label="思考详情"
+        >
+          <div className="flex items-center justify-between gap-3 border-b border-[hsl(var(--border))] px-4 py-2">
+            <span className="text-xs font-medium text-[hsl(var(--muted-foreground))]">思考详情</span>
+            <button
+              type="button"
+              onClick={() => setOpen(false)}
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
+              aria-label="关闭思考详情"
+            >
+              <XIcon size={14} aria-hidden="true" />
+            </button>
+          </div>
+          <div className="overflow-auto px-4 py-3 whitespace-normal [&_*]:whitespace-normal [&_p]:my-1.5 [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_ul]:my-1.5 [&_ol]:my-1.5">
+            <Streamdown components={streamdownComponents} plugins={streamdownPlugins}>
+              {compactReasoning}
+            </Streamdown>
+          </div>
+        </dialog>
+      ) : null}
+    </span>
   )
 }
 

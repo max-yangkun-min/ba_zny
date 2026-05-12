@@ -34,7 +34,7 @@ interface Props {
   toolCallId: string
   sessionStatus: string
   answerData?: AskUserAnswerData | undefined
-  onAnswer: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
+  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
 }
 
 export function AskUserQuestionBlock({
@@ -146,7 +146,7 @@ export function AskUserQuestionBlock({
   const allAnswered = data.questions.every((_, i) => getAnswer(i) !== null)
 
   const handleSubmit = () => {
-    if (answered || submitted || !allAnswered) return
+    if (answered || submitted || !allAnswered || !onAnswer) return
 
     const nextAnswerData: AskUserAnswerData = {
       selections: Object.fromEntries(
@@ -169,7 +169,14 @@ export function AskUserQuestionBlock({
   }
 
   return (
-    <div className="ml-4 max-w-lg space-y-5 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 text-sm">
+    <div
+      className={cn(
+        "ml-4 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))]",
+        answered
+          ? "max-w-2xl space-y-3 p-3 text-xs text-[hsl(var(--muted-foreground))] opacity-80"
+          : "max-w-lg space-y-5 p-4 text-sm",
+      )}
+    >
       {data.source_loop?.description && (
         <div className="rounded-lg bg-[hsl(var(--muted)/0.35)] px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">
           子智能体「{data.source_loop.description}」在等待你的回答
@@ -190,7 +197,7 @@ export function AskUserQuestionBlock({
         />
       ))}
 
-      {!answered && !submitted && (
+      {!answered && !submitted && onAnswer && (
         <button
           type="button"
           onClick={handleSubmit}
@@ -240,14 +247,22 @@ function QuestionCard({
 
   return (
     <div>
-      <div className="mb-3 flex items-start gap-2">
-        <MessageSquareMore size={13} className="mt-0.5 shrink-0 text-[hsl(var(--primary))]" />
-        <span className="text-sm font-medium text-[hsl(var(--foreground))]">
+      <div className={cn("flex items-start gap-2", answered ? "mb-2" : "mb-3")}>
+        <MessageSquareMore
+          size={answered ? 12 : 13}
+          className="mt-0.5 shrink-0 text-[hsl(var(--primary))]"
+        />
+        <span
+          className={cn(
+            "font-medium text-[hsl(var(--foreground))]",
+            answered ? "text-xs" : "text-sm",
+          )}
+        >
           {question.question}
         </span>
       </div>
 
-      <div className="flex flex-col gap-1.5 pl-5">
+      <div className={cn("flex flex-col pl-5", answered ? "gap-1" : "gap-1.5")}>
         {question.options.map((opt, optIdx) => {
           const isSel = selected.has(optIdx)
           return (
@@ -257,32 +272,50 @@ function QuestionCard({
               disabled={answered}
               onClick={() => onToggle(qIdx, optIdx, multi)}
               className={cn(
-                "flex items-start gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-all",
-                isSel
+                "flex items-start gap-2.5 rounded-lg border text-left transition-all",
+                answered ? "px-2.5 py-1.5" : "px-3 py-2.5",
+                isSel && !answered
                   ? "border-[hsl(var(--primary)/0.8)] bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))]"
-                  : "border-[hsl(var(--border))] hover:border-[hsl(var(--ring)/0.4)] hover:bg-[hsl(var(--accent))]",
-                answered && "cursor-default opacity-60",
+                  : isSel
+                    ? "border-[hsl(var(--primary)/0.45)] bg-[hsl(var(--primary)/0.08)] text-[hsl(var(--foreground))]"
+                    : "border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.2)]",
+                !answered && !isSel && "hover:border-[hsl(var(--ring)/0.4)] hover:bg-[hsl(var(--accent))]",
+                answered && "cursor-default opacity-70",
               )}
             >
               {multi && (
                 <div
                   className={cn(
                     "mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors",
-                    isSel
+                    isSel && !answered
                       ? "border-[hsl(var(--primary-foreground)/0.6)] bg-[hsl(var(--primary-foreground)/0.2)]"
+                      : isSel
+                        ? "border-[hsl(var(--primary)/0.45)] bg-[hsl(var(--primary)/0.12)]"
                       : "border-[hsl(var(--border))]",
                   )}
                 >
-                  {isSel && <Check size={9} className="text-[hsl(var(--primary-foreground))]" />}
+                  {isSel && (
+                    <Check
+                      size={9}
+                      className={
+                        answered
+                          ? "text-[hsl(var(--primary))]"
+                          : "text-[hsl(var(--primary-foreground))]"
+                      }
+                    />
+                  )}
                 </div>
               )}
               <div className="min-w-0">
-                <div className="text-[13px] font-medium">{opt.label}</div>
+                <div className={cn("font-medium", answered ? "text-xs" : "text-[13px]")}>
+                  {opt.label}
+                </div>
                 {opt.description && (
                   <div
                     className={cn(
-                      "mt-0.5 text-xs",
-                      isSel ? "opacity-75" : "text-[hsl(var(--muted-foreground))]",
+                      "mt-0.5",
+                      answered ? "text-[11px]" : "text-xs",
+                      isSel && !answered ? "opacity-75" : "text-[hsl(var(--muted-foreground))]",
                     )}
                   >
                     {opt.description}
@@ -294,27 +327,33 @@ function QuestionCard({
         })}
 
         {/* "Other" inline input */}
-        <div
-          className={cn(
-            "flex items-center gap-2 rounded-lg border px-3 py-2.5 transition-all",
-            isCustom
-              ? "border-[hsl(var(--ring)/0.6)] bg-[hsl(var(--accent))]"
-              : "border-[hsl(var(--border))] hover:border-[hsl(var(--ring)/0.3)] hover:bg-[hsl(var(--accent))]",
-            answered && "cursor-default opacity-60",
-          )}
-        >
-          <span className="shrink-0 text-xs text-[hsl(var(--muted-foreground))]">其他：</span>
-          <input
-            type="text"
-            value={customText}
-            disabled={answered}
-            onChange={(e) => onCustomChange(qIdx, e.target.value)}
-            onFocus={() => onCustomFocus(qIdx)}
-            aria-label="自定义回答"
-            placeholder="输入你的答案..."
-            className="min-w-0 flex-1 bg-transparent text-sm text-[hsl(var(--foreground))] outline-none placeholder:text-[hsl(var(--muted-foreground)/0.5)]"
-          />
-        </div>
+        {answered && !isCustom ? null : (
+          <div
+            className={cn(
+              "flex items-center gap-2 rounded-lg border transition-all",
+              answered ? "px-2.5 py-1.5" : "px-3 py-2.5",
+              isCustom
+                ? "border-[hsl(var(--ring)/0.6)] bg-[hsl(var(--accent))]"
+                : "border-[hsl(var(--border))] hover:border-[hsl(var(--ring)/0.3)] hover:bg-[hsl(var(--accent))]",
+              answered && "cursor-default opacity-70",
+            )}
+          >
+            <span className="shrink-0 text-xs text-[hsl(var(--muted-foreground))]">其他：</span>
+            <input
+              type="text"
+              value={customText}
+              disabled={answered}
+              onChange={(e) => onCustomChange(qIdx, e.target.value)}
+              onFocus={() => onCustomFocus(qIdx)}
+              aria-label="自定义回答"
+              placeholder="输入你的答案..."
+              className={cn(
+                "min-w-0 flex-1 bg-transparent text-[hsl(var(--foreground))] outline-none placeholder:text-[hsl(var(--muted-foreground)/0.5)]",
+                answered ? "text-xs" : "text-sm",
+              )}
+            />
+          </div>
+        )}
       </div>
     </div>
   )
