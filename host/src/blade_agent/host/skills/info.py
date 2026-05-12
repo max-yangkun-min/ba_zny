@@ -271,7 +271,13 @@ def get_skill_metadata_with_resources(skill_data_path: str | Path) -> dict[str, 
 
 
 def _generate_readme(resource_dir: Path) -> None:
-    """Regenerate resource/README.md from the _-prefixed metadata in config JSONs."""
+    """Regenerate resource/README.md from the _-prefixed metadata in config JSONs.
+
+    Also rewrites the managed "可用资源" block in the sibling SKILL.md so the
+    prompt itself surfaces available resources to the LLM. The block is
+    delimited by `<!-- skill-resources:begin -->` / `<!-- skill-resources:end -->`
+    and is rewritten in-place; content outside the markers is left untouched.
+    """
     config_files = sorted(
         f for f in resource_dir.glob("*.json")
         if not f.name.endswith(".openapi.json")
@@ -281,6 +287,7 @@ def _generate_readme(resource_dir: Path) -> None:
         readme_path = resource_dir / "README.md"
         if readme_path.exists():
             readme_path.unlink()
+        _update_skill_md_resources(resource_dir.parent, [])
         return
 
     lines = [
@@ -290,26 +297,114 @@ def _generate_readme(resource_dir: Path) -> None:
         "",
     ]
 
+    entries: list[dict[str, Any]] = []
     for cf in config_files:
         try:
             data = json.loads(cf.read_text(encoding="utf-8"))
         except Exception:
             lines.append(f"- {cf.name}")
+            entries.append({"filename": cf.name, "label": None, "skill": None, "openapi": None})
             continue
 
         label = _resource_type_label(data)
         official_skill = data.get("_skill")
         openapi_file = resource_dir / (cf.name.removesuffix(".json") + ".openapi.json")
+        openapi_name = openapi_file.name if openapi_file.exists() else None
 
         parts = [f"- {cf.name} 是 {label}"]
-        if openapi_file.exists():
-            parts.append(f"(OpenAPI spec: {openapi_file.name})")
+        if openapi_name:
+            parts.append(f"(OpenAPI spec: {openapi_name})")
         if official_skill:
             parts.append(f"应该使用 [[{official_skill}]] 技能来处理")
         lines.append(", ".join(parts))
 
+        entries.append({
+            "filename": cf.name,
+            "label": label,
+            "skill": official_skill,
+            "openapi": openapi_name,
+        })
+
     readme_path = resource_dir / "README.md"
     readme_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    _update_skill_md_resources(resource_dir.parent, entries)
+
+
+# Managed-block markers in SKILL.md. Keep them on dedicated lines so users
+# can spot the auto-managed region; content between is rewritten on every
+# resource add/delete.
+_SKILL_MD_BLOCK_BEGIN = "<!-- skill-resources:begin -->"
+_SKILL_MD_BLOCK_END = "<!-- skill-resources:end -->"
+
+
+def _render_skill_md_resource_block(entries: list[dict[str, Any]]) -> str:
+    """Build the markdown block describing available resources for SKILL.md."""
+    lines = [
+        _SKILL_MD_BLOCK_BEGIN,
+        "",
+        "## 可用资源",
+        "",
+        "本技能配置了以下外部资源，详细配置见 `resource/` 目录与 `resource/README.md`：",
+        "",
+    ]
+    for e in entries:
+        label = e.get("label") or "资源"
+        bullet = f"- `{e['filename']}`：{label}"
+        if e.get("skill"):
+            bullet += f"（建议调用 `{e['skill']}` 技能处理）"
+        lines.append(bullet)
+    lines.extend(["", _SKILL_MD_BLOCK_END])
+    return "\n".join(lines)
+
+
+def _update_skill_md_resources(
+    skill_data_path: Path, entries: list[dict[str, Any]]
+) -> None:
+    """Rewrite the managed resources block inside SKILL.md.
+
+    - Block absent + entries empty → no-op.
+    - Block absent + entries present → append block at end (with a leading blank line).
+    - Block present + entries present → in-place replace block contents.
+    - Block present + entries empty → strip the block (and its surrounding blank line).
+    """
+    skill_md = skill_data_path / "SKILL.md"
+    if not skill_md.is_file():
+        return
+
+    try:
+        original = skill_md.read_text(encoding="utf-8")
+    except Exception as exc:
+        logger.warning("Failed to read SKILL.md for resource sync: %s", exc)
+        return
+
+    begin = original.find(_SKILL_MD_BLOCK_BEGIN)
+    end = original.find(_SKILL_MD_BLOCK_END)
+    has_block = begin != -1 and end != -1 and end > begin
+    end_idx = end + len(_SKILL_MD_BLOCK_END) if has_block else -1
+
+    if not entries:
+        if not has_block:
+            return
+        # Strip block plus the blank line immediately before it (if any) so we
+        # don't leave a dangling gap when the section is removed.
+        prefix = original[:begin].rstrip("\n")
+        suffix = original[end_idx:].lstrip("\n")
+        new_content = prefix + ("\n\n" if suffix else "\n") + suffix if prefix else suffix
+        new_content = new_content.rstrip("\n") + "\n"
+        if new_content != original:
+            skill_md.write_text(new_content, encoding="utf-8")
+        return
+
+    block = _render_skill_md_resource_block(entries)
+    if has_block:
+        new_content = original[:begin] + block + original[end_idx:]
+    else:
+        trimmed = original.rstrip("\n")
+        new_content = f"{trimmed}\n\n{block}\n" if trimmed else f"{block}\n"
+
+    if new_content != original:
+        skill_md.write_text(new_content, encoding="utf-8")
 
 
 # ---------------------------------------------------------------------------

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import mimetypes
 import os
 import shutil
@@ -226,6 +227,47 @@ def _safe_delete_tree(path: Path) -> None:
     finally:
         os.close(root_fd)
     path.rmdir()
+
+
+log = logging.getLogger(__name__)
+
+
+def _sync_skill_resource_index(sandbox: Path, *paths: Path) -> None:
+    """If any of `paths` lives under `<sandbox>/skill_data/resource/`, rebuild
+    that directory's README.md and the managed block in SKILL.md.
+
+    Called from the file-browser mutation endpoints (delete / rename / copy
+    target / write) so that hand-editing or deleting a resource JSON file
+    keeps the auto-generated docs in sync, matching the behaviour of the
+    `skill-add-resource` / `skill-delete-resource` API paths.
+    """
+    try:
+        from blade_agent.host.skills.info import _generate_readme
+    except Exception as exc:  # pragma: no cover - defensive
+        log.debug("Skill resource index helper unavailable: %s", exc)
+        return
+
+    sandbox_resolved = sandbox.resolve()
+    resource_root = sandbox_resolved / "skill_data" / "resource"
+    seen: set[Path] = set()
+    for p in paths:
+        try:
+            resolved_path = p.resolve(strict=False)
+        except OSError:
+            continue
+        # Resource index lives in resource_root; nested paths (e.g. a
+        # subdirectory) still imply the resource list might have changed.
+        if resource_root not in resolved_path.parents and resolved_path != resource_root:
+            continue
+        if resource_root in seen:
+            continue
+        seen.add(resource_root)
+        if not resource_root.is_dir():
+            continue
+        try:
+            _generate_readme(resource_root)
+        except Exception as exc:
+            log.warning("Failed to sync skill resource index: %s", exc)
 
 
 def _collect_directory_files(root: Path) -> list[tuple[Path, Path]]:
@@ -988,8 +1030,10 @@ def delete_file_or_dir(
         raise HTTPException(404, "File not found")
     if resolved.is_symlink() or not resolved.is_dir():
         resolved.unlink()
+        _sync_skill_resource_index(sandbox, resolved)
         return {"deleted": True}
     _safe_delete_tree(resolved)
+    _sync_skill_resource_index(sandbox, resolved)
     return {"deleted": True}
 
 
@@ -1027,6 +1071,7 @@ def rename_file(
         raise HTTPException(409, "Target already exists")
 
     resolved.rename(target)
+    _sync_skill_resource_index(sandbox, resolved, target)
     return {"path": _to_sandbox_path(sandbox, target)}
 
 
@@ -1048,6 +1093,7 @@ def copy_file(
         _safe_copy_tree(resolved, target)
     else:
         shutil.copy2(resolved, target, follow_symlinks=False)
+    _sync_skill_resource_index(sandbox, target)
     return {"path": _to_sandbox_path(sandbox, target)}
 
 
@@ -1184,6 +1230,7 @@ def write_file(
     content = body.get("content", "")
     try:
         resolved.write_text(content, encoding="utf-8")
-        return {"success": True}
     except Exception as e:
         raise HTTPException(500, f"Failed to write file: {e}") from e
+    _sync_skill_resource_index(sandbox, resolved)
+    return {"success": True}

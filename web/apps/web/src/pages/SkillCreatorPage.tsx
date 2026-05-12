@@ -803,11 +803,11 @@ function AddResourceConfirmDialog({
       }}
     >
       <div
-        className="max-h-[80vh] w-full max-w-2xl overflow-hidden rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-2xl"
+        className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => e.stopPropagation()}
       >
-        <div className="flex items-start justify-between gap-4 border-b border-[hsl(var(--border))] px-5 py-4">
+        <div className="flex shrink-0 items-start justify-between gap-4 border-b border-[hsl(var(--border))] px-5 py-4">
           <div className="flex min-w-0 items-start gap-3">
             <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-white ${headerBadgeClass}`}>
               {category.icon}
@@ -835,7 +835,7 @@ function AddResourceConfirmDialog({
           </button>
         </div>
 
-        <div className="max-h-[calc(80vh-88px)] overflow-y-auto px-5 py-4">
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
           <div className="grid gap-4">
             <section className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-4">
               <h4 className="mb-3 text-xs font-semibold uppercase tracking-[0.16em] text-[hsl(var(--muted-foreground))]">
@@ -891,7 +891,7 @@ function AddResourceConfirmDialog({
           </div>
         </div>
 
-        <div className="flex justify-end gap-2 border-t border-[hsl(var(--border))] px-5 py-4">
+        <div className="flex shrink-0 justify-end gap-2 border-t border-[hsl(var(--border))] px-5 py-4">
           <button
             type="button"
             onClick={onClose}
