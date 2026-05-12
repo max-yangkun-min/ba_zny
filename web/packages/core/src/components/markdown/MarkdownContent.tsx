@@ -101,12 +101,7 @@ function isExternalImageSrc(src: string): boolean {
   return false
 }
 
-type ImgProps = ComponentProps<"img"> & ExtraProps
-
 function decodeMarkdownPath(src: string): string {
-  // markdown 解析器会把 `![](<file name.png>)` 渲染成 `src="file%20name.png"`。
-  // 我们要拿到原始文件名（含空格、中文等），再交给 encodeURIComponent 编一次，
-  // 否则会出现 `%20` → `%2520` 的双重编码。
   try {
     return decodeURIComponent(src)
   } catch {
@@ -114,16 +109,24 @@ function decodeMarkdownPath(src: string): string {
   }
 }
 
-function buildSessionImageComponent(sessionId: string) {
-  return function SessionImg({ src, alt, node: _node, ...rest }: ImgProps) {
-    const rawSrc = typeof src === "string" ? src : ""
-    const resolved = isExternalImageSrc(rawSrc)
-      ? rawSrc
-      : getAuthedUrl(
-          `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(decodeMarkdownPath(rawSrc))}`,
-        )
-    return <img {...rest} src={resolved} alt={alt ?? ""} />
-  }
+const MARKDOWN_IMAGE_PATTERN =
+  /!\[((?:\\.|[^\]\\])*)\]\(\s*(?:<([^>\n]+)>|([^\s)]+))(\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)/g
+
+function resolveSessionImageMarkdown(children: string, sessionId: string): string {
+  return children.replace(
+    MARKDOWN_IMAGE_PATTERN,
+    (match, alt: string, angleSrc: string | undefined, plainSrc: string | undefined, title = "") => {
+      const src = angleSrc ?? plainSrc
+      if (!src || isExternalImageSrc(src)) {
+        return match
+      }
+
+      const resolved = getAuthedUrl(
+        `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(decodeMarkdownPath(src))}`,
+      )
+      return `![${alt}](<${resolved}>${title})`
+    },
+  )
 }
 
 type MarkdownContentProps = StreamdownProps & {
@@ -133,16 +136,21 @@ type MarkdownContentProps = StreamdownProps & {
 
 export function MarkdownContent({
   allowedTags,
+  children,
   components,
   mode,
   plugins,
   sessionId,
   ...props
 }: MarkdownContentProps) {
-  const sessionImageComponents = useMemo(
-    () => (sessionId ? { img: buildSessionImageComponent(sessionId) } : null),
-    [sessionId],
+  const resolvedChildren = useMemo(
+    () =>
+      sessionId && typeof children === "string"
+        ? resolveSessionImageMarkdown(children, sessionId)
+        : children,
+    [children, sessionId],
   )
+
   return (
     <Streamdown
       {...props}
@@ -154,7 +162,6 @@ export function MarkdownContent({
       components={{
         code: CardCodeBlock,
         pre: CodeBlockPre,
-        ...(sessionImageComponents ?? {}),
         ...(components ?? {}),
         ...HIDDEN_SYSTEM_REMINDER_COMPONENTS,
       }}
@@ -162,6 +169,8 @@ export function MarkdownContent({
         ...STREAMDOWN_PLUGINS,
         ...(plugins ?? {}),
       }}
-    />
+    >
+      {resolvedChildren}
+    </Streamdown>
   )
 }
