@@ -42,15 +42,47 @@ jobs:
 
   build-archive:
     needs: prepare
-    uses: blade-hq/.github/.github/workflows/docker-build-archive.yml@main
-    with:
-      runner: ubuntu-latest
-      context: .
-      file: cicd/Dockerfile
-      artifact_name: ${{ needs.prepare.outputs.artifact_name }}
-      platforms: linux/amd64,linux/arm64
-      build_args: |
-        ENCRYPT=true
+    runs-on: gpu23
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-qemu-action@v3
+
+      # gpu23 上 dockerd 的 registry-mirrors 只对 docker pull 生效，
+      # buildx 用独立的 buildkit 容器（docker-container driver），需要给
+      # buildkitd 自己注入 mirror，否则会直连 docker.io 超时。
+      # 走宿主 LAN IP 上的 Nexus docker-hub-proxy（HTTP，需要 insecure）。
+      # 固定 builder 名复用 buildkit 容器及其 cache volume,
+      # 下次跑能直接命中 layer cache，绝大部分 RUN 步骤秒过。
+      - uses: docker/setup-buildx-action@v3
+        with:
+          name: blade-agent-release
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["192.168.130.23:5001", "docker.m.daocloud.io"]
+            [registry."192.168.130.23:5001"]
+              http = true
+              insecure = true
+
+      - name: Build OCI archive
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: cicd/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: false
+          outputs: type=oci,dest=/tmp/${{ needs.prepare.outputs.artifact_name }}.tar
+          build-args: |
+            ENCRYPT=true
+
+      - name: Upload OCI archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ needs.prepare.outputs.artifact_name }}
+          path: /tmp/${{ needs.prepare.outputs.artifact_name }}.tar
+          if-no-files-found: error
 
   push-aliyun:
     needs:
