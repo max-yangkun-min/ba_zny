@@ -7,7 +7,12 @@ import { cn } from "../../lib/utils"
 import { MEMORIES_ROUTE } from "../../routes"
 import type { ChatMessage, MemoryRefInfo } from "../../schemas/message"
 import { useCardState } from "../../hooks/use-card-state"
-import { Reasoning, ReasoningContent, ReasoningTrigger } from "../ai-elements/reasoning"
+import {
+  Reasoning,
+  ReasoningContent,
+  ReasoningTrigger,
+  ThinkingBadge,
+} from "../ai-elements/reasoning"
 import { CardContext, type CardContextValue } from "../card/CardContext"
 import { MarkdownContent } from "../markdown/MarkdownContent"
 import { AgentLoopBlock } from "./AgentLoopBlock"
@@ -67,6 +72,16 @@ function hasRenderableMessageContent(message: ChatMessage, isStreaming: boolean)
         block.content.target === "inline",
     ) ?? false
   )
+}
+
+function getMessageText(message: ChatMessage) {
+  return typeof message.content === "string"
+    ? message.content.trim()
+    : message.content
+        .filter((part) => part.type === "text")
+        .map((part) => part.text)
+        .join("")
+        .trim()
 }
 
 export function AssistantTurnBlock({
@@ -179,60 +194,89 @@ export function AssistantTurnBlock({
         </div>
       )}
       {messages.map((message, index) =>
-        hasRenderableMessageContent(message, isStreaming && index === messages.length - 1) ? (
-          <div
-            key={message.entry_id ?? `${message.timestamp ?? "assistant"}-${index}`}
-            className="flex flex-col gap-3"
-          >
-            {message.reasoning && (
-              <Reasoning isStreaming={isStreaming && index === messages.length - 1}>
-                <ReasoningTrigger />
-                <ReasoningContent>{message.reasoning}</ReasoningContent>
-              </Reasoning>
-            )}
-            <AssistantMessageContent
-              message={message}
-              isStreaming={isStreaming && index === messages.length - 1}
-              sessionId={sessionId}
-            />
+        hasRenderableMessageContent(message, isStreaming && index === messages.length - 1)
+          ? (() => {
+              const isStreamingLastMessage = isStreaming && index === messages.length - 1
+              const hasText = !!getMessageText(message)
+              const reasoning = message.reasoning
+              const hasReasoning = !!reasoning
+              const hasAttachments =
+                getImageParts(message.content).length > 0 || getFileParts(message.content).length > 0
+              const toolCalls = message.tool_calls ?? []
+              const hasToolCalls = toolCalls.length > 0
+              const firstToolCallId = toolCalls[0]?.id
+              const toolReasoning =
+                hasReasoning && !hasText && !hasAttachments && hasToolCalls && !isStreamingLastMessage
+                  ? reasoning
+                  : undefined
+              const contentReasoning =
+                hasReasoning && !isStreamingLastMessage && (hasText || hasAttachments || !hasToolCalls)
+                  ? reasoning
+                  : undefined
 
-            {message.tool_calls && message.tool_calls.length > 0 && (
-              <div className="flex flex-col gap-2">
-                {message.tool_calls.map((toolCall) =>
-                  formatToolName(toolCall.name) === "Agent" ? (
-                    <AgentLoopBlock key={toolCall.id} toolCall={toolCall} sessionId={sessionId} />
-                  ) : (
-                    <ToolCallBlock
-                      key={toolCall.id}
-                      toolCall={toolCall}
-                      answerData={askAnswers?.[toolCall.id]}
-                      onAnswer={onAnswer}
-                      answered={sessionStatus !== "waiting_for_input"}
-                      sessionId={sessionId}
-                      sessionStatus={sessionStatus}
-                      level={level}
-                      turnBlocks={message.blocks}
-                    />
-                  ),
-                )}
-              </div>
-            )}
-            {message.blocks?.some((block) => block.type === "tool_ui") ? (
-              <div className="flex flex-col gap-2">
-                {message.blocks.map((block, index) =>
-                  block.type === "tool_ui" &&
-                  block.tool_call_id &&
-                  isUiMeta(block.content) &&
-                  block.content.target === "inline" ? (
-                    <div key={`${block.tool_call_id}-${index}`} className="ml-4">
-                      <ResourceIframe ui={block.content} sessionId={sessionId} />
+              return (
+                <div
+                  key={message.entry_id ?? `${message.timestamp ?? "assistant"}-${index}`}
+                  className="flex flex-col gap-3"
+                >
+                  {hasReasoning && isStreamingLastMessage && (
+                    <Reasoning isStreaming={isStreamingLastMessage}>
+                      <ReasoningTrigger />
+                      <ReasoningContent>{reasoning}</ReasoningContent>
+                    </Reasoning>
+                  )}
+                  <AssistantMessageContent
+                    message={message}
+                    isStreaming={isStreamingLastMessage}
+                    sessionId={sessionId}
+                    reasoning={contentReasoning}
+                  />
+
+                  {hasToolCalls && (
+                    <div className="flex flex-col gap-2">
+                      {toolCalls.map((toolCall) =>
+                        formatToolName(toolCall.name) === "Agent" ? (
+                          <AgentLoopBlock
+                            key={toolCall.id}
+                            toolCall={toolCall}
+                            sessionId={sessionId}
+                            reasoning={toolCall.id === firstToolCallId ? toolReasoning : undefined}
+                          />
+                        ) : (
+                          <ToolCallBlock
+                            key={toolCall.id}
+                            toolCall={toolCall}
+                            answerData={askAnswers?.[toolCall.id]}
+                            onAnswer={onAnswer}
+                            answered={sessionStatus !== "waiting_for_input"}
+                            sessionId={sessionId}
+                            sessionStatus={sessionStatus}
+                            level={level}
+                            turnBlocks={message.blocks}
+                            reasoning={toolCall.id === firstToolCallId ? toolReasoning : undefined}
+                          />
+                        ),
+                      )}
                     </div>
-                  ) : null,
-                )}
-              </div>
-            ) : null}
-          </div>
-        ) : null,
+                  )}
+                  {message.blocks?.some((block) => block.type === "tool_ui") ? (
+                    <div className="flex flex-col gap-2">
+                      {message.blocks.map((block, index) =>
+                        block.type === "tool_ui" &&
+                        block.tool_call_id &&
+                        isUiMeta(block.content) &&
+                        block.content.target === "inline" ? (
+                          <div key={`${block.tool_call_id}-${index}`} className="ml-4">
+                            <ResourceIframe ui={block.content} sessionId={sessionId} />
+                          </div>
+                        ) : null,
+                      )}
+                    </div>
+                  ) : null}
+                </div>
+              )
+            })()
+          : null,
       )}
 
       {!isStreaming && (
@@ -246,10 +290,12 @@ function AssistantMessageContent({
   message,
   isStreaming,
   sessionId,
+  reasoning,
 }: {
   message: ChatMessage
   isStreaming: boolean
   sessionId: string
+  reasoning?: string
 }) {
   const fileParts = getFileParts(message.content)
   const imageParts = getImageParts(message.content)
@@ -262,7 +308,7 @@ function AssistantMessageContent({
           .join("")
           .trim()
 
-  if (!text && imageParts.length === 0 && fileParts.length === 0 && !isStreaming) {
+  if (!text && imageParts.length === 0 && fileParts.length === 0 && !isStreaming && !reasoning) {
     return null
   }
 
@@ -286,11 +332,13 @@ function AssistantMessageContent({
           text={text}
           sessionId={sessionId}
           messageId={message.entry_id}
+          reasoning={reasoning}
         />
       ) : null}
       {!text && isStreaming && (
         <span className="text-sm text-[hsl(var(--muted-foreground))]">正在生成...</span>
       )}
+      {!text && reasoning ? <ThinkingBadge reasoning={reasoning} variant="block" /> : null}
     </div>
   )
 }
@@ -299,10 +347,12 @@ function AssistantText({
   text,
   sessionId,
   messageId,
+  reasoning,
 }: {
   text: string
   sessionId: string
   messageId?: string
+  reasoning?: string
 }) {
   const sendMessage = useCallback(
     async (content: string) => {
@@ -328,6 +378,7 @@ function AssistantText({
           {text}
         </MarkdownContent>
       </CardContext.Provider>
+      {reasoning ? <ThinkingBadge reasoning={reasoning} /> : null}
     </div>
   )
 }

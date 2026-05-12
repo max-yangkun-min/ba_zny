@@ -3,7 +3,12 @@ import { useEffect, useMemo, useState } from "react"
 import { cn } from "../../lib/utils"
 import { inferToolStatus, type ChatMessage, type ToolCallInfo } from "../../schemas/message"
 import { useChatStore } from "../../stores/chat-store"
-import { Reasoning, ReasoningContent, ReasoningTrigger } from "../ai-elements/reasoning"
+import {
+  Reasoning,
+  ReasoningContent,
+  ReasoningTrigger,
+  ThinkingBadge,
+} from "../ai-elements/reasoning"
 import { MarkdownContent } from "../markdown/MarkdownContent"
 import { ToolCallBlock } from "./ToolCallBlock"
 import { type UserChatMessage, UserMessageBubble } from "./UserMessageBubble"
@@ -12,6 +17,7 @@ import { formatToolName, getToolDisplayLabel } from "./display-utils"
 interface Props {
   toolCall: ToolCallInfo
   sessionId: string
+  reasoning?: string
 }
 
 type LoopStatus = "running" | "done" | "error" | "cancelled" | "awaiting_answer"
@@ -34,7 +40,7 @@ function safeParseDescription(argsStr: string): string {
   }
 }
 
-export function AgentLoopBlock({ toolCall, sessionId }: Props) {
+export function AgentLoopBlock({ toolCall, sessionId, reasoning }: Props) {
   const agentLoops = useChatStore((state) => state.agentLoops[sessionId] ?? EMPTY_AGENT_LOOPS)
   const messages = useChatStore((state) => state.messages[sessionId] ?? EMPTY_MESSAGES)
 
@@ -84,6 +90,7 @@ export function AgentLoopBlock({ toolCall, sessionId }: Props) {
       setExpanded(true)
     }
   }, [hasAwaitingAnswer])
+  const toggleExpanded = () => setExpanded((value) => !value)
 
   const description = safeParseDescription(toolCall.arguments)
   const status: LoopStatus =
@@ -94,17 +101,12 @@ export function AgentLoopBlock({ toolCall, sessionId }: Props) {
         : "done"
   const cardStyles = getLoopCardStyles(status)
   return (
-    <div
-      className={cn(
-        "ml-4 overflow-hidden rounded-xl border border-[hsl(var(--border))] border-l-[3px] bg-[hsl(var(--card))]/50",
-        cardStyles.borderClass,
-      )}
-    >
-      <button
-        type="button"
-        onClick={() => setExpanded((value) => !value)}
-        aria-expanded={expanded}
-        className="w-full text-left"
+    <Reasoning defaultOpen={false} className="mb-0">
+      <div
+        className={cn(
+          "ml-4 overflow-hidden rounded-xl border border-[hsl(var(--border))] border-l-[3px] bg-[hsl(var(--card))]/50",
+          cardStyles.borderClass,
+        )}
       >
         {status === "running" || status === "awaiting_answer" ? (
           <>
@@ -114,24 +116,32 @@ export function AgentLoopBlock({ toolCall, sessionId }: Props) {
                 cardStyles.headerClass,
               )}
             >
-              <div className="min-w-0 flex items-center gap-2">
-                {status === "awaiting_answer" ? (
-                  <MessageSquareMore size={14} className="shrink-0 text-amber-500" />
-                ) : (
-                  <Bot size={14} className="shrink-0 text-blue-500" />
-                )}
-                <span className="truncate text-sm font-medium text-[hsl(var(--foreground))]">
-                  {description}
-                  {status === "awaiting_answer" ? " — 等待回答" : ""}
+              <button
+                type="button"
+                onClick={toggleExpanded}
+                aria-expanded={expanded}
+                className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
+              >
+                <span className="min-w-0 flex items-center gap-2">
+                  {status === "awaiting_answer" ? (
+                    <MessageSquareMore size={14} className="shrink-0 text-amber-500" />
+                  ) : (
+                    <Bot size={14} className="shrink-0 text-blue-500" />
+                  )}
+                  <span className="truncate text-sm font-medium text-[hsl(var(--foreground))]">
+                    {description}
+                    {status === "awaiting_answer" ? " — 等待回答" : ""}
+                  </span>
                 </span>
-              </div>
-              <ChevronRight
-                size={14}
-                className={cn(
-                  "shrink-0 text-[hsl(var(--muted-foreground))] transition-transform",
-                  expanded && "rotate-90",
-                )}
-              />
+                <ChevronRight
+                  size={14}
+                  className={cn(
+                    "shrink-0 text-[hsl(var(--muted-foreground))] transition-transform",
+                    expanded && "rotate-90",
+                  )}
+                />
+              </button>
+              {reasoning ? <AgentReasoningTrigger /> : null}
             </div>
             <div className="py-2">
               {visibleLoopToolCalls.length > 0 ? (
@@ -185,19 +195,27 @@ export function AgentLoopBlock({ toolCall, sessionId }: Props) {
                 cardStyles.headerClass,
               )}
             >
-              <div className="min-w-0 flex items-center gap-2">
-                <Check size={14} className="shrink-0 text-emerald-500" />
-                <span className="truncate text-sm font-medium text-[hsl(var(--foreground))]">
-                  {description}
+              <button
+                type="button"
+                onClick={toggleExpanded}
+                aria-expanded={expanded}
+                className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
+              >
+                <span className="min-w-0 flex items-center gap-2">
+                  <Check size={14} className="shrink-0 text-emerald-500" />
+                  <span className="truncate text-sm font-medium text-[hsl(var(--foreground))]">
+                    {description}
+                  </span>
                 </span>
-              </div>
-              <ChevronRight
-                size={14}
-                className={cn(
-                  "shrink-0 text-[hsl(var(--muted-foreground))] transition-transform",
-                  expanded && "rotate-90",
-                )}
-              />
+                <ChevronRight
+                  size={14}
+                  className={cn(
+                    "shrink-0 text-[hsl(var(--muted-foreground))] transition-transform",
+                    expanded && "rotate-90",
+                  )}
+                />
+              </button>
+              {reasoning ? <AgentReasoningTrigger /> : null}
             </div>
             <div className="flex flex-wrap gap-1.5 px-4 py-2">
               {completedToolLabels.length > 0 ? (
@@ -215,50 +233,71 @@ export function AgentLoopBlock({ toolCall, sessionId }: Props) {
             </div>
           </>
         )}
-      </button>
+        {expanded && (
+          <div className="border-t border-[hsl(var(--border))] py-2">
+            {childMessages.length > 0 ? (
+              <div className="flex flex-col gap-3 px-3">
+                {childMessages.map((message, index) =>
+                  message.role === "assistant" ? (
+                    <ExpandedChildAssistantMessage
+                      key={message.entry_id ?? `${message.timestamp ?? "child"}-${index}`}
+                      message={message}
+                      sessionId={sessionId}
+                      isStreaming={message.status === "streaming"}
+                    />
+                  ) : message.role === "user" ? (
+                    <ExpandedChildUserMessage
+                      key={message.entry_id ?? `${message.timestamp ?? "user"}-${index}`}
+                      message={message as UserChatMessage}
+                    />
+                  ) : message.role === "error" ? (
+                    <div
+                      key={message.entry_id ?? `${message.timestamp ?? "error"}-${index}`}
+                      className="border-l-[2px] border-l-red-500 px-3 py-2 text-[11px] text-red-200"
+                    >
+                      {typeof message.content === "string" ? message.content : "子智能体执行出错"}
+                    </div>
+                  ) : null,
+                )}
+              </div>
+            ) : status === "running" ? (
+              <div className="px-3 py-2 text-[11px] text-[hsl(var(--muted-foreground))]">
+                <Loader2 size={12} className="mr-1.5 inline animate-spin" />
+                正在启动...
+              </div>
+            ) : toolCall.result ? (
+              <pre className="max-h-[400px] overflow-auto px-3 py-2 whitespace-pre-wrap text-[11px] text-[hsl(var(--muted-foreground))]">
+                {typeof toolCall.result === "string"
+                  ? toolCall.result
+                  : JSON.stringify(toolCall.result, null, 2)}
+              </pre>
+            ) : null}
+          </div>
+        )}
+      </div>
 
-      {expanded && (
-        <div className="border-t border-[hsl(var(--border))] py-2">
-          {childMessages.length > 0 ? (
-            <div className="flex flex-col gap-3 px-3">
-              {childMessages.map((message, index) =>
-                message.role === "assistant" ? (
-                  <ExpandedChildAssistantMessage
-                    key={message.entry_id ?? `${message.timestamp ?? "child"}-${index}`}
-                    message={message}
-                    sessionId={sessionId}
-                    isStreaming={message.status === "streaming"}
-                  />
-                ) : message.role === "user" ? (
-                  <ExpandedChildUserMessage
-                    key={message.entry_id ?? `${message.timestamp ?? "user"}-${index}`}
-                    message={message as UserChatMessage}
-                  />
-                ) : message.role === "error" ? (
-                  <div
-                    key={message.entry_id ?? `${message.timestamp ?? "error"}-${index}`}
-                    className="border-l-[2px] border-l-red-500 px-3 py-2 text-[11px] text-red-200"
-                  >
-                    {typeof message.content === "string" ? message.content : "子智能体执行出错"}
-                  </div>
-                ) : null,
-              )}
-            </div>
-          ) : status === "running" ? (
-            <div className="px-3 py-2 text-[11px] text-[hsl(var(--muted-foreground))]">
-              <Loader2 size={12} className="mr-1.5 inline animate-spin" />
-              正在启动...
-            </div>
-          ) : toolCall.result ? (
-            <pre className="max-h-[400px] overflow-auto px-3 py-2 whitespace-pre-wrap text-[11px] text-[hsl(var(--muted-foreground))]">
-              {typeof toolCall.result === "string"
-                ? toolCall.result
-                : JSON.stringify(toolCall.result, null, 2)}
-            </pre>
-          ) : null}
-        </div>
-      )}
-    </div>
+      {reasoning ? (
+        <ReasoningContent className="ml-4 mt-1 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/30 px-3 py-2 text-[12px]">
+          {reasoning}
+        </ReasoningContent>
+      ) : null}
+    </Reasoning>
+  )
+}
+
+function AgentReasoningTrigger() {
+  return (
+    <ReasoningTrigger asChild>
+      <button
+        type="button"
+        onClick={(event) => event.stopPropagation()}
+        className="inline-flex shrink-0 items-center text-[11px] leading-none text-[hsl(var(--muted-foreground))]/60 transition-colors hover:text-[hsl(var(--muted-foreground))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
+        aria-label="查看深度思考"
+        title="查看深度思考"
+      >
+        🧠
+      </button>
+    </ReasoningTrigger>
   )
 }
 
@@ -287,30 +326,53 @@ function ExpandedChildAssistantMessage({
           .map((part) => part.text)
           .join("")
           .trim()
+  const toolCalls = message.tool_calls ?? []
+  const hasToolCalls = toolCalls.length > 0
+  const firstToolCallId = toolCalls[0]?.id
+  const toolReasoning = !isStreaming && !text && hasToolCalls ? message.reasoning : undefined
+  const standaloneReasoning = !isStreaming && !text && !hasToolCalls ? message.reasoning : undefined
 
   return (
     <div className="flex flex-col gap-2">
-      {message.reasoning && (
-        <Reasoning defaultOpen={false}>
+      {message.reasoning && isStreaming && (
+        <Reasoning isStreaming={isStreaming}>
           <ReasoningTrigger />
           <ReasoningContent>{message.reasoning}</ReasoningContent>
         </Reasoning>
       )}
-      {text ? <ChildText text={text} isStreaming={isStreaming} sessionId={sessionId} /> : null}
+      {text ? (
+        <ChildText
+          text={text}
+          isStreaming={isStreaming}
+          sessionId={sessionId}
+          reasoning={!isStreaming ? message.reasoning : undefined}
+        />
+      ) : null}
       {!text && isStreaming && (
         <span className="pl-8 text-[12px] text-[hsl(var(--muted-foreground))]">正在生成...</span>
       )}
-      {message.tool_calls && message.tool_calls.length > 0 && (
+      {standaloneReasoning ? (
+        <div className="pl-8">
+          <ThinkingBadge reasoning={standaloneReasoning} variant="block" />
+        </div>
+      ) : null}
+      {hasToolCalls && (
         <div className="flex flex-col gap-2">
-          {message.tool_calls.map((toolCall) =>
+          {toolCalls.map((toolCall, index) =>
             formatToolName(toolCall.name) === "Agent" ? (
-              <AgentLoopBlock key={toolCall.id} toolCall={toolCall} sessionId={sessionId} />
+              <AgentLoopBlock
+                key={toolCall.id}
+                toolCall={toolCall}
+                sessionId={sessionId}
+                reasoning={toolCall.id === firstToolCallId ? toolReasoning : undefined}
+              />
             ) : (
               <ToolCallBlock
                 key={toolCall.id}
                 toolCall={toolCall}
                 sessionId={sessionId}
                 level={2}
+                reasoning={index === 0 ? toolReasoning : undefined}
               />
             ),
           )}
@@ -324,7 +386,8 @@ function ChildText({
   text,
   isStreaming,
   sessionId,
-}: { text: string; isStreaming: boolean; sessionId: string }) {
+  reasoning,
+}: { text: string; isStreaming: boolean; sessionId: string; reasoning?: string }) {
   return (
     <div className="pl-8 text-[12px] leading-6 text-[hsl(var(--foreground))]">
       <MarkdownContent
@@ -338,6 +401,7 @@ function ChildText({
       {isStreaming && (
         <span className="ml-0.5 inline-block h-[1em] w-[3px] animate-pulse rounded-sm bg-current opacity-60" />
       )}
+      {reasoning ? <ThinkingBadge reasoning={reasoning} /> : null}
     </div>
   )
 }

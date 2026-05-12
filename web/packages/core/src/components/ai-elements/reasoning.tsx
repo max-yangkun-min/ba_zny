@@ -224,6 +224,44 @@ export const ReasoningContent = memo(
   ),
 )
 
+export type ThinkingBadgeProps = {
+  reasoning: string
+  variant?: "inline" | "block"
+  onClick?: ComponentProps<"button">["onClick"]
+}
+
+export function ThinkingBadge({ reasoning, variant = "inline", onClick }: ThinkingBadgeProps) {
+  return (
+    <Reasoning
+      defaultOpen={false}
+      className={cn(variant === "inline" ? "not-prose mt-1 mb-0 inline-block" : "mt-1 mb-0")}
+    >
+      <ReasoningTrigger asChild>
+        <button
+          type="button"
+          onClick={onClick}
+          className={cn(
+            "inline-flex items-center align-baseline text-[11px] leading-none text-[hsl(var(--muted-foreground))]/60 transition-colors hover:text-[hsl(var(--muted-foreground))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none",
+            variant === "inline" ? "ml-1" : "ml-1 shrink-0",
+          )}
+          aria-label="查看深度思考"
+          title="查看深度思考"
+        >
+          🧠
+        </button>
+      </ReasoningTrigger>
+      <ReasoningContent
+        className={cn(
+          "mt-2 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/30 px-3 py-2 text-[12px]",
+          variant === "inline" ? "min-w-[240px]" : "ml-4",
+        )}
+      >
+        {reasoning}
+      </ReasoningContent>
+    </Reasoning>
+  )
+}
+
 Reasoning.displayName = "Reasoning"
 ReasoningTrigger.displayName = "ReasoningTrigger"
 ReasoningContent.displayName = "ReasoningContent"
