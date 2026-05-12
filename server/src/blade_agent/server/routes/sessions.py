@@ -820,16 +820,25 @@ def list_dir(session_id: str, dir_path: str, user_id: str = Depends(get_current_
     if not resolved.exists() or not resolved.is_dir():
         return []
     entries = []
-    for child in sorted(resolved.iterdir()):
+    for child in resolved.iterdir():
         if _should_hide_workspace_entry(child):
             continue
+        try:
+            stat_result = child.lstat()
+        except OSError:
+            continue
+        created_at = getattr(stat_result, "st_birthtime", None)
+        if created_at is None:
+            created_at = stat_result.st_mtime
         entries.append(
             {
                 "name": child.name,
                 "path": _to_sandbox_path(sandbox, child),
                 "is_dir": child.is_dir() and not child.is_symlink(),
+                "created_at": created_at,
             }
         )
+    entries.sort(key=lambda entry: entry["created_at"])
     return entries
 
 
