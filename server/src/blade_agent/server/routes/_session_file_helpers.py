@@ -110,12 +110,25 @@ def _resolve_sandbox_path(
             target = candidate
         else:
             target = sandbox / rel
+        normalized_parts = list(rel.parts) if "rel" in locals() else list(candidate.parts)
     else:
         normalized_parts = [part for part in candidate.parts if part not in {"", "."}]
         if normalized_parts and normalized_parts[0] == ".blade":
             target = session_root.joinpath(*normalized_parts)
         else:
             target = sandbox.joinpath(*normalized_parts)
+    logical_in_share = bool(normalized_parts and normalized_parts[0] == ".share")
+    allowed_roots: list[Path] = [sandbox]
+    share_root = None
+    if logical_in_share:
+        share_entry = sandbox / ".share"
+        if _path_exists(share_entry):
+            try:
+                share_root = Path(os.path.realpath(share_entry))
+            except OSError:
+                share_root = None
+        if share_root is not None and share_root.exists() and share_root.is_dir():
+            allowed_roots.append(share_root)
 
     if follow_leaf:
         resolved = Path(os.path.realpath(target))
@@ -123,16 +136,12 @@ def _resolve_sandbox_path(
         resolved = sandbox
     else:
         parent = Path(os.path.realpath(target.parent))
-        try:
-            parent.relative_to(sandbox)
-        except ValueError as exc:
-            raise HTTPException(403, "Access denied") from exc
+        if not any(_is_within(parent, root) for root in allowed_roots):
+            raise HTTPException(403, "Access denied")
         resolved = parent / target.name
 
-    try:
-        resolved.relative_to(sandbox)
-    except ValueError as exc:
-        raise HTTPException(403, "Access denied") from exc
+    if not any(_is_within(resolved, root) for root in allowed_roots):
+        raise HTTPException(403, "Access denied")
     if follow_leaf and resolved == sandbox:
         return resolved
     if _is_within(resolved, session_root / ".blade"):
@@ -145,7 +154,17 @@ def _resolve_sandbox_path(
 
 
 def _to_sandbox_path(sandbox: Path, path: Path) -> str:
-    return path.relative_to(sandbox).as_posix()
+    sandbox = sandbox.resolve()
+    path = path.resolve()
+    if _is_within(path, sandbox):
+        return path.relative_to(sandbox).as_posix()
+    share_entry = sandbox / ".share"
+    if _path_exists(share_entry):
+        share_root = Path(os.path.realpath(share_entry))
+        if _is_within(path, share_root):
+            rel = path.relative_to(share_root).as_posix()
+            return ".share" if rel == "." else f".share/{rel}"
+    raise ValueError(f"path {path} is outside sandbox")
 
 
 def _validate_new_name(new_name: str) -> str:

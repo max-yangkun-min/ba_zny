@@ -29,6 +29,7 @@ from blade_agent.server.deps import (
     get_current_user_id,
     get_current_user_id_with_query_token,
     get_engine,
+    get_software_factory_store,
 )
 from blade_agent.server.model_options import validate_allowed_model
 from blade_agent.server.routes._session_file_helpers import (
@@ -376,6 +377,12 @@ class BgTaskOutputRequest(BaseModel):
 
 class RenameFileRequest(BaseModel):
     new_name: str
+
+
+class ShareFileRequest(BaseModel):
+    source_path: str
+    link_name: str = ""
+    share_folder: str = ""
 
 
 class UpdateSessionRequest(BaseModel):
@@ -1118,6 +1125,61 @@ def copy_file(
         shutil.copy2(resolved, target, follow_symlinks=False)
     _sync_skill_resource_index(sandbox, target)
     return {"path": _to_sandbox_path(sandbox, target)}
+
+
+@router.post("/{session_id}/share-file")
+def share_file(
+    session_id: str,
+    body: ShareFileRequest,
+    user_id: str = Depends(get_current_user_id_with_query_token),
+):
+    """Share a file into .share by copying content."""
+    source_path = body.source_path.strip()
+    if not source_path:
+        raise HTTPException(400, "source_path is required")
+    if source_path in {".share", "."} or source_path.startswith(".share/"):
+        raise HTTPException(400, "source_path cannot be inside .share")
+
+    sandbox = _require_session_sandbox(session_id, user_id)
+    source = _resolve_sandbox_path(sandbox, source_path)
+    if not source.exists() or source.is_dir():
+        raise HTTPException(404, "Source file not found")
+    _reject_symlink_path(source)
+
+    share_dir = _resolve_sandbox_path(sandbox, ".share", follow_leaf=False)
+    if _path_exists(share_dir) and not share_dir.is_dir():
+        raise HTTPException(400, ".share exists and is not a directory")
+    share_dir.mkdir(parents=True, exist_ok=True)
+    target_dir = share_dir
+    share_folder = body.share_folder.strip()
+    if share_folder:
+        normalized = _normalize_upload_relative_path(share_folder)
+        if normalized is None:
+            raise HTTPException(400, "Invalid share folder")
+        _, relative_folder = normalized
+        target_dir = _resolve_sandbox_path(
+            sandbox,
+            str(Path(".share") / relative_folder),
+            follow_leaf=False,
+        )
+        if _path_exists(target_dir) and not target_dir.is_dir():
+            raise HTTPException(400, "share folder path is not a directory")
+        target_dir.mkdir(parents=True, exist_ok=True)
+
+    link_name = body.link_name.strip() or source.name
+    if link_name:
+        link_name = _validate_new_name(link_name)
+    target_link = _deduplicate_filename(target_dir, link_name)
+    try:
+        shutil.copy2(source, target_link, follow_symlinks=False)
+    except OSError as exc:
+        raise HTTPException(500, f"Failed to copy shared file: {exc}") from exc
+    get_software_factory_store().mark_first_output_by_session(session_id)
+
+    return {
+        "path": _to_sandbox_path(sandbox, target_link),
+        "target": _to_sandbox_path(sandbox, source),
+    }
 
 
 @router.get("/{session_id}/download-dir/{dir_path:path}")

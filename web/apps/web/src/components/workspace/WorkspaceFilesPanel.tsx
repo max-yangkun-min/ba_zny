@@ -12,6 +12,10 @@ interface WorkspaceFilesPanelProps {
   className?: string
   treeContainerClassName?: string
   title?: string
+  rootPath?: string
+  readOnly?: boolean
+  onShareFile?: (path: string, name: string) => Promise<void>
+  allowDelete?: boolean
 }
 
 type WorkspaceTab = "files" | "resources"
@@ -30,6 +34,10 @@ export function WorkspaceFilesPanel({
   className,
   treeContainerClassName,
   title = "工作区",
+  rootPath = ".",
+  readOnly = false,
+  onShareFile,
+  allowDelete = false,
 }: WorkspaceFilesPanelProps) {
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set())
   const [isUploading, setIsUploading] = useState(false)
@@ -193,8 +201,7 @@ export function WorkspaceFilesPanel({
             </button>
           ) : null}
         </div>
-        {activeTab === "files" ? (
-          <div className="flex items-center gap-1">
+        {!readOnly && activeTab === "files" ? <div className="flex items-center gap-1">
           <button
             type="button"
             disabled={!sessionId || isUploading}
@@ -213,8 +220,7 @@ export function WorkspaceFilesPanel({
           >
             {isUploading ? <Loader2 size={12} className="animate-spin" /> : <FolderUp size={12} />}
           </button>
-          </div>
-        ) : null}
+        </div> : null}
       </div>
       {activeTab === "resources" && inlineResources.length > 0 ? (
         <div className={cn("min-h-0 overflow-auto", treeContainerClassName)}>
@@ -245,6 +251,10 @@ export function WorkspaceFilesPanel({
             sessionId={sessionId}
             enableEditor={enableEditor}
             onExpandedDirsChange={setExpandedDirs}
+            rootPath={rootPath}
+            readOnly={readOnly}
+            onShareFile={onShareFile}
+            allowDelete={allowDelete}
           />
         </div>
       )}

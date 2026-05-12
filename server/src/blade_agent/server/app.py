@@ -34,6 +34,7 @@ from .routes import (
     licenses,
     memories,
     registry,
+    software_factory,
     scenarios,
     sessions,
     share,
@@ -309,6 +310,7 @@ def create_app(
     app.include_router(skills.session_skills_router)
     app.include_router(memories.router)
     app.include_router(scenarios.router)
+    app.include_router(software_factory.router)
     app.include_router(registry.router)
     app.include_router(licenses.router)
     app.include_router(swagger.router)

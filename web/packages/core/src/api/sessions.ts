@@ -490,6 +490,22 @@ export async function copyFile(sessionId: string, filePath: string): Promise<{ p
   })
 }
 
+export async function shareFile(
+  sessionId: string,
+  sourcePath: string,
+  linkName?: string,
+  shareFolder?: string,
+): Promise<{ path: string; target: string }> {
+  return apiFetch(`/api/sessions/${sessionId}/share-file`, {
+    method: "POST",
+    body: JSON.stringify({
+      source_path: sourcePath,
+      link_name: linkName ?? "",
+      share_folder: shareFolder ?? "",
+    }),
+  })
+}
+
 export function getDownloadDirUrl(sessionId: string, dirPath: string): string {
   return getAuthedUrl(`/api/sessions/${sessionId}/download-dir/${encodeURIComponent(dirPath)}`)
 }
