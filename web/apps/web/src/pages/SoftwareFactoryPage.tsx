@@ -105,10 +105,12 @@ export function SoftwareFactoryPage() {
             {(softwareQuery.data ?? []).map((software) => (
               <div
                 key={software.id}
+
                 className="group relative cursor-pointer overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 transition-shadow hover:shadow-md"
                 onClick={() => {
                   window.open(`/factory/${software.id}`, "_blank", "noopener,noreferrer")
                 }}
+                onKeyDown={(e) => { if (e.key === "Enter") window.open(`/factory/${software.id}`, "_blank", "noopener,noreferrer") }}
               >
                 <div
                   className="pointer-events-none absolute inset-0 opacity-60"
