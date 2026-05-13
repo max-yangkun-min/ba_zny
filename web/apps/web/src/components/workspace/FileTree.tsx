@@ -12,12 +12,6 @@ import {
   ChevronRight,
   Copy,
   Download,
-  FileCode2,
-  FileIcon,
-  FileImage,
-  FileText,
-  Folder,
-  FolderOpen,
   Loader2,
   Pencil,
   Trash2,
@@ -34,27 +28,121 @@ type FileEntry = Awaited<ReturnType<typeof sessionsApi.listDir>>[number]
 const ROOT_PATH = "."
 const TREE_ROW_CLASS =
   "group flex w-full items-center gap-1 rounded px-2 py-1 text-left transition-colors hover:bg-muted/50"
-const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "bmp"])
-const CODE_EXTS = new Set([
-  "ts",
-  "tsx",
-  "js",
-  "jsx",
-  "py",
-  "go",
-  "rs",
-  "java",
-  "c",
-  "cpp",
-  "h",
-  "css",
-  "json",
-  "yaml",
-  "yml",
-  "toml",
-  "sh",
-  "sql",
-])
+const FILE_ICON_GROUPS: Record<string, string> = {
+  csv: "office",
+  doc: "office",
+  docx: "office",
+  ppt: "office",
+  pptx: "office",
+  rtf: "office",
+  tsv: "office",
+  xls: "office",
+  xlsx: "office",
+  odg: "open-document",
+  odp: "open-document",
+  ods: "open-document",
+  odt: "open-document",
+  epub: "document",
+  key: "document",
+  log: "document",
+  markdown: "document",
+  md: "document",
+  numbers: "document",
+  pages: "document",
+  pdf: "document",
+  tex: "document",
+  txt: "document",
+  ai: "image",
+  avif: "image",
+  bmp: "image",
+  gif: "image",
+  heic: "image",
+  heif: "image",
+  ico: "image",
+  jpeg: "image",
+  jpg: "image",
+  png: "image",
+  psd: "image",
+  svg: "image",
+  tif: "image",
+  tiff: "image",
+  webp: "image",
+  avi: "video",
+  flv: "video",
+  m4v: "video",
+  mkv: "video",
+  mov: "video",
+  mp4: "video",
+  webm: "video",
+  wmv: "video",
+  aac: "audio",
+  aiff: "audio",
+  flac: "audio",
+  m4a: "audio",
+  mid: "audio",
+  mp3: "audio",
+  ogg: "audio",
+  wav: "audio",
+  "7z": "archive",
+  bz2: "archive",
+  dmg: "archive",
+  gz: "archive",
+  iso: "archive",
+  pkg: "archive",
+  rar: "archive",
+  tar: "archive",
+  tgz: "archive",
+  xz: "archive",
+  zip: "archive",
+  c: "code",
+  cpp: "code",
+  cs: "code",
+  css: "code",
+  go: "code",
+  h: "code",
+  hpp: "code",
+  html: "code",
+  java: "code",
+  js: "code",
+  json: "code",
+  jsx: "code",
+  kt: "code",
+  lock: "code",
+  php: "code",
+  py: "code",
+  rb: "code",
+  rs: "code",
+  scss: "code",
+  sh: "code",
+  sql: "code",
+  svelte: "code",
+  swift: "code",
+  toml: "code",
+  ts: "code",
+  tsx: "code",
+  vue: "code",
+  xml: "code",
+  yaml: "code",
+  yml: "code",
+  zsh: "code",
+  db: "data",
+  jsonl: "data",
+  ndjson: "data",
+  parquet: "data",
+  plist: "data",
+  sqlite: "data",
+  otf: "font",
+  ttf: "font",
+  woff: "font",
+  woff2: "font",
+  blend: "design",
+  fig: "design",
+  sketch: "design",
+  xd: "design",
+  conf: "config",
+  env: "config",
+  ini: "config",
+}
 
 interface FileTreeProps {
   sessionId: string | null
@@ -372,9 +460,7 @@ function FolderNode({
           </CollapsibleTrigger>
           {isRenaming ? (
             <>
-              <FileTreeIcon>
-                <Folder className="size-4 text-[hsl(var(--primary))]" />
-              </FileTreeIcon>
+              <FileTreeIcon>{getFolderIcon()}</FileTreeIcon>
               <input
                 ref={renameInputRef}
                 value={renamingValue}
@@ -404,13 +490,7 @@ function FolderNode({
                 onSelectPath(entry.path)
               }}
             >
-              <FileTreeIcon>
-                {isExpanded ? (
-                  <FolderOpen className="size-4 text-[hsl(var(--primary))]" />
-                ) : (
-                  <Folder className="size-4 text-[hsl(var(--primary))]" />
-                )}
-              </FileTreeIcon>
+              <FileTreeIcon>{getFolderIcon()}</FileTreeIcon>
               <FileTreeName className="min-w-0 flex-1">{entry.name}</FileTreeName>
             </button>
           )}
@@ -792,7 +872,7 @@ function EmptyState({ title, description }: { title: string; description: string
   return (
     <div className="flex h-full min-h-[12rem] flex-col items-center justify-center gap-3 px-6 text-center">
       <div className="flex h-10 w-10 items-center justify-center text-[hsl(var(--muted-foreground))]">
-        <FolderOpen size={16} />
+        {getFolderIcon()}
       </div>
       <div className="space-y-1">
         <div className="text-sm font-medium text-[hsl(var(--foreground))]">{title}</div>
@@ -804,12 +884,25 @@ function EmptyState({ title, description }: { title: string; description: string
 
 function getFileIcon(fileName: string): ReactNode {
   const ext = fileName.split(".").pop()?.toLowerCase() ?? ""
-  if (IMAGE_EXTS.has(ext)) return <FileImage className="size-4 text-[hsl(var(--primary))]" />
-  if (CODE_EXTS.has(ext)) return <FileCode2 className="size-4 text-[hsl(var(--primary))]" />
-  if (ext === "md" || ext === "markdown") {
-    return <FileText className="size-4 text-[hsl(var(--primary))]" />
-  }
-  return <FileIcon className="size-4 text-[hsl(var(--muted-foreground))]" />
+  const group = FILE_ICON_GROUPS[ext]
+  const src = group ? `/file-icons/${group}/${ext}.png` : "/file-icons/generic-file.png"
+  return <FileTypeIcon src={src} alt={`${ext || "file"} 文件`} />
+}
+
+function getFolderIcon(): ReactNode {
+  return <FileTypeIcon src="/file-icons/folder.png" alt="文件夹" />
+}
+
+function FileTypeIcon({ src, alt }: { src: string; alt: string }) {
+  return (
+    <img
+      src={src}
+      alt={alt}
+      className="size-4 shrink-0 object-contain"
+      draggable={false}
+      loading="lazy"
+    />
+  )
 }
 
 function getErrorMessage(error: unknown, fallback: string): string {

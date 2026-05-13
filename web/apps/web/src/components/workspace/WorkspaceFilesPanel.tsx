@@ -1,7 +1,7 @@
-import { uploadFiles } from "@agent/core"
+import { isUiMeta, type PreviewTarget, uploadFiles, useChatStore, useUiStore } from "@agent/core"
 import { useQueryClient } from "@tanstack/react-query"
-import { FolderTree, FolderUp, Loader2, Upload } from "lucide-react"
-import { type ChangeEvent, useRef, useState } from "react"
+import { FileText, FolderTree, FolderUp, Loader2, PanelRightOpen, Upload } from "lucide-react"
+import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react"
 import { cn } from "@/lib/utils"
 import { FileTree } from "./FileTree"
 import { PhaseProgressPanel } from "./PhaseProgressPanel"
@@ -14,6 +14,16 @@ interface WorkspaceFilesPanelProps {
   title?: string
 }
 
+type WorkspaceTab = "files" | "resources"
+
+interface InlineResourceItem {
+  key: string
+  title: string
+  target: PreviewTarget
+}
+
+const EMPTY_MESSAGES: ReturnType<typeof useChatStore.getState>["messages"][string] = []
+
 export function WorkspaceFilesPanel({
   sessionId,
   enableEditor = false,
@@ -23,9 +33,57 @@ export function WorkspaceFilesPanel({
 }: WorkspaceFilesPanelProps) {
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set())
   const [isUploading, setIsUploading] = useState(false)
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>("files")
   const queryClient = useQueryClient()
   const fileInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
+  const messages = useChatStore((state) =>
+    sessionId ? (state.messages[sessionId] ?? EMPTY_MESSAGES) : EMPTY_MESSAGES,
+  )
+  const pushArtifact = useUiStore((state) => state.pushArtifact)
+
+  const inlineResources = useMemo<InlineResourceItem[]>(() => {
+    if (!sessionId) return []
+    return messages.flatMap((message, messageIndex) =>
+      (message.blocks ?? []).flatMap((block, blockIndex): InlineResourceItem[] => {
+        if (block.type !== "tool_ui" || !isUiMeta(block.content) || block.content.target !== "inline") {
+          return []
+        }
+
+        const ui = block.content
+        const type = ui.resourceHTML ? "resource-html" : "resource-uri"
+        const content = ui.resourceHTML ?? ui.resourceUri ?? ui.resourceURI ?? ""
+        if (!content) return []
+
+        const title =
+          ui.title ??
+          (typeof block.display_name === "string" && block.display_name.trim().length > 0
+            ? block.display_name
+            : "可视化产物")
+        const key = `${message.entry_id ?? message.timestamp ?? messageIndex}-${block.tool_call_id ?? "ui"}-${blockIndex}`
+
+        return [
+          {
+            key,
+            title,
+            target: {
+              type,
+              content,
+              title,
+              key,
+              bridgeSessionId: sessionId,
+            },
+          },
+        ]
+      }),
+    )
+  }, [messages, sessionId])
+
+  useEffect(() => {
+    if (activeTab === "resources" && inlineResources.length === 0) {
+      setActiveTab("files")
+    }
+  }, [activeTab, inlineResources.length])
 
   const uploadTargetDir = () => {
     const candidates = Array.from(expandedDirs)
@@ -101,12 +159,42 @@ export function WorkspaceFilesPanel({
   return (
     <div className={cn("flex flex-col", className)}>
       <PhaseProgressPanel sessionId={sessionId} className="mb-3" />
-      <div className="mb-2 flex shrink-0 items-center justify-between gap-2 text-[10px] font-medium tracking-[0.18em] text-[hsl(var(--muted-foreground))] uppercase">
-        <div className="flex items-center gap-2">
-          <FolderTree size={12} />
-          {title}
+      <div className="mb-2 flex shrink-0 items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1 rounded-lg bg-[hsl(var(--muted))]/60 p-0.5 text-[11px] font-medium">
+          <button
+            type="button"
+            onClick={() => setActiveTab("files")}
+            className={cn(
+              "inline-flex items-center gap-1.5 rounded-md px-2 py-1 transition-colors",
+              activeTab === "files"
+                ? "bg-[hsl(var(--background))] text-[hsl(var(--foreground))] shadow-sm"
+                : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]",
+            )}
+          >
+            <FolderTree size={12} />
+            {title}
+          </button>
+          {inlineResources.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => setActiveTab("resources")}
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-md px-2 py-1 transition-colors",
+                activeTab === "resources"
+                  ? "bg-[hsl(var(--background))] text-[hsl(var(--foreground))] shadow-sm"
+                  : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]",
+              )}
+            >
+              <PanelRightOpen size={12} />
+              可视化产物
+              <span className="font-mono text-[10px] text-[hsl(var(--muted-foreground))]">
+                {inlineResources.length}
+              </span>
+            </button>
+          ) : null}
         </div>
-        <div className="flex items-center gap-1">
+        {activeTab === "files" ? (
+          <div className="flex items-center gap-1">
           <button
             type="button"
             disabled={!sessionId || isUploading}
@@ -125,16 +213,41 @@ export function WorkspaceFilesPanel({
           >
             {isUploading ? <Loader2 size={12} className="animate-spin" /> : <FolderUp size={12} />}
           </button>
+          </div>
+        ) : null}
+      </div>
+      {activeTab === "resources" && inlineResources.length > 0 ? (
+        <div className={cn("min-h-0 overflow-auto", treeContainerClassName)}>
+          <div className="flex flex-col gap-1.5">
+            {inlineResources.map((item, index) => (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => pushArtifact(item.target)}
+                className="group flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors hover:bg-[hsl(var(--muted))]"
+                title={item.title}
+              >
+                <FileText size={14} className="shrink-0 text-[hsl(var(--primary))]" />
+                <span className="min-w-0 flex-1 truncate text-[hsl(var(--foreground))]">
+                  {item.title}
+                </span>
+                <span className="shrink-0 font-mono text-[10px] text-[hsl(var(--muted-foreground))]">
+                  {index + 1}
+                </span>
+              </button>
+            ))}
+          </div>
         </div>
-      </div>
-      <div className={treeContainerClassName}>
-        <FileTree
-          key={sessionId ?? "workspace-empty"}
-          sessionId={sessionId}
-          enableEditor={enableEditor}
-          onExpandedDirsChange={setExpandedDirs}
-        />
-      </div>
+      ) : (
+        <div className={treeContainerClassName}>
+          <FileTree
+            key={sessionId ?? "workspace-empty"}
+            sessionId={sessionId}
+            enableEditor={enableEditor}
+            onExpandedDirsChange={setExpandedDirs}
+          />
+        </div>
+      )}
       <input
         ref={fileInputRef}
         type="file"

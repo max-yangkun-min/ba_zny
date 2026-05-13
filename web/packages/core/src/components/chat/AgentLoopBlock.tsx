@@ -190,6 +190,11 @@ export function AgentLoopBlock({ toolCall, sessionId, reasoning }: Props) {
               </span>
             </button>
             {reasoning ? <ThinkingBadge reasoning={reasoning} variant="block" /> : null}
+            <Bot
+              size={13}
+              className="shrink-0 text-[hsl(var(--muted-foreground))]/70"
+              aria-label="子智能体"
+            />
             <button
               type="button"
               onClick={toggleExpanded}
@@ -253,6 +258,11 @@ export function AgentLoopBlock({ toolCall, sessionId, reasoning }: Props) {
               </span>
             </button>
             {reasoning ? <ThinkingBadge reasoning={reasoning} variant="block" /> : null}
+            <Bot
+              size={13}
+              className="shrink-0 text-[hsl(var(--muted-foreground))]/70"
+              aria-label="子智能体"
+            />
             <button
               type="button"
               onClick={toggleExpanded}
