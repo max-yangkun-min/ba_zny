@@ -248,7 +248,8 @@ def _sync_skill_resource_index(sandbox: Path, *paths: Path) -> None:
         return
 
     sandbox_resolved = sandbox.resolve()
-    resource_root = sandbox_resolved / "skill_data" / "resource"
+    skill_data_root = sandbox_resolved / "skill_data"
+    resource_root = skill_data_root / "resource"
     seen: set[Path] = set()
     for p in paths:
         try:
@@ -262,7 +263,11 @@ def _sync_skill_resource_index(sandbox: Path, *paths: Path) -> None:
         if resource_root in seen:
             continue
         seen.add(resource_root)
-        if not resource_root.is_dir():
+        # If skill_data itself is gone there's nothing left to rewrite. But if
+        # only resource/ has been removed we still need to run _generate_readme
+        # so it clears the managed block in SKILL.md (otherwise the prompt keeps
+        # advertising resources that no longer exist).
+        if not skill_data_root.is_dir():
             continue
         try:
             _generate_readme(resource_root)
@@ -921,6 +926,7 @@ async def upload_files(
 
     uploaded: list[str] = []
     failed: list[str] = []
+    synced_targets: list[Path] = []
     has_oversized_file = False
 
     for index, upload in enumerate(files):
@@ -1011,11 +1017,15 @@ async def upload_files(
                 else:
                     tmp_file.replace(target_file)
                     uploaded.append(target_name_for_response)
+                    synced_targets.append(target_file)
         except Exception:
             _safe_unlink_file(tmp_file)
             failed.append(target_name)
         finally:
             await upload.close()
+
+    if synced_targets:
+        _sync_skill_resource_index(sandbox, *synced_targets)
 
     if has_oversized_file:
         return JSONResponse(
