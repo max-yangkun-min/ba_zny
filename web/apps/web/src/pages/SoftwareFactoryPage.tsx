@@ -179,9 +179,6 @@ export function SoftwareFactoryPage() {
                   createMutation.mutate({
                     name: name.trim(),
                     description: description.trim(),
-                    enable_ui_design: true,
-                    enable_technical_design: true,
-                    enable_work_split: true,
                   })
                 }
               >

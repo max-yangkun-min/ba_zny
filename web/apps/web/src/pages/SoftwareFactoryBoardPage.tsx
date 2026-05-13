@@ -307,6 +307,7 @@ export function SoftwareFactoryBoardPage() {
         module_key: string
         session_id: string
         first_output_at: string | null
+        label: string
       }>
     > = {
       requirements: [],
@@ -333,6 +334,7 @@ export function SoftwareFactoryBoardPage() {
         module_key: item.module_key,
         session_id: item.session_id,
         first_output_at: parsed.firstOutputAt,
+        label: item.label ?? "",
       })
     }
     return result
@@ -817,6 +819,9 @@ export function SoftwareFactoryBoardPage() {
                             )
                           })()}
                         </div>
+                        {card.label ? (
+                          <p className="mt-0.5 truncate text-[10px] text-[hsl(var(--muted-foreground))]">{card.label}</p>
+                        ) : null}
                         <div className="mt-1.5 flex items-center gap-1">
                           {card.assigneeName ? (
                             <>

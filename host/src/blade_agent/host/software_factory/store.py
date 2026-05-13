@@ -29,18 +29,6 @@ MODULE_BLUEPRINTS: tuple[ModuleBlueprint, ...] = (
 
 
 @dataclass(frozen=True, slots=True)
-class SoftwareFactoryModule:
-    module_key: str
-    module_name: str
-    required: bool
-    enabled: bool
-    order_index: int
-    session_id: str | None
-    started_at: str | None
-    first_output_at: str | None
-
-
-@dataclass(frozen=True, slots=True)
 class SoftwareFactoryTopicModule:
     software_id: int
     topic_key: str
@@ -52,6 +40,9 @@ class SoftwareFactoryTopicModule:
     enabled: bool
     order_index: int
     session_id: str | None
+    sub_key: str
+    label: str
+    opt: str
     assignee_name: str | None
     assignee_type: str | None
     timeline_json: str
@@ -68,7 +59,6 @@ class SoftwareFactorySoftware:
     issue_session_id: str | None
     created_at: str
     updated_at: str
-    modules: list[SoftwareFactoryModule]
     topic_modules: list[SoftwareFactoryTopicModule]
 
 
@@ -209,31 +199,7 @@ class SoftwareFactoryStore:
         }
         if "issue_session_id" not in software_columns:
             conn.execute("ALTER TABLE software_factory_software ADD COLUMN issue_session_id TEXT")
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS software_factory_module (
-                software_id   INTEGER NOT NULL,
-                module_key    TEXT NOT NULL,
-                module_name   TEXT NOT NULL,
-                required      INTEGER NOT NULL DEFAULT 0,
-                enabled       INTEGER NOT NULL DEFAULT 1,
-                order_index   INTEGER NOT NULL DEFAULT 0,
-                session_id    TEXT,
-                started_at    TEXT,
-                first_output_at TEXT,
-                PRIMARY KEY (software_id, module_key),
-                FOREIGN KEY (software_id) REFERENCES software_factory_software(id) ON DELETE CASCADE
-            )
-            """
-        )
-        columns = {
-            row[1]
-            for row in conn.execute("PRAGMA table_info(software_factory_module)").fetchall()
-        }
-        if "started_at" not in columns:
-            conn.execute("ALTER TABLE software_factory_module ADD COLUMN started_at TEXT")
-        if "first_output_at" not in columns:
-            conn.execute("ALTER TABLE software_factory_module ADD COLUMN first_output_at TEXT")
+        conn.execute("DROP TABLE IF EXISTS software_factory_module")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_software_factory_software_user_created "
             "ON software_factory_software(user_id, created_at DESC)"
@@ -320,12 +286,64 @@ class SoftwareFactoryStore:
             conn.execute("ALTER TABLE software_factory_topic_module ADD COLUMN assignee_name TEXT")
         if "assignee_type" not in topic_module_columns:
             conn.execute("ALTER TABLE software_factory_topic_module ADD COLUMN assignee_type TEXT")
+        # 迁移：添加 sub_key / label / opt 列并更新 PK
+        if "sub_key" not in topic_module_columns:
+            conn.execute(
+                """
+                CREATE TABLE software_factory_topic_module_new (
+                    software_id   INTEGER NOT NULL,
+                    topic_key     TEXT NOT NULL,
+                    module_key    TEXT NOT NULL,
+                    module_name   TEXT NOT NULL,
+                    required      INTEGER NOT NULL DEFAULT 0,
+                    enabled       INTEGER NOT NULL DEFAULT 1,
+                    order_index   INTEGER NOT NULL DEFAULT 0,
+                    session_id    TEXT,
+                    sub_key       TEXT NOT NULL DEFAULT 'default',
+                    label         TEXT NOT NULL DEFAULT '',
+                    opt           TEXT NOT NULL DEFAULT '{}',
+                    assignee_name TEXT,
+                    assignee_type TEXT,
+                    timeline_json TEXT NOT NULL DEFAULT '[]',
+                    created_at    TEXT NOT NULL,
+                    updated_at    TEXT NOT NULL,
+                    PRIMARY KEY (software_id, topic_key, module_key, sub_key),
+                    FOREIGN KEY (software_id, topic_key)
+                        REFERENCES software_factory_topic(software_id, topic_key)
+                        ON DELETE CASCADE
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO software_factory_topic_module_new
+                    (software_id, topic_key, module_key, module_name, required, enabled,
+                     order_index, session_id, sub_key, label, opt, assignee_name, assignee_type,
+                     timeline_json, created_at, updated_at)
+                SELECT software_id, topic_key, module_key, module_name, required, enabled,
+                       order_index, session_id, 'default', '', '{}', assignee_name, assignee_type,
+                       timeline_json, created_at, updated_at
+                FROM software_factory_topic_module
+                """
+            )
+            conn.execute("DROP TABLE software_factory_topic_module")
+            conn.execute("ALTER TABLE software_factory_topic_module_new RENAME TO software_factory_topic_module")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_software_factory_topic_module_order "
+                "ON software_factory_topic_module(software_id, topic_key, order_index ASC)"
+            )
         topic_columns = {
             row[1]
             for row in conn.execute("PRAGMA table_info(software_factory_topic)").fetchall()
         }
         if "description" not in topic_columns:
             conn.execute("ALTER TABLE software_factory_topic ADD COLUMN description TEXT NOT NULL DEFAULT ''")
+        # 修正旧数据中的模块名称
+        for bp in MODULE_BLUEPRINTS:
+            conn.execute(
+                "UPDATE software_factory_topic_module SET module_name = ? WHERE module_key = ? AND module_name != ?",
+                (bp.name, bp.key, bp.name),
+            )
         conn.commit()
 
     def list_for_user(self, user_id: str) -> list[SoftwareFactorySoftware]:
@@ -372,9 +390,6 @@ class SoftwareFactoryStore:
         user_id: str,
         name: str,
         description: str,
-        enable_ui_design: bool,
-        enable_technical_design: bool,
-        enable_work_split: bool,
     ) -> SoftwareFactorySoftware:
         now = datetime.now(timezone.utc).isoformat()
         with self._lock:
@@ -388,28 +403,6 @@ class SoftwareFactoryStore:
                     (user_id, name, description, now, now),
                 )
                 software_id = int(cursor.lastrowid)
-                module_flags = {
-                    "ui_design": enable_ui_design,
-                    "technical_design": enable_technical_design,
-                    "work_split": enable_work_split,
-                }
-                for blueprint in MODULE_BLUEPRINTS:
-                    enabled = blueprint.required or module_flags.get(blueprint.key, True)
-                    conn.execute(
-                        """
-                        INSERT INTO software_factory_module (
-                            software_id, module_key, module_name, required, enabled, order_index, session_id, started_at, first_output_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL)
-                        """,
-                        (
-                            software_id,
-                            blueprint.key,
-                            blueprint.name,
-                            1 if blueprint.required else 0,
-                            1 if enabled else 0,
-                            blueprint.order_index,
-                        ),
-                    )
                 conn.commit()
                 row = conn.execute(
                     """
@@ -422,43 +415,6 @@ class SoftwareFactoryStore:
         if row is None:
             raise RuntimeError("software creation failed")
         return self._build_software_from_row(row)
-
-    def bind_module_session(
-        self,
-        software_id: int,
-        *,
-        user_id: str,
-        module_key: str,
-        session_id: str,
-    ) -> SoftwareFactorySoftware | None:
-        with self._lock:
-            with self._connection() as conn:
-                owner = conn.execute(
-                    "SELECT 1 FROM software_factory_software WHERE id = ? AND user_id = ?",
-                    (software_id, user_id),
-                ).fetchone()
-                if owner is None:
-                    return None
-                cursor = conn.execute(
-                    """
-                    UPDATE software_factory_module
-                    SET session_id = ?, started_at = COALESCE(started_at, ?)
-                    WHERE software_id = ? AND module_key = ?
-                    """,
-                    (session_id, datetime.now(timezone.utc).isoformat(), software_id, module_key),
-                )
-                if cursor.rowcount <= 0:
-                    return None
-                conn.execute(
-                    """
-                    UPDATE software_factory_software
-                    SET updated_at = ?
-                    WHERE id = ? AND user_id = ?
-                    """,
-                    (datetime.now(timezone.utc).isoformat(), software_id, user_id),
-                )
-                conn.commit()
-        return self.get_for_user(software_id, user_id=user_id)
 
     def bind_issue_session(
         self,
@@ -483,14 +439,8 @@ class SoftwareFactoryStore:
         return self.get_for_user(software_id, user_id=user_id)
 
     def find_software_id_by_session(self, session_id: str) -> int | None:
-        """通过 session_id 反查 software_id（查 module、topic_module、issue_session）。"""
+        """通过 session_id 反查 software_id（查 topic_module、issue_session）。"""
         with self._connection() as conn:
-            row = conn.execute(
-                "SELECT software_id FROM software_factory_module WHERE session_id = ? LIMIT 1",
-                (session_id,),
-            ).fetchone()
-            if row:
-                return int(row[0])
             row = conn.execute(
                 "SELECT software_id FROM software_factory_topic_module WHERE session_id = ? LIMIT 1",
                 (session_id,),
@@ -509,14 +459,45 @@ class SoftwareFactoryStore:
         now = datetime.now(timezone.utc).isoformat()
         with self._lock:
             with self._connection() as conn:
-                conn.execute(
+                rows = conn.execute(
                     """
-                    UPDATE software_factory_module
-                    SET first_output_at = COALESCE(first_output_at, ?)
+                    SELECT software_id, topic_key, module_key, sub_key, timeline_json
+                    FROM software_factory_topic_module
                     WHERE session_id = ?
                     """,
-                    (now, session_id),
-                )
+                    (session_id,),
+                ).fetchall()
+                for row in rows:
+                    timeline_json = str(row[4]) if row[4] else "[]"
+                    try:
+                        events = json.loads(timeline_json)
+                        if not isinstance(events, list):
+                            events = []
+                    except Exception:
+                        events = []
+                    has_output = any(
+                        isinstance(item, dict)
+                        and str(item.get("status", "")) in {"artifact_submitted", "has_output"}
+                        for item in events
+                    )
+                    if has_output:
+                        continue
+                    events.append({"status": "has_output", "at": now, "round": 1})
+                    conn.execute(
+                        """
+                        UPDATE software_factory_topic_module
+                        SET timeline_json = ?, updated_at = ?
+                        WHERE software_id = ? AND topic_key = ? AND module_key = ? AND sub_key = ?
+                        """,
+                        (
+                            json.dumps(events, ensure_ascii=False),
+                            now,
+                            int(row[0]),
+                            str(row[1]),
+                            str(row[2]),
+                            str(row[3]),
+                        ),
+                    )
                 conn.commit()
 
     def list_shared_files_for_user(
@@ -565,20 +546,16 @@ class SoftwareFactoryStore:
                     raise ValueError("software_not_found")
                 module_row = conn.execute(
                     """
-                    SELECT module_name, session_id
-                    FROM software_factory_module
-                    WHERE software_id = ? AND module_key = ?
+                    SELECT module_name
+                    FROM software_factory_topic_module
+                    WHERE software_id = ? AND module_key = ? AND session_id = ?
+                    LIMIT 1
                     """,
-                    (software_id, module_key),
+                    (software_id, module_key, session_id),
                 ).fetchone()
                 if module_row is None:
                     raise ValueError("module_not_found")
                 module_name = str(module_row[0])
-                bound_session_id = str(module_row[1]) if module_row[1] else ""
-                if not bound_session_id:
-                    raise ValueError("module_session_not_bound")
-                if bound_session_id != session_id:
-                    raise ValueError("module_session_mismatch")
 
                 conn.execute(
                     """
@@ -678,9 +655,11 @@ class SoftwareFactoryStore:
                             """
                             INSERT INTO software_factory_topic_module (
                                 software_id, topic_key, module_key, module_name,
-                                required, enabled, order_index, session_id, assignee_name, assignee_type, timeline_json,
+                                required, enabled, order_index, session_id,
+                                sub_key, label, opt,
+                                assignee_name, assignee_type, timeline_json,
                                 created_at, updated_at
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?)
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 'default', '', '{}', NULL, NULL, ?, ?, ?)
                             """,
                             (
                                 software_id,
@@ -732,7 +711,9 @@ class SoftwareFactoryStore:
                 """
                 SELECT m.software_id, m.topic_key, t.title, t.description,
                        m.module_key, m.module_name,
-                       m.required, m.enabled, m.order_index, m.session_id, m.assignee_name, m.assignee_type,
+                       m.required, m.enabled, m.order_index, m.session_id,
+                       m.sub_key, m.label, m.opt,
+                       m.assignee_name, m.assignee_type,
                        m.timeline_json, m.created_at, m.updated_at
                 FROM software_factory_topic_module m
                 JOIN software_factory_topic t
@@ -752,10 +733,15 @@ class SoftwareFactoryStore:
         topic_key: str,
         module_key: str,
         session_id: str,
+        sub_key: str = "default",
+        label: str = "",
+        opt: str = "{}",
         assignee_name: str | None = None,
         assignee_type: str | None = None,
     ) -> SoftwareFactorySoftware | None:
         now = datetime.now(timezone.utc).isoformat()
+        timeline_events = [{"status": "in_progress", "at": now, "round": 1}]
+        timeline_str = json.dumps(timeline_events, ensure_ascii=False)
         with self._lock:
             with self._connection() as conn:
                 owner = conn.execute(
@@ -764,43 +750,63 @@ class SoftwareFactoryStore:
                 ).fetchone()
                 if owner is None:
                     return None
-                row = conn.execute(
-                    """
-                    SELECT timeline_json
-                    FROM software_factory_topic_module
-                    WHERE software_id = ? AND topic_key = ? AND module_key = ?
-                    """,
-                    (software_id, topic_key, module_key),
-                ).fetchone()
-                if row is None:
-                    return None
-                timeline_json = str(row[0]) if row[0] else "[]"
-                try:
-                    events = json.loads(timeline_json)
-                    if not isinstance(events, list):
+                if module_key == "coding" and sub_key != "default":
+                    # coding 模块：INSERT 新行（1:N）
+                    conn.execute(
+                        """
+                        INSERT INTO software_factory_topic_module (
+                            software_id, topic_key, module_key, module_name,
+                            required, enabled, order_index, session_id,
+                            sub_key, label, opt,
+                            assignee_name, assignee_type, timeline_json,
+                            created_at, updated_at
+                        ) VALUES (?, ?, 'coding', '代码开发模块', 0, 1, 5, ?,
+                                  ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            software_id, topic_key, session_id,
+                            sub_key, label, opt,
+                            assignee_name, assignee_type, timeline_str,
+                            now, now,
+                        ),
+                    )
+                else:
+                    # 其他模块：UPDATE 已有行（1:1）
+                    row = conn.execute(
+                        """
+                        SELECT timeline_json
+                        FROM software_factory_topic_module
+                        WHERE software_id = ? AND topic_key = ? AND module_key = ? AND sub_key = ?
+                        """,
+                        (software_id, topic_key, module_key, sub_key),
+                    ).fetchone()
+                    if row is None:
+                        return None
+                    existing_timeline = str(row[0]) if row[0] else "[]"
+                    try:
+                        events = json.loads(existing_timeline)
+                        if not isinstance(events, list):
+                            events = []
+                    except Exception:
                         events = []
-                except Exception:
-                    events = []
-                events.append({"status": "in_progress", "at": now, "round": 1})
-                cursor = conn.execute(
-                    """
-                    UPDATE software_factory_topic_module
-                    SET session_id = ?, assignee_name = ?, assignee_type = ?, timeline_json = ?, updated_at = ?
-                    WHERE software_id = ? AND topic_key = ? AND module_key = ?
-                    """,
-                    (
-                        session_id,
-                        assignee_name,
-                        assignee_type,
-                        json.dumps(events, ensure_ascii=False),
-                        now,
-                        software_id,
-                        topic_key,
-                        module_key,
-                    ),
-                )
-                if cursor.rowcount <= 0:
-                    return None
+                    events.append({"status": "in_progress", "at": now, "round": 1})
+                    cursor = conn.execute(
+                        """
+                        UPDATE software_factory_topic_module
+                        SET session_id = ?, label = ?, opt = ?,
+                            assignee_name = ?, assignee_type = ?,
+                            timeline_json = ?, updated_at = ?
+                        WHERE software_id = ? AND topic_key = ? AND module_key = ? AND sub_key = ?
+                        """,
+                        (
+                            session_id, label, opt,
+                            assignee_name, assignee_type,
+                            json.dumps(events, ensure_ascii=False), now,
+                            software_id, topic_key, module_key, sub_key,
+                        ),
+                    )
+                    if cursor.rowcount <= 0:
+                        return None
                 conn.execute(
                     """
                     UPDATE software_factory_software
@@ -815,21 +821,13 @@ class SoftwareFactoryStore:
     def _build_software_from_row(self, row: tuple[object, ...]) -> SoftwareFactorySoftware:
         software_id = int(row[0])
         with self._connection() as conn:
-            module_rows = conn.execute(
-                """
-                SELECT module_key, module_name, required, enabled, order_index, session_id
-                     , started_at, first_output_at
-                FROM software_factory_module
-                WHERE software_id = ?
-                ORDER BY order_index ASC, module_key ASC
-                """,
-                (software_id,),
-            ).fetchall()
             topic_module_rows = conn.execute(
                 """
                 SELECT m.software_id, m.topic_key, t.title, t.description,
                        m.module_key, m.module_name,
-                       m.required, m.enabled, m.order_index, m.session_id, m.assignee_name, m.assignee_type,
+                       m.required, m.enabled, m.order_index, m.session_id,
+                       m.sub_key, m.label, m.opt,
+                       m.assignee_name, m.assignee_type,
                        m.timeline_json, m.created_at, m.updated_at
                 FROM software_factory_topic_module m
                 JOIN software_factory_topic t
@@ -839,19 +837,6 @@ class SoftwareFactoryStore:
                 """,
                 (software_id,),
             ).fetchall()
-        modules = [
-            SoftwareFactoryModule(
-                module_key=str(module_row[0]),
-                module_name=str(module_row[1]),
-                required=bool(module_row[2]),
-                enabled=bool(module_row[3]),
-                order_index=int(module_row[4]),
-                session_id=str(module_row[5]) if module_row[5] else None,
-                started_at=str(module_row[6]) if module_row[6] else None,
-                first_output_at=str(module_row[7]) if module_row[7] else None,
-            )
-            for module_row in module_rows
-        ]
         return SoftwareFactorySoftware(
             id=software_id,
             user_id=str(row[1]),
@@ -860,7 +845,6 @@ class SoftwareFactoryStore:
             issue_session_id=str(row[4]) if row[4] else None,
             created_at=str(row[5]),
             updated_at=str(row[6]),
-            modules=modules,
             topic_modules=[self._topic_module_row_to_record(r) for r in topic_module_rows],
         )
 
@@ -901,9 +885,12 @@ class SoftwareFactoryStore:
             enabled=bool(row[7]),
             order_index=int(row[8]),
             session_id=str(row[9]) if row[9] else None,
-            assignee_name=str(row[10]) if row[10] else None,
-            assignee_type=str(row[11]) if row[11] else None,
-            timeline_json=str(row[12]) if row[12] else "[]",
-            created_at=str(row[13]),
-            updated_at=str(row[14]),
+            sub_key=str(row[10]) if row[10] else "default",
+            label=str(row[11]) if row[11] else "",
+            opt=str(row[12]) if row[12] else "{}",
+            assignee_name=str(row[13]) if row[13] else None,
+            assignee_type=str(row[14]) if row[14] else None,
+            timeline_json=str(row[15]) if row[15] else "[]",
+            created_at=str(row[16]),
+            updated_at=str(row[17]),
         )

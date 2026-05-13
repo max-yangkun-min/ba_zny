@@ -375,8 +375,8 @@ export function SoftwareFactoryDetailPage() {
         })
         .sort((a, b) => (a.order_index ?? 0) - (b.order_index ?? 0))
     }
-    return softwareQuery.data?.modules ?? []
-  }, [activeTopicKey, routeTopicKey, softwareQuery.data?.modules, softwareQuery.data?.topic_modules])
+    return []
+  }, [activeTopicKey, routeTopicKey, softwareQuery.data?.topic_modules])
 
   useEffect(() => {
     if (!routeTopicKey || !routeSessionId) return
@@ -416,16 +416,13 @@ export function SoftwareFactoryDetailPage() {
       }
       const intent = `${software.name} - ${displayModuleName(module.module_name)}`
       const created = await sessionsApi.createSessionWithRequest({ intent })
-      if (module.topic_key) {
-        await softwareFactoryApi.bindTopicModuleSession(
-          software.id,
-          module.topic_key,
-          module.module_key,
-          created.session_id,
-        )
-      } else {
-        await softwareFactoryApi.bindModuleSession(software.id, module.module_key, created.session_id)
-      }
+      if (!module.topic_key) throw new Error("模块 topic 缺失")
+      await softwareFactoryApi.bindTopicModuleSession(
+        software.id,
+        module.topic_key,
+        module.module_key,
+        created.session_id,
+      )
       return created.session_id
     },
     onSuccess: (sessionId, module) => {
@@ -440,11 +437,6 @@ export function SoftwareFactoryDetailPage() {
           if (!previous) return previous
           return {
             ...previous,
-            modules: previous.modules.map((item) =>
-              item.module_key === module.module_key
-                ? { ...item, session_id: sessionId }
-                : item,
-            ),
             topic_modules: previous.topic_modules.map((item) =>
               item.module_key === module.module_key && item.topic_key === module.topic_key
                 ? { ...item, session_id: sessionId }

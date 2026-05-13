@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
@@ -15,17 +16,6 @@ router = APIRouter(prefix="/api/software-factory", tags=["software-factory"])
 MAX_UPLOAD_FILE_SIZE = 100 * 1024 * 1024
 
 
-class SoftwareFactoryModuleResponse(BaseModel):
-    module_key: str
-    module_name: str
-    required: bool
-    enabled: bool
-    order_index: int
-    session_id: str | None
-    started_at: str | None
-    first_output_at: str | None
-
-
 class SoftwareFactoryTopicModuleResponse(BaseModel):
     software_id: int
     topic_key: str
@@ -37,6 +27,9 @@ class SoftwareFactoryTopicModuleResponse(BaseModel):
     enabled: bool
     order_index: int
     session_id: str | None
+    sub_key: str = "default"
+    label: str = ""
+    opt: str = "{}"
     assignee_name: str | None
     assignee_type: str | None
     timeline_json: str
@@ -51,23 +44,16 @@ class SoftwareFactorySoftwareResponse(BaseModel):
     issue_session_id: str | None
     created_at: str
     updated_at: str
-    modules: list[SoftwareFactoryModuleResponse]
     topic_modules: list[SoftwareFactoryTopicModuleResponse] = Field(default_factory=list)
 
 
 class CreateSoftwareFactorySoftwareRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=128)
     description: str = Field(default="", max_length=2000)
-    enable_ui_design: bool = True
-    enable_technical_design: bool = True
-    enable_work_split: bool = True
 
 
-class BindSoftwareFactoryModuleSessionRequest(BaseModel):
+class BindSoftwareFactoryTopicModuleSessionRequest(BaseModel):
     session_id: str = Field(..., min_length=1, max_length=128)
-
-
-class BindSoftwareFactoryTopicModuleSessionRequest(BindSoftwareFactoryModuleSessionRequest):
     assignee_name: str | None = Field(default=None, max_length=128)
     assignee_type: str | None = Field(default=None, max_length=32)
 
@@ -113,19 +99,6 @@ def _to_response(record) -> SoftwareFactorySoftwareResponse:
         issue_session_id=record.issue_session_id,
         created_at=record.created_at,
         updated_at=record.updated_at,
-        modules=[
-            SoftwareFactoryModuleResponse(
-                module_key=item.module_key,
-                module_name=item.module_name,
-                required=item.required,
-                enabled=item.enabled,
-                order_index=item.order_index,
-                session_id=item.session_id,
-                started_at=item.started_at,
-                first_output_at=item.first_output_at,
-            )
-            for item in record.modules
-        ],
         topic_modules=[
             SoftwareFactoryTopicModuleResponse(
                 software_id=item.software_id,
@@ -215,9 +188,6 @@ def create_software_factory_software(
         user_id=user_id,
         name=body.name.strip(),
         description=body.description.strip(),
-        enable_ui_design=body.enable_ui_design,
-        enable_technical_design=body.enable_technical_design,
-        enable_work_split=body.enable_work_split,
     )
     return _to_response(record)
 
@@ -338,9 +308,6 @@ def sync_software_factory_share(
     session_ids: set[str] = set()
     if record.issue_session_id:
         session_ids.add(record.issue_session_id)
-    for m in record.modules:
-        if m.session_id:
-            session_ids.add(m.session_id)
     for tm in record.topic_modules:
         if tm.session_id:
             session_ids.add(tm.session_id)
@@ -354,36 +321,6 @@ def sync_software_factory_share(
             pass
 
     return {"synced_sessions": synced_sessions}
-
-
-@router.patch("/software/{software_id}/modules/{module_key}/session", response_model=SoftwareFactorySoftwareResponse)
-def bind_software_factory_module_session(
-    software_id: int,
-    module_key: str,
-    body: BindSoftwareFactoryModuleSessionRequest,
-    user_id: str = Depends(get_current_user_id),
-):
-    store = get_software_factory_store()
-    engine = get_engine()
-    record = store.bind_module_session(
-        software_id,
-        user_id=user_id,
-        module_key=module_key,
-        session_id=body.session_id.strip(),
-    )
-    if record is None:
-        raise HTTPException(404, "Software project or module not found")
-    try:
-        session_workspace = engine.session_manager.user_workspace(body.session_id.strip())
-        store.ensure_session_share_link(software_id, session_workspace)
-    except ValueError as exc:
-        code = str(exc)
-        if code == "session_share_dir_not_empty":
-            raise HTTPException(409, "Session .share directory is not empty") from exc
-        if code == "session_share_path_conflict":
-            raise HTTPException(409, "Session .share path conflicts with existing file") from exc
-        raise HTTPException(500, "Failed to prepare session shared workspace") from exc
-    return _to_response(record)
 
 
 @router.patch(
@@ -492,10 +429,6 @@ def create_software_factory_shared_file(
         code = str(exc)
         if code in {"software_not_found", "module_not_found"}:
             raise HTTPException(404, "Software project or module not found") from exc
-        if code == "module_session_not_bound":
-            raise HTTPException(400, "Module session is not bound yet") from exc
-        if code == "module_session_mismatch":
-            raise HTTPException(400, "Session does not match module binding") from exc
         raise HTTPException(400, "Invalid shared file request") from exc
 
     # 将 session workspace 中的文件复制到 factory .share
@@ -656,7 +589,13 @@ def start_coding(
     except RuntimeError:
         pass  # 配置创建失败不阻断
 
-    # ---- 绑定 topic module session ----
+    # ---- 绑定 topic module session（coding 走 INSERT，1:N）----
+    import uuid
+
+    coding_sub_key = uuid.uuid4().hex[:8]
+    coding_label = ", ".join(task_names)
+    coding_opt = json.dumps({"task_paths": body.task_paths, "task_names": task_names}, ensure_ascii=False)
+
     topics = store.list_topics_for_user(software_id, user_id=user_id)
     matched_topic = next((t for t in topics if t.title == body.topic_name), None)
     if matched_topic:
@@ -666,6 +605,9 @@ def start_coding(
             topic_key=matched_topic.topic_key,
             module_key="coding",
             session_id=session_id,
+            sub_key=coding_sub_key,
+            label=coding_label,
+            opt=coding_opt,
             assignee_name=(body.assignee_name or "").strip() or None,
             assignee_type=(body.assignee_type or "").strip() or None,
         )

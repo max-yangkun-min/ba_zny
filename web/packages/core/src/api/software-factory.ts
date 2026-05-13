@@ -1,17 +1,6 @@
 import { apiFetch, getBaseUrl } from "./client"
 import { useAuthStore } from "../stores/auth-store"
 
-export interface SoftwareFactoryModule {
-  module_key: string
-  module_name: string
-  required: boolean
-  enabled: boolean
-  order_index: number
-  session_id: string | null
-  started_at: string | null
-  first_output_at: string | null
-}
-
 export interface SoftwareFactoryTopicModule {
   software_id: number
   topic_key: string
@@ -23,6 +12,9 @@ export interface SoftwareFactoryTopicModule {
   enabled: boolean
   order_index: number
   session_id: string | null
+  sub_key: string
+  label: string
+  opt: string
   assignee_name: string | null
   assignee_type: string | null
   timeline_json: string
@@ -37,16 +29,12 @@ export interface SoftwareFactorySoftware {
   issue_session_id: string | null
   created_at: string
   updated_at: string
-  modules: SoftwareFactoryModule[]
   topic_modules: SoftwareFactoryTopicModule[]
 }
 
 export interface CreateSoftwareFactorySoftwarePayload {
   name: string
   description?: string
-  enable_ui_design: boolean
-  enable_technical_design: boolean
-  enable_work_split: boolean
 }
 
 export interface SoftwareFactorySharedFile {
@@ -99,17 +87,6 @@ export async function createSoftware(
   return apiFetch("/api/software-factory/software", {
     method: "POST",
     body: JSON.stringify(payload),
-  })
-}
-
-export async function bindModuleSession(
-  softwareId: number,
-  moduleKey: string,
-  sessionId: string,
-): Promise<SoftwareFactorySoftware> {
-  return apiFetch(`/api/software-factory/software/${softwareId}/modules/${moduleKey}/session`, {
-    method: "PATCH",
-    body: JSON.stringify({ session_id: sessionId }),
   })
 }
 

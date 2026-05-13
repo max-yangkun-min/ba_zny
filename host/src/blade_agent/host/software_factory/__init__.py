@@ -2,7 +2,6 @@
 
 from .store import (
     MODULE_BLUEPRINTS,
-    SoftwareFactoryModule,
     SoftwareFactorySharedFile,
     SoftwareFactorySoftware,
     SoftwareFactoryStore,
@@ -10,7 +9,6 @@ from .store import (
 
 __all__ = [
     "MODULE_BLUEPRINTS",
-    "SoftwareFactoryModule",
     "SoftwareFactorySharedFile",
     "SoftwareFactorySoftware",
     "SoftwareFactoryStore",

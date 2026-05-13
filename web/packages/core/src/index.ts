@@ -181,7 +181,6 @@ export type {
 export type {
   CreateSoftwareFactorySoftwarePayload,
   CreateSoftwareFactorySharedFilePayload,
-  SoftwareFactoryModule,
   SoftwareFactorySharedFile,
   SoftwareFactorySoftware,
 } from "./api/software-factory"
