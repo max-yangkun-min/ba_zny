@@ -2,6 +2,7 @@ import {
   apiFetchText,
   getAuthedUrl,
   getSocket,
+  MarkdownContent,
   sessionsApi,
   useSessionStore,
   useUiStore,
@@ -419,6 +420,7 @@ export function SoftwareFactoryDetailPage() {
   const [previewTitle, setPreviewTitle] = useState("")
   const [previewSessionId, setPreviewSessionId] = useState<string | null>(null)
   const [previewFilePath, setPreviewFilePath] = useState<string | null>(null)
+  const [previewView, setPreviewView] = useState<"render" | "source">("render")
   const queryClient = useQueryClient()
   const setActiveSession = useSessionStore((state) => state.setActiveSession)
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
@@ -613,6 +615,26 @@ export function SoftwareFactoryDetailPage() {
   const moduleFilesQuery = useQuery({
     queryKey: ["software-factory", "module-files", softwareId, softwareQuery.data?.updated_at ?? ""],
     queryFn: async () => {
+      const listAllFiles = async (sessionId: string, rootPath: string): Promise<OutputFile[]> => {
+        const walk = async (path: string): Promise<OutputFile[]> => {
+          const entries = await sessionsApi.listDir(sessionId, path)
+          const files: OutputFile[] = []
+          for (const entry of entries) {
+            if (entry.is_dir) {
+              files.push(...(await walk(entry.path)))
+            } else {
+              files.push({ name: entry.name, path: entry.path })
+            }
+          }
+          return files
+        }
+        try {
+          return await walk(rootPath)
+        } catch {
+          return []
+        }
+      }
+
       const rows = await Promise.all(
         modules.map(async (module) => {
           if (!module.session_id) {
@@ -620,11 +642,23 @@ export function SoftwareFactoryDetailPage() {
           }
           const shareFolder = MODULE_SHARE_FOLDER_NAMES[module.module_key] ?? "未分类"
           const topicName = module.topic_title ?? ""
-          const sharePath = topicName ? `.share/${topicName}/${shareFolder}` : `.share/${shareFolder}`
+          const primaryPath = topicName ? `.share/${topicName}/${shareFolder}` : `.share/${shareFolder}`
+          const legacyPath = topicName ? `.share/${shareFolder}/${topicName}` : `.share/${shareFolder}`
           try {
-            const entries = await sessionsApi.listDir(module.session_id, sharePath)
-            return [module.module_key, entries.filter((item) => !item.is_dir).map((item) => ({ name: item.name, path: item.path }))] as const
+            const primaryFiles = await listAllFiles(module.session_id, primaryPath)
+            const legacyFiles = legacyPath === primaryPath
+              ? []
+              : await listAllFiles(module.session_id, legacyPath)
+            const mergedMap = new Map<string, OutputFile>()
+            for (const file of [...primaryFiles, ...legacyFiles]) {
+              if (!mergedMap.has(file.path)) mergedMap.set(file.path, file)
+            }
+            return [module.module_key, Array.from(mergedMap.values())] as const
           } catch {
+            if (legacyPath !== primaryPath) {
+              const legacyFiles = await listAllFiles(module.session_id, legacyPath)
+              return [module.module_key, legacyFiles] as const
+            }
             return [module.module_key, [] as OutputFile[]] as const
           }
         }),
@@ -1066,6 +1100,7 @@ export function SoftwareFactoryDetailPage() {
                                   setPreviewSessionId(module.session_id)
                                   setPreviewFilePath(filePath)
                                   setPreviewTitle(fileName)
+                                  setPreviewView("render")
                                   setPreviewOpen(true)
                                 }}
                               />
@@ -1127,13 +1162,38 @@ export function SoftwareFactoryDetailPage() {
           <div className="max-h-[85vh] w-full max-w-4xl overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
             <div className="flex items-center justify-between border-b px-4 py-2">
               <p className="truncate text-sm font-medium">{previewTitle}</p>
-              <button
-                type="button"
-                className="rounded px-2 py-1 text-xs text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
-                onClick={() => setPreviewOpen(false)}
-              >
-                关闭
-              </button>
+              <div className="flex items-center gap-2">
+                {(() => {
+                  const ext = (previewFilePath ?? "").split(".").pop()?.toLowerCase() ?? ""
+                  const supportsDual = ext === "md" || ext === "markdown" || ext === "html" || ext === "htm"
+                  if (!supportsDual) return null
+                  return (
+                    <div className="inline-flex items-center rounded border p-0.5 text-xs">
+                      <button
+                        type="button"
+                        className={`rounded px-2 py-1 ${previewView === "render" ? "bg-[hsl(var(--muted))]" : "text-[hsl(var(--muted-foreground))]"}`}
+                        onClick={() => setPreviewView("render")}
+                      >
+                        渲染
+                      </button>
+                      <button
+                        type="button"
+                        className={`rounded px-2 py-1 ${previewView === "source" ? "bg-[hsl(var(--muted))]" : "text-[hsl(var(--muted-foreground))]"}`}
+                        onClick={() => setPreviewView("source")}
+                      >
+                        源码
+                      </button>
+                    </div>
+                  )
+                })()}
+                <button
+                  type="button"
+                  className="rounded px-2 py-1 text-xs text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
+                  onClick={() => setPreviewOpen(false)}
+                >
+                  关闭
+                </button>
+              </div>
             </div>
             <div className="max-h-[70vh] overflow-auto p-4 text-xs">
               {previewSessionId && previewFilePath ? (
@@ -1146,7 +1206,30 @@ export function SoftwareFactoryDetailPage() {
                     className="mx-auto max-h-[66vh] max-w-full"
                   />
                 ) : (
-                  <pre className="whitespace-pre-wrap">{previewContentQuery.data ?? ""}</pre>
+                  (() => {
+                    const ext = previewFilePath.split(".").pop()?.toLowerCase() ?? ""
+                    const content = previewContentQuery.data ?? ""
+                    const isHtml = ext === "html" || ext === "htm"
+                    const isMd = ext === "md" || ext === "markdown"
+                    if (isHtml && previewView === "render") {
+                      return (
+                        <iframe
+                          className="h-[66vh] w-full rounded border bg-white"
+                          sandbox="allow-same-origin"
+                          srcDoc={content}
+                          title={previewTitle}
+                        />
+                      )
+                    }
+                    if (isMd && previewView === "render") {
+                      return (
+                        <MarkdownContent className="prose prose-sm max-w-none dark:prose-invert">
+                          {content}
+                        </MarkdownContent>
+                      )
+                    }
+                    return <pre className="whitespace-pre-wrap">{content}</pre>
+                  })()
                 )
               ) : null}
             </div>
