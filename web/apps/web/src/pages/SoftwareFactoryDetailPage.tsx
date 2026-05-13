@@ -21,6 +21,7 @@ import { CenterPanel } from "../components/layout/CenterPanel"
 import { LeftPanel } from "../components/layout/LeftPanel"
 import { RightPanel } from "../components/layout/RightPanel"
 import {
+  type ModuleStatus,
   MODULE_SOLUTION_MAP,
   getModuleStatus,
   getStatusBarClassName,
@@ -134,7 +135,7 @@ function formatTimePoint(value: string | null | undefined): string {
   return date.toLocaleString("zh-CN", { hour12: false })
 }
 
-type TimelineUnit = "minute" | "hour" | "day" | "month"
+type TimelineUnit = "ten_minute" | "hour" | "day" | "month"
 type TimelineSlot = { index: number; startMs: number; endMs: number; label: string; fullLabel: string }
 type TimelineEventPoint = { atMs: number; status: string }
 
@@ -149,7 +150,7 @@ function parseTimelineEventPoints(timelineJson: string | undefined | null): Time
   try {
     const events = JSON.parse(timelineJson)
     if (!Array.isArray(events)) return []
-    return events
+    const points = events
       .map((item) => {
         if (!item || typeof item !== "object") return null
         const at = toMs(String((item as { at?: unknown }).at ?? ""))
@@ -160,9 +161,93 @@ function parseTimelineEventPoints(timelineJson: string | undefined | null): Time
       })
       .filter((item): item is TimelineEventPoint => item !== null)
       .sort((a, b) => a.atMs - b.atMs)
+    const deduped: TimelineEventPoint[] = []
+    for (const point of points) {
+      const last = deduped[deduped.length - 1]
+      if (last && last.status === point.status) continue
+      deduped.push(point)
+    }
+    return deduped
   } catch {
     return []
   }
+}
+
+function getStatusBarColor(status: ModuleStatus): string {
+  switch (status) {
+    case "unassigned":
+    case "not_started":
+      return "#e2e8f0"
+    case "in_progress":
+      return "#0ea5e9"
+    case "first_output":
+      return "#eab308"
+    case "artifact_submitted":
+      return "#f97316"
+    case "in_review":
+      return "#a855f7"
+    case "completed":
+      return "#10b981"
+    default:
+      return "#e2e8f0"
+  }
+}
+
+function getStatusAtTime(points: TimelineEventPoint[], t: number): ModuleStatus {
+  if (points.length === 0) return "not_started"
+  let latestIndex = -1
+  for (let i = 0; i < points.length; i += 1) {
+    if (points[i].atMs <= t) latestIndex = i
+    else break
+  }
+  if (latestIndex < 0) return "not_started"
+  const latest = points[latestIndex]
+  const status = latest.status as ModuleStatus
+  if (status === "completed" && t > latest.atMs) {
+    return "not_started"
+  }
+  return status
+}
+
+function buildSlotBackground(
+  points: TimelineEventPoint[],
+  slot: TimelineSlot,
+  renderEndMs: number,
+): { background?: string; hoverLabel: string } {
+  const refMs = Math.min(slot.endMs - 1, renderEndMs)
+  const inSlotPoints = points.filter((item) => item.atMs >= slot.startMs && item.atMs < slot.endMs)
+  const point = inSlotPoints[inSlotPoints.length - 1] ?? null
+  const rangeLabel = `${new Date(slot.startMs).toLocaleString("zh-CN", { hour12: false })} ~ ${new Date(slot.endMs).toLocaleString("zh-CN", { hour12: false })}`
+  const hoverLabel = point
+    ? `${rangeLabel} · ${getStatusLabel(point.status as ModuleStatus)}`
+    : `${rangeLabel} · 空白`
+
+  const markers = points
+    .filter((item) => item.atMs > slot.startMs && item.atMs < slot.endMs)
+    .map((item) => item.atMs)
+  const bounds = [slot.startMs, ...markers, slot.endMs]
+  if (bounds.length <= 2) return { hoverLabel }
+
+  const parts: string[] = []
+  const completedPoint = inSlotPoints.find((item) => item.status === "completed")
+  for (let i = 0; i < bounds.length - 1; i += 1) {
+    const segStart = bounds[i]
+    const segEnd = bounds[i + 1]
+    const mid = segStart + (segEnd - segStart) / 2
+    const status = getStatusAtTime(points, mid)
+    const startPct = ((segStart - slot.startMs) / (slot.endMs - slot.startMs)) * 100
+    const endPct = ((segEnd - slot.startMs) / (slot.endMs - slot.startMs)) * 100
+    const color = getStatusBarColor(status)
+    parts.push(`${color} ${startPct.toFixed(2)}% ${endPct.toFixed(2)}%`)
+  }
+  const base = `linear-gradient(to right, ${parts.join(", ")})`
+  if (!completedPoint) return { background: base, hoverLabel }
+  const completedPct = ((completedPoint.atMs - slot.startMs) / (slot.endMs - slot.startMs)) * 100
+  const markerWidth = 10
+  const markerStart = Math.max(0, completedPct - markerWidth / 2)
+  const markerEnd = Math.min(100, completedPct + markerWidth / 2)
+  const marker = `linear-gradient(to right, transparent ${markerStart.toFixed(2)}%, #10b981 ${markerStart.toFixed(2)}% ${markerEnd.toFixed(2)}%, transparent ${markerEnd.toFixed(2)}%)`
+  return { background: `${marker}, ${base}`, hoverLabel }
 }
 
 function computeTimeline(
@@ -173,12 +258,13 @@ function computeTimeline(
   const startMs = starts.length > 0 ? Math.min(...starts) : nowMs
   const rangeMs = Math.max(1, nowMs - startMs)
   const oneMinute = 60_000
+  const tenMinutes = 10 * oneMinute
   const oneHour = 3600_000
   const oneDay = 24 * oneHour
   const unit: TimelineUnit =
-    rangeMs < oneHour ? "minute" : rangeMs < oneDay ? "hour" : rangeMs < 30 * oneDay ? "day" : "month"
-  const maxCols = unit === "minute" ? 24 : unit === "hour" ? 16 : unit === "day" ? 20 : 10
-  const baseMs = unit === "minute" ? oneMinute : unit === "hour" ? oneHour : unit === "day" ? oneDay : 30 * oneDay
+    rangeMs <= 6 * oneHour ? "ten_minute" : rangeMs < oneDay ? "hour" : rangeMs < 30 * oneDay ? "day" : "month"
+  const maxCols = unit === "ten_minute" ? 36 : unit === "hour" ? 20 : unit === "day" ? 24 : 12
+  const baseMs = unit === "ten_minute" ? tenMinutes : unit === "hour" ? oneHour : unit === "day" ? oneDay : 30 * oneDay
   const count = Math.min(Math.max(Math.ceil(rangeMs / baseMs), 1), maxCols)
   const stepMs = rangeMs / count
   const slots: TimelineSlot[] = Array.from({ length: count }).map((_, index) => {
@@ -187,7 +273,7 @@ function computeTimeline(
     const d = new Date(s)
     const fullLabel = d.toLocaleString("zh-CN", { hour12: false })
     const label =
-      unit === "minute"
+      unit === "ten_minute"
         ? `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`
         : unit === "hour"
         ? `${String(d.getHours()).padStart(2, "0")}:00`
@@ -831,6 +917,7 @@ export function SoftwareFactoryDetailPage() {
                             {modules.map((module) => {
                               const points = parseTimelineEventPoints(module.timeline_json)
                               const moduleStartMs = points.length > 0 ? points[0].atMs : null
+                              const moduleEndMs = points.length > 0 ? points[points.length - 1].atMs : nowMs
                               return (
                                 <div key={`gantt-${module.module_key}`} className="grid grid-cols-12 items-center gap-2">
                                   <div className="col-span-3 min-w-0">
@@ -847,16 +934,17 @@ export function SoftwareFactoryDetailPage() {
                                             return (
                                               <div
                                                 key={`${module.module_key}-${slot.index}`}
-                                                className="h-5 bg-[hsl(var(--muted))]"
+                                                className={["h-5", getStatusBarClassName("not_started")].join(" ")}
                                               />
                                             )
                                           }
                                           const overlapStart = Math.max(moduleStartMs, slot.startMs)
-                                          const overlapEnd = Math.min(nowMs, slot.endMs)
+                                          const overlapEnd = Math.min(moduleEndMs, slot.endMs)
                                           const active = overlapStart < overlapEnd
-                                          let className = "bg-[hsl(var(--muted))]"
+                                          let className = getStatusBarClassName("not_started")
+                                          let background: string | undefined
                                           if (active) {
-                                            const refMs = Math.min(slot.endMs - 1, nowMs)
+                                            const refMs = Math.min(slot.endMs - 1, moduleEndMs)
                                             const point = [...points].reverse().find((item) => item.atMs <= refMs)
                                             if (point) {
                                               const status = point.status as ReturnType<typeof getModuleStatus>
@@ -870,17 +958,16 @@ export function SoftwareFactoryDetailPage() {
                                                 className = getStatusBarClassName(status)
                                               }
                                             }
+                                            const split = buildSlotBackground(points, slot, moduleEndMs)
+                                            background = split.background
                                           }
-                                          const refMs = Math.min(slot.endMs - 1, nowMs)
-                                          const point = [...points].reverse().find((item) => item.atMs <= refMs)
-                                          const hoverLabel = point
-                                            ? `${new Date(refMs).toLocaleString("zh-CN", { hour12: false })} · ${getStatusLabel(point.status as ReturnType<typeof getModuleStatus>)}`
-                                            : new Date(refMs).toLocaleString("zh-CN", { hour12: false })
+                                          const split = buildSlotBackground(points, slot, moduleEndMs)
                                           return (
                                             <div
                                               key={`${module.module_key}-${slot.index}`}
                                               className={["h-5", className].join(" ")}
-                                              title={hoverLabel}
+                                              style={background ? { background } : undefined}
+                                              title={split.hoverLabel}
                                             />
                                           )
                                         })}
