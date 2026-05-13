@@ -1,5 +1,6 @@
 import { useSession } from "@agent/core"
 import { useState } from "react"
+import { useRoute } from "wouter"
 import { isReplaySession } from "../session/session-utils"
 import { SessionDetail, SessionDetailTrigger } from "../session/SessionDetail"
 import { SessionDropdown } from "../session/SessionDropdown"
@@ -14,6 +15,7 @@ type LeftPanelProps = {
 
 export function LeftPanel({ showSessionHeader = true, onShareFile, onSyncShare }: LeftPanelProps) {
   const { activeSession } = useSession()
+  const [isFactoryTopicSessionPage] = useRoute("/factory/:softwareId/topic/:topicKey/:sessionId")
   const [historyOpen, setHistoryOpen] = useState(false)
   const isViewer = activeSession?.viewer_role === "viewer"
   const isReplay = activeSession ? isReplaySession(activeSession) : false
@@ -35,17 +37,19 @@ export function LeftPanel({ showSessionHeader = true, onShareFile, onSyncShare }
         treeContainerClassName="min-h-0 flex-1 overflow-y-auto"
         onShareFile={onShareFile}
       />
-      <WorkspaceFilesPanel
-        key={`${activeSession?.id ?? "workspace-empty"}-share`}
-        sessionId={activeSession?.id ?? null}
-        className="max-h-56 border-t px-3 py-3"
-        treeContainerClassName="max-h-44 overflow-y-auto"
-        title="产物共享区"
-        rootPath=".share"
-        readOnly
-        allowDelete
-        onSync={onSyncShare}
-      />
+      {isFactoryTopicSessionPage ? (
+        <WorkspaceFilesPanel
+          key={`${activeSession?.id ?? "workspace-empty"}-share`}
+          sessionId={activeSession?.id ?? null}
+          className="max-h-56 border-t px-3 py-3"
+          treeContainerClassName="max-h-44 overflow-y-auto"
+          title="产物共享区"
+          rootPath=".share"
+          readOnly
+          allowDelete
+          onSync={onSyncShare}
+        />
+      ) : null}
       {showSessionHeader && historyOpen && activeSession && !isViewer && (
         <div className="border-t px-3 py-3">
           <SessionDetail session={activeSession} />
