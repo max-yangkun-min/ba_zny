@@ -9,8 +9,12 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 from blade_agent.host.sessions import TemplateId
-from blade_agent.server.deps import get_current_user_id, get_software_factory_store
+from blade_agent.server.deps import get_current_user_id, get_current_user_id_with_query_token, get_software_factory_store
 from blade_agent.server.deps import get_engine
+from blade_agent.server.routes._factory_import_export import (
+    build_factory_export_response,
+    import_factory_archive,
+)
 
 router = APIRouter(prefix="/api/software-factory", tags=["software-factory"])
 MAX_UPLOAD_FILE_SIZE = 100 * 1024 * 1024
@@ -173,6 +177,31 @@ def get_software_factory_software(
     return _to_response(record)
 
 
+class UpdateSoftwareFactorySoftwareRequest(BaseModel):
+    name: str | None = Field(default=None, max_length=128)
+    description: str | None = Field(default=None, max_length=2000)
+
+
+@router.patch("/software/{software_id}", response_model=SoftwareFactorySoftwareResponse)
+def update_software_factory_software(
+    software_id: int,
+    body: UpdateSoftwareFactorySoftwareRequest,
+    user_id: str = Depends(get_current_user_id),
+):
+    store = get_software_factory_store()
+    updated = store.update_for_user(
+        software_id, user_id=user_id,
+        name=body.name.strip() if body.name is not None else None,
+        description=body.description.strip() if body.description is not None else None,
+    )
+    if not updated:
+        raise HTTPException(404, "Software project not found")
+    record = store.get_for_user(software_id, user_id=user_id)
+    if record is None:
+        raise HTTPException(404, "Software project not found")
+    return _to_response(record)
+
+
 @router.delete("/software/{software_id}")
 def delete_software_factory_software(
     software_id: int,
@@ -197,6 +226,28 @@ def create_software_factory_software(
         description=body.description.strip(),
     )
     return _to_response(record)
+
+
+@router.get("/software/{software_id}/export")
+def export_factory_project(
+    software_id: int,
+    user_id: str = Depends(get_current_user_id_with_query_token),
+):
+    """将整个 factory 项目打包为 zip 导出。"""
+    store = get_software_factory_store()
+    engine = get_engine()
+    return build_factory_export_response(engine, store, software_id, user_id)
+
+
+@router.post("/software/import")
+def import_factory_project(
+    file: UploadFile = File(...),
+    user_id: str = Depends(get_current_user_id),
+):
+    """从导出的 zip 创建新 factory 项目。"""
+    store = get_software_factory_store()
+    engine = get_engine()
+    return import_factory_archive(engine, store, file, user_id)
 
 
 @router.post("/software/{software_id}/upload-documents")

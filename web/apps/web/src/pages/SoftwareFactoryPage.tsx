@@ -1,6 +1,6 @@
 import { softwareFactoryApi } from "@agent/core"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Trash2, X } from "lucide-react"
+import { Download, Pencil, Trash2, Upload, X } from "lucide-react"
 import { useMemo, useRef, useState } from "react"
 import { Link } from "wouter"
 
@@ -11,7 +11,11 @@ export function SoftwareFactoryPage() {
   const [description, setDescription] = useState("")
   const [uploadFiles, setUploadFiles] = useState<File[]>([])
   const [pendingDeleteId, setPendingDeleteId] = useState<number | null>(null)
+  const [editingId, setEditingId] = useState<number | null>(null)
+  const [editName, setEditName] = useState("")
+  const [editDescription, setEditDescription] = useState("")
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const importFileInputRef = useRef<HTMLInputElement>(null)
 
   const softwareQuery = useQuery({
     queryKey: ["software-factory", "software"],
@@ -44,6 +48,21 @@ export function SoftwareFactoryPage() {
       void queryClient.invalidateQueries({ queryKey: ["software-factory", "software"] })
     },
   })
+  const updateMutation = useMutation({
+    mutationFn: (payload: { id: number; name: string; description: string }) =>
+      softwareFactoryApi.updateSoftware(payload.id, { name: payload.name, description: payload.description }),
+    onSuccess: () => {
+      setEditingId(null)
+      void queryClient.invalidateQueries({ queryKey: ["software-factory", "software"] })
+    },
+  })
+  const importMutation = useMutation({
+    mutationFn: (file: File) => softwareFactoryApi.importFactory(file),
+    onSuccess: (result) => {
+      void queryClient.invalidateQueries({ queryKey: ["software-factory", "software"] })
+      window.location.href = `/factory/${result.software_id}/board`
+    },
+  })
 
   return (
     <div className="min-h-screen bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
@@ -55,13 +74,23 @@ export function SoftwareFactoryPage() {
               一站式软件开发全流程
             </p>
           </div>
-          <button
-            type="button"
-            className="shrink-0 rounded-lg bg-[hsl(var(--primary))] px-4 py-2 text-sm font-medium text-[hsl(var(--primary-foreground))] hover:opacity-90"
-            onClick={() => setShowCreateDialog(true)}
-          >
-            + 新建项目
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className="shrink-0 rounded-lg border border-[hsl(var(--border))] px-4 py-2 text-sm font-medium hover:bg-[hsl(var(--muted))]"
+              disabled={importMutation.isPending}
+              onClick={() => importFileInputRef.current?.click()}
+            >
+              {importMutation.isPending ? "导入中..." : "导入项目"}
+            </button>
+            <button
+              type="button"
+              className="shrink-0 rounded-lg bg-[hsl(var(--primary))] px-4 py-2 text-sm font-medium text-[hsl(var(--primary-foreground))] hover:opacity-90"
+              onClick={() => setShowCreateDialog(true)}
+            >
+              + 新建项目
+            </button>
+          </div>
         </div>
 
         <section className="mt-8">
@@ -92,17 +121,43 @@ export function SoftwareFactoryPage() {
                 <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,rgba(255,255,255,0.5),rgba(255,255,255,0.72))]" />
                 <div className="mb-2 flex items-start justify-between gap-2">
                   <p className="relative z-10 min-w-0 flex-1 text-sm font-semibold">{software.name}</p>
-                  <button
-                    type="button"
-                    className="relative z-10 shrink-0 rounded p-1 text-[hsl(var(--muted-foreground))] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
-                    onClick={(event) => {
-                      event.stopPropagation()
-                      setPendingDeleteId(software.id)
-                    }}
-                    title="删除项目"
-                  >
-                    <Trash2 size={14} />
-                  </button>
+                  <div className="relative z-10 flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+                    <button
+                      type="button"
+                      className="shrink-0 rounded p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        setEditingId(software.id)
+                        setEditName(software.name)
+                        setEditDescription(software.description)
+                      }}
+                      title="编辑项目"
+                    >
+                      <Pencil size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      className="shrink-0 rounded p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        window.location.href = softwareFactoryApi.getFactoryExportUrl(software.id)
+                      }}
+                      title="导出项目"
+                    >
+                      <Download size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      className="shrink-0 rounded p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        setPendingDeleteId(software.id)
+                      }}
+                      title="删除项目"
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
                 </div>
                 {software.description ? (
                   <p className="relative z-10 mt-1 line-clamp-2 text-sm text-[hsl(var(--muted-foreground))]">{software.description}</p>
@@ -207,6 +262,59 @@ export function SoftwareFactoryPage() {
         </div>
       ) : null}
 
+      {editingId !== null ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 px-4">
+          <div className="w-full max-w-md rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-medium">编辑项目</h2>
+              <button
+                type="button"
+                className="rounded-md p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
+                onClick={() => setEditingId(null)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="mt-4 grid gap-4">
+              <label className="block">
+                <span className="mb-1 block text-sm">软件名称</span>
+                <input
+                  className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]"
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-sm">业务描述</span>
+                <textarea
+                  rows={3}
+                  className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]"
+                  value={editDescription}
+                  onChange={(e) => setEditDescription(e.target.value)}
+                />
+              </label>
+            </div>
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                className="rounded-md border border-[hsl(var(--border))] px-4 py-2 text-sm"
+                onClick={() => setEditingId(null)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="rounded-md bg-[hsl(var(--primary))] px-4 py-2 text-sm font-medium text-[hsl(var(--primary-foreground))] disabled:opacity-50"
+                disabled={!editName.trim() || updateMutation.isPending}
+                onClick={() => updateMutation.mutate({ id: editingId, name: editName.trim(), description: editDescription.trim() })}
+              >
+                {updateMutation.isPending ? "保存中..." : "保存"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       {pendingDeleteId !== null ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4">
           <div className="w-full max-w-md rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-6 shadow-2xl">
@@ -234,6 +342,17 @@ export function SoftwareFactoryPage() {
           </div>
         </div>
       ) : null}
+      <input
+        ref={importFileInputRef}
+        type="file"
+        accept=".zip"
+        className="hidden"
+        onChange={(event) => {
+          const file = event.target.files?.[0]
+          if (file) importMutation.mutate(file)
+          event.target.value = ""
+        }}
+      />
     </div>
   )
 }

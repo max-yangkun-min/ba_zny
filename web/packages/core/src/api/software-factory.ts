@@ -1,4 +1,4 @@
-import { apiFetch, getBaseUrl } from "./client"
+import { apiFetch, getAuthedUrl, getBaseUrl } from "./client"
 import { useAuthStore } from "../stores/auth-store"
 
 export interface SoftwareFactoryTopicModule {
@@ -86,6 +86,16 @@ export async function createSoftware(
 ): Promise<SoftwareFactorySoftware> {
   return apiFetch("/api/software-factory/software", {
     method: "POST",
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function updateSoftware(
+  softwareId: number,
+  payload: { name?: string; description?: string },
+): Promise<SoftwareFactorySoftware> {
+  return apiFetch(`/api/software-factory/software/${softwareId}`, {
+    method: "PATCH",
     body: JSON.stringify(payload),
   })
 }
@@ -246,4 +256,31 @@ export async function replaceTopics(
     method: "PUT",
     body: JSON.stringify({ topics }),
   })
+}
+
+export function getFactoryExportUrl(softwareId: number): string {
+  return getAuthedUrl(`/api/software-factory/software/${softwareId}/export`)
+}
+
+export async function importFactory(
+  file: File,
+): Promise<{ software_id: number; session_id_map: Record<string, string> }> {
+  const formData = new FormData()
+  formData.append("file", file)
+  const token = useAuthStore.getState().token
+  const headers: Record<string, string> = {}
+  if (token) {
+    headers.Authorization = `Bearer ${token}`
+  }
+  const res = await fetch(`${getBaseUrl()}/api/software-factory/software/import`, {
+    method: "POST",
+    credentials: "include",
+    headers,
+    body: formData,
+  })
+  if (!res.ok) {
+    const body = await res.text()
+    throw new Error(`API ${res.status}: ${body}`)
+  }
+  return res.json()
 }

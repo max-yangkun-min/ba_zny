@@ -409,6 +409,28 @@ class SoftwareFactoryStore:
             return None
         return self._build_software_from_row(row)
 
+    def update_for_user(
+        self, software_id: int, *, user_id: str, name: str | None = None, description: str | None = None,
+    ) -> bool:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            with self._connection() as conn:
+                sets: list[str] = ["updated_at = ?"]
+                params: list[object] = [now]
+                if name is not None:
+                    sets.append("name = ?")
+                    params.append(name)
+                if description is not None:
+                    sets.append("description = ?")
+                    params.append(description)
+                params.extend([software_id, user_id])
+                cursor = conn.execute(
+                    f"UPDATE software_factory_software SET {', '.join(sets)} WHERE id = ? AND user_id = ?",
+                    params,
+                )
+                conn.commit()
+        return cursor.rowcount > 0
+
     def delete_for_user(self, software_id: int, *, user_id: str) -> bool:
         with self._lock:
             with self._connection() as conn:
@@ -650,6 +672,74 @@ class SoftwareFactoryStore:
         if updated is None:
             return None
         return self._topic_module_row_to_record(updated)
+
+    def import_topic_module(
+        self,
+        software_id: int,
+        *,
+        topic_key: str,
+        module_key: str,
+        module_name: str,
+        required: bool,
+        enabled: bool,
+        order_index: int,
+        session_id: str | None,
+        sub_key: str = "default",
+        label: str = "",
+        opt: str = "{}",
+        assignee_name: str | None = None,
+        assignee_type: str | None = None,
+        timeline_json: str = "[]",
+    ) -> None:
+        """导入时直接写入 topic_module 行，保留原始 timeline_json。"""
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            with self._connection() as conn:
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO software_factory_topic_module (
+                        software_id, topic_key, module_key, module_name,
+                        required, enabled, order_index, session_id,
+                        sub_key, label, opt,
+                        assignee_name, assignee_type, timeline_json,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        software_id, topic_key, module_key, module_name,
+                        1 if required else 0, 1 if enabled else 0, order_index, session_id,
+                        sub_key, label, opt,
+                        assignee_name, assignee_type, timeline_json,
+                        now, now,
+                    ),
+                )
+                conn.commit()
+
+    def import_shared_file(
+        self,
+        software_id: int,
+        *,
+        module_key: str,
+        module_name: str,
+        session_id: str,
+        file_path: str,
+        file_name: str,
+    ) -> None:
+        """导入时直接写入 shared_file 记录。"""
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            with self._connection() as conn:
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO software_factory_shared_file (
+                        software_id, module_key, module_name, session_id,
+                        file_path, file_name, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (software_id, module_key, module_name, session_id,
+                     file_path, file_name, now, now),
+                )
+                conn.commit()
 
     def list_shared_files_for_user(
         self,
