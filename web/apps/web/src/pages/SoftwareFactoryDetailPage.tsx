@@ -22,10 +22,10 @@ import { LeftPanel } from "../components/layout/LeftPanel"
 import { RightPanel } from "../components/layout/RightPanel"
 import {
   MODULE_SOLUTION_MAP,
-  getModuleProgress,
-  getProgressBarClassName,
-  getProgressClassName,
-  getProgressLabel,
+  getModuleStatus,
+  getStatusBarClassName,
+  getStatusClassName,
+  getStatusLabel,
   parseModuleTimeline,
 } from "./software-factory-utils"
 
@@ -35,8 +35,7 @@ type ModuleItem = {
   enabled: boolean
   required: boolean
   session_id: string | null
-  started_at: string | null
-  first_output_at: string | null
+  sub_key?: string
   topic_key?: string
   topic_title?: string
   topic_description?: string
@@ -137,11 +136,33 @@ function formatTimePoint(value: string | null | undefined): string {
 
 type TimelineUnit = "minute" | "hour" | "day" | "month"
 type TimelineSlot = { index: number; startMs: number; endMs: number; label: string; fullLabel: string }
+type TimelineEventPoint = { atMs: number; status: string }
 
 function toMs(value: string | null | undefined): number | null {
   if (!value) return null
   const ms = new Date(value).getTime()
   return Number.isNaN(ms) ? null : ms
+}
+
+function parseTimelineEventPoints(timelineJson: string | undefined | null): TimelineEventPoint[] {
+  if (!timelineJson) return []
+  try {
+    const events = JSON.parse(timelineJson)
+    if (!Array.isArray(events)) return []
+    return events
+      .map((item) => {
+        if (!item || typeof item !== "object") return null
+        const at = toMs(String((item as { at?: unknown }).at ?? ""))
+        const status = String((item as { status?: unknown }).status ?? "").trim()
+        if (!at || !status) return null
+        const normalizedStatus = status === "has_output" ? "first_output" : status
+        return { atMs: at, status: normalizedStatus }
+      })
+      .filter((item): item is TimelineEventPoint => item !== null)
+      .sort((a, b) => a.atMs - b.atMs)
+  } catch {
+    return []
+  }
 }
 
 function computeTimeline(
@@ -156,7 +177,7 @@ function computeTimeline(
   const oneDay = 24 * oneHour
   const unit: TimelineUnit =
     rangeMs < oneHour ? "minute" : rangeMs < oneDay ? "hour" : rangeMs < 30 * oneDay ? "day" : "month"
-  const maxCols = unit === "minute" ? 60 : unit === "hour" ? 24 : unit === "day" ? 31 : 12
+  const maxCols = unit === "minute" ? 24 : unit === "hour" ? 16 : unit === "day" ? 20 : 10
   const baseMs = unit === "minute" ? oneMinute : unit === "hour" ? oneHour : unit === "day" ? oneDay : 30 * oneDay
   const count = Math.min(Math.max(Math.ceil(rangeMs / baseMs), 1), maxCols)
   const stepMs = rangeMs / count
@@ -216,12 +237,11 @@ function buildOutputTree(files: OutputFile[]): OutputTreeNode[] {
 function ModuleCard({
   module,
   onClick,
-  progress,
 }: {
   module: ModuleItem
   onClick: (module: ModuleItem) => void
-  progress: "not_started" | "in_progress" | "has_output"
 }) {
+  const status = getModuleStatus(module.timeline_json, module.session_id)
   return (
     <button
       type="button"
@@ -233,10 +253,10 @@ function ModuleCard({
         <span
           className={[
             "inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[10px] font-medium",
-            getProgressClassName(progress),
+            getStatusClassName(status),
           ].join(" ")}
         >
-          {getProgressLabel(progress)}
+          {getStatusLabel(status)}
         </span>
       </div>
       <p className="mt-1 text-xs opacity-80">
@@ -357,7 +377,6 @@ export function SoftwareFactoryDetailPage() {
       return fromTopic
         .filter((item) => item.topic_key === effectiveTopicKey)
         .map((item) => {
-          const parsed = parseModuleTimeline(item.timeline_json)
           return {
             module_key: item.module_key,
             module_name: item.module_name,
@@ -365,11 +384,10 @@ export function SoftwareFactoryDetailPage() {
             required: item.required,
             order_index: item.order_index,
             session_id: item.session_id,
-            started_at: parsed.startedAt,
-            first_output_at: parsed.firstOutputAt,
             topic_key: item.topic_key,
             topic_title: item.topic_title,
             topic_description: item.topic_description,
+            sub_key: item.sub_key,
             timeline_json: item.timeline_json,
           } as ModuleItem & { order_index: number }
         })
@@ -389,8 +407,10 @@ export function SoftwareFactoryDetailPage() {
     if (activeTopicKey !== routeTopicKey) {
       setActiveTopicKey(routeTopicKey)
     }
-    if (activeCardKey !== matched.module_key) {
-      setActiveCardKey(matched.module_key)
+    // coding 模块可能有多个，用 session_id 作为 activeCardKey 区分
+    const cardKey = matched.module_key === "coding" ? (matched.session_id ?? matched.module_key) : matched.module_key
+    if (activeCardKey !== cardKey) {
+      setActiveCardKey(cardKey)
     }
   }, [
     activeCardKey,
@@ -404,7 +424,8 @@ export function SoftwareFactoryDetailPage() {
     if (!routeSessionId || !modules.length) return
     const matchedModule = modules.find((item) => item.session_id === routeSessionId)
     if (!matchedModule) return
-    setActiveCardKey(matchedModule.module_key)
+    const cardKey = matchedModule.module_key === "coding" ? routeSessionId : matchedModule.module_key
+    setActiveCardKey(cardKey)
   }, [modules, routeSessionId])
 
   const openModuleMutation = useMutation({
@@ -451,41 +472,78 @@ export function SoftwareFactoryDetailPage() {
     },
   })
 
+  const submitReviewMutation = useMutation({
+    mutationFn: async (module: ModuleItem) => {
+      if (!module.topic_key) throw new Error("缺少 topic_key")
+      return softwareFactoryApi.submitModuleForReview(
+        softwareId,
+        module.topic_key,
+        module.module_key,
+        module.sub_key ?? "default",
+      )
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["software-factory", "software", softwareId] })
+    },
+    onError: (error) => {
+      alert(error instanceof Error ? error.message : "提交审核失败")
+    },
+  })
+
+  const completeModuleMutation = useMutation({
+    mutationFn: async (module: ModuleItem) => {
+      if (!module.topic_key) throw new Error("缺少 topic_key")
+      return softwareFactoryApi.completeModule(
+        softwareId,
+        module.topic_key,
+        module.module_key,
+        module.sub_key ?? "default",
+      )
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["software-factory", "software", softwareId] })
+    },
+    onError: (error) => {
+      alert(error instanceof Error ? error.message : "标记完成失败")
+    },
+  })
+
   const requirementsModule = useMemo(
     () => modules.find((item) => item.module_key === "requirements_discussion") ?? null,
     [modules],
   )
 
   const selectedModule = useMemo(
-    () => modules.find((item) => item.module_key === activeCardKey) ?? null,
+    () =>
+      modules.find((item) => item.module_key === activeCardKey)
+      ?? modules.find((item) => item.session_id === activeCardKey)
+      ?? null,
     [activeCardKey, modules],
   )
-  const moduleProgressQuery = useQuery({
-    queryKey: ["software-factory", "module-progress", softwareId, softwareQuery.data?.updated_at ?? ""],
+  const activeTopicDescription = useMemo(() => {
+    const first = modules.find((item) => Boolean(item.topic_description))
+    return first?.topic_description ?? ""
+  }, [modules])
+  const moduleFilesQuery = useQuery({
+    queryKey: ["software-factory", "module-files", softwareId, softwareQuery.data?.updated_at ?? ""],
     queryFn: async () => {
-      const moduleList = modules
       const rows = await Promise.all(
-        moduleList.map(async (module) => {
+        modules.map(async (module) => {
           if (!module.session_id) {
-            return [module.module_key, { hasShared: false, hasMessages: false, files: [] as OutputFile[] }] as const
+            return [module.module_key, [] as OutputFile[]] as const
           }
           const shareFolder = MODULE_SHARE_FOLDER_NAMES[module.module_key] ?? "未分类"
           const topicName = module.topic_title ?? ""
           const sharePath = topicName ? `.share/${topicName}/${shareFolder}` : `.share/${shareFolder}`
           try {
             const entries = await sessionsApi.listDir(module.session_id, sharePath)
-            const files = entries
-              .filter((item) => !item.is_dir)
-              .map((item) => ({ name: item.name, path: item.path }))
-            const turns = await sessionsApi.getSessionTurns(module.session_id)
-            const hasMessages = turns.some((turn) => turn.role === "user" || turn.role === "assistant")
-            return [module.module_key, { hasShared: files.length > 0, hasMessages, files }] as const
+            return [module.module_key, entries.filter((item) => !item.is_dir).map((item) => ({ name: item.name, path: item.path }))] as const
           } catch {
-            return [module.module_key, { hasShared: false, hasMessages: false, files: [] as OutputFile[] }] as const
+            return [module.module_key, [] as OutputFile[]] as const
           }
         }),
       )
-      return Object.fromEntries(rows) as Record<string, { hasShared: boolean; hasMessages: boolean; files: OutputFile[] }>
+      return Object.fromEntries(rows) as Record<string, OutputFile[]>
     },
     enabled: Number.isFinite(softwareId) && Boolean(softwareQuery.data) && activeCardKey === "overview",
   })
@@ -582,7 +640,8 @@ export function SoftwareFactoryDetailPage() {
       return
     }
     if (module.session_id) {
-      setActiveCardKey(module.module_key)
+      const cardKey = module.module_key === "coding" ? module.session_id : module.module_key
+      setActiveCardKey(cardKey)
       if (activeTopicKey) {
         navigate(`/factory/${softwareId}/topic/${activeTopicKey}/${module.session_id}`)
       }
@@ -649,7 +708,7 @@ export function SoftwareFactoryDetailPage() {
                 <button
                   type="button"
                   className={[
-                    "w-20 rounded-md border px-2 py-1 text-center text-xs",
+                    "w-16 rounded-md border px-1.5 py-1 text-center text-xs",
                     activeCardKey === "overview"
                       ? "border-[hsl(var(--ring))] bg-[hsl(var(--muted))]"
                       : "border-[hsl(var(--border))]",
@@ -666,8 +725,8 @@ export function SoftwareFactoryDetailPage() {
                     key={`mini-${module.module_key}`}
                     type="button"
                     className={[
-                      "w-20 rounded-md border px-2 py-1 text-center text-xs",
-                      activeCardKey === module.module_key
+                      "w-16 rounded-md border px-1.5 py-1 text-center text-xs",
+                      activeCardKey === module.module_key || activeCardKey === module.session_id
                         ? "border-[hsl(var(--ring))] bg-[hsl(var(--muted))]"
                         : "border-[hsl(var(--border))]",
                     ].join(" ")}
@@ -699,7 +758,7 @@ export function SoftwareFactoryDetailPage() {
                   <button
                     type="button"
                     className={[
-                      "rounded-lg border px-4 py-3 text-left text-sm shadow-sm",
+                      "rounded-lg border px-3 py-2.5 text-left text-sm shadow-sm",
                       activeCardKey === "overview"
                         ? "border-[hsl(var(--ring))] bg-[hsl(var(--muted))]"
                         : "border-[hsl(var(--border))] bg-[hsl(var(--card))]",
@@ -717,12 +776,11 @@ export function SoftwareFactoryDetailPage() {
                   {modules.filter((module) => module.session_id).map((module) => (
                     <div
                       key={module.module_key}
-                      className={activeCardKey === module.module_key ? "rounded-lg ring-2 ring-[hsl(var(--ring))]" : ""}
+                      className={activeCardKey === module.module_key || activeCardKey === module.session_id ? "rounded-lg ring-2 ring-[hsl(var(--ring))]" : ""}
                     >
                       <ModuleCard
                         module={module}
                         onClick={handleOpenModule}
-                        progress={getModuleProgress(module, moduleProgressQuery.data)}
                       />
                     </div>
                   ))}
@@ -734,18 +792,24 @@ export function SoftwareFactoryDetailPage() {
           <div className="mt-3 w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
             {activeCardKey === "overview" ? (
               <div className="p-4 text-sm">
-                <p className="font-medium">当前模块进展总览</p>
-                <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
-                  创建时间：{softwareQuery.data.created_at}
-                </p>
+                <p className="font-medium">{topicGroups.find((item) => item.topic_key === activeTopicKey)?.topic_title ?? "总览"}</p>
+                {activeTopicDescription ? (
+                  <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
+                    {activeTopicDescription}
+                  </p>
+                ) : null}
                 <div className="mt-4 rounded-md border border-[hsl(var(--border))] px-3 py-3">
                   <p className="text-sm font-medium">阶段时间线（试运行）</p>
+                  <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
+                    创建时间：{softwareQuery.data.created_at}
+                  </p>
                   <div className="mt-3 overflow-x-auto">
                     {(() => {
                       const nowMs = Date.now()
                       const startedAtValues = modules.map((module) => {
                         const isRequirements = module.module_key === "requirements_discussion"
-                        return module.started_at ?? (isRequirements ? softwareQuery.data.created_at : null)
+                        const parsed = parseModuleTimeline(module.timeline_json)
+                        return parsed.startedAt ?? (isRequirements ? softwareQuery.data.created_at : null)
                       })
                       const timeline = computeTimeline(startedAtValues, nowMs)
                       return (
@@ -765,12 +829,8 @@ export function SoftwareFactoryDetailPage() {
                           </div>
                           <div className="mt-2 space-y-2">
                             {modules.map((module) => {
-                              const progress = getModuleProgress(module, moduleProgressQuery.data)
-                              const isRequirements = module.module_key === "requirements_discussion"
-                              const moduleStartMs = toMs(
-                                module.started_at ?? (isRequirements ? softwareQuery.data.created_at : null),
-                              )
-                              const firstOutputMs = toMs(module.first_output_at)
+                              const points = parseTimelineEventPoints(module.timeline_json)
+                              const moduleStartMs = points.length > 0 ? points[0].atMs : null
                               return (
                                 <div key={`gantt-${module.module_key}`} className="grid grid-cols-12 items-center gap-2">
                                   <div className="col-span-3 min-w-0">
@@ -796,19 +856,31 @@ export function SoftwareFactoryDetailPage() {
                                           const active = overlapStart < overlapEnd
                                           let className = "bg-[hsl(var(--muted))]"
                                           if (active) {
-                                            const greenActive =
-                                              firstOutputMs !== null &&
-                                              Math.max(firstOutputMs, slot.startMs) < Math.min(nowMs, slot.endMs)
-                                            className = greenActive
-                                              ? "bg-emerald-500"
-                                              : getProgressBarClassName(
-                                                  progress === "has_output" ? "in_progress" : progress,
-                                                )
+                                            const refMs = Math.min(slot.endMs - 1, nowMs)
+                                            const point = [...points].reverse().find((item) => item.atMs <= refMs)
+                                            if (point) {
+                                              const status = point.status as ReturnType<typeof getModuleStatus>
+                                              if (status === "completed") {
+                                                const inCompletedSlot =
+                                                  point.atMs >= slot.startMs && point.atMs < slot.endMs
+                                                className = inCompletedSlot
+                                                  ? getStatusBarClassName(status)
+                                                  : "bg-[hsl(var(--muted))]"
+                                              } else {
+                                                className = getStatusBarClassName(status)
+                                              }
+                                            }
                                           }
+                                          const refMs = Math.min(slot.endMs - 1, nowMs)
+                                          const point = [...points].reverse().find((item) => item.atMs <= refMs)
+                                          const hoverLabel = point
+                                            ? `${new Date(refMs).toLocaleString("zh-CN", { hour12: false })} · ${getStatusLabel(point.status as ReturnType<typeof getModuleStatus>)}`
+                                            : new Date(refMs).toLocaleString("zh-CN", { hour12: false })
                                           return (
                                             <div
                                               key={`${module.module_key}-${slot.index}`}
                                               className={["h-5", className].join(" ")}
+                                              title={hoverLabel}
                                             />
                                           )
                                         })}
@@ -820,61 +892,85 @@ export function SoftwareFactoryDetailPage() {
                             })}
                           </div>
                           <div className="mt-3 flex items-center gap-4 text-xs text-[hsl(var(--muted-foreground))]">
-                            <div className="flex items-center gap-1.5">
-                              <span className="inline-block h-3 w-5 bg-slate-200" />
-                              <span>未开始</span>
-                            </div>
-                            <div className="flex items-center gap-1.5">
-                              <span className="inline-block h-3 w-5 bg-sky-500" />
-                              <span>进行中</span>
-                            </div>
-                            <div className="flex items-center gap-1.5">
-                              <span className="inline-block h-3 w-5 bg-emerald-500" />
-                              <span>初步成果</span>
-                            </div>
+                            {(
+                              [
+                                ["not_started", "未开始"],
+                                ["in_progress", "进行中"],
+                                ["first_output", "初步成果"],
+                                ["artifact_submitted", "持续产出"],
+                                ["in_review", "审核中"],
+                                ["completed", "已完成"],
+                              ] as const
+                            ).map(([status, label]) => (
+                              <div key={`legend-${status}`} className="flex items-center gap-1.5">
+                                <span className={["inline-block h-3 w-5", getStatusBarClassName(status)].join(" ")} />
+                                <span>{label}</span>
+                              </div>
+                            ))}
                           </div>
                         </div>
                       )
                     })()}
                   </div>
                 </div>
-                <div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
-                  {modules.map((module) => (
-                    <div key={`overview-${module.module_key}`} className="rounded-md border border-[hsl(var(--border))] px-3 py-2">
-                      {(() => {
-                        const progress = getModuleProgress(module, moduleProgressQuery.data)
-                        return (
-                          <div className="flex items-center justify-between gap-2">
-                            <p className="font-medium">{displayModuleName(module.module_name)}</p>
-                            <span
-                              className={[
-                                "inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[10px] font-medium",
-                                getProgressClassName(progress),
-                              ].join(" ")}
-                            >
-                              {getProgressLabel(progress)}
-                            </span>
-                          </div>
-                        )
-                      })()}
-                      <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
-                        {module.session_id ? `已绑定会话：${module.session_id}` : "未绑定会话"}
-                      </p>
-                    </div>
-                  ))}
-                </div>
                 <div className="mt-4 rounded-md border border-[hsl(var(--border))] px-3 py-3">
-                  <p className="text-sm font-medium">模块产物</p>
+                  <p className="text-sm font-medium">产物审阅</p>
                   <div className="mt-2 grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
                     {modules.map((module) => (
                       <div
                         key={`overview-output-${module.module_key}`}
-                        className="rounded-md border border-[hsl(var(--border))] px-3 py-2"
+                        className="group rounded-md border border-[hsl(var(--border))] px-3 py-2"
                       >
-                        <p className="text-xs font-medium">{displayModuleName(module.module_name)}</p>
-                        {moduleProgressQuery.data?.[module.module_key]?.files.length ? (
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0 flex items-center gap-2">
+                            <p className="text-xs font-medium">{displayModuleName(module.module_name)}</p>
+                            {(() => {
+                              const status = getModuleStatus(module.timeline_json, module.session_id)
+                              return (
+                                <span
+                                  className={[
+                                    "inline-flex shrink-0 items-center rounded-sm px-1.5 py-0.5 text-[10px] font-medium",
+                                    getStatusClassName(status),
+                                  ].join(" ")}
+                                >
+                                  {getStatusLabel(status)}
+                                </span>
+                              )
+                            })()}
+                          </div>
+                          <div className="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+                            {moduleFilesQuery.data?.[module.module_key]?.length ? (
+                              <button
+                                type="button"
+                                className="rounded-sm border px-1.5 py-0.5 text-[10px] text-[hsl(var(--foreground)/0.72)]"
+                                onClick={() => submitReviewMutation.mutate(module)}
+                                disabled={submitReviewMutation.isPending}
+                              >
+                                提交审核
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled
+                                className="cursor-not-allowed rounded-sm border px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))]"
+                                title="有产物后可提交审核"
+                              >
+                                提交审核
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="rounded-sm border px-1.5 py-0.5 text-[10px] text-[hsl(var(--foreground)/0.72)]"
+                              onClick={() => completeModuleMutation.mutate(module)}
+                              disabled={completeModuleMutation.isPending}
+                            >
+                              标记完成
+                            </button>
+                          </div>
+                        </div>
+                        {moduleFilesQuery.data?.[module.module_key].length ? (
                           <div className="mt-1 space-y-1">
-                            {buildOutputTree(moduleProgressQuery.data[module.module_key].files).map((node) => (
+                            {buildOutputTree(moduleFilesQuery.data[module.module_key]).map((node) => (
                               <OutputTreeView
                                 key={`${module.module_key}-${node.path}`}
                                 node={node}
@@ -899,7 +995,7 @@ export function SoftwareFactoryDetailPage() {
               </div>
             ) : (
               (() => {
-                const module = modules.find((item) => item.module_key === activeCardKey)
+                const module = selectedModule
                 if (!module || !module.session_id) {
                   return (
                     <div className="p-6 text-sm text-[hsl(var(--muted-foreground))]">
@@ -923,6 +1019,9 @@ export function SoftwareFactoryDetailPage() {
                         })
                         await queryClient.invalidateQueries({
                           queryKey: ["file-tree", module.session_id],
+                        })
+                        await queryClient.invalidateQueries({
+                          queryKey: ["software-factory", "software", softwareId],
                         })
                       }}
                       onSyncShare={async () => {

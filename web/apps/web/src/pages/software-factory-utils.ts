@@ -1,10 +1,33 @@
-export type ModuleProgress = "not_started" | "in_progress" | "has_output"
+export type ModuleStatus =
+  | "unassigned"
+  | "not_started"
+  | "in_progress"
+  | "first_output"
+  | "artifact_submitted"
+  | "in_review"
+  | "completed"
 
-export type ModuleProgressData = Record<
-  string,
-  { hasShared: boolean; hasMessages: boolean; files: { name: string; path: string }[] }
->
+/** 从 timeline_json 和 session_id 得出当前状态（单一数据源） */
+export function getModuleStatus(
+  timelineJson: string | undefined | null,
+  sessionId: string | null | undefined,
+): ModuleStatus {
+  if (!sessionId) return "unassigned"
+  if (!timelineJson) return "not_started"
+  try {
+    const events = JSON.parse(timelineJson)
+    if (!Array.isArray(events) || events.length === 0) return "not_started"
+    const last = events[events.length - 1]
+    const status = String(last?.status ?? "not_started")
+    // 兼容旧值
+    if (status === "has_output") return "first_output"
+    return status as ModuleStatus
+  } catch {
+    return "not_started"
+  }
+}
 
+/** 从 timeline 提取时间点（仅供甘特图使用） */
 export function parseModuleTimeline(
   timelineJson: string | undefined | null,
 ): { startedAt: string | null; firstOutputAt: string | null } {
@@ -20,7 +43,8 @@ export function parseModuleTimeline(
       const at = String((item as { at?: unknown }).at ?? "")
       if (!at) continue
       if (!startedAt && (status === "in_progress" || status === "started")) startedAt = at
-      if (!firstOutputAt && (status === "artifact_submitted" || status === "has_output")) firstOutputAt = at
+      if (!firstOutputAt && (status === "first_output" || status === "artifact_submitted" || status === "has_output"))
+        firstOutputAt = at
     }
     return { startedAt, firstOutputAt }
   } catch {
@@ -28,37 +52,64 @@ export function parseModuleTimeline(
   }
 }
 
-export function getModuleProgress(
-  module: { session_id: string | null; first_output_at: string | null; module_key: string },
-  progressData: ModuleProgressData | undefined,
-): ModuleProgress {
-  if (!module.session_id) return "not_started"
-  if (module.first_output_at) return "has_output"
-  if (progressData?.[module.module_key]?.hasShared) return "has_output"
-  if (progressData?.[module.module_key]?.hasMessages) return "in_progress"
-  return "not_started"
-}
-
-export function getProgressLabel(progress: ModuleProgress): string {
-  if (progress === "not_started") return "未开始"
-  if (progress === "has_output") return "有初步成果"
-  return "进行中"
-}
-
-export function getProgressClassName(progress: ModuleProgress): string {
-  if (progress === "not_started") {
-    return "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
+export function getStatusLabel(status: ModuleStatus): string {
+  switch (status) {
+    case "unassigned":
+      return "待分配"
+    case "not_started":
+      return "未开始"
+    case "in_progress":
+      return "进行中"
+    case "first_output":
+      return "初步成果"
+    case "artifact_submitted":
+      return "持续产出"
+    case "in_review":
+      return "审核中"
+    case "completed":
+      return "已完成"
+    default:
+      return "未知"
   }
-  if (progress === "has_output") {
-    return "bg-emerald-100 text-emerald-700"
-  }
-  return "bg-sky-100 text-sky-700"
 }
 
-export function getProgressBarClassName(progress: ModuleProgress): string {
-  if (progress === "not_started") return "bg-slate-200"
-  if (progress === "has_output") return "bg-emerald-500"
-  return "bg-sky-500"
+export function getStatusClassName(status: ModuleStatus): string {
+  switch (status) {
+    case "unassigned":
+    case "not_started":
+      return "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
+    case "in_progress":
+      return "bg-sky-100 text-sky-700"
+    case "first_output":
+    case "artifact_submitted":
+      return "bg-amber-100 text-amber-700"
+    case "in_review":
+      return "bg-purple-100 text-purple-700"
+    case "completed":
+      return "bg-emerald-100 text-emerald-700"
+    default:
+      return "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
+  }
+}
+
+export function getStatusBarClassName(status: ModuleStatus): string {
+  switch (status) {
+    case "unassigned":
+    case "not_started":
+      return "bg-slate-200"
+    case "in_progress":
+      return "bg-sky-500"
+    case "first_output":
+      return "bg-yellow-500"
+    case "artifact_submitted":
+      return "bg-orange-500"
+    case "in_review":
+      return "bg-purple-500"
+    case "completed":
+      return "bg-emerald-500"
+    default:
+      return "bg-slate-200"
+  }
 }
 
 export const MODULE_SOLUTION_MAP: Record<string, string> = {

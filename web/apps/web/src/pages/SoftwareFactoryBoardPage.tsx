@@ -7,14 +7,16 @@ import {
   useSessionStore,
 } from "@agent/core"
 import { useMutation, useQuery } from "@tanstack/react-query"
+import { ChevronRight } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { Link, useLocation, useRoute } from "wouter"
 import { CenterPanel } from "../components/layout/CenterPanel"
 import { Popover, PopoverContent, PopoverTrigger } from "../components/ui/popover"
 import {
   MODULE_SOLUTION_MAP,
-  getProgressClassName,
-  getProgressLabel,
+  getModuleStatus,
+  getStatusClassName,
+  getStatusLabel,
   parseModuleTimeline,
 } from "./software-factory-utils"
 
@@ -65,6 +67,14 @@ const PROGRESS_COLUMNS: Array<{ key: ProgressLaneKey; title: string }> = [
   { key: "in_review", title: "审核中" },
   { key: "done", title: "完成" },
 ]
+
+const PROGRESS_COLUMN_BG_CLASS: Record<ProgressLaneKey, string> = {
+  unassigned: "bg-[hsl(var(--card))]",
+  not_started: "bg-[hsl(var(--card))]",
+  in_progress: "bg-orange-50/45",
+  in_review: "bg-emerald-50/40",
+  done: "bg-sky-50/45",
+}
 
 function normalizeTopics(raw: unknown): TopicItem[] {
   if (!raw || typeof raw !== "object") return []
@@ -306,7 +316,7 @@ export function SoftwareFactoryBoardPage() {
         assigneeType: "user" | "agent" | null
         module_key: string
         session_id: string
-        first_output_at: string | null
+        timeline_json: string
         label: string
       }>
     > = {
@@ -322,7 +332,6 @@ export function SoftwareFactoryBoardPage() {
         (k) => TASK_TYPE_TO_MODULE_KEY[k] === item.module_key,
       )
       if (!taskType) continue
-      const parsed = parseModuleTimeline(item.timeline_json)
       result[taskType].push({
         topicId: item.topic_key,
         topicTitle: item.topic_title,
@@ -333,59 +342,17 @@ export function SoftwareFactoryBoardPage() {
           : null,
         module_key: item.module_key,
         session_id: item.session_id,
-        first_output_at: parsed.firstOutputAt,
+        timeline_json: item.timeline_json,
         label: item.label ?? "",
       })
     }
     return result
   }, [topicModules])
 
-  const moduleProgressQuery = useQuery({
-    queryKey: ["software-factory", "board-module-progress", softwareId, softwareQuery.data?.updated_at ?? ""],
-    queryFn: async () => {
-      const allCards = Object.values(cardsByType).flat()
-      const rows = await Promise.all(
-        allCards.map(async (card) => {
-          if (!card.sessionId) {
-            return [card.sessionId, { hasShared: false, hasMessages: false, files: [] }] as const
-          }
-          const shareFolder = MODULE_SHARE_FOLDER_NAMES[card.module_key] ?? "未分类"
-          const topicName = topics.find((t) => t.id === card.topicId)?.title ?? ""
-          const sharePath = topicName ? `.share/${shareFolder}/${topicName}` : `.share/${shareFolder}`
-          try {
-            const entries = await sessionsApi.listDir(card.sessionId, sharePath)
-            const files = entries
-              .filter((item) => !item.is_dir)
-              .map((item) => ({ name: item.name, path: item.path }))
-            const turns = await sessionsApi.getSessionTurns(card.sessionId)
-            const hasMessages = turns.some((turn) => turn.role === "user" || turn.role === "assistant")
-            return [card.sessionId, { hasShared: files.length > 0, hasMessages, files }] as const
-          } catch {
-            return [card.sessionId, { hasShared: false, hasMessages: false, files: [] }] as const
-          }
-        }),
-      )
-      return Object.fromEntries(rows) as Record<string, { hasShared: boolean; hasMessages: boolean; files: { name: string; path: string }[] }>
-    },
-    enabled: Number.isFinite(softwareId) && Boolean(softwareQuery.data),
-  })
-
   const hasTopicModuleSession = (topicId: string, moduleKey: string) =>
     topicModules.some(
       (item) => item.topic_key === topicId && item.module_key === moduleKey && Boolean(item.session_id),
     )
-
-  const getCardProgress = (card: {
-    session_id: string
-    first_output_at: string | null
-  }) => {
-    if (!card.session_id) return "not_started" as const
-    if (card.first_output_at) return "has_output" as const
-    const p = moduleProgressQuery.data?.[card.session_id]
-    if (p?.hasShared) return "has_output" as const
-    if (p?.hasMessages) return "in_progress" as const
-    return "not_started" as const
-  }
 
   const progressBoard = useMemo(() => {
     const lanes: Record<
@@ -440,37 +407,20 @@ export function SoftwareFactoryBoardPage() {
 
     for (const list of Object.values(cardsByType)) {
       for (const card of list) {
-        const rawModule = topicModules.find(
-          (item) =>
-            item.topic_key === card.topicId &&
-            item.module_key === card.module_key &&
-            item.session_id === card.sessionId,
-        )
-        const timelineStatus = (() => {
-          if (!rawModule?.timeline_json) return ""
-          try {
-            const events = JSON.parse(rawModule.timeline_json)
-            if (!Array.isArray(events) || events.length === 0) return ""
-            const last = events[events.length - 1]
-            return String((last as { status?: unknown }).status ?? "")
-          } catch {
-            return ""
-          }
-        })()
-
+        const status = getModuleStatus(card.timeline_json, card.session_id)
         let lane: ProgressLaneKey = "not_started"
-        const normalized = timelineStatus.toLowerCase()
-        if (["completed", "done"].includes(normalized)) {
-          lane = "done"
-        } else if (
-          ["reviewing", "in_review", "review", "artifact_submitted", "has_output"].includes(normalized)
-        ) {
-          lane = "in_review"
-        } else {
-          const progress = getCardProgress(card)
-          if (progress === "in_progress") lane = "in_progress"
-          if (progress === "has_output") lane = "in_review"
-          if (progress === "not_started") lane = "not_started"
+        switch (status) {
+          case "completed":
+            lane = "done"; break
+          case "in_review":
+            lane = "in_review"; break
+          case "in_progress":
+            lane = "in_progress"; break
+          case "first_output":
+          case "artifact_submitted":
+            lane = "in_progress"; break
+          default:
+            lane = "not_started"
         }
 
         lanes[lane].push({
@@ -482,12 +432,12 @@ export function SoftwareFactoryBoardPage() {
           sessionId: card.sessionId,
           assigneeName: card.assigneeName,
           assigneeType: card.assigneeType,
-          progressLabel: getProgressLabel(getCardProgress(card)),
+          progressLabel: getStatusLabel(status),
         })
       }
     }
     return lanes
-  }, [cardsByType, moduleProgressQuery.data, topicModules, topics])
+  }, [cardsByType, topicModules, topics])
 
   const codingTasksQuery = useQuery({
     queryKey: ["software-factory", "coding-tasks", softwareId],
@@ -790,7 +740,7 @@ export function SoftwareFactoryBoardPage() {
                     return (
                       <div
                         key={`${column.type}-${card.topicId}-${card.sessionId}`}
-                        className="cursor-pointer rounded border px-2 py-2 text-xs hover:bg-[hsl(var(--muted))]"
+                        className="group cursor-pointer rounded border px-2 py-2 text-xs hover:bg-[hsl(var(--muted)/0.55)]"
                         onClick={() => {
                           // 编码任务：首次进入时自动发送引导消息
                           if (column.type === "coding") {
@@ -811,10 +761,10 @@ export function SoftwareFactoryBoardPage() {
                         <div className="flex items-center justify-between gap-1">
                           <p className="font-medium">{topic?.title ?? card.topicId}</p>
                           {(() => {
-                            const progress = getCardProgress(card)
+                            const status = getModuleStatus(card.timeline_json, card.session_id)
                             return (
-                              <span className={["inline-flex shrink-0 items-center rounded-full px-1.5 py-0.5 text-[10px] font-medium", getProgressClassName(progress)].join(" ")}>
-                                {getProgressLabel(progress)}
+                              <span className={["inline-flex shrink-0 items-center rounded-sm px-1.5 py-0.5 text-[10px] font-medium", getStatusClassName(status)].join(" ")}>
+                                {getStatusLabel(status)}
                               </span>
                             )
                           })()}
@@ -834,7 +784,16 @@ export function SoftwareFactoryBoardPage() {
                         </div>
                         <div className="mt-1 flex items-center justify-between">
                           <span className="truncate text-[10px] text-[hsl(var(--muted-foreground)/0.6)]">{card.sessionId}</span>
-                          <span className="shrink-0 text-[11px] text-[hsl(var(--primary))]">开始工作 →</span>
+                          {(() => {
+                            const status = getModuleStatus(card.timeline_json, card.session_id)
+                            const label = status === "not_started" ? "开始工作" : "进入"
+                            return (
+                              <span className="inline-flex shrink-0 items-center gap-0.5 rounded border px-1.5 py-0.5 text-[11px] text-[hsl(var(--foreground)/0.72)] transition-all duration-150 group-hover:-translate-y-px group-hover:bg-[hsl(var(--background))] group-hover:shadow-xs">
+                                <span>{label}</span>
+                                <ChevronRight size={12} />
+                              </span>
+                            )
+                          })()}
                         </div>
                       </div>
                     )
@@ -853,7 +812,10 @@ export function SoftwareFactoryBoardPage() {
         }) : PROGRESS_COLUMNS.map((column) => {
           const list = progressBoard[column.key]
           return (
-            <section key={column.key} className="h-full min-w-0 rounded-md border bg-[hsl(var(--card))] p-3">
+            <section
+              key={column.key}
+              className={`h-full min-w-0 rounded-md border p-3 ${PROGRESS_COLUMN_BG_CLASS[column.key]}`}
+            >
               <p className="text-sm font-medium">{column.title}</p>
               <div className="mt-2 space-y-2">
                 {list.map((item, index) => {
@@ -861,7 +823,7 @@ export function SoftwareFactoryBoardPage() {
                     return (
                       <div
                         key={`${column.key}-pending-${item.topicId}-${item.moduleKey}-${index}`}
-                        className="rounded border border-dashed px-2 py-2 text-xs"
+                        className="rounded border border-dashed bg-white px-2 py-2 text-xs"
                       >
                         <p className="font-medium">{item.topicTitle}</p>
                         <p className="mt-1 text-[11px] text-[hsl(var(--muted-foreground))]">待分配：{item.moduleTitle}</p>
@@ -871,7 +833,7 @@ export function SoftwareFactoryBoardPage() {
                   return (
                     <div
                       key={`${column.key}-${item.topicId}-${item.sessionId}-${index}`}
-                      className="cursor-pointer rounded border px-2 py-2 text-xs hover:bg-[hsl(var(--muted))]"
+                      className="group cursor-pointer rounded border bg-white px-2 py-2 text-xs hover:bg-[hsl(var(--muted)/0.55)]"
                       onClick={() => {
                         if (!item.sessionId) return
                         window.open(`/factory/${softwareId}/topic/${item.topicId}/${item.sessionId}`, "_blank", "noopener,noreferrer")
@@ -879,7 +841,7 @@ export function SoftwareFactoryBoardPage() {
                     >
                       <div className="flex items-center justify-between gap-1">
                         <p className="font-medium">{item.topicTitle}</p>
-                        <span className="inline-flex shrink-0 items-center rounded-full bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
+                        <span className="inline-flex shrink-0 items-center rounded-sm bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
                           {item.moduleTitle}
                         </span>
                       </div>
@@ -896,8 +858,9 @@ export function SoftwareFactoryBoardPage() {
                       {item.sessionId ? (
                         <div className="mt-1 flex items-center justify-between">
                           <span className="truncate text-[10px] text-[hsl(var(--muted-foreground)/0.6)]">{item.sessionId}</span>
-                          <span className="shrink-0 text-[11px] text-[hsl(var(--primary))]">
-                            {item.progressLabel ?? "查看"} →
+                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded border px-1.5 py-0.5 text-[11px] text-[hsl(var(--foreground)/0.72)] transition-all duration-150 group-hover:-translate-y-px group-hover:bg-[hsl(var(--background))] group-hover:shadow-xs">
+                            <span>{column.key === "not_started" ? "开始工作" : "进入"}</span>
+                            <ChevronRight size={12} />
                           </span>
                         </div>
                       ) : null}
