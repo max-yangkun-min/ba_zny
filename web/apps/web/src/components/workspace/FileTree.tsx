@@ -546,6 +546,24 @@ function FolderNode({
               {activeAction === "copy" ? <Loader2 size={12} className="animate-spin" /> : <Copy size={12} />}
             </TreeActionButton>
             <TreeActionButton
+              disabled={activeAction !== null || !onShareFile}
+              onClick={async () => {
+                if (!onShareFile) return
+                setActiveAction("share")
+                try {
+                  await onShareFile(entry.path, entry.name)
+                  await queryClient.invalidateQueries({ queryKey: ["file-tree", sessionId] })
+                } catch (error) {
+                  alert(getErrorMessage(error, "共享失败"))
+                } finally {
+                  setActiveAction(null)
+                }
+              }}
+              title="共享到 .share"
+            >
+              {activeAction === "share" ? <Loader2 size={12} className="animate-spin" /> : <Link2 size={12} />}
+            </TreeActionButton>
+            <TreeActionButton
               disabled={activeAction !== null}
               onClick={() => void handleDelete()}
               title="删除目录"

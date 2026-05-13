@@ -1135,13 +1135,52 @@ def copy_file(
     return {"path": _to_sandbox_path(sandbox, target)}
 
 
+SHARE_EXCLUDED_NAMES: set[str] = {
+    "__pycache__",
+    "node_modules",
+    ".git",
+    ".venv",
+    ".env",
+    ".tox",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".next",
+    ".nuxt",
+    "dist",
+    "build",
+    ".DS_Store",
+    "Thumbs.db",
+}
+
+
+def _is_share_excluded(name: str) -> bool:
+    """判断文件/目录名是否应在共享时排除。"""
+    return name.startswith(".") or name in SHARE_EXCLUDED_NAMES
+
+
+def _share_copy_tree(source: Path, target: Path) -> None:
+    """递归复制目录到共享区，跳过排除项。"""
+    target.mkdir(parents=True, exist_ok=True)
+    for item in sorted(source.iterdir(), key=lambda p: p.name):
+        if _is_share_excluded(item.name):
+            continue
+        if item.is_symlink():
+            continue
+        dst = target / item.name
+        if item.is_dir():
+            _share_copy_tree(item, dst)
+        elif item.is_file():
+            shutil.copy2(item, dst, follow_symlinks=False)
+
+
 @router.post("/{session_id}/share-file")
 def share_file(
     session_id: str,
     body: ShareFileRequest,
     user_id: str = Depends(get_current_user_id_with_query_token),
 ):
-    """Share a file into .share by copying content."""
+    """Share a file or directory into .share by copying content."""
     source_path = body.source_path.strip()
     if not source_path:
         raise HTTPException(400, "source_path is required")
@@ -1150,8 +1189,8 @@ def share_file(
 
     sandbox = _require_session_sandbox(session_id, user_id)
     source = _resolve_sandbox_path(sandbox, source_path)
-    if not source.exists() or source.is_dir():
-        raise HTTPException(404, "Source file not found")
+    if not source.exists():
+        raise HTTPException(404, "Source not found")
     _reject_symlink_path(source)
 
     share_dir = _resolve_sandbox_path(sandbox, ".share", follow_leaf=False)
@@ -1178,23 +1217,29 @@ def share_file(
     if link_name:
         link_name = _validate_new_name(link_name)
     target_link = _deduplicate_filename(target_dir, link_name)
+
     try:
-        shutil.copy2(source, target_link, follow_symlinks=False)
+        if source.is_dir():
+            _share_copy_tree(source, target_link)
+        else:
+            shutil.copy2(source, target_link, follow_symlinks=False)
     except OSError as exc:
-        raise HTTPException(500, f"Failed to copy shared file: {exc}") from exc
+        raise HTTPException(500, f"Failed to copy shared content: {exc}") from exc
 
     sf_store = get_software_factory_store()
     sf_store.mark_first_output_by_session(session_id)
 
-    # 将文件同步到 factory .share（单向：session → factory .share）
+    # 将共享内容同步到 factory .share
     software_id = sf_store.find_software_id_by_session(session_id)
     if software_id is not None:
         factory_share = sf_store.ensure_factory_share_dir(software_id)
-        # target_link 相对于 session .share 的路径
         rel = target_link.relative_to(share_dir)
         factory_target = factory_share / rel
-        factory_target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(target_link, factory_target, follow_symlinks=False)
+        if source.is_dir():
+            _share_copy_tree(target_link, factory_target)
+        else:
+            factory_target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(target_link, factory_target, follow_symlinks=False)
 
     return {
         "path": _to_sandbox_path(sandbox, target_link),

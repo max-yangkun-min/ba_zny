@@ -479,7 +479,7 @@ export function SoftwareFactoryDetailPage() {
           }
           const shareFolder = MODULE_SHARE_FOLDER_NAMES[module.module_key] ?? "未分类"
           const topicName = module.topic_title ?? ""
-          const sharePath = topicName ? `.share/${shareFolder}/${topicName}` : `.share/${shareFolder}`
+          const sharePath = topicName ? `.share/${topicName}/${shareFolder}` : `.share/${shareFolder}`
           try {
             const entries = await sessionsApi.listDir(module.session_id, sharePath)
             const files = entries
@@ -720,7 +720,7 @@ export function SoftwareFactoryDetailPage() {
                     }}
                   >
                     <p className="font-medium">总览</p>
-                    <p className="mt-1 text-xs opacity-80">项目模块总览</p>
+                    <p className="mt-1 text-xs opacity-80">模块进展总览</p>
                   </button>
                   {modules.filter((module) => module.session_id).map((module) => (
                     <div
@@ -742,10 +742,7 @@ export function SoftwareFactoryDetailPage() {
           <div className="mt-3 w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
             {activeCardKey === "overview" ? (
               <div className="p-4 text-sm">
-                <p className="font-medium">项目总览</p>
-                <p className="mt-2 text-[hsl(var(--muted-foreground))]">
-                  当前项目包含 {modules.length} 个模块，可点击上方卡片进入对应模块会话。
-                </p>
+                <p className="font-medium">当前模块进展总览</p>
                 <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
                   创建时间：{softwareQuery.data.created_at}
                 </p>
@@ -927,7 +924,7 @@ export function SoftwareFactoryDetailPage() {
                         }
                         const shareFolder = MODULE_SHARE_FOLDER_NAMES[module.module_key] ?? "未分类"
                         const topicName = module.topic_title ?? ""
-                        const targetFolder = topicName ? `${shareFolder}/${topicName}` : shareFolder
+                        const targetFolder = topicName ? `${topicName}/${shareFolder}` : shareFolder
                         await sessionsApi.shareFile(module.session_id, path, name, targetFolder)
                         await queryClient.invalidateQueries({
                           queryKey: ["file-tree", module.session_id, ".share"],
