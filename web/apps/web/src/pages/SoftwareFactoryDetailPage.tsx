@@ -113,6 +113,10 @@ function displayModuleName(name: string) {
   return name.replace(/模块$/u, "")
 }
 
+function moduleIdentity(module: Pick<ModuleItem, "module_key" | "sub_key">): string {
+  return `${module.module_key}::${module.sub_key ?? "default"}`
+}
+
 const MODULE_DEPENDENCIES: Record<string, string[]> = {
   requirements_discussion: [],
   ui_design: ["requirements_discussion"],
@@ -495,8 +499,7 @@ export function SoftwareFactoryDetailPage() {
     if (activeTopicKey !== routeTopicKey) {
       setActiveTopicKey(routeTopicKey)
     }
-    // coding 模块可能有多个，用 session_id 作为 activeCardKey 区分
-    const cardKey = matched.module_key === "coding" ? (matched.session_id ?? matched.module_key) : matched.module_key
+    const cardKey = `${matched.module_key}::${matched.sub_key ?? "default"}`
     if (activeCardKey !== cardKey) {
       setActiveCardKey(cardKey)
     }
@@ -512,7 +515,7 @@ export function SoftwareFactoryDetailPage() {
     if (!routeSessionId || !modules.length) return
     const matchedModule = modules.find((item) => item.session_id === routeSessionId)
     if (!matchedModule) return
-    const cardKey = matchedModule.module_key === "coding" ? routeSessionId : matchedModule.module_key
+    const cardKey = moduleIdentity(matchedModule)
     setActiveCardKey(cardKey)
   }, [modules, routeSessionId])
 
@@ -536,7 +539,7 @@ export function SoftwareFactoryDetailPage() {
     },
     onSuccess: (sessionId, module) => {
       void queryClient.invalidateQueries({ queryKey: ["software-factory", "software", softwareId] })
-      setActiveCardKey(module.module_key)
+      setActiveCardKey(moduleIdentity(module))
       if (activeTopicKey) {
         navigate(`/factory/${softwareId}/topic/${activeTopicKey}/${sessionId}`)
       }
@@ -547,7 +550,9 @@ export function SoftwareFactoryDetailPage() {
           return {
             ...previous,
             topic_modules: previous.topic_modules.map((item) =>
-              item.module_key === module.module_key && item.topic_key === module.topic_key
+              item.module_key === module.module_key
+                && item.topic_key === module.topic_key
+                && (item.sub_key ?? "default") === (module.sub_key ?? "default")
                 ? { ...item, session_id: sessionId }
                 : item,
             ),
@@ -603,7 +608,7 @@ export function SoftwareFactoryDetailPage() {
 
   const selectedModule = useMemo(
     () =>
-      modules.find((item) => item.module_key === activeCardKey)
+      modules.find((item) => moduleIdentity(item) === activeCardKey)
       ?? modules.find((item) => item.session_id === activeCardKey)
       ?? null,
     [activeCardKey, modules],
@@ -637,8 +642,9 @@ export function SoftwareFactoryDetailPage() {
 
       const rows = await Promise.all(
         modules.map(async (module) => {
+          const moduleId = moduleIdentity(module)
           if (!module.session_id) {
-            return [module.module_key, [] as OutputFile[]] as const
+            return [moduleId, [] as OutputFile[]] as const
           }
           const shareFolder = MODULE_SHARE_FOLDER_NAMES[module.module_key] ?? "未分类"
           const topicName = module.topic_title ?? ""
@@ -653,13 +659,13 @@ export function SoftwareFactoryDetailPage() {
             for (const file of [...primaryFiles, ...legacyFiles]) {
               if (!mergedMap.has(file.path)) mergedMap.set(file.path, file)
             }
-            return [module.module_key, Array.from(mergedMap.values())] as const
+            return [moduleId, Array.from(mergedMap.values())] as const
           } catch {
             if (legacyPath !== primaryPath) {
               const legacyFiles = await listAllFiles(module.session_id, legacyPath)
-              return [module.module_key, legacyFiles] as const
+              return [moduleId, legacyFiles] as const
             }
-            return [module.module_key, [] as OutputFile[]] as const
+            return [moduleId, [] as OutputFile[]] as const
           }
         }),
       )
@@ -760,8 +766,7 @@ export function SoftwareFactoryDetailPage() {
       return
     }
     if (module.session_id) {
-      const cardKey = module.module_key === "coding" ? module.session_id : module.module_key
-      setActiveCardKey(cardKey)
+      setActiveCardKey(moduleIdentity(module))
       if (activeTopicKey) {
         navigate(`/factory/${softwareId}/topic/${activeTopicKey}/${module.session_id}`)
       }
@@ -842,11 +847,11 @@ export function SoftwareFactoryDetailPage() {
                 </button>
                 {modules.filter((module) => module.session_id).map((module) => (
                   <button
-                    key={`mini-${module.module_key}`}
+                    key={`mini-${moduleIdentity(module)}`}
                     type="button"
                     className={[
                       "w-16 rounded-md border px-1.5 py-1 text-center text-xs",
-                      activeCardKey === module.module_key || activeCardKey === module.session_id
+                      activeCardKey === moduleIdentity(module) || activeCardKey === module.session_id
                         ? "border-[hsl(var(--ring))] bg-[hsl(var(--muted))]"
                         : "border-[hsl(var(--border))]",
                     ].join(" ")}
@@ -895,8 +900,8 @@ export function SoftwareFactoryDetailPage() {
                   </button>
                   {modules.filter((module) => module.session_id).map((module) => (
                     <div
-                      key={module.module_key}
-                      className={activeCardKey === module.module_key || activeCardKey === module.session_id ? "rounded-lg ring-2 ring-[hsl(var(--ring))]" : ""}
+                      key={moduleIdentity(module)}
+                      className={activeCardKey === moduleIdentity(module) || activeCardKey === module.session_id ? "rounded-lg ring-2 ring-[hsl(var(--ring))]" : ""}
                     >
                       <ModuleCard
                         module={module}
@@ -953,7 +958,7 @@ export function SoftwareFactoryDetailPage() {
                               const moduleStartMs = points.length > 0 ? points[0].atMs : null
                               const moduleEndMs = points.length > 0 ? points[points.length - 1].atMs : nowMs
                               return (
-                                <div key={`gantt-${module.module_key}`} className="grid grid-cols-12 items-center gap-2">
+                                <div key={`gantt-${moduleIdentity(module)}`} className="grid grid-cols-12 items-center gap-2">
                                   <div className="col-span-3 min-w-0">
                                     <p className="truncate text-xs">{displayModuleName(module.module_name)}</p>
                                   </div>
@@ -967,7 +972,7 @@ export function SoftwareFactoryDetailPage() {
                                           if (!moduleStartMs) {
                                             return (
                                               <div
-                                                key={`${module.module_key}-${slot.index}`}
+                                                key={`${moduleIdentity(module)}-${slot.index}`}
                                                 className={["h-5", getStatusBarClassName("not_started")].join(" ")}
                                               />
                                             )
@@ -998,7 +1003,7 @@ export function SoftwareFactoryDetailPage() {
                                           const split = buildSlotBackground(points, slot, moduleEndMs)
                                           return (
                                             <div
-                                              key={`${module.module_key}-${slot.index}`}
+                                              key={`${moduleIdentity(module)}-${slot.index}`}
                                               className={["h-5", className].join(" ")}
                                               style={background ? { background } : undefined}
                                               title={split.hoverLabel}
@@ -1037,9 +1042,15 @@ export function SoftwareFactoryDetailPage() {
                 <div className="mt-4 rounded-md border border-[hsl(var(--border))] px-3 py-3">
                   <p className="text-sm font-medium">产物审阅</p>
                   <div className="mt-2 grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
-                    {modules.map((module) => (
+                    {modules
+                      .filter(
+                        (module) =>
+                          Boolean(module.session_id) ||
+                          Boolean(moduleFilesQuery.data?.[moduleIdentity(module)]?.length),
+                      )
+                      .map((module) => (
                       <div
-                        key={`overview-output-${module.module_key}`}
+                        key={`overview-output-${moduleIdentity(module)}`}
                         className="group rounded-md border border-[hsl(var(--border))] px-3 py-2"
                       >
                         <div className="flex items-center justify-between gap-2">
@@ -1060,7 +1071,7 @@ export function SoftwareFactoryDetailPage() {
                             })()}
                           </div>
                           <div className="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
-                            {moduleFilesQuery.data?.[module.module_key]?.length ? (
+                            {moduleFilesQuery.data?.[moduleIdentity(module)]?.length ? (
                               <button
                                 type="button"
                                 className="rounded-sm border px-1.5 py-0.5 text-[10px] text-[hsl(var(--foreground)/0.72)]"
@@ -1089,11 +1100,11 @@ export function SoftwareFactoryDetailPage() {
                             </button>
                           </div>
                         </div>
-                        {moduleFilesQuery.data?.[module.module_key].length ? (
+                        {moduleFilesQuery.data?.[moduleIdentity(module)]?.length ? (
                           <div className="mt-1 space-y-1">
-                            {buildOutputTree(moduleFilesQuery.data[module.module_key]).map((node) => (
+                            {buildOutputTree(moduleFilesQuery.data[moduleIdentity(module)]).map((node) => (
                               <OutputTreeView
-                                key={`${module.module_key}-${node.path}`}
+                                key={`${moduleIdentity(module)}-${node.path}`}
                                 node={node}
                                 moduleSessionId={module.session_id}
                                 onOpenFile={(filePath, fileName) => {
