@@ -392,6 +392,7 @@ export interface FileEntry {
   path: string
   is_dir: boolean
   created_at: number
+  tags?: string[]
 }
 
 export async function listDir(sessionId: string, dirPath: string): Promise<FileEntry[]> {

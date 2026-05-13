@@ -14,6 +14,7 @@ from blade_agent.server.deps import get_engine, get_user_db
 from blade_agent.server.routes import _session_file_helpers
 from blade_agent.server.routes import sessions as session_routes
 from blade_agent.server.routes.sessions import _deduplicate_filename, _normalize_upload_relative_path
+from blade_agent.host.file_tags import read_file_tags
 from auth_test_utils import get_current_auth_harness
 
 
@@ -97,6 +98,15 @@ def test_upload_deduplicates_existing_filename_and_returns_actual_name(tmp_path:
     assert response.json() == {"uploaded": ["note_1.txt"], "failed": []}
     assert (sandbox / "note.txt").read_text(encoding="utf-8") == "original"
     assert (sandbox / "note_1.txt").read_text(encoding="utf-8") == "new content"
+    assert read_file_tags(sandbox / "note_1.txt") == ["用户上传"]
+
+    ls_response = client.get(
+        f"/api/sessions/{session_id}/ls/.",
+        headers=_auth(),
+    )
+    assert ls_response.status_code == 200
+    uploaded_entry = next(entry for entry in ls_response.json() if entry["name"] == "note_1.txt")
+    assert uploaded_entry["tags"] == ["用户上传"]
 
 
 def test_upload_folder_paths_preserve_relative_paths_and_reject_traversal(tmp_path: Path) -> None:
@@ -131,9 +141,10 @@ def test_ls_allows_shared_viewer_access(tmp_path: Path) -> None:
     )
 
     assert response.status_code == 200
-    assert response.json() == [
-        {"name": "shared.txt", "path": "shared.txt", "is_dir": False}
-    ]
+    [entry] = response.json()
+    assert entry["name"] == "shared.txt"
+    assert entry["path"] == "shared.txt"
+    assert entry["is_dir"] is False
 
 
 def test_ls_rejects_private_viewer_access(tmp_path: Path) -> None:

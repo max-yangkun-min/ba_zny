@@ -14,6 +14,7 @@ import yaml
 from blade_agent.core.events import emit
 from blade_agent.core.protocols.execution import FileSystem
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
+from blade_agent.host.file_tags import normalize_file_tags, set_file_tags
 from blade_agent.host.paths import (
     ResolvedWorkspacePath,
     resolve_tool_path,
@@ -186,6 +187,13 @@ class FileToolProvider:
                     "properties": {
                         "file_path": {"type": "string", "description": "文件路径"},
                         "content": {"type": "string", "description": "完整文件内容"},
+                        "tags": {
+                            "description": "可选。给新写入文件添加 1-3 个业务标签，便于用户在文件树中区分来源和用途。",
+                            "oneOf": [
+                                {"type": "string"},
+                                {"type": "array", "items": {"type": "string"}, "maxItems": 3},
+                            ],
+                        },
                     },
                     "required": ["file_path", "content"],
                 },
@@ -446,6 +454,7 @@ class FileToolProvider:
         if local_name == "Write":
             file_path = str(arguments.get("file_path", "")).strip()
             content = arguments.get("content")
+            file_tags = normalize_file_tags(arguments.get("tags"))
             if not file_path:
                 return _json_error("file_path 参数必填")
             if not isinstance(content, str):
@@ -487,6 +496,8 @@ class FileToolProvider:
             try:
                 with activation_scope(self._file_system, context.session_id):
                     result = await self._file_system.write_file(str(resolved_host_path), content)
+                if file_tags:
+                    set_file_tags(result.path, file_tags)
             except Exception as exc:
                 return _json_error(scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
             _rpath = Path(result.path)

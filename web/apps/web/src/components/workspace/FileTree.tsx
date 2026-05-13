@@ -604,6 +604,7 @@ function FileNode({
           }}
         >
           <FileTreeName className="min-w-0 flex-1">{entry.name}</FileTreeName>
+          <FileTagList tags={entry.tags} />
         </button>
       )}
       {isOpening ? (
@@ -743,6 +744,23 @@ function LazyDirChildren({
         ),
       )}
     </>
+  )
+}
+
+function FileTagList({ tags }: { tags?: string[] }) {
+  if (!tags || tags.length === 0) return null
+  return (
+    <span className="ml-2 flex min-w-0 shrink-0 items-center gap-1">
+      {tags.map((tag) => (
+        <span
+          key={tag}
+          className="max-w-20 truncate rounded border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] leading-none text-[hsl(var(--muted-foreground))]"
+          title={tag}
+        >
+          {tag}
+        </span>
+      ))}
+    </span>
   )
 }
 

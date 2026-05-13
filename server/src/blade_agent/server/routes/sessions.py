@@ -22,6 +22,7 @@ from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConfli
 from blade_agent.host.sessions import SessionInfo, TemplateId
 from blade_agent.host.orchestrator.replay import ReplayModeError, validate_replay_source
 from blade_agent.host.solutions import Solution, SolutionNotFound
+from blade_agent.host.file_tags import read_file_tags, set_file_tags
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.deps import (
     get_current_auth,
@@ -73,6 +74,7 @@ if hasattr(os, "O_NOFOLLOW"):
     DIRECTORY_OPEN_FLAGS |= os.O_NOFOLLOW
 HIDDEN_WORKSPACE_DIR_NAMES = {"__pycache__"}
 HIDDEN_WORKSPACE_FILE_SUFFIXES = {".pyc", ".pyo"}
+USER_UPLOAD_FILE_TAG = "用户上传"
 
 
 def _solution_to_manifest_subset(solution: Solution) -> dict[str, str | None]:
@@ -883,6 +885,7 @@ def list_dir(session_id: str, dir_path: str, user_id: str = Depends(get_current_
                 "path": _to_sandbox_path(sandbox, child),
                 "is_dir": child.is_dir() and not child.is_symlink(),
                 "created_at": created_at,
+                "tags": [] if child.is_dir() else read_file_tags(child),
             }
         )
     entries.sort(key=lambda entry: entry["created_at"])
@@ -1016,6 +1019,7 @@ async def upload_files(
                         pass
                 else:
                     tmp_file.replace(target_file)
+                    set_file_tags(target_file, [USER_UPLOAD_FILE_TAG])
                     uploaded.append(target_name_for_response)
                     synced_targets.append(target_file)
         except Exception:

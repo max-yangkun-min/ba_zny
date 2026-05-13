@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from blade_agent.core.runtime.types import ToolCallContext
+from blade_agent.host.tool_host import file_ops
 from blade_agent.host.tool_host import BashToolProvider, FileToolProvider
 
 from ._tool_providers_helpers import (
@@ -148,6 +149,25 @@ async def test_file_tool_provider_formats_read_and_edits_with_checksum(tmp_path:
     grep_lines = grep_result.output.splitlines()
     assert grep_lines[0] == "搜索路径: 工作区根目录"
     assert json.loads(grep_lines[1])[0]["path"] == "app.py"
+
+
+@pytest.mark.asyncio
+async def test_file_tool_provider_write_accepts_file_tags(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tagged: list[tuple[str, list[str]]] = []
+    monkeypatch.setattr(file_ops, "set_file_tags", lambda path, tags: tagged.append((path, tags)))
+    provider = FileToolProvider(FakeFileSystem())
+
+    result = await provider.call_tool(
+        "Write",
+        {"file_path": "written.txt", "content": "hello", "tags": ["报告", "初稿"]},
+        context=_context(tmp_path),
+    )
+
+    assert result.is_error is False
+    assert tagged == [("/tmp/written.txt", ["报告", "初稿"])]
 
 
 @pytest.mark.asyncio
@@ -307,4 +327,3 @@ async def test_file_tool_provider_rolls_back_invalid_plan_yaml_edit_in_planning_
     assert "已回滚本次编辑" in json.loads(result.output)["error"]
     assert file_system.content == original
     assert file_system.write_calls == [(str((tmp_path / "PLAN.yaml").resolve()), original)]
-
