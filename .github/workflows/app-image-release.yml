@@ -7,7 +7,7 @@ on:
 
 permissions:
   contents: read
-  actions: read
+  actions: write
 
 concurrency:
   group: app-image-release-${{ github.ref }}
@@ -27,7 +27,6 @@ jobs:
     outputs:
       aliyun_image: ${{ steps.meta.outputs.aliyun_image }}
       release_tag: ${{ steps.meta.outputs.release_tag }}
-      artifact_name: ${{ steps.meta.outputs.artifact_name }}
     steps:
       - name: Prepare image metadata
         id: meta
@@ -37,14 +36,14 @@ jobs:
           {
             echo "aliyun_image=${aliyun_image}"
             echo "release_tag=${GITHUB_EVENT_RELEASE_TAG_NAME:-${GITHUB_REF_NAME}}"
-            echo "artifact_name=app-image-release-${GITHUB_RUN_ID}"
           } >> "${GITHUB_OUTPUT}"
 
-  build-archive:
+  build-and-push:
     needs: prepare
     runs-on: gpu23
     permissions:
       contents: read
+      actions: write
     steps:
       - uses: actions/checkout@v4
 
@@ -54,11 +53,12 @@ jobs:
       # buildx 用独立的 buildkit 容器（docker-container driver），需要给
       # buildkitd 自己注入 mirror，否则会直连 docker.io 超时。
       # 走宿主 LAN IP 上的 Nexus docker-hub-proxy（HTTP，需要 insecure）。
-      # 固定 builder 名复用 buildkit 容器及其 cache volume,
-      # 下次跑能直接命中 layer cache，绝大部分 RUN 步骤秒过。
+      # 固定 builder 名复用 buildkit 容器及其 cache volume；同时使用 GitHub
+      # Actions cache exporter，让重建 builder 或换 runner 后仍能恢复 layer cache。
       - uses: docker/setup-buildx-action@v3
         with:
           name: blade-agent-release
+          keep-state: true
           buildkitd-config-inline: |
             [registry."docker.io"]
               mirrors = ["192.168.130.23:5001", "docker.m.daocloud.io"]
@@ -66,61 +66,55 @@ jobs:
               http = true
               insecure = true
 
-      - name: Build OCI archive
+      - name: Login to Aliyun registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.ALIYUN_REGISTRY }}
+          username: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
+          password: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Build web dist once
+        working-directory: web
+        env:
+          NPM_CONFIG_REGISTRY: http://192.168.130.23:8081/repository/npm-proxy/
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Build and push image
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: cicd/Dockerfile
+          file: cicd/Dockerfile.release
           platforms: linux/amd64,linux/arm64
-          push: false
-          outputs: type=oci,dest=/tmp/${{ needs.prepare.outputs.artifact_name }}.tar
+          push: true
+          tags: ${{ needs.prepare.outputs.aliyun_image }}:${{ needs.prepare.outputs.release_tag }}
           build-args: |
             ENCRYPT=true
-
-      - name: Upload OCI archive
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ needs.prepare.outputs.artifact_name }}
-          path: /tmp/${{ needs.prepare.outputs.artifact_name }}.tar
-          if-no-files-found: error
-
-  push-aliyun:
-    needs:
-      - prepare
-      - build-archive
-    runs-on: ubuntu-latest
-    steps:
-      - name: Download OCI archive
-        uses: actions/download-artifact@v4
-        with:
-          name: ${{ needs.prepare.outputs.artifact_name }}
-          path: /tmp
-
-      - name: Install skopeo
-        shell: bash
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y skopeo
-
-      - name: Push image to Aliyun
-        shell: bash
-        env:
-          ALIYUN_USERNAME: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
-          ALIYUN_PASSWORD: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
-          TARGET_IMAGE: ${{ needs.prepare.outputs.aliyun_image }}
-          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
-          ARTIFACT_NAME: ${{ needs.prepare.outputs.artifact_name }}
-        run: |
-          skopeo copy --all --retry-times 3 \
-            --dest-creds "${ALIYUN_USERNAME}:${ALIYUN_PASSWORD}" \
-            "oci-archive:/tmp/${ARTIFACT_NAME}.tar" \
-            "docker://${TARGET_IMAGE}:${RELEASE_TAG}"
+            APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
+            UV_INDEX_URL=http://192.168.130.23:8081/repository/pypi-proxy/simple
+            PYTHON_INDEX_TRUSTED_HOST=192.168.130.23
+            PYTHON_IMAGE=python:3.12-slim
+            DOCKER_CLI_IMAGE=docker:27-cli
+          cache-from: type=gha,scope=blade-agent-release-image
+          cache-to: type=gha,scope=blade-agent-release-image,mode=max
 
   prepare-notify:
     needs:
       - prepare
-      - build-archive
-      - push-aliyun
+      - build-and-push
     if: always()
     runs-on: ubuntu-latest
     outputs:
@@ -138,8 +132,7 @@ jobs:
         id: render
         shell: bash
         env:
-          BUILD_STATUS: ${{ needs.build-archive.result }}
-          PUSH_STATUS: ${{ needs.push-aliyun.result }}
+          BUILD_STATUS: ${{ needs.build-and-push.result }}
           ALIYUN_IMAGE: ${{ needs.prepare.outputs.aliyun_image }}
           RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -148,21 +141,16 @@ jobs:
           trigger_time="$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S')"
           commit_sha="${GITHUB_SHA:0:7}"
 
-          if [ "${BUILD_STATUS}" = "success" ] && [ "${PUSH_STATUS}" = "success" ]; then
+          if [ "${BUILD_STATUS}" = "success" ]; then
             event_key="release_succeeded"
             status_text="发布成功"
             color="green"
-            summary="release 只推阿里云；镜像已在 Blacksmith 构建并由 GitHub runner 推送完成。"
-          elif [ "${BUILD_STATUS}" = "cancelled" ] || [ "${PUSH_STATUS}" = "cancelled" ]; then
+            summary="release 镜像已完成构建并直接推送到阿里云。"
+          elif [ "${BUILD_STATUS}" = "cancelled" ]; then
             event_key="workflow_cancelled"
             status_text="发布取消"
             color="yellow"
             summary="release 流水线已取消。"
-          elif [ "${BUILD_STATUS}" = "success" ] && [ "${PUSH_STATUS}" = "failure" ]; then
-            event_key="release_failed"
-            status_text="阿里云推送失败"
-            color="red"
-            summary="镜像已在 Blacksmith 构建完成，但 GitHub runner 推送阿里云失败。"
           else
             event_key="release_failed"
             status_text="发布失败"
