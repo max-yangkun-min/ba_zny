@@ -289,7 +289,9 @@ def _do_import(
 
     # 7. 导入 shared_files 记录
     for sf in meta.get("shared_files", []):
-        old_sid = sf["session_id"]
+        old_sid = sf.get("session_id")
+        if not isinstance(old_sid, str) or not old_sid.strip():
+            continue
         new_sid = session_id_map.get(old_sid, old_sid)
         store.import_shared_file(
             new_software_id,

@@ -170,22 +170,22 @@ export function SoftwareFactoryBoardPage() {
   const [viewMode, setViewMode] = useState<BoardViewMode>("classic")
   const [aiPanelWidth, setAiPanelWidth] = useState(380)
   const boardRef = useRef<HTMLDivElement | null>(null)
-  const assigneeOptions: AssigneeOption[] = [
-    { name: "刘扬", type: "user" as const },
-    { name: "赵学智", type: "user" as const },
-    { name: "王攀峰", type: "user" as const },
-    { name: "颜丙政", type: "user" as const },
-    { name: "汪从武", type: "user" as const },
-    { name: "周启新", type: "user" as const },
-    { name: "牛泽瀚", type: "user" as const },
-    { name: "郑宇", type: "user" as const },
-    { name: "张通", type: "user" as const },
-    { name: "朱里", type: "user" as const },
-    { name: "马鑫", type: "user" as const },
-    { name: "数字员工001", type: "agent" as const },
-    { name: "HermesAgent1", type: "agent" as const },
-    { name: "dev-robot-1", type: "agent" as const },
-  ]
+  const assigneeOptions = useMemo<AssigneeOption[]>(() => [
+    { name: "刘扬", type: "user" },
+    { name: "赵学智", type: "user" },
+    { name: "王攀峰", type: "user" },
+    { name: "颜丙政", type: "user" },
+    { name: "汪从武", type: "user" },
+    { name: "周启新", type: "user" },
+    { name: "牛泽瀚", type: "user" },
+    { name: "郑宇", type: "user" },
+    { name: "张通", type: "user" },
+    { name: "朱里", type: "user" },
+    { name: "马鑫", type: "user" },
+    { name: "数字员工001", type: "agent" },
+    { name: "HermesAgent1", type: "agent" },
+    { name: "dev-robot-1", type: "agent" },
+  ], [])
   const selectedAssigneeOption =
     assigneeOptions.find((item) => item.name === selectedAssignee) ?? assigneeOptions[0]
   const filteredAssignees = useMemo(() => {
@@ -360,10 +360,13 @@ export function SoftwareFactoryBoardPage() {
     return result
   }, [topicModules])
 
-  const hasTopicModuleSession = (topicId: string, moduleKey: string) =>
-    topicModules.some(
-      (item) => item.topic_key === topicId && item.module_key === moduleKey && Boolean(item.session_id),
-    )
+  const hasTopicModuleSession = useMemo(
+    () => (topicId: string, moduleKey: string) =>
+      topicModules.some(
+        (item) => item.topic_key === topicId && item.module_key === moduleKey && Boolean(item.session_id),
+      ),
+    [topicModules],
+  )
 
   const progressBoard = useMemo(() => {
     const lanes: Record<
@@ -448,7 +451,7 @@ export function SoftwareFactoryBoardPage() {
       }
     }
     return lanes
-  }, [cardsByType, topicModules, topics])
+  }, [cardsByType, hasTopicModuleSession, topics])
 
   const codingTasksQuery = useQuery({
     queryKey: ["software-factory", "coding-tasks", softwareId],
@@ -751,9 +754,9 @@ export function SoftwareFactoryBoardPage() {
                     return (
                       <div
                         key={`${column.type}-${card.topicId}-${card.sessionId}`}
+
                         className="group cursor-pointer rounded border px-2 py-2 text-xs hover:bg-[hsl(var(--muted)/0.55)]"
                         onClick={() => {
-                          // 编码任务：仅 not_started 时自动发送引导消息
                           if (column.type === "coding" && getModuleStatus(card.timeline_json, card.session_id) === "not_started") {
                             const topicTitle = topic?.title ?? card.topicId
                             getSocket().send(
@@ -764,6 +767,7 @@ export function SoftwareFactoryBoardPage() {
                           const targetUrl = `/factory/${softwareId}/topic/${card.topicId}/${card.sessionId}`
                           window.open(targetUrl, "_blank", "noopener,noreferrer")
                         }}
+                        onKeyDown={(e) => { if (e.key === "Enter") window.open(`/factory/${softwareId}/topic/${card.topicId}/${card.sessionId}`, "_blank", "noopener,noreferrer") }}
                       >
                         <div className="flex items-center justify-between gap-1">
                           <p className="font-medium">{topic?.title ?? card.topicId}</p>
@@ -838,9 +842,10 @@ export function SoftwareFactoryBoardPage() {
                     )
                   }
                   return (
-                    <div
+                    <button
                       key={`${column.key}-${item.topicId}-${item.sessionId}-${index}`}
-                      className="group cursor-pointer rounded border bg-white px-2 py-2 text-xs hover:bg-[hsl(var(--muted)/0.55)]"
+                      type="button"
+                      className="group w-full cursor-pointer rounded border bg-white px-2 py-2 text-left text-xs hover:bg-[hsl(var(--muted)/0.55)]"
                       onClick={() => {
                         if (!item.sessionId) return
                         window.open(`/factory/${softwareId}/topic/${item.topicId}/${item.sessionId}`, "_blank", "noopener,noreferrer")
@@ -871,7 +876,7 @@ export function SoftwareFactoryBoardPage() {
                           </span>
                         </div>
                       ) : null}
-                    </div>
+                    </button>
                   )
                 })}
                 {list.length === 0 ? (
@@ -1036,19 +1041,10 @@ export function SoftwareFactoryBoardPage() {
                                 <div
                                   key={task.path}
                                   className={[
-                                    "flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-xs transition-colors",
+                                    "flex items-center gap-2 rounded px-2 py-1.5 text-xs transition-colors",
                                     isPreviewing ? "bg-[hsl(var(--primary)/0.12)] font-medium" : "hover:bg-[hsl(var(--muted))]",
                                     isSelected ? "ring-1 ring-[hsl(var(--primary)/0.5)]" : "",
                                   ].join(" ")}
-                                  onClick={() => {
-                                    setCodingPreviewPath(task.path)
-                                    setCodingPreviewTab("design")
-                                    // 切换 topic 时清空已选
-                                    if (codingSelectedTopic && codingSelectedTopic !== topicGroup.topic_name) {
-                                      setCodingSelectedTasks(new Set())
-                                    }
-                                    setCodingSelectedTopic(topicGroup.topic_name)
-                                  }}
                                 >
                                   <input
                                     type="checkbox"
@@ -1074,9 +1070,21 @@ export function SoftwareFactoryBoardPage() {
                                         return next
                                       })
                                     }}
-                                    onClick={(e) => e.stopPropagation()}
                                   />
-                                  <span className="min-w-0 truncate">{task.name}</span>
+                                  <button
+                                    type="button"
+                                    className="min-w-0 flex-1 truncate text-left"
+                                    onClick={() => {
+                                      setCodingPreviewPath(task.path)
+                                      setCodingPreviewTab("design")
+                                      if (codingSelectedTopic && codingSelectedTopic !== topicGroup.topic_name) {
+                                        setCodingSelectedTasks(new Set())
+                                      }
+                                      setCodingSelectedTopic(topicGroup.topic_name)
+                                    }}
+                                  >
+                                    {task.name}
+                                  </button>
                                 </div>
                               )
                             })}
