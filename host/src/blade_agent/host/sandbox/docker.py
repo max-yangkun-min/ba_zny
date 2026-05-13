@@ -380,24 +380,6 @@ class DockerSandboxProvider(DockerBackgroundMixin):
                 running_in_container=running_in_container,
             )): {"bind": BACKGROUND_MOUNT_PATH, "mode": "rw"},
         }
-        session_share_link = self._root / ".share"
-        if session_share_link.is_symlink():
-            try:
-                share_target = safe_resolve_dir(session_share_link.resolve(), "session .share target")
-            except ValueError as exc:
-                raise SandboxCreateError(str(exc)) from exc
-            share_host = self._remap_to_host(share_target)
-            if share_host is not None:
-                share_source = share_host
-            else:
-                share_source = resolve_mount_source(share_target, current_mounts)
-                if running_in_container and share_source is None:
-                    raise SandboxCreateError(
-                        ".share 目标路径未出现在当前容器挂载中，拒绝继续创建 sandbox: "
-                        f"{share_target}"
-                    )
-                share_source = share_source or share_target
-            volumes[str(share_source)] = {"bind": f"{WORKSPACE_MOUNT_PATH}/.share", "mode": "rw"}
         if self._skills_root is not None:
             try:
                 skills_resolved = safe_resolve_dir(self._skills_root, "skills_root")
