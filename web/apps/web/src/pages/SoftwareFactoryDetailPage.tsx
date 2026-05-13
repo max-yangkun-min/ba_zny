@@ -117,14 +117,6 @@ function moduleIdentity(module: Pick<ModuleItem, "module_key" | "sub_key">): str
   return `${module.module_key}::${module.sub_key ?? "default"}`
 }
 
-const MODULE_DEPENDENCIES: Record<string, string[]> = {
-  requirements_discussion: [],
-  ui_design: ["requirements_discussion"],
-  technical_design: ["requirements_discussion"],
-  work_split: ["requirements_discussion"],
-  coding: ["ui_design", "technical_design", "work_split"],
-}
-
 const MODULE_SHARE_FOLDER_NAMES: Record<string, string> = {
   requirements_discussion: "需求讨论",
   ui_design: "UI设计",
@@ -133,12 +125,7 @@ const MODULE_SHARE_FOLDER_NAMES: Record<string, string> = {
   coding: "代码开发",
 }
 
-function formatTimePoint(value: string | null | undefined): string {
-  if (!value) return "-"
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
-  return date.toLocaleString("zh-CN", { hour12: false })
-}
+
 
 type TimelineUnit = "ten_minute" | "hour" | "day" | "month"
 type TimelineSlot = { index: number; startMs: number; endMs: number; label: string; fullLabel: string }
@@ -217,9 +204,7 @@ function getStatusAtTime(points: TimelineEventPoint[], t: number): ModuleStatus 
 function buildSlotBackground(
   points: TimelineEventPoint[],
   slot: TimelineSlot,
-  renderEndMs: number,
 ): { background?: string; hoverLabel: string } {
-  const refMs = Math.min(slot.endMs - 1, renderEndMs)
   const inSlotPoints = points.filter((item) => item.atMs >= slot.startMs && item.atMs < slot.endMs)
   const point = inSlotPoints[inSlotPoints.length - 1] ?? null
   const rangeLabel = `${new Date(slot.startMs).toLocaleString("zh-CN", { hour12: false })} ~ ${new Date(slot.endMs).toLocaleString("zh-CN", { hour12: false })}`
@@ -997,10 +982,10 @@ export function SoftwareFactoryDetailPage() {
                                                 className = getStatusBarClassName(status)
                                               }
                                             }
-                                            const split = buildSlotBackground(points, slot, moduleEndMs)
+                                            const split = buildSlotBackground(points, slot)
                                             background = split.background
                                           }
-                                          const split = buildSlotBackground(points, slot, moduleEndMs)
+                                          const split = buildSlotBackground(points, slot)
                                           return (
                                             <div
                                               key={`${moduleIdentity(module)}-${slot.index}`}

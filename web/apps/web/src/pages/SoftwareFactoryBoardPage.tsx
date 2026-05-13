@@ -17,7 +17,6 @@ import {
   getModuleStatus,
   getStatusClassName,
   getStatusLabel,
-  parseModuleTimeline,
 } from "./software-factory-utils"
 
 type TaskType = "requirements" | "ui" | "tech" | "split" | "coding"

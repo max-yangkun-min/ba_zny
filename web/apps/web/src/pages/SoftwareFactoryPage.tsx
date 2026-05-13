@@ -1,8 +1,7 @@
 import { softwareFactoryApi } from "@agent/core"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Download, Pencil, Trash2, Upload, X } from "lucide-react"
+import { Download, Pencil, Trash2, X } from "lucide-react"
 import { useMemo, useRef, useState } from "react"
-import { Link } from "wouter"
 
 export function SoftwareFactoryPage() {
   const queryClient = useQueryClient()
