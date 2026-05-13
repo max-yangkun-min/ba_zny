@@ -498,7 +498,7 @@ async def skill_publish(
             # 发布 = release this version.
             release_resp = await client.put(
                 release_url,
-                headers={**request_headers, "Content-Type": "application/json"},
+                headers={**(request_headers or {}), "Content-Type": "application/json"},
                 json={"version": body.version},
             )
             release_resp.raise_for_status()
