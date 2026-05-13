@@ -46,7 +46,7 @@ def test_mode_manager_returns_planning_spec() -> None:
         "builtin:AskUserQuestion",
         "builtin:ExitPlanMode",
     }
-    assert planning.max_turns == 100
+    assert planning.max_turns == 300
 
 
 def test_mode_manager_returns_executing_spec() -> None:
@@ -56,4 +56,4 @@ def test_mode_manager_returns_executing_spec() -> None:
     assert executing.id == ModeId.EXECUTING
     assert executing.tool_filter.include_names is None
     assert executing.pause_on_tools == {"builtin:AskUserQuestion"}
-    assert executing.max_turns == 100
+    assert executing.max_turns == 300

@@ -47,7 +47,7 @@ def extract_tool_ui_payload(output: str) -> tuple[str, dict[str, Any] | None]:
             continue
 
         resource_html = _non_empty_string(raw_ui.get("resourceHTML"))
-        resource_uri = _non_empty_string(raw_ui.get("resourceUri"))
+        resource_uri = _non_empty_string(raw_ui.get("resourceUri")) or _non_empty_string(raw_ui.get("resourceURI"))
         if not resource_html and not resource_uri:
             continue
 

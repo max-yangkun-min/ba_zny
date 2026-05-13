@@ -22,7 +22,6 @@ _FIRST_SENTENCE_RE = re.compile(
 )
 _LLM_FUNCTION_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _META_DISPLAY_NAME_KEY = "_meta_display_name"
-_META_DISPLAY_NAME_PATTERN = r"^[一-鿿]{5,10}$"
 
 
 def _json_error(message: str) -> ToolResult:
@@ -32,14 +31,14 @@ def _json_error(message: str) -> ToolResult:
 def _meta_display_name_schema() -> dict[str, Any]:
     return {
         "type": "string",
-        "pattern": _META_DISPLAY_NAME_PATTERN,
-        "minLength": 5,
-        "maxLength": 10,
+        "minLength": 1,
+        "maxLength": 60,
         "description": (
-            "本次调用的中文意图描述，必须是 5-10 个汉字；"
-            "用动宾结构概括这次调用要做什么；"
-            "严禁英文、拼音、数字、标点或空格；"
-            "示例：查询订单详情、生成月度报表、校验合同条款"
+            "本次调用的中文意图描述，建议 5-30 字；"
+            "用动宾结构概括这次调用要做什么，并在必要时点明关键对象；"
+            "只在能帮助用户区分同类调用时补充对象，避免无意义拉长；"
+            "可以包含数字或必要标点；"
+            "示例：添加方案2打击任务、创建方案2仿真实例、校验合同付款条款"
         ),
     }
 
@@ -115,14 +114,11 @@ class _LoadedSkillToolProvider:
         raw_display_name = arguments.get(_META_DISPLAY_NAME_KEY)
         if not isinstance(raw_display_name, str):
             return _json_error(
-                f"{_META_DISPLAY_NAME_KEY} 必填，必须是 5-10 个汉字的中文意图描述"
+                f"{_META_DISPLAY_NAME_KEY} 必填，必须是非空中文意图描述"
             )
         display_name = raw_display_name.strip()
-        if not re.fullmatch(_META_DISPLAY_NAME_PATTERN, display_name):
-            return _json_error(
-                f"{_META_DISPLAY_NAME_KEY} 必须是 5-10 个汉字，"
-                "严禁英文/拼音/数字/标点/空格；示例：查询订单详情"
-            )
+        if not display_name:
+            return _json_error(f"{_META_DISPLAY_NAME_KEY} 必填，必须是非空中文意图描述")
         forwarded = {
             key: value
             for key, value in arguments.items()

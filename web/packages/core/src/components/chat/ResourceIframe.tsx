@@ -19,7 +19,8 @@ function isResourceBridgeMessage(
 
 // inline target 的 height 上下限，避免恶意/失误内容把 iframe 撑爆或缩没
 const INLINE_HEIGHT_MIN = 80
-const INLINE_HEIGHT_MAX = 1600
+const INLINE_HEIGHT_MAX = 6000
+const INLINE_HEIGHT_PADDING = 8
 
 export function ResourceIframe({ ui, sessionId }: { ui: UiMeta; sessionId: string }) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
@@ -29,7 +30,8 @@ export function ResourceIframe({ ui, sessionId }: { ui: UiMeta; sessionId: strin
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const isStreaming = useChatStore((state) => state.isStreaming[sessionId] ?? false)
   const theme = useUiStore((state) => state.theme)
-  const iframeLabel = ui.title ?? ui.resourceUri ?? "工具界面"
+  const resourceUri = ui.resourceUri ?? ui.resourceURI
+  const iframeLabel = ui.title ?? resourceUri ?? "工具界面"
   // 由 iframe 内容自报的高度（resize 消息）。null 表示沿用工具声明的 ui.height。
   const [autoHeight, setAutoHeight] = useState<number | null>(null)
 
@@ -37,7 +39,7 @@ export function ResourceIframe({ ui, sessionId }: { ui: UiMeta; sessionId: strin
   // biome-ignore lint/correctness/useExhaustiveDependencies: 此处依赖只用于触发重置，body 内无需引用
   useEffect(() => {
     setAutoHeight(null)
-  }, [ui.resourceHTML, ui.resourceUri])
+  }, [ui.resourceHTML, resourceUri])
 
   const effectiveTheme =
     theme === "system"
@@ -75,7 +77,7 @@ export function ResourceIframe({ ui, sessionId }: { ui: UiMeta; sessionId: strin
           : undefined
       if (typeof rawHeight === "number" && Number.isFinite(rawHeight) && rawHeight > 0) {
         const clamped = Math.min(
-          Math.max(Math.ceil(rawHeight), INLINE_HEIGHT_MIN),
+          Math.max(Math.ceil(rawHeight) + INLINE_HEIGHT_PADDING, INLINE_HEIGHT_MIN),
           INLINE_HEIGHT_MAX,
         )
         setAutoHeight((prev) => (prev === clamped ? prev : clamped))
@@ -139,20 +141,24 @@ export function ResourceIframe({ ui, sessionId }: { ui: UiMeta; sessionId: strin
     postTheme(effectiveTheme)
   }, [effectiveTheme, postTheme])
 
-  if (!ui.resourceHTML && !ui.resourceUri) {
+  if (!ui.resourceHTML && !resourceUri) {
     return null
   }
 
   const inlineHeight = autoHeight ?? ui.height
+  const sandbox = resourceUri ? "allow-scripts allow-same-origin" : "allow-scripts"
+
   return (
     <iframe
       ref={iframeRef}
       title={ui.title ?? "工具界面"}
-      src={ui.resourceUri}
+      src={resourceUri}
       srcDoc={ui.resourceHTML}
-      sandbox="allow-scripts"
+      sandbox={sandbox}
       loading="lazy"
+      scrolling={ui.target === "preview" ? undefined : "no"}
       className="w-full rounded-xl border border-[hsl(var(--border))] bg-white"
+      referrerPolicy="no-referrer"
       style={{ height: ui.target === "preview" ? "100%" : inlineHeight }}
       onLoad={() => {
         postTheme(effectiveTheme)

@@ -450,6 +450,132 @@ def test_projection_builder_from_history_attaches_tool_ui_to_assistant_turn() ->
     }
 
 
+def test_projection_builder_from_history_merges_resumed_child_loop_branch() -> None:
+    class BranchingHistoryStore(FakeHistoryStore):
+        def __init__(self, all_entries: list[dict], primary_entries: list[dict]) -> None:
+            super().__init__(primary_entries)
+            self._all_entries = all_entries
+
+        def all_entries(self) -> list[dict]:
+            return list(self._all_entries)
+
+    root_agent = {
+        "id": "root-agent",
+        "kind": "message",
+        "loop_name": "root",
+        "message": {
+            "role": "assistant",
+            "tool_calls": [
+                {
+                    "id": "fork-1",
+                    "function": {
+                        "name": "Agent",
+                        "arguments": '{"description":"执行想定生成子技能"}',
+                    },
+                }
+            ],
+        },
+    }
+    child_pause_turn = {
+        "id": "child-ask",
+        "kind": "message",
+        "loop_name": "agent:child",
+        "parent_id": "root-agent",
+        "message": {
+            "role": "assistant",
+            "_parent_fork_tool_call_id": "fork-1",
+            "tool_calls": [
+                {
+                    "id": "ask-1",
+                    "function": {"name": "AskUserQuestion", "arguments": "{}"},
+                }
+            ],
+        },
+    }
+    child_pause_result = {
+        "id": "ask-result",
+        "kind": "message",
+        "loop_name": "agent:child",
+        "parent_id": "child-ask",
+        "message": {"role": "tool", "tool_call_id": "ask-1", "content": '{"status":"awaiting_answer"}'},
+    }
+    child_pause = {
+        "id": "pause-1",
+        "kind": "child_pause",
+        "loop_name": "root",
+        "parent_id": "ask-result",
+        "data": {
+            "parent_fork_tool_call_id": "fork-1",
+            "pause_tool_data": {
+                "name": "AskUserQuestion",
+                "tool_call_id": "ask-1",
+                "arguments": {},
+                "source_loop": {"name": "agent:child", "description": "执行想定生成子技能"},
+            },
+        },
+    }
+    answer = {
+        "id": "answer-1",
+        "kind": "ask_user_answer",
+        "loop_name": "root",
+        "parent_id": "pause-1",
+        "data": {"tool_call_id": "ask-1", "answer": "确认"},
+    }
+    resumed_child = {
+        "id": "child-create",
+        "kind": "message",
+        "loop_name": "agent:child",
+        "parent_id": "answer-1",
+        "message": {
+            "role": "assistant",
+            "_parent_fork_tool_call_id": "fork-1",
+            "tool_calls": [
+                {
+                    "id": "create-1",
+                    "function": {"name": "create_scenario", "arguments": "{}"},
+                }
+            ],
+        },
+    }
+    resumed_result = {
+        "id": "create-result",
+        "kind": "message",
+        "loop_name": "agent:child",
+        "parent_id": "child-create",
+        "message": {"role": "tool", "tool_call_id": "create-1", "content": '{"status":"success"}'},
+    }
+    root_continues = {
+        "id": "root-continues",
+        "kind": "message",
+        "loop_name": "root",
+        "parent_id": "answer-1",
+        "message": {"role": "assistant", "content": "继续主流程"},
+    }
+    history = BranchingHistoryStore(
+        [
+            root_agent,
+            child_pause_turn,
+            child_pause_result,
+            child_pause,
+            answer,
+            resumed_child,
+            resumed_result,
+            root_continues,
+        ],
+        [root_agent, child_pause_turn, child_pause_result, child_pause, answer, root_continues],
+    )
+
+    turns = ProjectionBuilder().from_history(history)
+
+    child_tools = [
+        tool.tool_name
+        for turn in turns
+        if turn.loop_id == "agent:child"
+        for tool in turn.tool_calls
+    ]
+    assert child_tools == ["AskUserQuestion", "create_scenario"]
+
+
 def test_projection_builder_from_history_reconstructs_plan_status_entries() -> None:
     history = FakeHistoryStore(
         [{"id": "ps1", "kind": "plan_status", "loop_name": "root", "data": {"plan_yaml": "title: demo", "statuses": {"1": "done"}}}]

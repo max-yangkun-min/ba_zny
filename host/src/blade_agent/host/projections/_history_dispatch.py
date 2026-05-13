@@ -57,7 +57,7 @@ def build_turns_from_history(
     pending_child_pauses: dict[str, dict[str, str]] = {}
     pending_memory_inject: dict[str, tuple[str, list[MemoryRef]]] = {}
     answered_tool_call_ids: set[str] = set()
-    for entry in store.entries(branch_tip=branch_tip):
+    for entry in _entries_with_child_loop_branches(store, branch_tip):
         kind = str(entry.get("kind") or "message")
         if kind not in _VISIBLE_HISTORY_KINDS:
             continue
@@ -354,6 +354,37 @@ def build_turns_from_history(
             ", ".join(sorted(pending_memory_inject)),
         )
     return projections
+
+
+def _entries_with_child_loop_branches(
+    store: HistoryStore,
+    branch_tip: str | None,
+) -> list[dict[str, Any]]:
+    primary_entries = store.entries(branch_tip=branch_tip)
+    child_loop_names = {
+        str(entry.get("loop_name") or "root")
+        for entry in primary_entries
+        if str(entry.get("loop_name") or "root") != "root"
+    }
+    all_entries = getattr(store, "all_entries", None)
+    if not child_loop_names or not callable(all_entries):
+        return primary_entries
+
+    primary_ids = {str(entry.get("id") or "") for entry in primary_entries if entry.get("id")}
+    included_ids = set(primary_ids)
+    merged: list[dict[str, Any]] = []
+    for entry in all_entries():
+        entry_id = str(entry.get("id") or "")
+        parent_id = str(entry.get("parent_id") or "")
+        loop_name = str(entry.get("loop_name") or "root")
+        is_primary_entry = entry_id in primary_ids
+        is_child_loop_continuation = loop_name in child_loop_names and parent_id in included_ids
+        if not is_primary_entry and not is_child_loop_continuation:
+            continue
+        merged.append(entry)
+        if entry_id:
+            included_ids.add(entry_id)
+    return merged
 
 
 def _parse_tool_arguments(arguments: str) -> dict[str, Any]:

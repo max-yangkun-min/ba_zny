@@ -1,6 +1,7 @@
 import { Check, Loader2, MessageSquareMore } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
 import { cn } from "../../lib/utils"
+import { MarkdownContent } from "../markdown/MarkdownContent"
 
 interface OptionItem {
   label: string
@@ -252,14 +253,22 @@ function QuestionCard({
           size={answered ? 12 : 13}
           className="mt-0.5 shrink-0 text-[hsl(var(--primary))]"
         />
-        <span
+        <div
           className={cn(
-            "font-medium text-[hsl(var(--foreground))]",
+            "min-w-0 flex-1 font-medium text-[hsl(var(--foreground))]",
             answered ? "text-xs" : "text-sm",
           )}
         >
-          {question.question}
-        </span>
+          <MarkdownContent
+            className={cn(
+              "prose prose-sm prose-invert max-w-none [&_li>p]:inline [&_ol]:my-1 [&_p]:my-1 [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_ul]:my-1",
+              answered ? "text-xs" : "text-sm",
+            )}
+            controls={{ code: true }}
+          >
+            {question.question}
+          </MarkdownContent>
+        </div>
       </div>
 
       <div className={cn("flex flex-col pl-5", answered ? "gap-1" : "gap-1.5")}>

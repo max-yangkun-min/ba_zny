@@ -20,7 +20,7 @@ class ForkRequest:
     context: ToolCallContext
     tool_registry: ToolRegistry | None
     plan_progress_tracker: Any | None = None
-    max_turns: int = 100
+    max_turns: int = 300
     parent_tool_call_id: str | None = None
     include_providers: frozenset[str] | None = None
     exclude_tools: frozenset[str] = frozenset()
@@ -117,7 +117,7 @@ class ForkToolProvider:
                 if self._get_plan_tracker is not None
                 else None
             ),
-            max_turns=context.max_turns if context.max_turns is not None else 100,
+            max_turns=context.max_turns if context.max_turns is not None else 300,
             parent_tool_call_id=context.tool_call_id,
             include_providers=scope_include,
             exclude_tools=scope_exclude,

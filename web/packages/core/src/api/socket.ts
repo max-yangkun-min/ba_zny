@@ -2,6 +2,7 @@ import { type Socket, io } from "socket.io-client"
 import { contentPreview, getTextContent } from "../lib/chat"
 import { trackEvent } from "../lib/analytics"
 import { postToParent } from "../lib/parent-bridge"
+import { buildToolPreviewKey } from "../lib/tool-preview"
 import { isUiMeta } from "../lib/ui-meta"
 import type { MessageContent, ToolBridgeContent } from "../schemas/message"
 import type { ContentBlock, PatchEnvelope, TurnProjection } from "../schemas/projection"
@@ -748,11 +749,11 @@ class AgentSocket {
         continue
       }
       const previewType: PreviewTarget["type"] = ui.resourceHTML ? "resource-html" : "resource-uri"
-      const previewContent = ui.resourceHTML ?? ui.resourceUri
+      const previewContent = ui.resourceHTML ?? ui.resourceUri ?? ui.resourceURI
       if (!previewContent) {
         continue
       }
-      const previewKey = `tool-preview:${block.tool_call_id}`
+      const previewKey = buildToolPreviewKey(previewContent, previewType, block.tool_call_id)
       const signature = buildToolPreviewSignature(previewContent, previewType)
       if (this.previewArtifactsByToolCall.get(previewKey) === signature) {
         continue

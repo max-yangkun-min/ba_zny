@@ -25,7 +25,7 @@ import {
   countSuccessfulToolCalls,
   formatToolName,
   formatToolCallCount,
-  getLastTextSegment,
+  getCollapsedTurnSegments,
   isSuccessfulToolCall,
   summarizeToolCalls,
 } from "./display-utils"
@@ -122,6 +122,7 @@ export function AssistantTurnBlock({
     false,
   )
   const expanded = isStreaming ? true : storedExpanded
+  const collapsedSegments = useMemo(() => getCollapsedTurnSegments(messages), [messages])
   const summaryToolCalls = allToolCalls.filter(isSuccessfulToolCall)
   const summaryDisplayToolCalls = useMemo(
     () =>
@@ -140,11 +141,6 @@ export function AssistantTurnBlock({
       }
     }
     return null
-  }, [messages])
-  const summaryText = useMemo(() => {
-    const text = getLastTextSegment(messages).replace(/\s+/g, " ").trim()
-    if (!text) return ""
-    return text.length > 72 ? `${text.slice(0, 72)}…` : text
   }, [messages])
   const hasInterruptedState = messages.some((message) => message.status === "interrupted")
   const countLabel =
@@ -171,15 +167,29 @@ export function AssistantTurnBlock({
 
   if (!expanded) {
     return (
-      <TurnSummaryRow
-        countLabel={countLabel}
-        durationMs={summaryDurationMs}
-        interrupted={hasInterruptedState}
-        summary={summaryText}
-        tags={summaryTags}
-        level={level}
-        onToggle={toggleExpanded}
-      />
+      <div className={cn("flex flex-col gap-3", level === 2 && "gap-2.5")}>
+        {collapsedSegments.summaryMessages.length > 0 ? (
+          <TurnSummaryRow
+            countLabel={countLabel}
+            durationMs={summaryDurationMs}
+            interrupted={hasInterruptedState}
+            summary=""
+            tags={summaryTags}
+            level={level}
+            onToggle={toggleExpanded}
+          />
+        ) : null}
+        <AssistantMessages
+          messages={collapsedSegments.visibleMessages}
+          isStreaming={false}
+          sessionId={sessionId}
+          askAnswers={askAnswers}
+          onAnswer={onAnswer}
+          sessionStatus={sessionStatus}
+          level={level}
+          showToolDetails={false}
+        />
+      </div>
     )
   }
 
@@ -193,96 +203,127 @@ export function AssistantTurnBlock({
           已中断
         </div>
       )}
-      {messages.map((message, index) =>
-        hasRenderableMessageContent(message, isStreaming && index === messages.length - 1)
-          ? (() => {
-              const isStreamingLastMessage = isStreaming && index === messages.length - 1
-              const hasText = !!getMessageText(message)
-              const reasoning = message.reasoning
-              const hasReasoning = !!reasoning
-              const hasAttachments =
-                getImageParts(message.content).length > 0 || getFileParts(message.content).length > 0
-              const toolCalls = message.tool_calls ?? []
-              const hasToolCalls = toolCalls.length > 0
-              const firstToolCallId = toolCalls[0]?.id
-              const toolReasoning =
-                hasReasoning && !hasText && !hasAttachments && hasToolCalls && !isStreamingLastMessage
-                  ? reasoning
-                  : undefined
-              const contentReasoning =
-                hasReasoning && !isStreamingLastMessage && (hasText || hasAttachments || !hasToolCalls)
-                  ? reasoning
-                  : undefined
-
-              return (
-                <div
-                  key={message.entry_id ?? `${message.timestamp ?? "assistant"}-${index}`}
-                  className="flex flex-col gap-3"
-                >
-                  {hasReasoning && isStreamingLastMessage && (
-                    <Reasoning isStreaming={isStreamingLastMessage}>
-                      <ReasoningTrigger />
-                      <ReasoningContent>{reasoning}</ReasoningContent>
-                    </Reasoning>
-                  )}
-                  <AssistantMessageContent
-                    message={message}
-                    isStreaming={isStreamingLastMessage}
-                    sessionId={sessionId}
-                    reasoning={contentReasoning}
-                  />
-
-                  {hasToolCalls && (
-                    <div className="flex flex-col gap-2">
-                      {toolCalls.map((toolCall) =>
-                        formatToolName(toolCall.name) === "Agent" ? (
-                          <AgentLoopBlock
-                            key={toolCall.id}
-                            toolCall={toolCall}
-                            sessionId={sessionId}
-                            reasoning={toolCall.id === firstToolCallId ? toolReasoning : undefined}
-                          />
-                        ) : (
-                          <ToolCallBlock
-                            key={toolCall.id}
-                            toolCall={toolCall}
-                            answerData={askAnswers?.[toolCall.id]}
-                            onAnswer={onAnswer}
-                            answered={sessionStatus !== "waiting_for_input"}
-                            sessionId={sessionId}
-                            sessionStatus={sessionStatus}
-                            level={level}
-                            turnBlocks={message.blocks}
-                            reasoning={toolCall.id === firstToolCallId ? toolReasoning : undefined}
-                          />
-                        ),
-                      )}
-                    </div>
-                  )}
-                  {message.blocks?.some((block) => block.type === "tool_ui") ? (
-                    <div className="flex flex-col gap-2">
-                      {message.blocks.map((block, index) =>
-                        block.type === "tool_ui" &&
-                        block.tool_call_id &&
-                        isUiMeta(block.content) &&
-                        block.content.target === "inline" ? (
-                          <div key={`${block.tool_call_id}-${index}`} className="ml-4">
-                            <ResourceIframe ui={block.content} sessionId={sessionId} />
-                          </div>
-                        ) : null,
-                      )}
-                    </div>
-                  ) : null}
-                </div>
-              )
-            })()
-          : null,
-      )}
+      <AssistantMessages
+        messages={messages}
+        isStreaming={isStreaming}
+        sessionId={sessionId}
+        askAnswers={askAnswers}
+        onAnswer={onAnswer}
+        sessionStatus={sessionStatus}
+        level={level}
+        showToolDetails
+      />
 
       {!isStreaming && (
         <DetailToggleButton expanded={expanded} level={level} onToggle={toggleExpanded} />
       )}
     </div>
+  )
+}
+
+function AssistantMessages({
+  messages,
+  isStreaming,
+  sessionId,
+  askAnswers,
+  onAnswer,
+  sessionStatus,
+  level,
+  showToolDetails,
+}: {
+  messages: ChatMessage[]
+  isStreaming: boolean
+  sessionId: string
+  askAnswers?: Record<string, AskUserAnswerData>
+  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
+  sessionStatus?: string
+  level: 1 | 2
+  showToolDetails: boolean
+}) {
+  return messages.map((message, index) =>
+    hasRenderableMessageContent(message, isStreaming && index === messages.length - 1)
+      ? (() => {
+          const isStreamingLastMessage = isStreaming && index === messages.length - 1
+          const hasText = !!getMessageText(message)
+          const reasoning = message.reasoning
+          const hasReasoning = !!reasoning
+          const hasAttachments =
+            getImageParts(message.content).length > 0 || getFileParts(message.content).length > 0
+          const toolCalls = message.tool_calls ?? []
+          const hasToolCalls = toolCalls.length > 0
+          const firstToolCallId = toolCalls[0]?.id
+          const toolReasoning =
+            hasReasoning && !hasText && !hasAttachments && hasToolCalls && !isStreamingLastMessage
+              ? reasoning
+              : undefined
+          const contentReasoning =
+            hasReasoning && !isStreamingLastMessage && (hasText || hasAttachments || !hasToolCalls)
+              ? reasoning
+              : undefined
+
+          return (
+            <div
+              key={message.entry_id ?? `${message.timestamp ?? "assistant"}-${index}`}
+              className="flex flex-col gap-3"
+            >
+              {hasReasoning && isStreamingLastMessage && (
+                <Reasoning isStreaming={isStreamingLastMessage}>
+                  <ReasoningTrigger />
+                  <ReasoningContent>{reasoning}</ReasoningContent>
+                </Reasoning>
+              )}
+              <AssistantMessageContent
+                message={message}
+                isStreaming={isStreamingLastMessage}
+                sessionId={sessionId}
+                reasoning={contentReasoning}
+              />
+
+              {hasToolCalls && showToolDetails && (
+                <div className="flex flex-col gap-2">
+                  {toolCalls.map((toolCall) =>
+                    formatToolName(toolCall.name) === "Agent" ? (
+                      <AgentLoopBlock
+                        key={toolCall.id}
+                        toolCall={toolCall}
+                        sessionId={sessionId}
+                        reasoning={toolCall.id === firstToolCallId ? toolReasoning : undefined}
+                      />
+                    ) : (
+                      <ToolCallBlock
+                        key={toolCall.id}
+                        toolCall={toolCall}
+                        answerData={askAnswers?.[toolCall.id]}
+                        onAnswer={onAnswer}
+                        answered={sessionStatus !== "waiting_for_input"}
+                        sessionId={sessionId}
+                        sessionStatus={sessionStatus}
+                        level={level}
+                        turnBlocks={message.blocks}
+                        reasoning={toolCall.id === firstToolCallId ? toolReasoning : undefined}
+                      />
+                    ),
+                  )}
+                </div>
+              )}
+              {showToolDetails && message.blocks?.some((block) => block.type === "tool_ui") ? (
+                <div className="flex flex-col gap-2">
+                  {message.blocks.map((block, index) =>
+                    block.type === "tool_ui" &&
+                    block.tool_call_id &&
+                    isUiMeta(block.content) &&
+                    block.content.target === "inline" ? (
+                      <div key={`${block.tool_call_id}-${index}`} className="ml-4">
+                        <ResourceIframe ui={block.content} sessionId={sessionId} />
+                      </div>
+                    ) : null,
+                  )}
+                </div>
+              ) : null}
+            </div>
+          )
+        })()
+      : null,
   )
 }
 
@@ -372,7 +413,7 @@ function AssistantText({
         <MarkdownContent
           mode="streaming"
           sessionId={sessionId}
-          className="prose prose-sm prose-invert max-w-none [&_li>p]:inline [&_p]:mb-3 [&_p:last-child]:mb-0"
+          className="prose prose-sm prose-invert inline max-w-none [&_li>p]:inline [&_p]:mb-3 [&_p:last-child]:mb-0 [&_p:last-child]:inline"
           controls={{ code: true }}
         >
           {text}

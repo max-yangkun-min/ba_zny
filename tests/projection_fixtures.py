@@ -22,6 +22,9 @@ class FakeHistoryStore:
         self.branch_tip_seen = branch_tip
         return list(self._entries)
 
+    def all_entries(self) -> list[dict[str, Any]]:
+        return list(self._entries)
+
     def list_checkpoints(
         self,
         *,

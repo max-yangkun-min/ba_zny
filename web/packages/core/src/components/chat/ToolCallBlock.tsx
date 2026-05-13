@@ -1,6 +1,7 @@
 import { Check, ChevronRight, Loader2, MessageSquareMore, PanelRightOpen, X } from "lucide-react"
 import { useMemo, useState } from "react"
 import { resolveSessionFilePreviewTarget } from "../../lib/session-file-preview"
+import { buildToolPreviewKey } from "../../lib/tool-preview"
 import { isUiMeta } from "../../lib/ui-meta"
 import { cn } from "../../lib/utils"
 import type { ToolCallInfo } from "../../schemas/message"
@@ -142,6 +143,7 @@ export function ToolCallBlock({
   }
 
   const filePath = extractToolFilePath(toolCall)
+  const loadedSkillName = normalizedName === "LoadSkillTools" ? extractLoadedSkillName(toolCall) : null
   const tone = getToolTone(toolCall.status)
   const displayName = getToolDisplayLabel(toolCall)
   const Renderer = getRenderer(normalizedName)
@@ -200,30 +202,40 @@ export function ToolCallBlock({
             {displayName}
             {toolCall.status === "error" ? "（待重试）" : ""}
           </span>
-          {typeof toolCall.duration_ms === "number" && toolCall.duration_ms > 0 && (
-            <span className="shrink-0 font-mono text-[10px] text-[hsl(var(--muted-foreground))]">
-              {formatToolDuration(toolCall.duration_ms)}
-            </span>
-          )}
         </button>
-        {reasoning ? <ThinkingBadge reasoning={reasoning} variant="block" /> : null}
         {filePath && (
           <span className="flex min-w-0 max-w-[50%] text-[hsl(var(--muted-foreground))]">
             <FilePathLink filePath={filePath} sessionId={resolvedSessionId} />
           </span>
         )}
-        {uiMeta?.target === "preview" && resolvedSessionId ? (
+        {loadedSkillName ? (
+          <span
+            className="min-w-0 max-w-[50%] shrink truncate text-[hsl(var(--foreground))]"
+            title={loadedSkillName}
+          >
+            {loadedSkillName}
+          </span>
+        ) : null}
+        {reasoning ? <ThinkingBadge reasoning={reasoning} variant="block" /> : null}
+        {typeof toolCall.duration_ms === "number" && toolCall.duration_ms > 0 && (
+          <span className="shrink-0 font-mono text-[10px] text-[hsl(var(--muted-foreground))]">
+            {formatToolDuration(toolCall.duration_ms)}
+          </span>
+        )}
+        {uiMeta?.target === "preview" && resolvedSessionId && !isInternalStatusPreview(uiMeta) ? (
           <button
             type="button"
-            onClick={() =>
+            onClick={() => {
+              const type = uiMeta.resourceHTML ? "resource-html" : "resource-uri"
+              const content = uiMeta.resourceHTML ?? uiMeta.resourceUri ?? uiMeta.resourceURI ?? ""
               pushArtifact({
-                type: uiMeta.resourceHTML ? "resource-html" : "resource-uri",
-                content: uiMeta.resourceHTML ?? uiMeta.resourceUri ?? "",
+                type,
+                content,
                 title: uiMeta.title ?? displayName,
-                key: `tool-preview:${toolCall.id}`,
+                key: buildToolPreviewKey(content, type, toolCall.id),
                 bridgeSessionId: resolvedSessionId,
               })
-            }
+            }}
             className="inline-flex shrink-0 items-center gap-1 text-blue-400 hover:text-blue-300 hover:underline cursor-pointer"
             title={`打开 ${uiMeta.title ?? displayName}`}
           >
@@ -267,6 +279,46 @@ export function ToolCallBlock({
       )}
     </div>
   )
+}
+
+function extractLoadedSkillName(toolCall: ToolCallInfo): string | null {
+  const args = parseToolArguments(toolCall.arguments)
+  const skillId = typeof args?.skill_id === "string" ? args.skill_id.trim() : ""
+  if (skillId) return skillId
+
+  const result = parseToolResult(toolCall.result)
+  if (isRecord(result) && typeof result.skill_id === "string") {
+    const resultSkillId = result.skill_id.trim()
+    if (resultSkillId) return resultSkillId
+  }
+  return null
+}
+
+function parseToolArguments(value: string | null | undefined): Record<string, unknown> | null {
+  if (!value) return null
+  try {
+    const parsed = JSON.parse(value)
+    return isRecord(parsed) ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+function parseToolResult(value: unknown): unknown {
+  if (typeof value !== "string") return value
+  try {
+    return JSON.parse(value)
+  } catch {
+    return value
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function isInternalStatusPreview(uiMeta: { title?: string | null } | null): boolean {
+  return uiMeta?.title?.trim() === "阶段进度"
 }
 
 function formatToolDuration(ms: number): string {

@@ -12,8 +12,4 @@ export no_proxy="${no_proxy:+$no_proxy,}localhost,127.0.0.1,::1"
 
 exec uv run uvicorn blade_agent.server.app:create_app \
   --factory \
-  --port 8020 \
-  --reload \
-  --reload-dir server \
-  --reload-dir core \
-  --reload-dir host
+  --port 8020

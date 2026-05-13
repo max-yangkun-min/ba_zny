@@ -39,6 +39,7 @@ const COLLAPSED_SUMMARY_HIDDEN_TOOLS = new Set([
   "GetSkillContent",
   "ListSkillTools",
   "LoadSkillTools",
+  "Read",
 ])
 
 type CompletedToolLabel = {
@@ -174,7 +175,7 @@ export function AgentLoopBlock({ toolCall, sessionId, reasoning }: Props) {
               type="button"
               onClick={toggleExpanded}
               aria-expanded={expanded}
-              className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
+              className="flex min-w-0 flex-1 items-center gap-2 text-left focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
             >
               <span className="min-w-0 flex items-center gap-2">
                 {status === "awaiting_answer" ? (
@@ -187,6 +188,14 @@ export function AgentLoopBlock({ toolCall, sessionId, reasoning }: Props) {
                   {status === "awaiting_answer" ? " — 等待回答" : ""}
                 </span>
               </span>
+            </button>
+            {reasoning ? <ThinkingBadge reasoning={reasoning} variant="block" /> : null}
+            <button
+              type="button"
+              onClick={toggleExpanded}
+              aria-expanded={expanded}
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
+            >
               <ChevronRight
                 size={14}
                 className={cn(
@@ -195,25 +204,32 @@ export function AgentLoopBlock({ toolCall, sessionId, reasoning }: Props) {
                 )}
               />
             </button>
-            {reasoning ? <ThinkingBadge reasoning={reasoning} variant="block" /> : null}
           </div>
-          <div className="flex flex-col gap-1 py-2">
-            {visibleLoopToolCalls.length > 0 ? (
-              visibleLoopToolCalls.map((childToolCall) => (
-                <ToolCallBlock
-                  key={childToolCall.id}
-                  toolCall={childToolCall}
-                  sessionId={sessionId}
-                  level={2}
-                />
-              ))
-            ) : (
-              <div className="flex items-center gap-2 px-4 py-1 text-xs text-[hsl(var(--muted-foreground))]">
-                <Loader2 size={12} className="shrink-0 animate-spin text-blue-500" />
-                <span>正在启动...</span>
+          {!expanded ? (
+            <div className="flex flex-col gap-1 py-2">
+              {visibleLoopToolCalls.length > 0 ? (
+                visibleLoopToolCalls.map((childToolCall) => (
+                  <ToolCallBlock
+                    key={childToolCall.id}
+                    toolCall={childToolCall}
+                    sessionId={sessionId}
+                    level={2}
+                  />
+                ))
+              ) : (
+                <div className="flex items-center gap-2 px-4 py-1 text-xs text-[hsl(var(--muted-foreground))]">
+                  <Loader2 size={12} className="shrink-0 animate-spin text-blue-500" />
+                  <span>正在启动...</span>
+                </div>
+              )}
+            </div>
+          ) : status === "awaiting_answer" ? (
+            <div className="flex flex-col gap-1 py-2">
+              <div className="px-4 py-1 text-xs text-[hsl(var(--muted-foreground))]">
+                请在下方子智能体对话中完成确认
               </div>
-            )}
-          </div>
+            </div>
+          ) : null}
         </>
       ) : (
         <>
@@ -227,7 +243,7 @@ export function AgentLoopBlock({ toolCall, sessionId, reasoning }: Props) {
               type="button"
               onClick={toggleExpanded}
               aria-expanded={expanded}
-              className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
+              className="flex min-w-0 flex-1 items-center gap-2 text-left focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
             >
               <span className="min-w-0 flex items-center gap-2">
                 <Check size={14} className="shrink-0 text-emerald-500" />
@@ -235,6 +251,14 @@ export function AgentLoopBlock({ toolCall, sessionId, reasoning }: Props) {
                   {description}
                 </span>
               </span>
+            </button>
+            {reasoning ? <ThinkingBadge reasoning={reasoning} variant="block" /> : null}
+            <button
+              type="button"
+              onClick={toggleExpanded}
+              aria-expanded={expanded}
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
+            >
               <ChevronRight
                 size={14}
                 className={cn(
@@ -243,49 +267,52 @@ export function AgentLoopBlock({ toolCall, sessionId, reasoning }: Props) {
                 )}
               />
             </button>
-            {reasoning ? <ThinkingBadge reasoning={reasoning} variant="block" /> : null}
           </div>
-          <div className="flex flex-wrap gap-1.5 px-4 py-2">
-            {completedToolLabels.length > 0 ? (
-              completedToolLabels.map((item) =>
-                item.kind === "file" ? (
-                  <span
-                    key={item.key}
-                    className="inline-flex min-w-0 items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-semibold dark:border-emerald-500/25 dark:bg-emerald-500/10 dark:text-emerald-300"
-                    style={{
-                      backgroundColor: "#DCFCE7",
-                      borderColor: "#15803D",
-                      color: "#14532D",
-                    }}
-                    title={item.label}
-                  >
-                    <FileText size={12} className="shrink-0" aria-hidden="true" />
-                    <span className="truncate">{item.label}</span>
-                  </span>
+          {!expanded ? (
+            <>
+              <div className="flex flex-wrap gap-1.5 px-4 py-2">
+                {completedToolLabels.length > 0 ? (
+                  completedToolLabels.map((item) =>
+                    item.kind === "file" ? (
+                      <span
+                        key={item.key}
+                        className="inline-flex min-w-0 items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-semibold dark:border-emerald-500/25 dark:bg-emerald-500/10 dark:text-emerald-300"
+                        style={{
+                          backgroundColor: "#DCFCE7",
+                          borderColor: "#15803D",
+                          color: "#14532D",
+                        }}
+                        title={item.label}
+                      >
+                        <FileText size={12} className="shrink-0" aria-hidden="true" />
+                        <span className="truncate">{item.label}</span>
+                      </span>
+                    ) : (
+                      <span
+                        key={item.key}
+                        className="inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-semibold dark:border-blue-300 dark:bg-blue-400/10 dark:text-blue-300"
+                        style={{
+                          backgroundColor: "#DBEAFE",
+                          borderColor: "#1D4ED8",
+                          color: "#1D4ED8",
+                        }}
+                      >
+                        {item.label}
+                      </span>
+                    ),
+                  )
                 ) : (
-                  <span
-                    key={item.key}
-                    className="inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-semibold dark:border-blue-300 dark:bg-blue-400/10 dark:text-blue-300"
-                    style={{
-                      backgroundColor: "#DBEAFE",
-                      borderColor: "#1D4ED8",
-                      color: "#1D4ED8",
-                    }}
-                  >
-                    {item.label}
-                  </span>
-                ),
-              )
-            ) : (
-              <span className="text-xs text-[hsl(var(--muted-foreground))]">暂无工具调用</span>
-            )}
-          </div>
-          {inlineToolUiBlocks.length > 0 ? (
-            <div className="flex flex-col gap-2 px-4 pb-3">
-              {inlineToolUiBlocks.map((block) => (
-                <ResourceIframe key={block.key} ui={block.ui} sessionId={sessionId} />
-              ))}
-            </div>
+                  <span className="text-xs text-[hsl(var(--muted-foreground))]">暂无工具调用</span>
+                )}
+              </div>
+              {inlineToolUiBlocks.length > 0 ? (
+                <div className="flex flex-col gap-2 px-4 pb-3">
+                  {inlineToolUiBlocks.map((block) => (
+                    <ResourceIframe key={block.key} ui={block.ui} sessionId={sessionId} />
+                  ))}
+                </div>
+              ) : null}
+            </>
           ) : null}
         </>
       )}
@@ -405,6 +432,7 @@ function ExpandedChildAssistantMessage({
                 toolCall={toolCall}
                 sessionId={sessionId}
                 level={2}
+                turnBlocks={message.blocks}
                 reasoning={index === 0 ? toolReasoning : undefined}
               />
             ),
@@ -440,7 +468,7 @@ function ChildText({
       <MarkdownContent
         mode="streaming"
         sessionId={sessionId}
-        className="prose prose-sm prose-invert max-w-none [&_li>p]:inline [&_p]:mb-2 [&_p:last-child]:mb-0"
+        className="prose prose-sm prose-invert inline max-w-none [&_li>p]:inline [&_p]:mb-2 [&_p:last-child]:mb-0 [&_p:last-child]:inline"
         controls={{ code: true }}
       >
         {text}

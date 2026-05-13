@@ -25,4 +25,4 @@ class ModeSpec:
     tool_filter: ToolFilter = field(default_factory=ToolFilter)
     model_override: str | None = None
     pause_on_tools: frozenset[str] = frozenset()
-    max_turns: int = 100
+    max_turns: int = 300

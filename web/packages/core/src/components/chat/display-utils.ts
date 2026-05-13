@@ -15,6 +15,7 @@ const TOOL_NAME_ALIASES: Record<string, string> = {
   glob: "Glob",
   grep: "Grep",
   list_skill_tools: "ListSkillTools",
+  load_skill_tools: "LoadSkillTools",
   ls: "Ls",
   read: "Read",
   run_skill_tool: "RunSkillTool",
@@ -41,6 +42,7 @@ const TOOL_DISPLAY_LABELS: Record<string, string> = {
   SearchSkills: "搜索技能",
   GetSkillContent: "读取技能",
   ListSkillTools: "查看工具列表",
+  LoadSkillTools: "加载技能",
   RunSkillTool: "执行技能工具",
   FinishTask: "任务完成",
   ExitPlanMode: "提交计划",
@@ -218,6 +220,11 @@ function formatFileName(filePath: string): string {
   return filePath.split("/").pop() ?? filePath
 }
 
+function isInternalStatusFile(filePath: string): boolean {
+  const fileName = formatFileName(filePath).toLowerCase()
+  return fileName === "phase.json"
+}
+
 export function formatToolName(name: string): string {
   const trimmed = name.trim()
   if (!trimmed) return name
@@ -301,6 +308,8 @@ export function getToolDisplayLabel(toolCall: ToolCallInfo): string {
       const skillId = args && typeof args.skill_id === "string" ? args.skill_id : ""
       return skillId ? `${baseLabel}「${skillId}」` : baseLabel
     }
+    case "LoadSkillTools":
+      return "加载技能"
     case "FinishTask": {
       const title = args && typeof args.title === "string" ? args.title : ""
       return title ? `${baseLabel}：${title}` : baseLabel
@@ -343,16 +352,16 @@ export function getAggregateToolTone(toolCalls: ToolCallInfo[]): ToolTone {
 export function extractToolFilePath(toolCall: ToolCallInfo): string | null {
   const formattedName = formatToolName(toolCall.name)
   const argsValue = safeParseJson(toolCall.arguments)
+  let filePath: string | null = null
 
   if (formattedName === "Read" || formattedName === "Write" || formattedName === "Edit") {
-    return findFileLikeValue(argsValue)
+    filePath = findFileLikeValue(argsValue)
+  } else if (formattedName === "RunSkillTool") {
+    filePath = findFileLikeValue(argsValue) ?? extractFilePathFromResult(toolCall.result)
   }
-  if (formattedName === "RunSkillTool") {
-    const argsFilePath = findFileLikeValue(argsValue)
-    if (argsFilePath) return argsFilePath
-    return extractFilePathFromResult(toolCall.result)
-  }
-  return null
+
+  if (!filePath || isInternalStatusFile(filePath)) return null
+  return filePath
 }
 
 export function getToolOutputTag(toolCall: ToolCallInfo): ToolSummaryTag | null {
