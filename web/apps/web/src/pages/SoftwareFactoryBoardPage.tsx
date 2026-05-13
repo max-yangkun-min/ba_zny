@@ -7,7 +7,7 @@ import {
   useSessionStore,
 } from "@agent/core"
 import { useMutation, useQuery } from "@tanstack/react-query"
-import { ChevronRight } from "lucide-react"
+import { Bot, ChevronRight } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { Link, useLocation, useRoute } from "wouter"
 import { CenterPanel } from "../components/layout/CenterPanel"
@@ -126,12 +126,18 @@ function getAssigneeColors(option: AssigneeOption): [string, string] {
 function AssigneeAvatar({ option }: { option: AssigneeOption }) {
   const [start, end] = getAssigneeColors(option)
   return (
-    <span
-      className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[10px] font-medium text-white shadow-sm"
-      style={{ background: `linear-gradient(135deg, ${start} 0%, ${end} 100%)`, color: "#fff" }}
-      title={option.name}
-    >
-      {getAssigneeInitial(option.name)}
+    <span className="relative inline-flex h-6 w-6 items-center justify-center" title={option.name}>
+      <span
+        className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[10px] font-medium text-white shadow-sm"
+        style={{ background: `linear-gradient(135deg, ${start} 0%, ${end} 100%)`, color: "#fff" }}
+      >
+        {getAssigneeInitial(option.name)}
+      </span>
+      {option.type === "agent" ? (
+        <span className="absolute -left-1 -top-1 inline-flex h-3.5 w-3.5 items-center justify-center rounded-[4px] border border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--muted-foreground))]">
+          <Bot size={9} />
+        </span>
+      ) : null}
     </span>
   )
 }
@@ -174,7 +180,7 @@ export function SoftwareFactoryBoardPage() {
     { name: "牛泽瀚", type: "user" as const },
     { name: "郑宇", type: "user" as const },
     { name: "张通", type: "user" as const },
-    { name: "朱里 🧳", type: "user" as const },
+    { name: "朱里", type: "user" as const },
     { name: "马鑫", type: "user" as const },
     { name: "数字员工001", type: "agent" as const },
     { name: "HermesAgent1", type: "agent" as const },
