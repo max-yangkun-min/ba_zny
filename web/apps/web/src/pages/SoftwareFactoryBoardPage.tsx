@@ -759,7 +759,7 @@ export function SoftwareFactoryBoardPage() {
                             const topicTitle = topic?.title ?? card.topicId
                             getSocket().send(
                               card.sessionId,
-                              `请先阅读 docs/ 目录下的开发任务文档（包括 design.md、tasks.md、requirements.md）和开发规范.md，了解"${topicTitle}"的开发任务细节和编码规范，并理解当前工作区已有的代码框架，然后开始编码工作。`,
+                              `请先阅读 docs/ 目录下的所有开发任务文档（每个子目录是一个任务包，包含 design.md、tasks.md、requirements.md），如果有多个任务包则都需要实现。同时阅读开发规范.md，了解"${topicTitle}"的开发任务细节和编码规范，并理解当前工作区已有的代码框架，然后开始编码工作。`,
                             )
                           }
                           const targetUrl = `/factory/${softwareId}/topic/${card.topicId}/${card.sessionId}`
