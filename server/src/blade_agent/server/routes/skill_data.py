@@ -471,6 +471,10 @@ async def skill_publish(
         f"{registry_url}/api/skills"
         f"/{body.org}/{skill_name}/versions/{body.version}"
     )
+    release_url = (
+        f"{registry_url}/api/skills"
+        f"/{body.org}/{skill_name}/release"
+    )
     request_headers = _build_registry_auth_headers(auth_user)
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(60)) as client:
@@ -483,6 +487,22 @@ async def skill_publish(
             )
             resp.raise_for_status()
             upload_result = resp.json()
+
+            # Mark this version as the official release. blade-hub's upload
+            # endpoint only updates `latest`; it never touches `release`,
+            # so without this call the skill stays in a "uploaded but never
+            # promoted" state — published to disk, but invisible as the
+            # current release to downstream consumers (`resolve_active_version`
+            # picks release > latest, but both readers and the "正式版" badge
+            # rely on release being set). Matches user intent for clicking
+            # 发布 = release this version.
+            release_resp = await client.put(
+                release_url,
+                headers={**(request_headers or {}), "Content-Type": "application/json"},
+                json={"version": body.version},
+            )
+            release_resp.raise_for_status()
+            release_result = release_resp.json()
     except httpx.HTTPStatusError as exc:
         if auth_user.auth_type != "casdoor" and exc.response.status_code in {401, 403}:
             raise HTTPException(
@@ -499,4 +519,5 @@ async def skill_publish(
         "skill_id": f"{body.org}/{skill_name}",
         "version": body.version,
         "upload_result": upload_result,
+        "release_result": release_result,
     }
