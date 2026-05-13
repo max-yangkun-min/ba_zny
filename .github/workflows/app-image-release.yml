@@ -73,15 +73,11 @@ jobs:
           username: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
           password: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-
-      - name: Configure self-hosted Node fallback
+      - name: Configure Node.js
         shell: bash
         run: |
           echo "$HOME/.local/node24/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/node24/bin:$PATH"
           node --version
 
       - name: Setup pnpm
