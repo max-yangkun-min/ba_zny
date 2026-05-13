@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -199,6 +199,10 @@ class Engine(
     def model(self) -> str:
         return self._config.model
 
+    @property
+    def sandbox_enabled(self) -> bool:
+        return self._config.sandbox_enabled
+
     def display_name_for_tool(self, runtime_name: str) -> str:
         spec = self._tool_registry.get_tool_spec(runtime_name)
         if spec is not None:
@@ -232,6 +236,7 @@ class Engine(
         template_id: TemplateId | str = TemplateId.DEFAULT,
         solution_id: str | None = None,
         primary_skill_id: str | None = None,
+        pre_init_hook: Callable[[str, Path], None] | None = None,
     ) -> str:
         if (
             solution_id is not None
@@ -286,6 +291,8 @@ class Engine(
                 sync_builtin_skills(user_workspace)
                 synced_from_sources = sync_session_skills(user_workspace, self._skill_registry)
             write_session_skill_sources_manifest(self._session_manager.skill_root(session_id), synced_from_sources)
+            if pre_init_hook is not None:
+                pre_init_hook(session_id, user_workspace)
             if solution is not None:
                 sync_solution_skills(
                     workspace_root=user_workspace,

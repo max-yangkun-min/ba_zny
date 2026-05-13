@@ -352,6 +352,7 @@ class CreateSessionRequest(BaseModel):
     template_id: TemplateId | None = None
     primary_skill_id: str | None = None
     model: str | None = None
+    software_factory_id: int | None = None
 
     @model_validator(mode="after")
     def validate_top_level_ids(self) -> CreateSessionRequest:
@@ -547,6 +548,13 @@ def create_session(body: CreateSessionRequest, user_id: str = Depends(get_curren
         }
         if template_id is not None:
             create_kwargs["template_id"] = template_id
+        if body.software_factory_id is not None:
+            from blade_agent.server.deps import get_software_factory_store
+            sf_store = get_software_factory_store()
+            sf_id = body.software_factory_id
+            def _pre_init_hook(sid: str, workspace: Path) -> None:
+                sf_store.ensure_session_share_link(sf_id, workspace)
+            create_kwargs["pre_init_hook"] = _pre_init_hook
         session_id = engine.create_session(body.intent, **create_kwargs)
     except SolutionNotFound as exc:
         raise HTTPException(422, str(exc)) from exc
@@ -1174,7 +1182,19 @@ def share_file(
         shutil.copy2(source, target_link, follow_symlinks=False)
     except OSError as exc:
         raise HTTPException(500, f"Failed to copy shared file: {exc}") from exc
-    get_software_factory_store().mark_first_output_by_session(session_id)
+
+    sf_store = get_software_factory_store()
+    sf_store.mark_first_output_by_session(session_id)
+
+    # 将文件同步到 factory .share（单向：session → factory .share）
+    software_id = sf_store.find_software_id_by_session(session_id)
+    if software_id is not None:
+        factory_share = sf_store.ensure_factory_share_dir(software_id)
+        # target_link 相对于 session .share 的路径
+        rel = target_link.relative_to(share_dir)
+        factory_target = factory_share / rel
+        factory_target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(target_link, factory_target, follow_symlinks=False)
 
     return {
         "path": _to_sandbox_path(sandbox, target_link),
