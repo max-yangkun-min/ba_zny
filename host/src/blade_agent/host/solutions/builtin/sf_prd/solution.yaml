@@ -1,0 +1,8 @@
+id: sf_prd
+name: Factory PRD Designer
+version: 0.1.0
+description: 以产品经理视角进行系统需求分析与功能模块分解，产出PRD文档
+layout_type: default
+initial_mode: executing
+initial_message: 请描述您要设计的系统，我将以产品经理视角帮您梳理功能需求、拆分模块、输出需求文档。
+imported_skills: []
