@@ -754,17 +754,13 @@ export function SoftwareFactoryBoardPage() {
                         key={`${column.type}-${card.topicId}-${card.sessionId}`}
                         className="group cursor-pointer rounded border px-2 py-2 text-xs hover:bg-[hsl(var(--muted)/0.55)]"
                         onClick={() => {
-                          // 编码任务：首次进入时自动发送引导消息
-                          if (column.type === "coding") {
-                            const autoKey = `factory-coding:auto-started:${card.sessionId}`
-                            if (!window.sessionStorage.getItem(autoKey)) {
-                              window.sessionStorage.setItem(autoKey, "1")
-                              const topicTitle = topic?.title ?? card.topicId
-                              getSocket().send(
-                                card.sessionId,
-                                `请先阅读 docs/ 目录下的开发任务文档（包括 design.md、tasks.md、requirements.md）和开发规范.md，了解"${topicTitle}"的开发任务细节和编码规范，并理解当前工作区已有的代码框架，然后开始编码工作。`,
-                              )
-                            }
+                          // 编码任务：仅 not_started 时自动发送引导消息
+                          if (column.type === "coding" && getModuleStatus(card.timeline_json, card.session_id) === "not_started") {
+                            const topicTitle = topic?.title ?? card.topicId
+                            getSocket().send(
+                              card.sessionId,
+                              `请先阅读 docs/ 目录下的开发任务文档（包括 design.md、tasks.md、requirements.md）和开发规范.md，了解"${topicTitle}"的开发任务细节和编码规范，并理解当前工作区已有的代码框架，然后开始编码工作。`,
+                            )
                           }
                           const targetUrl = `/factory/${softwareId}/topic/${card.topicId}/${card.sessionId}`
                           window.open(targetUrl, "_blank", "noopener,noreferrer")
