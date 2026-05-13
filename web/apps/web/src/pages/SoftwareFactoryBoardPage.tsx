@@ -162,6 +162,7 @@ export function SoftwareFactoryBoardPage() {
   const [selectedTopicId, setSelectedTopicId] = useState<string>("")
   const [selectedAssignee, setSelectedAssignee] = useState<string>("刘扬")
   const [assigneeMenuOpen, setAssigneeMenuOpen] = useState(false)
+  const [assigneeQuery, setAssigneeQuery] = useState("")
   const [codingSelectedTopic, setCodingSelectedTopic] = useState<string>("")
   const [codingSelectedTasks, setCodingSelectedTasks] = useState<Set<string>>(new Set())
   const [codingPreviewPath, setCodingPreviewPath] = useState<string>("")
@@ -188,6 +189,11 @@ export function SoftwareFactoryBoardPage() {
   ]
   const selectedAssigneeOption =
     assigneeOptions.find((item) => item.name === selectedAssignee) ?? assigneeOptions[0]
+  const filteredAssignees = useMemo(() => {
+    const q = assigneeQuery.trim().toLowerCase()
+    if (!q) return assigneeOptions
+    return assigneeOptions.filter((item) => item.name.toLowerCase().includes(q))
+  }, [assigneeOptions, assigneeQuery])
 
   const softwareQuery = useQuery({
     queryKey: ["software-factory", "software", softwareId],
@@ -936,15 +942,24 @@ export function SoftwareFactoryBoardPage() {
                     <span className="text-[10px] text-[hsl(var(--muted-foreground))]">▼</span>
                   </button>
                 </PopoverTrigger>
-                <PopoverContent align="start" className="w-64 p-1">
+                <PopoverContent align="start" className="max-h-[320px] w-64 overflow-y-auto p-1">
+                  <div className="px-1 pb-1">
+                    <input
+                      value={assigneeQuery}
+                      onChange={(event) => setAssigneeQuery(event.target.value)}
+                      placeholder="搜索成员或智能体"
+                      className="w-full rounded border border-[hsl(var(--border))] bg-transparent px-2 py-1 text-xs outline-none focus:ring-1 focus:ring-[hsl(var(--ring))]"
+                    />
+                  </div>
                   <div className="px-2 py-1 text-[10px] text-[hsl(var(--muted-foreground))]">成员</div>
-                  {assigneeOptions.filter((o) => o.type === "user").map((option) => (
+                  {filteredAssignees.filter((o) => o.type === "user").map((option) => (
                     <button
                       key={option.name}
                       type="button"
                       className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs hover:bg-[hsl(var(--muted))]"
                       onClick={() => {
                         setSelectedAssignee(option.name)
+                        setAssigneeQuery("")
                         setAssigneeMenuOpen(false)
                       }}
                     >
@@ -953,13 +968,14 @@ export function SoftwareFactoryBoardPage() {
                     </button>
                   ))}
                   <div className="mt-1 px-2 py-1 text-[10px] text-[hsl(var(--muted-foreground))]">智能体</div>
-                  {assigneeOptions.filter((o) => o.type === "agent").map((option) => (
+                  {filteredAssignees.filter((o) => o.type === "agent").map((option) => (
                     <button
                       key={option.name}
                       type="button"
                       className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs hover:bg-[hsl(var(--muted))]"
                       onClick={() => {
                         setSelectedAssignee(option.name)
+                        setAssigneeQuery("")
                         setAssigneeMenuOpen(false)
                       }}
                     >
@@ -967,6 +983,9 @@ export function SoftwareFactoryBoardPage() {
                       <span>{option.name}</span>
                     </button>
                   ))}
+                  {filteredAssignees.length === 0 ? (
+                    <div className="px-2 py-2 text-xs text-[hsl(var(--muted-foreground))]">无匹配结果</div>
+                  ) : null}
                 </PopoverContent>
               </Popover>
             </div>
