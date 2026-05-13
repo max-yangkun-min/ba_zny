@@ -11,6 +11,7 @@ export interface CreateSessionRequest {
   solution_id?: string
   primary_skill_id?: string | null
   model?: string | null
+  software_factory_id?: number | null
 }
 
 export interface CheckpointNode {
@@ -157,6 +158,7 @@ function toCreateSessionPayload(request: CreateSessionRequest) {
     model: request.model ?? null,
     // primary_skill_id undefined/null 都让后端当成"未绑定"处理
     primary_skill_id: request.primary_skill_id ?? null,
+    software_factory_id: request.software_factory_id ?? null,
   }
 }
 

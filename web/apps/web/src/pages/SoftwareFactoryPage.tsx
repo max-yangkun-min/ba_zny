@@ -1,6 +1,7 @@
 import { softwareFactoryApi } from "@agent/core"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useMemo, useState } from "react"
+import { Trash2, X } from "lucide-react"
+import { useMemo, useRef, useState } from "react"
 import { Link } from "wouter"
 
 export function SoftwareFactoryPage() {
@@ -8,9 +9,9 @@ export function SoftwareFactoryPage() {
   const [showCreateDialog, setShowCreateDialog] = useState(false)
   const [name, setName] = useState("")
   const [description, setDescription] = useState("")
-  const [enableUiDesign, setEnableUiDesign] = useState(true)
-  const [enableTechnicalDesign, setEnableTechnicalDesign] = useState(true)
-  const [enableWorkSplit, setEnableWorkSplit] = useState(true)
+  const [uploadFiles, setUploadFiles] = useState<File[]>([])
+  const [pendingDeleteId, setPendingDeleteId] = useState<number | null>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
 
   const softwareQuery = useQuery({
     queryKey: ["software-factory", "software"],
@@ -18,40 +19,52 @@ export function SoftwareFactoryPage() {
   })
 
   const createMutation = useMutation({
-    mutationFn: softwareFactoryApi.createSoftware,
-    onSuccess: () => {
+    mutationFn: async (payload: Parameters<typeof softwareFactoryApi.createSoftware>[0]) => {
+      const created = await softwareFactoryApi.createSoftware(payload)
+      if (uploadFiles.length > 0) {
+        await softwareFactoryApi.uploadSoftwareDocuments(created.id, uploadFiles)
+      }
+      return created
+    },
+    onSuccess: (created) => {
       setShowCreateDialog(false)
       setName("")
       setDescription("")
-      setEnableUiDesign(true)
-      setEnableTechnicalDesign(true)
-      setEnableWorkSplit(true)
+      setUploadFiles([])
       void queryClient.invalidateQueries({ queryKey: ["software-factory", "software"] })
+      window.location.href = `/factory/${created.id}/board`
     },
   })
 
   const canSubmit = useMemo(() => name.trim().length > 0 && !createMutation.isPending, [name, createMutation.isPending])
+  const deleteMutation = useMutation({
+    mutationFn: (softwareId: number) => softwareFactoryApi.deleteSoftware(softwareId),
+    onSuccess: () => {
+      setPendingDeleteId(null)
+      void queryClient.invalidateQueries({ queryKey: ["software-factory", "software"] })
+    },
+  })
 
   return (
     <div className="min-h-screen bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
-      <div className="mx-auto w-full max-w-6xl px-6 py-8">
-        <h1 className="text-2xl font-semibold">软件工厂首页</h1>
-        <p className="mt-2 text-sm text-[hsl(var(--muted-foreground))]">
-          创建一个软件后，将自动生成模块流程。需求讨论模块与 Coding 模块始终启用。
-        </p>
-
-        <section className="mt-6">
+      <div className="w-full px-6 py-8">
+        <div className="flex items-center justify-between gap-3 border-b border-[hsl(var(--border))] pb-4">
+          <div>
+            <h1 className="text-2xl font-semibold">软件工厂</h1>
+            <p className="mt-1 text-sm text-[hsl(var(--muted-foreground))]">
+              一站式软件开发全流程
+            </p>
+          </div>
           <button
             type="button"
-            className="rounded-md bg-[hsl(var(--primary))] px-4 py-2 text-sm font-medium text-[hsl(var(--primary-foreground))]"
+            className="shrink-0 rounded-lg bg-[hsl(var(--primary))] px-4 py-2 text-sm font-medium text-[hsl(var(--primary-foreground))] hover:opacity-90"
             onClick={() => setShowCreateDialog(true)}
           >
-            新建【软件开发】项目
+            + 新建项目
           </button>
-        </section>
+        </div>
 
         <section className="mt-8">
-          <h2 className="text-lg font-medium">已有项目</h2>
           {softwareQuery.isLoading ? <p className="mt-3 text-sm text-[hsl(var(--muted-foreground))]">加载中...</p> : null}
           {softwareQuery.isError ? (
             <p className="mt-3 text-sm text-red-500">加载失败，请稍后重试。</p>
@@ -60,20 +73,33 @@ export function SoftwareFactoryPage() {
             <p className="mt-3 text-sm text-[hsl(var(--muted-foreground))]">还没有软件项目，先创建一个。</p>
           ) : null}
 
-          <div className="mt-4 space-y-5">
+          <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
             {(softwareQuery.data ?? []).map((software) => (
-              <Link
+              <div
                 key={software.id}
-                href={`/factory/${software.id}`}
-                className="block rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 transition-colors hover:bg-[hsl(var(--muted))]"
+                className="group cursor-pointer rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 transition-shadow hover:shadow-md"
+                onClick={() => {
+                  window.open(`/factory/${software.id}`, "_blank", "noopener,noreferrer")
+                }}
               >
-                <h3 className="text-base font-semibold">{software.name}</h3>
+                <div className="mb-2 flex items-start justify-between gap-2">
+                  <p className="min-w-0 flex-1 text-sm font-semibold">{software.name}</p>
+                  <button
+                    type="button"
+                    className="shrink-0 rounded p-1 text-[hsl(var(--muted-foreground))] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      setPendingDeleteId(software.id)
+                    }}
+                    title="删除项目"
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
                 {software.description ? (
-                  <p className="mt-1 text-sm text-[hsl(var(--muted-foreground))]">{software.description}</p>
+                  <p className="mt-1 line-clamp-2 text-sm text-[hsl(var(--muted-foreground))]">{software.description}</p>
                 ) : null}
-                <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">创建时间：{software.created_at}</p>
-                <p className="mt-3 text-sm text-[hsl(var(--muted-foreground))]">点击查看模块流程详情</p>
-              </Link>
+              </div>
             ))}
           </div>
         </section>
@@ -86,14 +112,15 @@ export function SoftwareFactoryPage() {
               <h2 className="text-lg font-medium">新建软件开发项目</h2>
               <button
                 type="button"
-                className="rounded-md px-2 py-1 text-sm text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
+                className="rounded-md p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
                 onClick={() => setShowCreateDialog(false)}
+                title="关闭"
               >
-                关闭
+                <X size={16} />
               </button>
             </div>
 
-            <div className="mt-4 grid gap-4 md:grid-cols-2">
+            <div className="mt-4 grid gap-4">
               <label className="block">
                 <span className="mb-1 block text-sm">软件名称</span>
                 <input
@@ -104,8 +131,9 @@ export function SoftwareFactoryPage() {
                 />
               </label>
               <label className="block">
-                <span className="mb-1 block text-sm">业务描述（可选）</span>
-                <input
+                <span className="mb-1 block text-sm">业务描述</span>
+                <textarea
+                  rows={3}
                   className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]"
                   value={description}
                   onChange={(event) => setDescription(event.target.value)}
@@ -114,31 +142,25 @@ export function SoftwareFactoryPage() {
               </label>
             </div>
 
-            <div className="mt-4 flex flex-wrap gap-4 text-sm">
-              <label className="inline-flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={enableUiDesign}
-                  onChange={(event) => setEnableUiDesign(event.target.checked)}
-                />
-                UI设计模块
-              </label>
-              <label className="inline-flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={enableTechnicalDesign}
-                  onChange={(event) => setEnableTechnicalDesign(event.target.checked)}
-                />
-                技术设计模块
-              </label>
-              <label className="inline-flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={enableWorkSplit}
-                  onChange={(event) => setEnableWorkSplit(event.target.checked)}
-                />
-                分工模块
-              </label>
+            <div className="mt-4">
+              <span className="mb-1 block text-sm">上传项目资料（可选）</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  className="rounded-md border border-[hsl(var(--border))] px-3 py-2 text-sm"
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  上传文件
+                </button>
+                <span className="text-xs text-[hsl(var(--muted-foreground))]">上传项目资料</span>
+              </div>
+              {uploadFiles.length > 0 ? (
+                <p className="mt-2 text-xs text-[hsl(var(--muted-foreground))]">
+                  已选择：{uploadFiles.map((file) => file.name).join("、")}
+                </p>
+              ) : (
+                <p className="mt-2 text-xs text-[hsl(var(--muted-foreground))]">未选择文件</p>
+              )}
             </div>
 
             <div className="mt-5 flex items-center justify-end gap-2">
@@ -157,13 +179,51 @@ export function SoftwareFactoryPage() {
                   createMutation.mutate({
                     name: name.trim(),
                     description: description.trim(),
-                    enable_ui_design: enableUiDesign,
-                    enable_technical_design: enableTechnicalDesign,
-                    enable_work_split: enableWorkSplit,
+                    enable_ui_design: true,
+                    enable_technical_design: true,
+                    enable_work_split: true,
                   })
                 }
               >
                 {createMutation.isPending ? "创建中..." : "确认创建"}
+              </button>
+            </div>
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              className="hidden"
+              onChange={(event) => {
+                const files = Array.from(event.target.files ?? [])
+                setUploadFiles(files)
+              }}
+            />
+          </div>
+        </div>
+      ) : null}
+
+      {pendingDeleteId !== null ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4">
+          <div className="w-full max-w-md rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-6 shadow-2xl">
+            <h3 className="text-base font-semibold text-[hsl(var(--foreground))]">确认删除项目</h3>
+            <p className="mt-2 text-sm leading-6 text-[hsl(var(--muted-foreground))]">
+              删除后将移除该项目及其模块记录，此操作不可撤销。
+            </p>
+            <div className="mt-6 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                className="rounded-lg border border-[hsl(var(--border))] px-4 py-2 text-sm text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+                onClick={() => setPendingDeleteId(null)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="rounded-lg bg-[hsl(var(--destructive))] px-4 py-2 text-sm font-medium text-[hsl(var(--destructive-foreground))] shadow-sm transition-colors hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={deleteMutation.isPending}
+                onClick={() => deleteMutation.mutate(pendingDeleteId)}
+              >
+                {deleteMutation.isPending ? "删除中..." : "确认删除"}
               </button>
             </div>
           </div>

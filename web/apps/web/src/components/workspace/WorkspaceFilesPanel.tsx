@@ -1,6 +1,7 @@
 import { isUiMeta, type PreviewTarget, uploadFiles, useChatStore, useUiStore } from "@agent/core"
 import { useQueryClient } from "@tanstack/react-query"
-import { FileText, FolderTree, FolderUp, Loader2, PanelRightOpen, Upload } from "lucide-react"
+import { FolderTree, FolderUp, Loader2, RefreshCw, Upload } from "lucide-react"
+import { FileText, PanelRightOpen } from "lucide-react"
 import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react"
 import { cn } from "@/lib/utils"
 import { FileTree } from "./FileTree"
@@ -15,6 +16,7 @@ interface WorkspaceFilesPanelProps {
   rootPath?: string
   readOnly?: boolean
   onShareFile?: (path: string, name: string) => Promise<void>
+  onSync?: () => Promise<void>
   allowDelete?: boolean
 }
 
@@ -37,11 +39,13 @@ export function WorkspaceFilesPanel({
   rootPath = ".",
   readOnly = false,
   onShareFile,
+  onSync,
   allowDelete = false,
 }: WorkspaceFilesPanelProps) {
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set())
   const [isUploading, setIsUploading] = useState(false)
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("files")
+  const [isSyncing, setIsSyncing] = useState(false)
   const queryClient = useQueryClient()
   const fileInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
@@ -201,6 +205,28 @@ export function WorkspaceFilesPanel({
             </button>
           ) : null}
         </div>
+        {onSync ? <div className="flex items-center gap-1">
+          <button
+            type="button"
+            disabled={!sessionId || isSyncing}
+            onClick={async () => {
+              setIsSyncing(true)
+              try {
+                await onSync()
+                await queryClient.invalidateQueries({
+                  queryKey: ["file-tree", sessionId],
+                  refetchType: "all",
+                })
+              } finally {
+                setIsSyncing(false)
+              }
+            }}
+            className="rounded p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted-foreground))/10] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
+            title="同步共享区"
+          >
+            {isSyncing ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
+          </button>
+        </div> : null}
         {!readOnly && activeTab === "files" ? <div className="flex items-center gap-1">
           <button
             type="button"

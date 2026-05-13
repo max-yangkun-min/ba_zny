@@ -9,9 +9,10 @@ import { WorkspaceFilesPanel } from "../workspace/WorkspaceFilesPanel"
 type LeftPanelProps = {
   showSessionHeader?: boolean
   onShareFile?: (path: string, name: string) => Promise<void>
+  onSyncShare?: () => Promise<void>
 }
 
-export function LeftPanel({ showSessionHeader = true, onShareFile }: LeftPanelProps) {
+export function LeftPanel({ showSessionHeader = true, onShareFile, onSyncShare }: LeftPanelProps) {
   const { activeSession } = useSession()
   const [historyOpen, setHistoryOpen] = useState(false)
   const isViewer = activeSession?.viewer_role === "viewer"
@@ -43,6 +44,7 @@ export function LeftPanel({ showSessionHeader = true, onShareFile }: LeftPanelPr
         rootPath=".share"
         readOnly
         allowDelete
+        onSync={onSyncShare}
       />
       {showSessionHeader && historyOpen && activeSession && !isViewer && (
         <div className="border-t px-3 py-3">

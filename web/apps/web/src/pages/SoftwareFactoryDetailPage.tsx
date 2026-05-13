@@ -1,12 +1,14 @@
 import {
   apiFetchText,
   getAuthedUrl,
+  getSocket,
   sessionsApi,
   useSessionStore,
   useUiStore,
   softwareFactoryApi,
 } from "@agent/core"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { ChevronsDownUp, ChevronsUpDown } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 import {
   type ImperativePanelHandle,
@@ -14,10 +16,18 @@ import {
   PanelGroup,
   PanelResizeHandle,
 } from "react-resizable-panels"
-import { Link, useRoute } from "wouter"
+import { Link, useLocation, useRoute } from "wouter"
 import { CenterPanel } from "../components/layout/CenterPanel"
 import { LeftPanel } from "../components/layout/LeftPanel"
 import { RightPanel } from "../components/layout/RightPanel"
+import {
+  MODULE_SOLUTION_MAP,
+  getModuleProgress,
+  getProgressBarClassName,
+  getProgressClassName,
+  getProgressLabel,
+  parseModuleTimeline,
+} from "./software-factory-utils"
 
 type ModuleItem = {
   module_key: string
@@ -27,9 +37,18 @@ type ModuleItem = {
   session_id: string | null
   started_at: string | null
   first_output_at: string | null
+  topic_key?: string
+  topic_title?: string
+  topic_description?: string
+  timeline_json?: string
 }
 
-function EmbeddedChatShell({ onShareFile }: { onShareFile?: (path: string, name: string) => Promise<void> }) {
+type TopicGroup = {
+  topic_key: string
+  topic_title: string
+}
+
+function EmbeddedChatShell({ onShareFile, onSyncShare }: { onShareFile?: (path: string, name: string) => Promise<void>; onSyncShare?: () => Promise<void> }) {
   const leftCollapsed = useUiStore((s) => s.leftPanelCollapsed)
   const leftPanelSize = useUiStore((s) => s.leftPanelSize)
   const rightCollapsed = useUiStore((s) => s.rightPanelCollapsed)
@@ -70,7 +89,7 @@ function EmbeddedChatShell({ onShareFile }: { onShareFile?: (path: string, name:
             }
           }}
         >
-          <LeftPanel showSessionHeader={false} onShareFile={onShareFile} />
+          <LeftPanel showSessionHeader={false} onShareFile={onShareFile} onSyncShare={onSyncShare} />
         </Panel>
         <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
         <Panel defaultSize={55} minSize={28}>
@@ -107,47 +126,6 @@ const MODULE_SHARE_FOLDER_NAMES: Record<string, string> = {
   technical_design: "技术设计",
   work_split: "分工",
   coding: "代码开发",
-}
-
-function getDependencyNames(moduleKey: string, modules: ModuleItem[]) {
-  const dependencies = MODULE_DEPENDENCIES[moduleKey] ?? []
-  return dependencies
-    .map((dependencyKey) => modules.find((item) => item.module_key === dependencyKey)?.module_name ?? "")
-    .filter((name) => name.length > 0)
-    .map((name) => displayModuleName(name))
-}
-
-function getModuleProgress(
-  module: ModuleItem,
-  progressData: Record<string, { hasShared: boolean; files: OutputFile[] }> | undefined,
-): "not_started" | "in_progress" | "has_output" {
-  if (!module.started_at && !module.session_id) return "not_started"
-  if (module.first_output_at) return "has_output"
-  if (!module.session_id) return "not_started"
-  if (progressData?.[module.module_key]?.hasShared) return "has_output"
-  return "in_progress"
-}
-
-function getProgressLabel(progress: "not_started" | "in_progress" | "has_output"): string {
-  if (progress === "not_started") return "未开始"
-  if (progress === "has_output") return "有初步成果"
-  return "正在进行中"
-}
-
-function getProgressClassName(progress: "not_started" | "in_progress" | "has_output"): string {
-  if (progress === "not_started") {
-    return "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
-  }
-  if (progress === "has_output") {
-    return "bg-emerald-100 text-emerald-700"
-  }
-  return "bg-sky-100 text-sky-700"
-}
-
-function getProgressBarClassName(progress: "not_started" | "in_progress" | "has_output"): string {
-  if (progress === "not_started") return "bg-slate-200"
-  if (progress === "has_output") return "bg-emerald-500"
-  return "bg-sky-500"
 }
 
 function formatTimePoint(value: string | null | undefined): string {
@@ -237,16 +215,13 @@ function buildOutputTree(files: OutputFile[]): OutputTreeNode[] {
 
 function ModuleCard({
   module,
-  modules,
   onClick,
   progress,
 }: {
   module: ModuleItem
-  modules: ModuleItem[]
   onClick: (module: ModuleItem) => void
   progress: "not_started" | "in_progress" | "has_output"
 }) {
-  const dependencyNames = getDependencyNames(module.module_key, modules)
   return (
     <button
       type="button"
@@ -266,9 +241,6 @@ function ModuleCard({
       </div>
       <p className="mt-1 text-xs opacity-80">
         {module.session_id ?? "暂未分配会话"}
-      </p>
-      <p className="mt-1 text-xs opacity-80">
-        依赖：{dependencyNames.length > 0 ? dependencyNames.join("、") : "无"}
       </p>
     </button>
   )
@@ -321,9 +293,22 @@ function OutputTreeView({
 }
 
 export function SoftwareFactoryDetailPage() {
-  const [matched, params] = useRoute("/factory/:softwareId")
-  const softwareId = matched ? Number(params?.softwareId) : Number.NaN
+  const [matchedWithSession, paramsWithSession] = useRoute("/factory/:softwareId/topic/:topicKey/:sessionId")
+  const [matchedTopic, paramsTopic] = useRoute("/factory/:softwareId/topic/:topicKey")
+  const softwareId = matchedWithSession
+    ? Number(paramsWithSession?.softwareId)
+    : matchedTopic
+      ? Number(paramsTopic?.softwareId)
+      : Number.NaN
+  const routeTopicKey = matchedWithSession
+    ? (paramsWithSession?.topicKey ?? "")
+    : matchedTopic
+      ? (paramsTopic?.topicKey ?? "")
+      : ""
+  const routeSessionId = matchedWithSession ? (paramsWithSession?.sessionId ?? "") : ""
   const [activeCardKey, setActiveCardKey] = useState<string>("overview")
+  const [moduleBarCollapsed, setModuleBarCollapsed] = useState(false)
+  const [activeTopicKey, setActiveTopicKey] = useState<string>(routeTopicKey)
   const [previewOpen, setPreviewOpen] = useState(false)
   const [previewTitle, setPreviewTitle] = useState("")
   const [previewSessionId, setPreviewSessionId] = useState<string | null>(null)
@@ -333,12 +318,94 @@ export function SoftwareFactoryDetailPage() {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const registerCreatedSession = useSessionStore((state) => state.registerCreatedSession)
   const knownSessions = useSessionStore((state) => state.sessions)
+  const [, navigate] = useLocation()
 
   const softwareQuery = useQuery({
     queryKey: ["software-factory", "software", softwareId],
     queryFn: () => softwareFactoryApi.getSoftware(softwareId),
     enabled: Number.isFinite(softwareId),
   })
+
+  const topicGroups = useMemo<TopicGroup[]>(() => {
+    const rows = softwareQuery.data?.topic_modules ?? []
+    const seen = new Set<string>()
+    const groups: TopicGroup[] = []
+    for (const row of rows) {
+      if (seen.has(row.topic_key)) continue
+      seen.add(row.topic_key)
+      groups.push({ topic_key: row.topic_key, topic_title: row.topic_title })
+    }
+    return groups
+  }, [softwareQuery.data?.topic_modules])
+
+  useEffect(() => {
+    if (!routeTopicKey) return
+    setActiveTopicKey(routeTopicKey)
+  }, [routeTopicKey])
+
+  useEffect(() => {
+    if (!topicGroups.length) return
+    if (!activeTopicKey || !topicGroups.some((item) => item.topic_key === activeTopicKey)) {
+      setActiveTopicKey(topicGroups[0].topic_key)
+    }
+  }, [activeTopicKey, topicGroups])
+
+  const modules = useMemo<ModuleItem[]>(() => {
+    const fromTopic = softwareQuery.data?.topic_modules ?? []
+    const effectiveTopicKey = activeTopicKey || routeTopicKey
+    if (fromTopic.length > 0 && effectiveTopicKey) {
+      return fromTopic
+        .filter((item) => item.topic_key === effectiveTopicKey)
+        .map((item) => {
+          const parsed = parseModuleTimeline(item.timeline_json)
+          return {
+            module_key: item.module_key,
+            module_name: item.module_name,
+            enabled: item.enabled,
+            required: item.required,
+            order_index: item.order_index,
+            session_id: item.session_id,
+            started_at: parsed.startedAt,
+            first_output_at: parsed.firstOutputAt,
+            topic_key: item.topic_key,
+            topic_title: item.topic_title,
+            topic_description: item.topic_description,
+            timeline_json: item.timeline_json,
+          } as ModuleItem & { order_index: number }
+        })
+        .sort((a, b) => (a.order_index ?? 0) - (b.order_index ?? 0))
+    }
+    return softwareQuery.data?.modules ?? []
+  }, [activeTopicKey, routeTopicKey, softwareQuery.data?.modules, softwareQuery.data?.topic_modules])
+
+  useEffect(() => {
+    if (!routeTopicKey || !routeSessionId) return
+    const source = softwareQuery.data?.topic_modules ?? []
+    if (source.length === 0) return
+    const matched = source.find(
+      (item) => item.topic_key === routeTopicKey && item.session_id === routeSessionId,
+    )
+    if (!matched) return
+    if (activeTopicKey !== routeTopicKey) {
+      setActiveTopicKey(routeTopicKey)
+    }
+    if (activeCardKey !== matched.module_key) {
+      setActiveCardKey(matched.module_key)
+    }
+  }, [
+    activeCardKey,
+    activeTopicKey,
+    routeSessionId,
+    routeTopicKey,
+    softwareQuery.data?.topic_modules,
+  ])
+
+  useEffect(() => {
+    if (!routeSessionId || !modules.length) return
+    const matchedModule = modules.find((item) => item.session_id === routeSessionId)
+    if (!matchedModule) return
+    setActiveCardKey(matchedModule.module_key)
+  }, [modules, routeSessionId])
 
   const openModuleMutation = useMutation({
     mutationFn: async (module: ModuleItem) => {
@@ -349,12 +416,24 @@ export function SoftwareFactoryDetailPage() {
       }
       const intent = `${software.name} - ${displayModuleName(module.module_name)}`
       const created = await sessionsApi.createSessionWithRequest({ intent })
-      await softwareFactoryApi.bindModuleSession(software.id, module.module_key, created.session_id)
+      if (module.topic_key) {
+        await softwareFactoryApi.bindTopicModuleSession(
+          software.id,
+          module.topic_key,
+          module.module_key,
+          created.session_id,
+        )
+      } else {
+        await softwareFactoryApi.bindModuleSession(software.id, module.module_key, created.session_id)
+      }
       return created.session_id
     },
     onSuccess: (sessionId, module) => {
       void queryClient.invalidateQueries({ queryKey: ["software-factory", "software", softwareId] })
       setActiveCardKey(module.module_key)
+      if (activeTopicKey) {
+        navigate(`/factory/${softwareId}/topic/${activeTopicKey}/${sessionId}`)
+      }
       void queryClient.setQueryData(
         ["software-factory", "software", softwareId],
         (previous: Awaited<ReturnType<typeof softwareFactoryApi.getSoftware>> | undefined) => {
@@ -363,6 +442,11 @@ export function SoftwareFactoryDetailPage() {
             ...previous,
             modules: previous.modules.map((item) =>
               item.module_key === module.module_key
+                ? { ...item, session_id: sessionId }
+                : item,
+            ),
+            topic_modules: previous.topic_modules.map((item) =>
+              item.module_key === module.module_key && item.topic_key === module.topic_key
                 ? { ...item, session_id: sessionId }
                 : item,
             ),
@@ -376,36 +460,40 @@ export function SoftwareFactoryDetailPage() {
   })
 
   const requirementsModule = useMemo(
-    () => softwareQuery.data?.modules.find((item) => item.module_key === "requirements_discussion") ?? null,
-    [softwareQuery.data?.modules],
+    () => modules.find((item) => item.module_key === "requirements_discussion") ?? null,
+    [modules],
   )
 
   const selectedModule = useMemo(
-    () => softwareQuery.data?.modules.find((item) => item.module_key === activeCardKey) ?? null,
-    [activeCardKey, softwareQuery.data?.modules],
+    () => modules.find((item) => item.module_key === activeCardKey) ?? null,
+    [activeCardKey, modules],
   )
   const moduleProgressQuery = useQuery({
     queryKey: ["software-factory", "module-progress", softwareId, softwareQuery.data?.updated_at ?? ""],
     queryFn: async () => {
-      const modules = softwareQuery.data?.modules ?? []
+      const moduleList = modules
       const rows = await Promise.all(
-        modules.map(async (module) => {
+        moduleList.map(async (module) => {
           if (!module.session_id) {
-            return [module.module_key, { hasShared: false, files: [] as OutputFile[] }] as const
+            return [module.module_key, { hasShared: false, hasMessages: false, files: [] as OutputFile[] }] as const
           }
           const shareFolder = MODULE_SHARE_FOLDER_NAMES[module.module_key] ?? "未分类"
+          const topicName = module.topic_title ?? ""
+          const sharePath = topicName ? `.share/${shareFolder}/${topicName}` : `.share/${shareFolder}`
           try {
-            const entries = await sessionsApi.listDir(module.session_id, `.share/${shareFolder}`)
+            const entries = await sessionsApi.listDir(module.session_id, sharePath)
             const files = entries
               .filter((item) => !item.is_dir)
               .map((item) => ({ name: item.name, path: item.path }))
-            return [module.module_key, { hasShared: files.length > 0, files }] as const
+            const turns = await sessionsApi.getSessionTurns(module.session_id)
+            const hasMessages = turns.some((turn) => turn.role === "user" || turn.role === "assistant")
+            return [module.module_key, { hasShared: files.length > 0, hasMessages, files }] as const
           } catch {
-            return [module.module_key, { hasShared: false, files: [] as OutputFile[] }] as const
+            return [module.module_key, { hasShared: false, hasMessages: false, files: [] as OutputFile[] }] as const
           }
         }),
       )
-      return Object.fromEntries(rows) as Record<string, { hasShared: boolean; files: OutputFile[] }>
+      return Object.fromEntries(rows) as Record<string, { hasShared: boolean; hasMessages: boolean; files: OutputFile[] }>
     },
     enabled: Number.isFinite(softwareId) && Boolean(softwareQuery.data) && activeCardKey === "overview",
   })
@@ -449,6 +537,51 @@ export function SoftwareFactoryDetailPage() {
     }
   }, [activeSessionId, knownSessions, registerCreatedSession, selectedModule?.session_id, setActiveSession])
 
+  // 自动开启对话：进入带 sessionId 的页面时，如果没有消息则自动发送第一条
+  const autoStartTurnsQuery = useQuery({
+    queryKey: ["software-factory", "auto-start-turns", selectedModule?.session_id ?? ""],
+    queryFn: async () => {
+      if (!selectedModule?.session_id) return []
+      return sessionsApi.getSessionTurns(selectedModule.session_id)
+    },
+    enabled: Boolean(selectedModule?.session_id) && activeCardKey !== "overview",
+    staleTime: 30_000,
+  })
+
+  useEffect(() => {
+    if (!selectedModule?.session_id) return
+    if (activeCardKey === "overview") return
+    if (!autoStartTurnsQuery.data) return
+    if (autoStartTurnsQuery.data.length > 0) return
+    const solutionId = MODULE_SOLUTION_MAP[selectedModule.module_key]
+    if (!solutionId) return
+    const autoStartKey = `factory-detail:auto-started:${selectedModule.session_id}`
+    if (window.sessionStorage.getItem(autoStartKey) === "1") return
+    window.sessionStorage.setItem(autoStartKey, "1")
+
+    const topicTitle = selectedModule.topic_title ?? ""
+    const topicDesc = selectedModule.topic_description ?? ""
+    const projectName = softwareQuery.data?.name ?? ""
+    const projectDesc = softwareQuery.data?.description ?? ""
+    const moduleName = displayModuleName(selectedModule.module_name)
+    const parts = [`项目「${projectName}」`]
+    if (projectDesc) parts.push(`项目描述：${projectDesc}`)
+    if (topicTitle) parts.push(`当前模块：${topicTitle}`)
+    if (topicDesc) parts.push(`模块说明：${topicDesc}`)
+    parts.push(`请开始${moduleName}工作。`)
+    getSocket().send(selectedModule.session_id, parts.join("\n"))
+  }, [
+    activeCardKey,
+    autoStartTurnsQuery.data,
+    selectedModule?.module_key,
+    selectedModule?.module_name,
+    selectedModule?.session_id,
+    selectedModule?.topic_description,
+    selectedModule?.topic_title,
+    softwareQuery.data?.description,
+    softwareQuery.data?.name,
+  ])
+
   const handleOpenModule = (module: ModuleItem) => {
     if (openModuleMutation.isPending) return
     const isRequirements = module.module_key === "requirements_discussion"
@@ -458,6 +591,9 @@ export function SoftwareFactoryDetailPage() {
     }
     if (module.session_id) {
       setActiveCardKey(module.module_key)
+      if (activeTopicKey) {
+        navigate(`/factory/${softwareId}/topic/${activeTopicKey}/${module.session_id}`)
+      }
       return
     }
     openModuleMutation.mutate(module)
@@ -485,40 +621,122 @@ export function SoftwareFactoryDetailPage() {
             <Link href="/factory" className="shrink-0 text-sm text-[hsl(var(--muted-foreground))] hover:underline">
               返回项目列表
             </Link>
+            <Link
+              href={`/factory/${softwareId}`}
+              className="shrink-0 text-sm text-[hsl(var(--muted-foreground))] hover:underline"
+            >
+              进入看板
+            </Link>
             <span className="text-sm text-[hsl(var(--muted-foreground))]">/</span>
             <h1 className="truncate text-base font-semibold">{softwareQuery.data.name}</h1>
+            {topicGroups.length > 0 ? (
+              <select
+                value={activeTopicKey}
+                onChange={(event) => {
+                  const topicKey = event.target.value
+                  setActiveCardKey("overview")
+                  navigate(`/factory/${softwareId}/topic/${topicKey}`)
+                }}
+                className="ml-auto max-w-56 rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1 text-xs"
+              >
+                {topicGroups.map((topic) => (
+                  <option key={topic.topic_key} value={topic.topic_key}>
+                    {topic.topic_title}
+                  </option>
+                ))}
+              </select>
+            ) : null}
             {softwareQuery.data.description ? (
               <p className="truncate text-sm text-[hsl(var(--muted-foreground))]">{softwareQuery.data.description}</p>
             ) : null}
           </div>
 
-          <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3 xl:grid-cols-6">
-            <button
-              type="button"
-              className={[
-                "rounded-lg border px-4 py-3 text-left text-sm shadow-sm",
-                activeCardKey === "overview"
-                  ? "border-[hsl(var(--ring))] bg-[hsl(var(--muted))]"
-                  : "border-[hsl(var(--border))] bg-[hsl(var(--card))]",
-              ].join(" ")}
-              onClick={() => setActiveCardKey("overview")}
-            >
-              <p className="font-medium">总览</p>
-              <p className="mt-1 text-xs opacity-80">项目模块总览</p>
-            </button>
-            {softwareQuery.data.modules.map((module) => (
-              <div
-                key={module.module_key}
-                className={activeCardKey === module.module_key ? "rounded-lg ring-2 ring-[hsl(var(--ring))]" : ""}
-              >
-                <ModuleCard
-                  module={module}
-                  modules={softwareQuery.data.modules}
-                  onClick={handleOpenModule}
-                  progress={getModuleProgress(module, moduleProgressQuery.data)}
-                />
+          <div className="mt-3 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-2">
+            {moduleBarCollapsed ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  className={[
+                    "w-20 rounded-md border px-2 py-1 text-center text-xs",
+                    activeCardKey === "overview"
+                      ? "border-[hsl(var(--ring))] bg-[hsl(var(--muted))]"
+                      : "border-[hsl(var(--border))]",
+                  ].join(" ")}
+                  onClick={() => {
+                    setActiveCardKey("overview")
+                    if (activeTopicKey) navigate(`/factory/${softwareId}/topic/${activeTopicKey}`)
+                  }}
+                >
+                  总览
+                </button>
+                {modules.filter((module) => module.session_id).map((module) => (
+                  <button
+                    key={`mini-${module.module_key}`}
+                    type="button"
+                    className={[
+                      "w-20 rounded-md border px-2 py-1 text-center text-xs",
+                      activeCardKey === module.module_key
+                        ? "border-[hsl(var(--ring))] bg-[hsl(var(--muted))]"
+                        : "border-[hsl(var(--border))]",
+                    ].join(" ")}
+                    onClick={() => handleOpenModule(module)}
+                  >
+                    {displayModuleName(module.module_name)}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className="ml-auto inline-flex h-7 w-7 items-center justify-center rounded border text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
+                  onClick={() => setModuleBarCollapsed(false)}
+                  title="展开模块"
+                >
+                  <ChevronsUpDown size={14} />
+                </button>
               </div>
-            ))}
+            ) : (
+              <div className="relative">
+                <button
+                  type="button"
+                  className="absolute right-0 top-0 z-10 inline-flex h-7 w-7 items-center justify-center rounded border text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
+                  onClick={() => setModuleBarCollapsed(true)}
+                  title="收起模块"
+                >
+                  <ChevronsDownUp size={14} />
+                </button>
+                <div className="grid grid-cols-1 gap-3 pr-10 md:grid-cols-3 xl:grid-cols-6">
+                  <button
+                    type="button"
+                    className={[
+                      "rounded-lg border px-4 py-3 text-left text-sm shadow-sm",
+                      activeCardKey === "overview"
+                        ? "border-[hsl(var(--ring))] bg-[hsl(var(--muted))]"
+                        : "border-[hsl(var(--border))] bg-[hsl(var(--card))]",
+                    ].join(" ")}
+                    onClick={() => {
+                      setActiveCardKey("overview")
+                      if (activeTopicKey) {
+                        navigate(`/factory/${softwareId}/topic/${activeTopicKey}`)
+                      }
+                    }}
+                  >
+                    <p className="font-medium">总览</p>
+                    <p className="mt-1 text-xs opacity-80">项目模块总览</p>
+                  </button>
+                  {modules.filter((module) => module.session_id).map((module) => (
+                    <div
+                      key={module.module_key}
+                      className={activeCardKey === module.module_key ? "rounded-lg ring-2 ring-[hsl(var(--ring))]" : ""}
+                    >
+                      <ModuleCard
+                        module={module}
+                        onClick={handleOpenModule}
+                        progress={getModuleProgress(module, moduleProgressQuery.data)}
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="mt-3 w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
@@ -526,7 +744,7 @@ export function SoftwareFactoryDetailPage() {
               <div className="p-4 text-sm">
                 <p className="font-medium">项目总览</p>
                 <p className="mt-2 text-[hsl(var(--muted-foreground))]">
-                  当前项目包含 {softwareQuery.data.modules.length} 个模块，可点击上方卡片进入对应模块会话。
+                  当前项目包含 {modules.length} 个模块，可点击上方卡片进入对应模块会话。
                 </p>
                 <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
                   创建时间：{softwareQuery.data.created_at}
@@ -536,7 +754,7 @@ export function SoftwareFactoryDetailPage() {
                   <div className="mt-3 overflow-x-auto">
                     {(() => {
                       const nowMs = Date.now()
-                      const startedAtValues = softwareQuery.data.modules.map((module) => {
+                      const startedAtValues = modules.map((module) => {
                         const isRequirements = module.module_key === "requirements_discussion"
                         return module.started_at ?? (isRequirements ? softwareQuery.data.created_at : null)
                       })
@@ -557,7 +775,7 @@ export function SoftwareFactoryDetailPage() {
                             </div>
                           </div>
                           <div className="mt-2 space-y-2">
-                            {softwareQuery.data.modules.map((module) => {
+                            {modules.map((module) => {
                               const progress = getModuleProgress(module, moduleProgressQuery.data)
                               const isRequirements = module.module_key === "requirements_discussion"
                               const moduleStartMs = toMs(
@@ -632,7 +850,7 @@ export function SoftwareFactoryDetailPage() {
                   </div>
                 </div>
                 <div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
-                  {softwareQuery.data.modules.map((module) => (
+                  {modules.map((module) => (
                     <div key={`overview-${module.module_key}`} className="rounded-md border border-[hsl(var(--border))] px-3 py-2">
                       {(() => {
                         const progress = getModuleProgress(module, moduleProgressQuery.data)
@@ -659,7 +877,7 @@ export function SoftwareFactoryDetailPage() {
                 <div className="mt-4 rounded-md border border-[hsl(var(--border))] px-3 py-3">
                   <p className="text-sm font-medium">模块产物</p>
                   <div className="mt-2 grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
-                    {softwareQuery.data.modules.map((module) => (
+                    {modules.map((module) => (
                       <div
                         key={`overview-output-${module.module_key}`}
                         className="rounded-md border border-[hsl(var(--border))] px-3 py-2"
@@ -692,7 +910,7 @@ export function SoftwareFactoryDetailPage() {
               </div>
             ) : (
               (() => {
-                const module = softwareQuery.data.modules.find((item) => item.module_key === activeCardKey)
+                const module = modules.find((item) => item.module_key === activeCardKey)
                 if (!module || !module.session_id) {
                   return (
                     <div className="p-6 text-sm text-[hsl(var(--muted-foreground))]">
@@ -708,13 +926,18 @@ export function SoftwareFactoryDetailPage() {
                           throw new Error("当前模块会话不存在")
                         }
                         const shareFolder = MODULE_SHARE_FOLDER_NAMES[module.module_key] ?? "未分类"
-                        await sessionsApi.shareFile(module.session_id, path, name, shareFolder)
+                        const topicName = module.topic_title ?? ""
+                        const targetFolder = topicName ? `${shareFolder}/${topicName}` : shareFolder
+                        await sessionsApi.shareFile(module.session_id, path, name, targetFolder)
                         await queryClient.invalidateQueries({
                           queryKey: ["file-tree", module.session_id, ".share"],
                         })
                         await queryClient.invalidateQueries({
                           queryKey: ["file-tree", module.session_id],
                         })
+                      }}
+                      onSyncShare={async () => {
+                        await softwareFactoryApi.syncShare(softwareId)
                       }}
                     />
                   </div>
