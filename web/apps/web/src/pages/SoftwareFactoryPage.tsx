@@ -77,16 +77,24 @@ export function SoftwareFactoryPage() {
             {(softwareQuery.data ?? []).map((software) => (
               <div
                 key={software.id}
-                className="group cursor-pointer rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 transition-shadow hover:shadow-md"
+                className="group relative cursor-pointer overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 transition-shadow hover:shadow-md"
                 onClick={() => {
                   window.open(`/factory/${software.id}`, "_blank", "noopener,noreferrer")
                 }}
               >
+                <div
+                  className="pointer-events-none absolute inset-0 opacity-60"
+                  style={{
+                    backgroundImage:
+                      "radial-gradient(circle at 90% 10%, rgba(56, 189, 248, 0.16), transparent 44%), radial-gradient(circle at 10% 90%, rgba(167, 139, 250, 0.18), transparent 42%), linear-gradient(135deg, rgba(2, 6, 23, 0.02), rgba(2, 6, 23, 0.06))",
+                  }}
+                />
+                <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,rgba(255,255,255,0.5),rgba(255,255,255,0.72))]" />
                 <div className="mb-2 flex items-start justify-between gap-2">
-                  <p className="min-w-0 flex-1 text-sm font-semibold">{software.name}</p>
+                  <p className="relative z-10 min-w-0 flex-1 text-sm font-semibold">{software.name}</p>
                   <button
                     type="button"
-                    className="shrink-0 rounded p-1 text-[hsl(var(--muted-foreground))] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+                    className="relative z-10 shrink-0 rounded p-1 text-[hsl(var(--muted-foreground))] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
                     onClick={(event) => {
                       event.stopPropagation()
                       setPendingDeleteId(software.id)
@@ -97,7 +105,7 @@ export function SoftwareFactoryPage() {
                   </button>
                 </div>
                 {software.description ? (
-                  <p className="mt-1 line-clamp-2 text-sm text-[hsl(var(--muted-foreground))]">{software.description}</p>
+                  <p className="relative z-10 mt-1 line-clamp-2 text-sm text-[hsl(var(--muted-foreground))]">{software.description}</p>
                 ) : null}
               </div>
             ))}
