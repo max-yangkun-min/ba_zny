@@ -29,6 +29,7 @@ type TopicItem = {
 type AssigneeOption = {
   name: string
   type: "user" | "agent"
+  colors?: [string, string]
 }
 
 const TASK_COLUMNS: Array<{ type: TaskType; title: string }> = [
@@ -36,7 +37,7 @@ const TASK_COLUMNS: Array<{ type: TaskType; title: string }> = [
   { type: "ui", title: "UI设计" },
   { type: "tech", title: "技术设计" },
   { type: "split", title: "分工" },
-  { type: "coding", title: "Coding" },
+  { type: "coding", title: "代码开发" },
 ]
 
 const MODULE_SHARE_FOLDER_NAMES: Record<string, string> = {
@@ -71,20 +72,43 @@ function normalizeTopics(raw: unknown): TopicItem[] {
   return result
 }
 
+const ASSIGNEE_COLOR_MAP: Record<string, [string, string]> = {
+  刘扬: ["#7A5A3D", "#A88A68"],
+  赵学智: ["#F76B1C", "#FAD961"],
+  王攀峰: ["#7F56D9", "#5B3FF5"],
+  颜丙政: ["#EE4266", "#FFD3A5"],
+  汪从武: ["#E63946", "#F39AC6"],
+  周启新: ["#8B5CF6", "#4F46E5"],
+  牛泽瀚: ["#7C5CFC", "#F9A8D4"],
+  郑宇: ["#D946EF", "#F59ECA"],
+  张通: ["#3B82F6", "#22C55E"],
+  "朱里 🧳": ["#FB923C", "#F97316"],
+  马鑫: ["#3B82F6", "#2563EB"],
+  数字员工001: ["#0EA5E9", "#3B82F6"],
+  HermesAgent1: ["#6366F1", "#8B5CF6"],
+  "dev-robot-1": ["#14B8A6", "#0D9488"],
+}
+
 function getAssigneeInitial(name: string) {
-  return name.slice(0, 1).toUpperCase()
+  const compact = name.replace(/\s+/g, "")
+  if (!compact) return "?"
+  if (/[\u4e00-\u9fa5]/u.test(compact)) return compact.slice(0, 1)
+  return compact.slice(0, 1).toUpperCase()
+}
+
+function getAssigneeColors(option: AssigneeOption): [string, string] {
+  if (option.colors) return option.colors
+  const fromMap = ASSIGNEE_COLOR_MAP[option.name]
+  if (fromMap) return fromMap
+  return option.type === "user" ? ["#60A5FA", "#22D3EE"] : ["#6366F1", "#A78BFA"]
 }
 
 function AssigneeAvatar({ option }: { option: AssigneeOption }) {
-  const isUser = option.type === "user"
+  const [start, end] = getAssigneeColors(option)
   return (
     <span
-      className={[
-        "inline-flex h-6 w-6 items-center justify-center rounded-full text-[10px] font-medium",
-        isUser
-          ? "bg-sky-100 text-sky-700"
-          : "bg-amber-100 text-amber-700",
-      ].join(" ")}
+      className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[10px] font-medium text-white shadow-sm"
+      style={{ background: `linear-gradient(135deg, ${start} 0%, ${end} 100%)`, color: "#fff" }}
       title={option.name}
     >
       {getAssigneeInitial(option.name)}
@@ -110,18 +134,26 @@ export function SoftwareFactoryBoardPage() {
 
   const [pendingTaskType, setPendingTaskType] = useState<TaskType | null>(null)
   const [selectedTopicId, setSelectedTopicId] = useState<string>("")
-  const [selectedAssignee, setSelectedAssignee] = useState<string>("需求智能体")
+  const [selectedAssignee, setSelectedAssignee] = useState<string>("刘扬")
   const [assigneeMenuOpen, setAssigneeMenuOpen] = useState(false)
   const [chatCollapsed, setChatCollapsed] = useState(true)
   const [aiPanelWidth, setAiPanelWidth] = useState(380)
   const boardRef = useRef<HTMLDivElement | null>(null)
   const assigneeOptions: AssigneeOption[] = [
-    { name: "张明", type: "user" as const },
-    { name: "李婷", type: "user" as const },
-    { name: "王磊", type: "user" as const },
-    { name: "sf_requirements", type: "agent" as const },
-    { name: "sf_design", type: "agent" as const },
-    { name: "sf_coding", type: "agent" as const },
+    { name: "刘扬", type: "user" as const },
+    { name: "赵学智", type: "user" as const },
+    { name: "王攀峰", type: "user" as const },
+    { name: "颜丙政", type: "user" as const },
+    { name: "汪从武", type: "user" as const },
+    { name: "周启新", type: "user" as const },
+    { name: "牛泽瀚", type: "user" as const },
+    { name: "郑宇", type: "user" as const },
+    { name: "张通", type: "user" as const },
+    { name: "朱里 🧳", type: "user" as const },
+    { name: "马鑫", type: "user" as const },
+    { name: "数字员工001", type: "agent" as const },
+    { name: "HermesAgent1", type: "agent" as const },
+    { name: "dev-robot-1", type: "agent" as const },
   ]
   const selectedAssigneeOption =
     assigneeOptions.find((item) => item.name === selectedAssignee) ?? assigneeOptions[0]
@@ -312,7 +344,11 @@ export function SoftwareFactoryBoardPage() {
 
   const openPendingDialog = (taskType: TaskType) => {
     setPendingTaskType(taskType)
-    setSelectedTopicId(topics[0]?.id ?? "")
+    const assignedTopicIds = new Set(
+      (cardsByType[taskType] ?? []).map((c) => c.topicId),
+    )
+    const firstAvailable = topics.find((t) => !assignedTopicIds.has(t.id))
+    setSelectedTopicId(firstAvailable?.id ?? "")
     setSelectedAssignee(assigneeOptions[0]?.name ?? "")
   }
 
@@ -589,21 +625,34 @@ export function SoftwareFactoryBoardPage() {
               任务列：{TASK_COLUMNS.find((item) => item.type === pendingTaskType)?.title}
             </p>
             <div className="mt-3 space-y-2">
-              {topics.length > 0 ? (
-                topics.map((topic) => (
-                  <label key={topic.id} className="flex items-center gap-2 rounded border px-2 py-2 text-xs">
-                    <input
-                      type="radio"
-                      name="topic"
-                      checked={selectedTopicId === topic.id}
-                      onChange={() => setSelectedTopicId(topic.id)}
-                    />
-                    <span>{topic.title}</span>
-                  </label>
-                ))
-              ) : (
-                <p className="text-xs text-[hsl(var(--muted-foreground))]">暂无 issue/topic，请先在左侧生成或手动新增。</p>
-              )}
+              {(() => {
+                const assignedTopicIds = new Set(
+                  (cardsByType[pendingTaskType] ?? []).map((c) => c.topicId),
+                )
+                return topics.length > 0 ? (
+                  topics.map((topic) => {
+                    const assigned = assignedTopicIds.has(topic.id)
+                    return (
+                      <label
+                        key={topic.id}
+                        className={`flex items-center gap-2 rounded border px-2 py-2 text-xs ${assigned ? "pointer-events-none opacity-40" : ""}`}
+                      >
+                        <input
+                          type="radio"
+                          name="topic"
+                          disabled={assigned}
+                          checked={selectedTopicId === topic.id}
+                          onChange={() => setSelectedTopicId(topic.id)}
+                        />
+                        <span>{topic.title}</span>
+                        {assigned ? <span className="ml-auto text-[10px] text-[hsl(var(--muted-foreground))]">已分配</span> : null}
+                      </label>
+                    )
+                  })
+                ) : (
+                  <p className="text-xs text-[hsl(var(--muted-foreground))]">暂无 issue/topic，请先在左侧生成或手动新增。</p>
+                )
+              })()}
             </div>
             <div className="mt-3 space-y-2 rounded border px-2 py-2">
               <p className="text-xs font-medium">分配给</p>

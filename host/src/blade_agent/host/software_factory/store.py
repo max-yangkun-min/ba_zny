@@ -24,7 +24,7 @@ MODULE_BLUEPRINTS: tuple[ModuleBlueprint, ...] = (
     ModuleBlueprint(key="ui_design", name="UI设计模块", required=False, order_index=2),
     ModuleBlueprint(key="technical_design", name="技术设计模块", required=False, order_index=3),
     ModuleBlueprint(key="work_split", name="分工模块", required=False, order_index=4),
-    ModuleBlueprint(key="coding", name="Coding模块", required=True, order_index=5),
+    ModuleBlueprint(key="coding", name="代码开发模块", required=True, order_index=5),
 )
 
 
