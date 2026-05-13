@@ -107,6 +107,42 @@ export async function bindTopicModuleSession(
   })
 }
 
+export async function submitModuleForReview(
+  softwareId: number,
+  topicKey: string,
+  moduleKey: string,
+  subKey = "default",
+): Promise<SoftwareFactoryTopicModule> {
+  return apiFetch(
+    `/api/software-factory/software/${softwareId}/topics/${topicKey}/modules/${moduleKey}/submit-review`,
+    { method: "POST", body: JSON.stringify({ sub_key: subKey }) },
+  )
+}
+
+export async function completeModule(
+  softwareId: number,
+  topicKey: string,
+  moduleKey: string,
+  subKey = "default",
+): Promise<SoftwareFactoryTopicModule> {
+  return apiFetch(
+    `/api/software-factory/software/${softwareId}/topics/${topicKey}/modules/${moduleKey}/complete`,
+    { method: "POST", body: JSON.stringify({ sub_key: subKey }) },
+  )
+}
+
+export async function reopenModule(
+  softwareId: number,
+  topicKey: string,
+  moduleKey: string,
+  subKey = "default",
+): Promise<SoftwareFactoryTopicModule> {
+  return apiFetch(
+    `/api/software-factory/software/${softwareId}/topics/${topicKey}/modules/${moduleKey}/reopen`,
+    { method: "POST", body: JSON.stringify({ sub_key: subKey }) },
+  )
+}
+
 export async function listSharedFiles(softwareId: number): Promise<SoftwareFactorySharedFile[]> {
   return apiFetch(`/api/software-factory/software/${softwareId}/shared-files`)
 }

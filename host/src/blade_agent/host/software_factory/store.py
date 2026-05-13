@@ -27,6 +27,42 @@ MODULE_BLUEPRINTS: tuple[ModuleBlueprint, ...] = (
     ModuleBlueprint(key="coding", name="代码开发模块", required=True, order_index=5),
 )
 
+_VALID_TRANSITIONS: dict[str, set[str]] = {
+    "unassigned": {"in_progress"},
+    "not_started": {"in_progress", "first_output"},
+    "in_progress": {"first_output", "in_review", "completed"},
+    "first_output": {"artifact_submitted", "in_review", "completed"},
+    "artifact_submitted": {"artifact_submitted", "in_review", "completed"},
+    "in_review": {"completed", "in_progress"},
+    "completed": {"in_progress"},
+}
+
+_OUTPUT_STATUSES = {"first_output", "artifact_submitted", "has_output"}
+
+
+def get_current_module_status(timeline_json: str, session_id: str | None) -> str:
+    if not session_id:
+        return "unassigned"
+    if not timeline_json or timeline_json == "[]":
+        return "not_started"
+    try:
+        events = json.loads(timeline_json)
+        if not isinstance(events, list) or len(events) == 0:
+            return "not_started"
+        return str(events[-1].get("status", "not_started"))
+    except Exception:
+        return "not_started"
+
+
+def get_current_round(timeline_json: str) -> int:
+    try:
+        events = json.loads(timeline_json)
+        if isinstance(events, list) and events:
+            return int(events[-1].get("round", 1))
+    except Exception:
+        pass
+    return 1
+
 
 @dataclass(frozen=True, slots=True)
 class SoftwareFactoryTopicModule:
@@ -455,7 +491,8 @@ class SoftwareFactoryStore:
                 return int(row[0])
         return None
 
-    def mark_first_output_by_session(self, session_id: str) -> None:
+    def mark_output_by_session(self, session_id: str) -> None:
+        """产物提交：首次写 first_output，后续写 artifact_submitted。"""
         now = datetime.now(timezone.utc).isoformat()
         with self._lock:
             with self._connection() as conn:
@@ -475,14 +512,13 @@ class SoftwareFactoryStore:
                             events = []
                     except Exception:
                         events = []
-                    has_output = any(
-                        isinstance(item, dict)
-                        and str(item.get("status", "")) in {"artifact_submitted", "has_output"}
-                        for item in events
+                    has_any_output = any(
+                        isinstance(e, dict) and str(e.get("status", "")) in _OUTPUT_STATUSES
+                        for e in events
                     )
-                    if has_output:
-                        continue
-                    events.append({"status": "has_output", "at": now, "round": 1})
+                    current_round = get_current_round(timeline_json)
+                    new_status = "artifact_submitted" if has_any_output else "first_output"
+                    events.append({"status": new_status, "at": now, "round": current_round})
                     conn.execute(
                         """
                         UPDATE software_factory_topic_module
@@ -492,13 +528,128 @@ class SoftwareFactoryStore:
                         (
                             json.dumps(events, ensure_ascii=False),
                             now,
-                            int(row[0]),
-                            str(row[1]),
-                            str(row[2]),
-                            str(row[3]),
+                            int(row[0]), str(row[1]), str(row[2]), str(row[3]),
                         ),
                     )
                 conn.commit()
+
+    # 向后兼容别名
+    mark_first_output_by_session = mark_output_by_session
+
+    def mark_in_progress_by_session(self, session_id: str) -> None:
+        """将 not_started 状态的模块标记为 in_progress。"""
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            with self._connection() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT software_id, topic_key, module_key, sub_key, session_id, timeline_json
+                    FROM software_factory_topic_module
+                    WHERE session_id = ?
+                    """,
+                    (session_id,),
+                ).fetchall()
+                for row in rows:
+                    timeline_json = str(row[5]) if row[5] else "[]"
+                    current = get_current_module_status(timeline_json, str(row[4]))
+                    if current != "not_started":
+                        continue
+                    try:
+                        events = json.loads(timeline_json)
+                        if not isinstance(events, list):
+                            events = []
+                    except Exception:
+                        events = []
+                    events.append({"status": "in_progress", "at": now, "round": 1})
+                    conn.execute(
+                        """
+                        UPDATE software_factory_topic_module
+                        SET timeline_json = ?, updated_at = ?
+                        WHERE software_id = ? AND topic_key = ? AND module_key = ? AND sub_key = ?
+                        """,
+                        (json.dumps(events, ensure_ascii=False), now,
+                         int(row[0]), str(row[1]), str(row[2]), str(row[3])),
+                    )
+                conn.commit()
+
+    def update_topic_module_status(
+        self,
+        software_id: int,
+        *,
+        user_id: str,
+        topic_key: str,
+        module_key: str,
+        sub_key: str = "default",
+        new_status: str,
+    ) -> SoftwareFactoryTopicModule | None:
+        """带状态机校验的状态转换。"""
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            with self._connection() as conn:
+                owner = conn.execute(
+                    "SELECT 1 FROM software_factory_software WHERE id = ? AND user_id = ?",
+                    (software_id, user_id),
+                ).fetchone()
+                if owner is None:
+                    return None
+                row = conn.execute(
+                    """
+                    SELECT session_id, timeline_json
+                    FROM software_factory_topic_module
+                    WHERE software_id = ? AND topic_key = ? AND module_key = ? AND sub_key = ?
+                    """,
+                    (software_id, topic_key, module_key, sub_key),
+                ).fetchone()
+                if row is None:
+                    return None
+                session_id = str(row[0]) if row[0] else None
+                timeline_json = str(row[1]) if row[1] else "[]"
+                current = get_current_module_status(timeline_json, session_id)
+                if new_status not in _VALID_TRANSITIONS.get(current, set()):
+                    raise ValueError(f"invalid_transition:{current}->{new_status}")
+                try:
+                    events = json.loads(timeline_json)
+                    if not isinstance(events, list):
+                        events = []
+                except Exception:
+                    events = []
+                current_round = get_current_round(timeline_json)
+                next_round = current_round
+                if new_status == "in_progress" and current in ("in_review", "completed"):
+                    next_round = current_round + 1
+                events.append({"status": new_status, "at": now, "round": next_round})
+                conn.execute(
+                    """
+                    UPDATE software_factory_topic_module
+                    SET timeline_json = ?, updated_at = ?
+                    WHERE software_id = ? AND topic_key = ? AND module_key = ? AND sub_key = ?
+                    """,
+                    (json.dumps(events, ensure_ascii=False), now,
+                     software_id, topic_key, module_key, sub_key),
+                )
+                conn.execute(
+                    "UPDATE software_factory_software SET updated_at = ? WHERE id = ?",
+                    (now, software_id),
+                )
+                updated = conn.execute(
+                    """
+                    SELECT m.software_id, m.topic_key, t.title, t.description,
+                           m.module_key, m.module_name,
+                           m.required, m.enabled, m.order_index, m.session_id,
+                           m.sub_key, m.label, m.opt,
+                           m.assignee_name, m.assignee_type,
+                           m.timeline_json, m.created_at, m.updated_at
+                    FROM software_factory_topic_module m
+                    JOIN software_factory_topic t
+                      ON t.software_id = m.software_id AND t.topic_key = m.topic_key
+                    WHERE m.software_id = ? AND m.topic_key = ? AND m.module_key = ? AND m.sub_key = ?
+                    """,
+                    (software_id, topic_key, module_key, sub_key),
+                ).fetchone()
+                conn.commit()
+        if updated is None:
+            return None
+        return self._topic_module_row_to_record(updated)
 
     def list_shared_files_for_user(
         self,
@@ -740,7 +891,7 @@ class SoftwareFactoryStore:
         assignee_type: str | None = None,
     ) -> SoftwareFactorySoftware | None:
         now = datetime.now(timezone.utc).isoformat()
-        timeline_events = [{"status": "in_progress", "at": now, "round": 1}]
+        timeline_events = [{"status": "not_started", "at": now, "round": 1}]
         timeline_str = json.dumps(timeline_events, ensure_ascii=False)
         with self._lock:
             with self._connection() as conn:

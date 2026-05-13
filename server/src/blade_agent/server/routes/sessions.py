@@ -1216,10 +1216,12 @@ def share_file(
     link_name = body.link_name.strip() or source.name
     if link_name:
         link_name = _validate_new_name(link_name)
-    target_link = _deduplicate_filename(target_dir, link_name)
+    target_link = target_dir / link_name
 
     try:
         if source.is_dir():
+            if target_link.exists():
+                shutil.rmtree(target_link)
             _share_copy_tree(source, target_link)
         else:
             shutil.copy2(source, target_link, follow_symlinks=False)
@@ -1236,6 +1238,8 @@ def share_file(
         rel = target_link.relative_to(share_dir)
         factory_target = factory_share / rel
         if source.is_dir():
+            if factory_target.exists():
+                shutil.rmtree(factory_target)
             _share_copy_tree(target_link, factory_target)
         else:
             factory_target.parent.mkdir(parents=True, exist_ok=True)

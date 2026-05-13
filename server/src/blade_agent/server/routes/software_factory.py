@@ -58,6 +58,10 @@ class BindSoftwareFactoryTopicModuleSessionRequest(BaseModel):
     assignee_type: str | None = Field(default=None, max_length=32)
 
 
+class UpdateModuleStatusRequest(BaseModel):
+    sub_key: str = Field(default="default", max_length=64)
+
+
 class SoftwareFactorySharedFileResponse(BaseModel):
     id: int
     software_id: int
@@ -358,6 +362,86 @@ def bind_software_factory_topic_module_session(
             raise HTTPException(409, "Session .share path conflicts with existing file") from exc
         raise HTTPException(500, "Failed to prepare session shared workspace") from exc
     return _to_response(record)
+
+
+def _to_topic_module_response(record) -> SoftwareFactoryTopicModuleResponse:
+    return SoftwareFactoryTopicModuleResponse(
+        software_id=record.software_id,
+        topic_key=record.topic_key,
+        topic_title=record.topic_title,
+        topic_description=record.topic_description,
+        module_key=record.module_key,
+        module_name=record.module_name,
+        required=record.required,
+        enabled=record.enabled,
+        order_index=record.order_index,
+        session_id=record.session_id,
+        sub_key=record.sub_key,
+        label=record.label,
+        opt=record.opt,
+        assignee_name=record.assignee_name,
+        assignee_type=record.assignee_type,
+        timeline_json=record.timeline_json,
+        created_at=record.created_at,
+        updated_at=record.updated_at,
+    )
+
+
+def _handle_status_update(
+    software_id: int, topic_key: str, module_key: str,
+    body: UpdateModuleStatusRequest, user_id: str, new_status: str,
+) -> SoftwareFactoryTopicModuleResponse:
+    store = get_software_factory_store()
+    try:
+        result = store.update_topic_module_status(
+            software_id, user_id=user_id,
+            topic_key=topic_key, module_key=module_key,
+            sub_key=body.sub_key, new_status=new_status,
+        )
+    except ValueError as exc:
+        msg = str(exc)
+        if msg.startswith("invalid_transition:"):
+            raise HTTPException(409, f"Invalid status transition: {msg}") from exc
+        raise HTTPException(400, str(exc)) from exc
+    if result is None:
+        raise HTTPException(404, "Module not found")
+    return _to_topic_module_response(result)
+
+
+@router.post(
+    "/software/{software_id}/topics/{topic_key}/modules/{module_key}/submit-review",
+    response_model=SoftwareFactoryTopicModuleResponse,
+)
+def submit_module_for_review(
+    software_id: int, topic_key: str, module_key: str,
+    body: UpdateModuleStatusRequest,
+    user_id: str = Depends(get_current_user_id),
+):
+    return _handle_status_update(software_id, topic_key, module_key, body, user_id, "in_review")
+
+
+@router.post(
+    "/software/{software_id}/topics/{topic_key}/modules/{module_key}/complete",
+    response_model=SoftwareFactoryTopicModuleResponse,
+)
+def complete_module(
+    software_id: int, topic_key: str, module_key: str,
+    body: UpdateModuleStatusRequest,
+    user_id: str = Depends(get_current_user_id),
+):
+    return _handle_status_update(software_id, topic_key, module_key, body, user_id, "completed")
+
+
+@router.post(
+    "/software/{software_id}/topics/{topic_key}/modules/{module_key}/reopen",
+    response_model=SoftwareFactoryTopicModuleResponse,
+)
+def reopen_module(
+    software_id: int, topic_key: str, module_key: str,
+    body: UpdateModuleStatusRequest,
+    user_id: str = Depends(get_current_user_id),
+):
+    return _handle_status_update(software_id, topic_key, module_key, body, user_id, "in_progress")
 
 
 @router.get("/software/{software_id}/shared-files", response_model=list[SoftwareFactorySharedFileResponse])
