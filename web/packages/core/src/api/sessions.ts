@@ -391,6 +391,7 @@ export interface FileEntry {
   name: string
   path: string
   is_dir: boolean
+  created_at: number
 }
 
 export async function listDir(sessionId: string, dirPath: string): Promise<FileEntry[]> {

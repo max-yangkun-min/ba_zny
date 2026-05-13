@@ -4,6 +4,7 @@ import { FolderTree, FolderUp, Loader2, Upload } from "lucide-react"
 import { type ChangeEvent, useRef, useState } from "react"
 import { cn } from "@/lib/utils"
 import { FileTree } from "./FileTree"
+import { PhaseProgressPanel } from "./PhaseProgressPanel"
 
 interface WorkspaceFilesPanelProps {
   sessionId: string | null
@@ -99,6 +100,7 @@ export function WorkspaceFilesPanel({
 
   return (
     <div className={cn("flex flex-col", className)}>
+      <PhaseProgressPanel sessionId={sessionId} className="mb-3" />
       <div className="mb-2 flex shrink-0 items-center justify-between gap-2 text-[10px] font-medium tracking-[0.18em] text-[hsl(var(--muted-foreground))] uppercase">
         <div className="flex items-center gap-2">
           <FolderTree size={12} />

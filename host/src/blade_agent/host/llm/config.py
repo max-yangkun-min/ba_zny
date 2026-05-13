@@ -237,7 +237,7 @@ class EngineConfig(BaseSettings):
         validation_alias=AliasChoices("PROVIDER_ORDER", "provider_order"),
     )
     max_turns: int = Field(
-        default=100,
+        default=300,
         validation_alias=AliasChoices("AGENT_MAX_TURNS", "MAX_TURNS", "max_turns"),
     )
     enable_thinking: bool = Field(

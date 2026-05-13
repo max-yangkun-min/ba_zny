@@ -15,6 +15,7 @@ const TOOL_NAME_ALIASES: Record<string, string> = {
   glob: "Glob",
   grep: "Grep",
   list_skill_tools: "ListSkillTools",
+  load_skill_tools: "LoadSkillTools",
   ls: "Ls",
   read: "Read",
   run_skill_tool: "RunSkillTool",
@@ -41,6 +42,7 @@ const TOOL_DISPLAY_LABELS: Record<string, string> = {
   SearchSkills: "搜索技能",
   GetSkillContent: "读取技能",
   ListSkillTools: "查看工具列表",
+  LoadSkillTools: "加载技能",
   RunSkillTool: "执行技能工具",
   FinishTask: "任务完成",
   ExitPlanMode: "提交计划",
@@ -83,7 +85,8 @@ const PRIORITY_FILE_KEYS = [
   "filename",
 ]
 
-const PPT_PATH_PATTERN = /(?:^|[\s"'`])([^\s"'`,;:)\]}]+\.pptx?)(?=$|[\s"'`,.;:)\]}])/i
+const FILE_PATH_PATTERN =
+  /(?:^|[\s"'`：:])([^\s"'`,;:)\]}，。；、]+?\.[a-z0-9]{1,8})(?=$|[\s"'`,.;:)\]}，。；、])/i
 
 export type ToolTone = "emerald" | "blue" | "amber" | "red"
 
@@ -124,12 +127,14 @@ function getRunSkillDisplayName(
   const argDisplayName = getStringArgValue(args, "display_name")
   if (argDisplayName) return argDisplayName
 
-  const argToolName = getStringArgValue(args, "tool_name")
-  if (argToolName) return argToolName
-
   // Only use toolCall.display_name if it's not a generic spec label
   const displayName = toolCall.display_name?.trim() ?? ""
-  if (displayName && !GENERIC_DISPLAY_NAMES.has(displayName)) return displayName
+  if (displayName && (displayName === "写入文件" || !GENERIC_DISPLAY_NAMES.has(displayName))) {
+    return displayName
+  }
+
+  const argToolName = getStringArgValue(args, "tool_name")
+  if (argToolName) return argToolName
 
   return ""
 }
@@ -168,27 +173,56 @@ function findFileLikeValue(value: unknown, depth = 0, allowPlainString = false):
   return null
 }
 
-function extractPptPathFromResult(result: unknown): string | null {
+function extractFilePathFromText(text: string): string | null {
+  return text.match(FILE_PATH_PATTERN)?.[1] ?? null
+}
+
+function extractFilePathFromResult(result: unknown): string | null {
   if (typeof result === "string") {
     const parsed = safeParseJson(result)
     if (parsed != null && parsed !== result) {
-      const found = extractPptPathFromResult(parsed)
+      const found = extractFilePathFromResult(parsed)
       if (found) return found
     }
-    return result.match(PPT_PATH_PATTERN)?.[1] ?? null
+    return extractFilePathFromText(result)
   }
   if (Array.isArray(result)) {
     for (const item of result) {
-      const found = extractPptPathFromResult(item)
+      const found = extractFilePathFromResult(item)
       if (found) return found
     }
     return null
   }
   if (isPlainObject(result)) {
-    const filePath = findFileLikeValue(result)
-    return filePath?.match(/\.pptx?$/i) ? filePath : null
+    for (const key of PRIORITY_FILE_KEYS) {
+      const direct = findFileLikeValue(result[key], 0, true)
+      if (direct) return direct
+    }
+    for (const nested of Object.values(result)) {
+      const found = extractFilePathFromResult(nested)
+      if (found) return found
+    }
   }
   return null
+}
+
+function isWriteLikeRunSkillTool(label: string, args: Record<string, unknown> | null): boolean {
+  const normalizedLabel = label.trim()
+  if (normalizedLabel === "写入文件" || /write/i.test(normalizedLabel)) return true
+
+  const toolName = getStringArgValue(args, "tool_name")
+  if (/write/i.test(toolName)) return true
+
+  return false
+}
+
+function formatFileName(filePath: string): string {
+  return filePath.split("/").pop() ?? filePath
+}
+
+function isInternalStatusFile(filePath: string): boolean {
+  const fileName = formatFileName(filePath).toLowerCase()
+  return fileName === "phase.json"
 }
 
 export function formatToolName(name: string): string {
@@ -217,13 +251,20 @@ export function getToolDisplayLabel(toolCall: ToolCallInfo): string {
   const baseLabel = displayName || TOOL_DISPLAY_LABELS[normalized] || normalized
   const metaDisplayName = getStringArgValue(args, "_meta_display_name")
   if (metaDisplayName) {
-    return `调用技能：${metaDisplayName}`
+    return metaDisplayName
   }
 
   switch (normalized) {
     case "RunSkillTool": {
       const runSkillDisplayName = getRunSkillDisplayName(toolCall, args)
-      return runSkillDisplayName ? `调用技能：${runSkillDisplayName}` : "调用技能工具"
+      if (runSkillDisplayName) {
+        const filePath = extractToolFilePath(toolCall)
+        if (filePath && isWriteLikeRunSkillTool(runSkillDisplayName, args)) {
+          return `${runSkillDisplayName}「${formatFileName(filePath)}」`
+        }
+        return runSkillDisplayName
+      }
+      return "执行技能工具"
     }
     case "Bash": {
       const description = getCommandDescription(args)
@@ -267,6 +308,8 @@ export function getToolDisplayLabel(toolCall: ToolCallInfo): string {
       const skillId = args && typeof args.skill_id === "string" ? args.skill_id : ""
       return skillId ? `${baseLabel}「${skillId}」` : baseLabel
     }
+    case "LoadSkillTools":
+      return "加载技能"
     case "FinishTask": {
       const title = args && typeof args.title === "string" ? args.title : ""
       return title ? `${baseLabel}：${title}` : baseLabel
@@ -309,14 +352,16 @@ export function getAggregateToolTone(toolCalls: ToolCallInfo[]): ToolTone {
 export function extractToolFilePath(toolCall: ToolCallInfo): string | null {
   const formattedName = formatToolName(toolCall.name)
   const argsValue = safeParseJson(toolCall.arguments)
+  let filePath: string | null = null
 
   if (formattedName === "Read" || formattedName === "Write" || formattedName === "Edit") {
-    return findFileLikeValue(argsValue)
+    filePath = findFileLikeValue(argsValue)
+  } else if (formattedName === "RunSkillTool") {
+    filePath = findFileLikeValue(argsValue) ?? extractFilePathFromResult(toolCall.result)
   }
-  if (formattedName === "RunSkillTool") {
-    return extractPptPathFromResult(toolCall.result)
-  }
-  return null
+
+  if (!filePath || isInternalStatusFile(filePath)) return null
+  return filePath
 }
 
 export function getToolOutputTag(toolCall: ToolCallInfo): ToolSummaryTag | null {
@@ -367,9 +412,19 @@ export function summarizeToolCalls(toolCalls: ToolCallInfo[]): ToolSummaryTag[] 
 
     if (INDIVIDUAL_SUMMARY_TOOL_NAMES.has(normalized)) {
       if (normalized === "RunSkillTool") {
+        const runSkillDisplayName = getRunSkillDisplayName(toolCall, args)
+        const filePath = extractToolFilePath(toolCall)
+        if (filePath && isWriteLikeRunSkillTool(runSkillDisplayName, args)) {
+          individualTags.push({
+            key: `${individualTags.length}-${toolCall.id}`,
+            label: `📄 ${formatFileName(filePath)}`,
+            tone: "blue",
+          })
+          continue
+        }
         individualTags.push({
           key: `${individualTags.length}-${toolCall.id}`,
-          label: getRunSkillDisplayName(toolCall, args) || "调用技能工具",
+          label: runSkillDisplayName || "执行技能工具",
           tone: "emerald",
         })
         continue

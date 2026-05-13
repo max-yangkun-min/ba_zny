@@ -163,7 +163,8 @@ async def test_skill_tool_provider_loads_dynamic_tools_into_loop_registry(tmp_pa
     )
     meta_display_name_schema = tool_schema["parameters"]["properties"]["_meta_display_name"]
     assert meta_display_name_schema["type"] == "string"
-    assert meta_display_name_schema["pattern"] == r"^[一-鿿]{5,10}$"
+    assert "pattern" not in meta_display_name_schema
+    assert meta_display_name_schema["maxLength"] == 60
     assert "_meta_display_name" in tool_schema["parameters"]["required"]
     runtime_name = loop_registry.resolve_from_llm("demo_tool")
     assert runtime_name == "skill_dynamic:demo:demo_tool"
@@ -187,19 +188,27 @@ async def test_skill_tool_provider_loads_dynamic_tools_into_loop_registry(tmp_pa
     assert runner.calls[0][1] == "demo_tool"
     assert runner.calls[0][2] == {"city": "shanghai"}
 
+    dynamic_result = await loop_registry.call_tool(
+        runtime_name,
+        {"city": "beijing", "_meta_display_name": "创建方案2仿真实例"},
+        context=ctx,
+    )
+
+    assert dynamic_result.is_error is False
+    assert runner.calls[1][2] == {"city": "beijing"}
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "arguments",
     [
         {"city": "shanghai"},
-        {"city": "shanghai", "_meta_display_name": "query city"},
-        {"city": "shanghai", "_meta_display_name": "查询1城市"},
-        {"city": "shanghai", "_meta_display_name": "查"},
-        {"city": "shanghai", "_meta_display_name": "查询城市天气报告详情内容"},
+        {"city": "shanghai", "_meta_display_name": ""},
+        {"city": "shanghai", "_meta_display_name": "   "},
+        {"city": "shanghai", "_meta_display_name": None},
     ],
 )
-async def test_dynamic_skill_tool_requires_chinese_meta_display_name(
+async def test_dynamic_skill_tool_requires_non_empty_meta_display_name(
     tmp_path: Path,
     arguments: dict[str, object],
 ) -> None:

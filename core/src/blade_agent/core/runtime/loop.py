@@ -447,7 +447,7 @@ async def agent_loop(
     tool_specs: list[dict[str, Any]] | None = None,
     get_tool_specs: Callable[[], list[dict[str, Any]]] | None = None,
     pause_on_tools: set[str] | None = None,
-    max_turns: int = 100,
+    max_turns: int = 300,
     tool_approval: ToolApproval | None = None,
     hook_runner: HookRunner | None = None,
     event_handler: EventHandler | None = None,
@@ -671,7 +671,10 @@ async def agent_loop(
                 exec_arguments: dict[str, Any] | None = None
 
                 if resolved_tool_name is None:
-                    tool_result = _error_result(f"Tool '{llm_tool_name}' is not registered")
+                    tool_result = _error_result(
+                        f"Tool '{llm_tool_name}' is not registered. "
+                        "请先调用加载工具来激活工具，然后再重试。"
+                    )
                 elif isinstance(parsed_arguments, ToolResult):
                     tool_result = parsed_arguments
                 else:

@@ -363,7 +363,7 @@ class ChatOrchestrator:
         memory_store: MemoryStore | None = None,
         tool_approval: ToolApproval | None = None,
         default_enable_thinking: bool | None = None,
-        default_max_turns: int = 100,
+        default_max_turns: int = 300,
         context_window: int = 0,
         event_handler: EventHandler | None = None,
         plan_progress_profile: Any | None = None,

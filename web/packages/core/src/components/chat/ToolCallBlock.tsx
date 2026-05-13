@@ -1,6 +1,7 @@
 import { Check, ChevronRight, Loader2, MessageSquareMore, PanelRightOpen, X } from "lucide-react"
 import { useMemo, useState } from "react"
 import { resolveSessionFilePreviewTarget } from "../../lib/session-file-preview"
+import { buildToolPreviewKey } from "../../lib/tool-preview"
 import { isUiMeta } from "../../lib/ui-meta"
 import { cn } from "../../lib/utils"
 import type { ToolCallInfo } from "../../schemas/message"
@@ -10,9 +11,6 @@ import { useChatStore } from "../../stores/chat-store"
 import { useSessionStore } from "../../stores/session-store"
 import { useUiStore } from "../../stores/ui-store"
 import {
-  Reasoning,
-  ReasoningContent,
-  ReasoningTrigger,
   ThinkingBadge,
 } from "../ai-elements/reasoning"
 import {
@@ -112,19 +110,22 @@ export function ToolCallBlock({
   }, [toolCall.id, turnBlocks])
 
   // Special rendering for AskUserQuestion
-  if (normalizedName === "AskUserQuestion" && toolCall.status === "awaiting_answer") {
+  if (normalizedName === "AskUserQuestion") {
     const askData =
       parseAskUserQuestion(typeof toolCall.result === "string" ? toolCall.result : null) ??
       parseAskUserQuestion(buildAskUserPayload(toolCall.arguments))
-    if (askData && resolvedOnAnswer && resolvedSessionStatus) {
+    const canAnswer =
+      toolCall.status === "awaiting_answer" && Boolean(resolvedOnAnswer) && Boolean(resolvedSessionStatus)
+    const shouldRenderQuestion = Boolean(askData) && (canAnswer || resolvedAnswered || toolCall.status === "done")
+    if (askData && shouldRenderQuestion) {
       const questionBlock = (
         <AskUserQuestionBlock
           data={askData}
-          answered={resolvedAnswered}
+          answered={resolvedAnswered || toolCall.status === "done"}
           toolCallId={toolCall.id}
-          sessionStatus={resolvedSessionStatus}
+          sessionStatus={resolvedSessionStatus ?? ""}
           answerData={resolvedAnswerData}
-          onAnswer={resolvedOnAnswer}
+          onAnswer={canAnswer ? resolvedOnAnswer : undefined}
         />
       )
       if (!reasoning) {
@@ -134,11 +135,7 @@ export function ToolCallBlock({
         <div className="flex flex-col gap-1">
           {questionBlock}
           <div className="ml-4">
-            <ThinkingBadge
-              reasoning={reasoning}
-              variant="block"
-              onClick={(event) => event.stopPropagation()}
-            />
+            <ThinkingBadge reasoning={reasoning} variant="block" />
           </div>
         </div>
       )
@@ -146,6 +143,7 @@ export function ToolCallBlock({
   }
 
   const filePath = extractToolFilePath(toolCall)
+  const loadedSkillName = normalizedName === "LoadSkillTools" ? extractLoadedSkillName(toolCall) : null
   const tone = getToolTone(toolCall.status)
   const displayName = getToolDisplayLabel(toolCall)
   const Renderer = getRenderer(normalizedName)
@@ -182,80 +180,70 @@ export function ToolCallBlock({
 
   return (
     <div className={cn(indentClass, "text-xs")}>
-      <Reasoning defaultOpen={false} className="mb-0">
-        <div
-          className={cn(borderWidthClass, toneClass, "flex items-center gap-2 px-3 py-2")}
+      <div className={cn(borderWidthClass, toneClass, "flex items-center gap-2 px-3 py-2")}>
+        <button
+          type="button"
+          onClick={() => setExpanded(!expanded)}
+          className="flex min-w-0 flex-1 items-center gap-2 text-left transition-colors hover:bg-white/3 focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
+          aria-expanded={expanded}
         >
+          <ChevronRight
+            size={11}
+            className={cn(
+              "shrink-0 text-[hsl(var(--muted-foreground))] transition-transform",
+              expanded && "rotate-90",
+            )}
+          />
+          <span className={cn("flex shrink-0 items-center gap-1 text-[10px]", statusTextClass)}>
+            {statusIcon}
+            <span>{getToolStatusLabel(toolCall.status)}</span>
+          </span>
+          <span className="min-w-0 flex-1 truncate font-medium text-[hsl(var(--foreground))]">
+            {displayName}
+            {toolCall.status === "error" ? "（待重试）" : ""}
+          </span>
+        </button>
+        {filePath && (
+          <span className="flex min-w-0 max-w-[50%] text-[hsl(var(--muted-foreground))]">
+            <FilePathLink filePath={filePath} sessionId={resolvedSessionId} />
+          </span>
+        )}
+        {loadedSkillName ? (
+          <span
+            className="min-w-0 max-w-[50%] shrink truncate text-[hsl(var(--foreground))]"
+            title={loadedSkillName}
+          >
+            {loadedSkillName}
+          </span>
+        ) : null}
+        {reasoning ? <ThinkingBadge reasoning={reasoning} variant="block" /> : null}
+        {typeof toolCall.duration_ms === "number" && toolCall.duration_ms > 0 && (
+          <span className="shrink-0 font-mono text-[10px] text-[hsl(var(--muted-foreground))]">
+            {formatToolDuration(toolCall.duration_ms)}
+          </span>
+        )}
+        {uiMeta?.target === "preview" && resolvedSessionId && !isInternalStatusPreview(uiMeta) ? (
           <button
             type="button"
-            onClick={() => setExpanded(!expanded)}
-            className="flex min-w-0 flex-1 items-center gap-2 text-left transition-colors hover:bg-white/3 focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
+            onClick={() => {
+              const type = uiMeta.resourceHTML ? "resource-html" : "resource-uri"
+              const content = uiMeta.resourceHTML ?? uiMeta.resourceUri ?? uiMeta.resourceURI ?? ""
+              pushArtifact({
+                type,
+                content,
+                title: uiMeta.title ?? displayName,
+                key: buildToolPreviewKey(content, type, toolCall.id),
+                bridgeSessionId: resolvedSessionId,
+              })
+            }}
+            className="inline-flex shrink-0 items-center gap-1 text-blue-400 hover:text-blue-300 hover:underline cursor-pointer"
+            title={`打开 ${uiMeta.title ?? displayName}`}
           >
-            <ChevronRight
-              size={11}
-              className={cn(
-                "shrink-0 text-[hsl(var(--muted-foreground))] transition-transform",
-                expanded && "rotate-90",
-              )}
-            />
-            <span className={cn("flex shrink-0 items-center gap-1 text-[10px]", statusTextClass)}>
-              {statusIcon}
-              <span>{getToolStatusLabel(toolCall.status)}</span>
-            </span>
-            <span className="truncate font-medium text-[hsl(var(--foreground))]">
-              {displayName}
-              {toolCall.status === "error" ? "（待重试）" : ""}
-            </span>
-            {typeof toolCall.duration_ms === "number" && toolCall.duration_ms > 0 && (
-              <span className="shrink-0 font-mono text-[10px] text-[hsl(var(--muted-foreground))]">
-                {formatToolDuration(toolCall.duration_ms)}
-              </span>
-            )}
+            <PanelRightOpen size={11} />
+            <span>{uiMeta.title ?? displayName}</span>
           </button>
-          {reasoning ? (
-            <ReasoningTrigger asChild>
-              <button
-                type="button"
-                onClick={(event) => event.stopPropagation()}
-                className="inline-flex shrink-0 items-center text-[11px] leading-none text-[hsl(var(--muted-foreground))]/60 transition-colors hover:text-[hsl(var(--muted-foreground))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
-                aria-label="查看深度思考"
-                title="查看深度思考"
-              >
-                🧠
-              </button>
-            </ReasoningTrigger>
-          ) : null}
-          {filePath && (
-            <span className="flex min-w-0 max-w-[50%] text-[hsl(var(--muted-foreground))]">
-              <FilePathLink filePath={filePath} sessionId={resolvedSessionId} />
-            </span>
-          )}
-          {uiMeta?.target === "preview" && resolvedSessionId ? (
-            <button
-              type="button"
-              onClick={() =>
-                pushArtifact({
-                  type: uiMeta.resourceHTML ? "resource-html" : "resource-uri",
-                  content: uiMeta.resourceHTML ?? uiMeta.resourceUri ?? "",
-                  title: uiMeta.title ?? displayName,
-                  key: `tool-preview:${toolCall.id}`,
-                  bridgeSessionId: resolvedSessionId,
-                })
-              }
-              className="inline-flex shrink-0 items-center gap-1 text-blue-400 hover:text-blue-300 hover:underline cursor-pointer"
-              title={`打开 ${uiMeta.title ?? displayName}`}
-            >
-              <PanelRightOpen size={11} />
-              <span>{uiMeta.title ?? displayName}</span>
-            </button>
-          ) : null}
-        </div>
-        {reasoning ? (
-          <ReasoningContent className="ml-4 mt-1 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/30 px-3 py-2 text-[12px]">
-            {reasoning}
-          </ReasoningContent>
         ) : null}
-      </Reasoning>
+      </div>
       {expanded && (
         <div className="ml-4 mt-1 rounded-xl bg-[hsl(var(--card))] px-3 py-3">
           {Renderer ? (
@@ -291,6 +279,46 @@ export function ToolCallBlock({
       )}
     </div>
   )
+}
+
+function extractLoadedSkillName(toolCall: ToolCallInfo): string | null {
+  const args = parseToolArguments(toolCall.arguments)
+  const skillId = typeof args?.skill_id === "string" ? args.skill_id.trim() : ""
+  if (skillId) return skillId
+
+  const result = parseToolResult(toolCall.result)
+  if (isRecord(result) && typeof result.skill_id === "string") {
+    const resultSkillId = result.skill_id.trim()
+    if (resultSkillId) return resultSkillId
+  }
+  return null
+}
+
+function parseToolArguments(value: string | null | undefined): Record<string, unknown> | null {
+  if (!value) return null
+  try {
+    const parsed = JSON.parse(value)
+    return isRecord(parsed) ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+function parseToolResult(value: unknown): unknown {
+  if (typeof value !== "string") return value
+  try {
+    return JSON.parse(value)
+  } catch {
+    return value
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function isInternalStatusPreview(uiMeta: { title?: string | null } | null): boolean {
+  return uiMeta?.title?.trim() === "阶段进度"
 }
 
 function formatToolDuration(ms: number): string {

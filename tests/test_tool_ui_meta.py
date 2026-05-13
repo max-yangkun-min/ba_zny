@@ -36,6 +36,22 @@ def test_extract_tool_ui_payload_nested_result_meta() -> None:
     assert parsed["skill_id"] == "builtin/ui-demo"
 
 
+def test_extract_tool_ui_payload_accepts_resource_uri_alias() -> None:
+    sanitized, ui = extract_tool_ui_payload(
+        json.dumps({
+            "message": "m",
+            "_meta": {"ui": {"resourceURI": "http://115.190.152.1:8021", "title": "联合作战想定"}},
+        })
+    )
+    assert ui == {
+        "resourceUri": "http://115.190.152.1:8021",
+        "target": "preview",
+        "height": 240,
+        "title": "联合作战想定",
+    }
+    assert "_meta" not in json.loads(sanitized)
+
+
 def test_extract_tool_ui_payload_missing_returns_none() -> None:
     sanitized, ui = extract_tool_ui_payload(json.dumps({"message": "plain"}))
     assert ui is None

@@ -1,5 +1,6 @@
 export interface UiMeta {
   resourceUri?: string
+  resourceURI?: string
   resourceHTML?: string
   target: "inline" | "preview"
   height: number
@@ -25,7 +26,11 @@ export function isUiMeta(value: unknown): value is UiMeta {
   if (!isPositiveNumber(raw.height)) {
     return false
   }
-  if (!isNonEmptyString(raw.resourceHTML) && !isNonEmptyString(raw.resourceUri)) {
+  if (
+    !isNonEmptyString(raw.resourceHTML) &&
+    !isNonEmptyString(raw.resourceUri) &&
+    !isNonEmptyString(raw.resourceURI)
+  ) {
     return false
   }
   if (raw.title != null && !isNonEmptyString(raw.title)) {

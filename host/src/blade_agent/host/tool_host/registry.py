@@ -249,7 +249,12 @@ class ToolRegistry:
         if entry is None:
             return ToolResult(
                 output=json.dumps(
-                    {"error": f"Tool '{tool_name}' is not registered"},
+                    {
+                        "error": (
+                            f"Tool '{tool_name}' is not registered. "
+                            "请先调用加载工具来激活工具，然后再重试。"
+                        )
+                    },
                     ensure_ascii=False,
                 ),
                 is_error=True,
