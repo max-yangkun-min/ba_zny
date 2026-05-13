@@ -20,7 +20,7 @@ import {
 
 type TaskType = "requirements" | "ui" | "tech" | "split" | "coding"
 type BoardViewMode = "classic" | "progress"
-type ProgressLaneKey = "todo" | "unassigned" | "not_started" | "in_progress" | "in_review" | "done"
+type ProgressLaneKey = "unassigned" | "not_started" | "in_progress" | "in_review" | "done"
 
 type TopicItem = {
   id: string
@@ -59,7 +59,6 @@ const TASK_TYPE_TO_MODULE_KEY: Record<TaskType, string> = {
 }
 
 const PROGRESS_COLUMNS: Array<{ key: ProgressLaneKey; title: string }> = [
-  { key: "todo", title: "待" },
   { key: "unassigned", title: "待分配" },
   { key: "not_started", title: "待开始" },
   { key: "in_progress", title: "运行中" },
@@ -401,7 +400,6 @@ export function SoftwareFactoryBoardPage() {
         progressLabel?: string
       }>
     > = {
-      todo: [],
       unassigned: [],
       not_started: [],
       in_progress: [],
@@ -409,43 +407,32 @@ export function SoftwareFactoryBoardPage() {
       done: [],
     }
 
-    if (topics.length === 0) {
-      lanes.todo.push({
-        kind: "pending",
-        topicId: "",
-        topicTitle: "等待模块拆分",
-        moduleKey: "requirements_discussion",
-        moduleTitle: "需求讨论",
-      })
-      return lanes
-    }
+    if (topics.length === 0) return lanes
 
     for (const topic of topics) {
-      const hasRequirements = hasTopicModuleSession(topic.id, "requirements_discussion")
-      if (!hasRequirements) {
+      const nextPending = (() => {
+        if (!hasTopicModuleSession(topic.id, "requirements_discussion")) {
+          return { moduleKey: "requirements_discussion", moduleTitle: "需求讨论" } as const
+        }
+        if (!hasTopicModuleSession(topic.id, "ui_design")) {
+          return { moduleKey: "ui_design", moduleTitle: "UI设计" } as const
+        }
+        if (!hasTopicModuleSession(topic.id, "technical_design")) {
+          return { moduleKey: "technical_design", moduleTitle: "技术设计" } as const
+        }
+        if (!hasTopicModuleSession(topic.id, "work_split")) {
+          return { moduleKey: "work_split", moduleTitle: "分工" } as const
+        }
+        return null
+      })()
+      if (nextPending) {
         lanes.unassigned.push({
           kind: "pending",
           topicId: topic.id,
           topicTitle: topic.title,
-          moduleKey: "requirements_discussion",
-          moduleTitle: "需求讨论",
+          moduleKey: nextPending.moduleKey,
+          moduleTitle: nextPending.moduleTitle,
         })
-        continue
-      }
-      for (const [moduleKey, moduleTitle] of [
-        ["ui_design", "UI设计"],
-        ["technical_design", "技术设计"],
-        ["work_split", "分工"],
-      ] as const) {
-        if (!hasTopicModuleSession(topic.id, moduleKey)) {
-          lanes.unassigned.push({
-            kind: "pending",
-            topicId: topic.id,
-            topicTitle: topic.title,
-            moduleKey,
-            moduleTitle,
-          })
-        }
       }
     }
 
