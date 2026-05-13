@@ -7,6 +7,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
+from blade_agent.host.sessions import TemplateId
 from blade_agent.server.deps import get_current_user_id, get_software_factory_store
 from blade_agent.server.deps import get_engine
 
@@ -509,3 +510,176 @@ def create_software_factory_shared_file(
         shutil.copy2(src_file, dst_file)
 
     return _to_shared_file_response(record)
+
+
+@router.get("/software/{software_id}/coding-tasks")
+def list_coding_tasks(
+    software_id: int,
+    user_id: str = Depends(get_current_user_id),
+):
+    """列出 factory .share 中每个 topic 下分工目录的任务包。"""
+    store = get_software_factory_store()
+    record = store.get_for_user(software_id, user_id=user_id)
+    if record is None:
+        raise HTTPException(404, "Software project not found")
+
+    share_dir = store.factory_share_dir(software_id)
+    if not share_dir.is_dir():
+        return {"topics": []}
+
+    result: list[dict] = []
+    for topic_dir in sorted(share_dir.iterdir()):
+        if not topic_dir.is_dir() or topic_dir.name.startswith("."):
+            continue
+        split_dir = topic_dir / "分工"
+        if not split_dir.is_dir():
+            continue
+        tasks: list[dict] = []
+        for task_dir in sorted(split_dir.iterdir()):
+            if not task_dir.is_dir() or task_dir.name.startswith("."):
+                continue
+            md_files = [f.name for f in sorted(task_dir.iterdir()) if f.is_file() and f.suffix == ".md"]
+            tasks.append({
+                "name": task_dir.name,
+                "path": str(task_dir.relative_to(share_dir)),
+                "files": md_files,
+            })
+        if tasks:
+            result.append({"topic_name": topic_dir.name, "tasks": tasks})
+
+    return {"topics": result}
+
+
+@router.get("/software/{software_id}/share-file-content")
+def read_share_file_content(
+    software_id: int,
+    path: str,
+    user_id: str = Depends(get_current_user_id),
+):
+    """读取 factory .share 中指定文件的文本内容。"""
+    store = get_software_factory_store()
+    record = store.get_for_user(software_id, user_id=user_id)
+    if record is None:
+        raise HTTPException(404, "Software project not found")
+
+    share_dir = store.factory_share_dir(software_id)
+    target = (share_dir / path).resolve()
+    if not str(target).startswith(str(share_dir.resolve())):
+        raise HTTPException(400, "Path escapes share directory")
+    if not target.is_file():
+        raise HTTPException(404, "File not found")
+    try:
+        content = target.read_text(encoding="utf-8")
+    except Exception as exc:
+        raise HTTPException(500, f"Failed to read file: {exc}") from exc
+    return {"content": content}
+
+
+class StartCodingRequest(BaseModel):
+    topic_name: str
+    task_paths: list[str]
+    coding_template: str = "basic-app"
+    assignee_name: str | None = None
+    assignee_type: str | None = None
+
+
+@router.post("/software/{software_id}/start-coding")
+def start_coding(
+    software_id: int,
+    body: StartCodingRequest,
+    user_id: str = Depends(get_current_user_id),
+):
+    """创建编码 session（复用 vibe-coding 机制），并将任务包放入 docs/。"""
+    import shutil
+
+    from blade_agent.server.deps import get_vibe_coding_store
+    from blade_agent.services import vibe_coding as svc
+
+    store = get_software_factory_store()
+    engine = get_engine()
+    record = store.get_for_user(software_id, user_id=user_id)
+    if record is None:
+        raise HTTPException(404, "Software project not found")
+
+    share_dir = store.factory_share_dir(software_id)
+    resolved_sources: list[tuple[str, Path]] = []
+    for tp in body.task_paths:
+        full = (share_dir / tp).resolve()
+        if not str(full).startswith(str(share_dir.resolve())):
+            raise HTTPException(400, f"Invalid task path: {tp}")
+        if not full.is_dir():
+            raise HTTPException(404, f"Task directory not found: {tp}")
+        resolved_sources.append((tp, full))
+
+    task_names = [Path(tp).name for tp in body.task_paths]
+    project_name = record.name or "项目"
+    intent = f"{project_name} / {body.topic_name} / 代码开发（{', '.join(task_names)}）"
+
+    sf_id = software_id
+
+    def _pre_init_hook(_sid: str, workspace: Path) -> None:
+        store.sync_share_to_session(sf_id, workspace)
+
+    session_id = engine.create_session(
+        intent=intent,
+        user_id=user_id,
+        template_id=TemplateId.VIBE_CODING,
+        pre_init_hook=_pre_init_hook,
+    )
+
+    # ---- vibe-coding 初始化：复制模板 + 注册配置 + 生成 compose ----
+    coding_template = body.coding_template or "basic-app"
+    session_dir = engine.get_session_sandbox(session_id)
+    session_dir.mkdir(parents=True, exist_ok=True)
+
+    templates_dir = svc.resolve_templates_dir()
+    try:
+        source_path = svc.template_source_path(templates_dir, coding_template)
+        svc.copy_template_into_workspace(source_path, session_dir)
+    except FileNotFoundError:
+        pass  # 模板不存在时跳过，不阻断流程
+
+    vibe_store = get_vibe_coding_store()
+    debug_service = f"{svc.DEBUG_SERVICE_PREFIX}-{session_id}"
+    try:
+        config = vibe_store.create(
+            session_id=session_id,
+            name=intent,
+            coding_template=coding_template,
+            test_port=None,
+            test_service=debug_service,
+        )
+        compose_content = svc.generate_debug_compose_content(
+            debug_service, config.test_port, session_id, coding_template,
+        )
+        (session_dir / svc.COMPOSE_FILE).write_text(compose_content, encoding="utf-8")
+    except RuntimeError:
+        pass  # 配置创建失败不阻断
+
+    # ---- 绑定 topic module session ----
+    topics = store.list_topics_for_user(software_id, user_id=user_id)
+    matched_topic = next((t for t in topics if t.title == body.topic_name), None)
+    if matched_topic:
+        store.bind_topic_module_session(
+            software_id,
+            user_id=user_id,
+            topic_key=matched_topic.topic_key,
+            module_key="coding",
+            session_id=session_id,
+            assignee_name=(body.assignee_name or "").strip() or None,
+            assignee_type=(body.assignee_type or "").strip() or None,
+        )
+
+    # ---- 同步 .share + 任务包到 docs/ ----
+    session_workspace = engine.session_manager.user_workspace(session_id)
+    store.sync_share_to_session(software_id, session_workspace)
+
+    docs_dir = session_workspace / "docs"
+    docs_dir.mkdir(parents=True, exist_ok=True)
+    for tp, src in resolved_sources:
+        dst = docs_dir / Path(tp).name
+        if dst.exists():
+            continue
+        shutil.copytree(src, dst, dirs_exist_ok=True)
+
+    return {"session_id": session_id, "topic_name": body.topic_name, "task_names": task_names}

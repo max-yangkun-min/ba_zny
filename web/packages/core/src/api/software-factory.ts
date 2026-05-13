@@ -176,6 +176,45 @@ export async function ensureIssueSession(softwareId: number): Promise<{ session_
   })
 }
 
+export interface CodingTask {
+  name: string
+  path: string
+  files: string[]
+}
+
+export interface CodingTaskTopic {
+  topic_name: string
+  tasks: CodingTask[]
+}
+
+export async function listCodingTasks(softwareId: number): Promise<{ topics: CodingTaskTopic[] }> {
+  return apiFetch(`/api/software-factory/software/${softwareId}/coding-tasks`)
+}
+
+export async function startCoding(
+  softwareId: number,
+  payload: {
+    topic_name: string
+    task_paths: string[]
+    assignee_name?: string | null
+    assignee_type?: string | null
+  },
+): Promise<{ session_id: string; topic_name: string; task_names: string[] }> {
+  return apiFetch(`/api/software-factory/software/${softwareId}/start-coding`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function readShareFileContent(
+  softwareId: number,
+  path: string,
+): Promise<{ content: string }> {
+  return apiFetch(
+    `/api/software-factory/software/${softwareId}/share-file-content?path=${encodeURIComponent(path)}`,
+  )
+}
+
 export async function syncShare(softwareId: number): Promise<{ synced_sessions: string[] }> {
   return apiFetch(`/api/software-factory/software/${softwareId}/sync-share`, {
     method: "POST",
