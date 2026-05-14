@@ -294,14 +294,19 @@ def test_current_container_id_extracts_hex_from_systemd_scope(monkeypatch: pytes
     monkeypatch.setenv("HOSTNAME", "")
 
     class _FakePath:
-        def __init__(self, _path: str) -> None:
-            self._path = _path
+        def __init__(self, path: str) -> None:
+            self._path = path
 
         def exists(self) -> bool:
-            return True
+            return self._path in {"/.dockerenv", "/proc/1/cgroup", "/proc/self/cgroup"}
+
+        def read_bytes(self) -> bytes:
+            return b""
 
         def read_text(self, encoding: str = "utf-8", errors: str = "ignore") -> str:
             del encoding, errors
+            if self._path == "/proc/1/cgroup":
+                return "0::/system.slice/docker.service\n"
             return (
                 "0::/system.slice/docker-"
                 f"{container_id}.scope\n"
@@ -311,3 +316,27 @@ def test_current_container_id_extracts_hex_from_systemd_scope(monkeypatch: pytes
     monkeypatch.setattr(docker_runtime_module, "Path", _FakePath)
 
     assert docker_runtime_module.current_container_id() == container_id
+
+
+def test_current_container_id_returns_none_on_host_even_if_hostname_looks_like_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HOSTNAME", "0123456789abcdef0123456789abcdef")
+
+    class _FakePath:
+        def __init__(self, path: str) -> None:
+            self._path = path
+
+        def exists(self) -> bool:
+            return self._path in {"/proc/1/cgroup", "/proc/1/environ"}
+
+        def read_bytes(self) -> bytes:
+            return b"LANG=C"
+
+        def read_text(self, encoding: str = "utf-8", errors: str = "ignore") -> str:
+            del encoding, errors
+            return "0::/init.scope\n"
+
+    monkeypatch.setattr(docker_runtime_module, "Path", _FakePath)
+
+    assert docker_runtime_module.current_container_id() is None

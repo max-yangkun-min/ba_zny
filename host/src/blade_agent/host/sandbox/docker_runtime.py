@@ -89,11 +89,36 @@ def load_current_container_mounts(client: Any) -> tuple[CurrentContainerMount, .
     return tuple(mounts)
 
 
+def is_running_in_container() -> bool:
+    if Path("/.dockerenv").exists() or Path("/run/.containerenv").exists():
+        return True
+
+    proc_1_environ = Path("/proc/1/environ")
+    if proc_1_environ.exists():
+        try:
+            data = proc_1_environ.read_bytes().lower()
+        except OSError:
+            data = b""
+        if b"container=" in data:
+            return True
+
+    cgroup_path = Path("/proc/1/cgroup")
+    if not cgroup_path.exists():
+        return False
+    cgroup_text = cgroup_path.read_text(encoding="utf-8", errors="ignore").lower()
+    indicators = ("docker", "containerd", "kubepods", "libpod", "lxc")
+    return any(indicator in cgroup_text for indicator in indicators)
+
+
 def current_container_id() -> str | None:
+    if not is_running_in_container():
+        return None
+
     hostname = os.environ.get("HOSTNAME", "").strip()
     candidate = _extract_container_id(hostname)
     if candidate is not None:
         return candidate
+
     cgroup_path = Path("/proc/self/cgroup")
     if not cgroup_path.exists():
         return None
