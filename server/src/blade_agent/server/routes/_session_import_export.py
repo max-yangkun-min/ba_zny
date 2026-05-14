@@ -103,7 +103,52 @@ def import_session_archive(
         zf = zipfile.ZipFile(io.BytesIO(content))
     except zipfile.BadZipFile as exc:
         raise HTTPException(400, f"无效的 zip 文件: {exc}") from exc
+    try:
+        return _import_session_zip_file(
+            engine,
+            zf,
+            name=name,
+            user_id=user_id,
+            solution_id=solution_id,
+        )
+    except Exception:
+        zf.close()
+        raise
 
+
+def import_session_zip(
+    engine,
+    zip_path: Path,
+    *,
+    user_id: str,
+    name: str | None = None,
+    solution_id: str | None = None,
+) -> dict[str, str]:
+    try:
+        zf = zipfile.ZipFile(zip_path)
+    except zipfile.BadZipFile as exc:
+        raise HTTPException(400, f"无效的 zip 文件: {exc}") from exc
+    try:
+        return _import_session_zip_file(
+            engine,
+            zf,
+            name=name or "",
+            user_id=user_id,
+            solution_id=solution_id,
+        )
+    except Exception:
+        zf.close()
+        raise
+
+
+def _import_session_zip_file(
+    engine,
+    zf: zipfile.ZipFile,
+    *,
+    name: str,
+    user_id: str,
+    solution_id: str | None = None,
+) -> dict[str, str]:
     all_names = zf.namelist()
     top_dirs = {Path(n).parts[0] for n in all_names if len(Path(n).parts) > 1}
     strip_prefix = list(top_dirs)[0] + "/" if len(top_dirs) == 1 else ""

@@ -19,6 +19,7 @@ from pydantic import BaseModel, model_validator
 from starlette.background import BackgroundTask
 
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
+from blade_agent.host.example_sessions import ensure_user_examples_imported
 from blade_agent.host.sessions import SessionInfo, TemplateId
 from blade_agent.host.orchestrator.replay import ReplayModeError, validate_replay_source
 from blade_agent.host.solutions import Solution, SolutionNotFound
@@ -29,6 +30,7 @@ from blade_agent.server.deps import (
     get_current_user_id,
     get_current_user_id_with_query_token,
     get_engine,
+    get_user_db,
 )
 from blade_agent.server.model_options import validate_allowed_model
 from blade_agent.server.routes._session_file_helpers import (
@@ -43,6 +45,7 @@ from blade_agent.server.routes._session_file_helpers import (
 from blade_agent.server.routes._session_import_export import (
     build_session_export_response,
     import_session_archive,
+    import_session_zip,
     preview_session_import,
 )
 from blade_agent.services.license import check_license, is_license_check_enabled
@@ -481,6 +484,12 @@ def list_sessions(
     user_id: str = Depends(get_current_user_id),
 ):
     engine = get_engine()
+    ensure_user_examples_imported(
+        user_id=user_id,
+        engine=engine,
+        user_db=get_user_db(),
+        import_session_zip=import_session_zip,
+    )
     normalized_q = (q or "").strip()
     if normalized_q:
         result = engine.search_sessions(
