@@ -1,0 +1,8 @@
+id: sf_ui_design
+name: SF UI Design
+version: 0.1.0
+description: 根据需求与UI图或原型产出UI设计方案
+layout_type: default
+initial_mode: executing
+initial_message: 请基于需求和UI图/原型，输出清晰可评审的UI设计方案。
+imported_skills: []

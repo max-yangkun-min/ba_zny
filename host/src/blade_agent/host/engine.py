@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -26,9 +26,15 @@ from blade_agent.core.tracing import TracingLLMClient
 from ._chat_service import ChatService as _ChatService
 from ._engine_compaction import build_compactor_factory, cleanup_orphan_archive_tmp_dirs
 from ._engine_helpers import (
-    EngineHelperMixin, build_sandbox_config, maybe_generate_session_title,
-    prepare_sandbox_skill_mount, short_session_id, spawn_fork_agent, sync_builtin_skills,
-    sync_session_skills, write_session_skill_sources_manifest,
+    EngineHelperMixin,
+    build_sandbox_config,
+    maybe_generate_session_title,
+    prepare_sandbox_skill_mount,
+    short_session_id,
+    spawn_fork_agent,
+    sync_builtin_skills,
+    sync_session_skills,
+    write_session_skill_sources_manifest,
 )
 from ._engine_memory import EngineMemoryMixin
 from ._engine_replay import EngineReplayMixin
@@ -54,8 +60,15 @@ from .solutions import SolutionRegistry, resolve_for_create, run as run_solution
 from ._engine_primary_skill import ensure_primary_skill_ready
 from .skills import SkillRegistry
 from .tool_host import (
-    BashToolProvider, BuiltinToolProvider, FileToolProvider, ForkRequest, ForkToolProvider,
-    JinaWebFetchProvider, SearchToolProvider, SkillToolProvider, ToolRegistry,
+    BashToolProvider,
+    BuiltinToolProvider,
+    FileToolProvider,
+    ForkRequest,
+    ForkToolProvider,
+    JinaWebFetchProvider,
+    SearchToolProvider,
+    SkillToolProvider,
+    ToolRegistry,
 )
 from .tracing import create_tracing_provider
 
@@ -91,9 +104,7 @@ class Engine(
         if isinstance(skill_source_paths, (str, Path)):
             skill_source_paths = [skill_source_paths]
         self._skill_source_paths = tuple(Path(path).resolve() for path in skill_source_paths)
-        self._download_cache_path = (
-            Path(download_cache_path).resolve() if download_cache_path is not None else None
-        )
+        self._download_cache_path = Path(download_cache_path).resolve() if download_cache_path is not None else None
         self._workspace = Path(workspace_path).resolve()
         self._config = config
         self._event_handler = event_handler
@@ -101,9 +112,7 @@ class Engine(
 
         profile = config.create_profile()
         self._profile = profile
-        self._session_manager = session_manager or SessionManager(
-            self._workspace, default_model=profile.model
-        )
+        self._session_manager = session_manager or SessionManager(self._workspace, default_model=profile.model)
         cleanup_orphan_archive_tmp_dirs(self._session_manager.workspace)
         self._llm = llm_client or OpenAICompatLLMClient(profile)
         tracing_provider = create_tracing_provider()
@@ -183,18 +192,23 @@ class Engine(
     @property
     def tool_registry(self) -> ToolRegistry:
         return self._tool_registry
+
     @property
     def session_manager(self) -> SessionManager:
         return self._session_manager
+
     @property
     def memory_store(self) -> MemoryStore | None:
         return self._memory_store
+
     @property
     def chat_orchestrator(self) -> ChatOrchestrator:
         return self._chat_orchestrator
+
     @property
     def skill_registry(self) -> SkillRegistry:
         return self._skill_registry
+
     @property
     def model(self) -> str:
         return self._config.model
@@ -232,11 +246,9 @@ class Engine(
         template_id: TemplateId | str = TemplateId.DEFAULT,
         solution_id: str | None = None,
         primary_skill_id: str | None = None,
+        pre_init_hook: Callable[[str, Path], None] | None = None,
     ) -> str:
-        if (
-            solution_id is not None
-            and template_id not in (None, TemplateId.DEFAULT, TemplateId.DEFAULT.value, "")
-        ):
+        if solution_id is not None and template_id not in (None, TemplateId.DEFAULT, TemplateId.DEFAULT.value, ""):
             raise ValueError("solution_id and template_id are mutually exclusive")
         uses_default_template = template_id in (None, TemplateId.DEFAULT, TemplateId.DEFAULT.value, "")
         template_id_value = None if solution_id is not None or uses_default_template else str(template_id)
@@ -258,9 +270,7 @@ class Engine(
             else:
                 template = None
             solution = (
-                self._solution_registry.get(resolved_top_level.id)
-                if resolved_top_level.kind == "solution"
-                else None
+                self._solution_registry.get(resolved_top_level.id) if resolved_top_level.kind == "solution" else None
             )
         if solution is not None and primary_skill_id is not None:
             raise ValueError("solution_id and primary_skill_id are mutually exclusive")
@@ -286,6 +296,8 @@ class Engine(
                 sync_builtin_skills(user_workspace)
                 synced_from_sources = sync_session_skills(user_workspace, self._skill_registry)
             write_session_skill_sources_manifest(self._session_manager.skill_root(session_id), synced_from_sources)
+            if pre_init_hook is not None:
+                pre_init_hook(session_id, user_workspace)
             if solution is not None:
                 sync_solution_skills(
                     workspace_root=user_workspace,
@@ -299,7 +311,13 @@ class Engine(
                 self._sync_template_skills(user_workspace, template.skill_ids)
             # v2 主 skill 快照：创建后读 registry 里的 meta，快照一份到 session 目录
             if primary_skill_id is not None:
-                ensure_primary_skill_ready(session_id=session_id, primary_skill_id=primary_skill_id, user_workspace=user_workspace, session_manager=self._session_manager, skill_registry=self._skill_registry)
+                ensure_primary_skill_ready(
+                    session_id=session_id,
+                    primary_skill_id=primary_skill_id,
+                    user_workspace=user_workspace,
+                    session_manager=self._session_manager,
+                    skill_registry=self._skill_registry,
+                )
             default_mode = (
                 ModeId(str(solution.initial_mode))
                 if solution is not None and solution.initial_mode
@@ -352,7 +370,6 @@ class Engine(
         thread.join()
         if error is not None:
             raise error
-
 
     def _sync_template_skills(self, user_workspace: Path, skill_ids: tuple[str, ...]) -> None:
         if not skill_ids:
@@ -798,20 +815,24 @@ class Engine(
         if isinstance(runtime, SkillRunner):
             sandbox_resolver = None
             if hasattr(runtime, "runtime_for_session"):
+
                 def sandbox_resolver(sid: str, _rt: Any = runtime) -> Any:
                     return _rt.runtime_for_session(sid)
-            self._tool_registry.register(SkillToolProvider(
-                self._skill_registry,
-                runtime,
-                runtime_resolver=sandbox_resolver,
-                session_workspace_resolver=self._session_manager.user_workspace,
-                session_skill_root_resolver=self._session_manager.skill_root,
-                memory_store=self._memory_store,
-                user_id_resolver=self._resolve_session_user_id,
-                registry_token_resolver=self._resolve_session_registry_token,
-                session_only_resolver=self._is_solution_session,
-                on_first_skill_use=self._maybe_bind_first_skill,
-            ))
+
+            self._tool_registry.register(
+                SkillToolProvider(
+                    self._skill_registry,
+                    runtime,
+                    runtime_resolver=sandbox_resolver,
+                    session_workspace_resolver=self._session_manager.user_workspace,
+                    session_skill_root_resolver=self._session_manager.skill_root,
+                    memory_store=self._memory_store,
+                    user_id_resolver=self._resolve_session_user_id,
+                    registry_token_resolver=self._resolve_session_registry_token,
+                    session_only_resolver=self._is_solution_session,
+                    on_first_skill_use=self._maybe_bind_first_skill,
+                )
+            )
         self._tool_registry.register(
             ForkToolProvider(
                 self._spawn_fork_agent,
@@ -836,7 +857,10 @@ class Engine(
             self._tool_registry.register(JinaWebFetchProvider(**kwargs))
 
     def _create_sandbox_provider(
-        self, *, root: Path | None = None, session_id: str = "",
+        self,
+        *,
+        root: Path | None = None,
+        session_id: str = "",
     ) -> SandboxProvider | None:
         if not self._config.sandbox_enabled:
             return None

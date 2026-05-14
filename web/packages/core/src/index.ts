@@ -25,6 +25,7 @@ export * as partnerSkillApi from "./api/partner-skill"
 export * as sessionsApi from "./api/sessions"
 export * as solutionsApi from "./api/solutions"
 export * as scenariosApi from "./api/scenarios"
+export * as softwareFactoryApi from "./api/software-factory"
 export { uploadFiles } from "./api/sessions"
 export * as skillsApi from "./api/skills"
 export * from "./api/registry"
@@ -177,6 +178,12 @@ export type {
   QuickScenario,
   UpdateQuickScenarioPayload,
 } from "./api/scenarios"
+export type {
+  CreateSoftwareFactorySoftwarePayload,
+  CreateSoftwareFactorySharedFilePayload,
+  SoftwareFactorySharedFile,
+  SoftwareFactorySoftware,
+} from "./api/software-factory"
 export { Task, TaskStatus } from "./schemas/task"
 export type {
   GisGoal,

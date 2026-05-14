@@ -43,6 +43,18 @@ const SharePage = lazyNamed(() => import("./pages/SharePage"), "SharePage")
 const ShipAttackPage = lazyNamed(() => import("./pages/ShipAttackPage"), "ShipAttackPage")
 const SkillTestPage = lazyNamed(() => import("./pages/SkillTestPage"), "SkillTestPage")
 const EnvPage = lazyNamed(() => import("./pages/EnvPage"), "EnvPage")
+const SoftwareFactoryPage = lazyNamed(
+  () => import("./pages/SoftwareFactoryPage"),
+  "SoftwareFactoryPage",
+)
+const SoftwareFactoryDetailPage = lazyNamed(
+  () => import("./pages/SoftwareFactoryDetailPage"),
+  "SoftwareFactoryDetailPage",
+)
+const SoftwareFactoryBoardPage = lazyNamed(
+  () => import("./pages/SoftwareFactoryBoardPage"),
+  "SoftwareFactoryBoardPage",
+)
 const isSharePath = location.pathname.startsWith("/share/")
 const HistoryPage = lazyNamed(() => import("./pages/HistoryPage"), "HistoryPage")
 
@@ -120,6 +132,18 @@ function MainApp() {
       <Route path="/ship-attack" component={ShipAttackPage} />
       <Route path="/skill_test" component={SkillTestPage} />
       <Route path="/env" component={EnvPage} />
+      <Route
+        path="/factory/:softwareId/board/:topicKey/:sessionId"
+        component={SoftwareFactoryBoardPage}
+      />
+      <Route path="/factory/:softwareId/board" component={SoftwareFactoryBoardPage} />
+      <Route
+        path="/factory/:softwareId/topic/:topicKey/:sessionId"
+        component={SoftwareFactoryDetailPage}
+      />
+      <Route path="/factory/:softwareId/topic/:topicKey" component={SoftwareFactoryDetailPage} />
+      <Route path="/factory/:softwareId" component={SoftwareFactoryBoardPage} />
+      <Route path="/factory" component={SoftwareFactoryPage} />
       <Route path="/history">
         <Redirect to="/chat" />
       </Route>

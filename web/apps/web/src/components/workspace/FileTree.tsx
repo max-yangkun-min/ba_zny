@@ -12,6 +12,7 @@ import {
   ChevronRight,
   Copy,
   Download,
+  Link2,
   Loader2,
   Pencil,
   Trash2,
@@ -149,6 +150,10 @@ interface FileTreeProps {
   checkActiveSession?: boolean
   enableEditor?: boolean
   onExpandedDirsChange?: (dirs: Set<string>) => void
+  rootPath?: string
+  readOnly?: boolean
+  onShareFile?: (path: string, name: string) => Promise<void>
+  allowDelete?: boolean
 }
 
 export function FileTree({
@@ -156,9 +161,13 @@ export function FileTree({
   checkActiveSession = true,
   enableEditor = false,
   onExpandedDirsChange,
+  rootPath = ROOT_PATH,
+  readOnly = false,
+  onShareFile,
+  allowDelete = false,
 }: FileTreeProps) {
   const pushArtifact = useUiStore((state) => state.pushArtifact)
-  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set([ROOT_PATH]))
+  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set([rootPath]))
   const [selectedPath, setSelectedPath] = useState<string | undefined>()
   const [openingFilePath, setOpeningFilePath] = useState<string | null>(null)
   const isStreaming = useChatStore((s) => (sessionId ? (s.isStreaming[sessionId] ?? false) : false))
@@ -236,8 +245,8 @@ export function FileTree({
     isLoading: rootLoading,
     error: rootError,
   } = useQuery({
-    queryKey: ["file-tree", sessionId, ROOT_PATH],
-    queryFn: () => sessionsApi.listDir(sessionId!, ROOT_PATH),
+    queryKey: ["file-tree", sessionId, rootPath],
+    queryFn: () => sessionsApi.listDir(sessionId!, rootPath),
     enabled: !!sessionId,
     refetchInterval: isStreaming ? 60_000 : false,
   })
@@ -324,6 +333,9 @@ export function FileTree({
             openingFilePath={openingFilePath}
             selectedPath={selectedPath}
             sessionId={sessionId}
+            readOnly={readOnly}
+            onShareFile={onShareFile}
+            allowDelete={allowDelete}
           />
         ) : (
           <FileNode
@@ -335,6 +347,9 @@ export function FileTree({
             openingFilePath={openingFilePath}
             selectedPath={selectedPath}
             sessionId={sessionId}
+            readOnly={readOnly}
+            onShareFile={onShareFile}
+            allowDelete={allowDelete}
           />
         ),
       )}
@@ -353,6 +368,9 @@ function FolderNode({
   onTreePathChange,
   selectedPath,
   sessionId,
+  readOnly,
+  onShareFile,
+  allowDelete,
 }: {
   entry: FileEntry
   expandedDirs: Set<string>
@@ -364,6 +382,9 @@ function FolderNode({
   onTreePathChange: (previousPath: string, nextPath?: string) => void
   selectedPath?: string
   sessionId: string
+  readOnly: boolean
+  onShareFile?: (path: string, name: string) => Promise<void>
+  allowDelete: boolean
 }) {
   const queryClient = useQueryClient()
   const isExpanded = expandedDirs.has(entry.path)
@@ -371,7 +392,7 @@ function FolderNode({
   const renameInputRef = useRef<HTMLInputElement>(null)
   const [isRenaming, setIsRenaming] = useState(false)
   const [renamingValue, setRenamingValue] = useState(entry.name)
-  const [activeAction, setActiveAction] = useState<"copy" | "delete" | "rename" | null>(null)
+  const [activeAction, setActiveAction] = useState<"copy" | "delete" | "rename" | "share" | null>(null)
 
   const downloadUrl = sessionsApi.getDownloadDirUrl(sessionId, entry.path)
 
@@ -494,7 +515,7 @@ function FolderNode({
               <FileTreeName className="min-w-0 flex-1">{entry.name}</FileTreeName>
             </button>
           )}
-          <FileTreeActions className="ml-auto hidden shrink-0 group-hover:flex">
+          {!readOnly ? <FileTreeActions className="ml-auto hidden shrink-0 group-hover:flex">
             <TreeActionButton
               onClick={() => {
                 const anchor = document.createElement("a")
@@ -525,13 +546,41 @@ function FolderNode({
               {activeAction === "copy" ? <Loader2 size={12} className="animate-spin" /> : <Copy size={12} />}
             </TreeActionButton>
             <TreeActionButton
+              disabled={activeAction !== null || !onShareFile}
+              onClick={async () => {
+                if (!onShareFile) return
+                setActiveAction("share")
+                try {
+                  await onShareFile(entry.path, entry.name)
+                  await queryClient.invalidateQueries({ queryKey: ["file-tree", sessionId] })
+                } catch (error) {
+                  alert(getErrorMessage(error, "共享失败"))
+                } finally {
+                  setActiveAction(null)
+                }
+              }}
+              title="共享到 .share"
+            >
+              {activeAction === "share" ? <Loader2 size={12} className="animate-spin" /> : <Link2 size={12} />}
+            </TreeActionButton>
+            <TreeActionButton
               disabled={activeAction !== null}
               onClick={() => void handleDelete()}
               title="删除目录"
             >
               {activeAction === "delete" ? <Loader2 size={12} className="animate-spin" /> : <Trash2 size={12} />}
             </TreeActionButton>
-          </FileTreeActions>
+          </FileTreeActions> : allowDelete ? (
+            <FileTreeActions className="ml-auto hidden shrink-0 group-hover:flex">
+              <TreeActionButton
+                disabled={activeAction !== null}
+                onClick={() => void handleDelete()}
+                title="删除目录"
+              >
+                {activeAction === "delete" ? <Loader2 size={12} className="animate-spin" /> : <Trash2 size={12} />}
+              </TreeActionButton>
+            </FileTreeActions>
+          ) : null}
         </div>
         <CollapsibleContent>
           <div className="ml-4 border-l pl-2">
@@ -546,6 +595,9 @@ function FolderNode({
               openingFilePath={openingFilePath}
               selectedPath={selectedPath}
               sessionId={sessionId}
+              readOnly={readOnly}
+              onShareFile={onShareFile}
+              allowDelete={allowDelete}
             />
           </div>
         </CollapsibleContent>
@@ -562,6 +614,9 @@ function FileNode({
   openingFilePath,
   selectedPath,
   sessionId,
+  readOnly,
+  onShareFile,
+  allowDelete,
 }: {
   entry: FileEntry
   onOpenFile: (path: string, name: string) => Promise<void>
@@ -570,6 +625,9 @@ function FileNode({
   openingFilePath: string | null
   selectedPath?: string
   sessionId: string
+  readOnly: boolean
+  onShareFile?: (path: string, name: string) => Promise<void>
+  allowDelete: boolean
 }) {
   const downloadUrl = getAuthedUrl(`/api/sessions/${sessionId}/files/${encodeURIComponent(entry.path)}`)
   const isOpening = openingFilePath === entry.path
@@ -578,7 +636,7 @@ function FileNode({
   const renameInputRef = useRef<HTMLInputElement>(null)
   const [isRenaming, setIsRenaming] = useState(false)
   const [renamingValue, setRenamingValue] = useState(entry.name)
-  const [activeAction, setActiveAction] = useState<"copy" | "delete" | "rename" | null>(null)
+  const [activeAction, setActiveAction] = useState<"copy" | "delete" | "rename" | "share" | null>(null)
 
   useEffect(() => {
     if (!isRenaming) {
@@ -689,7 +747,7 @@ function FileNode({
       )}
       {isOpening ? (
         <Loader2 size={12} className="ml-auto shrink-0 animate-spin text-[hsl(var(--muted-foreground))]" />
-      ) : (
+      ) : !readOnly ? (
         <FileTreeActions className="ml-auto hidden shrink-0 group-hover:flex">
           <TreeActionButton
             onClick={() => {
@@ -725,6 +783,24 @@ function FileNode({
             {activeAction === "copy" ? <Loader2 size={12} className="animate-spin" /> : <Copy size={12} />}
           </TreeActionButton>
           <TreeActionButton
+            disabled={activeAction !== null || !onShareFile}
+            onClick={async () => {
+              if (!onShareFile) return
+              setActiveAction("share")
+              try {
+                await onShareFile(entry.path, entry.name)
+                await queryClient.invalidateQueries({ queryKey: ["file-tree", sessionId] })
+              } catch (error) {
+                alert(getErrorMessage(error, "共享失败"))
+              } finally {
+                setActiveAction(null)
+              }
+            }}
+            title="共享到 .share"
+          >
+            {activeAction === "share" ? <Loader2 size={12} className="animate-spin" /> : <Link2 size={12} />}
+          </TreeActionButton>
+          <TreeActionButton
             disabled={activeAction !== null}
             onClick={() => void handleDelete()}
             title="删除文件"
@@ -736,7 +812,17 @@ function FileNode({
             )}
           </TreeActionButton>
         </FileTreeActions>
-      )}
+      ) : allowDelete ? (
+        <FileTreeActions className="ml-auto hidden shrink-0 group-hover:flex">
+          <TreeActionButton
+            disabled={activeAction !== null}
+            onClick={() => void handleDelete()}
+            title="删除文件"
+          >
+            {activeAction === "delete" ? <Loader2 size={12} className="animate-spin" /> : <Trash2 size={12} />}
+          </TreeActionButton>
+        </FileTreeActions>
+      ) : null}
     </div>
   )
 }
@@ -752,6 +838,9 @@ function LazyDirChildren({
   openingFilePath,
   selectedPath,
   sessionId,
+  readOnly,
+  onShareFile,
+  allowDelete,
 }: {
   dirPath: string
   expandedDirs: Set<string>
@@ -763,6 +852,9 @@ function LazyDirChildren({
   openingFilePath: string | null
   selectedPath?: string
   sessionId: string
+  readOnly: boolean
+  onShareFile?: (path: string, name: string) => Promise<void>
+  allowDelete: boolean
 }) {
   const {
     data: entries,
@@ -809,6 +901,9 @@ function LazyDirChildren({
             openingFilePath={openingFilePath}
             selectedPath={selectedPath}
             sessionId={sessionId}
+            readOnly={readOnly}
+            onShareFile={onShareFile}
+            allowDelete={allowDelete}
           />
         ) : (
           <FileNode
@@ -820,6 +915,9 @@ function LazyDirChildren({
             openingFilePath={openingFilePath}
             selectedPath={selectedPath}
             sessionId={sessionId}
+            readOnly={readOnly}
+            onShareFile={onShareFile}
+            allowDelete={allowDelete}
           />
         ),
       )}
