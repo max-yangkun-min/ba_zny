@@ -130,6 +130,7 @@ def _session_to_dict(session: SessionInfo, viewer_user_id: str | None = None) ->
         "replay_state": getattr(session, "replay_state", None),
         "is_pinned": bool(getattr(session, "is_pinned", False)),
         "pinned_at": getattr(session, "pinned_at", None),
+        "is_example": bool(getattr(session, "is_example", False)),
     }
     if viewer_user_id is not None:
         d["viewer_role"] = "owner" if is_owner else "viewer"

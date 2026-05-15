@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import json
 import os
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
 from auth_test_utils import get_current_auth_harness
 from blade_agent.host.example_sessions import (
     EXAMPLES_IMPORTED_AT_KEY,
+    ensure_user_examples_imported,
     parse_example_paths,
 )
 from blade_agent.server.app import create_app
@@ -53,7 +56,39 @@ def _ensure_user(user_id: str = "u1") -> None:
 def _write_example_zip(path: Path, *, label: str) -> None:
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.writestr(f"{label}/workspace/example.txt", label)
-        zf.writestr(f"{label}/session_metadata.json", "{}")
+        zf.writestr(
+            f"{label}/session_metadata.json",
+            json.dumps({"intent": label}, ensure_ascii=False),
+        )
+
+
+class _FakeUserDb:
+    def __init__(self) -> None:
+        self.preferences: dict[tuple[str, str], str] = {}
+
+    def get_preference(self, user_id: str, key: str) -> str | None:
+        return self.preferences.get((user_id, key))
+
+    def set_preference(self, user_id: str, key: str, value: str) -> None:
+        self.preferences[(user_id, key)] = value
+
+
+class _FakeEngine:
+    def __init__(self, intent: str) -> None:
+        self.session = SimpleNamespace(intent=intent)
+        self.examples: list[tuple[str, bool]] = []
+        self.pinned: list[tuple[str, bool]] = []
+
+    def get_session(self, session_id: str):
+        return self.session
+
+    def set_session_example(self, session_id: str, is_example: bool):
+        self.examples.append((session_id, is_example))
+        return self.session
+
+    def set_session_pinned(self, session_id: str, pinned: bool):
+        self.pinned.append((session_id, pinned))
+        return self.session
 
 
 def test_parse_paths_handles_pathsep_and_missing_var(tmp_path: Path) -> None:
@@ -77,6 +112,8 @@ def test_first_call_imports_and_pins(tmp_path: Path, monkeypatch) -> None:
     body = response.json()
     assert body["total"] == 1
     assert body["items"][0]["is_pinned"] is True
+    assert body["items"][0]["is_example"] is True
+    assert body["items"][0]["intent"] == "example"
     assert get_user_db().get_preference("u1", EXAMPLES_IMPORTED_AT_KEY)
 
 
@@ -132,6 +169,26 @@ def test_partial_failure_still_writes_marker(tmp_path: Path, monkeypatch, caplog
     assert response.json()["total"] == 1
     assert get_user_db().get_preference("u1", EXAMPLES_IMPORTED_AT_KEY)
     assert "failed to import example session" in caplog.text
+
+
+def test_imported_examples_are_tagged(tmp_path: Path) -> None:
+    example_zip = tmp_path / "example.zip"
+    example_zip.write_text("zip content", encoding="utf-8")
+    engine = _FakeEngine("业务分析")
+
+    ensure_user_examples_imported(
+        user_id="u1",
+        engine=engine,
+        user_db=_FakeUserDb(),
+        env_value=str(example_zip),
+        import_session_zip=lambda _engine, _path, *, user_id, name=None: {
+            "session_id": "s1"
+        },
+    )
+
+    assert engine.session.intent == "业务分析"
+    assert engine.examples == [("s1", True)]
+    assert engine.pinned == [("s1", True)]
 
 
 def test_http_import_route_behavior_unchanged(tmp_path: Path, monkeypatch) -> None:

@@ -13,6 +13,7 @@ import {
   getSessionTimestamp,
   getStatusMeta,
 } from "../session/session-utils"
+import { StatusBadge } from "../common/StatusBadge"
 import { HighlightedText } from "./HighlightedText"
 
 const SIDEBAR_HISTORY_ITEM_TEXT_CLASS = "text-[13px]"
@@ -129,7 +130,7 @@ export function HomeSessionItem({
           />
         </div>
       ) : (
-        <div className="flex min-w-0 items-center gap-1">
+        <div className="relative flex min-w-0 items-center gap-1">
           <button
             type="button"
             onClick={onNavigate}
@@ -153,12 +154,17 @@ export function HomeSessionItem({
             >
               <HighlightedText text={label} query={highlightQuery} />
             </span>
+            {session.is_example ? (
+              <span className="shrink-0">
+                <StatusBadge status="example" />
+              </span>
+            ) : null}
           </button>
           <div
             className={cn(
-              "flex shrink-0 items-center gap-0.5 transition-opacity",
-              "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100",
-              (pinning || deleteOpen) && "opacity-100",
+              "pointer-events-none absolute right-0 top-1/2 flex -translate-y-1/2 shrink-0 items-center gap-0.5 rounded-md bg-sidebar-item-hover pl-2 transition-opacity",
+              "opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100",
+              (pinning || deleteOpen) && "pointer-events-auto opacity-100",
             )}
           >
             <button

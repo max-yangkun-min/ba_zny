@@ -63,6 +63,7 @@ class SessionInfo:
     replay_state: dict[str, object] | None = None
     is_pinned: bool = False
     pinned_at: datetime | None = None
+    is_example: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,7 +82,7 @@ class SessionIndex:
     _SELECT_COLUMNS = (
         "id, intent, status, created_at, updated_at, plan_summary, user_id, "
         "solution_id, template_id, model, shared, primary_skill_id, bound_skill_id, "
-        "replay_state, is_pinned, pinned_at"
+        "replay_state, is_pinned, pinned_at, is_example"
     )
 
     def __init__(
@@ -140,6 +141,7 @@ class SessionIndex:
         self._ensure_column("last_sequence", "INTEGER NOT NULL DEFAULT 0")
         self._ensure_column("is_pinned", "INTEGER NOT NULL DEFAULT 0")
         self._ensure_column("pinned_at", "TEXT")
+        self._ensure_column("is_example", "INTEGER NOT NULL DEFAULT 0")
         self._ensure_share_schema()
         self._migrate_entry_type_to_template_id()
         self._backfill_entry_type_from_template_id()
@@ -333,6 +335,28 @@ class SessionIndex:
             cursor = self._conn.execute(
                 "UPDATE sessions SET is_pinned=?, pinned_at=? WHERE id=?",
                 (1 if pinned else 0, pinned_at_str, session_id),
+            )
+            self._conn.commit()
+        if cursor.rowcount == 0:
+            return None
+        return self.get(session_id)
+
+    def set_example(self, session_id: str, is_example: bool) -> SessionInfo | None:
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE sessions SET is_example=? WHERE id=?",
+                (1 if is_example else 0, session_id),
+            )
+            self._conn.commit()
+        if cursor.rowcount == 0:
+            return None
+        return self.get(session_id)
+
+    def set_intent(self, session_id: str, intent: str) -> SessionInfo | None:
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE sessions SET intent=?, updated_at=? WHERE id=?",
+                (intent, _now().isoformat(), session_id),
             )
             self._conn.commit()
         if cursor.rowcount == 0:
@@ -615,6 +639,7 @@ class SessionIndex:
             replay_state,
             is_pinned,
             pinned_at,
+            is_example,
         ) = row
         session_id = str(sid)
         clean_solution_id = _clean_optional(None if solution_id is None else str(solution_id))
@@ -663,6 +688,7 @@ class SessionIndex:
                 if pinned_at is None
                 else datetime.fromisoformat(str(pinned_at).replace("Z", "+00:00"))
             ),
+            is_example=bool(is_example) if is_example is not None else False,
         )
 
     @staticmethod

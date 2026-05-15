@@ -20,7 +20,14 @@ class UserPreferenceStore(Protocol):
 
 
 class ImportSessionZip(Protocol):
-    def __call__(self, engine: object, zip_path: Path, *, user_id: str) -> dict[str, str]: ...
+    def __call__(
+        self,
+        engine: object,
+        zip_path: Path,
+        *,
+        user_id: str,
+        name: str | None = None,
+    ) -> dict[str, str]: ...
 
 
 def parse_example_paths(env_value: str | None) -> list[Path]:
@@ -72,9 +79,10 @@ def _import_examples(
             logger.warning("example session zip not found: %s", path)
             continue
         try:
-            result = import_session_zip(engine, path, user_id=user_id)
+            result = import_session_zip(engine, path, user_id=user_id, name=path.stem)
             session_id = result.get("session_id")
             if session_id:
+                engine.set_session_example(session_id, True)
                 engine.set_session_pinned(session_id, True)
         except Exception as exc:
             logger.warning("failed to import example session %s: %s", path, exc)

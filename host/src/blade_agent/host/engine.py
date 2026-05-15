@@ -431,6 +431,13 @@ class Engine(
         """置顶/取消置顶。仅更新 SessionIndex；不改 updated_at。"""
         return self._session_manager.index.set_pinned(session_id, pinned)
 
+    def set_session_example(
+        self,
+        session_id: str,
+        is_example: bool,
+    ) -> SessionInfo | None:
+        return self._session_manager.index.set_example(session_id, is_example)
+
     def search_sessions(
         self,
         *,

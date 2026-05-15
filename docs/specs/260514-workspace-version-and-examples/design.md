@@ -71,6 +71,13 @@
 - HTTP 路由继续把 `UploadFile` 落盘到 tmp 后调用该核
 - 示例导入直接用磁盘上的 zip 路径调用该核
 
+### D-07: 导入后标记示例
+
+- `sessions` 表新增 `is_example INTEGER NOT NULL DEFAULT 0`，通过 `_ensure_column` 自动补齐旧库
+- 每个 zip 导入成功并取得 `session_id` 后，调用 `engine.set_session_example(session_id, True)`
+- `intent` 保持 zip metadata 中的原始标题，不再添加 `[示例] ` 前缀
+- API list/get 响应透出 `is_example`，前端在标题旁渲染独立的"示例"标签，与置顶排序互不影响
+
 ### 错误处理
 
 - 单个 zip 缺失或导入失败 → `logger.warning(...)`，继续下一个
@@ -89,6 +96,7 @@
   - `test_second_call_short_circuits`
   - `test_missing_zip_logged_and_skipped`
   - `test_partial_failure_still_writes_marker`
+  - `test_imported_examples_are_tagged`
 
 ## 不做的事
 
