@@ -19,6 +19,7 @@ from pydantic import BaseModel, model_validator
 from starlette.background import BackgroundTask
 
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
+from blade_agent.host.example_sessions import ensure_user_examples_imported
 from blade_agent.host.sessions import SessionInfo, TemplateId
 from blade_agent.host.orchestrator.replay import ReplayModeError, validate_replay_source
 from blade_agent.host.solutions import Solution, SolutionNotFound
@@ -30,6 +31,7 @@ from blade_agent.server.deps import (
     get_current_user_id_with_query_token,
     get_engine,
     get_software_factory_store,
+    get_user_db,
 )
 from blade_agent.server.model_options import validate_allowed_model
 from blade_agent.server.routes._session_file_helpers import (
@@ -44,6 +46,7 @@ from blade_agent.server.routes._session_file_helpers import (
 from blade_agent.server.routes._session_import_export import (
     build_session_export_response,
     import_session_archive,
+    import_session_zip,
     preview_session_import,
 )
 from blade_agent.services.license import check_license, is_license_check_enabled
@@ -128,6 +131,7 @@ def _session_to_dict(session: SessionInfo, viewer_user_id: str | None = None) ->
         "replay_state": getattr(session, "replay_state", None),
         "is_pinned": bool(getattr(session, "is_pinned", False)),
         "pinned_at": getattr(session, "pinned_at", None),
+        "is_example": bool(getattr(session, "is_example", False)),
     }
     if viewer_user_id is not None:
         d["viewer_role"] = "owner" if is_owner else "viewer"
@@ -489,6 +493,12 @@ def list_sessions(
     user_id: str = Depends(get_current_user_id),
 ):
     engine = get_engine()
+    ensure_user_examples_imported(
+        user_id=user_id,
+        engine=engine,
+        user_db=get_user_db(),
+        import_session_zip=import_session_zip,
+    )
     normalized_q = (q or "").strip()
     if normalized_q:
         result = engine.search_sessions(

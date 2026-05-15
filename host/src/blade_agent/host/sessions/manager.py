@@ -15,6 +15,9 @@ from .index import SessionIndex, SessionInfo
 from .modes import ModeManager
 
 
+CURRENT_WORKSPACE_VERSION = 1
+
+
 @dataclass(frozen=True, slots=True)
 class SessionConfig:
     model: str | None = None
@@ -27,6 +30,18 @@ class LegacySessionLayoutError(RuntimeError):
     def __init__(self, session_id: str) -> None:
         super().__init__(f"Session '{session_id}' uses a legacy layout and cannot be opened")
         self.session_id = session_id
+
+
+class WorkspaceVersionTooNewError(RuntimeError):
+    """Raised when a session workspace was created by a newer app version."""
+
+    def __init__(self, session_id: str, version: int) -> None:
+        super().__init__(
+            f"Session '{session_id}' workspace version {version} is newer than supported "
+            f"version {CURRENT_WORKSPACE_VERSION}. Please upgrade Blade Agent."
+        )
+        self.session_id = session_id
+        self.version = version
 
 
 class SessionManager:
@@ -80,6 +95,9 @@ class SessionManager:
     def bg_logs_dir(self, session_id: str) -> Path:
         return self.agent_meta_dir(session_id) / "bg_logs"
 
+    def workspace_version_file(self, session_id: str) -> Path:
+        return self.agent_meta_dir(session_id) / "version"
+
     def history_dir(self, session_id: str) -> Path:
         return self.blade_meta_dir(session_id) / "history"
 
@@ -105,6 +123,9 @@ class SessionManager:
     def assert_modern_layout(self, session_id: str) -> None:
         if self.is_legacy_layout(session_id):
             raise LegacySessionLayoutError(session_id)
+        version = self.read_workspace_version(session_id)
+        if version > CURRENT_WORKSPACE_VERSION:
+            raise WorkspaceVersionTooNewError(session_id, version)
         self.heal_session_layout(session_id)
 
     def heal_session_layout(self, session_id: str) -> None:
@@ -118,6 +139,21 @@ class SessionManager:
             self.blade_meta_dir(session_id) / "trace",
         ):
             path.mkdir(parents=True, exist_ok=True)
+        self.write_workspace_version(session_id)
+
+    def read_workspace_version(self, session_id: str) -> int:
+        path = self.workspace_version_file(session_id)
+        try:
+            return int(path.read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            return 0
+
+    def write_workspace_version(self, session_id: str) -> None:
+        path = self.workspace_version_file(session_id)
+        if path.exists():
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"{CURRENT_WORKSPACE_VERSION}\n", encoding="utf-8")
 
     def create_session(
         self,

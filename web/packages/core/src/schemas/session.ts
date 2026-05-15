@@ -57,6 +57,7 @@ export const SessionInfo = type({
   "replay_state?": "unknown",
   "is_pinned?": "boolean",
   "pinned_at?": "string | null",
+  "is_example?": "boolean",
   "match?": "unknown",
 })
 export type SessionInfo = Omit<typeof SessionInfo.infer, "template_id" | "solution" | "match"> & {
@@ -71,6 +72,7 @@ export type SessionInfo = Omit<typeof SessionInfo.infer, "template_id" | "soluti
   replay_state?: ReplayState | null
   is_pinned?: boolean
   pinned_at?: string | null
+  is_example?: boolean
   /** 仅在带 q 搜索的列表响应中出现；普通列表里此字段缺省。 */
   match?: SessionSearchMatch | null
 }

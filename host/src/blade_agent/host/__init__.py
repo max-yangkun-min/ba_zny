@@ -11,6 +11,7 @@ _EXPORTS = {
     "ContextBuilder": (".sessions", "ContextBuilder"),
     "ContextLengthExceeded": (".llm", "ContextLengthExceeded"),
     "ContentBlock": (".projections", "ContentBlock"),
+    "CURRENT_WORKSPACE_VERSION": (".sessions", "CURRENT_WORKSPACE_VERSION"),
     "Engine": (".engine", "Engine"),
     "EngineConfig": (".llm", "EngineConfig"),
     "JsonlHistoryStore": (".sessions", "JsonlHistoryStore"),
@@ -37,6 +38,7 @@ _EXPORTS = {
     "TemplateId": (".sessions", "TemplateId"),
     "ToolCallProjection": (".projections", "ToolCallProjection"),
     "TurnProjection": (".projections", "TurnProjection"),
+    "WorkspaceVersionTooNewError": (".sessions", "WorkspaceVersionTooNewError"),
 }
 
 __all__ = sorted(_EXPORTS)

@@ -31,6 +31,10 @@ const statusConfig: Record<string, { className: string; label: string }> = {
     className: "bg-[hsl(var(--muted)/0.5)] text-[hsl(var(--muted-foreground)/0.6)]",
     label: "已跳过",
   },
+  example: {
+    className: "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]",
+    label: "示例",
+  },
 }
 
 const defaultConfig = {

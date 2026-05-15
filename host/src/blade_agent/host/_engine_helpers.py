@@ -678,6 +678,12 @@ class EngineHelperMixin:
         self._session_manager.assert_modern_layout(session_id)
         return session
 
+    def set_session_example(self, session_id: str, is_example: bool):
+        return self._session_manager.index.set_example(session_id, is_example)
+
+    def rename_session(self, session_id: str, intent: str):
+        return self._session_manager.index.set_intent(session_id, intent)
+
     def get_messages(
         self,
         session_id: str,

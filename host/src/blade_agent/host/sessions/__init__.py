@@ -6,6 +6,7 @@ from importlib import import_module
 
 _EXPORTS = {
     "ContextBuilder": (".context", "ContextBuilder"),
+    "CURRENT_WORKSPACE_VERSION": (".manager", "CURRENT_WORKSPACE_VERSION"),
     "JsonlHistoryStore": (".history", "JsonlHistoryStore"),
     "MODES": (".modes", "MODES"),
     "ModeId": (".modes", "ModeId"),
@@ -20,6 +21,7 @@ _EXPORTS = {
     "SessionTemplate": (".templates", "SessionTemplate"),
     "TEMPLATES": (".templates", "TEMPLATES"),
     "TemplateId": (".templates", "TemplateId"),
+    "WorkspaceVersionTooNewError": (".manager", "WorkspaceVersionTooNewError"),
     "is_planning_enter": (".mode_helpers", "is_planning_enter"),
     "is_planning_exit": (".mode_helpers", "is_planning_exit"),
 }
