@@ -30,6 +30,7 @@ from blade_agent.server.deps import (
     get_current_user_id,
     get_current_user_id_with_query_token,
     get_engine,
+    get_software_factory_store,
     get_user_db,
 )
 from blade_agent.server.model_options import validate_allowed_model
@@ -355,6 +356,7 @@ class CreateSessionRequest(BaseModel):
     template_id: TemplateId | None = None
     primary_skill_id: str | None = None
     model: str | None = None
+    software_factory_id: int | None = None
 
     @model_validator(mode="after")
     def validate_top_level_ids(self) -> CreateSessionRequest:
@@ -380,6 +382,12 @@ class BgTaskOutputRequest(BaseModel):
 
 class RenameFileRequest(BaseModel):
     new_name: str
+
+
+class ShareFileRequest(BaseModel):
+    source_path: str
+    link_name: str = ""
+    share_folder: str = ""
 
 
 class UpdateSessionRequest(BaseModel):
@@ -550,6 +558,13 @@ def create_session(body: CreateSessionRequest, user_id: str = Depends(get_curren
         }
         if template_id is not None:
             create_kwargs["template_id"] = template_id
+        if body.software_factory_id is not None:
+            from blade_agent.server.deps import get_software_factory_store
+            sf_store = get_software_factory_store()
+            sf_id = body.software_factory_id
+            def _pre_init_hook(sid: str, workspace: Path) -> None:
+                sf_store.ensure_session_share_link(sf_id, workspace)
+            create_kwargs["pre_init_hook"] = _pre_init_hook
         session_id = engine.create_session(body.intent, **create_kwargs)
     except SolutionNotFound as exc:
         raise HTTPException(422, str(exc)) from exc
@@ -1128,6 +1143,122 @@ def copy_file(
         shutil.copy2(resolved, target, follow_symlinks=False)
     _sync_skill_resource_index(sandbox, target)
     return {"path": _to_sandbox_path(sandbox, target)}
+
+
+SHARE_EXCLUDED_NAMES: set[str] = {
+    "__pycache__",
+    "node_modules",
+    ".git",
+    ".venv",
+    ".env",
+    ".tox",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".next",
+    ".nuxt",
+    "dist",
+    "build",
+    ".DS_Store",
+    "Thumbs.db",
+}
+
+
+def _is_share_excluded(name: str) -> bool:
+    """判断文件/目录名是否应在共享时排除。"""
+    return name.startswith(".") or name in SHARE_EXCLUDED_NAMES
+
+
+def _share_copy_tree(source: Path, target: Path) -> None:
+    """递归复制目录到共享区，跳过排除项。"""
+    target.mkdir(parents=True, exist_ok=True)
+    for item in sorted(source.iterdir(), key=lambda p: p.name):
+        if _is_share_excluded(item.name):
+            continue
+        if item.is_symlink():
+            continue
+        dst = target / item.name
+        if item.is_dir():
+            _share_copy_tree(item, dst)
+        elif item.is_file():
+            shutil.copy2(item, dst, follow_symlinks=False)
+
+
+@router.post("/{session_id}/share-file")
+def share_file(
+    session_id: str,
+    body: ShareFileRequest,
+    user_id: str = Depends(get_current_user_id_with_query_token),
+):
+    """Share a file or directory into .share by copying content."""
+    source_path = body.source_path.strip()
+    if not source_path:
+        raise HTTPException(400, "source_path is required")
+    if source_path in {".share", "."} or source_path.startswith(".share/"):
+        raise HTTPException(400, "source_path cannot be inside .share")
+
+    sandbox = _require_session_sandbox(session_id, user_id)
+    source = _resolve_sandbox_path(sandbox, source_path)
+    if not source.exists():
+        raise HTTPException(404, "Source not found")
+    _reject_symlink_path(source)
+
+    share_dir = _resolve_sandbox_path(sandbox, ".share", follow_leaf=False)
+    if _path_exists(share_dir) and not share_dir.is_dir():
+        raise HTTPException(400, ".share exists and is not a directory")
+    share_dir.mkdir(parents=True, exist_ok=True)
+    target_dir = share_dir
+    share_folder = body.share_folder.strip()
+    if share_folder:
+        normalized = _normalize_upload_relative_path(share_folder)
+        if normalized is None:
+            raise HTTPException(400, "Invalid share folder")
+        _, relative_folder = normalized
+        target_dir = _resolve_sandbox_path(
+            sandbox,
+            str(Path(".share") / relative_folder),
+            follow_leaf=False,
+        )
+        if _path_exists(target_dir) and not target_dir.is_dir():
+            raise HTTPException(400, "share folder path is not a directory")
+        target_dir.mkdir(parents=True, exist_ok=True)
+
+    link_name = body.link_name.strip() or source.name
+    if link_name:
+        link_name = _validate_new_name(link_name)
+    target_link = target_dir / link_name
+
+    try:
+        if source.is_dir():
+            if target_link.exists():
+                shutil.rmtree(target_link)
+            _share_copy_tree(source, target_link)
+        else:
+            shutil.copy2(source, target_link, follow_symlinks=False)
+    except OSError as exc:
+        raise HTTPException(500, f"Failed to copy shared content: {exc}") from exc
+
+    sf_store = get_software_factory_store()
+    sf_store.mark_first_output_by_session(session_id)
+
+    # 将共享内容同步到 factory .share
+    software_id = sf_store.find_software_id_by_session(session_id)
+    if software_id is not None:
+        factory_share = sf_store.ensure_factory_share_dir(software_id)
+        rel = target_link.relative_to(share_dir)
+        factory_target = factory_share / rel
+        if source.is_dir():
+            if factory_target.exists():
+                shutil.rmtree(factory_target)
+            _share_copy_tree(target_link, factory_target)
+        else:
+            factory_target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(target_link, factory_target, follow_symlinks=False)
+
+    return {
+        "path": _to_sandbox_path(sandbox, target_link),
+        "target": _to_sandbox_path(sandbox, source),
+    }
 
 
 @router.get("/{session_id}/download-dir/{dir_path:path}")

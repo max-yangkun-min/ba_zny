@@ -34,6 +34,7 @@ from .routes import (
     licenses,
     memories,
     registry,
+    software_factory,
     scenarios,
     sessions,
     share,
@@ -60,6 +61,8 @@ if _sentry_dsn := os.environ.get("SENTRY_DSN"):
     )
 
 _SPA_EXCLUDED_PREFIXES = {"api", "frontend_config", "static"}
+_FRONTEND_HTML_CACHE_CONTROL = "no-cache"
+_FRONTEND_ASSET_CACHE_CONTROL = "public, max-age=31536000, immutable"
 SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7
 
 
@@ -173,6 +176,20 @@ def _resolve_frontend_dist_dir() -> Path:
     return repo_root / "web" / "apps" / "web" / "dist"
 
 
+def _serve_frontend_html(path: Path) -> FileResponse:
+    return FileResponse(
+        path,
+        headers={"Cache-Control": _FRONTEND_HTML_CACHE_CONTROL},
+    )
+
+
+def _serve_frontend_asset(path: Path) -> FileResponse:
+    headers = {}
+    if "assets" in path.parts:
+        headers["Cache-Control"] = _FRONTEND_ASSET_CACHE_CONTROL
+    return FileResponse(path, headers=headers)
+
+
 def _serve_frontend(frontend_dir: Path, requested_path: str) -> FileResponse:
     index_file = frontend_dir / "index.html"
     if not frontend_dir.is_dir() or not index_file.is_file():
@@ -191,17 +208,17 @@ def _serve_frontend(frontend_dir: Path, requested_path: str) -> FileResponse:
             raise HTTPException(status_code=404, detail="Not Found") from exc
 
         if candidate.is_file():
-            return FileResponse(candidate)
+            return _serve_frontend_asset(candidate)
 
         if candidate.is_dir():
             nested_index = candidate / "index.html"
             if nested_index.is_file():
-                return FileResponse(nested_index)
+                return _serve_frontend_html(nested_index)
 
         if Path(normalized_path).suffix:
             raise HTTPException(status_code=404, detail="Not Found")
 
-    return FileResponse(index_file)
+    return _serve_frontend_html(index_file)
 
 
 def create_app(
@@ -309,6 +326,7 @@ def create_app(
     app.include_router(skills.session_skills_router)
     app.include_router(memories.router)
     app.include_router(scenarios.router)
+    app.include_router(software_factory.router)
     app.include_router(registry.router)
     app.include_router(licenses.router)
     app.include_router(swagger.router)

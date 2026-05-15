@@ -1,0 +1,8 @@
+id: sf_module_sperate
+name: Factory Topic Decomposer
+version: 0.2.0
+description: 理解软件需求并从功能模块角度拆分为1-12个业务模块
+layout_type: default
+initial_mode: executing
+initial_message: 请描述您的软件需求，我会扫描工作区参考资料并将需求拆分为功能模块，维护到 topics-list.json 中。
+imported_skills: []

@@ -110,12 +110,14 @@ def _resolve_sandbox_path(
             target = candidate
         else:
             target = sandbox / rel
+        normalized_parts = list(rel.parts) if "rel" in locals() else list(candidate.parts)
     else:
         normalized_parts = [part for part in candidate.parts if part not in {"", "."}]
         if normalized_parts and normalized_parts[0] == ".blade":
             target = session_root.joinpath(*normalized_parts)
         else:
             target = sandbox.joinpath(*normalized_parts)
+    allowed_roots: list[Path] = [sandbox]
 
     if follow_leaf:
         resolved = Path(os.path.realpath(target))
@@ -123,16 +125,12 @@ def _resolve_sandbox_path(
         resolved = sandbox
     else:
         parent = Path(os.path.realpath(target.parent))
-        try:
-            parent.relative_to(sandbox)
-        except ValueError as exc:
-            raise HTTPException(403, "Access denied") from exc
+        if not any(_is_within(parent, root) for root in allowed_roots):
+            raise HTTPException(403, "Access denied")
         resolved = parent / target.name
 
-    try:
-        resolved.relative_to(sandbox)
-    except ValueError as exc:
-        raise HTTPException(403, "Access denied") from exc
+    if not any(_is_within(resolved, root) for root in allowed_roots):
+        raise HTTPException(403, "Access denied")
     if follow_leaf and resolved == sandbox:
         return resolved
     if _is_within(resolved, session_root / ".blade"):
@@ -145,6 +143,8 @@ def _resolve_sandbox_path(
 
 
 def _to_sandbox_path(sandbox: Path, path: Path) -> str:
+    sandbox = sandbox.resolve()
+    path = path.resolve()
     return path.relative_to(sandbox).as_posix()
 
 

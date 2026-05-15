@@ -151,17 +151,21 @@ def test_frontend_dist_serves_assets_and_spa_fallback(
     index = client.get("/")
     assert index.status_code == 200
     assert "app" in index.text
+    assert index.headers["cache-control"] == "no-cache"
 
     asset = client.get("/assets/app.js")
     assert asset.status_code == 200
     assert "console.log" in asset.text
+    assert asset.headers["cache-control"] == "public, max-age=31536000, immutable"
 
     spa = client.get("/chat")
     assert spa.status_code == 200
     assert "app" in spa.text
+    assert spa.headers["cache-control"] == "no-cache"
 
     missing_api = client.get("/api/not-found")
     assert missing_api.status_code == 404
+
 
 def test_create_app_initializes_host_engine(tmp_path: Path, monkeypatch) -> None:
     workspace = tmp_path / "workspace"
@@ -178,6 +182,7 @@ def test_create_app_resolves_default_paths_from_repo_root(monkeypatch) -> None:
     captured: dict[str, object] = {}
     repo_root = Path(__file__).resolve().parents[1]
     (repo_root / "agent_env" / "skills").mkdir(parents=True, exist_ok=True)
+    (repo_root / "workspace").mkdir(parents=True, exist_ok=True)
 
     monkeypatch.chdir(repo_root / "web")
     monkeypatch.delenv("WORKSPACE_PATH", raising=False)
