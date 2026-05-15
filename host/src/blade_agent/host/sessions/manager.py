@@ -123,10 +123,10 @@ class SessionManager:
     def assert_modern_layout(self, session_id: str) -> None:
         if self.is_legacy_layout(session_id):
             raise LegacySessionLayoutError(session_id)
-        self.heal_session_layout(session_id)
         version = self.read_workspace_version(session_id)
         if version > CURRENT_WORKSPACE_VERSION:
             raise WorkspaceVersionTooNewError(session_id, version)
+        self.heal_session_layout(session_id)
 
     def heal_session_layout(self, session_id: str) -> None:
         for path in (
