@@ -27,6 +27,10 @@ python -m blade_agent.tui --prompt "your prompt here"
 # 必须用 uv run 启动，直接用 uvicorn 会使用系统 Python 导致依赖缺失
 uv run uvicorn blade_agent.server.app:create_app --factory --reload --port 8020
 
+# 如需重启后端并清理 8020 端口，只能杀监听 8020 的进程
+# 禁止使用 `lsof -ti tcp:8020 | xargs kill`，它会匹配到通过 Vite 代理连接 8020 的前端 dev server，导致 pnpm dev 被误杀
+kill $(lsof -nP -tiTCP:8020 -sTCP:LISTEN)
+
 # Web 前端 (Vite, port 5927, 自动代理 /api 和 /socket.io 到 8020)
 cd web && pnpm install && pnpm dev
 # 测试
