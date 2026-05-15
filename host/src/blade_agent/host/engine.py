@@ -455,6 +455,9 @@ class Engine(
     ) -> SessionInfo | None:
         return self._session_manager.index.set_example(session_id, is_example)
 
+    def rename_session(self, session_id: str, intent: str) -> SessionInfo | None:
+        return self._session_manager.index.set_intent(session_id, intent)
+
     def search_sessions(
         self,
         *,

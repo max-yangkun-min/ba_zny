@@ -79,9 +79,12 @@ def _import_examples(
             logger.warning("example session zip not found: %s", path)
             continue
         try:
-            result = import_session_zip(engine, path, user_id=user_id, name=path.stem)
+            result = import_session_zip(engine, path, user_id=user_id)
             session_id = result.get("session_id")
             if session_id:
+                session = engine.get_session(session_id)
+                if session is not None and not (session.intent or "").strip():
+                    engine.rename_session(session_id, path.stem)
                 engine.set_session_example(session_id, True)
                 engine.set_session_pinned(session_id, True)
         except Exception as exc:

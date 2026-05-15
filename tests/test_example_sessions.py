@@ -78,8 +78,14 @@ class _FakeEngine:
         self.session = SimpleNamespace(intent=intent)
         self.examples: list[tuple[str, bool]] = []
         self.pinned: list[tuple[str, bool]] = []
+        self.renamed: list[tuple[str, str]] = []
 
     def get_session(self, session_id: str):
+        return self.session
+
+    def rename_session(self, session_id: str, intent: str):
+        self.renamed.append((session_id, intent))
+        self.session.intent = intent
         return self.session
 
     def set_session_example(self, session_id: str, is_example: bool):
@@ -187,8 +193,28 @@ def test_imported_examples_are_tagged(tmp_path: Path) -> None:
     )
 
     assert engine.session.intent == "业务分析"
+    assert engine.renamed == []
     assert engine.examples == [("s1", True)]
     assert engine.pinned == [("s1", True)]
+
+
+def test_imported_example_falls_back_to_filename_when_intent_missing(tmp_path: Path) -> None:
+    example_zip = tmp_path / "deploy-q2-demo.zip"
+    example_zip.write_text("zip content", encoding="utf-8")
+    engine = _FakeEngine("")
+
+    ensure_user_examples_imported(
+        user_id="u1",
+        engine=engine,
+        user_db=_FakeUserDb(),
+        env_value=str(example_zip),
+        import_session_zip=lambda _engine, _path, *, user_id, name=None: {
+            "session_id": "s1"
+        },
+    )
+
+    assert engine.renamed == [("s1", "deploy-q2-demo")]
+    assert engine.session.intent == "deploy-q2-demo"
 
 
 def test_http_import_route_behavior_unchanged(tmp_path: Path, monkeypatch) -> None:
