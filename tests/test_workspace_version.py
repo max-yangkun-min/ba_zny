@@ -72,3 +72,5 @@ def test_too_new_version_raises(tmp_path: Path) -> None:
 
     with pytest.raises(WorkspaceVersionTooNewError, match="newer than supported"):
         manager.assert_modern_layout("session-1")
+
+

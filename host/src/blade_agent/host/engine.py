@@ -609,6 +609,7 @@ class Engine(
         *,
         event_handler: EventHandler | None = None,
     ) -> dict[str, Any]:
+        self._get_existing_modern_session(session_id)
         history = self._session_manager.history_store(session_id)
         current_mode = ModeId(str(self.get_mode(session_id)))
         resolved_target = ModeId(str(target_mode))
