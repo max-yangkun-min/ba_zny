@@ -37,15 +37,17 @@ CODING_TEMPLATE_CONFIGS: dict[str, dict[str, str]] = {
     "basic-app": {
         "debug_command": (
             'bash -c "'
-            "        cd /workspace/frontend && npm install && npm run dev -- --port 5173 --host 0.0.0.0 &\n"
-            "        cd /workspace/backend && python -m pip install -r requirements.txt && python -m uvicorn app:app --port 80 --reload --host 0.0.0.0 &\n"
+            "        mkdir -p /workspace/backend/logs /workspace/frontend/logs;\n"
+            "        cd /workspace/frontend && npm install 2>/workspace/frontend/logs/startup.error.log && npm run dev -- --port 5173 --host 0.0.0.0 &\n"
+            "        cd /workspace/backend && python -m pip install -r requirements.txt 2>/workspace/backend/logs/startup.error.log && python -m uvicorn app:app --port 80 --reload --host 0.0.0.0 &\n"
             "        wait\n"
             '      "'
         ),
         "deploy_command": (
             'bash -c "'
-            "        cd /workspace/frontend && npm install && npm run dev -- --port 5173 --host 0.0.0.0 &\n"
-            "        cd /workspace/backend && python -m pip install -r requirements.txt && python -m uvicorn app:app --port 80 --reload --host 0.0.0.0 &\n"
+            "        mkdir -p /workspace/backend/logs /workspace/frontend/logs;\n"
+            "        cd /workspace/frontend && npm install 2>/workspace/frontend/logs/startup.error.log && npm run dev -- --port 5173 --host 0.0.0.0 &\n"
+            "        cd /workspace/backend && python -m pip install -r requirements.txt 2>/workspace/backend/logs/startup.error.log && python -m uvicorn app:app --port 80 --reload --host 0.0.0.0 &\n"
             "        wait\n"
             '      "'
         ),
@@ -53,12 +55,14 @@ CODING_TEMPLATE_CONFIGS: dict[str, dict[str, str]] = {
     "electron-app": {
         "debug_command": (
             'bash -c "'
-            "cd /workspace && npm install && npm run dev -- --port 5173 --host 0.0.0.0\n"
+            "mkdir -p /workspace/logs;\n"
+            "cd /workspace && npm install 2>/workspace/logs/startup.error.log && npm run dev -- --port 5173 --host 0.0.0.0\n"
             '      "'
         ),
         "deploy_command": (
             'bash -c "'
-            "cd /workspace && npm install && npm run dev -- --port 5173 --host 0.0.0.0\n"
+            "mkdir -p /workspace/logs;\n"
+            "cd /workspace && npm install 2>/workspace/logs/startup.error.log && npm run dev -- --port 5173 --host 0.0.0.0\n"
             '      "'
         ),
     },

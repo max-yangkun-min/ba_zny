@@ -1,4 +1,5 @@
 import { emitGlobalError } from '@/lib/global-error'
+import { REQUEST_WRAPPER_HEADER, REQUEST_WRAPPER_VALUE } from '@/lib/fetch-guard'
 
 interface RequestErrorConfig {
   enableGlobalError?: boolean
@@ -69,7 +70,13 @@ export async function requestJson<T>(
   options?: RequestInit,
   config?: RequestErrorConfig,
 ): Promise<T> {
-  const response = await fetch(url, options)
+  const headers = new Headers(options?.headers)
+  headers.set(REQUEST_WRAPPER_HEADER, REQUEST_WRAPPER_VALUE)
+
+  const response = await fetch(url, {
+    ...options,
+    headers,
+  })
 
   if (!response.ok) {
     let serverMessage: string | null = null
