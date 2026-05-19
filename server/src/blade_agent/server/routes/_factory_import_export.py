@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import os
 import shutil
 import urllib.parse
 import zipfile
@@ -342,8 +343,20 @@ def _extract_subtree(
         if not str(target).startswith(str(target_resolved)):
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
-        with zf.open(name) as src, open(target, "wb") as dst:
-            shutil.copyfileobj(src, dst)
+        tmp_target = target.parent / f".{target.name}.importing"
+        try:
+            with zf.open(name) as src, open(tmp_target, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+            os.replace(tmp_target, target)
+        except PermissionError as exc:
+            tmp_target.unlink(missing_ok=True)
+            raise HTTPException(
+                500,
+                (
+                    "导入失败：workspace 目录权限不足，无法写入文件。"
+                    "请确保运行服务的用户对目标目录有写权限（例如修复目录归属）"
+                ),
+            ) from exc
 
 
 def _restore_vibe_coding(
