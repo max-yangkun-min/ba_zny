@@ -775,21 +775,128 @@ class SoftwareFactoryStore:
                 ).fetchone()
                 if owner is None:
                     return []
-                conn.execute("DELETE FROM software_factory_topic WHERE software_id = ?", (software_id,))
+                existing_rows = conn.execute(
+                    """
+                    SELECT topic_key, title, description
+                    FROM software_factory_topic
+                    WHERE software_id = ?
+                    """,
+                    (software_id,),
+                ).fetchall()
+                existing_by_key: dict[str, tuple[str, str]] = {
+                    str(row[0]): (str(row[1]), str(row[2]) if row[2] else "")
+                    for row in existing_rows
+                }
+                existing_keys = set(existing_by_key.keys())
+                used_source_keys: set[str] = set()
+                move_pairs: list[tuple[str, str]] = []
+
+                # 内容优先对齐：若 key 不存在但 title+description 对齐，则迁移旧 key 的模块数据到新 key。
+                for topic_key, title, description in topics:
+                    if topic_key in existing_keys:
+                        used_source_keys.add(topic_key)
+                        continue
+                    matched_source: str | None = None
+                    for old_key, old_content in existing_by_key.items():
+                        if old_key in used_source_keys:
+                            continue
+                        if old_content == (title, description):
+                            matched_source = old_key
+                            break
+                    if matched_source is not None:
+                        used_source_keys.add(matched_source)
+                        move_pairs.append((matched_source, topic_key))
+
+                for old_topic_key, new_topic_key in move_pairs:
+                    conn.execute(
+                        """
+                        INSERT INTO software_factory_topic (
+                            software_id, topic_key, title, description, order_index, created_at, updated_at
+                        )
+                        SELECT software_id, ?, title, description, order_index, created_at, updated_at
+                        FROM software_factory_topic
+                        WHERE software_id = ? AND topic_key = ?
+                        ON CONFLICT(software_id, topic_key)
+                        DO NOTHING
+                        """,
+                        (new_topic_key, software_id, old_topic_key),
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO software_factory_topic_module (
+                            software_id, topic_key, module_key, module_name,
+                            required, enabled, order_index, session_id,
+                            sub_key, label, opt,
+                            assignee_name, assignee_type, timeline_json,
+                            created_at, updated_at
+                        )
+                        SELECT
+                            software_id, ?, module_key, module_name,
+                            required, enabled, order_index, session_id,
+                            sub_key, label, opt,
+                            assignee_name, assignee_type, timeline_json,
+                            created_at, updated_at
+                        FROM software_factory_topic_module
+                        WHERE software_id = ? AND topic_key = ?
+                        ON CONFLICT(software_id, topic_key, module_key, sub_key)
+                        DO UPDATE SET
+                            module_name = excluded.module_name,
+                            required = excluded.required,
+                            enabled = excluded.enabled,
+                            order_index = excluded.order_index,
+                            session_id = excluded.session_id,
+                            label = excluded.label,
+                            opt = excluded.opt,
+                            assignee_name = excluded.assignee_name,
+                            assignee_type = excluded.assignee_type,
+                            timeline_json = excluded.timeline_json,
+                            updated_at = excluded.updated_at
+                        """,
+                        (new_topic_key, software_id, old_topic_key),
+                    )
+                    conn.execute(
+                        "DELETE FROM software_factory_topic_module WHERE software_id = ? AND topic_key = ?",
+                        (software_id, old_topic_key),
+                    )
+                    conn.execute(
+                        "DELETE FROM software_factory_topic WHERE software_id = ? AND topic_key = ?",
+                        (software_id, old_topic_key),
+                    )
+
+                incoming_topic_keys = [topic_key for topic_key, _title, _desc in topics]
+                incoming_topic_key_set = set(incoming_topic_keys)
+                removed_topic_keys = (existing_keys - incoming_topic_key_set) - {
+                    old_topic_key for old_topic_key, _new_topic_key in move_pairs
+                }
+                if removed_topic_keys:
+                    placeholders = ",".join("?" for _ in removed_topic_keys)
+                    remove_params: tuple[object, ...] = (software_id, *sorted(removed_topic_keys))
+                    conn.execute(
+                        f"DELETE FROM software_factory_topic_module "
+                        f"WHERE software_id = ? AND topic_key IN ({placeholders})",
+                        remove_params,
+                    )
+                    conn.execute(
+                        f"DELETE FROM software_factory_topic "
+                        f"WHERE software_id = ? AND topic_key IN ({placeholders})",
+                        remove_params,
+                    )
+
                 for index, (topic_key, title, description) in enumerate(topics):
                     conn.execute(
                         """
                         INSERT INTO software_factory_topic (
                             software_id, topic_key, title, description, order_index, created_at, updated_at
                         ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(software_id, topic_key)
+                        DO UPDATE SET
+                            title = excluded.title,
+                            description = excluded.description,
+                            order_index = excluded.order_index,
+                            updated_at = excluded.updated_at
                         """,
                         (software_id, topic_key, title, description, index, now, now),
                     )
-                conn.execute(
-                    "DELETE FROM software_factory_topic_module WHERE software_id = ?",
-                    (software_id,),
-                )
-                for topic_key, _title, _desc in topics:
                     for blueprint in MODULE_BLUEPRINTS:
                         conn.execute(
                             """
@@ -800,6 +907,8 @@ class SoftwareFactoryStore:
                                 assignee_name, assignee_type, timeline_json,
                                 created_at, updated_at
                             ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 'default', '', '{}', NULL, NULL, ?, ?, ?)
+                            ON CONFLICT(software_id, topic_key, module_key, sub_key)
+                            DO NOTHING
                             """,
                             (
                                 software_id,
