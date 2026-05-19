@@ -19,8 +19,9 @@ def setup_daily_file_logging() -> logging.FileHandler:
     file_handler = logging.FileHandler(LOG_FILE, encoding="utf-8")
     formatter = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s - %(message)s")
     file_handler.setFormatter(formatter)
+    file_handler.setLevel(logging.ERROR)
 
-    for logger_name in ("backend", "uvicorn.error", "uvicorn.access"):
+    for logger_name in ("backend", "uvicorn.error"):
         target_logger = logging.getLogger(logger_name)
         has_same_handler = any(
             isinstance(handler, logging.FileHandler)
@@ -29,7 +30,7 @@ def setup_daily_file_logging() -> logging.FileHandler:
         )
         if has_same_handler:
             continue
-        target_logger.setLevel(logging.INFO)
+        target_logger.setLevel(logging.ERROR)
         target_logger.addHandler(file_handler)
 
     return file_handler

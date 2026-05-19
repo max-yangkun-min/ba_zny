@@ -1,4 +1,5 @@
 export { AiFixButton } from './AiFixButton'
 export { AppCrashBoundary } from './AppCrashBoundary'
+export { CrashView } from './CrashView'
 export { GlobalErrorDialog } from './GlobalErrorDialog'
 export { StartupCrashGate } from './StartupCrashGate'
