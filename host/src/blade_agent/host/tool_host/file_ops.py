@@ -563,7 +563,33 @@ class FileToolProvider:
             old_normalized = old_string.replace("\r\n", "\n")
             matches = normalized.count(old_normalized)
             if matches == 0:
-                return _json_error("在文件中未找到 old_string")
+                # 去掉空格再模糊匹配一次，定位可能的空格差异
+                def _strip_spaces(s: str) -> str:
+                    return s.replace(" ", "").replace("\t", "")
+
+                norm_lines = normalized.splitlines(keepends=True)
+                old_lines = old_normalized.splitlines(keepends=True)
+                fuzzy_pos: list[int] = []
+                stripped_old = [_strip_spaces(line) for line in old_lines]
+                for i in range(len(norm_lines) - len(old_lines) + 1):
+                    stripped_chunk = [_strip_spaces(line) for line in norm_lines[i : i + len(old_lines)]]
+                    if stripped_chunk == stripped_old:
+                        fuzzy_pos.append(i + 1)
+
+                if fuzzy_pos:
+                    # 用文件中实际内容替换 old_string 进行编辑
+                    actual_old = "".join(norm_lines[fuzzy_pos[0] - 1 : fuzzy_pos[0] - 1 + len(old_lines)])
+                    if len(fuzzy_pos) > 1:
+                        return _json_error(
+                            f"old_string 存在空格差异，模糊匹配到 {len(fuzzy_pos)} 处（行 "
+                            + ", ".join(str(p) for p in fuzzy_pos)
+                            + "），请补充更多上下文"
+                        )
+                    old_normalized = actual_old
+                    old_string = actual_old
+                else:
+                    return _json_error("在文件中未找到 old_string")
+                matches = 1
             if matches > 1:
                 return _json_error(f"old_string 匹配了 {matches} 处，请补充更多上下文")
 
