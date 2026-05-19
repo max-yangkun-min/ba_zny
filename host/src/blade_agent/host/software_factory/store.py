@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 
+from .mappers import shared_row_to_record, topic_module_row_to_record, topic_row_to_record
 from .models import (
     MODULE_BLUEPRINTS,
     SoftwareFactorySharedFile,
@@ -20,6 +21,8 @@ from .models import (
     get_current_module_status,
     get_current_round,
 )
+from .schema import ensure_store_schema
+from .share_sync import sync_tree_from_share, sync_tree_into_share
 
 
 class SoftwareFactoryStore:
@@ -57,22 +60,10 @@ class SoftwareFactoryStore:
 
     def sync_share_to_session(self, software_id: int, session_workspace: Path) -> Path:
         """将 factory share 目录的内容复制到 session workspace/.share。"""
-        import shutil
         share_dir = self.ensure_factory_share_dir(software_id)
         session_workspace = Path(session_workspace).resolve()
         session_share = session_workspace / ".share"
-        session_share.mkdir(parents=True, exist_ok=True)
-        # 从 factory share 复制到 session workspace/.share
-        for src_item in share_dir.rglob("*"):
-            rel = src_item.relative_to(share_dir)
-            dst = session_share / rel
-            if src_item.is_dir():
-                dst.mkdir(parents=True, exist_ok=True)
-            elif src_item.is_file():
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                if not dst.exists() or src_item.stat().st_mtime > dst.stat().st_mtime:
-                    shutil.copy2(src_item, dst)
-        return session_share
+        return sync_tree_into_share(share_dir, session_share)
 
     def ensure_session_share_link(self, software_id: int, session_workspace: Path) -> Path:
         """兼容旧调用方：当前语义改为同步复制 share 内容到 session。"""
@@ -80,21 +71,10 @@ class SoftwareFactoryStore:
 
     def sync_share_from_session(self, software_id: int, session_workspace: Path) -> None:
         """将 session workspace/.share 的内容同步回 factory share 目录。"""
-        import shutil
         share_dir = self.ensure_factory_share_dir(software_id)
         session_workspace = Path(session_workspace).resolve()
         session_share = session_workspace / ".share"
-        if not session_share.is_dir():
-            return
-        for src_item in session_share.rglob("*"):
-            rel = src_item.relative_to(session_share)
-            dst = share_dir / rel
-            if src_item.is_dir():
-                dst.mkdir(parents=True, exist_ok=True)
-            elif src_item.is_file():
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                if not dst.exists() or src_item.stat().st_mtime > dst.stat().st_mtime:
-                    shutil.copy2(src_item, dst)
+        sync_tree_from_share(session_share, share_dir)
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self._db_path), timeout=10, check_same_thread=False)
@@ -115,171 +95,7 @@ class SoftwareFactoryStore:
             conn.close()
 
     def _ensure_schema(self, conn: sqlite3.Connection) -> None:
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS software_factory_software (
-                id            INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id       TEXT NOT NULL,
-                name          TEXT NOT NULL,
-                description   TEXT NOT NULL DEFAULT '',
-                issue_session_id TEXT,
-                created_at    TEXT NOT NULL,
-                updated_at    TEXT NOT NULL
-            )
-            """
-        )
-        software_columns = {
-            row[1]
-            for row in conn.execute("PRAGMA table_info(software_factory_software)").fetchall()
-        }
-        if "issue_session_id" not in software_columns:
-            conn.execute("ALTER TABLE software_factory_software ADD COLUMN issue_session_id TEXT")
-        conn.execute("DROP TABLE IF EXISTS software_factory_module")
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_software_factory_software_user_created "
-            "ON software_factory_software(user_id, created_at DESC)"
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS software_factory_shared_file (
-                id          INTEGER PRIMARY KEY AUTOINCREMENT,
-                software_id INTEGER NOT NULL,
-                module_key  TEXT NOT NULL,
-                module_name TEXT NOT NULL,
-                session_id  TEXT NOT NULL,
-                file_path   TEXT NOT NULL,
-                file_name   TEXT NOT NULL,
-                created_at  TEXT NOT NULL,
-                updated_at  TEXT NOT NULL,
-                FOREIGN KEY (software_id) REFERENCES software_factory_software(id) ON DELETE CASCADE
-            )
-            """
-        )
-        conn.execute(
-            "CREATE UNIQUE INDEX IF NOT EXISTS idx_software_factory_shared_unique "
-            "ON software_factory_shared_file(software_id, module_key, file_path)"
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_software_factory_shared_updated "
-            "ON software_factory_shared_file(software_id, updated_at DESC)"
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS software_factory_topic (
-                id          INTEGER PRIMARY KEY AUTOINCREMENT,
-                software_id INTEGER NOT NULL,
-                topic_key   TEXT NOT NULL,
-                title       TEXT NOT NULL,
-                description TEXT NOT NULL DEFAULT '',
-                order_index INTEGER NOT NULL DEFAULT 0,
-                created_at  TEXT NOT NULL,
-                updated_at  TEXT NOT NULL,
-                FOREIGN KEY (software_id) REFERENCES software_factory_software(id) ON DELETE CASCADE
-            )
-            """
-        )
-        conn.execute(
-            "CREATE UNIQUE INDEX IF NOT EXISTS idx_software_factory_topic_unique "
-            "ON software_factory_topic(software_id, topic_key)"
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_software_factory_topic_order "
-            "ON software_factory_topic(software_id, order_index ASC, id ASC)"
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS software_factory_topic_module (
-                software_id   INTEGER NOT NULL,
-                topic_key     TEXT NOT NULL,
-                module_key    TEXT NOT NULL,
-                module_name   TEXT NOT NULL,
-                required      INTEGER NOT NULL DEFAULT 0,
-                enabled       INTEGER NOT NULL DEFAULT 1,
-                order_index   INTEGER NOT NULL DEFAULT 0,
-                session_id    TEXT,
-                assignee_name TEXT,
-                assignee_type TEXT,
-                timeline_json TEXT NOT NULL DEFAULT '[]',
-                created_at    TEXT NOT NULL,
-                updated_at    TEXT NOT NULL,
-                PRIMARY KEY (software_id, topic_key, module_key),
-                FOREIGN KEY (software_id, topic_key)
-                    REFERENCES software_factory_topic(software_id, topic_key)
-                    ON DELETE CASCADE
-            )
-            """
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_software_factory_topic_module_order "
-            "ON software_factory_topic_module(software_id, topic_key, order_index ASC)"
-        )
-        topic_module_columns = {
-            row[1]
-            for row in conn.execute("PRAGMA table_info(software_factory_topic_module)").fetchall()
-        }
-        if "assignee_name" not in topic_module_columns:
-            conn.execute("ALTER TABLE software_factory_topic_module ADD COLUMN assignee_name TEXT")
-        if "assignee_type" not in topic_module_columns:
-            conn.execute("ALTER TABLE software_factory_topic_module ADD COLUMN assignee_type TEXT")
-        # 迁移：添加 sub_key / label / opt 列并更新 PK
-        if "sub_key" not in topic_module_columns:
-            conn.execute(
-                """
-                CREATE TABLE software_factory_topic_module_new (
-                    software_id   INTEGER NOT NULL,
-                    topic_key     TEXT NOT NULL,
-                    module_key    TEXT NOT NULL,
-                    module_name   TEXT NOT NULL,
-                    required      INTEGER NOT NULL DEFAULT 0,
-                    enabled       INTEGER NOT NULL DEFAULT 1,
-                    order_index   INTEGER NOT NULL DEFAULT 0,
-                    session_id    TEXT,
-                    sub_key       TEXT NOT NULL DEFAULT 'default',
-                    label         TEXT NOT NULL DEFAULT '',
-                    opt           TEXT NOT NULL DEFAULT '{}',
-                    assignee_name TEXT,
-                    assignee_type TEXT,
-                    timeline_json TEXT NOT NULL DEFAULT '[]',
-                    created_at    TEXT NOT NULL,
-                    updated_at    TEXT NOT NULL,
-                    PRIMARY KEY (software_id, topic_key, module_key, sub_key),
-                    FOREIGN KEY (software_id, topic_key)
-                        REFERENCES software_factory_topic(software_id, topic_key)
-                        ON DELETE CASCADE
-                )
-                """
-            )
-            conn.execute(
-                """
-                INSERT INTO software_factory_topic_module_new
-                    (software_id, topic_key, module_key, module_name, required, enabled,
-                     order_index, session_id, sub_key, label, opt, assignee_name, assignee_type,
-                     timeline_json, created_at, updated_at)
-                SELECT software_id, topic_key, module_key, module_name, required, enabled,
-                       order_index, session_id, 'default', '', '{}', assignee_name, assignee_type,
-                       timeline_json, created_at, updated_at
-                FROM software_factory_topic_module
-                """
-            )
-            conn.execute("DROP TABLE software_factory_topic_module")
-            conn.execute("ALTER TABLE software_factory_topic_module_new RENAME TO software_factory_topic_module")
-            conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_software_factory_topic_module_order "
-                "ON software_factory_topic_module(software_id, topic_key, order_index ASC)"
-            )
-        topic_columns = {
-            row[1]
-            for row in conn.execute("PRAGMA table_info(software_factory_topic)").fetchall()
-        }
-        if "description" not in topic_columns:
-            conn.execute("ALTER TABLE software_factory_topic ADD COLUMN description TEXT NOT NULL DEFAULT ''")
-        # 修正旧数据中的模块名称
-        for bp in MODULE_BLUEPRINTS:
-            conn.execute(
-                "UPDATE software_factory_topic_module SET module_name = ? WHERE module_key = ? AND module_name != ?",
-                (bp.name, bp.key, bp.name),
-            )
-        conn.commit()
+        ensure_store_schema(conn, MODULE_BLUEPRINTS)
 
     def list_for_user(self, user_id: str) -> list[SoftwareFactorySoftware]:
         with self._connection() as conn:
@@ -1098,48 +914,10 @@ class SoftwareFactoryStore:
         )
 
     def _shared_row_to_record(self, row: tuple[object, ...]) -> SoftwareFactorySharedFile:
-        return SoftwareFactorySharedFile(
-            id=int(row[0]),
-            software_id=int(row[1]),
-            module_key=str(row[2]),
-            module_name=str(row[3]),
-            session_id=str(row[4]),
-            file_path=str(row[5]),
-            file_name=str(row[6]),
-            created_at=str(row[7]),
-            updated_at=str(row[8]),
-        )
+        return shared_row_to_record(row)
 
     def _topic_row_to_record(self, row: tuple[object, ...]) -> SoftwareFactoryTopic:
-        return SoftwareFactoryTopic(
-            id=int(row[0]),
-            software_id=int(row[1]),
-            topic_key=str(row[2]),
-            title=str(row[3]),
-            description=str(row[4] or ""),
-            order_index=int(row[5]),
-            created_at=str(row[6]),
-            updated_at=str(row[7]),
-        )
+        return topic_row_to_record(row)
 
     def _topic_module_row_to_record(self, row: tuple[object, ...]) -> SoftwareFactoryTopicModule:
-        return SoftwareFactoryTopicModule(
-            software_id=int(row[0]),
-            topic_key=str(row[1]),
-            topic_title=str(row[2]),
-            topic_description=str(row[3] or ""),
-            module_key=str(row[4]),
-            module_name=str(row[5]),
-            required=bool(row[6]),
-            enabled=bool(row[7]),
-            order_index=int(row[8]),
-            session_id=str(row[9]) if row[9] else None,
-            sub_key=str(row[10]) if row[10] else "default",
-            label=str(row[11]) if row[11] else "",
-            opt=str(row[12]) if row[12] else "{}",
-            assignee_name=str(row[13]) if row[13] else None,
-            assignee_type=str(row[14]) if row[14] else None,
-            timeline_json=str(row[15]) if row[15] else "[]",
-            created_at=str(row[16]),
-            updated_at=str(row[17]),
-        )
+        return topic_module_row_to_record(row)
