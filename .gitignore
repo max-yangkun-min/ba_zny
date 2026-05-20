@@ -21,6 +21,8 @@ Thumbs.db
 tmp_e2e_debug*/
 web/workspace/
 web/pnpm-*.tgz
+examples/react-sdk-example/vendor/
+examples/react-sdk-example/node_modules/
 .context/
 progress.md
 task_plan.md

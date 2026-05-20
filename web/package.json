@@ -9,7 +9,9 @@
     "lint": "biome lint .",
     "lint:compat": "eslint .",
     "typecheck": "pnpm -r typecheck",
-    "prepare": "node scripts/install-git-hooks.cjs"
+    "prepare": "node scripts/install-git-hooks.cjs",
+    "examples:pack": "node ../scripts/examples-pack.mjs",
+    "examples:dev": "pnpm run examples:pack && cd ../examples/react-sdk-example && pnpm install && pnpm dev"
   },
   "browserslist": [
     "Chrome >= 103"

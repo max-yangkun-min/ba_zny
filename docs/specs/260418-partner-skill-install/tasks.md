@@ -20,7 +20,7 @@
   - _需求：需求 1、需求 4_
 
 - [ ] 3. Demo 页面闭环（Claude 直接完成，不走 Codex）
-  - `examples/embed-host-demo.html` 加一个按钮"推送合作伙伴 Skill"；发 `installSkill` envelope，payload 包含一个最小 skill：
+  - `examples/embed/host-demo.html` 加一个按钮"推送合作伙伴 Skill"；发 `installSkill` envelope，payload 包含一个最小 skill：
     - `SKILL.md`：说明"本技能演示 agent→host 桥接"
     - `tools.py`：定义一个 `highlight_cities` 工具，返回值的 `_meta.bridge` 带 `action: map.highlight` + cityIds
   - name 固定 `demo____map-highlight`

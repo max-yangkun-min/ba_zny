@@ -1,6 +1,6 @@
 # Blade Agent 嵌入集成指南
 
-本指南配合 `embed-host-demo.html` 使用，面向合作伙伴开发者。
+本指南配合 [`host-demo.html`](host-demo.html) 使用，面向合作伙伴开发者。
 
 内容覆盖：
 
@@ -319,7 +319,7 @@ iframeWindow.postMessage({
 
 ---
 
-## 8. 完整对照 · embed-host-demo.html 里发生了什么
+## 8. 完整对照 · host-demo.html 里发生了什么
 
 ```
 用户操作                  通道        envelope
@@ -349,7 +349,7 @@ highlight_cities 返回值   B: a→host  map.highlight {cityIds}
 
 ## 10. 参考实现
 
-- 宿主侧：`examples/embed-host-demo.html`（Leaflet 地图 + 框选 + `_meta.bridge` 监听）
+- 宿主侧：`examples/embed/host-demo.html`（Leaflet 地图 + 框选 + `_meta.bridge` 监听）
 - 协议详细说明：`docs/embed-bridge-protocol.md`
 - Skill 注入 API：`POST /api/sessions/{session_id}/skills/install`（前端 `parent-bridge.ts` 收到 `installSkill` 后自动调用）
 

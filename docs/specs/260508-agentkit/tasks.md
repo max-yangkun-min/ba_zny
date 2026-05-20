@@ -28,9 +28,21 @@
 
 ## Wave D — Python REST（v1）
 
-- [x] 7. workspace 包 `blade-agent-kit`：最小 REST 客户端 + 根 `pyproject.toml` members + ruff `src`
-  - **目录**：`agent-kit-python/`
+- [x] 7. workspace 包 `blade-agent-kit`：REST 客户端 + 根 `pyproject.toml` members + ruff `src`
+  - **目录**：`agent-kit-python/`；`uv build` 产物在仓库根 **`dist/*.whl`**
+  - **客户端**：`health` / 会话 CRUD / `get_history` / `list_dir` / `get_checkpoints`（见 design §9）
   - _需求：需求 5_
+
+## Wave E — Examples SDK 集成示例
+
+- [x] 15. `examples/` 目录：`embed/`、`python/scripts`（`00_run_all` + `01`–`09`）、`react-sdk-example/`（tgz 依赖）
+  - **脚本**：`scripts/examples-pack.mjs`；`pnpm --dir web run examples:pack` / `examples:dev`
+  - **文档**：[`examples/README.md`](../../../examples/README.md)（打包 + 前后端对接，不讲 SDK 内部实现）
+  - _需求：集成示例_
+- [x] 16. SDK 导出 `@bladeai/agent-kit/session`、`/workspace`（自 `apps/web` 迁入 core）
+  - _需求：需求 1_
+- [x] 17. spec 与实现对齐复查（design §9 wheel 路径、`list_dir` 编码说明、React-only 声明）
+  - _需求：需求 3、5_
 
 ## 后续（未纳入首航完成定义）
 

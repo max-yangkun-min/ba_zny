@@ -23,8 +23,9 @@
 
 #### 验收标准
 
-1. 当集成方安装 `@bladeai/agent-kit` 时，系统应提供子路径导出 **`/`**、**`/client`**、**`/react`**、**`/ui`**（及与现状对齐的 `chat`、`plan`、`api/*` 等），与 [design.md](./design.md) §2 一致。
+1. 当集成方安装 `@bladeai/agent-kit` 时，系统应提供子路径导出 **`/`**、**`/client`**、**`/react`**、**`/ui`**（及与现状对齐的 `chat`、`plan`、`session`、`workspace`、`api/*` 等），与 [design.md](./design.md) §2 一致。
 2. 当 blade-agent 主站构建 `apps/web` 时，系统应 **仅** 通过 `@bladeai/agent-kit` 引用上述能力（D-04）。
+3. v1 **对外仅声明支持 React + TypeScript**；完整对接示例见 [`examples/react-sdk-example/`](../../../examples/react-sdk-example/) 与 [`examples/README.md`](../../../examples/README.md)。
 
 ### 需求 2 — 凭证注入与主站兼容
 
@@ -60,8 +61,9 @@
 
 #### 验收标准
 
-1. 当使用 workspace 包 `blade-agent-kit` 时，开发者应能完成 **健康检查、列出会话、取会话详情、取历史** 等基础调用，见 [design.md](./design.md) §9。
-2. 当查阅文档时，读者应明确 **v1 不包含** Socket.IO 客户端（D-02）。
+1. 当使用包 `blade-agent-kit`（wheel 自仓库根 `dist/` 安装，见 design §9）时，开发者应能完成 **健康检查、会话 CRUD、历史、工作区 list_dir、检查点** 等 REST 调用，见 [design.md](./design.md) §9 方法表。
+2. 当查阅文档时，读者应明确 **v1 官方 PyPI/wheel 不包含** Socket.IO 客户端（D-02）；`examples/python/scripts/09_socket_subscribe.py` 仅为契约参考。
+3. 当验收 Python 集成时，应能运行 `examples/python/scripts/00_run_all.py` 完成端到端冒烟（见 [examples/README.md](../../../examples/README.md)）。
 
 ### 需求 6 — 嵌入与安全说明
 

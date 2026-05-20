@@ -146,7 +146,7 @@
 
 ## postMessage 协议骨架
 
-沿用 `examples/embed-host-demo.html` 约定：
+沿用 `examples/embed/host-demo.html` 约定：
 
 ```ts
 type BridgeEnvelope = {
@@ -220,7 +220,7 @@ type BridgeEnvelope = {
   - 进入 `/gis/<existing-sid>` 布局正确（左列四段）
   - chat 输入 "加一个叫 X 的目标"，左侧 Goals 出现新条目
   - chat 输入 "删除 X"，Goals 消失
-  - chat 输入 "高亮杭州"（需 BLADE_GIS_MAP_URL 指向 embed-host-demo.html 改造版，或先只看 bridge 日志）
+  - chat 输入 "高亮杭州"（需 BLADE_GIS_MAP_URL 指向 embed/host-demo.html 改造版，或先只看 bridge 日志）
 
 ## 安全 & 边界
 

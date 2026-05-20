@@ -37,14 +37,18 @@ flowchart TB
 | `@bladeai/agent-kit/chat` / `plan` / `api/licenses` / `api/vibe-coding` | 与历史导入路径对齐 |
 | `@bladeai/agent-kit/cards/register` | 卡片注册副作用 |
 | `@bladeai/agent-kit/devtools/bridge-devtools` | 开发调试 |
+| `@bladeai/agent-kit/session` | 会话列表、历史回溯（`SessionDetail` 等） |
+| `@bladeai/agent-kit/workspace` | 工作区文件树（`WorkspaceFilesPanel`、`FileTree`） |
 
-实现目录：`web/packages/agent-kit/`。
+实现目录：`web/packages/agent-kit/`。集成示例见仓库 [`examples/`](../../../examples/README.md)。
 
 ## 3. v1 能力边界（IN / OUT）
 
 **纳入（IN）**：会话 CRUD、历史（REST）、前端 Socket.IO 实时、技能/会话技能、附件上传、Plan UI（子路径，与 BA 同源）。
 
-**排除（OUT）**：同页多实例运行时隔离、Python Socket 客户端、Vue/原生 WC v1、独立 Artifact HTTP API v1、CLI/Webhook。
+**排除（OUT）**：同页多实例运行时隔离、Python **官方** Socket 客户端、Vue/原生 WC v1、独立 Artifact HTTP API v1、CLI/Webhook。
+
+**v1 对外声明**：前端 SDK **仅支持 React + TypeScript**（`@bladeai/agent-kit`）；iframe 嵌入为并列路径，见 §10 与 [`examples/embed/INTEGRATION_GUIDE.md`](../../../examples/embed/INTEGRATION_GUIDE.md)。
 
 **场景映射**：嵌入（组件/iframe）→ 设计 §10；定制前端 → client/react/ui；后端编排 → §9。
 
@@ -136,7 +140,7 @@ Casdoor 控制台 **Keys** 提供 AK/SK、类型（组织 / 应用 / 用户等�
 | GET | `/{session_id}/skills` | Bearer |
 | GET | `/{session_id}/background-tasks/{task_id}` | Bearer |
 | POST | `/{session_id}/background-tasks/{task_id}/stop` | Bearer |
-| GET | `/{session_id}/ls/...` | Bearer |
+| GET | `/{session_id}/ls/{dir_path}` | Bearer；根目录 `dir_path=.` 时 HTTP 客户端须编码为 `%2E`（避免 `/ls/.` 被规范成 `/ls` 导致 404） |
 | POST | `/{session_id}/upload/...` | **query** |
 | DELETE/POST | `/{session_id}/files/...` | 多为 Bearer；**GET/PUT 文件**以代码为准，常需 **query** |
 | GET | `/{session_id}/download-dir/...` | **query** |
@@ -209,9 +213,23 @@ OpenAPI/Swagger：`server/src/blade_agent/server/routes/swagger.py`。
 
 ## 9. Python 包 `blade-agent-kit`
 
-- 位置：`agent-kit-python/`，已加入仓库根 `pyproject.toml` 的 `[tool.uv.workspace].members`。
-- v1 提供最小 `BladeAgentClient`：`health`、`list_sessions`、`get_session`、`get_history`（`httpx`）。
-- 不包含 Socket.IO。
+- **源码**：`agent-kit-python/`，已加入仓库根 `pyproject.toml` 的 `[tool.uv.workspace].members`。
+- **打包**：在 `agent-kit-python/` 执行 `uv build`（或仓库根 `uv build --package blade-agent-kit`）；**wheel 输出在仓库根** `dist/`（UV workspace 统一目录，不是 `agent-kit-python/dist/`）。
+- **安装**：`uv pip install ./dist/blade_agent_kit-<version>-py3-none-any.whl`（路径相对 `blade-agent/` 根目录）。
+- **v1 官方 API**：`BladeAgentClient`（`httpx`），**不包含** Socket.IO 客户端。
+
+| 方法 | REST | 说明 |
+|------|------|------|
+| `health()` | `GET /api/health` | 连通性 |
+| `list_sessions()` | `GET /api/sessions` | 会话列表 |
+| `create_session(intent=...)` | `POST /api/sessions` | 创建会话 |
+| `get_session(session_id)` | `GET /api/sessions/{id}` | 会话详情 |
+| `delete_session(session_id)` | `DELETE /api/sessions/{id}` | 删除会话 |
+| `get_history(session_id)` | `GET /api/sessions/{id}/history` | 历史树 |
+| `list_dir(session_id, dir_path=".")` | `GET /api/sessions/{id}/ls/{path}` | 工作区目录；根路径编码见 §6.3 |
+| `get_checkpoints(session_id)` | `GET /api/sessions/{id}/checkpoints` | 检查点树 |
+
+**集成示例**：[`examples/README.md`](../../../examples/README.md)；一键验收脚本 `examples/python/scripts/00_run_all.py`（REST 01–08 + Socket 冒烟）；分步脚本 `01`–`09`（`09` 使用 `python-socketio`，**契约参考**，非 PyPI 包 API）。
 
 ## 10. 嵌入与安全
 
@@ -219,9 +237,10 @@ OpenAPI/Swagger：`server/src/blade_agent/server/routes/swagger.py`。
 - **第三方 iframe**：Cookie 受限时常需显式 token（query 或 postMessage 约定）+ **CSP / frame-ancestors**。
 - **运维**：`frame-src` 白名单、`frame-ancestors` 白名单、避免长期 refresh 出现在 query。
 - **代码入口**：`web/apps/web/src/pages/EmbedView.tsx`（`?mode=embed&session_id=...`）。
+- **可运行示例**：[`examples/embed/host-demo.html`](../../../examples/embed/host-demo.html)、[`examples/embed/INTEGRATION_GUIDE.md`](../../../examples/embed/INTEGRATION_GUIDE.md)。
 - **CORS**：生产应收紧 `server/src/blade_agent/server/app.py` 当前宽松策略并与产品确认。
 
-Quickstart 场景 0 应链到本节。
+场景 0（嵌入）与 npm React SDK 并列；交付物索引见 [`examples/README.md`](../../../examples/README.md)。
 
 ## 11. 实现锚点（代码）
 

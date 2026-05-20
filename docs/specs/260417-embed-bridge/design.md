@@ -91,7 +91,7 @@ sequenceDiagram
 - `host/src/blade_agent/host/projections/_tool_bridge.py`
 - `web/packages/core/src/lib/parent-bridge.ts`
 - `docs/embed-bridge-protocol.md`
-- `examples/embed-host-demo.html`
+- `examples/embed/host-demo.html`
 - `tests/test_tool_bridge_meta.py`
 
 改动：
@@ -113,7 +113,7 @@ sequenceDiagram
 - **host**：`tests/test_tool_bridge_meta.py` 覆盖 top-level / nested `.result` / nested `.data` 三种位置的提取、非法结构回退、剥离后 content 不含 `_meta`。
 - **host 集成**：`tests/test_host_history.py` 扩展：tool message 同时含 `_meta.ui` 与 `_meta.bridge` 时两者互不干扰，jsonl 持久化后都被剥离。
 - **web**：`parent-bridge.test.ts` 覆盖 `window.parent === window` 静默、postMessage 异常 catch、`__bladeBridge` 与 `__resourceBridge` 双识别。
-- **端到端**：打开 `examples/embed-host-demo.html`（用 `<iframe src="http://localhost:5927/...">`），在 demo 里模拟"画圈送上下文"+"收 highlight"。
+- **端到端**：打开 `examples/embed/host-demo.html`（用 `<iframe src="http://localhost:5927/...">`），在 demo 里模拟"画圈送上下文"+"收 highlight"。
 
 ## 安全考虑
 

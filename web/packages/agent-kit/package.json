@@ -15,7 +15,9 @@
     "./chat": "./src/chat.ts",
     "./plan": "./src/plan.ts",
     "./cards/register": "./src/cards-register.ts",
-    "./devtools/bridge-devtools": "./src/devtools-bridge.ts"
+    "./devtools/bridge-devtools": "./src/devtools-bridge.ts",
+    "./session": "./src/session.ts",
+    "./workspace": "./src/workspace.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

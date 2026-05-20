@@ -22,7 +22,7 @@ import { useTaskStore } from "../stores/task-store"
 import { useUiBridgeStore } from "../stores/ui-bridge-store"
 import { type PreviewTarget, useUiStore } from "../stores/ui-store"
 import { getAuthedUrl } from "./client"
-import { resolveSocketToken } from "./auth-resolve"
+import { hasClientAuthOverride, resolveSocketToken } from "./auth-resolve"
 
 type QueryClientLike = {
   invalidateQueries: (
@@ -213,6 +213,9 @@ function normalizeSocketUrl(backendUrl: string) {
 }
 
 function hasAuthenticatedSession() {
+  if (hasClientAuthOverride()) {
+    return Boolean(resolveSocketToken())
+  }
   const { token, socketAuthToken, user } = useAuthStore.getState()
   return Boolean(token || socketAuthToken || user)
 }
