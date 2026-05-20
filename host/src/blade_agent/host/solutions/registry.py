@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from .manifest import SolutionLoadError, load_manifest
-from .model import Solution
+from .model import BizRole, Solution
 from .prompt_renderer import compile_template
 from .skill_sync import _iter_skill_dirs
 
@@ -80,6 +80,7 @@ class SolutionRegistry:
             prompt_source,
             name=str(prompt_path),
         )
+        roles = _load_roles(solution_dir, manifest.roles)
         return Solution(
             id=manifest.id,
             name=manifest.name,
@@ -89,10 +90,46 @@ class SolutionRegistry:
             initial_mode=manifest.initial_mode,
             initial_message=manifest.initial_message,
             imported_skills=manifest.imported_skills,
+            roles=roles,
             data=manifest.data,
             source_dir=solution_dir.resolve(),
             compiled_template=compiled_template,
         )
+
+
+def _load_roles(solution_dir: Path, role_manifests: tuple[Any, ...]) -> tuple[BizRole, ...]:
+    if not role_manifests:
+        prompt_path = solution_dir / "AGENTS.md.j2"
+        prompt_source = prompt_path.read_text(encoding="utf-8") if prompt_path.is_file() else ""
+        return (
+            BizRole(
+                id="default",
+                name="默认角色",
+                setup_dir=solution_dir.resolve(),
+                compiled_template=compile_template(prompt_source, name=str(prompt_path)),
+            ),
+        )
+
+    roles: list[BizRole] = []
+    for role_manifest in role_manifests:
+        setup_dir = (solution_dir / "roles" / role_manifest.id).resolve()
+        if not setup_dir.is_dir():
+            raise SolutionLoadError(
+                f"{solution_dir / 'solution.yaml'} role {role_manifest.id!r} "
+                f"requires directory roles/{role_manifest.id}"
+            )
+        prompt_path = setup_dir / "AGENTS.md.j2"
+        prompt_source = prompt_path.read_text(encoding="utf-8") if prompt_path.is_file() else ""
+        roles.append(
+            BizRole(
+                id=role_manifest.id,
+                name=role_manifest.name,
+                description=role_manifest.description,
+                setup_dir=setup_dir,
+                compiled_template=compile_template(prompt_source, name=str(prompt_path)),
+            )
+        )
+    return tuple(roles)
 
 
 def _validate_imported_skills(imported_skills: tuple[str, ...], skill_registry: Any | None) -> None:

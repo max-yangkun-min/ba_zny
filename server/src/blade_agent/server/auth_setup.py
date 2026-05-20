@@ -67,7 +67,32 @@ def get_auth() -> BladeAuth[User]:
 
 
 def _build_auth(user_db: UserDB) -> BladeAuth[User]:
-    return BladeAuth(load_auth_config(), provisioner=BladeAgentProvisioner(user_db))
+    return BladeAuth(
+        load_auth_config(),
+        provisioner=BladeAgentProvisioner(user_db),
+        me_serializer=_build_me_serializer(user_db),
+    )
+
+
+def _build_me_serializer(user_db: UserDB):
+    def _serialize_me(user: User, claims: CasdoorClaims | None, request: Request) -> dict[str, Any]:
+        email = getattr(claims, "email", None)
+        is_admin = user_db.ensure_admin_from_env_or_bootstrap(user.id, email=email)
+        return {
+            "id": user.id,
+            "username": user.username,
+            "display_name": (
+                getattr(claims, "name", None)
+                or getattr(claims, "preferred_username", None)
+                or user.username
+            ),
+            "avatar_url": user.avatar_url or getattr(claims, "picture", None),
+            "token": getattr(request.state, "blade_auth_token", None),
+            "auth_type": "casdoor",
+            "is_admin": is_admin,
+        }
+
+    return _serialize_me
 
 
 def load_auth_config() -> AuthConfig:
@@ -148,7 +173,7 @@ async def authenticate_request(
         username=user.username,
         avatar_url=user.avatar_url,
         token=token,
-        claims={"sub": claims.sub},
+        claims={"sub": claims.sub, "email": claims.email},
     )
 
 

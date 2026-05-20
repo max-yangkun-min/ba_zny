@@ -8,7 +8,7 @@ import logging
 import time
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -49,7 +49,7 @@ from ..sessions.templates import DEFAULT_TEMPLATE, SKILL_EDITOR_TEMPLATE
 from ..sessions.modes import ToolFilter
 from ..skills import SkillRegistry
 
-from ..solutions import Solution, SolutionRegistry, resolve_for_db
+from ..solutions import BizRole, Solution, SolutionRegistry, compile_template, resolve_for_db
 from ..tool_host import MutableLoopToolRegistry, ToolConflictError, ToolRegistry, ensure_mcp_providers_for_session_skills
 from ..tool_host.mcp import discover_mcp_provider_names_for_session_skills, narrow_mode_registry_to_session_mcp
 from .chat_compaction import (
@@ -518,6 +518,7 @@ class ChatOrchestrator:
                     raise ValueError("solution registry is not configured")
             else:
                 solution = self._solution_registry.get(resolved_id)
+                solution = self._apply_session_setup_snapshot(request.session_id, solution)
                 if solution.id == TemplateId.SKILL_EDITOR.value:
                     extra_tools = SKILL_EDITOR_TEMPLATE.extra_tools
         else:
@@ -609,6 +610,7 @@ class ChatOrchestrator:
             message=request.message,
             template=template,
             solution=solution,
+            biz_role_id=getattr(session_info, "biz_role_id", None),
             session_id=session_info.id,
             mode=mode,
             session_user_id=session_info.user_id,
@@ -1039,6 +1041,7 @@ class ChatOrchestrator:
         template: SessionTemplate | None,
         solution: Solution | None,
         session_id: str,
+        biz_role_id: str | None = None,
         mode: ModeSpec,
         session_user_id: str | None,
         session_dir: Any,
@@ -1075,6 +1078,7 @@ class ChatOrchestrator:
         prompt = self._prompt_builder.build_prompt(
             template=template,
             solution=solution,
+            biz_role_id=biz_role_id,
             session_id=session_id,
             user_id=session_user_id,
             mode=mode,
@@ -1089,6 +1093,27 @@ class ChatOrchestrator:
             compaction_enabled=self._compaction_enabled,
         )
         return prompt, injection_result
+
+    def _apply_session_setup_snapshot(self, session_id: str, solution: Solution) -> Solution:
+        snapshot = self._session_manager.read_session_setup_snapshot(session_id)
+        if not isinstance(snapshot, dict) or snapshot.get("solution_id") != solution.id:
+            return solution
+        biz_role_id = snapshot.get("biz_role_id")
+        prompt_source = snapshot.get("prompt_source")
+        if not isinstance(biz_role_id, str) or not isinstance(prompt_source, str):
+            return solution
+        setup_dir_value = snapshot.get("role_setup_dir")
+        setup_dir = Path(setup_dir_value) if isinstance(setup_dir_value, str) else solution.source_dir
+        role = BizRole(
+            id=biz_role_id,
+            name=str(snapshot.get("biz_role_name") or biz_role_id),
+            setup_dir=setup_dir,
+            compiled_template=compile_template(
+                prompt_source,
+                name=f"session:{session_id}:setup",
+            ),
+        )
+        return replace(solution, roles=(role,))
 
     def _build_llm_config(
         self,

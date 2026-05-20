@@ -13,6 +13,7 @@ interface HeaderActionsProps {
   className?: string
   avatarUrl?: string | null
   displayName?: string | null
+  bizRoleName?: string | null
   onLogout: () => void
 }
 
@@ -20,6 +21,7 @@ export function HeaderActions({
   className,
   avatarUrl,
   displayName,
+  bizRoleName,
   onLogout,
 }: HeaderActionsProps) {
   const [, navigate] = useLocation()
@@ -38,6 +40,7 @@ export function HeaderActions({
   const [isSavingConfig, setIsSavingConfig] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
   const userDisplayName = displayName?.trim() || "未登录"
+  const roleLabel = bizRoleName?.trim() || null
   const initial = userDisplayName.charAt(0).toUpperCase() || "U"
 
   useEffect(() => {
@@ -103,6 +106,11 @@ export function HeaderActions({
             </span>
           )}
           <span className="max-w-24 truncate font-mono">{userDisplayName}</span>
+          {roleLabel ? (
+            <span className="max-w-20 truncate rounded-full bg-[hsl(var(--accent))] px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
+              {roleLabel}
+            </span>
+          ) : null}
           <ChevronDown size={13} className="text-[hsl(var(--muted-foreground))]" />
         </button>
 

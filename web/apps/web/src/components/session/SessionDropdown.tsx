@@ -1,7 +1,10 @@
 import { cn } from "@/lib/utils"
+import { BizRoleSelectDialog } from "./BizRoleSelectDialog"
 import {
+  type BizRole,
   type SessionInfo,
   sessionsApi,
+  solutionsApi,
   useChatStore,
   useSession,
   useSessionStore,
@@ -57,6 +60,7 @@ export function SessionDropdown() {
   const [searchQuery, setSearchQuery] = useState("")
   const [menuStyle, setMenuStyle] = useState<React.CSSProperties>({})
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null)
+  const [roleChoices, setRoleChoices] = useState<BizRole[] | null>(null)
   const [titleDraft, setTitleDraft] = useState("")
   const [titleSaving, setTitleSaving] = useState(false)
   const isCurrentSessionEmpty =
@@ -164,6 +168,27 @@ export function SessionDropdown() {
 
   const visibleSessionCount = groupedSessions.reduce((sum, group) => sum + group.sessions.length, 0)
 
+  const createSolutionSession = async (bizRoleId: string | null) => {
+    if (!currentSolutionId) return
+    const { session_id: sessionId } = await sessionsApi.createSessionWithRequest({
+      solution_id: currentSolutionId,
+      biz_role_id: bizRoleId,
+    })
+    const now = new Date().toISOString()
+    useSessionStore.getState().registerCreatedSession({
+      id: sessionId,
+      intent: "",
+      status: "created",
+      created_at: now,
+      updated_at: now,
+      solution_id: currentSolutionId,
+      biz_role_id: bizRoleId,
+    })
+    useSessionStore.getState().setActiveSession(sessionId)
+    await queryClient.invalidateQueries({ queryKey: ["sessions"] })
+    navigate(`/sol/${currentSolutionId}/sess/${sessionId}`)
+  }
+
   const handleCreateSession = async () => {
     setCreating(true)
     close()
@@ -174,21 +199,16 @@ export function SessionDropdown() {
         return
       }
 
-      const { session_id: sessionId } = await sessionsApi.createSessionWithRequest({
-        solution_id: currentSolutionId,
-      })
-      const now = new Date().toISOString()
-      useSessionStore.getState().registerCreatedSession({
-        id: sessionId,
-        intent: "",
-        status: "created",
-        created_at: now,
-        updated_at: now,
-        solution_id: currentSolutionId,
-      })
-      useSessionStore.getState().setActiveSession(sessionId)
-      await queryClient.invalidateQueries({ queryKey: ["sessions"] })
-      navigate(`/sol/${currentSolutionId}/sess/${sessionId}`)
+      const roles = await solutionsApi.fetchSolutionBizRoles(currentSolutionId)
+      if (roles.length === 1) {
+        await createSolutionSession(roles[0]?.id ?? null)
+        return
+      }
+      if (roles.length > 1) {
+        setRoleChoices(roles)
+        return
+      }
+      await createSolutionSession(null)
     } finally {
       setCreating(false)
     }
@@ -295,6 +315,18 @@ export function SessionDropdown() {
       >
         {creating ? <Loader2 size={15} className="animate-spin" /> : <Plus size={15} />}
       </button>
+
+      {roleChoices ? (
+        <BizRoleSelectDialog
+          roles={roleChoices}
+          onClose={() => setRoleChoices(null)}
+          onSelect={(bizRoleId) => {
+            setRoleChoices(null)
+            setCreating(true)
+            void createSolutionSession(bizRoleId).finally(() => setCreating(false))
+          }}
+        />
+      ) : null}
 
       {open ? (
         <div

@@ -109,7 +109,113 @@ class UserDB:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS user_admins (
+                user_id TEXT PRIMARY KEY,
+                source TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS user_biz_role_whitelist (
+                user_id TEXT NOT NULL,
+                solution_id TEXT NOT NULL,
+                biz_role_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, solution_id, biz_role_id)
+            )
+            """
+        )
         conn.commit()
+
+    def ensure_admin_from_env_or_bootstrap(
+        self,
+        user_id: str,
+        *,
+        email: str | None = None,
+        admin_user_ids: set[str] | None = None,
+        admin_emails: set[str] | None = None,
+    ) -> bool:
+        configured_ids = admin_user_ids if admin_user_ids is not None else _env_set("BLADE_ADMIN_USER_IDS")
+        configured_emails = (
+            admin_emails if admin_emails is not None else _env_set("BLADE_ADMIN_EMAILS", lower=True)
+        )
+        normalized_email = (email or "").strip().lower()
+        with self._connection() as conn:
+            if user_id in configured_ids or (normalized_email and normalized_email in configured_emails):
+                self._grant_admin_with_conn(conn, user_id, "env")
+                conn.commit()
+                return True
+            conn.execute("BEGIN IMMEDIATE")
+            if self._is_admin_with_conn(conn, user_id):
+                conn.commit()
+                return True
+            if self._admin_count_with_conn(conn) == 0:
+                self._grant_admin_with_conn(conn, user_id, "bootstrap")
+                conn.commit()
+                return True
+            conn.commit()
+            return False
+
+    def is_admin(self, user_id: str) -> bool:
+        with self._connection() as conn:
+            return self._is_admin_with_conn(conn, user_id)
+
+    def grant_admin(self, user_id: str, *, source: str = "manual") -> None:
+        with self._connection() as conn:
+            self._grant_admin_with_conn(conn, user_id, source)
+            conn.commit()
+
+    def revoke_admin(self, user_id: str) -> None:
+        with self._connection() as conn:
+            if self._admin_count_with_conn(conn) <= 1 and self._is_admin_with_conn(conn, user_id):
+                raise ValueError("cannot revoke the last admin")
+            conn.execute("DELETE FROM user_admins WHERE user_id = ?", (user_id,))
+            conn.commit()
+
+    def list_admins(self) -> list[dict[str, str]]:
+        with self._connection() as conn:
+            rows = conn.execute(
+                "SELECT user_id, source, created_at FROM user_admins ORDER BY created_at ASC"
+            ).fetchall()
+        return [{"user_id": str(row[0]), "source": str(row[1]), "created_at": str(row[2])} for row in rows]
+
+    def get_biz_role_whitelist(self, user_id: str, solution_id: str) -> list[str] | None:
+        with self._connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT biz_role_id FROM user_biz_role_whitelist
+                WHERE user_id = ? AND solution_id = ?
+                ORDER BY biz_role_id ASC
+                """,
+                (user_id, solution_id),
+            ).fetchall()
+        return None if not rows else [str(row[0]) for row in rows]
+
+    def set_biz_role_whitelist(
+        self,
+        user_id: str,
+        solution_id: str,
+        biz_role_ids: list[str],
+    ) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        unique_ids = sorted({role_id.strip() for role_id in biz_role_ids if role_id.strip()})
+        with self._connection() as conn:
+            conn.execute(
+                "DELETE FROM user_biz_role_whitelist WHERE user_id = ? AND solution_id = ?",
+                (user_id, solution_id),
+            )
+            conn.executemany(
+                """
+                INSERT INTO user_biz_role_whitelist (user_id, solution_id, biz_role_id, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                [(user_id, solution_id, role_id, now) for role_id in unique_ids],
+            )
+            conn.commit()
 
     def get_preference(self, user_id: str, key: str) -> str | None:
         with self._connection() as conn:
@@ -426,3 +532,32 @@ class UserDB:
                 (username, exclude_user_id),
             ).fetchone()
         return row is not None
+
+    def _grant_admin_with_conn(self, conn: sqlite3.Connection, user_id: str, source: str) -> None:
+        conn.execute(
+            """
+            INSERT INTO user_admins (user_id, source, created_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(user_id) DO NOTHING
+            """,
+            (user_id, source, datetime.now(timezone.utc).isoformat()),
+        )
+
+    def _is_admin_with_conn(self, conn: sqlite3.Connection, user_id: str) -> bool:
+        row = conn.execute("SELECT 1 FROM user_admins WHERE user_id = ?", (user_id,)).fetchone()
+        return row is not None
+
+    def _admin_count_with_conn(self, conn: sqlite3.Connection) -> int:
+        row = conn.execute("SELECT COUNT(*) FROM user_admins").fetchone()
+        return int(row[0]) if row is not None else 0
+
+
+def _env_set(name: str, *, lower: bool = False) -> set[str]:
+    import os
+
+    values = set()
+    for raw in os.environ.get(name, "").split(","):
+        value = raw.strip()
+        if value:
+            values.add(value.lower() if lower else value)
+    return values

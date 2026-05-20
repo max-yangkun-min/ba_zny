@@ -9,6 +9,7 @@ interface User {
   username: string
   display_name?: string | null
   avatar_url: string | null
+  is_admin?: boolean
 }
 
 interface AuthState {
@@ -100,6 +101,7 @@ function toUser(info: authApi.UserInfo): User {
     username: info.username,
     display_name: info.display_name,
     avatar_url: info.avatar_url,
+    is_admin: info.is_admin,
   }
 }
 

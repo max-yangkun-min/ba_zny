@@ -16,6 +16,13 @@ class _FakeSessionManager:
     def read_primary_skill_snapshot(self, session_id: str):
         return None
 
+    def read_session_setup_snapshot(self, session_id: str):
+        return {
+            "biz_role_id": "frontend",
+            "role_setup_dir": "/private/role/path",
+            "prompt_source": "/private/prompt.md",
+        }
+
 
 class _FakeSolutionRegistry:
     def __init__(self, *, missing: bool = False) -> None:
@@ -31,6 +38,10 @@ class _FakeSolutionRegistry:
             description="Default solution",
             layout_type="default",
             initial_message=None,
+            roles=(
+                SimpleNamespace(id="frontend", name="前端开发", description=""),
+                SimpleNamespace(id="pm", name="产品经理", description=""),
+            ),
         )
 
 
@@ -65,11 +76,17 @@ def _session(**overrides):
     return SimpleNamespace(**defaults)
 
 
-def _client(engine: _FakeEngine, monkeypatch) -> TestClient:
+def _client(engine: _FakeEngine, monkeypatch, user_id: str = "user-1", whitelist=None) -> TestClient:
     app = FastAPI()
     app.include_router(sessions.router)
-    app.dependency_overrides[deps.get_current_user_id] = lambda: "user-1"
+    app.dependency_overrides[deps.get_current_user_id] = lambda: user_id
     monkeypatch.setattr(sessions, "get_engine", lambda: engine)
+    role_whitelist = whitelist or (lambda uid, solution_id: None)
+    monkeypatch.setattr(
+        sessions,
+        "get_user_db",
+        lambda: SimpleNamespace(get_biz_role_whitelist=role_whitelist),
+    )
     return TestClient(app)
 
 
@@ -90,7 +107,42 @@ def test_get_session_returns_solution_manifest_subset(monkeypatch) -> None:
         "description": "Default solution",
         "layout_type": "default",
         "initial_message": None,
+        "data": None,
+        "roles": [
+            {"id": "frontend", "name": "前端开发", "description": ""},
+            {"id": "pm", "name": "产品经理", "description": ""},
+        ],
     }
+    assert payload["session_setup"]["biz_role_id"] == "frontend"
+
+
+def test_get_shared_session_hides_session_setup_from_viewer(monkeypatch) -> None:
+    engine = _FakeEngine(_session(shared=True))
+
+    with _client(engine, monkeypatch, user_id="user-2") as client:
+        response = client.get("/api/sessions/session-1")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["viewer_role"] == "viewer"
+    assert payload["session_setup"] is None
+
+
+def test_get_shared_session_filters_solution_roles_for_viewer(monkeypatch) -> None:
+    engine = _FakeEngine(_session(shared=True))
+
+    with _client(
+        engine,
+        monkeypatch,
+        user_id="user-2",
+        whitelist=lambda uid, solution_id: ["frontend"] if uid == "user-2" else None,
+    ) as client:
+        response = client.get("/api/sessions/session-1")
+
+    assert response.status_code == 200
+    assert response.json()["solution"]["roles"] == [
+        {"id": "frontend", "name": "前端开发", "description": ""}
+    ]
 
 
 def test_get_template_session_keeps_solution_empty(monkeypatch) -> None:

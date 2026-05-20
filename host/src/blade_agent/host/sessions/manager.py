@@ -163,6 +163,7 @@ class SessionManager:
         user_id: str | None = None,
         model: str | None = None,
         solution_id: str | None = None,
+        biz_role_id: str | None = None,
         template_id: str | None = None,
         primary_skill_id: str | None = None,
     ) -> tuple[SessionInfo, JsonlHistoryStore]:
@@ -172,6 +173,7 @@ class SessionManager:
             intent,
             user_id=user_id,
             solution_id=solution_id,
+            biz_role_id=biz_role_id,
             template_id=template_id,
             model=model or self._default_model or None,
             primary_skill_id=primary_skill_id,
@@ -183,6 +185,53 @@ class SessionManager:
             intent=intent,
         )
         return info, history
+
+    def _session_setup_snapshot_path(self, session_id: str) -> Path:
+        return self.blade_meta_dir(session_id) / "session-setup.json"
+
+    def write_session_setup_snapshot(
+        self,
+        session_id: str,
+        snapshot: dict[str, Any],
+    ) -> None:
+        import json as _json
+
+        path = self._session_setup_snapshot_path(session_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=path.parent,
+                prefix=f".{path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp_file:
+                tmp_path = Path(tmp_file.name)
+                tmp_file.write(_json.dumps(snapshot, ensure_ascii=False, indent=2))
+                tmp_file.flush()
+                os.fsync(tmp_file.fileno())
+            os.replace(tmp_path, path)
+        except Exception:
+            if tmp_path is not None and tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
+            raise
+
+    def read_session_setup_snapshot(self, session_id: str) -> dict[str, Any] | None:
+        import json as _json
+
+        path = self._session_setup_snapshot_path(session_id)
+        if not path.exists():
+            return None
+        try:
+            loaded = _json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return loaded if isinstance(loaded, dict) else None
 
     # ------------------------------------------------------------------
     # v2: 主 skill 配置快照（ship-attack 页面骨架的真相源）

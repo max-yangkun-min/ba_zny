@@ -86,6 +86,7 @@ class PromptBuilder:
         mode: ModeSpec,
         template: SessionTemplate | None = None,
         solution: Solution | None = None,
+        biz_role_id: str | None = None,
         session_id: str | None = None,
         user_id: str | None = None,
         base_prompt: str | None = None,
@@ -99,9 +100,15 @@ class PromptBuilder:
         sandbox_enabled: bool = False,
         compaction_enabled: bool = False,
     ) -> PromptBuildResult:
+        role = solution.role(biz_role_id) if solution is not None and biz_role_id else None
+        template_to_render = (
+            role.compiled_template
+            if role is not None and role.compiled_template is not None
+            else (solution.compiled_template if solution is not None else None)
+        )
         top_level_prompt = (
             render(
-                solution.compiled_template,
+                template_to_render,
                 SolutionRenderContext(
                     workspace_dir=str(user_workspace or cwd or ""),
                     current_date=(today or date.today()).isoformat(),
@@ -115,7 +122,7 @@ class PromptBuilder:
                     mode_name=mode.title,
                 ),
             )
-            if solution is not None
+            if solution is not None and template_to_render is not None
             else (template.prompt if template is not None else "")
         )
         system_prompt = self._join_parts(

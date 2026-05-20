@@ -10,6 +10,7 @@ import re
 import shutil
 import string
 import uuid
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -44,7 +45,7 @@ from .sandbox import SandboxConfig
 from .sessions import TEMPLATES, TemplateId
 from .sessions.templates import DEFAULT_TEMPLATE
 from .sessions.compaction.token_budget import estimate_tokens
-from .solutions import resolve_for_db
+from .solutions import BizRole, Solution, compile_template, resolve_for_db
 from .skills.registry import copy_skill_common
 
 logger = logging.getLogger(__name__)
@@ -77,6 +78,31 @@ def count_user_message_entries(entries: list[dict[str, Any]]) -> int:
         if isinstance(msg, dict) and msg.get("role") == "user":
             n += 1
     return n
+
+
+def _apply_session_setup_snapshot(session_manager: Any, session_id: str, solution: Solution) -> Solution:
+    read_snapshot = getattr(session_manager, "read_session_setup_snapshot", None)
+    if read_snapshot is None:
+        return solution
+    snapshot = read_snapshot(session_id)
+    if not isinstance(snapshot, dict) or snapshot.get("solution_id") != solution.id:
+        return solution
+    biz_role_id = snapshot.get("biz_role_id")
+    prompt_source = snapshot.get("prompt_source")
+    if not isinstance(biz_role_id, str) or not isinstance(prompt_source, str):
+        return solution
+    setup_dir_value = snapshot.get("role_setup_dir")
+    setup_dir = Path(setup_dir_value) if isinstance(setup_dir_value, str) else solution.source_dir
+    role = BizRole(
+        id=biz_role_id,
+        name=str(snapshot.get("biz_role_name") or biz_role_id),
+        setup_dir=setup_dir,
+        compiled_template=compile_template(
+            prompt_source,
+            name=f"session:{session_id}:setup",
+        ),
+    )
+    return replace(solution, roles=(role,))
 
 
 def _with_parent_fork_tool_call_id(
@@ -429,6 +455,7 @@ async def spawn_fork_agent(
             template = DEFAULT_TEMPLATE
         else:
             solution = solution_registry.get(resolved_id)
+            solution = _apply_session_setup_snapshot(session_manager, session_id, solution)
     else:
         template = (
             DEFAULT_TEMPLATE
@@ -473,6 +500,7 @@ async def spawn_fork_agent(
     prompt = prompt_builder.build_prompt(
         template=template,
         solution=solution,
+        biz_role_id=getattr(session_info, "biz_role_id", None),
         session_id=session_id,
         user_id=getattr(session_info, "user_id", None),
         mode=session_manager.mode_manager.get_spec(request.context.mode),

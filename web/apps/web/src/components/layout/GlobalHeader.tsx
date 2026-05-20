@@ -11,7 +11,7 @@ import {
 } from "@blade-hq/agent-kit"
 import { createVibeCodingSession } from "@blade-hq/agent-kit/api/vibe-coding"
 import { Check, Copy, Lightbulb, Loader2, Rocket, Star } from "lucide-react"
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { toast } from "sonner"
 import { Link } from "wouter"
 import { HeaderActions } from "./HeaderActions"
@@ -528,6 +528,14 @@ export function GlobalHeader() {
 
   const title = session?.intent?.trim() || "Blade"
   const isOwner = session?.viewer_role !== "viewer"
+  const bizRoleName = useMemo(() => {
+    const bizRoleId = session?.biz_role_id?.trim()
+    if (!bizRoleId) return null
+    return (
+      session?.solution?.roles?.find((role) => role.id === bizRoleId)?.name?.trim() ||
+      bizRoleId
+    )
+  }, [session?.biz_role_id, session?.solution?.roles])
   const connectionMeta = getConnectionMeta(
     connectionStatus,
     reconnectAttempt,
@@ -620,6 +628,7 @@ export function GlobalHeader() {
           <HeaderActions
             avatarUrl={user?.avatar_url}
             displayName={user?.display_name || user?.username}
+            bizRoleName={bizRoleName}
             onLogout={logout}
           />
         </div>

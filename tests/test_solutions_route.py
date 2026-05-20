@@ -5,7 +5,12 @@ from types import SimpleNamespace
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.routes import solutions
+
+
+def _auth(user_id: str = "user-1") -> AuthenticatedUser:
+    return AuthenticatedUser(user_id=user_id, username=user_id, avatar_url=None)
 
 
 class _FakeSolutionRegistry:
@@ -22,6 +27,7 @@ class _FakeSolutionRegistry:
                 layout_type="default",
                 initial_message=None,
                 data=None,
+                roles=(),
                 source_dir=self._source_dir,
             ),
             SimpleNamespace(
@@ -32,6 +38,7 @@ class _FakeSolutionRegistry:
                 layout_type="skill-editor",
                 initial_message="请开始引导我创建一个 skill。",
                 data=None,
+                roles=(),
                 source_dir=self._source_dir,
             ),
         ]
@@ -51,7 +58,13 @@ class _FakeEngine:
 def test_list_solutions_returns_manifest_subsets(monkeypatch) -> None:
     app = FastAPI()
     app.include_router(solutions.router)
+    app.dependency_overrides[solutions.get_current_auth] = lambda: _auth()
     monkeypatch.setattr(solutions, "get_engine", lambda: _FakeEngine())
+    monkeypatch.setattr(
+        solutions,
+        "get_user_db",
+        lambda: SimpleNamespace(get_biz_role_whitelist=lambda user_id, solution_id: None),
+    )
 
     with TestClient(app) as client:
         response = client.get("/api/solutions")
@@ -67,6 +80,7 @@ def test_list_solutions_returns_manifest_subsets(monkeypatch) -> None:
                 "layout_type": "default",
                 "initial_message": None,
                 "data": None,
+                "roles": [],
             },
             {
                 "id": "skill_editor",
@@ -76,9 +90,48 @@ def test_list_solutions_returns_manifest_subsets(monkeypatch) -> None:
                 "layout_type": "skill-editor",
                 "initial_message": "请开始引导我创建一个 skill。",
                 "data": None,
+                "roles": [],
             },
         ]
     }
+
+
+def test_list_solutions_filters_roles_by_current_user(monkeypatch) -> None:
+    app = FastAPI()
+    app.include_router(solutions.router)
+    app.dependency_overrides[solutions.get_current_auth] = lambda: _auth("user-1")
+
+    solution = SimpleNamespace(
+        id="product-dev",
+        name="产品开发",
+        version="0.1.0",
+        description="",
+        layout_type="default",
+        initial_message=None,
+        data=None,
+        roles=(
+            SimpleNamespace(id="frontend", name="前端开发", description=""),
+            SimpleNamespace(id="pm", name="产品经理", description=""),
+        ),
+    )
+    monkeypatch.setattr(
+        solutions,
+        "get_engine",
+        lambda: SimpleNamespace(_solution_registry=SimpleNamespace(list_all=lambda: [solution])),
+    )
+    monkeypatch.setattr(
+        solutions,
+        "get_user_db",
+        lambda: SimpleNamespace(get_biz_role_whitelist=lambda user_id, solution_id: ["frontend"]),
+    )
+
+    with TestClient(app) as client:
+        response = client.get("/api/solutions")
+
+    assert response.status_code == 200
+    assert response.json()["items"][0]["roles"] == [
+        {"id": "frontend", "name": "前端开发", "description": ""}
+    ]
 
 
 def test_get_solution_file_reads_current_solution_file(

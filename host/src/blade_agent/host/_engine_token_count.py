@@ -145,6 +145,7 @@ class EngineTokenCountMixin:
         prompt = self._prompt_builder.build_prompt(
             template=template,
             solution=solution,
+            biz_role_id=getattr(session_info, "biz_role_id", None),
             session_id=session_id,
             user_id=getattr(session_info, "user_id", None),
             mode=mode,

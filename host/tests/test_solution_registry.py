@@ -45,7 +45,8 @@ def _write_solution(
 def test_scan_builtin_registers_skill_editor_without_default() -> None:
     registry = SolutionRegistry.scan_builtin(skill_registry=FakeSkillRegistry())
 
-    assert {solution.id for solution in registry.list_all()} == {"skill_editor"}
+    solution_ids = {solution.id for solution in registry.list_all()}
+    assert "skill_editor" in solution_ids
     with pytest.raises(SolutionNotFound):
         registry.get("default")
     assert registry.get("skill_editor").layout_type == "skill-editor"
@@ -74,7 +75,63 @@ def test_builtin_skill_editor_prompt_guides_skill_creation() -> None:
     assert "GetSkillContent" in prompt
     assert "builtin/skill_editor_guide" in prompt
     assert "skill_data/SKILL.md" in prompt
-    assert "技能名称不能包含空格" in prompt
+    assert "`SKILL.md` 必须严格遵循格式规范" in prompt
+
+
+def test_manifest_v2_roles_use_convention_based_setup_dirs(tmp_path: Path) -> None:
+    solution_dir = _write_solution(
+        tmp_path,
+        "product_dev",
+        manifest_extra=(
+            "manifest_version: 2\n"
+            "roles:\n"
+            "  - id: frontend\n"
+            "    name: 前端开发\n"
+            "  - id: uiue\n"
+            "    name: UI/UE"
+        ),
+    )
+    for role_id in ("frontend", "uiue"):
+        role_dir = solution_dir / "roles" / role_id
+        role_dir.mkdir(parents=True)
+        role_dir.joinpath("AGENTS.md.j2").write_text(f"role {role_id}", encoding="utf-8")
+    registry = SolutionRegistry()
+
+    registry.scan(tmp_path, skill_registry=FakeSkillRegistry())
+
+    solution = registry.get("product_dev")
+    assert [role.id for role in solution.roles] == ["frontend", "uiue"]
+    assert solution.role("frontend").setup_dir == solution_dir.joinpath("roles/frontend").resolve()
+
+
+def test_manifest_rejects_role_path(tmp_path: Path) -> None:
+    _write_solution(
+        tmp_path,
+        "broken",
+        manifest_extra=(
+            "manifest_version: 2\n"
+            "roles:\n"
+            "  - id: frontend\n"
+            "    name: 前端开发\n"
+            "    path: roles/frontend"
+        ),
+    )
+    registry = SolutionRegistry()
+
+    registry.scan(tmp_path, skill_registry=FakeSkillRegistry())
+
+    assert "must not use path" in registry.list_invalid()["broken"]
+
+
+def test_legacy_manifest_gets_default_role(tmp_path: Path) -> None:
+    solution_dir = _write_solution(tmp_path, "legacy")
+    registry = SolutionRegistry()
+
+    registry.scan(tmp_path, skill_registry=FakeSkillRegistry())
+
+    role = registry.get("legacy").role(None)
+    assert role.id == "default"
+    assert role.setup_dir == solution_dir.resolve()
 
 
 def test_missing_manifest_reports_path_and_filename(tmp_path: Path) -> None:

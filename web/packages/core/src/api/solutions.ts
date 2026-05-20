@@ -1,4 +1,4 @@
-import type { Solution } from "../types/solution"
+import type { BizRole, Solution } from "../types/solution"
 import { apiFetch, apiFetchText } from "./client"
 
 export async function fetchSolutions(): Promise<Solution[]> {
@@ -13,4 +13,19 @@ export async function fetchSolutionFile(solutionId: string, filePath: string): P
   return apiFetchText(
     `/api/solutions/${encodeURIComponent(solutionId)}/files/${encodeURIComponent(filePath)}`,
   )
+}
+
+export async function fetchSolutionBizRoles(
+  solutionId: string,
+  userId?: string,
+): Promise<BizRole[]> {
+  const params = new URLSearchParams()
+  if (userId) {
+    params.set("user_id", userId)
+  }
+  const suffix = params.toString() ? `?${params.toString()}` : ""
+  const payload = await apiFetch<{ items?: BizRole[] }>(
+    `/api/solutions/${encodeURIComponent(solutionId)}/biz-roles${suffix}`,
+  )
+  return Array.isArray(payload.items) ? payload.items : []
 }

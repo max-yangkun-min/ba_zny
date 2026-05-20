@@ -4,7 +4,7 @@ import {
   solutionsApi,
   useSessionStore,
 } from "@blade-hq/agent-kit"
-import type { SessionInfo, Solution } from "@blade-hq/agent-kit"
+import type { BizRole, SessionInfo, Solution } from "@blade-hq/agent-kit"
 import { useQuery } from "@tanstack/react-query"
 import {
   ChevronRight,
@@ -26,6 +26,7 @@ import {
   PanelResizeHandle,
 } from "react-resizable-panels"
 import { cn } from "@/lib/utils"
+import { BizRoleSelectDialog } from "@/components/session/BizRoleSelectDialog"
 import {
   type IntegrationConfig,
   type NavGroup,
@@ -52,6 +53,7 @@ export function BladeCoaLayout({ sessionId, solution }: BladeCoaLayoutProps) {
   const registerCreatedSession = useSessionStore((state) => state.registerCreatedSession)
   const setActiveSession = useSessionStore((state) => state.setActiveSession)
   const [navCollapsed, setNavCollapsed] = useState(false)
+  const [roleChoices, setRoleChoices] = useState<BizRole[] | null>(null)
   const navPanelRef = useRef<ImperativePanelHandle>(null)
   const [, navigate] = useLocation()
 
@@ -116,10 +118,22 @@ export function BladeCoaLayout({ sessionId, solution }: BladeCoaLayoutProps) {
     navigate(`/sol/${solution.id}/sess/${targetSessionId}`)
   }
 
-  const createSolutionSession = async () => {
+  const createSolutionSession = async (bizRoleId?: string | null) => {
+    const resolvedBizRoleId = bizRoleId ?? null
+    if (bizRoleId === undefined) {
+      const roles = await solutionsApi.fetchSolutionBizRoles(solution.id)
+      if (roles.length === 1) {
+        return createSolutionSession(roles[0]?.id ?? null)
+      }
+      if (roles.length > 1) {
+        setRoleChoices(roles)
+        return
+      }
+    }
     const { session_id: nextSessionId } = await sessionsApi.createSessionWithRequest({
       intent: solution.name,
       solution_id: solution.id,
+      biz_role_id: resolvedBizRoleId,
     })
     const now = new Date().toISOString()
     registerCreatedSession({
@@ -129,6 +143,7 @@ export function BladeCoaLayout({ sessionId, solution }: BladeCoaLayoutProps) {
       created_at: now,
       updated_at: now,
       solution_id: solution.id,
+      biz_role_id: resolvedBizRoleId,
       solution,
     })
     openSession(nextSessionId)
@@ -188,6 +203,16 @@ export function BladeCoaLayout({ sessionId, solution }: BladeCoaLayoutProps) {
           </aside>
         </Panel>
       </PanelGroup>
+      {roleChoices ? (
+        <BizRoleSelectDialog
+          roles={roleChoices}
+          onClose={() => setRoleChoices(null)}
+          onSelect={(bizRoleId) => {
+            setRoleChoices(null)
+            void createSolutionSession(bizRoleId)
+          }}
+        />
+      ) : null}
     </div>
   )
 }

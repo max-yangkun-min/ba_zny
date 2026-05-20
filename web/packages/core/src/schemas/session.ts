@@ -48,6 +48,7 @@ export const SessionInfo = type({
   "template_id?": "string | null",
   "model?": "string | null",
   "solution_id?": "string | null",
+  "biz_role_id?": "string | null",
   "solution?": "unknown",
   "plan_summary?": "string | null",
   "primary_skill_id?": "string | null",
@@ -66,6 +67,7 @@ export type SessionInfo = Omit<typeof SessionInfo.infer, "template_id" | "soluti
   template_id?: TemplateId | null
   model?: string | null
   solution_id?: string | null
+  biz_role_id?: string | null
   solution?: Solution | null
   primary_skill_id?: string | null
   bound_skill_id?: string | null

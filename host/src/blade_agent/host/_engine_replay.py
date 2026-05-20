@@ -38,6 +38,7 @@ class EngineReplayMixin:
             intent=source.intent or "回放模式",
             user_id=user_id,
             solution_id=source.solution_id,
+            biz_role_id=getattr(source, "biz_role_id", None),
             template_id=source.template_id or TemplateId.DEFAULT,
             primary_skill_id=source.primary_skill_id,
         )

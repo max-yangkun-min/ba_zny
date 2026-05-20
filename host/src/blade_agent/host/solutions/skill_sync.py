@@ -17,12 +17,14 @@ def sync_solution_skills(
     workspace_root: Path,
     solution: Solution,
     skill_registry: Any,
+    biz_role_id: str | None = None,
 ) -> None:
     target_root = workspace_root / ".agent" / "skills"
     target_root.mkdir(parents=True, exist_ok=True)
 
     seen: set[str] = set()
-    private_root = solution.source_dir / "skills"
+    role = solution.role(biz_role_id)
+    private_root = role.setup_dir / "skills"
     if private_root.is_dir():
         for skill_dir in _iter_skill_dirs(private_root):
             rel_name = skill_dir.relative_to(private_root).as_posix()

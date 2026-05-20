@@ -49,6 +49,7 @@ class SessionInfo:
     plan_summary: str | None = None
     user_id: str | None = None
     solution_id: str | None = None
+    biz_role_id: str | None = None
     template_id: str | None = None
     model: str | None = None
     shared: bool = False
@@ -81,7 +82,7 @@ class SessionIndex:
 
     _SELECT_COLUMNS = (
         "id, intent, status, created_at, updated_at, plan_summary, user_id, "
-        "solution_id, template_id, model, shared, primary_skill_id, bound_skill_id, "
+        "solution_id, biz_role_id, template_id, model, shared, primary_skill_id, bound_skill_id, "
         "replay_state, is_pinned, pinned_at, is_example"
     )
 
@@ -123,6 +124,7 @@ class SessionIndex:
                 plan_summary TEXT,
                 user_id TEXT,
                 solution_id TEXT,
+                biz_role_id TEXT,
                 template_id TEXT,
                 entry_type TEXT,
                 last_sequence INTEGER NOT NULL DEFAULT 0
@@ -131,6 +133,7 @@ class SessionIndex:
         )
         self._ensure_column("user_id", "TEXT")
         self._migrate_add_solution_id()
+        self._ensure_column("biz_role_id", "TEXT")
         self._ensure_column("template_id", "TEXT")
         self._ensure_column("model", "TEXT")
         self._ensure_column("entry_type", "TEXT")
@@ -212,6 +215,7 @@ class SessionIndex:
         intent: str,
         user_id: str | None = None,
         solution_id: str | None = None,
+        biz_role_id: str | None = None,
         template_id: str | None = None,
         model: str | None = None,
         primary_skill_id: str | None = None,
@@ -219,6 +223,7 @@ class SessionIndex:
         now = _now()
         now_str = now.isoformat()
         solution_id = _clean_optional(solution_id)
+        biz_role_id = _clean_optional(biz_role_id)
         template_id = _clean_optional(template_id)
         if template_id is not None:
             template_id = coerce_template_id(template_id).value
@@ -228,13 +233,15 @@ class SessionIndex:
             raise ValueError("solution_id and template_id are mutually exclusive")
         if solution_id and primary_skill_id is not None:
             raise ValueError("solution_id and primary_skill_id are mutually exclusive")
+        if biz_role_id and not solution_id:
+            raise ValueError("biz_role_id requires solution_id")
         legacy_entry_type = legacy_entry_type_from_template_id(template_id)
         with self._lock:
             self._conn.execute(
                 "INSERT INTO sessions "
                 "(id, intent, status, created_at, updated_at, user_id, "
-                "solution_id, template_id, model, entry_type, primary_skill_id) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "solution_id, biz_role_id, template_id, model, entry_type, primary_skill_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     session_id,
                     intent,
@@ -243,6 +250,7 @@ class SessionIndex:
                     now_str,
                     user_id,
                     solution_id,
+                    biz_role_id,
                     template_id,
                     model,
                     legacy_entry_type,
@@ -258,6 +266,7 @@ class SessionIndex:
             updated_at=now,
             user_id=user_id,
             solution_id=solution_id,
+            biz_role_id=biz_role_id,
             template_id=template_id,
             model=model,
             primary_skill_id=primary_skill_id,
@@ -631,6 +640,7 @@ class SessionIndex:
             summary,
             uid,
             solution_id,
+            biz_role_id,
             template_id,
             model,
             shared,
@@ -676,6 +686,7 @@ class SessionIndex:
             user_id=None if uid is None else str(uid),
             solution_id=clean_solution_id,
             template_id=clean_template_id,
+            biz_role_id=None if biz_role_id is None else str(biz_role_id),
             model=None if model is None else str(model),
             shared=bool(shared) if shared is not None else False,
             legacy=self._legacy_checker(session_id) if self._legacy_checker is not None else False,

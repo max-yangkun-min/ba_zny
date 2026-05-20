@@ -9,6 +9,7 @@ export interface CreateSessionRequest {
   intent?: string
   template_id?: TemplateId
   solution_id?: string
+  biz_role_id?: string | null
   primary_skill_id?: string | null
   model?: string | null
   software_factory_id?: number | null
@@ -155,6 +156,7 @@ function toCreateSessionPayload(request: CreateSessionRequest) {
     intent: request.intent ?? "",
     template_id: request.template_id,
     solution_id: request.solution_id,
+    biz_role_id: request.biz_role_id ?? null,
     model: request.model ?? null,
     // primary_skill_id undefined/null 都让后端当成"未绑定"处理
     primary_skill_id: request.primary_skill_id ?? null,

@@ -789,61 +789,73 @@ export function QuickScenarioCards({
 
   return (
     <>
-      <div className="flex w-full flex-wrap items-center justify-center gap-2.5">
-        {BUILTIN_SCENARIOS.map(({ icon: Icon, iconColor, label, labelColor, prompt }) => (
-          <button
-            key={label}
-            type="button"
-            onClick={() => onSelectScenarioPrompt(prompt)}
-            className="flex items-center gap-2 rounded-[20px] border border-[hsl(var(--border))] px-4 py-2 transition-colors hover:bg-[hsl(var(--accent))]"
-          >
-            <Icon size={16} color={iconColor} aria-hidden="true" />
-            <span className="text-[13px] font-medium" style={{ color: labelColor }}>
-              {label}
-            </span>
-          </button>
-        ))}
+      <div className="flex w-full flex-col items-center gap-2">
+        <div className="flex w-full flex-wrap items-center justify-center gap-2.5">
+          {BUILTIN_SCENARIOS.map(({ icon: Icon, iconColor, label, labelColor, prompt }) => (
+            <button
+              key={label}
+              type="button"
+              onClick={() => onSelectScenarioPrompt(prompt)}
+              className="flex items-center gap-2 rounded-[20px] border border-[hsl(var(--border))] px-4 py-2 transition-colors hover:bg-[hsl(var(--accent))]"
+            >
+              <Icon size={16} color={iconColor} aria-hidden="true" />
+              <span className="text-[13px] font-medium" style={{ color: labelColor }}>
+                {label}
+              </span>
+            </button>
+          ))}
 
-        {customScenarios.map((scenario) => (
-          <CustomScenarioCard
-            key={scenario.id}
-            scenario={scenario}
-            onSelect={onSelectCustomScenario}
-            onEdit={(target) => {
-              setEditingScenario(target)
+          {customScenarios.map((scenario) => (
+            <CustomScenarioCard
+              key={scenario.id}
+              scenario={scenario}
+              onSelect={onSelectCustomScenario}
+              onEdit={(target) => {
+                setEditingScenario(target)
+                setShowModal(true)
+              }}
+              onDelete={(scenarioId, scenarioName) => {
+                const confirmed = window.confirm(`确认删除场景「${scenarioName}」吗？`)
+                if (!confirmed) return
+                deleteMutation.mutate(scenarioId)
+              }}
+              deleting={deleteMutation.isPending}
+            />
+          ))}
+
+          <button
+            type="button"
+            onClick={onSelectAppDev}
+            className="flex items-center gap-0 rounded-[20px] border border-[hsl(var(--border))] px-4 py-2 transition-colors hover:bg-[hsl(var(--accent))]"
+          >
+            <Code2 size={16} color="#06B6D4" aria-hidden="true" />
+            <span className="text-[13px] font-medium text-[hsl(var(--muted-foreground))]">应用开发</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setEditingScenario(null)
               setShowModal(true)
             }}
-            onDelete={(scenarioId, scenarioName) => {
-              const confirmed = window.confirm(`确认删除场景「${scenarioName}」吗？`)
-              if (!confirmed) return
-              deleteMutation.mutate(scenarioId)
-            }}
-            deleting={deleteMutation.isPending}
-          />
-        ))}
-
-        <button
-          type="button"
-          onClick={onSelectAppDev}
-          className="flex items-center gap-0 rounded-[20px] border border-[hsl(var(--border))] px-4 py-2 transition-colors hover:bg-[hsl(var(--accent))]"
-        >
-          <Code2 size={16} color="#06B6D4" aria-hidden="true" />
-          <span className="text-[13px] font-medium text-[hsl(var(--muted-foreground))]">应用开发</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            setEditingScenario(null)
-            setShowModal(true)
+            className="flex items-center gap-1.5 rounded-[20px] border border-[hsl(var(--border))] px-4 py-2 transition-colors hover:bg-[hsl(var(--accent))]"
+          >
+            <Plus size={16} color="hsl(var(--muted-foreground))" aria-hidden="true" />
+            <span className="text-[13px] font-medium text-[hsl(var(--muted-foreground))]">
+              添加自定义提示词
+            </span>
+          </button>
+        </div>
+        <a
+          href="/solutions"
+          onClick={(event) => {
+            event.preventDefault()
+            window.location.assign("/solutions")
           }}
-          className="flex items-center gap-1.5 rounded-[20px] border border-[hsl(var(--border))] px-4 py-2 transition-colors hover:bg-[hsl(var(--accent))]"
+          className="rounded-full px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
         >
-          <Plus size={16} color="hsl(var(--muted-foreground))" aria-hidden="true" />
-          <span className="text-[13px] font-medium text-[hsl(var(--muted-foreground))]">
-            添加自定义提示词
-          </span>
-        </button>
+          更多
+        </a>
       </div>
 
       {showModal && (

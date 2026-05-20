@@ -42,6 +42,7 @@ def build_session_export_response(engine, session_id: str) -> StreamingResponse:
             metadata["intent"] = session_info.intent
             metadata["template_id"] = session_info.template_id
             metadata["solution_id"] = session_info.solution_id
+            metadata["biz_role_id"] = getattr(session_info, "biz_role_id", None)
         if session_info and session_info.template_id == TemplateId.VIBE_CODING:
             vibe_config = get_vibe_coding_store().get(session_id)
             if vibe_config:
@@ -166,6 +167,14 @@ def _import_session_zip_file(
     imported_solution_id = solution_id or (
         metadata_solution_id if isinstance(metadata_solution_id, str) else None
     )
+    metadata_biz_role_id = metadata.get("biz_role_id")
+    imported_biz_role_id = (
+        metadata_biz_role_id
+        if isinstance(metadata_biz_role_id, str)
+        and imported_solution_id is not None
+        and (solution_id is None or solution_id == metadata_solution_id)
+        else None
+    )
     template_id = None if imported_solution_id else metadata.get("template_id")
     metadata_intent = metadata.get("intent")
     imported_name = name if name is not None else metadata_intent
@@ -174,6 +183,7 @@ def _import_session_zip_file(
         user_id=user_id,
         template_id=template_id or TemplateId.DEFAULT,
         solution_id=imported_solution_id,
+        biz_role_id=imported_biz_role_id,
     )
 
     session_root = engine.get_session_sandbox(session_id).parent.resolve()

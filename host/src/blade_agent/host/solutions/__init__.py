@@ -9,7 +9,7 @@ from .legacy_resolver import (
     resolve_for_db,
 )
 from .manifest import SolutionLoadError, load_manifest
-from .model import Solution, SolutionManifest
+from .model import BizRole, BizRoleManifest, Solution, SolutionManifest
 from .prompt_renderer import SolutionRenderContext, compile_template, render
 from .registry import SolutionNotFound, SolutionRegistry
 from .skill_sync import sync_solution_skills
@@ -18,6 +18,8 @@ __all__ = [
     "LEGACY_TEMPLATE_TO_SOLUTION",
     "CorruptedSessionError",
     "ResolvedTopLevel",
+    "BizRole",
+    "BizRoleManifest",
     "Solution",
     "SolutionInitFailed",
     "SolutionLoadError",

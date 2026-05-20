@@ -9,6 +9,7 @@ import blade_agent.host._engine_helpers as helpers_module
 from blade_agent.core.runtime.types import AgentLoopResult, ToolCallContext
 from blade_agent.host.orchestrator import PromptBuildResult, PromptBuilder
 from blade_agent.host.sessions import SessionManager
+from blade_agent.host.solutions import BizRole, Solution, compile_template
 from blade_agent.host.tool_host.fork import ForkRequest
 
 
@@ -108,3 +109,82 @@ async def test_spawn_fork_agent_injects_workspace_info_and_keeps_child_context_o
     child_context = captured["context"]
     assert child_context.cwd == str(user_workspace)
     assert child_context.max_turns == 7
+
+
+@pytest.mark.asyncio
+async def test_spawn_fork_agent_uses_session_setup_snapshot_prompt(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    session_manager = SessionManager(tmp_path / "workspace", default_model="session-model")
+    session_id = "session-1"
+    session_manager.create_session(
+        session_id,
+        "intent",
+        solution_id="product-dev",
+        biz_role_id="frontend",
+    )
+    session_manager.write_session_setup_snapshot(
+        session_id,
+        {
+            "solution_id": "product-dev",
+            "biz_role_id": "frontend",
+            "biz_role_name": "前端开发",
+            "role_setup_dir": str(tmp_path / "roles" / "frontend"),
+            "prompt_source": "snapshot frontend prompt",
+        },
+    )
+    solution = Solution(
+        id="product-dev",
+        name="产品开发",
+        version="0.1.0",
+        layout_type="default",
+        source_dir=tmp_path,
+        compiled_template=compile_template("solution prompt", name="solution"),
+        roles=(
+            BizRole(
+                id="frontend",
+                name="前端开发",
+                setup_dir=tmp_path / "roles" / "frontend",
+                compiled_template=compile_template("live frontend prompt", name="frontend"),
+            ),
+        ),
+    )
+    prompt_builder = _RecordingPromptBuilder()
+    captured: dict[str, Any] = {}
+
+    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
+        captured.update(kwargs)
+        return AgentLoopResult(output="done", turns_used=1)
+
+    monkeypatch.setattr(helpers_module, "agent_loop", fake_agent_loop)
+
+    request = ForkRequest(
+        description="子任务",
+        prompt="处理日志",
+        skill_id=None,
+        context=ToolCallContext(
+            session_id=session_id,
+            loop_name="root",
+            cwd=str(session_manager.user_workspace(session_id)),
+            mode="executing",
+            max_turns=7,
+        ),
+        tool_registry=_ToolRegistryStub(),
+        max_turns=7,
+    )
+
+    result = await helpers_module.spawn_fork_agent(
+        request=request,
+        session_manager=session_manager,
+        skill_registry=type("SkillRegistryStub", (), {"get_body": staticmethod(lambda skill_id: "")})(),
+        solution_registry=type("SolutionRegistryStub", (), {"get": staticmethod(lambda solution_id: solution)})(),
+        prompt_builder=prompt_builder,
+        llm=object(),
+        event_handler=None,
+    )
+
+    assert result.output == "done"
+    assert prompt_builder.calls[0]["biz_role_id"] == "frontend"
+    assert "snapshot frontend prompt" in captured["system_prompt"]
+    assert "live frontend prompt" not in captured["system_prompt"]

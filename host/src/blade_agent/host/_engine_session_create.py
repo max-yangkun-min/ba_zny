@@ -1,0 +1,202 @@
+"""Session creation helpers for Engine."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from ._engine_helpers import (
+    short_session_id,
+    sync_builtin_skills,
+    sync_session_skills,
+    write_session_skill_sources_manifest,
+)
+from ._engine_primary_skill import ensure_primary_skill_ready
+from .sessions import ModeId, TEMPLATES, TemplateId
+from .sessions.templates import DEFAULT_TEMPLATE
+from .solutions import resolve_for_create, run as run_solution_init, sync_solution_skills
+
+
+class EngineSessionCreateMixin:
+    def create_session(
+        self,
+        intent: str = "",
+        *,
+        user_id: str | None = None,
+        model: str | None = None,
+        template_id: TemplateId | str = TemplateId.DEFAULT,
+        solution_id: str | None = None,
+        biz_role_id: str | None = None,
+        primary_skill_id: str | None = None,
+        pre_init_hook: Callable[[str, Path], None] | None = None,
+    ) -> str:
+        if solution_id is not None and template_id not in (None, TemplateId.DEFAULT, TemplateId.DEFAULT.value, ""):
+            raise ValueError("solution_id and template_id are mutually exclusive")
+        uses_default_template = template_id in (None, TemplateId.DEFAULT, TemplateId.DEFAULT.value, "")
+        template_id_value = None if solution_id is not None or uses_default_template else str(template_id)
+        if primary_skill_id is not None and solution_id is None and uses_default_template:
+            template = None
+            solution = None
+        else:
+            resolved_top_level = resolve_for_create(
+                solution_id=solution_id,
+                template_id=template_id_value,
+                solution_ids=self._solution_registry.ids(),
+            )
+            if resolved_top_level.kind == "template":
+                template = (
+                    DEFAULT_TEMPLATE
+                    if resolved_top_level.id == TemplateId.DEFAULT.value
+                    else TEMPLATES[TemplateId(resolved_top_level.id)]
+                )
+            else:
+                template = None
+            solution = (
+                self._solution_registry.get(resolved_top_level.id) if resolved_top_level.kind == "solution" else None
+            )
+        resolved_biz_role_id: str | None = None
+        if solution is not None:
+            resolved_biz_role_id = self._resolve_solution_biz_role(solution, biz_role_id)
+        if solution is not None and primary_skill_id is not None:
+            raise ValueError("solution_id and primary_skill_id are mutually exclusive")
+        # v2 预校验：主 skill 必须在 registry 中存在，不存在立刻抛错而不是
+        # 创建半途再回滚（失败时调用方拿到的错误更清晰）。
+        if primary_skill_id is not None and not self._skill_registry.has(primary_skill_id):
+            raise ValueError(f"Primary skill '{primary_skill_id}' not found in registry")
+        session_id = short_session_id()
+        self._session_manager.create_session(
+            session_id,
+            intent,
+            user_id=user_id,
+            model=model,
+            solution_id=solution.id if solution is not None else None,
+            biz_role_id=resolved_biz_role_id,
+            template_id=template.id.value if template is not None else None,
+            primary_skill_id=primary_skill_id,
+        )
+        user_workspace = self._session_manager.user_workspace(session_id)
+        history = self._session_manager.history_store(session_id)
+        try:
+            synced_from_sources: list[str] = []
+            if solution is None:
+                sync_builtin_skills(user_workspace)
+                synced_from_sources = sync_session_skills(user_workspace, self._skill_registry)
+            write_session_skill_sources_manifest(self._session_manager.skill_root(session_id), synced_from_sources)
+            if pre_init_hook is not None:
+                pre_init_hook(session_id, user_workspace)
+            if solution is not None:
+                self._write_session_setup_snapshot(session_id, solution, resolved_biz_role_id)
+                sync_solution_skills(
+                    workspace_root=user_workspace,
+                    solution=solution,
+                    skill_registry=self._skill_registry,
+                    biz_role_id=resolved_biz_role_id,
+                )
+                self._run_solution_init(session_id, solution, resolved_biz_role_id)
+            if template is not None and template.init_session is not None:
+                template.init_session(user_workspace)
+            if template is not None:
+                self._sync_template_skills(user_workspace, template.skill_ids)
+            if primary_skill_id is not None:
+                ensure_primary_skill_ready(
+                    session_id=session_id,
+                    primary_skill_id=primary_skill_id,
+                    user_workspace=user_workspace,
+                    session_manager=self._session_manager,
+                    skill_registry=self._skill_registry,
+                )
+            default_mode = (
+                ModeId(str(solution.initial_mode))
+                if solution is not None and solution.initial_mode
+                else (template.default_mode if template is not None else ModeId.EXECUTING)
+            )
+            if default_mode != ModeId.EXECUTING:
+                history.append(
+                    {
+                        "kind": "mode_change",
+                        "loop_name": "root",
+                        "data": {
+                            "from": ModeId.EXECUTING,
+                            "to": default_mode,
+                        },
+                    }
+                )
+        except Exception:
+            self._rollback_session(session_id)
+            raise
+        return session_id
+
+    def _resolve_solution_biz_role(self, solution: Any, biz_role_id: str | None) -> str:
+        if biz_role_id:
+            try:
+                return solution.role(biz_role_id).id
+            except KeyError as exc:
+                raise ValueError(
+                    f"unknown biz_role_id {biz_role_id!r} for solution {solution.id!r}"
+                ) from exc
+        roles = tuple(getattr(solution, "roles", ()) or ())
+        if len(roles) == 1:
+            return roles[0].id
+        if not roles:
+            return "default"
+        raise ValueError(
+            f"biz_role_id is required for solution {solution.id!r}; "
+            f"available roles: {', '.join(role.id for role in roles)}"
+        )
+
+    def _write_session_setup_snapshot(
+        self,
+        session_id: str,
+        solution: Any,
+        biz_role_id: str | None,
+    ) -> None:
+        role = solution.role(biz_role_id)
+        prompt_path = role.setup_dir / "AGENTS.md.j2"
+        self._session_manager.write_session_setup_snapshot(
+            session_id,
+            {
+                "version": 1,
+                "solution_id": solution.id,
+                "biz_role_id": role.id,
+                "biz_role_name": role.name,
+                "role_setup_dir": str(role.setup_dir),
+                "prompt_source": (
+                    prompt_path.read_text(encoding="utf-8") if prompt_path.is_file() else ""
+                ),
+            },
+        )
+
+    def _run_solution_init(self, session_id: str, solution: Any, biz_role_id: str | None) -> None:
+        role = solution.role(biz_role_id)
+        init_script = role.setup_dir / "init" / "run.sh"
+        if not init_script.is_file():
+            return
+        coro = run_solution_init(
+            init_script=init_script,
+            workspace_dir=self._session_manager.user_workspace(session_id),
+            solution_dir=role.setup_dir,
+            command_runner=self._execution_runtime,
+        )
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            asyncio.run(coro)
+            return
+        import threading
+
+        error: BaseException | None = None
+
+        def _runner() -> None:
+            nonlocal error
+            try:
+                asyncio.run(coro)
+            except BaseException as exc:
+                error = exc
+
+        thread = threading.Thread(target=_runner, daemon=True)
+        thread.start()
+        thread.join()
+        if error is not None:
+            raise error

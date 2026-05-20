@@ -69,6 +69,7 @@ async def test_socket_turn_payload_includes_solution_and_template_ids() -> None:
                 "started_at": None,
                 "context_window": 0,
                 "memory_refs": None,
+                "parent_fork_tool_call_id": None,
                 "compaction_id": None,
                 "summary_preview": None,
                 "summary_full": None,

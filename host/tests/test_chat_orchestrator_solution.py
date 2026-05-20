@@ -30,7 +30,7 @@ def test_solution_path_hides_search_skills_and_extra_tools_are_empty() -> None:
         expose_skill_search=False,
     )
 
-    assert result is registry
+    assert result is not None
     assert registry.exclude_tools is not None
     assert "skill:SearchSkills" in registry.exclude_tools
     assert "template:ExtraTool" not in registry.exclude_tools

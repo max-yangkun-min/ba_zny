@@ -9,7 +9,7 @@ from typing import Any
 
 import yaml
 
-from .model import SolutionManifest
+from .model import BizRoleManifest, SolutionManifest
 
 ALLOWED_LAYOUT_TYPES = frozenset({"default", "skill-editor", "blade-coa"})
 ALLOWED_INITIAL_MODES = frozenset({"planning", "executing"})
@@ -37,6 +37,8 @@ def load_manifest(solution_dir: Path) -> SolutionManifest:
         raise SolutionLoadError(
             f"{manifest_path} must not inline system_prompt; use AGENTS.md.j2"
         )
+    if "path" in raw:
+        raise SolutionLoadError(f"{manifest_path} must not use path; role directories are convention-based")
 
     return _parse_manifest(raw, manifest_path)
 
@@ -47,6 +49,7 @@ def _parse_manifest(raw: Mapping[str, Any], manifest_path: Path) -> SolutionMani
     if missing:
         raise SolutionLoadError(f"{manifest_path} missing required field(s): {', '.join(missing)}")
 
+    manifest_version = _manifest_version(raw.get("manifest_version"), manifest_path)
     layout_type = str(raw["layout_type"]).strip()
     if layout_type not in ALLOWED_LAYOUT_TYPES:
         raise SolutionLoadError(
@@ -62,18 +65,66 @@ def _parse_manifest(raw: Mapping[str, Any], manifest_path: Path) -> SolutionMani
         )
 
     imported_skills = _string_tuple(raw.get("imported_skills"), "imported_skills", manifest_path)
+    roles = _parse_roles(raw.get("roles"), manifest_path)
     data = _optional_mapping(raw.get("data"), "data", manifest_path)
     return SolutionManifest(
         id=str(raw["id"]).strip(),
         name=str(raw["name"]).strip(),
         version=str(raw["version"]).strip(),
         layout_type=layout_type,
+        manifest_version=manifest_version,
         description=_optional_str(raw.get("description"), "description", manifest_path) or "",
         initial_mode=initial_mode,
         initial_message=_optional_str(raw.get("initial_message"), "initial_message", manifest_path),
         imported_skills=imported_skills,
+        roles=roles,
         data=_expand_env(data) if data is not None else None,
     )
+
+
+def _manifest_version(value: object, manifest_path: Path) -> int:
+    if value is None:
+        return 1
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise SolutionLoadError(f"{manifest_path} field manifest_version must be an integer")
+    if value not in (1, 2):
+        raise SolutionLoadError(f"{manifest_path} has unsupported manifest_version={value!r}")
+    return value
+
+
+def _parse_roles(value: object, manifest_path: Path) -> tuple[BizRoleManifest, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        raise SolutionLoadError(f"{manifest_path} field roles must be a list")
+    roles: list[BizRoleManifest] = []
+    seen: set[str] = set()
+    for index, item in enumerate(value):
+        if not isinstance(item, Mapping):
+            raise SolutionLoadError(f"{manifest_path} roles[{index}] must be a mapping")
+        if "path" in item:
+            raise SolutionLoadError(
+                f"{manifest_path} roles[{index}] must not use path; "
+                "RoleSetup directory is roles/<biz_role_id>"
+            )
+        missing = [key for key in ("id", "name") if not _non_empty_str(item.get(key))]
+        if missing:
+            raise SolutionLoadError(
+                f"{manifest_path} roles[{index}] missing required field(s): "
+                f"{', '.join(missing)}"
+            )
+        role_id = str(item["id"]).strip()
+        if role_id in seen:
+            raise SolutionLoadError(f"{manifest_path} has duplicate role id {role_id!r}")
+        seen.add(role_id)
+        roles.append(
+            BizRoleManifest(
+                id=role_id,
+                name=str(item["name"]).strip(),
+                description=_optional_str(item.get("description"), "description", manifest_path) or "",
+            )
+        )
+    return tuple(roles)
 
 
 def _non_empty_str(value: object) -> bool:

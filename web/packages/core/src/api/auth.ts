@@ -7,6 +7,7 @@ export interface UserInfo {
   avatar_url: string | null
   token: string
   auth_type: "casdoor"
+  is_admin?: boolean
 }
 
 export interface ProvidersResponse {

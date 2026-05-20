@@ -48,10 +48,13 @@ from blade_agent.server.routes._session_import_export import (
     import_session_archive,
     import_session_zip,
     preview_session_import,
+    _resolve_import_target as _session_import_target,
 )
 from blade_agent.services.license import check_license, is_license_check_enabled
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
+
+_resolve_import_target = _session_import_target
 
 MAX_UPLOAD_FILE_SIZE = 100 * 1024 * 1024
 EXCEL_EXTENSIONS = {".xlsx", ".xls", ".xlsm", ".xlsb"}
@@ -81,7 +84,12 @@ HIDDEN_WORKSPACE_FILE_SUFFIXES = {".pyc", ".pyo"}
 USER_UPLOAD_FILE_TAG = "用户上传"
 
 
-def _solution_to_manifest_subset(solution: Solution) -> dict[str, Any]:
+def _solution_to_manifest_subset(solution: Solution, user_id: str) -> dict[str, Any]:
+    roles = list(getattr(solution, "roles", ()))
+    whitelist = get_user_db().get_biz_role_whitelist(user_id, solution.id)
+    if whitelist is not None:
+        allowed = set(whitelist)
+        roles = [role for role in roles if role.id in allowed]
     return {
         "id": solution.id,
         "name": solution.name,
@@ -89,11 +97,19 @@ def _solution_to_manifest_subset(solution: Solution) -> dict[str, Any]:
         "description": solution.description,
         "layout_type": solution.layout_type,
         "initial_message": solution.initial_message,
-        "data": solution.data,
+        "data": getattr(solution, "data", None),
+        "roles": [
+            {
+                "id": role.id,
+                "name": role.name,
+                "description": role.description,
+            }
+            for role in roles
+        ],
     }
 
 
-def _session_solution_subset(engine, session: SessionInfo) -> dict[str, str | None] | None:
+def _session_solution_subset(engine, session: SessionInfo, user_id: str) -> dict[str, str | None] | None:
     solution_id = getattr(session, "solution_id", None)
     if not solution_id:
         return None
@@ -105,7 +121,7 @@ def _session_solution_subset(engine, session: SessionInfo) -> dict[str, str | No
     if solution_registry is None:
         raise HTTPException(500, "Solution registry is not available")
     try:
-        return _solution_to_manifest_subset(solution_registry.get(solution_id))
+        return _solution_to_manifest_subset(solution_registry.get(solution_id), user_id)
     except SolutionNotFound as exc:
         raise HTTPException(422, str(exc)) from exc
 
@@ -121,6 +137,7 @@ def _session_to_dict(session: SessionInfo, viewer_user_id: str | None = None) ->
         "plan_summary": session.plan_summary,
         "user_id": session.user_id if is_owner else None,
         "solution_id": getattr(session, "solution_id", None),
+        "biz_role_id": getattr(session, "biz_role_id", None),
         "template_id": session.template_id,
         "model": getattr(session, "model", None),
         "shared": session.shared,
@@ -354,6 +371,7 @@ def _safe_copy_tree(source: Path, target: Path) -> None:
 class CreateSessionRequest(BaseModel):
     intent: str = ""
     solution_id: str | None = None
+    biz_role_id: str | None = None
     template_id: TemplateId | None = None
     primary_skill_id: str | None = None
     model: str | None = None
@@ -365,6 +383,8 @@ class CreateSessionRequest(BaseModel):
             raise ValueError("solution_id and template_id are mutually exclusive")
         if self.solution_id and self.primary_skill_id:
             raise ValueError("solution_id and primary_skill_id are mutually exclusive")
+        if self.biz_role_id and not self.solution_id:
+            raise ValueError("biz_role_id requires solution_id")
         return self
 
 
@@ -550,6 +570,25 @@ def create_session(body: CreateSessionRequest, user_id: str = Depends(get_curren
 
     try:
         solution_id = body.solution_id
+        biz_role_id = body.biz_role_id
+        solution_registry = getattr(engine, "solution_registry", None)
+        if solution_id and solution_registry is not None:
+            solution = solution_registry.get(solution_id)
+            roles = list(getattr(solution, "roles", ()))
+            whitelist = get_user_db().get_biz_role_whitelist(user_id, solution_id)
+            available_roles = (
+                roles
+                if whitelist is None
+                else [role for role in roles if role.id in set(whitelist)]
+            )
+            if not available_roles:
+                raise HTTPException(403, "No available BizRole for this solution")
+            if biz_role_id is None and len(available_roles) == 1:
+                biz_role_id = available_roles[0].id
+            elif biz_role_id is None:
+                raise HTTPException(422, "biz_role_id is required for this solution")
+            if biz_role_id not in {role.id for role in available_roles}:
+                raise HTTPException(403, "BizRole is not available for this user")
         template_id = body.template_id
         create_kwargs = {
             "user_id": user_id,
@@ -557,6 +596,8 @@ def create_session(body: CreateSessionRequest, user_id: str = Depends(get_curren
             "solution_id": solution_id,
             "primary_skill_id": body.primary_skill_id,
         }
+        if biz_role_id is not None:
+            create_kwargs["biz_role_id"] = biz_role_id
         if template_id is not None:
             create_kwargs["template_id"] = template_id
         if body.software_factory_id is not None:
@@ -580,11 +621,16 @@ def get_session(session_id: str, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
     session = _get_readable_session(engine, session_id, user_id)
     detail = _session_to_dict(session, user_id)
-    detail["solution"] = _session_solution_subset(engine, session)
+    detail["solution"] = _session_solution_subset(engine, session, user_id)
     # v2：单个 session detail 带上主 skill 快照，供 ship-attack 页面渲染骨架使用
     detail["primary_skill_snapshot"] = engine.session_manager.read_primary_skill_snapshot(
         session_id,
     )
+    if detail["viewer_role"] == "owner":
+        read_session_setup = getattr(engine.session_manager, "read_session_setup_snapshot", None)
+        detail["session_setup"] = read_session_setup(session_id) if read_session_setup else None
+    else:
+        detail["session_setup"] = None
     return detail
 
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -30,14 +30,11 @@ from ._engine_helpers import (
     build_sandbox_config,
     maybe_generate_session_title,
     prepare_sandbox_skill_mount,
-    short_session_id,
     spawn_fork_agent,
-    sync_builtin_skills,
-    sync_session_skills,
-    write_session_skill_sources_manifest,
 )
 from ._engine_memory import EngineMemoryMixin
 from ._engine_replay import EngineReplayMixin
+from ._engine_session_create import EngineSessionCreateMixin
 from ._engine_token_count import EngineTokenCountMixin
 from ._engine_skills import EngineSkillMixin
 
@@ -54,10 +51,8 @@ from .orchestrator import (
 )
 from .projections import ProjectionBuilder
 from .sandbox import DockerSandboxProvider, SandboxProvider
-from .sessions import ModeId, SessionInfo, SessionManager, TEMPLATES, TemplateId
-from .sessions.templates import DEFAULT_TEMPLATE
-from .solutions import SolutionRegistry, resolve_for_create, run as run_solution_init, sync_solution_skills
-from ._engine_primary_skill import ensure_primary_skill_ready
+from .sessions import ModeId, SessionInfo, SessionManager
+from .solutions import SolutionRegistry
 from .skills import SkillRegistry
 from .tool_host import (
     BashToolProvider,
@@ -81,6 +76,7 @@ class Engine(
     EngineTokenCountMixin,
     EngineMemoryMixin,
     EngineReplayMixin,
+    EngineSessionCreateMixin,
     EngineHelperMixin,
 ):
     def __init__(
@@ -210,6 +206,10 @@ class Engine(
         return self._skill_registry
 
     @property
+    def solution_registry(self) -> SolutionRegistry:
+        return self._solution_registry
+
+    @property
     def model(self) -> str:
         return self._config.model
 
@@ -236,140 +236,6 @@ class Engine(
             self._plan_trackers.pop(session_id, None)
             return
         self._plan_trackers[session_id] = tracker
-
-    def create_session(
-        self,
-        intent: str = "",
-        *,
-        user_id: str | None = None,
-        model: str | None = None,
-        template_id: TemplateId | str = TemplateId.DEFAULT,
-        solution_id: str | None = None,
-        primary_skill_id: str | None = None,
-        pre_init_hook: Callable[[str, Path], None] | None = None,
-    ) -> str:
-        if solution_id is not None and template_id not in (None, TemplateId.DEFAULT, TemplateId.DEFAULT.value, ""):
-            raise ValueError("solution_id and template_id are mutually exclusive")
-        uses_default_template = template_id in (None, TemplateId.DEFAULT, TemplateId.DEFAULT.value, "")
-        template_id_value = None if solution_id is not None or uses_default_template else str(template_id)
-        if primary_skill_id is not None and solution_id is None and uses_default_template:
-            template = None
-            solution = None
-        else:
-            resolved_top_level = resolve_for_create(
-                solution_id=solution_id,
-                template_id=template_id_value,
-                solution_ids=self._solution_registry.ids(),
-            )
-            if resolved_top_level.kind == "template":
-                template = (
-                    DEFAULT_TEMPLATE
-                    if resolved_top_level.id == TemplateId.DEFAULT.value
-                    else TEMPLATES[TemplateId(resolved_top_level.id)]
-                )
-            else:
-                template = None
-            solution = (
-                self._solution_registry.get(resolved_top_level.id) if resolved_top_level.kind == "solution" else None
-            )
-        if solution is not None and primary_skill_id is not None:
-            raise ValueError("solution_id and primary_skill_id are mutually exclusive")
-        # v2 预校验：主 skill 必须在 registry 中存在，不存在立刻抛错而不是
-        # 创建半途再回滚（失败时调用方拿到的错误更清晰）。
-        if primary_skill_id is not None and not self._skill_registry.has(primary_skill_id):
-            raise ValueError(f"Primary skill '{primary_skill_id}' not found in registry")
-        session_id = short_session_id()
-        self._session_manager.create_session(
-            session_id,
-            intent,
-            user_id=user_id,
-            model=model,
-            solution_id=solution.id if solution is not None else None,
-            template_id=template.id.value if template is not None else None,
-            primary_skill_id=primary_skill_id,
-        )
-        user_workspace = self._session_manager.user_workspace(session_id)
-        history = self._session_manager.history_store(session_id)
-        try:
-            synced_from_sources: list[str] = []
-            if solution is None:
-                sync_builtin_skills(user_workspace)
-                synced_from_sources = sync_session_skills(user_workspace, self._skill_registry)
-            write_session_skill_sources_manifest(self._session_manager.skill_root(session_id), synced_from_sources)
-            if pre_init_hook is not None:
-                pre_init_hook(session_id, user_workspace)
-            if solution is not None:
-                sync_solution_skills(
-                    workspace_root=user_workspace,
-                    solution=solution,
-                    skill_registry=self._skill_registry,
-                )
-                self._run_solution_init(session_id, solution)
-            if template is not None and template.init_session is not None:
-                template.init_session(user_workspace)
-            if template is not None:
-                self._sync_template_skills(user_workspace, template.skill_ids)
-            # v2 主 skill 快照：创建后读 registry 里的 meta，快照一份到 session 目录
-            if primary_skill_id is not None:
-                ensure_primary_skill_ready(
-                    session_id=session_id,
-                    primary_skill_id=primary_skill_id,
-                    user_workspace=user_workspace,
-                    session_manager=self._session_manager,
-                    skill_registry=self._skill_registry,
-                )
-            default_mode = (
-                ModeId(str(solution.initial_mode))
-                if solution is not None and solution.initial_mode
-                else (template.default_mode if template is not None else ModeId.EXECUTING)
-            )
-            if default_mode != ModeId.EXECUTING:
-                history.append(
-                    {
-                        "kind": "mode_change",
-                        "loop_name": "root",
-                        "data": {
-                            "from": ModeId.EXECUTING,
-                            "to": default_mode,
-                        },
-                    }
-                )
-        except Exception:
-            self._rollback_session(session_id)
-            raise
-        return session_id
-
-    def _run_solution_init(self, session_id: str, solution: Any) -> None:
-        init_script = solution.source_dir / "init" / "run.sh"
-        if not init_script.is_file():
-            return
-        coro = run_solution_init(
-            init_script=init_script,
-            workspace_dir=self._session_manager.user_workspace(session_id),
-            solution_dir=solution.source_dir,
-            command_runner=self._execution_runtime,
-        )
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            asyncio.run(coro)
-            return
-        import threading
-
-        error: BaseException | None = None
-
-        def _runner() -> None:
-            nonlocal error
-            try:
-                asyncio.run(coro)
-            except BaseException as exc:
-                error = exc
-
-        thread = threading.Thread(target=_runner, daemon=True)
-        thread.start()
-        thread.join()
-        if error is not None:
-            raise error
 
     def _sync_template_skills(self, user_workspace: Path, skill_ids: tuple[str, ...]) -> None:
         if not skill_ids:

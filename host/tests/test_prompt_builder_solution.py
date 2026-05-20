@@ -5,7 +5,7 @@ from pathlib import Path
 
 from blade_agent.host.orchestrator.prompt import PromptBuilder
 from blade_agent.host.sessions.modes import ModeId, ModeSpec
-from blade_agent.host.solutions import Solution, compile_template
+from blade_agent.host.solutions import BizRole, Solution, compile_template
 
 
 def test_solution_prompt_replaces_only_template_prompt(tmp_path: Path) -> None:
@@ -42,3 +42,34 @@ def test_solution_prompt_replaces_only_template_prompt(tmp_path: Path) -> None:
     assert str(tmp_path) in result.system_prompt
     assert "2026-05-06" in result.system_prompt
     assert "历史压缩归档" in result.system_prompt
+
+
+def test_multi_role_solution_without_role_uses_solution_prompt(tmp_path: Path) -> None:
+    solution = Solution(
+        id="product-dev",
+        name="产品开发",
+        version="0.1.0",
+        layout_type="default",
+        source_dir=tmp_path,
+        compiled_template=compile_template("solution prompt", name="solution"),
+        roles=(
+            BizRole(
+                id="frontend",
+                name="前端开发",
+                setup_dir=tmp_path / "roles" / "frontend",
+                compiled_template=compile_template("frontend prompt", name="frontend"),
+            ),
+        ),
+    )
+    mode = ModeSpec(id=ModeId.EXECUTING, title="执行", prompt="mode prompt")
+
+    result = PromptBuilder().build_prompt(
+        mode=mode,
+        solution=solution,
+        base_prompt="base prompt",
+        today=date(2026, 5, 6),
+        cwd=str(tmp_path),
+    )
+
+    assert "solution prompt" in result.system_prompt
+    assert "frontend prompt" not in result.system_prompt
