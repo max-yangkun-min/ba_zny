@@ -89,6 +89,7 @@ class SolutionRegistry:
             initial_mode=manifest.initial_mode,
             initial_message=manifest.initial_message,
             imported_skills=manifest.imported_skills,
+            data=manifest.data,
             source_dir=solution_dir.resolve(),
             compiled_template=compiled_template,
         )

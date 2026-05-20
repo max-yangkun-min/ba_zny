@@ -81,7 +81,7 @@ HIDDEN_WORKSPACE_FILE_SUFFIXES = {".pyc", ".pyo"}
 USER_UPLOAD_FILE_TAG = "用户上传"
 
 
-def _solution_to_manifest_subset(solution: Solution) -> dict[str, str | None]:
+def _solution_to_manifest_subset(solution: Solution) -> dict[str, Any]:
     return {
         "id": solution.id,
         "name": solution.name,
@@ -89,6 +89,7 @@ def _solution_to_manifest_subset(solution: Solution) -> dict[str, str | None]:
         "description": solution.description,
         "layout_type": solution.layout_type,
         "initial_message": solution.initial_message,
+        "data": solution.data,
     }
 
 

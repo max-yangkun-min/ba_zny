@@ -1,5 +1,5 @@
 import type { Solution } from "../types/solution"
-import { apiFetch } from "./client"
+import { apiFetch, apiFetchText } from "./client"
 
 export async function fetchSolutions(): Promise<Solution[]> {
   const payload = await apiFetch<Solution[] | { items?: Solution[] }>("/api/solutions")
@@ -7,4 +7,10 @@ export async function fetchSolutions(): Promise<Solution[]> {
     return payload
   }
   return Array.isArray(payload.items) ? payload.items : []
+}
+
+export async function fetchSolutionFile(solutionId: string, filePath: string): Promise<string> {
+  return apiFetchText(
+    `/api/solutions/${encodeURIComponent(solutionId)}/files/${encodeURIComponent(filePath)}`,
+  )
 }

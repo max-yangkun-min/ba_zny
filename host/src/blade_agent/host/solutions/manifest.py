@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import os
 from pathlib import Path
 from typing import Any
 
@@ -10,7 +11,7 @@ import yaml
 
 from .model import SolutionManifest
 
-ALLOWED_LAYOUT_TYPES = frozenset({"default", "skill-editor"})
+ALLOWED_LAYOUT_TYPES = frozenset({"default", "skill-editor", "blade-coa"})
 ALLOWED_INITIAL_MODES = frozenset({"planning", "executing"})
 
 
@@ -61,6 +62,7 @@ def _parse_manifest(raw: Mapping[str, Any], manifest_path: Path) -> SolutionMani
         )
 
     imported_skills = _string_tuple(raw.get("imported_skills"), "imported_skills", manifest_path)
+    data = _optional_mapping(raw.get("data"), "data", manifest_path)
     return SolutionManifest(
         id=str(raw["id"]).strip(),
         name=str(raw["name"]).strip(),
@@ -70,6 +72,7 @@ def _parse_manifest(raw: Mapping[str, Any], manifest_path: Path) -> SolutionMani
         initial_mode=initial_mode,
         initial_message=_optional_str(raw.get("initial_message"), "initial_message", manifest_path),
         imported_skills=imported_skills,
+        data=_expand_env(data) if data is not None else None,
     )
 
 
@@ -97,3 +100,21 @@ def _string_tuple(value: object, field: str, manifest_path: Path) -> tuple[str, 
             raise SolutionLoadError(f"{manifest_path} field {field} must be a list of strings")
         result.append(item.strip())
     return tuple(result)
+
+
+def _optional_mapping(value: object, field: str, manifest_path: Path) -> dict[str, Any] | None:
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise SolutionLoadError(f"{manifest_path} field {field} must be a mapping")
+    return dict(value)
+
+
+def _expand_env(value: Any) -> Any:
+    if isinstance(value, str):
+        return os.path.expandvars(value)
+    if isinstance(value, list):
+        return [_expand_env(item) for item in value]
+    if isinstance(value, dict):
+        return {str(key): _expand_env(item) for key, item in value.items()}
+    return value

@@ -9,6 +9,9 @@ from blade_agent.server.routes import solutions
 
 
 class _FakeSolutionRegistry:
+    def __init__(self, source_dir=None) -> None:
+        self._source_dir = source_dir
+
     def list_all(self):
         return [
             SimpleNamespace(
@@ -18,6 +21,8 @@ class _FakeSolutionRegistry:
                 description="Default solution",
                 layout_type="default",
                 initial_message=None,
+                data=None,
+                source_dir=self._source_dir,
             ),
             SimpleNamespace(
                 id="skill_editor",
@@ -26,13 +31,21 @@ class _FakeSolutionRegistry:
                 description="Edit skills",
                 layout_type="skill-editor",
                 initial_message="请开始引导我创建一个 skill。",
+                data=None,
+                source_dir=self._source_dir,
             ),
         ]
 
+    def get(self, solution_id):
+        for solution in self.list_all():
+            if solution.id == solution_id:
+                return solution
+        raise KeyError(solution_id)
+
 
 class _FakeEngine:
-    def __init__(self) -> None:
-        self._solution_registry = _FakeSolutionRegistry()
+    def __init__(self, source_dir=None) -> None:
+        self._solution_registry = _FakeSolutionRegistry(source_dir)
 
 
 def test_list_solutions_returns_manifest_subsets(monkeypatch) -> None:
@@ -53,6 +66,7 @@ def test_list_solutions_returns_manifest_subsets(monkeypatch) -> None:
                 "description": "Default solution",
                 "layout_type": "default",
                 "initial_message": None,
+                "data": None,
             },
             {
                 "id": "skill_editor",
@@ -61,6 +75,53 @@ def test_list_solutions_returns_manifest_subsets(monkeypatch) -> None:
                 "description": "Edit skills",
                 "layout_type": "skill-editor",
                 "initial_message": "请开始引导我创建一个 skill。",
+                "data": None,
             },
         ]
     }
+
+
+def test_get_solution_file_reads_current_solution_file(
+    monkeypatch, tmp_path
+) -> None:
+    nav_path = tmp_path / "workspace-nav.json"
+    nav_path.write_text(
+        '{"version":"1","integrations":{},"groups":[]}', encoding="utf-8"
+    )
+
+    app = FastAPI()
+    app.include_router(solutions.router)
+    monkeypatch.setattr(solutions, "get_engine", lambda: _FakeEngine(tmp_path))
+
+    class Registry(_FakeSolutionRegistry):
+        def get(self, solution_id):
+            return _FakeEngine(tmp_path)._solution_registry.get(solution_id)
+
+    monkeypatch.setattr(
+        solutions,
+        "get_engine",
+        lambda: SimpleNamespace(_solution_registry=Registry(tmp_path)),
+    )
+
+    with TestClient(app) as client:
+        first = client.get("/api/solutions/default/files/workspace-nav.json")
+        nav_path.write_text(
+            '{"version":"1","integrations":{},"groups":[{"id":"x"}]}', encoding="utf-8"
+        )
+        second = client.get("/api/solutions/default/files/workspace-nav.json")
+
+    assert first.status_code == 200
+    assert first.json()["groups"] == []
+    assert second.status_code == 200
+    assert second.json()["groups"] == [{"id": "x"}]
+
+
+def test_get_solution_file_rejects_path_escape(monkeypatch, tmp_path) -> None:
+    app = FastAPI()
+    app.include_router(solutions.router)
+    monkeypatch.setattr(solutions, "get_engine", lambda: _FakeEngine(tmp_path))
+
+    with TestClient(app) as client:
+        response = client.get("/api/solutions/default/files/%2E%2E%2Fsecret.txt")
+
+    assert response.status_code == 422

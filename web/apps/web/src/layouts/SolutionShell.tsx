@@ -5,6 +5,7 @@ import { useEffect } from "react"
 import { Redirect, useRoute } from "wouter"
 import { DefaultLayout } from "./DefaultLayout"
 import { SkillEditorLayout } from "./SkillEditorLayout"
+import { BladeCoaLayout } from "./blade-coa-layout/BladeCoaLayout"
 
 type SolutionRouteParams = {
   solutionId?: string
@@ -42,6 +43,9 @@ export function SolutionShell() {
   const layoutType = session.solution?.layout_type ?? LayoutType.Default
   if (layoutType === LayoutType.SkillEditor) {
     return <SkillEditorLayout sessionId={sessionId} initialMessage={session.solution?.initial_message} />
+  }
+  if (layoutType === LayoutType.BladeCoa && session.solution) {
+    return <BladeCoaLayout sessionId={sessionId} solution={session.solution} />
   }
   if (layoutType === LayoutType.Default) {
     return <DefaultLayout sessionId={sessionId} />

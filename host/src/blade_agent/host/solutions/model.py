@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import jinja2
 
@@ -20,6 +21,7 @@ class Solution:
     initial_mode: str | None = None
     initial_message: str | None = None
     imported_skills: tuple[str, ...] = ()
+    data: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,3 +34,4 @@ class SolutionManifest:
     initial_mode: str | None = None
     initial_message: str | None = None
     imported_skills: tuple[str, ...] = ()
+    data: dict[str, Any] | None = None
