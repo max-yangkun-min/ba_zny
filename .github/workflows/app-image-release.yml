@@ -216,7 +216,7 @@ jobs:
             exit 0
           fi
 
-          npm publish --access public --provenance
+          npm publish --access public
 
       - name: Setup uv
         uses: astral-sh/setup-uv@v5
