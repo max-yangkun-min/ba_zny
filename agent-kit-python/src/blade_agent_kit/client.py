@@ -38,11 +38,53 @@ class BladeAgentClient:
             r.raise_for_status()
             return r.json()
 
-    def list_sessions(self) -> list[dict[str, Any]]:
+    def list_sessions(
+        self,
+        *,
+        limit: int = 100,
+        offset: int = 0,
+        template_id_prefix: str | None = None,
+        q: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return session items from paginated GET /api/sessions."""
+        params: dict[str, Any] = {"limit": limit, "offset": offset}
+        if template_id_prefix:
+            params["template_id_prefix"] = template_id_prefix
+        if q:
+            params["q"] = q.strip()
         with self._client() as c:
-            r = c.get("/api/sessions")
+            r = c.get("/api/sessions", params=params)
             r.raise_for_status()
-            return r.json()
+            payload = r.json()
+        if isinstance(payload, list):
+            return payload
+        if isinstance(payload, dict):
+            items = payload.get("items")
+            if isinstance(items, list):
+                return items
+        raise TypeError(f"unexpected /api/sessions response: {type(payload).__name__}")
+
+    def list_sessions_page(
+        self,
+        *,
+        limit: int = 20,
+        offset: int = 0,
+        template_id_prefix: str | None = None,
+        q: str | None = None,
+    ) -> dict[str, Any]:
+        """Return full paginated payload: items, total, limit, offset."""
+        params: dict[str, Any] = {"limit": limit, "offset": offset}
+        if template_id_prefix:
+            params["template_id_prefix"] = template_id_prefix
+        if q:
+            params["q"] = q.strip()
+        with self._client() as c:
+            r = c.get("/api/sessions", params=params)
+            r.raise_for_status()
+            payload = r.json()
+        if not isinstance(payload, dict):
+            raise TypeError(f"unexpected /api/sessions response: {type(payload).__name__}")
+        return payload
 
     def get_session(self, session_id: str) -> dict[str, Any]:
         with self._client() as c:

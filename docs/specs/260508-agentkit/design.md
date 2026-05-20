@@ -221,7 +221,8 @@ OpenAPI/Swagger：`server/src/blade_agent/server/routes/swagger.py`。
 | 方法 | REST | 说明 |
 |------|------|------|
 | `health()` | `GET /api/health` | 连通性 |
-| `list_sessions()` | `GET /api/sessions` | 会话列表 |
+| `list_sessions(...)` | `GET /api/sessions` | 返回分页响应中的 `items`（默认 `limit=100`） |
+| `list_sessions_page(...)` | `GET /api/sessions` | 完整分页体 `{items,total,limit,offset}` |
 | `create_session(intent=...)` | `POST /api/sessions` | 创建会话 |
 | `get_session(session_id)` | `GET /api/sessions/{id}` | 会话详情 |
 | `delete_session(session_id)` | `DELETE /api/sessions/{id}` | 删除会话 |

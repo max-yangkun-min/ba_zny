@@ -159,7 +159,7 @@ packages:
     engines: {node: '>=6.9.0'}
 
   '@bladeai/agent-core@file:vendor/bladeai-agent-core-0.1.0.tgz':
-    resolution: {integrity: sha512-5bfjJgSozg5O07ixruYeVJW058CC5W3vj0kfg7/8nKcn9CQ1foEkYoRWXdsK/0wZPiICbjqtoWeIHgyyxrt3lg==, tarball: file:vendor/bladeai-agent-core-0.1.0.tgz}
+    resolution: {integrity: sha512-cB6N5x2PLQF09QWCC3miKnCEfnD4ULJSDXoevcZMfQdfrxSuyrbFpxmGd7HPOqElrZctiyghkMIU3T88DTCH8w==, tarball: file:vendor/bladeai-agent-core-0.1.0.tgz}
     version: 0.1.0
     peerDependencies:
       '@tanstack/react-query': ^5.0.0

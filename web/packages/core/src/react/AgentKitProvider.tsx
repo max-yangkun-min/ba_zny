@@ -10,7 +10,7 @@ export type AgentKitProviderProps = {
   backendUrl?: string
   /**
    * 自定义凭证；省略时与现有 BA 一致，使用全局 `useAuthStore`。
-   * 建议父组件对回调使用 `useCallback` 稳定引用。
+   * 回调经 ref 读取，无需稳定 `auth` 对象引用；勿将 `auth` 放入会触发 Socket 重建的依赖。
    */
   auth?: ClientAuthConfig
 }
@@ -22,10 +22,10 @@ export type AgentKitProviderProps = {
 export function AgentKitProvider({ baseUrl, backendUrl, auth, children }: AgentKitProviderProps) {
   const authRef = useRef(auth)
   authRef.current = auth
+  const hasAuth = auth != null
 
   useEffect(() => {
-    const endpoint = (backendUrl ?? baseUrl).trim().replace(/\/$/, "")
-    if (auth) {
+    if (hasAuth) {
       const injected: ClientAuthConfig = {
         getAccessToken: () => authRef.current?.getAccessToken() ?? null,
         getSocketToken: authRef.current?.getSocketToken
@@ -36,8 +36,12 @@ export function AgentKitProvider({ baseUrl, backendUrl, auth, children }: AgentK
     } else {
       configureClient({ baseUrl })
     }
+  }, [baseUrl, hasAuth])
+
+  useEffect(() => {
+    const endpoint = (backendUrl ?? baseUrl).trim().replace(/\/$/, "")
     initSocket(endpoint)
-  }, [baseUrl, backendUrl, auth])
+  }, [baseUrl, backendUrl])
 
   return children
 }
