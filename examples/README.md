@@ -2,8 +2,8 @@
 
 本文档面向**接收 SDK 包与 `examples/` 目录的第三方开发者**，说明如何在自己的业务系统中对接 Blade Agent 智能体能力。
 
-- **不讲 SDK 内部实现**（不描述 `agent-core` 源码结构）。
-- **v1 前端仅支持 React + TypeScript**；iframe 嵌入见 [`embed/`](embed/)，与 npm 集成并列可选。
+- **不讲 SDK 内部实现**。
+- **v1 前端公开入口只包含 `@blade-hq/agent-kit/client` 与 `@blade-hq/agent-kit/react`**；iframe 嵌入见 [`embed/`](embed/)，与 npm 集成并列可选。
 
 ---
 
@@ -13,8 +13,7 @@
 
 | 类型 | 文件 / 目录 | 说明 |
 |------|-------------|------|
-| 前端 SDK | `bladeai-agent-core-0.1.0.tgz` | 实现包，通常由 `@bladeai/agent-kit` 间接依赖 |
-| 前端 SDK | `bladeai-agent-kit-0.1.0.tgz` | **对接主入口** |
+| 前端 SDK | `blade-hq-agent-kit-0.1.0.tgz` | **唯一 NPM 对接包** |
 | 后端 SDK | 仓库根目录 `dist/*.whl`（在 `agent-kit-python/` 下执行 `uv build` 生成） | Python REST 客户端 |
 | 示例 | 本 `examples/` 目录 | `react-sdk-example/`、`python/`、`embed/` |
 | 契约（可选） | `docs/specs/260508-agentkit/design.md` | REST / Socket 路径与事件表 |
@@ -43,16 +42,16 @@ pnpm --dir web run examples:pack
 
 ```text
 examples/react-sdk-example/vendor/
-  bladeai-agent-core-0.1.0.tgz
-  bladeai-agent-kit-0.1.0.tgz
+  blade-hq-agent-kit-0.1.0.tgz
 ```
 
 脚本 [`scripts/examples-pack.mjs`](../scripts/examples-pack.mjs) 会：
 
-1. 对 `web/packages/agent-core`、`web/packages/agent-kit` 执行 `pnpm pack`
-2. 打包 `@bladeai/agent-kit` 时，将依赖中的 `@bladeai/agent-core` 临时写为 semver `0.1.0`（避免 `workspace:*` 进入 tgz）
+1. 编译内部 core 与 `@blade-hq/agent-kit`
+2. 生成发布形态的 `@blade-hq/agent-kit` staging package
+3. 只打包一个 `blade-hq-agent-kit-<version>.tgz`
 
-**交付给第三方时**：至少提供上述两个 tgz；版本号以 `package.json` 中 `version` 为准，文件名会随之变化。
+**交付给第三方时**：只提供 `blade-hq-agent-kit-<version>.tgz`；版本号以 `package.json` 中 `version` 为准，文件名会随之变化。
 
 ### 1.3 打包 Python 包
 
@@ -102,8 +101,8 @@ pnpm --dir web run examples:dev
 ```text
 ┌──────────────────── 你的 React 业务站 ────────────────────┐
 │  AgentKitProvider（鉴权 + REST baseUrl + Socket 初始化）   │
-│  ├─ REST：sessionsApi / uploadFiles / get_history …       │
-│  └─ Socket.IO：chat:send、turn:patch、workspace:files…    │
+│  ├─ @blade-hq/agent-kit/client：轻量 REST client            │
+│  └─ @blade-hq/agent-kit/react：Provider + hooks             │
 └──────────────────────────┬──────────────────────────────┘
                            │ Bearer JWT
                            ▼
@@ -121,15 +120,15 @@ pnpm --dir web run examples:dev
 
 | 通道 | 用途 | v1 SDK |
 |------|------|--------|
-| REST | 会话 CRUD、历史、工作区文件、检查点等 | 前端 `sessionsApi` / 后端 `BladeAgentClient` |
-| Socket.IO | 流式对话、任务/文件变更推送 | **前端 `@bladeai/agent-kit`（必选）** |
+| REST | 会话 CRUD、历史、工作区文件、检查点等 | 前端 `@blade-hq/agent-kit/client` / 后端 `BladeAgentClient` |
+| Socket.IO | 流式对话、任务/文件变更推送 | 前端 `@blade-hq/agent-kit/react` |
 | iframe | 不引 npm，整页嵌入 | [`embed/host-demo.html`](embed/host-demo.html) |
 
 ### 2.2 前置条件
 
 1. 可访问的 Blade Agent 服务地址（如 `https://agent.example.com`）
 2. 有效 **Bearer JWT**（与贵司登录体系对接后注入 SDK）
-3. 前端：React 19 + TypeScript，构建工具能解析 npm 包内 `.ts` 源码（或贵司预编译）
+3. 前端：React 19 + TypeScript；只调用 REST 的 Vue / Node.js 项目可只使用 `@blade-hq/agent-kit/client`
 
 ---
 
@@ -144,31 +143,23 @@ pnpm --dir web run examples:dev
 ```json
 {
   "dependencies": {
-    "@bladeai/agent-core": "file:./vendor/bladeai-agent-core-0.1.0.tgz",
-    "@bladeai/agent-kit": "file:./vendor/bladeai-agent-kit-0.1.0.tgz",
+    "@blade-hq/agent-kit": "file:./vendor/blade-hq-agent-kit-0.1.0.tgz",
     "@tanstack/react-query": "^5.95.2",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "sonner": "^2.0.7",
-    "use-stick-to-bottom": "^1.1.3"
-  },
-  "pnpm": {
-    "overrides": {
-      "@bladeai/agent-core": "file:./vendor/bladeai-agent-core-0.1.0.tgz"
-    }
+    "sonner": "^2.0.7"
   }
 }
 ```
 
-`@bladeai/agent-kit` 的 **peer**：`react`、`react-dom`。示例另需 `@tanstack/react-query`、`sonner`、`use-stick-to-bottom` 等，与 SDK 组件内部一致。
+`@blade-hq/agent-kit` 的 React hooks 依赖 `react`、`react-dom` 与 `@tanstack/react-query`。只使用 `@blade-hq/agent-kit/client` 时，不需要 React。
 
 #### 步骤 2：根节点 — 鉴权 + 初始化（必做）
 
 [`src/main.tsx`](react-sdk-example/src/main.tsx) 是整个对接的**锚点**：
 
 ```tsx
-import "@bladeai/agent-kit/cards/register"   // 注册工具卡片等可视化（按需）
-import { AgentKitProvider } from "@bladeai/agent-kit/react"
+import { AgentKitProvider } from "@blade-hq/agent-kit/react"
 
 const baseUrl = import.meta.env.VITE_BACKEND_URL?.trim().replace(/\/$/, "") ?? ""
 // baseUrl 为空时，SDK 使用当前页面 origin（适合 dev 代理：前端 5930 → 后端 8020）
@@ -192,7 +183,7 @@ const getSocketToken = useCallback(() => yourJwt, [])
 [`src/App.tsx`](react-sdk-example/src/App.tsx)：
 
 ```tsx
-const fetchSessions = useSessionStore((s) => s.fetchSessions)
+const { fetchSessions } = useSession()
 useEffect(() => { void fetchSessions() }, [fetchSessions])
 ```
 
@@ -201,14 +192,9 @@ useEffect(() => { void fetchSessions() }, [fetchSessions])
 [`src/layout/SessionSidebar.tsx`](react-sdk-example/src/layout/SessionSidebar.tsx)：
 
 ```tsx
-import { SessionList } from "@bladeai/agent-kit/session"
-import { useSession, useSessionStore } from "@bladeai/agent-kit"
+import { useSession } from "@blade-hq/agent-kit/react"
 
-<SessionList
-  sessions={sessions}
-  onSessionSelect={(id) => void setActiveSession(id)}
-  onSessionCreated={(id) => void setActiveSession(id)}
-/>
+const { sessions, createSession, setActiveSession } = useSession()
 ```
 
 `setActiveSession` 会触发 SDK 内 **`session:subscribe`**，后续该会话的 `turn:patch` 才会进入 store。
@@ -218,54 +204,45 @@ import { useSession, useSessionStore } from "@bladeai/agent-kit"
 [`src/layout/ChatColumn.tsx`](react-sdk-example/src/layout/ChatColumn.tsx)：
 
 ```tsx
-import { useChat } from "@bladeai/agent-kit"
-import { ChatView } from "@bladeai/agent-kit/chat"
+import { useChat } from "@blade-hq/agent-kit/react"
 
 function ChatColumnActive({ sessionId }: { sessionId: string }) {
   const { messages, send, stop, isStreaming } = useChat(sessionId)
-  return <ChatView sessionId={sessionId} />
+  return <YourOwnChatUi messages={messages} send={send} stop={stop} />
 }
 ```
 
-- **`ChatView`**：输入框 + `MessageList` + 连接状态条，内部通过 Socket 发 `chat:send`、收 `turn:*`。
-- 若自研 UI，可只用 `useChat(sessionId)` 的 `send` / `stop`，自行渲染 `messages`（勿在 selector 里写 `?? []`，见下）。
+- `useChat(sessionId)` 提供 `messages` / `send` / `stop` / `isStreaming`。
+- v1 不公开预制 `ChatView` / `SessionList` / `WorkspaceFilesPanel` 等 UI 组件；第三方应用应自行渲染业务 UI。
 
-规划模式示例：顶栏调用 `useSessionStore.getState().togglePlanningMode(sessionId)`，展示侧用 `@bladeai/agent-kit/plan` 的 `PlanVisualization`。
+#### 步骤 6：轻量 REST client
 
-#### 步骤 6：工作区 / 回溯等（预制组件）
+Vue、Node.js 或不需要 React hooks 的场景可只使用 `@blade-hq/agent-kit/client`：
 
-| 能力 | 导入路径 | 示例位置 |
-|------|----------|----------|
-| 工作区文件 | `@bladeai/agent-kit/workspace` → `WorkspaceFilesPanel` | `InspectorColumn.tsx` |
-| 历史回溯 | `@bladeai/agent-kit/session` → `SessionDetail` | `InspectorColumn.tsx` |
-| 后台任务 | `useBackgroundTasks` | `InspectorColumn.tsx` |
-| 上下文压缩 | `getSocket().compact(sessionId)` | `HeaderBar.tsx` |
+```ts
+import { apiFetch, configureClient } from "@blade-hq/agent-kit/client"
 
-#### 步骤 7：样式（否则界面会「素」或像缺 CSS）
+configureClient({
+  baseUrl: "https://agent.example.com",
+  auth: { getAccessToken: () => yourJwt },
+})
 
-SDK 组件使用 Tailwind class，且大量写在 `@bladeai/agent-core` 内。示例做法：
-
-1. `index.html` 根节点：`data-theme="light"`
-2. [`src/app.css`](react-sdk-example/src/app.css) 与主站同源主题变量，并声明：
-
-```css
-@import "tailwindcss";
-@plugin "@tailwindcss/typography";
-@source "../node_modules/@bladeai/agent-core/src";
+const session = await apiFetch(`/api/sessions/${sessionId}`)
 ```
 
-3. 构建工具需启用 Tailwind v4（或贵司等价方案扫描 `node_modules/@bladeai/agent-core`）
+示例中的 `InspectorColumn.tsx` 使用 `apiFetch` 读取工作区文件列表。
 
-#### 前端子路径速查
+#### 步骤 7：样式
+
+1. `index.html` 根节点：`data-theme="light"`
+2. [`src/app.css`](react-sdk-example/src/app.css) 提供示例自己的 Tailwind 与主题变量
+
+#### 前端公开子路径
 
 | 子路径 | 用途 |
 |--------|------|
-| `@bladeai/agent-kit` | 全量导出（`sessionsApi`、stores、hooks） |
-| `@bladeai/agent-kit/react` | `AgentKitProvider` |
-| `@bladeai/agent-kit/chat` | `ChatView`、`MessageList` |
-| `@bladeai/agent-kit/plan` | 规划 UI |
-| `@bladeai/agent-kit/session` | 会话列表、回溯 |
-| `@bladeai/agent-kit/workspace` | 工作区文件树 |
+| `@blade-hq/agent-kit/client` | 轻量 REST client：`configureClient`、`apiFetch`、`apiFetchText`、`getAuthedUrl` |
+| `@blade-hq/agent-kit/react` | `AgentKitProvider`、`useSession`、`useChat`、`useSkills`、`useBackgroundTasks` |
 
 #### 前端常见坑
 
@@ -365,7 +342,7 @@ client.list_dir(session_id, ".")
 
 #### 关于 Python 与 Socket
 
-`09_socket_subscribe.py` 使用 `python-socketio` 按服务端契约订阅 `turn:patch`、`workspace:files_changed` 等，**不属于 `blade-agent-kit` 官方 API**。若贵司后端要旁路消费实时事件，可参考该脚本；主路径仍建议 **浏览器 + `@bladeai/agent-kit`** 负责对话流。
+`09_socket_subscribe.py` 使用 `python-socketio` 按服务端契约订阅 `turn:patch`、`workspace:files_changed` 等，**不属于 `blade-agent-kit` 官方 API**。若贵司后端要旁路消费实时事件，可参考该脚本；主路径仍建议 **浏览器 + `@blade-hq/agent-kit`** 负责对话流。
 
 ---
 

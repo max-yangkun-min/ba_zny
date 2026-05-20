@@ -1,1 +1,1 @@
-export * from "@bladeai/agent-kit/session"
+export * from "@blade-hq/agent-kit/session"

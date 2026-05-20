@@ -1,5 +1,5 @@
 import { cn } from "@/lib/utils"
-import type { sessionsApi } from "@bladeai/agent-kit"
+import type { sessionsApi } from "@blade-hq/agent-kit"
 import { FileText, Layout, Loader2, PenTool, Search, Wrench } from "lucide-react"
 import { useState } from "react"
 

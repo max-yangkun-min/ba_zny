@@ -1,4 +1,4 @@
-import { resolveEffectiveTheme, useUiStore } from "@bladeai/agent-kit"
+import { resolveEffectiveTheme, useUiStore } from "@blade-hq/agent-kit"
 import mermaid from "mermaid"
 import { useEffect, useId, useRef, useState } from "react"
 

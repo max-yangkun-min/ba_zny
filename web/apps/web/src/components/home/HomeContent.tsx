@@ -1,4 +1,4 @@
-import { type QuickScenario, useGlobalSkillStats } from "@bladeai/agent-kit"
+import { type QuickScenario, useGlobalSkillStats } from "@blade-hq/agent-kit"
 import type { ReactNode } from "react"
 import { useState } from "react"
 import { GreetingHeader } from "./GreetingHeader"

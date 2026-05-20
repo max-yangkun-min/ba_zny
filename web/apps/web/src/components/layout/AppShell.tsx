@@ -4,7 +4,7 @@ import {
   useChatStore,
   useSessionStore,
   useUiStore,
-} from "@bladeai/agent-kit"
+} from "@blade-hq/agent-kit"
 import { useEffect, useMemo, useRef } from "react"
 import {
   type ImperativePanelHandle,

@@ -3,7 +3,7 @@ import {
   sessionsApi,
   useChatStore,
   useSessionStore,
-} from "@bladeai/agent-kit"
+} from "@blade-hq/agent-kit"
 import { useEffect, useMemo, useState } from "react"
 
 type SharePageProps = {

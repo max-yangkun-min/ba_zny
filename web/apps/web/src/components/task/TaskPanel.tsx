@@ -1,6 +1,6 @@
 import { cn } from "@/lib/utils"
-import { useTaskStore } from "@bladeai/agent-kit"
-import type { Task } from "@bladeai/agent-kit"
+import { useTaskStore } from "@blade-hq/agent-kit"
+import type { Task } from "@blade-hq/agent-kit"
 import { ChevronDown, ListTodo } from "lucide-react"
 import { useMemo, useRef, useState } from "react"
 import { TaskItem } from "./TaskItem"

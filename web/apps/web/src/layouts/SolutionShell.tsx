@@ -1,5 +1,5 @@
 import * as Sentry from "@sentry/react"
-import { LayoutType, sessionsApi, useSessionStore } from "@bladeai/agent-kit"
+import { LayoutType, sessionsApi, useSessionStore } from "@blade-hq/agent-kit"
 import { useQuery } from "@tanstack/react-query"
 import { useEffect } from "react"
 import { Redirect, useRoute } from "wouter"

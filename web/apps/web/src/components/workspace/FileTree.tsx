@@ -1,1 +1,1 @@
-export { FileTree } from "@bladeai/agent-kit/workspace"
+export { FileTree } from "@blade-hq/agent-kit/workspace"

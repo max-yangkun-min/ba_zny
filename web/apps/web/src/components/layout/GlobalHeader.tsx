@@ -8,8 +8,8 @@ import {
   useSessionStore,
   useUiStore,
   copyToClipboard,
-} from "@bladeai/agent-kit"
-import { createVibeCodingSession } from "@bladeai/agent-kit/api/vibe-coding"
+} from "@blade-hq/agent-kit"
+import { createVibeCodingSession } from "@blade-hq/agent-kit/api/vibe-coding"
 import { Check, Copy, Lightbulb, Loader2, Rocket, Star } from "lucide-react"
 import { useCallback, useEffect, useState } from "react"
 import { toast } from "sonner"

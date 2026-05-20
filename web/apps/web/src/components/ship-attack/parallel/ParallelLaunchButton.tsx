@@ -4,7 +4,7 @@ import {
   sessionsApi,
   skillsApi,
   useSessionStore,
-} from "@bladeai/agent-kit"
+} from "@blade-hq/agent-kit"
 import { useQuery } from "@tanstack/react-query"
 import { GitBranch, Sparkles } from "lucide-react"
 import { useMemo, useState } from "react"

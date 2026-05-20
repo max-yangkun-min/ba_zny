@@ -1,5 +1,5 @@
 import { useConfigStore } from "@/stores/config-store"
-import { sessionsApi, useAuthStore } from "@bladeai/agent-kit"
+import { sessionsApi, useAuthStore } from "@blade-hq/agent-kit"
 import { useQuery } from "@tanstack/react-query"
 import type { ComponentType } from "react"
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react"

@@ -1,1 +1,1 @@
-export { SessionListItem } from "@bladeai/agent-kit/session"
+export { SessionListItem } from "@blade-hq/agent-kit/session"

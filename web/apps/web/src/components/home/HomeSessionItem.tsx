@@ -1,5 +1,5 @@
 import { cn } from "@/lib/utils"
-import type { SessionInfo } from "@bladeai/agent-kit"
+import type { SessionInfo } from "@blade-hq/agent-kit"
 import { Loader2, MessageCircle, Pencil, Pin, PinOff, Trash2 } from "lucide-react"
 import { useState, type MouseEvent as ReactMouseEvent } from "react"
 import {

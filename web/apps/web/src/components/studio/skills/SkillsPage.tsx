@@ -1,4 +1,4 @@
-import { skillDisplayName, type SessionInfo, sessionsApi, useSessionStore } from "@bladeai/agent-kit"
+import { skillDisplayName, type SessionInfo, sessionsApi, useSessionStore } from "@blade-hq/agent-kit"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   ArrowRight,

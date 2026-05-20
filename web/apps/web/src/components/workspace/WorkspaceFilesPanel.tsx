@@ -1,5 +1,5 @@
-import { apiFetchText, useUiStore } from "@bladeai/agent-kit"
-import { WorkspaceFilesPanel as WorkspaceFilesPanelCore } from "@bladeai/agent-kit/workspace"
+import { apiFetchText, useUiStore } from "@blade-hq/agent-kit"
+import { WorkspaceFilesPanel as WorkspaceFilesPanelCore } from "@blade-hq/agent-kit/workspace"
 import { useEditorStore } from "@/stores/editor-store"
 import { openFileInPreview } from "../preview/open-file"
 import { PhaseProgressPanel } from "./PhaseProgressPanel"

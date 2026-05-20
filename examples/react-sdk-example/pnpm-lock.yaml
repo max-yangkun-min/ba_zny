@@ -4,19 +4,13 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
-overrides:
-  '@bladeai/agent-core': file:./vendor/bladeai-agent-core-0.1.0.tgz
-
 importers:
 
   .:
     dependencies:
-      '@bladeai/agent-core':
-        specifier: file:vendor/bladeai-agent-core-0.1.0.tgz
-        version: file:vendor/bladeai-agent-core-0.1.0.tgz(@floating-ui/dom@1.7.6)(@tanstack/react-query@5.100.11(react@19.2.6))(@tiptap/core@3.23.4(@tiptap/pm@3.23.4))(@types/mdast@4.0.4)(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(micromark-util-types@2.0.2)(micromark@4.0.2)(react-dom@19.2.6(react@19.2.6))(react@19.2.6)(sonner@2.0.7(react-dom@19.2.6(react@19.2.6))(react@19.2.6))(unified@11.0.5)(use-sync-external-store@1.6.0(react@19.2.6))
-      '@bladeai/agent-kit':
-        specifier: file:./vendor/bladeai-agent-kit-0.1.0.tgz
-        version: file:vendor/bladeai-agent-kit-0.1.0.tgz(@floating-ui/dom@1.7.6)(@tanstack/react-query@5.100.11(react@19.2.6))(@tiptap/core@3.23.4(@tiptap/pm@3.23.4))(@types/mdast@4.0.4)(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(micromark-util-types@2.0.2)(micromark@4.0.2)(react-dom@19.2.6(react@19.2.6))(react@19.2.6)(sonner@2.0.7(react-dom@19.2.6(react@19.2.6))(react@19.2.6))(unified@11.0.5)(use-sync-external-store@1.6.0(react@19.2.6))
+      '@blade-hq/agent-kit':
+        specifier: file:./vendor/blade-hq-agent-kit-0.1.0.tgz
+        version: file:vendor/blade-hq-agent-kit-0.1.0.tgz(@floating-ui/dom@1.7.6)(@tanstack/react-query@5.100.11(react@19.2.6))(@tiptap/core@3.23.4(@tiptap/pm@3.23.4))(@types/mdast@4.0.4)(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(micromark-util-types@2.0.2)(micromark@4.0.2)(react-dom@19.2.6(react@19.2.6))(react@19.2.6)(sonner@2.0.7(react-dom@19.2.6(react@19.2.6))(react@19.2.6))(unified@11.0.5)(use-sync-external-store@1.6.0(react@19.2.6))
       '@tanstack/react-query':
         specifier: ^5.95.2
         version: 5.100.11(react@19.2.6)
@@ -158,21 +152,23 @@ packages:
     resolution: {integrity: sha512-LwdZHpScM4Qz8Xw2iKSzS+cfglZzJGvofQICy7W7v4caru4EaAmyUuO6BGrbyQ2mYV11W0U8j5mBhd14dd3B0A==}
     engines: {node: '>=6.9.0'}
 
-  '@bladeai/agent-core@file:vendor/bladeai-agent-core-0.1.0.tgz':
-    resolution: {integrity: sha512-cB6N5x2PLQF09QWCC3miKnCEfnD4ULJSDXoevcZMfQdfrxSuyrbFpxmGd7HPOqElrZctiyghkMIU3T88DTCH8w==, tarball: file:vendor/bladeai-agent-core-0.1.0.tgz}
+  '@blade-hq/agent-kit@file:vendor/blade-hq-agent-kit-0.1.0.tgz':
+    resolution: {integrity: sha512-HMfYISC72V4v9pHV8OdNPxUSIG6v4wsiqf7m7QAGROgx/XRPovnZnlFWWIU6MxJRf4sJkBy9lznozubWQlMbNQ==, tarball: file:vendor/blade-hq-agent-kit-0.1.0.tgz}
     version: 0.1.0
     peerDependencies:
       '@tanstack/react-query': ^5.0.0
       react: ^19.0.0
       react-dom: ^19.0.0
       sonner: ^2.0.7
-
-  '@bladeai/agent-kit@file:vendor/bladeai-agent-kit-0.1.0.tgz':
-    resolution: {integrity: sha512-TBgsnZbPTuv0hp+RrFCNWz435bP+px1/4WorT7CIbkG50UTbzVOdo3OCATu+r3haoHLzR3KHQAPfQ77tN1unXw==, tarball: file:vendor/bladeai-agent-kit-0.1.0.tgz}
-    version: 0.1.0
-    peerDependencies:
-      react: ^19.0.0
-      react-dom: ^19.0.0
+    peerDependenciesMeta:
+      '@tanstack/react-query':
+        optional: true
+      react:
+        optional: true
+      react-dom:
+        optional: true
+      sonner:
+        optional: true
 
   '@braintree/sanitize-url@7.1.2':
     resolution: {integrity: sha512-jigsZK+sMF/cuiB7sERuo9V7N9jx+dhmHHnQyDSVdpZwVutaBu7WvNYqMDLSgFgfB30n452TP3vjDAvFC973mA==}
@@ -3061,7 +3057,7 @@ snapshots:
       '@babel/helper-string-parser': 7.27.1
       '@babel/helper-validator-identifier': 7.28.5
 
-  '@bladeai/agent-core@file:vendor/bladeai-agent-core-0.1.0.tgz(@floating-ui/dom@1.7.6)(@tanstack/react-query@5.100.11(react@19.2.6))(@tiptap/core@3.23.4(@tiptap/pm@3.23.4))(@types/mdast@4.0.4)(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(micromark-util-types@2.0.2)(micromark@4.0.2)(react-dom@19.2.6(react@19.2.6))(react@19.2.6)(sonner@2.0.7(react-dom@19.2.6(react@19.2.6))(react@19.2.6))(unified@11.0.5)(use-sync-external-store@1.6.0(react@19.2.6))':
+  '@blade-hq/agent-kit@file:vendor/blade-hq-agent-kit-0.1.0.tgz(@floating-ui/dom@1.7.6)(@tanstack/react-query@5.100.11(react@19.2.6))(@tiptap/core@3.23.4(@tiptap/pm@3.23.4))(@types/mdast@4.0.4)(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(micromark-util-types@2.0.2)(micromark@4.0.2)(react-dom@19.2.6(react@19.2.6))(react@19.2.6)(sonner@2.0.7(react-dom@19.2.6(react@19.2.6))(react@19.2.6))(unified@11.0.5)(use-sync-external-store@1.6.0(react@19.2.6))':
     dependencies:
       '@radix-ui/react-tooltip': 1.2.8(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.6(react@19.2.6))(react@19.2.6)
       '@radix-ui/react-use-controllable-state': 1.2.2(@types/react@19.2.14)(react@19.2.6)
@@ -3070,7 +3066,6 @@ snapshots:
       '@streamdown/cjk': 1.0.3(@types/mdast@4.0.4)(micromark-util-types@2.0.2)(micromark@4.0.2)(react@19.2.6)(unified@11.0.5)
       '@streamdown/math': 1.0.2(react@19.2.6)
       '@streamdown/mermaid': 1.0.2(react@19.2.6)
-      '@tanstack/react-query': 5.100.11(react@19.2.6)
       '@tiptap/extension-mention': 3.23.4(@tiptap/core@3.23.4(@tiptap/pm@3.23.4))(@tiptap/pm@3.23.4)(@tiptap/suggestion@3.23.4(@tiptap/core@3.23.4(@tiptap/pm@3.23.4))(@tiptap/pm@3.23.4))
       '@tiptap/pm': 3.23.4
       '@tiptap/react': 3.23.4(@floating-ui/dom@1.7.6)(@tiptap/core@3.23.4(@tiptap/pm@3.23.4))(@tiptap/pm@3.23.4)(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.6(react@19.2.6))(react@19.2.6)
@@ -3082,39 +3077,19 @@ snapshots:
       lucide-react: 0.468.0(react@19.2.6)
       motion: 12.39.0(react-dom@19.2.6(react@19.2.6))(react@19.2.6)
       radix-ui: 1.4.3(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.6(react@19.2.6))(react@19.2.6)
-      react: 19.2.6
-      react-dom: 19.2.6(react@19.2.6)
       shiki: 4.1.0
       socket.io-client: 4.8.3
-      sonner: 2.0.7(react-dom@19.2.6(react@19.2.6))(react@19.2.6)
       streamdown: 2.5.0(react-dom@19.2.6(react@19.2.6))(react@19.2.6)
       tailwind-merge: 2.6.1
       zustand: 5.0.13(@types/react@19.2.14)(react@19.2.6)(use-sync-external-store@1.6.0(react@19.2.6))
-    transitivePeerDependencies:
-      - '@emotion/is-prop-valid'
-      - '@floating-ui/dom'
-      - '@tiptap/core'
-      - '@types/mdast'
-      - '@types/react'
-      - '@types/react-dom'
-      - bufferutil
-      - immer
-      - micromark
-      - micromark-util-types
-      - supports-color
-      - unified
-      - use-sync-external-store
-      - utf-8-validate
-
-  '@bladeai/agent-kit@file:vendor/bladeai-agent-kit-0.1.0.tgz(@floating-ui/dom@1.7.6)(@tanstack/react-query@5.100.11(react@19.2.6))(@tiptap/core@3.23.4(@tiptap/pm@3.23.4))(@types/mdast@4.0.4)(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(micromark-util-types@2.0.2)(micromark@4.0.2)(react-dom@19.2.6(react@19.2.6))(react@19.2.6)(sonner@2.0.7(react-dom@19.2.6(react@19.2.6))(react@19.2.6))(unified@11.0.5)(use-sync-external-store@1.6.0(react@19.2.6))':
-    dependencies:
-      '@bladeai/agent-core': file:vendor/bladeai-agent-core-0.1.0.tgz(@floating-ui/dom@1.7.6)(@tanstack/react-query@5.100.11(react@19.2.6))(@tiptap/core@3.23.4(@tiptap/pm@3.23.4))(@types/mdast@4.0.4)(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(micromark-util-types@2.0.2)(micromark@4.0.2)(react-dom@19.2.6(react@19.2.6))(react@19.2.6)(sonner@2.0.7(react-dom@19.2.6(react@19.2.6))(react@19.2.6))(unified@11.0.5)(use-sync-external-store@1.6.0(react@19.2.6))
+    optionalDependencies:
+      '@tanstack/react-query': 5.100.11(react@19.2.6)
       react: 19.2.6
       react-dom: 19.2.6(react@19.2.6)
+      sonner: 2.0.7(react-dom@19.2.6(react@19.2.6))(react@19.2.6)
     transitivePeerDependencies:
       - '@emotion/is-prop-valid'
       - '@floating-ui/dom'
-      - '@tanstack/react-query'
       - '@tiptap/core'
       - '@types/mdast'
       - '@types/react'
@@ -3123,7 +3098,6 @@ snapshots:
       - immer
       - micromark
       - micromark-util-types
-      - sonner
       - supports-color
       - unified
       - use-sync-external-store

@@ -12,7 +12,7 @@
   "dependencies": {
     "@jvmr/pptx-to-html": "^1.0.1",
     "@agent/collab-editor": "workspace:*",
-    "@bladeai/agent-kit": "workspace:*",
+    "@blade-hq/agent-kit": "workspace:*",
     "@radix-ui/react-alert-dialog": "^1.1.14",
     "@radix-ui/react-collapsible": "^1.1.0",
     "@radix-ui/react-slot": "^1.1.0",

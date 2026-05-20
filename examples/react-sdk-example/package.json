@@ -3,25 +3,20 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "packageManager": "pnpm@10.33.0",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@bladeai/agent-core": "file:./vendor/bladeai-agent-core-0.1.0.tgz",
-    "@bladeai/agent-kit": "file:./vendor/bladeai-agent-kit-0.1.0.tgz",
+    "@blade-hq/agent-kit": "file:./vendor/blade-hq-agent-kit-0.1.0.tgz",
     "@tanstack/react-query": "^5.95.2",
     "lucide-react": "^0.468.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "sonner": "^2.0.7",
     "use-stick-to-bottom": "^1.1.3"
-  },
-  "pnpm": {
-    "overrides": {
-      "@bladeai/agent-core": "file:./vendor/bladeai-agent-core-0.1.0.tgz"
-    }
   },
   "devDependencies": {
     "@tailwindcss/typography": "^0.5.19",
@@ -33,5 +28,10 @@
     "@types/js-yaml": "^4.0.9",
     "typescript": "^5.7.0",
     "vite": "^6.0.0"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
   }
 }

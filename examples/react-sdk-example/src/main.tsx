@@ -1,5 +1,4 @@
-import "@bladeai/agent-kit/cards/register"
-import { AgentKitProvider } from "@bladeai/agent-kit/react"
+import { AgentKitProvider } from "@blade-hq/agent-kit/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { StrictMode, useCallback } from "react"
 import { createRoot } from "react-dom/client"

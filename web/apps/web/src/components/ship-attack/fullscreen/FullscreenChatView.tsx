@@ -1,5 +1,5 @@
-import { deriveDeprecateEntryIds, type MessageContent, useChat, useSessionStore } from "@bladeai/agent-kit"
-import { ChatInput, type FileComposerAttachment } from "@bladeai/agent-kit/chat"
+import { deriveDeprecateEntryIds, type MessageContent, useChat, useSessionStore } from "@blade-hq/agent-kit"
+import { ChatInput, type FileComposerAttachment } from "@blade-hq/agent-kit/chat"
 import { ArrowLeft, MessageSquare } from "lucide-react"
 import { useCallback } from "react"
 import { useChatDraftStore } from "../chat-draft-store"

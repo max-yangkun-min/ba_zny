@@ -1,9 +1,9 @@
-import { useSessionStore } from "@bladeai/agent-kit"
+import { useSession } from "@blade-hq/agent-kit/react"
 import { useEffect } from "react"
 import { AppShell } from "./layout/AppShell"
 
 export function App() {
-  const fetchSessions = useSessionStore((s) => s.fetchSessions)
+  const { fetchSessions } = useSession()
 
   useEffect(() => {
     void fetchSessions()

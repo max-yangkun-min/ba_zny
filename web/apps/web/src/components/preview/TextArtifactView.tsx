@@ -6,7 +6,7 @@ import {
   useSessionStore,
   useUiBridgeStore,
   useUiStore,
-} from "@bladeai/agent-kit"
+} from "@blade-hq/agent-kit"
 import { Save } from "lucide-react"
 import { useEffect, useEffectEvent, useRef } from "react"
 import { toast } from "sonner"

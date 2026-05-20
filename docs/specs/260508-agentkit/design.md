@@ -7,9 +7,11 @@
 ```mermaid
 flowchart TB
   subgraph npm [npm]
-    kit["@bladeai/agent-kit"]
-    core["@bladeai/agent-core"]
-    kit --> core
+    kit["@blade-hq/agent-kit"]
+    client["@blade-hq/agent-kit/client"]
+    react["@blade-hq/agent-kit/react"]
+    kit --> client
+    kit --> react
   end
   subgraph app [blade-agent Web]
     web["apps/web"]
@@ -19,38 +21,33 @@ flowchart TB
     pak["blade-agent-kit REST"]
   end
   srv["FastAPI + Socket.IO server"]
-  core --> srv
+  client --> srv
+  react --> srv
   pak --> srv
 ```
 
-- **Dogfood**：`apps/web` 只依赖 `@bladeai/agent-kit`；实现包为 `@bladeai/agent-core`（`web/packages/core`），由 kit 子路径再导出。
+- **对外包**：NPM 只发布 `@blade-hq/agent-kit` 一个包；公开子路径只保留 `client` 与 `react`。
+- **Dogfood**：`apps/web` 当前依赖 workspace `@blade-hq/agent-kit`，但仍使用内部历史导出；对外示例只使用公开子路径。
 - **Python**：`agent-kit-python/` workspace 包，仅 HTTP，无 Socket.IO v1。
 
 ## 2. npm 包结构
 
 | 子路径 | 用途 |
 |--------|------|
-| `@bladeai/agent-kit` | 与 `@bladeai/agent-core` 主入口等价（全量导出） |
-| `@bladeai/agent-kit/client` | `configureClient`、`apiFetch`、`getAuthedUrl`、`ClientAuthConfig` 等 |
-| `@bladeai/agent-kit/react` | `AgentKitProvider` 与常用 hooks（可扩展） |
-| `@bladeai/agent-kit/ui` | `@bladeai/agent-core/chat` 再导出 |
-| `@bladeai/agent-kit/chat` / `plan` / `api/licenses` / `api/vibe-coding` | 与历史导入路径对齐 |
-| `@bladeai/agent-kit/cards/register` | 卡片注册副作用 |
-| `@bladeai/agent-kit/devtools/bridge-devtools` | 开发调试 |
-| `@bladeai/agent-kit/session` | 会话列表、历史回溯（`SessionDetail` 等） |
-| `@bladeai/agent-kit/workspace` | 工作区文件树（`WorkspaceFilesPanel`、`FileTree`） |
+| `@blade-hq/agent-kit/client` | `configureClient`、`apiFetch`、`getAuthedUrl`、`ClientAuthConfig` 等 |
+| `@blade-hq/agent-kit/react` | `AgentKitProvider`、`useSession`、`useChat`、`useSkills`、`useBackgroundTasks` |
 
 实现目录：`web/packages/agent-kit/`。集成示例见仓库 [`examples/`](../../../examples/README.md)。
 
 ## 3. v1 能力边界（IN / OUT）
 
-**纳入（IN）**：会话 CRUD、历史（REST）、前端 Socket.IO 实时、技能/会话技能、附件上传、Plan UI（子路径，与 BA 同源）。
+**纳入（IN）**：轻量 REST client、前端 Socket.IO 实时、React Provider 与基础 hooks。
 
-**排除（OUT）**：同页多实例运行时隔离、Python **官方** Socket 客户端、Vue/原生 WC v1、独立 Artifact HTTP API v1、CLI/Webhook。
+**排除（OUT）**：预制 React UI 组件、同页多实例运行时隔离、Python **官方** Socket 客户端、Vue/原生 WC v1、独立 Artifact HTTP API v1、CLI/Webhook。
 
-**v1 对外声明**：前端 SDK **仅支持 React + TypeScript**（`@bladeai/agent-kit`）；iframe 嵌入为并列路径，见 §10 与 [`examples/embed/INTEGRATION_GUIDE.md`](../../../examples/embed/INTEGRATION_GUIDE.md)。
+**v1 对外声明**：`client` 可用于 Vue / Node.js / 非 React 调用方；`react` 面向 React + TypeScript。iframe 嵌入为并列路径，见 §10 与 [`examples/embed/INTEGRATION_GUIDE.md`](../../../examples/embed/INTEGRATION_GUIDE.md)。
 
-**场景映射**：嵌入（组件/iframe）→ 设计 §10；定制前端 → client/react/ui；后端编排 → §9。
+**场景映射**：轻量 API 调用 → client；React 状态/流式对话 → react；iframe 嵌入 → 设计 §10；后端编排 → §9。
 
 ## 4. 鉴权现状（REST / Socket）
 

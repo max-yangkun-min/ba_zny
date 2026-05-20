@@ -1,5 +1,5 @@
-import { apiFetch, getBaseUrl } from "@bladeai/agent-kit"
-import { useAuthStore } from "@bladeai/agent-kit"
+import { apiFetch, getBaseUrl } from "@blade-hq/agent-kit"
+import { useAuthStore } from "@blade-hq/agent-kit"
 import { useQuery } from "@tanstack/react-query"
 import {
   AlertTriangle,

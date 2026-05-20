@@ -1,5 +1,5 @@
-import { type ChatMessage, getSocket, useChatStore, useSessionStore, useSkills } from "@bladeai/agent-kit"
-import { PlanVisualization, extractLatestPlanMessages } from "@bladeai/agent-kit/plan"
+import { type ChatMessage, getSocket, useChatStore, useSessionStore, useSkills } from "@blade-hq/agent-kit"
+import { PlanVisualization, extractLatestPlanMessages } from "@blade-hq/agent-kit/plan"
 import { BrainCircuit, Layers, MessageSquare } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef } from "react"
 import { StageStepBar } from "../stage-bar/StageStepBar"

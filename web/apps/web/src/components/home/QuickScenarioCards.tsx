@@ -6,7 +6,7 @@ import {
   type PreviewUrlItem,
   type QuickScenario,
   type UpdateQuickScenarioPayload,
-} from "@bladeai/agent-kit"
+} from "@blade-hq/agent-kit"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   BarChart3,

@@ -1,4 +1,4 @@
-import type { PrimarySkillSnapshot, Task } from "@bladeai/agent-kit"
+import type { PrimarySkillSnapshot, Task } from "@blade-hq/agent-kit"
 import { useMemo } from "react"
 import { deriveRuntimeSteps } from "../runtime-steps"
 import type { StepInfo } from "../types"

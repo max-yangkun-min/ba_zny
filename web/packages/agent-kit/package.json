@@ -1,5 +1,5 @@
 {
-  "name": "@bladeai/agent-kit",
+  "name": "@blade-hq/agent-kit",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -20,6 +20,7 @@
     "./workspace": "./src/workspace.ts"
   },
   "scripts": {
+    "build": "tsc -p tsconfig.json",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

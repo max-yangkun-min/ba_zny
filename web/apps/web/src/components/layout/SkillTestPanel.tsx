@@ -1,4 +1,4 @@
-import { apiFetch, useSessionStore } from "@bladeai/agent-kit"
+import { apiFetch, useSessionStore } from "@blade-hq/agent-kit"
 import { useEffect, useState } from "react"
 
 export function SkillTestPanel() {

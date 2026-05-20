@@ -1,4 +1,4 @@
-import { sessionsApi } from "@bladeai/agent-kit"
+import { sessionsApi } from "@blade-hq/agent-kit"
 
 type HistoryNode = sessionsApi.HistoryNode
 type ContentPart = sessionsApi.ContentPart

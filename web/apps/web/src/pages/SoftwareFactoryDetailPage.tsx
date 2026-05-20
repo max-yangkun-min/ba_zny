@@ -7,7 +7,7 @@ import {
   useSessionStore,
   useUiStore,
   softwareFactoryApi,
-} from "@bladeai/agent-kit"
+} from "@blade-hq/agent-kit"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ChevronsDownUp, ChevronsUpDown } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"

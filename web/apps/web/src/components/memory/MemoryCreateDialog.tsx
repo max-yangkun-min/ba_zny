@@ -1,4 +1,4 @@
-import { memoriesApi } from "@bladeai/agent-kit"
+import { memoriesApi } from "@blade-hq/agent-kit"
 import { useMutation } from "@tanstack/react-query"
 import { Loader2, X } from "lucide-react"
 import { useState } from "react"

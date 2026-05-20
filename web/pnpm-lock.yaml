@@ -42,7 +42,7 @@ importers:
       '@agent/collab-editor':
         specifier: workspace:*
         version: link:../../packages/collab-editor
-      '@bladeai/agent-kit':
+      '@blade-hq/agent-kit':
         specifier: workspace:*
         version: link:../../packages/agent-kit
       '@jvmr/pptx-to-html':

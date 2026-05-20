@@ -8,6 +8,7 @@ on:
 permissions:
   contents: read
   actions: write
+  id-token: write
 
 concurrency:
   group: app-image-release-${{ github.ref }}
@@ -33,9 +34,16 @@ jobs:
         shell: bash
         run: |
           aliyun_image="${ALIYUN_REGISTRY}/${ALIYUN_NAMESPACE}/${IMAGE_NAME}"
+          release_tag="${GITHUB_EVENT_RELEASE_TAG_NAME:-${GITHUB_REF_NAME}}"
+
+          if ! [[ "${release_tag}" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
+            echo "::error::Release tag must use v<major>.<minor>.<patch>, got '${release_tag}'."
+            exit 1
+          fi
+
           {
             echo "aliyun_image=${aliyun_image}"
-            echo "release_tag=${GITHUB_EVENT_RELEASE_TAG_NAME:-${GITHUB_REF_NAME}}"
+            echo "release_tag=${release_tag}"
           } >> "${GITHUB_OUTPUT}"
 
   build-and-push:
@@ -124,10 +132,108 @@ jobs:
             mv "${next_dir}" "${cache_dir}"
           fi
 
+  publish-packages:
+    needs:
+      - prepare
+      - build-and-push
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Derive package version from release tag
+        id: version
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+        run: |
+          package_version="${RELEASE_TAG#v}"
+          if [ -z "${package_version}" ] || [ "${package_version}" = "${RELEASE_TAG}" ]; then
+            echo "::error::Release tag must use v<version>, got '${RELEASE_TAG}'."
+            exit 1
+          fi
+
+          if ! [[ "${package_version}" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
+            echo "::error::Release tag '${RELEASE_TAG}' does not contain a valid package version."
+            exit 1
+          fi
+
+          echo "package_version=${package_version}" >> "${GITHUB_OUTPUT}"
+
+      - name: Configure Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+
+      - name: Build NPM package
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter @bladeai/agent-core build
+          pnpm --filter @blade-hq/agent-kit build
+
+      - name: Prepare publish artifacts
+        shell: bash
+        env:
+          PACKAGE_VERSION: ${{ steps.version.outputs.package_version }}
+        run: |
+          node scripts/prepare-agent-kit-publish.mjs
+
+          node <<'NODE'
+          const fs = require("node:fs")
+
+          const version = process.env.PACKAGE_VERSION
+          const pyprojectPath = "agent-kit-python/pyproject.toml"
+          const pyproject = fs.readFileSync(pyprojectPath, "utf8")
+          const updatedPyproject = pyproject.replace(
+            /^version = ".*"$/m,
+            `version = "${version}"`,
+          )
+          if (updatedPyproject === pyproject) {
+            throw new Error("Could not update agent-kit-python version")
+          }
+          fs.writeFileSync(pyprojectPath, updatedPyproject)
+          NODE
+
+      - name: Publish NPM package
+        working-directory: web/packages/agent-kit/publish
+        env:
+          PACKAGE_VERSION: ${{ steps.version.outputs.package_version }}
+        run: |
+          if npm view "@blade-hq/agent-kit@${PACKAGE_VERSION}" version >/dev/null 2>&1; then
+            echo "@blade-hq/agent-kit@${PACKAGE_VERSION} already exists; skipping npm publish."
+            exit 0
+          fi
+
+          npm publish --access public --provenance
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Build Python package
+        run: uv build --project agent-kit-python
+
+      - name: Publish Python package
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist
+          skip-existing: true
+
   prepare-notify:
     needs:
       - prepare
       - build-and-push
+      - publish-packages
     if: always()
     runs-on: ubuntu-latest
     outputs:
@@ -146,6 +252,7 @@ jobs:
         shell: bash
         env:
           BUILD_STATUS: ${{ needs.build-and-push.result }}
+          PACKAGE_STATUS: ${{ needs.publish-packages.result }}
           ALIYUN_IMAGE: ${{ needs.prepare.outputs.aliyun_image }}
           RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -154,12 +261,12 @@ jobs:
           trigger_time="$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S')"
           commit_sha="${GITHUB_SHA:0:7}"
 
-          if [ "${BUILD_STATUS}" = "success" ]; then
+          if [ "${BUILD_STATUS}" = "success" ] && [ "${PACKAGE_STATUS}" = "success" ]; then
             event_key="release_succeeded"
             status_text="发布成功"
             color="green"
-            summary="release 镜像已完成构建并直接推送到阿里云。"
-          elif [ "${BUILD_STATUS}" = "cancelled" ]; then
+            summary="release 镜像已完成构建并推送到阿里云，NPM 和 Python 包已发布。"
+          elif [ "${BUILD_STATUS}" = "cancelled" ] || [ "${PACKAGE_STATUS}" = "cancelled" ]; then
             event_key="workflow_cancelled"
             status_text="发布取消"
             color="yellow"
@@ -168,7 +275,7 @@ jobs:
             event_key="release_failed"
             status_text="发布失败"
             color="red"
-            summary="release 镜像构建或阿里云推送失败。"
+            summary="release 镜像构建、阿里云推送或包发布失败。"
           fi
 
           details="$(cat <<EOF
@@ -179,6 +286,10 @@ jobs:
 
           阿里云镜像：
           - ${ALIYUN_IMAGE}:${RELEASE_TAG}
+
+          发布包：
+          - NPM: @blade-hq/agent-kit@${RELEASE_TAG#v}
+          - PyPI: blade-agent-kit==${RELEASE_TAG#v}
 
           变更摘要：
           ${raw_changelog}

@@ -1,4 +1,4 @@
-import { sessionsApi, useSessionStore, useUiStore } from "@bladeai/agent-kit"
+import { sessionsApi, useSessionStore, useUiStore } from "@blade-hq/agent-kit"
 import {
   ChevronRight,
   File,

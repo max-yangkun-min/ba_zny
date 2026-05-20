@@ -15,13 +15,13 @@
 - [x] 3. 新增 `AgentKitProvider` 并自 `web/packages/core` 主入口导出
   - **文件**：`web/packages/core/src/react/AgentKitProvider.tsx`、`web/packages/core/src/index.ts`
   - _需求：需求 2_
-- [x] 4. 新增 npm 包 `@bladeai/agent-kit`（子路径 `client` / `react` / `ui` 等）
+- [x] 4. 新增 npm 包 `@blade-hq/agent-kit`（公开子路径 `client` / `react`）
   - **目录**：`web/packages/agent-kit/`
   - _需求：需求 1_
 
 ## Wave C — Dogfood 与锁文件
 
-- [x] 5. `apps/web` 全部改为依赖 `@bladeai/agent-kit`，不再直接引用 `@bladeai/agent-core`
+- [x] 5. `apps/web` 全部改为依赖 `@blade-hq/agent-kit`，不再直接引用 `@bladeai/agent-core`
   - _需求：需求 1（D-04）_
 - [x] 6. 更新 `web/pnpm-lock.yaml`（与本 workspace 一致）
   - _需求：需求 1_
@@ -39,7 +39,7 @@
   - **脚本**：`scripts/examples-pack.mjs`；`pnpm --dir web run examples:pack` / `examples:dev`
   - **文档**：[`examples/README.md`](../../../examples/README.md)（打包 + 前后端对接，不讲 SDK 内部实现）
   - _需求：集成示例_
-- [x] 16. SDK 导出 `@bladeai/agent-kit/session`、`/workspace`（自 `apps/web` 迁入 core）
+- [x] 16. SDK 发布形态收敛为单包 `@blade-hq/agent-kit`，公开 `client` / `react`
   - _需求：需求 1_
 - [x] 17. spec 与实现对齐复查（design §9 wheel 路径、`list_dir` 编码说明、React-only 声明）
   - _需求：需求 3、5_

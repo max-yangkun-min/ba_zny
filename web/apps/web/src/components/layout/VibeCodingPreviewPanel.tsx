@@ -2,7 +2,7 @@ import {
   getVibeCodingSessionStatus,
   getVibeCodingSessionDebugStatus,
   probeVibeCodingService,
-} from "@bladeai/agent-kit/api/vibe-coding"
+} from "@blade-hq/agent-kit/api/vibe-coding"
 import { useQuery } from "@tanstack/react-query"
 import {
   ExternalLink,

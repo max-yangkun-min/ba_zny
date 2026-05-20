@@ -3,8 +3,8 @@ import {
   sessionsApi,
   solutionsApi,
   useSessionStore,
-} from "@bladeai/agent-kit"
-import type { SessionInfo, Solution } from "@bladeai/agent-kit"
+} from "@blade-hq/agent-kit"
+import type { SessionInfo, Solution } from "@blade-hq/agent-kit"
 import { useQuery } from "@tanstack/react-query"
 import {
   ChevronRight,

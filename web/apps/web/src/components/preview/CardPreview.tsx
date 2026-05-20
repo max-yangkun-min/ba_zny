@@ -1,4 +1,4 @@
-import { CardJSON, cardRegistry, type Card } from "@bladeai/agent-kit"
+import { CardJSON, cardRegistry, type Card } from "@blade-hq/agent-kit"
 
 interface Props {
   content: string

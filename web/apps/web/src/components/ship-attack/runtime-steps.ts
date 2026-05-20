@@ -1,4 +1,4 @@
-import type { Task } from "@bladeai/agent-kit"
+import type { Task } from "@blade-hq/agent-kit"
 import { computeGroups } from "../task/task-hierarchy"
 import type { StepFilesMap } from "./hooks/use-output-files"
 import type { StepInfo } from "./types"

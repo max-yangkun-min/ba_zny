@@ -1,5 +1,5 @@
-import type { SessionInfo } from "@bladeai/agent-kit"
-import { SessionList as SessionListCore } from "@bladeai/agent-kit/session"
+import type { SessionInfo } from "@blade-hq/agent-kit"
+import { SessionList as SessionListCore } from "@blade-hq/agent-kit/session"
 import { useLocation } from "wouter"
 
 export function SessionList({ sessions }: { sessions: SessionInfo[] }) {

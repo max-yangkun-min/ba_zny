@@ -46,7 +46,7 @@ uv run python -m blade_agent.tui --prompt "your prompt here"
 对外集成示例（npm tgz + Python 脚本 + iframe embed）见 [`examples/README.md`](examples/README.md)。
 
 ```bash
-pnpm --dir web run examples:pack   # 打包 @bladeai/agent-kit 到 examples/react-sdk-example/vendor/
+pnpm --dir web run examples:pack   # 打包 @blade-hq/agent-kit 到 examples/react-sdk-example/vendor/
 pnpm --dir web run examples:dev    # 启动 React SDK 集成示例 (port 5930)
 ```
 

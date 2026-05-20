@@ -2,7 +2,7 @@
 
 ## 简介
 
-外部团队基于 blade-agent 做集成时，目前成本高：需阅读 server 源码、手接 Socket.IO，或复制私有 `web/packages/core`。本需求将「被集成」提升为一等能力：发布 **npm `@bladeai/agent-kit`**（与内部实现同源 dogfood）、可选 **PyPI `blade-agent-kit`（REST-only v1）**，并用 **requirements / design / tasks** 与仓库其他 spec 保持一致。
+外部团队基于 blade-agent 做集成时，目前成本高：需阅读 server 源码、手接 Socket.IO，或复制私有 `web/packages/core`。本需求将「被集成」提升为一等能力：发布 **npm `@blade-hq/agent-kit`**（与内部实现同源 dogfood）、可选 **PyPI `blade-agent-kit`（REST-only v1）**，并用 **requirements / design / tasks** 与仓库其他 spec 保持一致。
 
 架构与契约细节见 [design.md](./design.md)；实施勾选见 [tasks.md](./tasks.md)。
 
@@ -13,19 +13,19 @@
 | **D-01** | v1 不承诺同页多会话实例 | 与当前 BA 一致：单时刻单聚焦会话 |
 | **D-02** | Python v1 仅 REST | 不包含 Socket.IO 客户端；场景 2 流式后置 |
 | **D-03** | 服务凭证优先用 Casdoor Keys | 不在 BA 平行再造 AK 控制台；验证见 design §5 |
-| **D-04** | 对内对外同一包路径 dogfood | `apps/web` 仅依赖 `@bladeai/agent-kit`，不直接依赖 `@bladeai/agent-core` |
+| **D-04** | 对内对外同一包路径 dogfood | `apps/web` 依赖 workspace `@blade-hq/agent-kit`；第三方示例只使用公开 `client` / `react` 子路径 |
 
 ## 需求
 
 ### 需求 1 — npm 包与分层导出
 
-**用户故事：** 作为前端集成方，我想要按子路径按需引入「无 UI 客户端 / React / 组件」，以便控制依赖体积并与自有技术栈组合。
+**用户故事：** 作为前端集成方，我想要按子路径按需引入「无 UI 客户端 / React hooks」，以便控制依赖体积并与自有技术栈组合。
 
 #### 验收标准
 
-1. 当集成方安装 `@bladeai/agent-kit` 时，系统应提供子路径导出 **`/`**、**`/client`**、**`/react`**、**`/ui`**（及与现状对齐的 `chat`、`plan`、`session`、`workspace`、`api/*` 等），与 [design.md](./design.md) §2 一致。
-2. 当 blade-agent 主站构建 `apps/web` 时，系统应 **仅** 通过 `@bladeai/agent-kit` 引用上述能力（D-04）。
-3. v1 **对外仅声明支持 React + TypeScript**；完整对接示例见 [`examples/react-sdk-example/`](../../../examples/react-sdk-example/) 与 [`examples/README.md`](../../../examples/README.md)。
+1. 当集成方安装 `@blade-hq/agent-kit` 时，系统应提供子路径导出 **`/client`** 与 **`/react`**，与 [design.md](./design.md) §2 一致。
+2. 当 blade-agent 主站构建 `apps/web` 时，系统应 **仅** 通过 `@blade-hq/agent-kit` 引用上述能力（D-04）。
+3. v1 `client` 应支持非 React 调用方；`react` 面向 React + TypeScript。完整对接示例见 [`examples/react-sdk-example/`](../../../examples/react-sdk-example/) 与 [`examples/README.md`](../../../examples/README.md)。
 
 ### 需求 2 — 凭证注入与主站兼容
 

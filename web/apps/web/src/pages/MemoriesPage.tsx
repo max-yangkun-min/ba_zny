@@ -1,4 +1,4 @@
-import { memoriesApi, type Memory } from "@bladeai/agent-kit"
+import { memoriesApi, type Memory } from "@blade-hq/agent-kit"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   ArrowLeft,

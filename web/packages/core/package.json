@@ -17,6 +17,7 @@
     "./components/workspace": "./src/components/workspace/index.ts"
   },
   "scripts": {
+    "build": "tsc -p tsconfig.json",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

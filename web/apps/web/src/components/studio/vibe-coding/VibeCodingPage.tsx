@@ -8,7 +8,7 @@ import {
   getVibeCodingDeployStatus,
   importVibeCodingSession,
   listVibeCodingSessionInfos,
-} from "@bladeai/agent-kit/api/vibe-coding"
+} from "@blade-hq/agent-kit/api/vibe-coding"
 import { useMutation, useQuery, useQueryClient, useQueries } from "@tanstack/react-query"
 import { Code2, Download, ExternalLink, Loader2, Plus, Trash2, Triangle, Upload } from "lucide-react"
 import { toast } from "sonner"

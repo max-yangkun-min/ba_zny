@@ -1,4 +1,4 @@
-import type { SessionInfo } from "@bladeai/agent-kit"
+import type { SessionInfo } from "@blade-hq/agent-kit"
 import {
   SESSION_GROUP_LABELS,
   SESSION_GROUPS,

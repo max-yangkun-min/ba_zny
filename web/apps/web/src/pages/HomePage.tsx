@@ -6,8 +6,8 @@ import {
   uploadFiles,
   useAuthStore,
   useSessionStore,
-} from "@bladeai/agent-kit"
-import { createVibeCodingSession } from "@bladeai/agent-kit/api/vibe-coding"
+} from "@blade-hq/agent-kit"
+import { createVibeCodingSession } from "@blade-hq/agent-kit/api/vibe-coding"
 import { useEffect } from "react"
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels"
 import { useLocation } from "wouter"

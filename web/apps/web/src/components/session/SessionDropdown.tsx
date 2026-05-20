@@ -5,7 +5,7 @@ import {
   useChatStore,
   useSession,
   useSessionStore,
-} from "@bladeai/agent-kit"
+} from "@blade-hq/agent-kit"
 import { useQueryClient } from "@tanstack/react-query"
 import * as Tooltip from "@radix-ui/react-tooltip"
 import {

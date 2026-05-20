@@ -1,5 +1,5 @@
-import { deriveDeprecateEntryIds, type MessageContent, type RuntimeEvent, sessionsApi, useChat, useRuntimeStore, useSessionStore } from "@bladeai/agent-kit"
-import { ChatInput, type FileComposerAttachment } from "@bladeai/agent-kit/chat"
+import { deriveDeprecateEntryIds, type MessageContent, type RuntimeEvent, sessionsApi, useChat, useRuntimeStore, useSessionStore } from "@blade-hq/agent-kit"
+import { ChatInput, type FileComposerAttachment } from "@blade-hq/agent-kit/chat"
 import { ChevronDown, ChevronUp, Clock, Maximize2, MessageSquare, Plus } from "lucide-react"
 import { useCallback, useState } from "react"
 import { SteppedMessageView } from "../center/SteppedMessageView"
