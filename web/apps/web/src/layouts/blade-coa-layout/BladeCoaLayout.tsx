@@ -1,24 +1,19 @@
 import {
   ChatView,
-  sessionsApi,
   solutionsApi,
   useSessionStore,
 } from "@blade-hq/agent-kit"
-import type { BizRole, SessionInfo, Solution } from "@blade-hq/agent-kit"
+import type { Solution } from "@blade-hq/agent-kit"
 import { useQuery } from "@tanstack/react-query"
 import {
   ChevronRight,
   FolderTree,
-  MessageSquare,
-  MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightOpen,
-  Plus,
   RefreshCw,
 } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
-import { useLocation } from "wouter"
 import {
   type ImperativePanelHandle,
   Panel,
@@ -26,7 +21,7 @@ import {
   PanelResizeHandle,
 } from "react-resizable-panels"
 import { cn } from "@/lib/utils"
-import { BizRoleSelectDialog } from "@/components/session/BizRoleSelectDialog"
+import { SessionDropdown } from "@/components/session/SessionDropdown"
 import {
   type IntegrationConfig,
   type NavGroup,
@@ -48,14 +43,10 @@ type NavState =
 
 export function BladeCoaLayout({ sessionId, solution }: BladeCoaLayoutProps) {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
-  const sessions = useSessionStore((state) => state.sessions)
   const fetchSessions = useSessionStore((state) => state.fetchSessions)
-  const registerCreatedSession = useSessionStore((state) => state.registerCreatedSession)
   const setActiveSession = useSessionStore((state) => state.setActiveSession)
   const [navCollapsed, setNavCollapsed] = useState(false)
-  const [roleChoices, setRoleChoices] = useState<BizRole[] | null>(null)
   const navPanelRef = useRef<ImperativePanelHandle>(null)
-  const [, navigate] = useLocation()
 
   useEffect(() => {
     if (activeSessionId !== sessionId) {
@@ -107,48 +98,6 @@ export function BladeCoaLayout({ sessionId, solution }: BladeCoaLayoutProps) {
   )
   const iframeUrl = activeItem?.url ?? defaultItem?.url ?? "about:blank"
   const iframeTitle = activeItem?.label ?? defaultItem?.label ?? solution.name
-  const solutionSessions = useMemo(
-    () => sessions.filter((session) => session.solution_id === solution.id),
-    [sessions, solution.id],
-  )
-
-  const openSession = (targetSessionId: string) => {
-    if (targetSessionId === sessionId) return
-    setActiveSession(targetSessionId)
-    navigate(`/sol/${solution.id}/sess/${targetSessionId}`)
-  }
-
-  const createSolutionSession = async (bizRoleId?: string | null) => {
-    const resolvedBizRoleId = bizRoleId ?? null
-    if (bizRoleId === undefined) {
-      const roles = await solutionsApi.fetchSolutionBizRoles(solution.id)
-      if (roles.length === 1) {
-        return createSolutionSession(roles[0]?.id ?? null)
-      }
-      if (roles.length > 1) {
-        setRoleChoices(roles)
-        return
-      }
-    }
-    const { session_id: nextSessionId } = await sessionsApi.createSessionWithRequest({
-      intent: solution.name,
-      solution_id: solution.id,
-      biz_role_id: resolvedBizRoleId,
-    })
-    const now = new Date().toISOString()
-    registerCreatedSession({
-      id: nextSessionId,
-      intent: solution.name,
-      status: "created",
-      created_at: now,
-      updated_at: now,
-      solution_id: solution.id,
-      biz_role_id: resolvedBizRoleId,
-      solution,
-    })
-    openSession(nextSessionId)
-    void fetchSessions().catch(() => {})
-  }
 
   if (activeSessionId !== sessionId) {
     return (
@@ -175,15 +124,12 @@ export function BladeCoaLayout({ sessionId, solution }: BladeCoaLayoutProps) {
             <CollapsedNavRail onExpand={() => setNavCollapsed(false)} />
           ) : (
             <BladeCoaNavPanel
+              solutionId={solution.id}
               solutionName={solution.name}
               navState={navState}
               activeLabel={iframeTitle}
-              sessions={solutionSessions}
-              currentSessionId={sessionId}
               onRefresh={() => void navQuery.refetch()}
               onOpen={(item) => setActiveItem(item)}
-              onOpenSession={openSession}
-              onCreateSession={() => void createSolutionSession()}
               onCollapse={() => setNavCollapsed(true)}
             />
           )}
@@ -203,41 +149,25 @@ export function BladeCoaLayout({ sessionId, solution }: BladeCoaLayoutProps) {
           </aside>
         </Panel>
       </PanelGroup>
-      {roleChoices ? (
-        <BizRoleSelectDialog
-          roles={roleChoices}
-          onClose={() => setRoleChoices(null)}
-          onSelect={(bizRoleId) => {
-            setRoleChoices(null)
-            void createSolutionSession(bizRoleId)
-          }}
-        />
-      ) : null}
     </div>
   )
 }
 
 function BladeCoaNavPanel({
+  solutionId,
   solutionName,
   navState,
   activeLabel,
-  sessions,
-  currentSessionId,
   onRefresh,
   onOpen,
-  onOpenSession,
-  onCreateSession,
   onCollapse,
 }: {
+  solutionId: string
   solutionName: string
   navState: NavState
   activeLabel: string
-  sessions: SessionInfo[]
-  currentSessionId: string
   onRefresh: () => void
   onOpen: (item: { label: string; url: string }) => void
-  onOpenSession: (sessionId: string) => void
-  onCreateSession: () => void
   onCollapse: () => void
 }) {
   return (
@@ -281,12 +211,9 @@ function BladeCoaNavPanel({
         )}
       </div>
       <div className="flex shrink-0 items-center gap-1 border-t border-[hsl(var(--border))] px-2 py-2">
-        <SessionMenu
-          sessions={sessions}
-          currentSessionId={currentSessionId}
-          onOpenSession={onOpenSession}
-          onCreateSession={onCreateSession}
-        />
+        <div className="min-w-0 flex-1">
+          <SessionDropdown compact solutionId={solutionId} menuPlacement="top" />
+        </div>
         <button
           type="button"
           onClick={onCollapse}
@@ -314,90 +241,6 @@ function CollapsedNavRail({ onExpand }: { onExpand: () => void }) {
         title="展开导航栏"
       >
         <PanelLeftOpen size={15} />
-      </button>
-    </div>
-  )
-}
-
-function SessionMenu({
-  sessions,
-  currentSessionId,
-  onOpenSession,
-  onCreateSession,
-}: {
-  sessions: SessionInfo[]
-  currentSessionId: string
-  onOpenSession: (sessionId: string) => void
-  onCreateSession: () => void
-}) {
-  const [open, setOpen] = useState(false)
-  const sortedSessions = useMemo(
-    () =>
-      [...sessions].sort(
-        (a, b) =>
-          new Date(b.updated_at || b.created_at).getTime() -
-          new Date(a.updated_at || a.created_at).getTime(),
-      ),
-    [sessions],
-  )
-
-  return (
-    <div className="relative min-w-0 flex-1">
-      {open ? (
-        <div className="absolute bottom-full left-0 mb-2 w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-1 shadow-lg">
-          <button
-            type="button"
-            onClick={() => {
-              setOpen(false)
-              onCreateSession()
-            }}
-            className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))]"
-          >
-            <Plus size={13} />
-            新建对话
-          </button>
-          <div className="my-1 h-px bg-[hsl(var(--border))]" />
-          <div className="max-h-52 overflow-y-auto">
-            {sortedSessions.length === 0 ? (
-              <div className="px-2 py-2 text-xs text-[hsl(var(--muted-foreground))]">
-                暂无对话
-              </div>
-            ) : (
-              sortedSessions.map((session) => (
-                <button
-                  key={session.id}
-                  type="button"
-                  onClick={() => {
-                    setOpen(false)
-                    onOpenSession(session.id)
-                  }}
-                  className={cn(
-                    "flex w-full min-w-0 items-center gap-2 rounded px-2 py-1.5 text-left text-xs hover:bg-[hsl(var(--accent))]",
-                    session.id === currentSessionId
-                      ? "text-[hsl(var(--foreground))]"
-                      : "text-[hsl(var(--muted-foreground))]",
-                  )}
-                >
-                  <MessageSquare size={12} className="shrink-0" />
-                  <span className="min-w-0 flex-1 truncate">
-                    {session.intent?.trim() || session.id}
-                  </span>
-                </button>
-              ))
-            )}
-          </div>
-        </div>
-      ) : null}
-      <button
-        type="button"
-        onClick={() => setOpen((value) => !value)}
-        className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-      >
-        <span className="flex min-w-0 items-center gap-2">
-          <MessageSquare size={13} />
-          <span className="truncate">对话</span>
-        </span>
-        <MoreHorizontal size={14} />
       </button>
     </div>
   )

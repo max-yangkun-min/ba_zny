@@ -16,6 +16,8 @@ import {
   ChevronRight,
   Loader2,
   Pencil,
+  Pin,
+  PinOff,
   Plus,
   Search,
   Trash2,
@@ -44,10 +46,21 @@ function focusTitleInputOnMount(element: HTMLInputElement | null) {
   element?.focus()
 }
 
-export function SessionDropdown() {
+type SessionDropdownProps = {
+  compact?: boolean
+  solutionId?: string | null
+  menuPlacement?: "bottom" | "top"
+}
+
+export function SessionDropdown({
+  compact = false,
+  solutionId,
+  menuPlacement = "bottom",
+}: SessionDropdownProps) {
   const { sessions, activeSessionId, loading, createSession, deleteSession } = useSession()
   const queryClient = useQueryClient()
   const patchSession = useSessionStore((state) => state.patchSession)
+  const pinSession = useSessionStore((state) => state.pinSession)
   const activeMessages = useChatStore((state) =>
     activeSessionId ? state.messages[activeSessionId] : undefined,
   )
@@ -57,6 +70,7 @@ export function SessionDropdown() {
   const [open, setOpen] = useState(false)
   const [creating, setCreating] = useState(false)
   const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [pinningId, setPinningId] = useState<string | null>(null)
   const [searchQuery, setSearchQuery] = useState("")
   const [menuStyle, setMenuStyle] = useState<React.CSSProperties>({})
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null)
@@ -66,8 +80,8 @@ export function SessionDropdown() {
   const isCurrentSessionEmpty =
     activeSessionId != null && activeMessages !== undefined && activeMessages.length === 0
   const activeSession = sessions.find((session) => session.id === activeSessionId) ?? null
-  const currentSessionScope = getSessionListScope(activeSession)
-  const currentSolutionId = activeSession?.solution_id?.trim() || null
+  const currentSessionScope = solutionId?.trim() || getSessionListScope(activeSession)
+  const currentSolutionId = solutionId?.trim() || activeSession?.solution_id?.trim() || null
   const sessionImport = useSessionImport({ solutionId: currentSolutionId })
   const [, navigate] = useLocation()
 
@@ -163,7 +177,7 @@ export function SessionDropdown() {
       ? visibleSessions.filter((session) => (session.intent ?? "").toLowerCase().includes(query))
       : visibleSessions
 
-    return groupSessionsByTime(filteredSessions)
+    return groupSessionsByTime(filteredSessions, { includePinned: true })
   }, [currentSessionScope, searchQuery, sessions])
 
   const visibleSessionCount = groupedSessions.reduce((sum, group) => sum + group.sessions.length, 0)
@@ -258,6 +272,18 @@ export function SessionDropdown() {
     }
   }
 
+  const handleTogglePin = async (event: React.MouseEvent, session: SessionInfo) => {
+    event.stopPropagation()
+    if (pinningId) return
+    setPinningId(session.id)
+    try {
+      await pinSession(session.id, !session.is_pinned)
+      await queryClient.invalidateQueries({ queryKey: ["sessions"] })
+    } finally {
+      setPinningId(null)
+    }
+  }
+
   const handleTogglePopover = () => {
     if (open) {
       close()
@@ -270,9 +296,13 @@ export function SessionDropdown() {
       const maxWidth = window.innerWidth - 16
       const width = Math.min(desiredWidth, maxWidth)
       const left = Math.min(rect.left, window.innerWidth - width - 8)
+      const verticalStyle =
+        menuPlacement === "top"
+          ? { bottom: `${window.innerHeight - rect.top + 8}px` }
+          : { top: `${rect.bottom + 8}px` }
       setMenuStyle({
         position: "fixed",
-        top: `${rect.bottom + 8}px`,
+        ...verticalStyle,
         left: `${Math.max(8, left)}px`,
         width: `${width}px`,
       })
@@ -282,25 +312,31 @@ export function SessionDropdown() {
   }
 
   return (
-    <div ref={containerRef} className="relative flex items-center gap-2">
+    <div ref={containerRef} className={cn("relative flex items-center", compact ? "gap-1" : "gap-2")}>
       <button
         ref={triggerRef}
         type="button"
         onClick={handleTogglePopover}
         className={cn(
           "flex min-w-0 flex-1 items-center justify-between rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2.5 text-left transition-colors hover:border-[hsl(var(--ring))] hover:bg-[hsl(var(--accent))]",
+          compact && "rounded-md px-2 py-1.5",
           open && "border-[hsl(var(--ring))] bg-[hsl(var(--accent))]",
         )}
         aria-expanded={open}
         aria-haspopup="menu"
       >
-        <span className="flex items-center gap-2 text-sm font-medium text-[hsl(var(--foreground))]">
-          {open ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+        <span
+          className={cn(
+            "flex min-w-0 items-center gap-2 font-medium text-[hsl(var(--foreground))]",
+            compact ? "text-xs" : "text-sm",
+          )}
+        >
+          {open ? <ChevronDown size={compact ? 13 : 15} /> : <ChevronRight size={compact ? 13 : 15} />}
           <span>历史对话 ({visibleSessionCount})</span>
         </span>
         {loading ? (
           <Loader2
-            size={14}
+            size={compact ? 13 : 14}
             className="shrink-0 animate-spin text-[hsl(var(--muted-foreground))]"
           />
         ) : null}
@@ -310,10 +346,17 @@ export function SessionDropdown() {
         type="button"
         onClick={() => void handleCreateSession()}
         disabled={creating || isCurrentSessionEmpty}
-        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-dashed border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--primary))] disabled:cursor-not-allowed disabled:opacity-60"
+        className={cn(
+          "flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-dashed border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--primary))] disabled:cursor-not-allowed disabled:opacity-60",
+          compact && "h-8 w-8 rounded-md",
+        )}
         aria-label="新建会话"
       >
-        {creating ? <Loader2 size={15} className="animate-spin" /> : <Plus size={15} />}
+        {creating ? (
+          <Loader2 size={compact ? 13 : 15} className="animate-spin" />
+        ) : (
+          <Plus size={compact ? 13 : 15} />
+        )}
       </button>
 
       {roleChoices ? (
@@ -379,6 +422,7 @@ export function SessionDropdown() {
                           session={session}
                           active={session.id === activeSessionId}
                           deleting={deletingId === session.id}
+                          pinning={pinningId === session.id}
                           isEditing={editingSessionId === session.id}
                           titleDraft={titleDraft}
                           titleSaving={titleSaving}
@@ -387,6 +431,7 @@ export function SessionDropdown() {
                           onDelete={(event) =>
                             void handleDeleteSession(event, session.id, getSessionLabel(session))
                           }
+                          onTogglePin={(event) => void handleTogglePin(event, session)}
                           onBeginEdit={() => beginEditTitle(session)}
                           onCancelEdit={cancelEditTitle}
                           onDraftChange={setTitleDraft}
@@ -440,12 +485,14 @@ function SessionItem({
   session,
   active,
   deleting,
+  pinning,
   isEditing,
   titleDraft,
   titleSaving,
   relativeTime,
   onClick,
   onDelete,
+  onTogglePin,
   onBeginEdit,
   onCancelEdit,
   onDraftChange,
@@ -454,12 +501,14 @@ function SessionItem({
   session: SessionInfo
   active: boolean
   deleting: boolean
+  pinning: boolean
   isEditing: boolean
   titleDraft: string
   titleSaving: boolean
   relativeTime: string
   onClick: () => void
   onDelete: (event: React.MouseEvent) => void
+  onTogglePin: (event: React.MouseEvent) => void
   onBeginEdit: () => void
   onCancelEdit: () => void
   onDraftChange: (value: string) => void
@@ -468,6 +517,7 @@ function SessionItem({
   const isViewer = session.viewer_role === "viewer"
   const statusMeta = getStatusMeta(getDisplaySessionStatus(session))
   const isReplay = isReplaySession(session)
+  const isPinned = Boolean(session.is_pinned)
 
   return (
     <div
@@ -568,6 +618,22 @@ function SessionItem({
         <Loader2 size={14} className="shrink-0 animate-spin text-[hsl(var(--muted-foreground))]" />
       ) : isEditing ? null : !isViewer ? (
         <div className="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            onClick={onTogglePin}
+            disabled={pinning}
+            className="rounded-md p-1 text-[hsl(var(--muted-foreground))] opacity-0 transition-[opacity,background-color,color] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:opacity-60 group-hover:opacity-100"
+            aria-label={isPinned ? "取消置顶对话" : "置顶对话"}
+            title={isPinned ? "取消置顶" : "置顶"}
+          >
+            {pinning ? (
+              <Loader2 size={13} className="animate-spin" />
+            ) : isPinned ? (
+              <PinOff size={13} />
+            ) : (
+              <Pin size={13} />
+            )}
+          </button>
           <button
             type="button"
             onClick={(event) => {
