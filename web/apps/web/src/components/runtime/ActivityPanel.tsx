@@ -1,4 +1,4 @@
-import { useRuntimeStore } from "@agent/core"
+import { useRuntimeStore } from "@bladeai/agent-kit"
 import { StatusBadge } from "../common/StatusBadge"
 
 const EMPTY_EVENTS: Array<{

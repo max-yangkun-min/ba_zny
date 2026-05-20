@@ -1,4 +1,4 @@
-import { sessionsApi, useBackgroundStore } from "@agent/core"
+import { sessionsApi, useBackgroundStore } from "@bladeai/agent-kit"
 import { useQuery } from "@tanstack/react-query"
 import { Loader2, SquareTerminal } from "lucide-react"
 import { StatusBadge } from "../common/StatusBadge"

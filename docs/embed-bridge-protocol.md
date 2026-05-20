@@ -257,4 +257,4 @@ window.parent.postMessage(envelope, "*")
 可直接参考：
 
 - 协议文档：`docs/embed-bridge-protocol.md`
-- 可运行示例：`examples/embed-host-demo.html`
+- 可运行示例：`examples/embed/host-demo.html`

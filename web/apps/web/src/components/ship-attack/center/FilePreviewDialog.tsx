@@ -1,4 +1,4 @@
-import { MarkdownContent, apiFetchText, getAuthedUrl } from "@agent/core"
+import { MarkdownContent, apiFetchText, getAuthedUrl } from "@bladeai/agent-kit"
 import { useQuery } from "@tanstack/react-query"
 import { Download, ExternalLink, X } from "lucide-react"
 import { useEffect } from "react"

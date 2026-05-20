@@ -5,7 +5,7 @@ import {
   skillsApi,
   type SkillSearchResult,
   useSessionStore,
-} from "@agent/core"
+} from "@bladeai/agent-kit"
 import { useQuery } from "@tanstack/react-query"
 import {
   ChevronDown,

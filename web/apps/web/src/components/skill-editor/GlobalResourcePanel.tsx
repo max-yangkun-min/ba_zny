@@ -20,7 +20,7 @@ import {
   useDataSources,
   useKnowledgeBases,
   useToolProviders,
-} from "@agent/core"
+} from "@bladeai/agent-kit"
 
 type GlobalResource = ResourceBase & {
   type?: string

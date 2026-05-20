@@ -1,5 +1,5 @@
 import { useConfigStore } from "@/stores/config-store"
-import { authApi, getBaseUrl, useAuthStore } from "@agent/core"
+import { authApi, getBaseUrl, useAuthStore } from "@bladeai/agent-kit"
 import { Settings, Zap } from "lucide-react"
 import { useCallback, useEffect, useState } from "react"
 

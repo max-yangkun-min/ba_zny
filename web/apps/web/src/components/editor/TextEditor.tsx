@@ -4,7 +4,7 @@ import {
   computeFileDiff,
   useCoEditStore,
 } from "@agent/collab-editor"
-import { apiFetch } from "@agent/core"
+import { apiFetch } from "@bladeai/agent-kit"
 import { Save, X } from "lucide-react"
 import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { useEditorStore } from "@/stores/editor-store"

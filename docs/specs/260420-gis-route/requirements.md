@@ -15,7 +15,7 @@
 - **D-05**：goals 的 schema 草案：`{ id, title, description?, status: "pending" | "active" | "done" | "cancelled", priority: 1|2|3, created_at, updated_at }`
 - **D-06**：resources 的 schema 草案：`{ id, name, type: string, quantity: number, unit?: string, location?: string, note?, created_at, updated_at }`（`type` 开放字符串，便于业务方自定义"人力 / 装备 / 金钱"等类别）
 - **D-06a**：targets 的 schema 草案：`{ id, name, description?, location?, lat?, lng?, status: "pending" | "active" | "done" | "cancelled", priority: 1|2|3, created_at, updated_at }`；其中 `lat` / `lng` 要么同时存在，要么同时为空
-- **D-07**：postMessage 协议骨架：envelope `{ __bladeBridge: true, direction: "agent-to-host" | "host-to-agent", action: string, payload: any }`，复用 `examples/embed-host-demo.html` 的约定。本次实现 `map.highlight`（host→map 方向，从 `_meta.bridge` 透传给 iframe）作为唯一样例 action
+- **D-07**：postMessage 协议骨架：envelope `{ __bladeBridge: true, direction: "agent-to-host" | "host-to-agent", action: string, payload: any }`，复用 `examples/embed/host-demo.html` 的约定。本次实现 `map.highlight`（host→map 方向，从 `_meta.bridge` 透传给 iframe）作为唯一样例 action
 - **D-08**：工具以**外部 skill** 形式提供，不新增 ToolProvider，不改 host 代码。在 `~/code-space/skill_registry_data/std_skills/gis/` 下提供 SKILL.md + tools.py，在 `daily/tests/gis/` 下提供独立 uv 测试工程，在 `daily/docs/gis/` 下提供开发文档。共 7 个 `@tool`：`gis_goal_upsert` / `gis_goal_delete` / `gis_resource_upsert` / `gis_resource_delete` / `gis_target_upsert` / `gis_target_delete` / `gis_map_highlight`。落盘通过 `session_dir: Annotated[str, InjectedToolArg]` 注入，用 Python stdlib 读写 `{session_dir}/.agent/gis/{goals,resources,targets}.json`。`.env` 的 `BLADE_SKILL_PATHS` 保证新 session 自动把 gis skill 快照到 `skill_root`；LLM 依靠语义搜索选中它
 - **D-09**：GIS 地图 iframe 的 URL 从 `.env` 读取（`BLADE_GIS_MAP_URL`），默认 `about:blank` + 占位文案"未配置 GIS 地图 URL"
 - **D-10**：所有文档、UI 文案、提交信息用中文；代码标识符用英文
@@ -56,7 +56,7 @@
 
 1. 地图 iframe 的 `src` 从 `BLADE_GIS_MAP_URL` 读取；未配置时显示占位文案
 2. 当 AI 调用 `gis_map_highlight(city_ids)` 工具时，系统应该通过 `_meta.bridge` 广播 `{ action: "map.highlight", payload: { cityIds: [...] } }`
-3. 前端接收该 bridge 事件时，应该通过 `iframe.contentWindow.postMessage` 转发给地图 iframe，使用 envelope `{ __bladeBridge: true, direction: "host-to-agent", action, payload }`（保持与 embed-host-demo.html 兼容）
+3. 前端接收该 bridge 事件时，应该通过 `iframe.contentWindow.postMessage` 转发给地图 iframe，使用 envelope `{ __bladeBridge: true, direction: "host-to-agent", action, payload }`（保持与 embed/host-demo.html 兼容）
 4. 本次不实现 iframe → host 的反向通信（地图事件回传 chat）；但预留 `window.addEventListener("message")` 钩子位置，加 TODO 注释
 
 ### 需求 4 - 样例工具与可演示性

@@ -1,4 +1,16 @@
 import { useAuthStore } from "../stores/auth-store"
+import {
+  type ClientAuthConfig,
+  hasClientAuthOverride,
+  resolveAccessToken,
+  setClientAuthOverride,
+} from "./auth-resolve"
+
+function clientAuthOverrideActive(): boolean {
+  return hasClientAuthOverride()
+}
+
+export type { ClientAuthConfig } from "./auth-resolve"
 
 let baseUrl = ""
 
@@ -6,8 +18,16 @@ export function setBaseUrl(nextBaseUrl: string) {
   baseUrl = nextBaseUrl.trim().replace(/\/$/, "")
 }
 
-export function configureClient(options: { baseUrl: string }) {
+/**
+ * @param options.auth 传入时覆盖全局 `useAuthStore` 的 Bearer；省略或 `undefined` 时恢复 store。
+ */
+export function configureClient(options: { baseUrl: string; auth?: ClientAuthConfig }) {
   setBaseUrl(options.baseUrl)
+  if (options.auth !== undefined) {
+    setClientAuthOverride(options.auth)
+  } else {
+    setClientAuthOverride(null)
+  }
 }
 
 export function getBaseUrl(): string {
@@ -20,7 +40,7 @@ export function getBaseUrl(): string {
  * or `fetch()` where custom Authorization headers cannot be attached.
  */
 export function getAuthedUrl(path: string): string {
-  const token = useAuthStore.getState().token
+  const token = resolveAccessToken()
   const url = `${baseUrl}${path}`
   return token ? `${url}${url.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}` : url
 }
@@ -62,7 +82,7 @@ async function tryRefresh(): Promise<boolean> {
 }
 
 async function performJsonFetch<T>(path: string, init: RequestInit | undefined, isRetry: boolean): Promise<T> {
-  const token = useAuthStore.getState().token
+  const token = resolveAccessToken()
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     ...((init?.headers as Record<string, string>) ?? {}),
@@ -75,7 +95,7 @@ async function performJsonFetch<T>(path: string, init: RequestInit | undefined, 
     credentials: init?.credentials ?? "include",
     headers,
   })
-  if (res.status === 401 && !isRetry && path !== REFRESH_PATH) {
+  if (res.status === 401 && !isRetry && path !== REFRESH_PATH && !clientAuthOverrideActive()) {
     const ok = await tryRefresh()
     if (ok) {
       return performJsonFetch<T>(path, init, true)
@@ -96,7 +116,7 @@ async function performJsonFetch<T>(path: string, init: RequestInit | undefined, 
 }
 
 async function performTextFetch(path: string, init: RequestInit | undefined, isRetry: boolean): Promise<string> {
-  const token = useAuthStore.getState().token
+  const token = resolveAccessToken()
   const headers: Record<string, string> = {
     ...((init?.headers as Record<string, string>) ?? {}),
   }
@@ -108,7 +128,7 @@ async function performTextFetch(path: string, init: RequestInit | undefined, isR
     credentials: init?.credentials ?? "include",
     headers,
   })
-  if (res.status === 401 && !isRetry && path !== REFRESH_PATH) {
+  if (res.status === 401 && !isRetry && path !== REFRESH_PATH && !clientAuthOverrideActive()) {
     const ok = await tryRefresh()
     if (ok) {
       return performTextFetch(path, init, true)

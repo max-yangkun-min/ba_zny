@@ -1,4 +1,4 @@
-import { apiFetchText, sessionsApi, useSessionStore, useUiBridgeStore, useUiStore } from "@agent/core"
+import { apiFetchText, sessionsApi, useSessionStore, useUiBridgeStore, useUiStore } from "@bladeai/agent-kit"
 import { useEffect, useState } from "react"
 import { useLocation } from "wouter"
 import { AppShell } from "./AppShell"

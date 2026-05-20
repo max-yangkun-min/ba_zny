@@ -1,5 +1,5 @@
-import { useSessionStore } from "@agent/core"
-import { ChatView } from "@agent/core/chat"
+import { useSessionStore } from "@bladeai/agent-kit"
+import { ChatView } from "@bladeai/agent-kit/chat"
 import { useEffect, useState } from "react"
 import { useResyncSessionSkills } from "../components/session/useResyncSessionSkills"
 

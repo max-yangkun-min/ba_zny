@@ -1,4 +1,4 @@
-import { apiFetchText, cn } from "@agent/core"
+import { apiFetchText, cn } from "@bladeai/agent-kit"
 import { useQuery } from "@tanstack/react-query"
 
 type PhaseStatus = "pending" | "running" | "success" | "failed"

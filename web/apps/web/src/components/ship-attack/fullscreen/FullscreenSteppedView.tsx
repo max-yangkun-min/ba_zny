@@ -1,11 +1,11 @@
-import { type ChatMessage, getTextContent, groupMessagesByLoop } from "@agent/core"
+import { type ChatMessage, getTextContent, groupMessagesByLoop } from "@bladeai/agent-kit"
 import {
   AssistantTurnBlock,
   ErrorMessageBlock,
   UserMessageBubble,
   isErrorMessage,
   isUserMessage,
-} from "@agent/core/chat"
+} from "@bladeai/agent-kit/chat"
 import { ChevronDown, FileText, Image as ImageIcon, Layers, MessagesSquare } from "lucide-react"
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react"
 import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom"

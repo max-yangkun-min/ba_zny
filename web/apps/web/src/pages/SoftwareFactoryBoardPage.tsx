@@ -5,7 +5,7 @@ import {
   sessionsApi,
   softwareFactoryApi,
   useSessionStore,
-} from "@agent/core"
+} from "@bladeai/agent-kit"
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { Bot, ChevronRight } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"

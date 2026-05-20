@@ -4,7 +4,7 @@ import {
   resolveEffectiveTheme,
   useRuntimeFeaturesStore,
   useUiStore,
-} from "@agent/core"
+} from "@bladeai/agent-kit"
 import { BookMarked, ChevronDown, LogOut, Moon, Settings, Sun, X } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { useLocation } from "wouter"

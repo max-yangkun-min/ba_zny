@@ -41,6 +41,15 @@ uv run python -m blade_agent.tui --workspace ./workspace --skills ./agent_env/sk
 uv run python -m blade_agent.tui --prompt "your prompt here"
 ```
 
+### AgentKit 集成示例
+
+对外集成示例（npm tgz + Python 脚本 + iframe embed）见 [`examples/README.md`](examples/README.md)。
+
+```bash
+pnpm --dir web run examples:pack   # 打包 @bladeai/agent-kit 到 examples/react-sdk-example/vendor/
+pnpm --dir web run examples:dev    # 启动 React SDK 集成示例 (port 5930)
+```
+
 ### 启动 Web 模式
 
 需要同时运行后端和前端：

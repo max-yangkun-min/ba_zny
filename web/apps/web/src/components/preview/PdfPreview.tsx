@@ -1,4 +1,4 @@
-import { getBaseUrl, useAuthStore } from "@agent/core"
+import { getBaseUrl, useAuthStore } from "@bladeai/agent-kit"
 import { Download, ExternalLink, FileWarning, Loader2 } from "lucide-react"
 import { useEffect, useState } from "react"
 
