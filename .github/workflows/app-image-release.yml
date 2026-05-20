@@ -95,8 +95,6 @@ jobs:
 
       - name: Build web dist once
         working-directory: web
-        env:
-          NPM_CONFIG_REGISTRY: http://192.168.130.23:8081/repository/npm-proxy/
         run: |
           pnpm install --frozen-lockfile
           pnpm build
