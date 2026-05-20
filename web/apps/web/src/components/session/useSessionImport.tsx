@@ -1,4 +1,4 @@
-import { sessionsApi } from "@agent/core"
+import { sessionsApi } from "@bladeai/agent-kit"
 import { useQueryClient } from "@tanstack/react-query"
 import { useRef, useState } from "react"
 import { toast } from "sonner"
