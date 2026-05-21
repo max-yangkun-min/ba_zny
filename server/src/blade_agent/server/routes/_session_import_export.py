@@ -8,6 +8,7 @@ import re
 import shutil
 import urllib.parse
 import zipfile
+from collections.abc import Iterator
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -22,44 +23,115 @@ from blade_agent.server.deps import get_vibe_coding_store
 _EXPORT_IGNORED_DIRS = {"node_modules", ".venv", "__pycache__"}
 _SKILL_FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---", re.DOTALL)
 
+# 这些扩展名的内容本身已是压缩格式，再做 DEFLATE 几乎不省体积却很烧 CPU
+# （比如 844MB 的 mp4 不能重新压缩），打包时直接 ZIP_STORED 存储。
+_STORED_EXTENSIONS = {
+    ".mp4", ".webm", ".mov", ".mkv", ".avi", ".wmv", ".flv", ".m4v", ".ogv",
+    ".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg", ".oga",
+    ".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic",
+    ".zip", ".gz", ".xz", ".bz2", ".7z", ".rar", ".pdf",
+}
+
+class _ZipStreamBuffer:
+    """zipfile 把字节 write() 到这里；生成器每次 drain() 取走后清空。
+
+    不持有整个 zip——每写入一小段就被生成器 yield 出去，内存占用恒定，
+    不会因为 1.3GB 的会话把内存或磁盘撑爆。
+    """
+
+    def __init__(self) -> None:
+        self._chunks: list[bytes] = []
+
+    def write(self, data: bytes) -> int:
+        self._chunks.append(bytes(data))
+        return len(data)
+
+    def flush(self) -> None:  # zipfile 关闭时会调用
+        pass
+
+    def drain(self) -> bytes:
+        if not self._chunks:
+            return b""
+        data = b"".join(self._chunks)
+        self._chunks.clear()
+        return data
+
+
+def _iter_session_export_zip(
+    session_root: Path, root_name: str, metadata: dict[str, Any]
+) -> Iterator[bytes]:
+    """边打包边产出 zip 字节流。
+
+    用 zf.open(zinfo, "w") 拿到单个条目的写入流，自己按块读源文件、写一块产出一块，
+    内存占用恒定；响应头能立即发出，浏览器点击后马上弹下载，不用干等整包打完。
+    """
+    buf = _ZipStreamBuffer()
+    read_chunk = 1024 * 256
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for file_path in sorted(session_root.rglob("*")):
+            rel = file_path.relative_to(session_root)
+            if _EXPORT_IGNORED_DIRS.intersection(rel.parts):
+                continue
+            if not file_path.is_file():
+                continue
+            try:
+                src = file_path.open("rb")
+            except (FileNotFoundError, PermissionError):
+                # 文件在打包期间被会话改动删除/锁定——跳过，导出不应整体失败
+                continue
+            zinfo = zipfile.ZipInfo.from_file(file_path, f"{root_name}/{rel}")
+            zinfo.compress_type = (
+                zipfile.ZIP_STORED
+                if file_path.suffix.lower() in _STORED_EXTENSIONS
+                else zipfile.ZIP_DEFLATED
+            )
+            try:
+                with zf.open(zinfo, "w") as dest:
+                    while True:
+                        block = src.read(read_chunk)
+                        if not block:
+                            break
+                        dest.write(block)
+                        chunk = buf.drain()
+                        if chunk:
+                            yield chunk
+            finally:
+                src.close()
+            chunk = buf.drain()
+            if chunk:
+                yield chunk
+
+        zf.writestr(
+            f"{root_name}/session_metadata.json",
+            json.dumps(metadata, ensure_ascii=False, indent=2),
+        )
+    # ZipFile 关闭时写出中央目录，最后一并产出
+    yield buf.drain()
+
 
 def build_session_export_response(engine, session_id: str) -> StreamingResponse:
     session_root = engine.get_session_sandbox(session_id).parent
     session_info = engine.get_session(session_id)
     root_name = session_id
 
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        for file_path in sorted(session_root.rglob("*")):
-            rel = file_path.relative_to(session_root)
-            if _EXPORT_IGNORED_DIRS.intersection(rel.parts):
-                continue
-            if file_path.is_file():
-                zf.write(file_path, f"{root_name}/{rel}")
+    metadata: dict[str, Any] = {}
+    if session_info:
+        metadata["intent"] = session_info.intent
+        metadata["template_id"] = session_info.template_id
+        metadata["solution_id"] = session_info.solution_id
+        metadata["biz_role_id"] = getattr(session_info, "biz_role_id", None)
+    if session_info and session_info.template_id == TemplateId.VIBE_CODING:
+        vibe_config = get_vibe_coding_store().get(session_id)
+        if vibe_config:
+            cfg = asdict(vibe_config)
+            cfg.pop("session_id", None)
+            metadata["vibe_coding_config"] = cfg
 
-        metadata: dict[str, Any] = {}
-        if session_info:
-            metadata["intent"] = session_info.intent
-            metadata["template_id"] = session_info.template_id
-            metadata["solution_id"] = session_info.solution_id
-            metadata["biz_role_id"] = getattr(session_info, "biz_role_id", None)
-        if session_info and session_info.template_id == TemplateId.VIBE_CODING:
-            vibe_config = get_vibe_coding_store().get(session_id)
-            if vibe_config:
-                cfg = asdict(vibe_config)
-                cfg.pop("session_id", None)
-                metadata["vibe_coding_config"] = cfg
-        zf.writestr(
-            f"{root_name}/session_metadata.json",
-            json.dumps(metadata, ensure_ascii=False, indent=2),
-        )
-
-    buf.seek(0)
     raw_name = (session_info.intent if session_info else None) or session_id
     safe_name = raw_name.encode("ascii", "replace").decode("ascii") + ".zip"
     utf8_name = urllib.parse.quote(raw_name + ".zip")
     return StreamingResponse(
-        buf,
+        _iter_session_export_zip(session_root, root_name, metadata),
         media_type="application/zip",
         headers={
             "Content-Disposition": (

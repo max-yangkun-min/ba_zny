@@ -527,33 +527,16 @@ export function getDownloadDirUrl(sessionId: string, dirPath: string): string {
   return getAuthedUrl(`/api/sessions/${sessionId}/download-dir/${encodeURIComponent(dirPath)}`)
 }
 
-export async function exportSession(sessionId: string): Promise<void> {
-  const token = useAuthStore.getState().token
-  const headers: Record<string, string> = {}
-  if (token) {
-    headers.Authorization = `Bearer ${token}`
-  }
-  const res = await fetch(`${getBaseUrl()}/api/sessions/${sessionId}/export`, {
-    credentials: "include",
-    headers,
-  })
-  if (!res.ok) {
-    const body = await res.text()
-    let detail: string | undefined
-    try {
-      detail = JSON.parse(body).detail
-    } catch { /* not JSON */ }
-    throw new Error(detail || `API ${res.status}: ${body}`)
-  }
-  const blob = await res.blob()
-  const url = URL.createObjectURL(blob)
+export function exportSession(sessionId: string): void {
+  // 直接用带 token 的下载 URL 触发浏览器原生下载：会话工作区可能上 GB
+  // （含录屏视频），用 fetch + res.blob() 会把整包读进内存卡死页面。
+  // 交给浏览器的下载管理器流式写盘，零 JS 内存占用，还自带进度条。
   const a = document.createElement("a")
-  a.href = url
+  a.href = getAuthedUrl(`/api/sessions/${sessionId}/export`)
   a.download = `${sessionId}.zip`
   document.body.appendChild(a)
   a.click()
   a.remove()
-  URL.revokeObjectURL(url)
 }
 
 export interface ImportPreviewSkill {
