@@ -57,7 +57,7 @@ router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 
 _resolve_import_target = _session_import_target
 
-MAX_UPLOAD_FILE_SIZE = 100 * 1024 * 1024
+MAX_UPLOAD_FILE_SIZE = 1000 * 1024 * 1024
 EXCEL_EXTENSIONS = {".xlsx", ".xls", ".xlsm", ".xlsb"}
 PPTX_EXTENSIONS = {".pptx", ".ppt", ".pptm"}
 EXCEL_MIME_TYPES = {
