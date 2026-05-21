@@ -878,11 +878,17 @@ class ChatOrchestrator:
                 finally:
                     self._tracing_flush_lock.release()
 
-            threading.Thread(
-                target=_flush_in_background,
-                name="tracing-flush",
-                daemon=True,
-            ).start()
+            # tracing 一律 fail-open：线程创建本身也可能失败（资源耗尽、
+            # 解释器关闭期），不能让它把一个已完成的 chat 拖成失败、或盖掉
+            # 原本的异常路径。
+            try:
+                threading.Thread(
+                    target=_flush_in_background,
+                    name="tracing-flush",
+                    daemon=True,
+                ).start()
+            except Exception:
+                logger.warning("tracing flush thread start failed", exc_info=True)
 
         try:
             if self._set_plan_tracker is not None:
