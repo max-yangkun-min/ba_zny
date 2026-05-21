@@ -20,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
 from blade_agent.host.sessions import LegacySessionLayoutError
+from blade_agent.host.memory import Mem0Client
 from blade_agent.host.skills.source_paths import resolve_skill_source_paths
 from blade_agent.host.tool_host._document_reader_config import describe_document_reader_config
 
@@ -225,6 +226,7 @@ def _serve_frontend(frontend_dir: Path, requested_path: str) -> FileResponse:
 def create_app(
     workspace: Path | None = None,
     skills_path: Path | None = None,
+    memory_client: Mem0Client | None = None,
 ) -> FastAPI:
     """Create and configure the FastAPI + Socket.IO application."""
     _configure_server_file_logging()
@@ -248,7 +250,7 @@ def create_app(
     load_auth_config()
 
     # Initialize shared deps
-    init_deps(workspace, skill_config)
+    init_deps(workspace, skill_config, memory_client=memory_client)
     auth = get_auth()
     session_secret = resolve_session_secret(auth.config)
 

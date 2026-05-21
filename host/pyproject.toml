@@ -7,6 +7,7 @@ dependencies = [
     "blade-agent-core",
     "httpx[socks]>=0.28.1",
     "jinja2>=3.1",
+    "jieba>=0.42",
     "langchain>=1.2.9",
     "langchain-community>=0.3.0",
     "langchain-openai>=1.0.1",
@@ -23,6 +24,9 @@ dependencies = [
     "uvicorn>=0.34.0",
     "docker>=7.0.0",
     "python-docx>=1.2.0",
+    "mem0ai>=2.0.2",
+    "chromadb>=1.5.9",
+    "modelscope>=1.37.0",
 ]
 
 [build-system]

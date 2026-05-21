@@ -141,6 +141,7 @@ def _session_to_dict(session: SessionInfo, viewer_user_id: str | None = None) ->
         "template_id": session.template_id,
         "model": getattr(session, "model", None),
         "shared": session.shared,
+        "memory_enabled": bool(getattr(session, "memory_enabled", True)),
         # v2：列表视图里轻量字段就够了，snapshot 只在 session detail 里附加
         "primary_skill_id": getattr(session, "primary_skill_id", None),
         # ship-attack v2：用户手动新建 session 首次触发 skill 时写入（见
@@ -376,6 +377,7 @@ class CreateSessionRequest(BaseModel):
     primary_skill_id: str | None = None
     model: str | None = None
     software_factory_id: int | None = None
+    memory_enabled: bool | None = None
 
     @model_validator(mode="after")
     def validate_top_level_ids(self) -> CreateSessionRequest:
@@ -505,6 +507,10 @@ class SharingRequest(BaseModel):
     shared: bool
 
 
+class SessionMemoryRequest(BaseModel):
+    memory_enabled: bool
+
+
 @router.get("")
 def list_sessions(
     template_id_prefix: str | None = None,
@@ -596,6 +602,11 @@ def create_session(body: CreateSessionRequest, user_id: str = Depends(get_curren
             "solution_id": solution_id,
             "primary_skill_id": body.primary_skill_id,
         }
+        memory_enabled = body.memory_enabled
+        if memory_enabled is None:
+            pref = get_user_db().get_preference(user_id, "memory.enabled")
+            memory_enabled = pref != "false"
+        create_kwargs["memory_enabled"] = memory_enabled
         if biz_role_id is not None:
             create_kwargs["biz_role_id"] = biz_role_id
         if template_id is not None:
@@ -869,6 +880,18 @@ def update_sharing(
     _get_owned_session(engine, session_id, user_id)
     engine.update_session_shared(session_id, body.shared)
     return {"shared": body.shared}
+
+
+@router.patch("/{session_id}/memory")
+def update_session_memory(
+    session_id: str,
+    body: SessionMemoryRequest,
+    user_id: str = Depends(get_current_user_id),
+):
+    engine = get_engine()
+    _get_owned_session(engine, session_id, user_id)
+    engine.update_session_memory_enabled(session_id, body.memory_enabled)
+    return {"memory_enabled": body.memory_enabled}
 
 
 @router.get("/{session_id}/background-tasks")

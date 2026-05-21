@@ -71,11 +71,37 @@ class MemoryStore:
             "ALTER TABLE memories ADD COLUMN last_hit_at TEXT",
             "ALTER TABLE memories ADD COLUMN updated_at TEXT",
             "ALTER TABLE memories ADD COLUMN disabled INTEGER DEFAULT 0",
+            "ALTER TABLE memories ADD COLUMN record_type TEXT DEFAULT 'memory'",
+            "ALTER TABLE memories ADD COLUMN scope TEXT",
+            "ALTER TABLE memories ADD COLUMN owner TEXT",
+            "ALTER TABLE memories ADD COLUMN topic TEXT",
+            "ALTER TABLE memories ADD COLUMN mem0_id TEXT",
+            "ALTER TABLE memories ADD COLUMN superseded_by INTEGER",
+            "ALTER TABLE memories ADD COLUMN write_reason TEXT",
         ):
             try:
                 self._conn.execute(stmt)
             except sqlite3.OperationalError:
                 pass
+        self._conn.execute(
+            """
+            UPDATE memories
+            SET
+                record_type = CASE
+                    WHEN skill_name IS NOT NULL THEN 'skill_comment'
+                    ELSE COALESCE(record_type, 'memory')
+                END,
+                scope = CASE
+                    WHEN skill_name IS NOT NULL THEN 'skill_comment'
+                    ELSE COALESCE(scope, 'user')
+                END,
+                owner = CASE
+                    WHEN skill_name IS NOT NULL THEN COALESCE(owner, skill_name)
+                    ELSE COALESCE(owner, user_id, '')
+                END
+            WHERE record_type IS NULL OR scope IS NULL OR owner IS NULL
+            """
+        )
         self._conn.commit()
 
     def add(
@@ -85,13 +111,36 @@ class MemoryStore:
         source_session: str,
         user_id: str | None = None,
         skill_name: str | None = None,
+        record_type: str | None = None,
+        scope: str | None = None,
+        owner: str | None = None,
+        topic: str | None = None,
+        mem0_id: str | None = None,
+        write_reason: str | None = None,
     ) -> int:
         now = datetime.now(timezone.utc).isoformat()
+        effective_record_type = record_type or ("skill_comment" if skill_name else "memory")
+        effective_scope = scope or ("skill_comment" if skill_name else "user")
+        effective_owner = owner if owner is not None else skill_name or user_id or ""
         with self._lock:
             cursor = self._conn.execute(
-                "INSERT INTO memories (type, content, source_session, user_id, skill_name, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
-                (type, content, source_session, user_id, skill_name, now),
+                "INSERT INTO memories (type, content, source_session, user_id, skill_name,"
+                " created_at, record_type, scope, owner, topic, mem0_id, write_reason)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    type,
+                    content,
+                    source_session,
+                    user_id,
+                    skill_name,
+                    now,
+                    effective_record_type,
+                    effective_scope,
+                    effective_owner,
+                    topic,
+                    mem0_id,
+                    write_reason,
+                ),
             )
             self._conn.commit()
             row_id = int(cursor.lastrowid)
@@ -333,13 +382,42 @@ class MemoryStore:
             self._conn.commit()
             return cursor.rowcount > 0
 
+    def supersede(
+        self,
+        id: int,
+        *,
+        superseded_by: int,
+        user_id: str | None,
+        include_all_users: bool = False,
+    ) -> bool:
+        """Disable a memory row and mark which new row superseded it."""
+        now = datetime.now(timezone.utc).isoformat()
+        if include_all_users:
+            user_clause = "1 = 1"
+            params: tuple[object, ...] = (id,)
+        elif user_id is not None:
+            user_clause = "user_id = ?"
+            params: tuple[object, ...] = (id, user_id)
+        else:
+            user_clause = "user_id IS NULL"
+            params = (id,)
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE memories SET disabled = 1, superseded_by = ?, updated_at = ?"
+                f" WHERE id = ? AND {user_clause}",
+                (superseded_by, now, *params),
+            )
+            self._conn.commit()
+            return cursor.rowcount > 0
+
     # ------------------------------------------------------------------
     # CRUD for user-facing management
     # ------------------------------------------------------------------
 
     _ALL_COLUMNS = (
         "id, type, content, source_session, user_id, skill_name,"
-        " created_at, hit_count, last_hit_at, updated_at, disabled"
+        " created_at, hit_count, last_hit_at, updated_at, disabled,"
+        " record_type, scope, owner, topic, mem0_id, superseded_by, write_reason"
     )
 
     def _row_to_dict(self, row: tuple[Any, ...]) -> dict[str, Any]:
@@ -355,15 +433,38 @@ class MemoryStore:
             "last_hit_at": row[8],
             "updated_at": row[9],
             "disabled": row[10],
+            "record_type": row[11],
+            "scope": row[12],
+            "owner": row[13],
+            "topic": row[14],
+            "mem0_id": row[15],
+            "superseded_by": row[16],
+            "write_reason": row[17],
         }
 
-    def get(self, id: int, *, user_id: str) -> dict[str, Any] | None:
+    def get(self, id: int, *, user_id: str | None) -> dict[str, Any] | None:
         """Get a single memory by id, scoped to user_id."""
+        if user_id is None:
+            user_clause = "user_id IS NULL"
+            params: tuple[object, ...] = (id,)
+        else:
+            user_clause = "user_id = ?"
+            params = (id, user_id)
         with self._lock:
             row = self._conn.execute(
                 f"SELECT {self._ALL_COLUMNS} FROM memories"
-                " WHERE id = ? AND user_id = ?",
-                (id, user_id),
+                f" WHERE id = ? AND {user_clause}",
+                params,
+            ).fetchone()
+        return self._row_to_dict(row) if row else None
+
+    def get_by_scope_owner(self, id: int, *, scope: str, owner: str) -> dict[str, Any] | None:
+        """Get a memory by id only when it belongs to the expected shared bucket."""
+        with self._lock:
+            row = self._conn.execute(
+                f"SELECT {self._ALL_COLUMNS} FROM memories"
+                " WHERE id = ? AND record_type = 'memory' AND scope = ? AND owner = ?",
+                (id, scope, owner),
             ).fetchone()
         return self._row_to_dict(row) if row else None
 
@@ -371,11 +472,17 @@ class MemoryStore:
         self,
         id: int,
         *,
-        user_id: str,
+        user_id: str | None,
         content: str | None = None,
         type: str | None = None,
         skill_name: str | _Sentinel = _UNSET,
         disabled: int | None = None,
+        record_type: str | None = None,
+        scope: str | None = None,
+        owner: str | None = None,
+        topic: str | None = None,
+        mem0_id: str | None | _Sentinel = _UNSET,
+        write_reason: str | None = None,
     ) -> bool:
         """Update memory fields. All writes are scoped to user_id.
 
@@ -396,15 +503,33 @@ class MemoryStore:
         if disabled is not None:
             sets.append("disabled = ?")
             vals.append(disabled)
+        for field, value in (
+            ("record_type", record_type),
+            ("scope", scope),
+            ("owner", owner),
+            ("topic", topic),
+            ("write_reason", write_reason),
+        ):
+            if value is not None:
+                sets.append(f"{field} = ?")
+                vals.append(value)
+        if not isinstance(mem0_id, _Sentinel):
+            sets.append("mem0_id = ?")
+            vals.append(mem0_id)
         if not sets:
             return False
         sets.append("updated_at = ?")
         vals.append(datetime.now(timezone.utc).isoformat())
-        vals.extend([id, user_id])
+        vals.append(id)
+        if user_id is None:
+            user_clause = "user_id IS NULL"
+        else:
+            user_clause = "user_id = ?"
+            vals.append(user_id)
         with self._lock:
             cursor = self._conn.execute(
                 f"UPDATE memories SET {', '.join(sets)}"
-                " WHERE id = ? AND user_id = ?",
+                f" WHERE id = ? AND {user_clause}",
                 vals,
             )
             self._conn.commit()
@@ -452,10 +577,15 @@ class MemoryStore:
 
     def list_page(
         self,
-        user_id: str,
+        user_id: str | None,
         *,
+        include_all_users: bool = False,
         skill_name: str | _Sentinel = _UNSET,
         type: str | None = None,
+        record_type: str | None = None,
+        scope: str | None = None,
+        owner: str | None = None,
+        topic: str | None = None,
         keyword: str | None = None,
         status: str | None = None,
         offset: int = 0,
@@ -468,8 +598,14 @@ class MemoryStore:
                 pass a string to match that skill. Omit (sentinel) for all.
             status: 'active' (disabled=0), 'disabled' (disabled=1), or None (all).
         """
-        clauses = ["user_id = ?"]
-        params: list[object] = [user_id]
+        clauses: list[str] = []
+        params: list[object] = []
+        if not include_all_users:
+            if user_id is None:
+                clauses.append("user_id IS NULL")
+            else:
+                clauses.append("user_id = ?")
+                params.append(user_id)
 
         if not isinstance(skill_name, _Sentinel):
             if skill_name is None:
@@ -480,6 +616,18 @@ class MemoryStore:
         if type is not None:
             clauses.append("type = ?")
             params.append(type)
+        if record_type is not None:
+            clauses.append("record_type = ?")
+            params.append(record_type)
+        if scope is not None:
+            clauses.append("scope = ?")
+            params.append(scope)
+        if owner is not None:
+            clauses.append("owner = ?")
+            params.append(owner)
+        if topic is not None:
+            clauses.append("topic = ?")
+            params.append(topic)
         if keyword:
             clauses.append("content LIKE ? ESCAPE '\\'")
             params.append(f"%{_escape_like(keyword)}%")
@@ -488,7 +636,7 @@ class MemoryStore:
         elif status == "disabled":
             clauses.append("disabled = 1")
 
-        where = " AND ".join(clauses)
+        where = " AND ".join(clauses) if clauses else "1 = 1"
 
         with self._lock:
             total_row = self._conn.execute(
@@ -503,6 +651,35 @@ class MemoryStore:
             ).fetchall()
 
         return [self._row_to_dict(r) for r in rows], total
+
+    def list_active_memory_candidates(
+        self,
+        *,
+        user_id: str | None,
+        scope: str,
+        owner: str,
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        clauses = [
+            "record_type = 'memory'",
+            "scope = ?",
+            "owner = ?",
+            "disabled = 0",
+        ]
+        params: list[object] = [scope, owner]
+        if scope == "user":
+            if user_id is None:
+                clauses.append("user_id IS NULL")
+            else:
+                clauses.append("user_id = ?")
+                params.append(user_id)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT {self._ALL_COLUMNS} FROM memories WHERE {' AND '.join(clauses)}"
+                " ORDER BY created_at DESC LIMIT ?",
+                [*params, limit],
+            ).fetchall()
+        return [self._row_to_dict(r) for r in rows]
 
     _EVICTION_LIMIT = 100
 

@@ -1,0 +1,549 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>记忆管理智能体流程</title>
+    <style>
+      :root {
+        --bg: #f6f7f9;
+        --paper: #ffffff;
+        --ink: #16202a;
+        --muted: #667385;
+        --line: #d9dee7;
+        --blue: #2563eb;
+        --green: #15803d;
+        --orange: #b45309;
+        --red: #b91c1c;
+        --slate: #475569;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        min-height: 100vh;
+        background: var(--bg);
+        color: var(--ink);
+        font-family:
+          Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
+          "PingFang SC", "Microsoft YaHei", sans-serif;
+        letter-spacing: 0;
+      }
+
+      main {
+        width: min(1240px, calc(100vw - 32px));
+        margin: 0 auto;
+        padding: 28px 0 40px;
+      }
+
+      h1 {
+        margin: 0;
+        font-size: 30px;
+        line-height: 1.2;
+      }
+
+      .lead {
+        max-width: 960px;
+        margin: 10px 0 22px;
+        color: var(--muted);
+        font-size: 15px;
+        line-height: 1.6;
+      }
+
+      .section-title {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        margin: 24px 0 12px;
+        font-size: 18px;
+      }
+
+      .pill {
+        min-width: 26px;
+        height: 26px;
+        display: inline-grid;
+        place-items: center;
+        padding: 0 8px;
+        border-radius: 999px;
+        background: #eef2ff;
+        color: #3345a4;
+        font-size: 12px;
+        font-weight: 800;
+      }
+
+      .grid-2,
+      .grid-3,
+      .grid-4,
+      .loop {
+        display: grid;
+        gap: 12px;
+      }
+
+      .grid-2 {
+        grid-template-columns: 1fr 1fr;
+      }
+
+      .grid-3 {
+        grid-template-columns: repeat(3, 1fr);
+      }
+
+      .grid-4 {
+        grid-template-columns: repeat(4, 1fr);
+      }
+
+      .loop {
+        grid-template-columns: 1fr 42px 1fr 42px 1fr;
+        align-items: stretch;
+      }
+
+      .card,
+      .panel,
+      .note {
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--paper);
+      }
+
+      .card {
+        padding: 13px;
+      }
+
+      .card strong,
+      .panel strong,
+      .note strong {
+        display: block;
+        margin-bottom: 7px;
+        font-size: 14px;
+      }
+
+      .card p,
+      .panel p,
+      .note p {
+        margin: 0;
+        color: var(--muted);
+        font-size: 13px;
+        line-height: 1.55;
+      }
+
+      .panel {
+        overflow: hidden;
+      }
+
+      .panel h2 {
+        margin: 0;
+        padding: 11px 12px;
+        border-bottom: 1px solid var(--line);
+        font-size: 14px;
+        line-height: 1.35;
+      }
+
+      .panel .body {
+        padding: 12px;
+      }
+
+      .blue h2 {
+        border-left: 4px solid var(--blue);
+      }
+
+      .green h2 {
+        border-left: 4px solid var(--green);
+      }
+
+      .orange h2 {
+        border-left: 4px solid var(--orange);
+      }
+
+      .red h2 {
+        border-left: 4px solid var(--red);
+      }
+
+      .slate h2 {
+        border-left: 4px solid var(--slate);
+      }
+
+      .arrow {
+        display: grid;
+        place-items: center;
+        color: #94a3b8;
+        font-size: 25px;
+      }
+
+      .list {
+        display: grid;
+        gap: 8px;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+
+      .list li {
+        padding: 9px 10px;
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        background: #fbfcfe;
+        color: #475569;
+        font-size: 13px;
+        line-height: 1.45;
+      }
+
+      .good {
+        border-color: #bbf7d0 !important;
+        background: #f0fdf4 !important;
+        color: #14532d !important;
+      }
+
+      .warn {
+        border-color: #fed7aa !important;
+        background: #fff7ed !important;
+        color: #7c2d12 !important;
+      }
+
+      .bad {
+        border-color: #fecaca !important;
+        background: #fef2f2 !important;
+        color: #7f1d1d !important;
+      }
+
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        overflow: hidden;
+        background: var(--paper);
+        font-size: 13px;
+      }
+
+      th,
+      td {
+        padding: 10px;
+        border-bottom: 1px solid var(--line);
+        text-align: left;
+        vertical-align: top;
+      }
+
+      th {
+        background: #f8fafc;
+        color: #334155;
+      }
+
+      tr:last-child td {
+        border-bottom: none;
+      }
+
+      code,
+      pre {
+        font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+        font-size: 12px;
+        color: #334155;
+      }
+
+      pre {
+        margin: 0;
+        white-space: pre-wrap;
+        line-height: 1.5;
+      }
+
+      .note {
+        margin-top: 14px;
+        padding: 13px;
+      }
+
+      @media (max-width: 1060px) {
+        .grid-2,
+        .grid-3,
+        .grid-4,
+        .loop {
+          grid-template-columns: 1fr;
+        }
+
+        .arrow {
+          transform: rotate(90deg);
+          height: 24px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>记忆管理智能体流程</h1>
+        <p class="lead">
+          这里把召回、整理、写入和冲突消解拆开：用户发言时只做确定性召回；assistant
+          完成后只标记 Session 待整理；只有 Session 不活跃满 10 分钟并通过过滤后，
+          才启动有受限动作空间的 Memory Manager Agent。
+        </p>
+      </header>
+
+      <h2 class="section-title"><span class="pill">1</span>整体时序</h2>
+      <section class="loop" aria-label="整体时序">
+        <article class="panel blue">
+          <h2>用户发言</h2>
+          <div class="body">
+            <ul class="list">
+              <li>只召回 user / BizRole 记忆。</li>
+              <li>不启动 Memory Manager Agent。</li>
+              <li>Skill Comments 不参与语义召回。</li>
+            </ul>
+          </div>
+        </article>
+
+        <div class="arrow">→</div>
+
+        <article class="panel green">
+          <h2>assistant 完成</h2>
+          <div class="body">
+            <ul class="list">
+              <li>记录稳定回答和关键工具摘要。</li>
+              <li>只标记 Session 为待整理候选。</li>
+              <li>不立即整理，避免连续对话被打断。</li>
+            </ul>
+          </div>
+        </article>
+
+        <div class="arrow">→</div>
+
+        <article class="panel orange">
+          <h2>后台扫描</h2>
+          <div class="body">
+            <ul class="list">
+              <li>最近 10 分钟没有新用户发言。</li>
+              <li>没有运行中的 turn 或后台任务。</li>
+              <li>通过低价值会话过滤后才整理。</li>
+            </ul>
+          </div>
+        </article>
+      </section>
+
+      <h2 class="section-title"><span class="pill">2</span>智能体的输入、目标和动作空间</h2>
+      <section class="grid-3" aria-label="智能体定义">
+        <article class="card">
+          <strong>输入</strong>
+          <p>Session 稳定快照、当前 user_id、当前 BizRole、涉及的 skill、关键工具结果、结束状态和过滤器判断。</p>
+        </article>
+        <article class="card">
+          <strong>目标</strong>
+          <p>只保存未来有复用价值的记忆；发现冲突时处理旧记忆；不确定或无价值时结束。</p>
+        </article>
+        <article class="card">
+          <strong>边界</strong>
+          <p>它不能直接改数据库，只能通过允许的记忆工具行动；工具层做权限和 schema 校验。</p>
+        </article>
+      </section>
+
+      <h2 class="section-title"><span class="pill">3</span>可调用工具</h2>
+      <section class="grid-3" aria-label="工具空间">
+        <article class="panel blue">
+          <h2>search_memory</h2>
+          <div class="body">
+            <ul class="list">
+              <li>按 record type / scope / owner / query 搜已有记录。</li>
+              <li>用于确认是否已有相同 topic 或冲突事实。</li>
+              <li>返回 active 和 disabled 的必要摘要，但默认优先 active。</li>
+            </ul>
+          </div>
+        </article>
+
+        <article class="panel green">
+          <h2>write_memory</h2>
+          <div class="body">
+            <ul class="list">
+              <li>支持 <code>add</code>、<code>replace</code>、<code>append</code>。</li>
+              <li>必须给出 record type、scope/owner、topic、content、reason。</li>
+              <li>replace 只能引用 search_memory 返回的候选 ID。</li>
+            </ul>
+          </div>
+        </article>
+
+        <article class="panel slate">
+          <h2>finish</h2>
+          <div class="body">
+            <ul class="list">
+              <li>没有值得写入的内容时调用。</li>
+              <li>已经完成必要写入后调用。</li>
+              <li>必须带简短 reason，便于审计。</li>
+            </ul>
+          </div>
+        </article>
+      </section>
+
+      <h2 class="section-title"><span class="pill">4</span>整理运行循环</h2>
+      <section class="loop" aria-label="运行循环">
+        <article class="panel orange">
+          <h2>观察对话</h2>
+          <div class="body">
+            <ul class="list">
+              <li>是否有长期偏好、角色规则、Skill Comment 改进？</li>
+              <li>是否是临时事实或普通任务状态？</li>
+              <li>是否存在用户明确纠正？</li>
+            </ul>
+          </div>
+        </article>
+
+        <div class="arrow">→</div>
+
+        <article class="panel blue">
+          <h2>必要时搜索</h2>
+          <div class="body">
+            <ul class="list">
+              <li>疑似新增：可先搜相同 scope/owner。</li>
+              <li>疑似纠正：必须搜旧记忆。</li>
+              <li>普通无价值：不搜，直接 finish。</li>
+            </ul>
+          </div>
+        </article>
+
+        <div class="arrow">→</div>
+
+        <article class="panel green">
+          <h2>写入或结束</h2>
+          <div class="body">
+            <ul class="list">
+              <li>新事实：write_memory add。</li>
+              <li>纠正旧事实：write_memory replace。</li>
+              <li>补充旧事实：write_memory append。</li>
+              <li>无价值：finish。</li>
+            </ul>
+          </div>
+        </article>
+      </section>
+
+      <h2 class="section-title"><span class="pill">5</span>工具参数草案</h2>
+      <section class="grid-2" aria-label="工具 schema">
+        <article class="panel slate">
+          <h2>search_memory</h2>
+          <div class="body">
+            <pre>{
+  "record_type": "memory | skill_comment",
+  "scope": "user | biz_role",
+  "owner": "u123 | solution/role | skill_id",
+  "query": "PRD 结构偏好",
+  "include_disabled": false,
+  "limit": 8
+}</pre>
+          </div>
+        </article>
+
+        <article class="panel slate">
+          <h2>write_memory</h2>
+          <div class="body">
+            <pre>{
+  "action": "add | replace | append",
+  "record_type": "memory",
+  "scope": "user",
+  "owner": "u123",
+  "topic": "prd_structure",
+  "content": "用户当前 PRD 结构偏好：背景、需求列表、验收标准、风险。",
+  "target_memory_id": "mem_old_1",
+  "reason": "用户明确纠正旧 PRD 结构偏好"
+}</pre>
+          </div>
+        </article>
+      </section>
+
+      <h2 class="section-title"><span class="pill">6</span>归属由智能体判断，但工具层约束</h2>
+      <section class="grid-2" aria-label="scope 判断与约束">
+        <table>
+          <thead>
+            <tr>
+              <th>智能体判断</th>
+              <th>建议记录类型</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>个人偏好、沟通习惯、个人职责、个人历史。</td>
+              <td><code>memory / user</code></td>
+            </tr>
+            <tr>
+              <td>当前 BizRole 下所有用户都应遵守的流程、规范、判断标准。</td>
+              <td><code>memory / biz_role</code></td>
+            </tr>
+            <tr>
+              <td>对某个 skill 的使用方式、输出结构、注意事项的纠正或改进。</td>
+              <td><code>skill_comment</code></td>
+            </tr>
+            <tr>
+              <td>临时事实、任务状态、单个客户当前信息、归属不确定。</td>
+              <td><code>finish</code> 或保守 <code>user</code></td>
+            </tr>
+          </tbody>
+        </table>
+
+        <table>
+          <thead>
+            <tr>
+              <th>工具层硬约束</th>
+              <th>目的</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>没有 BizRole 时不能写 <code>biz_role</code>。</td>
+              <td>防止共享记忆无归属。</td>
+            </tr>
+            <tr>
+              <td>没有当前 skill 时不能写 <code>skill_comment</code>。</td>
+              <td>防止 Skill Comment 串用。</td>
+            </tr>
+            <tr>
+              <td><code>replace</code> 只能指向搜索结果中的 ID。</td>
+              <td>防止模型幻觉删除旧记忆。</td>
+            </tr>
+            <tr>
+              <td>写 <code>biz_role</code> 和 <code>skill_comment</code> 的 reason 必须明确。</td>
+              <td>共享记忆写入门槛更高。</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <h2 class="section-title"><span class="pill">7</span>冲突消解如何发生</h2>
+      <section class="grid-4" aria-label="冲突消解">
+        <article class="card">
+          <strong>1. 发现可能冲突</strong>
+          <p>智能体看到“纠正一下”“不要再”“改成”等信号，或新事实与旧主题相同。</p>
+        </article>
+        <article class="card">
+          <strong>2. 调 search_memory</strong>
+          <p>搜索同 scope + owner 下相关旧记忆，拿到候选 ID 和内容。</p>
+        </article>
+        <article class="card">
+          <strong>3. 判断动作</strong>
+          <p>旧事实被否定则 replace；只是补充则 append；无关则 add 或 finish。</p>
+        </article>
+        <article class="card">
+          <strong>4. 工具层执行</strong>
+          <p>replace 会把旧记录 disabled，并记录 superseded_by；mem0 和自有表同步。</p>
+        </article>
+      </section>
+
+      <h2 class="section-title"><span class="pill">8</span>读取与注入仍然是确定性路径</h2>
+      <section class="grid-3" aria-label="读取与注入">
+        <article class="card">
+          <strong>用户记忆</strong>
+          <p>每轮用户消息前，用当前消息召回；filter 为 <code>scope=user + owner=current_user</code>；只注入 active。</p>
+        </article>
+        <article class="card">
+          <strong>BizRole 记忆</strong>
+          <p>Session 有 BizRole 时召回；filter 为 <code>scope=biz_role + owner=solution/role</code>；独立预算。</p>
+        </article>
+        <article class="card">
+          <strong>Skill Comments</strong>
+          <p>不按用户消息召回；加载对应 skill content 时，直接附带该 skill 的 active comments。</p>
+        </article>
+      </section>
+
+      <div class="note">
+        <strong>一句话总结</strong>
+        <p>
+          召回发生在用户发言时；整理发生在 Session 不活跃并通过过滤后。写入和冲突消解用一个受限工具空间的
+          Memory Manager Agent；读取和注入走确定性路径。这样既保留智能体处理复杂判断的能力，又把权限、ID、状态和共享边界收在工具层。
+        </p>
+      </div>
+    </main>
+  </body>
+</html>

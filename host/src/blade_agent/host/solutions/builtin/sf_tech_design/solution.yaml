@@ -1,8 +1,0 @@
-id: sf_tech_design
-name: SF Tech Design
-version: 0.1.0
-description: 仅基于需求产出功能实现与数据结构设计
-layout_type: default
-initial_mode: executing
-initial_message: 请仅基于需求，输出技术设计方案，重点是实现与数据结构。
-imported_skills: []

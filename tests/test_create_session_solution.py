@@ -21,6 +21,7 @@ class _FakeEngine:
         solution_id=None,
         template_id=None,
         primary_skill_id=None,
+        memory_enabled=None,
     ):
         self.calls.append(
             {
@@ -30,6 +31,7 @@ class _FakeEngine:
                 "solution_id": solution_id,
                 "template_id": template_id,
                 "primary_skill_id": primary_skill_id,
+                "memory_enabled": memory_enabled,
             }
         )
         if solution_id == "missing":
@@ -37,11 +39,22 @@ class _FakeEngine:
         return "session-1"
 
 
+class _FakeUserDB:
+    def get_preference(self, user_id: str, key: str) -> str | None:
+        del user_id, key
+        return None
+
+    def get_biz_role_whitelist(self, user_id: str, solution_id: str) -> None:
+        del user_id, solution_id
+        return None
+
+
 def _client(engine: _FakeEngine, monkeypatch) -> TestClient:
     app = FastAPI()
     app.include_router(sessions.router)
     app.dependency_overrides[deps.get_current_user_id] = lambda: "user-1"
     monkeypatch.setattr(sessions, "get_engine", lambda: engine)
+    monkeypatch.setattr(sessions, "get_user_db", lambda: _FakeUserDB())
     return TestClient(app)
 
 
@@ -61,6 +74,7 @@ def test_create_session_defaults_to_plain_chat(monkeypatch) -> None:
             "solution_id": None,
             "template_id": None,
             "primary_skill_id": None,
+            "memory_enabled": True,
         }
     ]
 
@@ -139,6 +153,7 @@ def test_create_session_primary_skill_does_not_default_to_solution(monkeypatch) 
             "solution_id": None,
             "template_id": None,
             "primary_skill_id": "demo/skill",
+            "memory_enabled": True,
         }
     ]
 

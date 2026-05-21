@@ -166,6 +166,7 @@ class SessionManager:
         biz_role_id: str | None = None,
         template_id: str | None = None,
         primary_skill_id: str | None = None,
+        memory_enabled: bool = True,
     ) -> tuple[SessionInfo, JsonlHistoryStore]:
         self.heal_session_layout(session_id)
         info = self._index.create(
@@ -177,6 +178,7 @@ class SessionManager:
             template_id=template_id,
             model=model or self._default_model or None,
             primary_skill_id=primary_skill_id,
+            memory_enabled=memory_enabled,
         )
         history = self.history_store(session_id)
         history.create_header(

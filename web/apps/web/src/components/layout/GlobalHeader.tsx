@@ -629,6 +629,8 @@ export function GlobalHeader() {
             avatarUrl={user?.avatar_url}
             displayName={user?.display_name || user?.username}
             bizRoleName={bizRoleName}
+            sessionId={activeSessionId}
+            sessionMemoryEnabled={session?.memory_enabled}
             onLogout={logout}
           />
         </div>

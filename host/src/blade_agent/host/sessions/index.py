@@ -65,6 +65,7 @@ class SessionInfo:
     is_pinned: bool = False
     pinned_at: datetime | None = None
     is_example: bool = False
+    memory_enabled: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,7 +84,7 @@ class SessionIndex:
     _SELECT_COLUMNS = (
         "id, intent, status, created_at, updated_at, plan_summary, user_id, "
         "solution_id, biz_role_id, template_id, model, shared, primary_skill_id, bound_skill_id, "
-        "replay_state, is_pinned, pinned_at, is_example"
+        "replay_state, is_pinned, pinned_at, is_example, memory_enabled"
     )
 
     def __init__(
@@ -145,6 +146,7 @@ class SessionIndex:
         self._ensure_column("is_pinned", "INTEGER NOT NULL DEFAULT 0")
         self._ensure_column("pinned_at", "TEXT")
         self._ensure_column("is_example", "INTEGER NOT NULL DEFAULT 0")
+        self._ensure_column("memory_enabled", "INTEGER NOT NULL DEFAULT 1")
         self._ensure_share_schema()
         self._migrate_entry_type_to_template_id()
         self._backfill_entry_type_from_template_id()
@@ -219,6 +221,7 @@ class SessionIndex:
         template_id: str | None = None,
         model: str | None = None,
         primary_skill_id: str | None = None,
+        memory_enabled: bool = True,
     ) -> SessionInfo:
         now = _now()
         now_str = now.isoformat()
@@ -240,8 +243,8 @@ class SessionIndex:
             self._conn.execute(
                 "INSERT INTO sessions "
                 "(id, intent, status, created_at, updated_at, user_id, "
-                "solution_id, biz_role_id, template_id, model, entry_type, primary_skill_id) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "solution_id, biz_role_id, template_id, model, entry_type, primary_skill_id, memory_enabled) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     session_id,
                     intent,
@@ -255,6 +258,7 @@ class SessionIndex:
                     model,
                     legacy_entry_type,
                     primary_skill_id,
+                    int(memory_enabled),
                 ),
             )
             self._conn.commit()
@@ -270,6 +274,7 @@ class SessionIndex:
             template_id=template_id,
             model=model,
             primary_skill_id=primary_skill_id,
+            memory_enabled=memory_enabled,
         )
 
     def update_replay_state(
@@ -517,6 +522,14 @@ class SessionIndex:
             )
             self._conn.commit()
 
+    def update_memory_enabled(self, session_id: str, enabled: bool) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE sessions SET memory_enabled=?, updated_at=? WHERE id=?",
+                (int(enabled), _now().isoformat(), session_id),
+            )
+            self._conn.commit()
+
     def create_share(
         self,
         session_id: str,
@@ -650,6 +663,7 @@ class SessionIndex:
             is_pinned,
             pinned_at,
             is_example,
+            memory_enabled,
         ) = row
         session_id = str(sid)
         clean_solution_id = _clean_optional(None if solution_id is None else str(solution_id))
@@ -700,6 +714,7 @@ class SessionIndex:
                 else datetime.fromisoformat(str(pinned_at).replace("Z", "+00:00"))
             ),
             is_example=bool(is_example) if is_example is not None else False,
+            memory_enabled=bool(memory_enabled) if memory_enabled is not None else True,
         )
 
     @staticmethod

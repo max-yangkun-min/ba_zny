@@ -21,6 +21,12 @@ const TYPE_LABELS: Record<string, string> = {
   experience: "试错经验",
 }
 
+const SCOPE_LABELS: Record<string, string> = {
+  user: "我的记忆",
+  biz_role: "角色共享",
+  skill_comment: "Skill Comment",
+}
+
 const PAGE_SIZE = 20
 
 /** Use "" as "all skills" sentinel in the filter select. */
@@ -46,6 +52,7 @@ export function MemoriesPage() {
   // Filters
   const [keyword, setKeyword] = useState("")
   const [typeFilter, setTypeFilter] = useState("")
+  const [scopeFilter, setScopeFilter] = useState("")
   const [skillFilter, setSkillFilter] = useState(SKILL_FILTER_ALL)
   const [statusFilter, setStatusFilter] = useState("")
   const [page, setPage] = useState(0)
@@ -81,6 +88,7 @@ export function MemoriesPage() {
     () => ({
       keyword: keyword || undefined,
       type: typeFilter || undefined,
+      scope: scopeFilter || undefined,
       skill_name:
         skillFilter === SKILL_FILTER_ALL
           ? undefined
@@ -91,7 +99,7 @@ export function MemoriesPage() {
       offset: page * PAGE_SIZE,
       limit: PAGE_SIZE,
     }),
-    [keyword, typeFilter, skillFilter, statusFilter, page],
+    [keyword, typeFilter, scopeFilter, skillFilter, statusFilter, page],
   )
 
   const { data, isLoading, error, isError } = useQuery({
@@ -222,16 +230,10 @@ export function MemoriesPage() {
         {memoryDisabled && (
           <div className="mb-6 rounded-lg border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-sm">
             <p className="font-medium text-amber-600 dark:text-amber-300">
-              记忆功能尚未启用
+              记忆服务不可用
             </p>
             <p className="mt-1 text-muted-foreground">
-              请联系管理员开启该功能后再访问本页面。
-            </p>
-            <p className="mt-2 text-xs text-muted-foreground">
-              管理员：在项目根目录 <code className="rounded bg-muted px-1">.env</code>{" "}
-              中添加{" "}
-              <code className="rounded bg-muted px-1">ENABLE_MEMORY=true</code>
-              ，然后重启后端服务。
+              请联系管理员检查 mem0、Chroma 和 embedding 模型配置。
             </p>
           </div>
         )}
@@ -266,6 +268,19 @@ export function MemoriesPage() {
             <option value="experience">试错经验</option>
           </select>
           <select
+            value={scopeFilter}
+            onChange={(e) => {
+              setScopeFilter(e.target.value)
+              setPage(0)
+            }}
+            className="rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground focus:border-ring focus:outline-none"
+          >
+            <option value="">全部归属</option>
+            <option value="user">我的记忆</option>
+            <option value="biz_role">角色共享</option>
+            <option value="skill_comment">Skill Comment</option>
+          </select>
+          <select
             value={skillFilter}
             onChange={(e) => {
               setSkillFilter(e.target.value)
@@ -273,8 +288,8 @@ export function MemoriesPage() {
             }}
             className="rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground focus:border-ring focus:outline-none"
           >
-            <option value={SKILL_FILTER_ALL}>全部技能</option>
-            <option value={SKILL_FILTER_GENERAL}>通用经验</option>
+            <option value={SKILL_FILTER_ALL}>全部 Skill Comment</option>
+            <option value={SKILL_FILTER_GENERAL}>非 Skill Comment</option>
             {skillNames.map((name) => (
               <option key={name} value={name}>
                 {name}
@@ -350,7 +365,8 @@ export function MemoriesPage() {
                   </th>
                   <th className="px-3 py-3 text-left font-medium text-muted-foreground">内容</th>
                   <th className="w-24 px-3 py-3 text-left font-medium text-muted-foreground">类型</th>
-                  <th className="w-28 px-3 py-3 text-left font-medium text-muted-foreground">关联技能</th>
+                  <th className="w-28 px-3 py-3 text-left font-medium text-muted-foreground">归属</th>
+                  <th className="w-32 px-3 py-3 text-left font-medium text-muted-foreground">主题</th>
                   <th className="w-36 px-3 py-3 text-left font-medium text-muted-foreground">创建时间</th>
                   <th className="w-36 px-3 py-3 text-left font-medium text-muted-foreground">最近使用</th>
                   <th className="w-28 px-3 py-3 text-right font-medium text-muted-foreground">操作</th>
@@ -432,7 +448,15 @@ export function MemoriesPage() {
                       {TYPE_LABELS[mem.type] ?? mem.type}
                     </td>
                     <td className="px-3 py-3 text-muted-foreground">
-                      {mem.skill_name ?? "通用经验"}
+                      {SCOPE_LABELS[mem.scope ?? ""] ?? mem.scope ?? "我的记忆"}
+                      {mem.owner && mem.scope !== "user" ? (
+                        <div className="mt-1 truncate text-[11px] text-muted-foreground/80">
+                          {mem.owner}
+                        </div>
+                      ) : null}
+                    </td>
+                    <td className="px-3 py-3 text-xs text-muted-foreground">
+                      {mem.topic ?? "-"}
                     </td>
                     <td className="px-3 py-3 text-xs text-muted-foreground">
                       {formatDateTime(mem.created_at)}

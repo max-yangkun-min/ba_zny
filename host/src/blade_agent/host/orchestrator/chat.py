@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
 import time
 import uuid
 from collections.abc import Callable
@@ -33,7 +34,13 @@ from blade_agent.core.tracing import TracingLLMClient, build_trace_headers
 
 from ..llm import ContextLengthExceeded, OpenAICompatLLMClient
 from ..sessions.compaction import CompactionSkipped
-from ..memory import InjectionResult, MemoryInjectionCoordinator, MemoryStore, detect_latest_skill_for_injection
+from ..memory import (
+    InjectionResult,
+    MemoryInjectionCoordinator,
+    MemoryService,
+    MemoryStore,
+    detect_latest_skill_for_injection,
+)
 from ..paths import to_display_cwd
 from ..sessions import (
     ContextBuilder,
@@ -351,6 +358,23 @@ def _replace_current_user_content(
     return replaced
 
 
+def _message_text_for_memory(message: Any) -> str:
+    if isinstance(message, str):
+        return message
+    if isinstance(message, list):
+        parts: list[str] = []
+        for item in message:
+            if isinstance(item, dict):
+                value = item.get("text") or item.get("content")
+                if isinstance(value, str):
+                    parts.append(value)
+        return "\n".join(parts)
+    if isinstance(message, dict):
+        value = message.get("text") or message.get("content")
+        return value if isinstance(value, str) else ""
+    return str(message or "")
+
+
 class ChatOrchestrator:
     def __init__(
         self,
@@ -362,6 +386,7 @@ class ChatOrchestrator:
         skill_registry: SkillRegistry | None = None,
         solution_registry: SolutionRegistry | None = None,
         memory_store: MemoryStore | None = None,
+        memory_service: MemoryService | None = None,
         tool_approval: ToolApproval | None = None,
         default_enable_thinking: bool | None = None,
         default_max_turns: int = 300,
@@ -384,6 +409,7 @@ class ChatOrchestrator:
         self._skill_registry = skill_registry
         self._solution_registry = solution_registry
         self._memory_store = memory_store
+        self._memory_service = memory_service
         self._tool_approval = tool_approval
         self._default_enable_thinking = default_enable_thinking
         self._default_max_turns = default_max_turns
@@ -394,6 +420,9 @@ class ChatOrchestrator:
         self._on_bg_complete = on_bg_complete
         self._set_plan_tracker = set_plan_tracker
         self._tracing_provider = tracing_provider
+        # 保证同一时刻只有一个 tracing flush 线程在跑：flush() 在 Langfuse
+        # 不可达时会无限阻塞，限制为单线程可避免线程数无界增长。
+        self._tracing_flush_lock = threading.Lock()
         self._sandbox_enabled = sandbox_enabled
         self._compactor_factory = compactor_factory
         self._compaction_enabled = compaction_enabled
@@ -607,7 +636,8 @@ class ChatOrchestrator:
 
         # Detect current skill from history for memory injection
         current_skill: str | None = None
-        if self._memory_store is not None:
+        memory_enabled = bool(getattr(session_info, "memory_enabled", True))
+        if memory_enabled and self._memory_store is not None:
             current_skill = detect_latest_skill_for_injection(llm_history)
         prompt, injection_result = self._build_prompt(
             message=request.message,
@@ -620,6 +650,7 @@ class ChatOrchestrator:
             session_dir=user_workspace,
             tools=available_tools,
             current_skill=current_skill,
+            memory_enabled=memory_enabled,
             registry_token=request.registry_token,
         )
         llm_config = self._build_llm_config(request, mode=mode)
@@ -850,21 +881,44 @@ class ChatOrchestrator:
         tracker_registered = False
 
         def _finish_tracing(status: str, duration_ms: int) -> None:
-            if self._tracing_provider is None:
+            provider = self._tracing_provider
+            if provider is None:
                 return
+            # on_chat_end 只做内存里的 span 收尾，不阻塞，可留在事件循环线程。
             try:
-                self._tracing_provider.on_chat_end(
+                provider.on_chat_end(
                     session_id=request.session_id,
                     chat_run_id=chat_run_id,
                     loop_name="root",
                     metadata={"status": status, "duration_ms": duration_ms},
                 )
             except Exception:
-                pass
+                logger.warning("tracing on_chat_end failed", exc_info=True)
+            # flush() 会阻塞到 Langfuse 上传队列清空；Langfuse 不可达时会无限期
+            # 阻塞。绝不能在事件循环线程上调用，否则整个服务器停止响应。
+            # 改为后台 daemon 线程，并用非阻塞锁保证同一时刻最多一个 flush，
+            # 避免 Langfuse 长期不可用时线程数无界增长。
+            def _flush_in_background() -> None:
+                if not self._tracing_flush_lock.acquire(blocking=False):
+                    return
+                try:
+                    provider.flush()
+                except Exception:
+                    logger.warning("tracing flush failed", exc_info=True)
+                finally:
+                    self._tracing_flush_lock.release()
+
+            # tracing 一律 fail-open：线程创建本身也可能失败（资源耗尽、
+            # 解释器关闭期），不能让它把一个已完成的 chat 拖成失败、或盖掉
+            # 原本的异常路径。
             try:
-                self._tracing_provider.flush()
+                threading.Thread(
+                    target=_flush_in_background,
+                    name="tracing-flush",
+                    daemon=True,
+                ).start()
             except Exception:
-                pass
+                logger.warning("tracing flush thread start failed", exc_info=True)
 
         try:
             if self._set_plan_tracker is not None:
@@ -1050,14 +1104,22 @@ class ChatOrchestrator:
         session_dir: Any,
         tools: list[Any],
         current_skill: str | None = None,
+        memory_enabled: bool = True,
         registry_token: str | None = None,
     ) -> tuple[PromptBuildResult, InjectionResult | None]:
         memories_text = ""
         injection_result: InjectionResult | None = None
-        if self._memory_store is not None:
-            coordinator = MemoryInjectionCoordinator(self._memory_store)
-            injection_result = coordinator.inject(
-                user_id=session_user_id, skill_name=current_skill,
+        if memory_enabled and self._memory_store is not None:
+            coordinator = MemoryInjectionCoordinator(self._memory_store, self._memory_service)
+            biz_role_owner = (
+                f"solution:{solution.id}/biz_role:{biz_role_id}"
+                if solution is not None and biz_role_id
+                else None
+            )
+            injection_result = coordinator.inject_for_chat(
+                user_id=session_user_id,
+                query=_message_text_for_memory(message),
+                biz_role_owner=biz_role_owner,
             )
             memories_text = injection_result["text"]
 

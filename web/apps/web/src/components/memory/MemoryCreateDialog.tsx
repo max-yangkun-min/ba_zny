@@ -10,6 +10,7 @@ interface MemoryCreateDialogProps {
 }
 
 const MAX_CONTENT_LENGTH = 500
+type MemoryScope = "user" | "biz_role" | "skill_comment"
 
 export function MemoryCreateDialog({
   open,
@@ -18,7 +19,9 @@ export function MemoryCreateDialog({
 }: MemoryCreateDialogProps) {
   const [content, setContent] = useState("")
   const [type, setType] = useState<"feedback" | "experience">("feedback")
-  const [skillName, setSkillName] = useState("")
+  const [scope, setScope] = useState<MemoryScope>("user")
+  const [owner, setOwner] = useState("")
+  const [topic, setTopic] = useState("")
   const [submitError, setSubmitError] = useState<string | null>(null)
 
   const trimmed = content.trim()
@@ -27,11 +30,19 @@ export function MemoryCreateDialog({
     : content.length > MAX_CONTENT_LENGTH
       ? `内容不能超过 ${MAX_CONTENT_LENGTH} 字`
       : null
+  const ownerError =
+    scope !== "user" && !owner.trim()
+      ? scope === "biz_role"
+        ? "业务角色标识不能为空"
+        : "Skill 标识不能为空"
+      : null
 
   const reset = () => {
     setContent("")
     setType("feedback")
-    setSkillName("")
+    setScope("user")
+    setOwner("")
+    setTopic("")
     setSubmitError(null)
   }
 
@@ -55,12 +66,17 @@ export function MemoryCreateDialog({
   if (!open) return null
 
   const submit = () => {
-    if (contentError || mutation.isPending) return
+    if (contentError || ownerError || mutation.isPending) return
     setSubmitError(null)
+    const trimmedOwner = owner.trim()
     mutation.mutate({
       content: trimmed,
       type,
-      skill_name: skillName.trim() || null,
+      record_type: scope === "skill_comment" ? "skill_comment" : "memory",
+      scope,
+      owner: scope === "user" ? null : trimmedOwner || null,
+      skill_name: scope === "skill_comment" ? trimmedOwner || null : null,
+      topic: topic.trim() || null,
     })
   }
 
@@ -156,18 +172,63 @@ export function MemoryCreateDialog({
 
           <div className="space-y-2">
             <label
-              htmlFor="memory-skill-input"
+              htmlFor="memory-scope-select"
               className="block text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]"
             >
-              关联技能（可选）
+              归属
+            </label>
+            <select
+              id="memory-scope-select"
+              value={scope}
+              onChange={(e) => setScope(e.target.value as MemoryScope)}
+              disabled={mutation.isPending}
+              className="w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2 text-sm text-[hsl(var(--foreground))] outline-none transition-colors focus:border-[hsl(var(--ring))]"
+            >
+              <option value="user">我的记忆</option>
+              <option value="biz_role">业务角色共享记忆</option>
+              <option value="skill_comment">Skill Comment</option>
+            </select>
+          </div>
+
+          {scope !== "user" && (
+            <div className="space-y-2">
+              <label
+                htmlFor="memory-owner-input"
+                className="block text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]"
+              >
+                {scope === "biz_role" ? "业务角色标识" : "Skill 标识"}
+              </label>
+              <input
+                id="memory-owner-input"
+                type="text"
+                value={owner}
+                onChange={(e) => setOwner(e.target.value)}
+                maxLength={255}
+                placeholder={
+                  scope === "biz_role"
+                    ? "例如：solution:product/biz_role:frontend"
+                    : "例如：dev"
+                }
+                disabled={mutation.isPending}
+                className="w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2 text-sm text-[hsl(var(--foreground))] placeholder:text-[hsl(var(--muted-foreground))] outline-none transition-colors focus:border-[hsl(var(--ring))]"
+              />
+            </div>
+          )}
+
+          <div className="space-y-2">
+            <label
+              htmlFor="memory-topic-input"
+              className="block text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]"
+            >
+              主题（可选）
             </label>
             <input
-              id="memory-skill-input"
+              id="memory-topic-input"
               type="text"
-              value={skillName}
-              onChange={(e) => setSkillName(e.target.value)}
+              value={topic}
+              onChange={(e) => setTopic(e.target.value)}
               maxLength={255}
-              placeholder="留空表示通用经验，所有场景都会用到"
+              placeholder="例如：prd_structure"
               disabled={mutation.isPending}
               className="w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2 text-sm text-[hsl(var(--foreground))] placeholder:text-[hsl(var(--muted-foreground))] outline-none transition-colors focus:border-[hsl(var(--ring))]"
             />
@@ -178,6 +239,7 @@ export function MemoryCreateDialog({
               {submitError}
             </div>
           )}
+          {ownerError && <p className="text-xs text-red-400">{ownerError}</p>}
         </div>
 
         <div className="flex items-center justify-end gap-2 border-t border-[hsl(var(--border))] px-4 py-3">
@@ -192,7 +254,7 @@ export function MemoryCreateDialog({
           <button
             type="button"
             onClick={submit}
-            disabled={!!contentError || mutation.isPending}
+            disabled={!!contentError || !!ownerError || mutation.isPending}
             className="inline-flex items-center gap-1.5 rounded-md bg-[hsl(var(--primary))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--primary-foreground))] transition-colors hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {mutation.isPending && <Loader2 className="h-3 w-3 animate-spin" />}

@@ -43,7 +43,15 @@ from .execution import SessionExecutionRuntime
 from .fork_pause import ChildPauseState
 from .fork_resume import ForkResumeMixin
 from .llm import EngineConfig, OpenAICompatLLMClient
-from .memory import MemoryStore
+from .memory import (
+    LexicalMemoryService,
+    Mem0Client,
+    MemoryEngineConfig,
+    MemoryService,
+    MemoryStore,
+    create_mem0_client,
+    load_memory_backend_config,
+)
 from .orchestrator import (
     ChatOrchestrator,
     PromptBuilder,
@@ -96,6 +104,8 @@ class Engine(
         session_manager: SessionManager | None = None,
         tool_registry: ToolRegistry | None = None,
         memory_store: MemoryStore | None = None,
+        memory_service: MemoryService | None = None,
+        memory_client: Mem0Client | None = None,
         chat_orchestrator: ChatOrchestrator | None = None,
     ) -> None:
         if isinstance(skill_source_paths, (str, Path)):
@@ -140,16 +150,59 @@ class Engine(
         self._fork_pause_registry: dict[str, ChildPauseState] = {}
         self._tool_registry = tool_registry or ToolRegistry()
         self._memory_store = memory_store
-        if self._memory_store is None and config.enable_memory:
+        if self._memory_store is None:
             self._memory_store = MemoryStore(
                 self._session_manager.index._conn,
                 self._session_manager.index._lock,
             )
+        self._memory_service = memory_service
+        if self._memory_service is None:
+            if memory_client is None:
+                memory_config = load_memory_backend_config(
+                    config.memory_config_path,
+                    workspace=self._workspace,
+                )
+                if memory_config.mode != "lexical" and memory_config.vector_configured:
+                    # Keep Chroma next to the session SQLite database lifecycle instead
+                    # of exposing another deployment knob.
+                    chroma_path = self._workspace / ".memory" / "chroma"
+                    memory_client = create_mem0_client(
+                        MemoryEngineConfig(
+                            chroma_path=chroma_path,
+                            chroma_collection=memory_config.vector.collection,
+                            llm_model=config.model,
+                            llm_api_key=config.api_key,
+                            llm_base_url=config.base_url,
+                            embedding_provider=memory_config.vector.provider,
+                            embedding_model=memory_config.vector.model,
+                            embedding_base_url=memory_config.vector.base_url,
+                            embedding_api_key=memory_config.vector.resolved_api_key,
+                            embedding_dims=memory_config.vector.dims,
+                        )
+                    )
+                elif memory_config.mode == "vector":
+                    raise RuntimeError(
+                        "memory config mode is vector, but vector.provider/vector.model is missing"
+                    )
+                else:
+                    self._memory_service = LexicalMemoryService(
+                        store=self._memory_store,
+                        min_score=memory_config.lexical.min_score,
+                    )
+            if self._memory_service is None:
+                if memory_client is None:
+                    raise RuntimeError("memory service initialization failed")
+                self._memory_service = MemoryService(
+                    store=self._memory_store,
+                    client=memory_client,
+                )
         self._env_resolver: EnvResolver | None = None
         if tool_registry is None:
             self._register_builtin_providers(self._execution_runtime)
         self._pending_session_titles: dict[str, dict[str, Any]] = {}
         self._pending_memory_extractions: dict[str, dict[str, Any]] = {}
+        self._memory_review_tasks: dict[str, asyncio.Task[None]] = {}
+        self._memory_review_sleep = asyncio.sleep
         self._session_event_handlers: dict[str, EventHandler] = {}
         self._background_wakeup_tasks: dict[str, asyncio.Task[None]] = {}
         self._prompt_builder = prompt_builder or PromptBuilder()
@@ -161,6 +214,7 @@ class Engine(
             skill_registry=self._skill_registry,
             solution_registry=self._solution_registry,
             memory_store=self._memory_store,
+            memory_service=self._memory_service,
             tool_approval=tool_approval,
             default_enable_thinking=profile.enable_thinking,
             default_max_turns=config.max_turns,
@@ -199,6 +253,10 @@ class Engine(
     @property
     def memory_store(self) -> MemoryStore | None:
         return self._memory_store
+
+    @property
+    def memory_service(self) -> MemoryService | None:
+        return self._memory_service
 
     @property
     def chat_orchestrator(self) -> ChatOrchestrator:
@@ -256,6 +314,9 @@ class Engine(
     def update_session_shared(self, session_id: str, shared: bool) -> None:
         self._session_manager.index.update_shared(session_id, shared)
 
+    def update_session_memory_enabled(self, session_id: str, enabled: bool) -> None:
+        self._session_manager.index.update_memory_enabled(session_id, enabled)
+
     def update_session_model(self, session_id: str, model: str) -> None:
         self._session_manager.update_model(session_id, model)
 
@@ -292,6 +353,10 @@ class Engine(
         except Exception:
             logger.warning("env resolver failed for session %s", session_id, exc_info=True)
             return {}
+
+    def _is_session_memory_enabled(self, session_id: str) -> bool:
+        info = self._session_manager.index.get(session_id)
+        return bool(info is None or info.memory_enabled)
 
     def _is_solution_session(self, session_id: str) -> bool:
         info = self._session_manager.index.get(session_id)
@@ -372,6 +437,9 @@ class Engine(
         self._plan_trackers.pop(session_id, None)
         self._pending_session_titles.pop(session_id, None)
         self._pending_memory_extractions.pop(session_id, None)
+        review_task = self._memory_review_tasks.pop(session_id, None)
+        if review_task is not None and not review_task.done():
+            review_task.cancel()
         wakeup_task = self._background_wakeup_tasks.pop(session_id, None)
         if wakeup_task is not None and not wakeup_task.done():
             wakeup_task.cancel()
@@ -713,6 +781,7 @@ class Engine(
                     session_skill_root_resolver=self._session_manager.skill_root,
                     memory_store=self._memory_store,
                     user_id_resolver=self._resolve_session_user_id,
+                    memory_enabled_resolver=self._is_session_memory_enabled,
                     registry_token_resolver=self._resolve_session_registry_token,
                     session_only_resolver=self._is_solution_session,
                     on_first_skill_use=self._maybe_bind_first_skill,
@@ -826,7 +895,7 @@ class Engine(
                     event_handler=self._event_handler_for_session(session_id),
                 )
                 pending_title = self.take_pending_session_title(session_id)
-                pending_memory = self.take_pending_memory_extraction(session_id)
+                pending_memory = self.take_pending_memory_extraction(session_id, force=True)
                 await self.finalize_pending_session_title(session_id, pending_title)
                 await self.finalize_pending_memory_extraction(session_id, pending_memory)
             except RuntimeError as exc:

@@ -1,15 +1,15 @@
 """REST API tests for /api/memories."""
 
 from __future__ import annotations
-
-import os
 from pathlib import Path
+from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
 from blade_agent.server.app import create_app
-from blade_agent.server.deps import get_engine
+from blade_agent.server.deps import get_engine, get_user_db
 from auth_test_utils import get_current_auth_harness
+from tests.test_memory_service import FakeMem0Client
 
 
 def _make_client(tmp_path: Path) -> TestClient:
@@ -17,15 +17,11 @@ def _make_client(tmp_path: Path) -> TestClient:
     skills = tmp_path / "skills"
     workspace.mkdir(exist_ok=True)
     skills.mkdir(exist_ok=True)
-    old_enable_memory = os.environ.get("ENABLE_MEMORY")
-    os.environ["ENABLE_MEMORY"] = "true"
-    try:
-        app = create_app(workspace=workspace, skills_path=skills)
-    finally:
-        if old_enable_memory is None:
-            os.environ.pop("ENABLE_MEMORY", None)
-        else:
-            os.environ["ENABLE_MEMORY"] = old_enable_memory
+    app = create_app(
+        workspace=workspace,
+        skills_path=skills,
+        memory_client=FakeMem0Client(),
+    )
     return TestClient(app)
 
 
@@ -44,6 +40,23 @@ def _seed(store, user_id: str = "u1") -> list[int]:
     ids.append(store.add("experience", "经验记忆B", "s2", user_id=user_id))
     ids.append(store.add("feedback", "技能反馈C", "s3", user_id=user_id, skill_name="skillX"))
     return ids
+
+
+def _install_solution_with_roles() -> None:
+    solution = SimpleNamespace(
+        id="product-dev",
+        roles=(
+            SimpleNamespace(id="frontend", name="前端开发", description=""),
+            SimpleNamespace(id="pm", name="产品经理", description=""),
+        ),
+    )
+
+    def get_solution(solution_id: str):
+        if solution_id == solution.id:
+            return solution
+        raise KeyError(solution_id)
+
+    get_engine()._solution_registry = SimpleNamespace(get=get_solution)
 
 
 class TestListMemories:
@@ -236,6 +249,116 @@ class TestUpdateMemory:
             headers=_auth(),
         )
         assert resp.status_code == 400
+
+    def test_update_ignores_mem0_id_field(self, tmp_path: Path):
+        client = _make_client(tmp_path)
+        store = get_engine().memory_store
+        ids = _seed(store)
+
+        resp = client.put(
+            f"/api/memories/{ids[0]}",
+            json={"content": "更新后内容", "mem0_id": "client-supplied"},
+            headers=_auth(),
+        )
+
+        assert resp.status_code == 200
+        assert resp.json()["content"] == "更新后内容"
+
+    def test_update_skill_comment_skill_name_syncs_owner(self, tmp_path: Path):
+        client = _make_client(tmp_path)
+        created = client.post(
+            "/api/memories",
+            json={
+                "content": "导出 Excel 时表头加粗",
+                "type": "experience",
+                "skill_name": "excel",
+            },
+            headers=_auth(),
+        )
+        memory_id = created.json()["id"]
+
+        resp = client.put(
+            f"/api/memories/{memory_id}",
+            json={"skill_name": "spreadsheet"},
+            headers=_auth(),
+        )
+
+        assert resp.status_code == 200
+        assert resp.json()["skill_name"] == "spreadsheet"
+        assert resp.json()["owner"] == "spreadsheet"
+
+    def test_update_rejects_skill_comment_without_skill_name(self, tmp_path: Path):
+        client = _make_client(tmp_path)
+        store = get_engine().memory_store
+        ids = _seed(store)
+
+        resp = client.put(
+            f"/api/memories/{ids[0]}",
+            json={"record_type": "skill_comment"},
+            headers=_auth(),
+        )
+
+        assert resp.status_code == 400
+
+    def test_update_normalizes_skill_comment_scope_and_owner(self, tmp_path: Path):
+        client = _make_client(tmp_path)
+        store = get_engine().memory_store
+        ids = _seed(store)
+
+        resp = client.put(
+            f"/api/memories/{ids[0]}",
+            json={"record_type": "skill_comment", "skill_name": "spreadsheet"},
+            headers=_auth(),
+        )
+
+        assert resp.status_code == 200
+        assert resp.json()["record_type"] == "skill_comment"
+        assert resp.json()["scope"] == "skill_comment"
+        assert resp.json()["owner"] == "spreadsheet"
+
+    def test_update_rejects_unavailable_biz_role_owner(self, tmp_path: Path):
+        client = _make_client(tmp_path)
+        _install_solution_with_roles()
+        get_user_db().set_biz_role_whitelist("u1", "product-dev", ["frontend"])
+        store = get_engine().memory_store
+        ids = _seed(store)
+
+        resp = client.put(
+            f"/api/memories/{ids[0]}",
+            json={"scope": "biz_role", "owner": "solution:product-dev/biz_role:pm"},
+            headers=_auth("u1"),
+        )
+
+        assert resp.status_code == 403
+
+    def test_update_rejects_mismatched_user_memory_owner(self, tmp_path: Path):
+        client = _make_client(tmp_path)
+        store = get_engine().memory_store
+        ids = _seed(store)
+
+        resp = client.put(
+            f"/api/memories/{ids[0]}",
+            json={"scope": "user", "owner": "other-user"},
+            headers=_auth("u1"),
+        )
+
+        assert resp.status_code == 400
+
+    def test_update_user_memory_owner_normalizes_to_current_user(self, tmp_path: Path):
+        client = _make_client(tmp_path)
+        store = get_engine().memory_store
+        ids = _seed(store)
+        store.update(ids[0], user_id="u1", scope="biz_role", owner="solution:old/biz_role:old")
+
+        resp = client.put(
+            f"/api/memories/{ids[0]}",
+            json={"scope": "user"},
+            headers=_auth("u1"),
+        )
+
+        assert resp.status_code == 200
+        assert resp.json()["scope"] == "user"
+        assert resp.json()["owner"] == "u1"
 
 
 class TestPatchMemory:
@@ -437,6 +560,30 @@ class TestCreateMemory:
         u2_list = client.get("/api/memories", headers=_auth("u2"))
         assert u2_list.json()["total"] == 0
 
+    def test_create_rejects_mismatched_user_memory_owner(self, tmp_path: Path):
+        client = _make_client(tmp_path)
+
+        resp = client.post(
+            "/api/memories",
+            json={"content": "用户自己的偏好", "type": "feedback", "scope": "user", "owner": "u2"},
+            headers=_auth("u1"),
+        )
+
+        assert resp.status_code == 400
+
+    def test_create_user_memory_owner_normalizes_to_current_user(self, tmp_path: Path):
+        client = _make_client(tmp_path)
+
+        resp = client.post(
+            "/api/memories",
+            json={"content": "用户自己的偏好", "type": "feedback", "scope": "user"},
+            headers=_auth("u1"),
+        )
+
+        assert resp.status_code == 201
+        assert resp.json()["scope"] == "user"
+        assert resp.json()["owner"] == "u1"
+
     def test_created_memory_is_injectable(self, tmp_path: Path):
         client = _make_client(tmp_path)
         resp = client.post(
@@ -452,3 +599,40 @@ class TestCreateMemory:
         )
         all_contents = [m["content"] for m in skill_mems + general_mems]
         assert "可注入测试" in all_contents
+
+    def test_create_rejects_unavailable_biz_role_owner(self, tmp_path: Path):
+        client = _make_client(tmp_path)
+        _install_solution_with_roles()
+        get_user_db().set_biz_role_whitelist("u1", "product-dev", ["frontend"])
+
+        resp = client.post(
+            "/api/memories",
+            json={
+                "content": "所有产品经理都要使用这条共享规范",
+                "type": "feedback",
+                "scope": "biz_role",
+                "owner": "solution:product-dev/biz_role:pm",
+            },
+            headers=_auth("u1"),
+        )
+
+        assert resp.status_code == 403
+
+    def test_create_accepts_available_biz_role_owner(self, tmp_path: Path):
+        client = _make_client(tmp_path)
+        _install_solution_with_roles()
+        get_user_db().set_biz_role_whitelist("u1", "product-dev", ["frontend"])
+
+        resp = client.post(
+            "/api/memories",
+            json={
+                "content": "前端开发都要先检查移动端布局",
+                "type": "feedback",
+                "scope": "biz_role",
+                "owner": "solution:product-dev/biz_role:frontend",
+            },
+            headers=_auth("u1"),
+        )
+
+        assert resp.status_code == 201
+        assert resp.json()["owner"] == "solution:product-dev/biz_role:frontend"

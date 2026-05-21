@@ -90,7 +90,7 @@ def get_runtime_config() -> RuntimeConfig:
         bladeOsPath=os.environ.get("BLADE_OS_PATH", ""),
         publicSharingEnabled=os.environ.get("BLADE_PUBLIC_SHARING", "").lower()
         == "true",
-        memoryEnabled=EngineConfig().enable_memory,
+        memoryEnabled=True,
     )
 
 

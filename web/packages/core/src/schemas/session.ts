@@ -44,6 +44,7 @@ export const SessionInfo = type({
   created_at: "string",
   updated_at: "string",
   "shared?": "boolean",
+  "memory_enabled?": "boolean",
   "viewer_role?": "'owner' | 'viewer'",
   "template_id?": "string | null",
   "model?": "string | null",
@@ -63,6 +64,7 @@ export const SessionInfo = type({
 })
 export type SessionInfo = Omit<typeof SessionInfo.infer, "template_id" | "solution" | "match"> & {
   shared?: boolean
+  memory_enabled?: boolean
   viewer_role?: "owner" | "viewer"
   template_id?: TemplateId | null
   model?: string | null

@@ -9,7 +9,12 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 from blade_agent.host.sessions import TemplateId
-from blade_agent.server.deps import get_current_user_id, get_current_user_id_with_query_token, get_software_factory_store
+from blade_agent.server.deps import (
+    get_current_user_id,
+    get_current_user_id_with_query_token,
+    get_software_factory_store,
+    get_user_db,
+)
 from blade_agent.server.deps import get_engine
 from blade_agent.server.routes._factory_import_export import (
     build_factory_export_response,
@@ -41,6 +46,13 @@ class SoftwareFactoryTopicModuleResponse(BaseModel):
     updated_at: str
 
 
+class SoftwareFactoryModuleBlueprintResponse(BaseModel):
+    key: str
+    name: str
+    required: bool
+    order_index: int
+
+
 class SoftwareFactorySoftwareResponse(BaseModel):
     id: int
     name: str
@@ -48,7 +60,91 @@ class SoftwareFactorySoftwareResponse(BaseModel):
     issue_session_id: str | None
     created_at: str
     updated_at: str
+    module_blueprints: list[SoftwareFactoryModuleBlueprintResponse] = Field(default_factory=list)
     topic_modules: list[SoftwareFactoryTopicModuleResponse] = Field(default_factory=list)
+
+
+def _software_factory_issue_setup() -> tuple[str, str]:
+    engine = get_engine()
+    solution_registry = getattr(
+        engine,
+        "solution_registry",
+        getattr(engine, "_solution_registry", None),
+    )
+    if solution_registry is None:
+        raise HTTPException(500, "Solution registry is not available")
+    matches: list[tuple[str, str]] = []
+    for solution in solution_registry.list_all():
+        software_factory_data = (solution.data or {}).get("software_factory")
+        if not isinstance(software_factory_data, dict):
+            continue
+        issue_role = software_factory_data.get("issue_role")
+        if isinstance(issue_role, str) and issue_role.strip():
+            matches.append((solution.id, issue_role.strip()))
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        raise HTTPException(500, "Multiple software factory solution setups are available")
+    raise HTTPException(500, "Software factory solution setup is not available")
+
+
+def _software_factory_module_blueprints() -> list[SoftwareFactoryModuleBlueprintResponse]:
+    engine = get_engine()
+    solution_registry = getattr(
+        engine,
+        "solution_registry",
+        getattr(engine, "_solution_registry", None),
+    )
+    if solution_registry is None:
+        raise HTTPException(500, "Solution registry is not available")
+    matches: list[list[SoftwareFactoryModuleBlueprintResponse]] = []
+    for solution in solution_registry.list_all():
+        software_factory_data = (solution.data or {}).get("software_factory")
+        if not isinstance(software_factory_data, dict):
+            continue
+        raw_blueprints = software_factory_data.get("module_blueprints")
+        if not isinstance(raw_blueprints, list):
+            continue
+        blueprints: list[SoftwareFactoryModuleBlueprintResponse] = []
+        for item in raw_blueprints:
+            if not isinstance(item, dict):
+                continue
+            key = item.get("key")
+            name = item.get("name")
+            required = item.get("required")
+            order_index = item.get("order_index")
+            if (
+                isinstance(key, str)
+                and key.strip()
+                and isinstance(name, str)
+                and name.strip()
+                and isinstance(required, bool)
+                and isinstance(order_index, int)
+                and not isinstance(order_index, bool)
+            ):
+                blueprints.append(
+                    SoftwareFactoryModuleBlueprintResponse(
+                        key=key.strip(),
+                        name=name.strip(),
+                        required=required,
+                        order_index=order_index,
+                    )
+                )
+        if blueprints:
+            matches.append(blueprints)
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        raise HTTPException(500, "Multiple software factory module blueprint setups are available")
+    raise HTTPException(500, "Software factory module blueprint setup is not available")
+
+
+def _ensure_software_factory_module_role_available(user_id: str) -> tuple[str, str]:
+    solution_id, biz_role_id = _software_factory_issue_setup()
+    whitelist = get_user_db().get_biz_role_whitelist(user_id, solution_id)
+    if whitelist is not None and biz_role_id not in set(whitelist):
+        raise HTTPException(403, "BizRole is not available for this user")
+    return solution_id, biz_role_id
 
 
 class CreateSoftwareFactorySoftwareRequest(BaseModel):
@@ -107,6 +203,7 @@ def _to_response(record) -> SoftwareFactorySoftwareResponse:
         issue_session_id=record.issue_session_id,
         created_at=record.created_at,
         updated_at=record.updated_at,
+        module_blueprints=_software_factory_module_blueprints(),
         topic_modules=[
             SoftwareFactoryTopicModuleResponse(
                 software_id=item.software_id,
@@ -265,10 +362,12 @@ async def upload_software_factory_documents(
         raise HTTPException(404, "Software project not found")
     issue_session_id = record.issue_session_id
     if not issue_session_id:
+        solution_id, biz_role_id = _ensure_software_factory_module_role_available(user_id)
         issue_session_id = engine.create_session(
             intent=f"{record.name} - Topic拆分与Issue规划",
             user_id=user_id,
-            solution_id="sf_module_sperate",
+            solution_id=solution_id,
+            biz_role_id=biz_role_id,
         )
         store.bind_issue_session(software_id, user_id=user_id, session_id=issue_session_id)
 
@@ -340,10 +439,12 @@ def ensure_software_factory_issue_session(
         raise HTTPException(404, "Software project not found")
     if record.issue_session_id:
         return {"session_id": record.issue_session_id}
+    solution_id, biz_role_id = _ensure_software_factory_module_role_available(user_id)
     session_id = engine.create_session(
         intent=f"{record.name} - Topic拆分与Issue规划",
         user_id=user_id,
-        solution_id="sf_module_sperate",
+        solution_id=solution_id,
+        biz_role_id=biz_role_id,
     )
     store.bind_issue_session(software_id, user_id=user_id, session_id=session_id)
     return {"session_id": session_id}

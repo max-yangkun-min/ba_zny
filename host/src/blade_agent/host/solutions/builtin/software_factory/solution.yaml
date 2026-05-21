@@ -1,0 +1,62 @@
+id: software_factory
+name: 软件工程工作台
+manifest_version: 2
+version: 0.3.0
+description: 将软件需求从模块拆分、PRD、UI、技术设计到任务分工串联起来
+layout_type: default
+initial_mode: executing
+initial_message: 请选择一个工作角色开始软件工程任务。
+data:
+  software_factory:
+    issue_role: sf_module_sperate
+    coding_module: coding
+    module_blueprints:
+      - key: requirements_discussion
+        name: 需求讨论模块
+        required: true
+        order_index: 1
+      - key: ui_design
+        name: UI设计模块
+        required: false
+        order_index: 2
+      - key: technical_design
+        name: 技术设计模块
+        required: false
+        order_index: 3
+      - key: work_split
+        name: 分工模块
+        required: false
+        order_index: 4
+      - key: coding
+        name: 代码开发模块
+        required: true
+        order_index: 5
+    module_roles:
+      requirements_discussion: sf_prd
+      ui_design: sf_ui_design
+      technical_design: sf_tech_design
+      work_split: sf_task_assign
+    module_prerequisites:
+      ui_design:
+        - requirements_discussion
+      technical_design:
+        - requirements_discussion
+      work_split:
+        - requirements_discussion
+        - technical_design
+roles:
+  - id: sf_module_sperate
+    name: 模块拆分
+    description: 理解软件需求并拆分业务功能模块
+  - id: sf_prd
+    name: PRD 需求设计师
+    description: 以产品经理视角梳理功能需求与业务流程
+  - id: sf_ui_design
+    name: UI 设计师
+    description: 根据需求和参考资料产出 UI 设计方案
+  - id: sf_tech_design
+    name: 技术设计师
+    description: 基于需求产出功能实现与数据结构设计
+  - id: sf_task_assign
+    name: 任务分工
+    description: 根据需求与 UI 资料拆分可执行任务包

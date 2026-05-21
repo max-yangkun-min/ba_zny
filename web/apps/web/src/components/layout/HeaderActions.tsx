@@ -2,18 +2,22 @@ import { cn } from "@/lib/utils"
 import { useConfigStore } from "@/stores/config-store"
 import {
   resolveEffectiveTheme,
+  sessionsApi,
+  userPreferencesApi,
   useRuntimeFeaturesStore,
+  useSessionStore,
   useUiStore,
 } from "@blade-hq/agent-kit"
 import { BookMarked, ChevronDown, LogOut, Moon, Settings, Sun, X } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
-import { useLocation } from "wouter"
 
 interface HeaderActionsProps {
   className?: string
   avatarUrl?: string | null
   displayName?: string | null
   bizRoleName?: string | null
+  sessionId?: string | null
+  sessionMemoryEnabled?: boolean | null
   onLogout: () => void
 }
 
@@ -22,9 +26,10 @@ export function HeaderActions({
   avatarUrl,
   displayName,
   bizRoleName,
+  sessionId,
+  sessionMemoryEnabled,
   onLogout,
 }: HeaderActionsProps) {
-  const [, navigate] = useLocation()
   const memoryEnabled = useRuntimeFeaturesStore((state) => state.memoryEnabled)
   const backendUrl = useConfigStore((state) => state.backendUrl)
   const browserUrl = useConfigStore((state) => state.browserUrl)
@@ -35,8 +40,11 @@ export function HeaderActions({
   const effectiveTheme = resolveEffectiveTheme(theme)
   const [menuOpen, setMenuOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [memoryOpen, setMemoryOpen] = useState(false)
   const [backendUrlDraft, setBackendUrlDraft] = useState("")
   const [browserUrlDraft, setBrowserUrlDraft] = useState("")
+  const [memoryDefaultEnabled, setMemoryDefaultEnabled] = useState(true)
+  const [currentSessionMemoryEnabled, setCurrentSessionMemoryEnabled] = useState(true)
   const [isSavingConfig, setIsSavingConfig] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
   const userDisplayName = displayName?.trim() || "未登录"
@@ -47,7 +55,11 @@ export function HeaderActions({
     if (!settingsOpen) return
     setBackendUrlDraft(backendUrl)
     setBrowserUrlDraft(browserUrl)
-  }, [settingsOpen, backendUrl, browserUrl])
+    setCurrentSessionMemoryEnabled(sessionMemoryEnabled !== false)
+    void userPreferencesApi
+      .getUserPreference("memory.enabled")
+      .then((value) => setMemoryDefaultEnabled(value !== "false"))
+  }, [settingsOpen, backendUrl, browserUrl, sessionMemoryEnabled])
 
   const handleSaveConfig = async () => {
     setIsSavingConfig(true)
@@ -56,6 +68,19 @@ export function HeaderActions({
         backendUrl: backendUrlDraft.trim(),
         browserUrl: browserUrlDraft.trim(),
       })
+      await userPreferencesApi.setUserPreference(
+        "memory.enabled",
+        memoryDefaultEnabled ? "true" : "false",
+      )
+      if (sessionId && currentSessionMemoryEnabled !== (sessionMemoryEnabled !== false)) {
+        const result = await sessionsApi.updateSessionMemory(
+          sessionId,
+          currentSessionMemoryEnabled,
+        )
+        useSessionStore
+          .getState()
+          .patchSession(sessionId, { memory_enabled: result.memory_enabled })
+      }
       setSettingsOpen(false)
     } finally {
       setIsSavingConfig(false)
@@ -136,7 +161,7 @@ export function HeaderActions({
                 type="button"
                 onClick={() => {
                   setMenuOpen(false)
-                  navigate("/memories")
+                  setMemoryOpen(true)
                 }}
                 className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
                 role="menuitem"
@@ -172,6 +197,39 @@ export function HeaderActions({
           </div>
         )}
       </div>
+
+      {memoryOpen && (
+        // biome-ignore lint/a11y/useKeyWithClickEvents: backdrop overlay, not interactive
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          onClick={() => setMemoryOpen(false)}
+        >
+          {/* biome-ignore lint/a11y/useKeyWithClickEvents: stop propagation on modal container */}
+          <div
+            className="h-[min(760px,calc(100vh-2rem))] w-[min(1040px,calc(100vw-2rem))] overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-2xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex h-11 items-center justify-between border-b border-[hsl(var(--border))] px-4">
+              <div className="font-mono text-sm font-semibold text-[hsl(var(--foreground))]">
+                我的记忆
+              </div>
+              <button
+                type="button"
+                onClick={() => setMemoryOpen(false)}
+                className="rounded-md p-1.5 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+                aria-label="关闭记忆弹窗"
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <iframe
+              title="我的记忆"
+              src="/memories"
+              className="h-[calc(100%-2.75rem)] w-full border-0 bg-[hsl(var(--background))]"
+            />
+          </div>
+        </div>
+      )}
 
       {settingsOpen && (
         // biome-ignore lint/a11y/useKeyWithClickEvents: backdrop overlay, not interactive
@@ -270,6 +328,31 @@ export function HeaderActions({
                   开始聊天后，右侧预览区会自动出现这个网页标签
                 </div>
               </div>
+
+              <label className="flex items-center justify-between rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2">
+                <span className="text-sm text-[hsl(var(--foreground))]">新会话默认使用记忆</span>
+                <input
+                  type="checkbox"
+                  checked={memoryDefaultEnabled}
+                  onChange={(event) => setMemoryDefaultEnabled(event.target.checked)}
+                  disabled={configLoading || isSavingConfig}
+                  className="h-4 w-4 rounded border-[hsl(var(--border))]"
+                />
+              </label>
+              {sessionId && (
+                <label className="flex items-center justify-between rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2">
+                  <span className="text-sm text-[hsl(var(--foreground))]">当前会话使用记忆</span>
+                  <input
+                    type="checkbox"
+                    checked={currentSessionMemoryEnabled}
+                    onChange={(event) =>
+                      setCurrentSessionMemoryEnabled(event.target.checked)
+                    }
+                    disabled={configLoading || isSavingConfig}
+                    className="h-4 w-4 rounded border-[hsl(var(--border))]"
+                  />
+                </label>
+              )}
             </div>
 
             <div className="flex items-center justify-end gap-2 border-t border-[hsl(var(--border))] px-4 py-3">

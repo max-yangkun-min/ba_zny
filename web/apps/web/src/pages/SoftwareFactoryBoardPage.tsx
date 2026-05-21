@@ -3,23 +3,26 @@ import {
   getSocket,
   MarkdownContent,
   sessionsApi,
+  solutionsApi,
   softwareFactoryApi,
   useSessionStore,
 } from "@blade-hq/agent-kit"
-import { useMutation, useQuery } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Bot, ChevronRight } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { Link, useLocation, useRoute } from "wouter"
 import { CenterPanel } from "../components/layout/CenterPanel"
 import { Popover, PopoverContent, PopoverTrigger } from "../components/ui/popover"
 import {
-  MODULE_SOLUTION_MAP,
+  displaySoftwareFactoryModuleName,
+  getSoftwareFactoryConfig,
   getModuleStatus,
   getStatusClassName,
   getStatusLabel,
+  isBizRoleAvailableInSolution,
 } from "./software-factory-utils"
 
-type TaskType = "requirements" | "ui" | "tech" | "split" | "coding"
+type TaskType = string
 type BoardViewMode = "classic" | "progress"
 type ProgressLaneKey = "unassigned" | "not_started" | "in_progress" | "in_review" | "done"
 
@@ -33,30 +36,6 @@ type AssigneeOption = {
   name: string
   type: "user" | "agent"
   colors?: [string, string]
-}
-
-const TASK_COLUMNS: Array<{ type: TaskType; title: string }> = [
-  { type: "requirements", title: "需求讨论" },
-  { type: "ui", title: "UI设计" },
-  { type: "tech", title: "技术设计" },
-  { type: "split", title: "分工" },
-  { type: "coding", title: "代码开发" },
-]
-
-const MODULE_SHARE_FOLDER_NAMES: Record<string, string> = {
-  requirements_discussion: "需求讨论",
-  ui_design: "UI设计",
-  technical_design: "技术设计",
-  work_split: "分工",
-  coding: "代码开发",
-}
-
-const TASK_TYPE_TO_MODULE_KEY: Record<TaskType, string> = {
-  requirements: "requirements_discussion",
-  ui: "ui_design",
-  tech: "technical_design",
-  split: "work_split",
-  coding: "coding",
 }
 
 const PROGRESS_COLUMNS: Array<{ key: ProgressLaneKey; title: string }> = [
@@ -155,6 +134,7 @@ export function SoftwareFactoryBoardPage() {
   const routeTopicKey = matchedWithSession ? (paramsWithSession?.topicKey ?? "") : ""
   const routeSessionId = matchedWithSession ? (paramsWithSession?.sessionId ?? "") : ""
   const [, navigate] = useLocation()
+  const queryClient = useQueryClient()
   const setActiveSession = useSessionStore((s) => s.setActiveSession)
 
   const [pendingTaskType, setPendingTaskType] = useState<TaskType | null>(null)
@@ -199,6 +179,14 @@ export function SoftwareFactoryBoardPage() {
     queryFn: () => softwareFactoryApi.getSoftware(softwareId),
     enabled: Number.isFinite(softwareId),
   })
+  const { data: solutions = [], isLoading: isSolutionsLoading } = useQuery({
+    queryKey: ["solutions"],
+    queryFn: () => solutionsApi.fetchSolutions(),
+    staleTime: 60_000,
+  })
+  const softwareFactoryConfig = useMemo(() => getSoftwareFactoryConfig(solutions), [solutions])
+  const modulePrerequisites = softwareFactoryConfig?.modulePrerequisites ?? {}
+  const codingModuleKey = softwareFactoryConfig?.codingModuleKey ?? null
 
   const issueSessionQuery = useQuery({
     queryKey: ["software-factory", "issue-session", softwareId],
@@ -238,6 +226,18 @@ export function SoftwareFactoryBoardPage() {
   const topics = topicsQuery.data ?? []
   const issueSessionId = issueSessionQuery.data?.session_id ?? ""
   const topicModules = softwareQuery.data?.topic_modules ?? []
+  const taskColumns = useMemo(
+    () =>
+      (softwareQuery.data?.module_blueprints ?? [])
+        .slice()
+        .sort((a, b) => a.order_index - b.order_index)
+        .map((item) => ({ type: item.key, title: displaySoftwareFactoryModuleName(item.name) })),
+    [softwareQuery.data?.module_blueprints],
+  )
+  const moduleNameByKey = useMemo(
+    () => Object.fromEntries(taskColumns.map((item) => [item.type, item.title])),
+    [taskColumns],
+  )
 
   const issueTurnsQuery = useQuery({
     queryKey: ["software-factory", "issue-turns-count", issueSessionId],
@@ -283,15 +283,28 @@ export function SoftwareFactoryBoardPage() {
   const createSessionMutation = useMutation({
     mutationFn: async (payload: { topicId: string; taskType: TaskType }) => {
       const topic = topics.find((item) => item.id === payload.topicId)
-      const column = TASK_COLUMNS.find((item) => item.type === payload.taskType)
-      const moduleKey = TASK_TYPE_TO_MODULE_KEY[payload.taskType]
+      const column = taskColumns.find((item) => item.type === payload.taskType)
+      const moduleKey = payload.taskType
       const intent = `${softwareQuery.data?.name ?? "项目"} / ${topic?.title ?? "主题"} / ${column?.title ?? "任务"}`
-      const solutionId = MODULE_SOLUTION_MAP[moduleKey]
-      const created = await sessionsApi.createSessionWithRequest({ intent, solution_id: solutionId, software_factory_id: softwareId })
+      const solutions = await queryClient.ensureQueryData({
+        queryKey: ["solutions"],
+        queryFn: () => solutionsApi.fetchSolutions(),
+      })
+      const config = getSoftwareFactoryConfig(solutions)
+      const bizRoleId = config?.moduleRoles[moduleKey]
+      if (config && bizRoleId && !isBizRoleAvailableInSolution(solutions, config.solutionId, bizRoleId)) {
+        throw new Error("当前用户没有可用的软件工程角色")
+      }
+      const created = await sessionsApi.createSessionWithRequest({
+        intent,
+        solution_id: config && bizRoleId ? config.solutionId : undefined,
+        biz_role_id: bizRoleId ?? null,
+        software_factory_id: softwareId,
+      })
       await softwareFactoryApi.bindTopicModuleSession(
         softwareId,
         payload.topicId,
-        TASK_TYPE_TO_MODULE_KEY[payload.taskType],
+        moduleKey,
         created.session_id,
         {
           name: selectedAssigneeOption?.name,
@@ -330,19 +343,11 @@ export function SoftwareFactoryBoardPage() {
         timeline_json: string
         label: string
       }>
-    > = {
-      requirements: [],
-      ui: [],
-      tech: [],
-      split: [],
-      coding: [],
-    }
+    > = Object.fromEntries(taskColumns.map((item) => [item.type, []]))
     for (const item of topicModules) {
       if (!item.session_id) continue
-      const taskType = (Object.keys(TASK_TYPE_TO_MODULE_KEY) as TaskType[]).find(
-        (k) => TASK_TYPE_TO_MODULE_KEY[k] === item.module_key,
-      )
-      if (!taskType) continue
+      const taskType = item.module_key
+      if (!result[taskType]) result[taskType] = []
       result[taskType].push({
         topicId: item.topic_key,
         topicTitle: item.topic_title,
@@ -358,7 +363,7 @@ export function SoftwareFactoryBoardPage() {
       })
     }
     return result
-  }, [topicModules])
+  }, [taskColumns, topicModules])
 
   const hasTopicModuleSession = useMemo(
     () => (topicId: string, moduleKey: string) =>
@@ -393,28 +398,14 @@ export function SoftwareFactoryBoardPage() {
     if (topics.length === 0) return lanes
 
     for (const topic of topics) {
-      const nextPending = (() => {
-        if (!hasTopicModuleSession(topic.id, "requirements_discussion")) {
-          return { moduleKey: "requirements_discussion", moduleTitle: "需求讨论" } as const
-        }
-        if (!hasTopicModuleSession(topic.id, "ui_design")) {
-          return { moduleKey: "ui_design", moduleTitle: "UI设计" } as const
-        }
-        if (!hasTopicModuleSession(topic.id, "technical_design")) {
-          return { moduleKey: "technical_design", moduleTitle: "技术设计" } as const
-        }
-        if (!hasTopicModuleSession(topic.id, "work_split")) {
-          return { moduleKey: "work_split", moduleTitle: "分工" } as const
-        }
-        return null
-      })()
+      const nextPending = taskColumns.find((item) => !hasTopicModuleSession(topic.id, item.type))
       if (nextPending) {
         lanes.unassigned.push({
           kind: "pending",
           topicId: topic.id,
           topicTitle: topic.title,
-          moduleKey: nextPending.moduleKey,
-          moduleTitle: nextPending.moduleTitle,
+          moduleKey: nextPending.type,
+          moduleTitle: nextPending.title,
         })
       }
     }
@@ -442,7 +433,7 @@ export function SoftwareFactoryBoardPage() {
           topicId: card.topicId,
           topicTitle: card.topicTitle,
           moduleKey: card.module_key,
-          moduleTitle: MODULE_SHARE_FOLDER_NAMES[card.module_key] ?? card.module_key,
+          moduleTitle: moduleNameByKey[card.module_key] ?? card.module_key,
           sessionId: card.sessionId,
           assigneeName: card.assigneeName,
           assigneeType: card.assigneeType,
@@ -451,12 +442,12 @@ export function SoftwareFactoryBoardPage() {
       }
     }
     return lanes
-  }, [cardsByType, hasTopicModuleSession, topics])
+  }, [cardsByType, hasTopicModuleSession, moduleNameByKey, taskColumns, topics])
 
   const codingTasksQuery = useQuery({
     queryKey: ["software-factory", "coding-tasks", softwareId],
     queryFn: () => softwareFactoryApi.listCodingTasks(softwareId),
-    enabled: pendingTaskType === "coding" && Number.isFinite(softwareId),
+    enabled: Boolean(codingModuleKey) && pendingTaskType === codingModuleKey && Number.isFinite(softwareId),
   })
 
   const TAB_FILE_MAP = { design: "design.md", tasks: "tasks.md", requirements: "requirements.md" } as const
@@ -483,7 +474,7 @@ export function SoftwareFactoryBoardPage() {
 
   const openPendingDialog = (taskType: TaskType) => {
     setPendingTaskType(taskType)
-    if (taskType === "coding") {
+    if (codingModuleKey && taskType === codingModuleKey) {
       setCodingSelectedTopic("")
       setCodingSelectedTasks(new Set())
       setCodingPreviewPath("")
@@ -499,37 +490,16 @@ export function SoftwareFactoryBoardPage() {
 
   const createCardFromDialog = () => {
     if (!pendingTaskType || !selectedTopicId || !selectedAssignee) return
-    if (pendingTaskType === "ui" || pendingTaskType === "tech") {
-      const requirementsBound = topicModules.some(
-        (item) =>
-          item.topic_key === selectedTopicId &&
-          item.module_key === "requirements_discussion" &&
-          Boolean(item.session_id),
-      )
-      if (!requirementsBound) {
-        window.alert("请先开启该主题的需求讨论")
-        return
-      }
+    if (isSolutionsLoading || !softwareFactoryConfig) {
+      window.alert("软件工厂配置加载中，请稍后再试")
+      return
     }
-    if (pendingTaskType === "split") {
-      const requirementsBound = topicModules.some(
-        (item) =>
-          item.topic_key === selectedTopicId &&
-          item.module_key === "requirements_discussion" &&
-          Boolean(item.session_id),
+    for (const prerequisite of modulePrerequisites[pendingTaskType] ?? []) {
+      const bound = topicModules.some(
+        (item) => item.topic_key === selectedTopicId && item.module_key === prerequisite && Boolean(item.session_id),
       )
-      if (!requirementsBound) {
-        window.alert("请先开启该主题的需求讨论")
-        return
-      }
-      const technicalBound = topicModules.some(
-        (item) =>
-          item.topic_key === selectedTopicId &&
-          item.module_key === "technical_design" &&
-          Boolean(item.session_id),
-      )
-      if (!technicalBound) {
-        window.alert("请先开启该主题的技术设计")
+      if (!bound) {
+        window.alert(`请先开启该主题的${moduleNameByKey[prerequisite] ?? prerequisite}`)
         return
       }
     }
@@ -603,7 +573,7 @@ export function SoftwareFactoryBoardPage() {
     )
   }
 
-  const rightColumnCount = viewMode === "classic" ? TASK_COLUMNS.length + 1 : PROGRESS_COLUMNS.length + 1
+  const rightColumnCount = viewMode === "classic" ? taskColumns.length + 1 : PROGRESS_COLUMNS.length + 1
 
   return (
     <div className="min-h-screen w-full bg-[hsl(var(--background))] px-4 py-4 text-[hsl(var(--foreground))]">
@@ -743,7 +713,7 @@ export function SoftwareFactoryBoardPage() {
           </div>
         </section>
 
-        {viewMode === "classic" ? TASK_COLUMNS.map((column) => {
+        {viewMode === "classic" ? taskColumns.map((column) => {
           const list = cardsByType[column.type]
           return (
             <section key={column.type} className="h-full min-w-0 rounded-md border bg-[hsl(var(--card))] p-3">
@@ -757,7 +727,7 @@ export function SoftwareFactoryBoardPage() {
 
                         className="group cursor-pointer rounded border px-2 py-2 text-xs hover:bg-[hsl(var(--muted)/0.55)]"
                         onClick={() => {
-                          if (column.type === "coding" && getModuleStatus(card.timeline_json, card.session_id) === "not_started") {
+                          if (column.type === codingModuleKey && getModuleStatus(card.timeline_json, card.session_id) === "not_started") {
                             const topicTitle = topic?.title ?? card.topicId
                             getSocket().send(
                               card.sessionId,
@@ -890,12 +860,12 @@ export function SoftwareFactoryBoardPage() {
         })}
       </div>
 
-      {pendingTaskType && pendingTaskType !== "coding" ? (
+      {pendingTaskType && pendingTaskType !== codingModuleKey ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 px-4">
           <div className="w-full max-w-md rounded-lg border bg-[hsl(var(--card))] p-4">
             <p className="text-sm font-medium">选择关联 issue</p>
             <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
-              任务列：{TASK_COLUMNS.find((item) => item.type === pendingTaskType)?.title}
+              任务列：{taskColumns.find((item) => item.type === pendingTaskType)?.title}
             </p>
             <div className="mt-3 space-y-2">
               {(() => {
@@ -1006,7 +976,7 @@ export function SoftwareFactoryBoardPage() {
         </div>
       ) : null}
 
-      {pendingTaskType === "coding" ? (
+      {codingModuleKey && pendingTaskType === codingModuleKey ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 px-4">
           <div className="flex h-[70vh] w-full max-w-4xl flex-col rounded-lg border bg-[hsl(var(--card))]">
             {/* 标题栏 */}

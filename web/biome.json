@@ -5,7 +5,7 @@
       "**"
     ],
     "ignore": [
-      "**/apps/web/dist/**"
+      "**/dist/**"
     ]
   },
   "organizeImports": {

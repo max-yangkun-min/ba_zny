@@ -192,7 +192,7 @@ def test_create_app_resolves_default_paths_from_repo_root(monkeypatch) -> None:
     monkeypatch.setattr(
         app_module,
         "init_deps",
-        lambda workspace, skill_config: captured.update(
+        lambda workspace, skill_config, **_kwargs: captured.update(
             {"workspace": workspace, "skill_config": skill_config}
         ),
     )

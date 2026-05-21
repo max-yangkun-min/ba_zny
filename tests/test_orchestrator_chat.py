@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -290,6 +291,8 @@ class _RecordingTracingProvider:
         self.chat_starts: list[dict[str, Any]] = []
         self.chat_ends: list[dict[str, Any]] = []
         self.flush_calls = 0
+        # flush() 现在跑在后台线程里，测试需要等它真正执行完。
+        self._flushed = threading.Event()
 
     def on_chat_start(self, **kwargs: Any) -> None:
         self.chat_starts.append(kwargs)
@@ -318,6 +321,10 @@ class _RecordingTracingProvider:
 
     def flush(self) -> None:
         self.flush_calls += 1
+        self._flushed.set()
+
+    def wait_for_flush(self, timeout: float = 5.0) -> bool:
+        return self._flushed.wait(timeout)
 
 
 class _RecordingChatOrchestrator:
@@ -513,6 +520,7 @@ async def test_chat_orchestrator_injects_tracing_headers_and_callbacks(
             },
         }
     ]
+    assert tracing_provider.wait_for_flush()
     assert tracing_provider.flush_calls == 1
 
 
