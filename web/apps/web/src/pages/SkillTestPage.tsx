@@ -108,7 +108,7 @@ export function SkillTestPage() {
   const rightPanelCollapsed = useUiStore((s) => s.rightPanelCollapsed)
 
   const handleShare = () => {
-    const fullUrl = `http://localhost:5927/skill_test/?test_session_id=${encodeURIComponent(sourceSessionId)}&session_id=${encodeURIComponent(sessionIdFromUrl || actualTestSessionId || sourceSessionId)}`
+    const fullUrl = `${window.location.origin}/skill_test/?test_session_id=${encodeURIComponent(sourceSessionId)}&session_id=${encodeURIComponent(sessionIdFromUrl || actualTestSessionId || sourceSessionId)}`
     window.open(fullUrl, "_blank")
   }
 
