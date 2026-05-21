@@ -41,6 +41,7 @@ _SCENARIO_INIT_STATE_PATH = Path(".agent") / "scenario" / "runtime_state.json"
 _INIT_SCRIPT_OUTPUT_LIMIT = 4000
 
 _RUNTIME_ENV_MAX_ENTRIES = 50
+_RUNTIME_ENV_MAX_NAME_LEN = 128
 _RUNTIME_ENV_MAX_VALUE_LEN = 4096
 # 环境变量名必须是合法 shell 标识符，否则注入子进程 env 时 Python 会抛
 # ValueError: illegal environment variable name，导致工具调用在运行期失败。
@@ -55,7 +56,9 @@ def _coerce_runtime_env(value: Any) -> dict[str, str] | None:
         return None
     cleaned: dict[str, str] = {}
     for key, item in value.items():
-        if not isinstance(key, str) or not _ENV_NAME_RE.match(key):
+        if not isinstance(key, str) or len(key) > _RUNTIME_ENV_MAX_NAME_LEN:
+            return None
+        if not _ENV_NAME_RE.match(key):
             return None
         if not isinstance(item, str) or len(item) > _RUNTIME_ENV_MAX_VALUE_LEN:
             return None

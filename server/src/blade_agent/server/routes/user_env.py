@@ -20,6 +20,7 @@ router = APIRouter(prefix="/api/user/env-buckets", tags=["user-env"])
 # 环境变量名必须是合法 shell 标识符，否则在子进程 env 构造时会被忽略或报错。
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _MAX_ENTRIES = 100
+_MAX_NAME_LEN = 128
 _MAX_VALUE_LEN = 8192
 
 
@@ -27,6 +28,11 @@ def _validate_env(env: dict[str, str]) -> None:
     if len(env) > _MAX_ENTRIES:
         raise HTTPException(status_code=422, detail=f"env 条目数不能超过 {_MAX_ENTRIES}")
     for name, value in env.items():
+        if len(name) > _MAX_NAME_LEN:
+            raise HTTPException(
+                status_code=422,
+                detail=f"环境变量名超过 {_MAX_NAME_LEN} 字符上限",
+            )
         if not _ENV_NAME_RE.match(name):
             raise HTTPException(
                 status_code=422,
