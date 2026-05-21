@@ -43,6 +43,11 @@ def _validate_env(env: dict[str, str]) -> None:
                 status_code=422,
                 detail=f"环境变量 {name} 的值超过 {_MAX_VALUE_LEN} 字符上限",
             )
+        if "\x00" in value:
+            raise HTTPException(
+                status_code=422,
+                detail=f"环境变量 {name} 的值不能包含 NUL 字节",
+            )
 
 
 class EnvBucket(BaseModel):

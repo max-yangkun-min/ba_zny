@@ -62,6 +62,8 @@ def _coerce_runtime_env(value: Any) -> dict[str, str] | None:
             return None
         if not isinstance(item, str) or len(item) > _RUNTIME_ENV_MAX_VALUE_LEN:
             return None
+        if "\x00" in item:
+            return None
         cleaned[key] = item
     return cleaned
 
@@ -568,14 +570,6 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             )
             return
 
-        # 本次 chat:send 已被接受：runtime_env 按本条消息为准——
-        # 带了就覆盖，没带就清空，确保会话级临时变量不会跨消息残留。
-        store = get_runtime_env_store()
-        if cleaned_runtime_env:
-            store.set(session_id, cleaned_runtime_env)
-        else:
-            store.clear(session_id)
-
         session = engine.get_session(session_id)
         if not session:
             await sio.emit("system:error", {"message": "Session not found"}, to=sid)
@@ -585,6 +579,16 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         except ValueError as exc:
             await sio.emit("system:error", {"message": str(exc)}, to=sid)
             return
+
+        # 本次 chat:send 已通过所有入口校验、确认被接受：runtime_env 按本条消息为准——
+        # 带了就覆盖，没带就清空。放在所有 early-return 校验之后，确保被拒绝的请求
+        # 不会篡改会话级临时变量。
+        store = get_runtime_env_store()
+        if cleaned_runtime_env:
+            store.set(session_id, cleaned_runtime_env)
+        else:
+            store.clear(session_id)
+
         model_override = model.strip() if isinstance(model, str) and model.strip() else None
         if model_override is not None and model_override != getattr(session, "model", None):
             update_session_model = getattr(engine, "update_session_model", None)
