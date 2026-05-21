@@ -265,7 +265,7 @@ class EngineConfig(BaseSettings):
         validation_alias=AliasChoices("SANDBOX_ENABLED", "sandbox_enabled"),
     )
     sandbox_image: str = Field(
-        default="registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:default-latest",
+        default="registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:latest",
         validation_alias=AliasChoices("SANDBOX_IMAGE", "sandbox_image"),
     )
     sandbox_local_registry: bool = Field(
