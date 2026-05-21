@@ -8,6 +8,7 @@ import { apiFetch } from "@blade-hq/agent-kit"
 import { Save, X } from "lucide-react"
 import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { useEditorStore } from "@/stores/editor-store"
+import { useQueryClient } from "@tanstack/react-query"
 
 interface TextEditorProps {
   sessionId: string
@@ -24,6 +25,7 @@ export function TextEditor({ sessionId }: TextEditorProps) {
   const upsertDiff = useCoEditStore((state) => state.upsertDiff)
   const removeDiff = useCoEditStore((state) => state.removeDiff)
   const addQuote = useCoEditStore((state) => state.addQuote)
+  const queryClient = useQueryClient()
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved">("idle")
   const editorContainerRef = useRef<HTMLDivElement>(null)
 
@@ -57,6 +59,13 @@ export function TextEditor({ sessionId }: TextEditorProps) {
         removeDiff(filePath)
       }
       completeSave(sessionId, filePath, savedContent)
+      if (filePath === "skill_data/SKILL.md") {
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ["skill-content", sessionId] }),
+          queryClient.invalidateQueries({ queryKey: ["skill-info", sessionId] }),
+          queryClient.invalidateQueries({ queryKey: ["sessions", sessionId, "skill-info"] }),
+        ])
+      }
       const latestFile = useEditorStore.getState().getFile(sessionId, filePath)
       if (latestFile && !latestFile.isDirty) {
         setSaveStatus("saved")

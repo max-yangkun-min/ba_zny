@@ -107,8 +107,10 @@ BLADE_AUTH_SESSION_SECRET=change-me-to-a-random-secret
 启动后端（必须用 `uv run`，直接用 `uvicorn` 会缺依赖）：
 
 ```bash
-uv run uvicorn blade_agent.server.app:create_app --factory --reload --port 8020
+uv run uvicorn blade_agent.server.app:create_app --factory --port 8020
 ```
+
+不要使用 `--reload` 启动 Blade Agent 后端。后端运行时会写入 `workspace/` 会话文件；reload 监听到这些文件变化会重启进程，断开 WebSocket，导致发送消息停在中间态。
 
 ---
 

@@ -10,8 +10,9 @@ import {
   copyToClipboard,
 } from "@blade-hq/agent-kit"
 import { createVibeCodingSession } from "@blade-hq/agent-kit/api/vibe-coding"
-import { Check, Copy, Lightbulb, Loader2, Rocket, Star } from "lucide-react"
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { Check, Copy, Lightbulb, Loader2, Pencil, Rocket, Star } from "lucide-react"
+import { useQueryClient } from "@tanstack/react-query"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
 import { Link } from "wouter"
 import { HeaderActions } from "./HeaderActions"
@@ -503,9 +504,11 @@ export function GlobalHeader() {
   const session = useSessionStore((state) =>
     state.sessions.find((item) => item.id === activeSessionId),
   )
+  const patchSession = useSessionStore((state) => state.patchSession)
   const mode = useSessionStore((state) =>
     activeSessionId ? (state.modes[activeSessionId] ?? "executing") : "executing",
   )
+  const queryClient = useQueryClient()
   const user = useAuthStore((state) => state.user)
   const logout = useAuthStore((state) => state.logout)
   const publicSharingEnabled = useRuntimeFeaturesStore(
@@ -525,6 +528,11 @@ export function GlobalHeader() {
   const [showExtractSkill, setShowExtractSkill] = useState(false)
   const [showGenerateApp, setShowGenerateApp] = useState(false)
   const [showShareDialog, setShowShareDialog] = useState(false)
+  const [editingTitle, setEditingTitle] = useState(false)
+  const [titleDraft, setTitleDraft] = useState("")
+  const [titleSaving, setTitleSaving] = useState(false)
+  const titleInputRef = useRef<HTMLInputElement | null>(null)
+  const saveTitleGenRef = useRef(0)
 
   const title = session?.intent?.trim() || "Blade"
   const isOwner = session?.viewer_role !== "viewer"
@@ -571,6 +579,60 @@ export function GlobalHeader() {
     }
   }, [activeSessionId])
 
+  const beginEditTitle = useCallback(() => {
+    if (!session || !isOwner) return
+    setTitleDraft(session.intent?.trim() ?? "")
+    setEditingTitle(true)
+  }, [isOwner, session])
+
+  const cancelEditTitle = useCallback(() => {
+    setEditingTitle(false)
+    setTitleDraft("")
+  }, [])
+
+  const saveTitle = useCallback(async () => {
+    if (!session || titleSaving) return
+    const savedSessionId = session.id
+    const gen = ++saveTitleGenRef.current
+    const next = titleDraft.trim()
+    if (next === (session.intent ?? "").trim()) {
+      cancelEditTitle()
+      return
+    }
+
+    setTitleSaving(true)
+    try {
+      const updated = await sessionsApi.updateSession(savedSessionId, { intent: next })
+      patchSession(savedSessionId, {
+        intent: updated.intent,
+        updated_at: updated.updated_at,
+      })
+      await queryClient.invalidateQueries({ queryKey: ["sessions"] })
+      if (saveTitleGenRef.current === gen) {
+        cancelEditTitle()
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "请稍后再试"
+      toast.error(`标题保存失败：${message}`)
+    } finally {
+      if (saveTitleGenRef.current === gen) {
+        setTitleSaving(false)
+      }
+    }
+  }, [cancelEditTitle, patchSession, queryClient, session, titleDraft, titleSaving])
+
+  useEffect(() => {
+    if (!editingTitle) return
+    titleInputRef.current?.focus()
+    titleInputRef.current?.select()
+  }, [editingTitle])
+
+  useEffect(() => {
+    setEditingTitle(false)
+    setTitleDraft("")
+    setTitleSaving(false)
+  }, [activeSessionId])
+
   useEffect(() => {
     const handleSessionAction = (event: Event) => {
       const detail = (event as CustomEvent<{ commandId?: string; sessionId?: string }>).detail
@@ -612,9 +674,45 @@ export function GlobalHeader() {
               规划模式
             </span>
           )}
-          <div className="truncate font-mono text-[13px] text-[hsl(var(--muted-foreground))]">
-            {title}
-          </div>
+          {editingTitle ? (
+            <input
+              ref={titleInputRef}
+              type="text"
+              value={titleDraft}
+              disabled={titleSaving}
+              onChange={(event) => setTitleDraft(event.target.value)}
+              onBlur={() => void saveTitle()}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault()
+                  void saveTitle()
+                }
+                if (event.key === "Escape") {
+                  event.preventDefault()
+                  cancelEditTitle()
+                }
+              }}
+              className="h-8 min-w-0 max-w-[min(44vw,520px)] rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2.5 font-mono text-[13px] text-[hsl(var(--foreground))] outline-none transition-colors focus:border-[hsl(var(--ring))] disabled:opacity-60"
+              aria-label="编辑对话标题"
+            />
+          ) : (
+            <div className="group/title flex min-w-0 items-center gap-1.5">
+              <div className="truncate font-mono text-[13px] text-[hsl(var(--muted-foreground))]">
+                {title}
+              </div>
+              {activeSessionId && isOwner ? (
+                <button
+                  type="button"
+                  onClick={beginEditTitle}
+                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[hsl(var(--muted-foreground))] opacity-0 transition-[opacity,background-color,color] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none group-hover/title:opacity-100"
+                  aria-label="编辑对话标题"
+                  title="编辑标题"
+                >
+                  <Pencil size={13} aria-hidden="true" />
+                </button>
+              ) : null}
+            </div>
+          )}
         </div>
 
         <div className="flex items-center gap-3 text-[13px] text-[hsl(var(--foreground))]">

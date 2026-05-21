@@ -16,7 +16,7 @@ PR1-PR7 的自动化测试已在以下文件覆盖（共 57 条）：
 
 ### 步骤
 
-1. 启动后端 `uv run uvicorn blade_agent.server.app:create_app --factory --reload --port 8020`
+1. 启动后端 `uv run uvicorn blade_agent.server.app:create_app --factory --port 8020`
 2. 启动前端 `cd web && pnpm dev`
 3. 浏览器访问 `/ship-attack`
 4. **流式路径 A（路径 A）**：

@@ -620,7 +620,6 @@ function SkillCreatorLeftPanel({
           treeContainerClassName="min-h-0 flex-1 overflow-y-auto"
         />
 
-        {/* Resources Section */}
         <div className="min-h-0 flex-1 overflow-y-auto">
           <div className="flex items-center justify-between px-3 py-2">
             <span className="text-[10px] font-medium tracking-[0.18em] text-[hsl(var(--muted-foreground))] uppercase">
@@ -641,7 +640,7 @@ function SkillCreatorLeftPanel({
           </div>
           {hasError ? (
             <div className="px-3 pb-2 text-xs text-amber-300">
-              资源加载失败，请检查网络或后端代理配置
+              部分资源加载失败，请检查网络或后端代理配置
             </div>
           ) : null}
           <div className="px-2 pb-4">

@@ -1,12 +1,12 @@
-import { BookOpen, ChevronRight } from "lucide-react"
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { AlertCircle, BookOpen, Check, ChevronRight } from "lucide-react"
+import { useCallback, useMemo, useState } from "react"
 import { getSocket } from "../../api/socket"
 import { getFileParts, getImageParts } from "../../lib/chat"
 import { isUiMeta } from "../../lib/ui-meta"
 import { cn } from "../../lib/utils"
 import { MEMORIES_ROUTE } from "../../routes"
-import type { ChatMessage, MemoryRefInfo } from "../../schemas/message"
-import { useCardState } from "../../hooks/use-card-state"
+import type { ChatMessage, MemoryRefInfo, ToolCallInfo } from "../../schemas/message"
+import { useChatStore } from "../../stores/chat-store"
 import {
   Reasoning,
   ReasoningContent,
@@ -21,13 +21,8 @@ import { MessageFileAttachmentList } from "./MessageFileAttachmentList"
 import { ResourceIframe } from "./ResourceIframe"
 import { ToolCallBlock } from "./ToolCallBlock"
 import {
-  type ToolSummaryTag,
-  countSuccessfulToolCalls,
+  extractToolFilePath,
   formatToolName,
-  formatToolCallCount,
-  getCollapsedTurnSegments,
-  isSuccessfulToolCall,
-  summarizeToolCalls,
 } from "./display-utils"
 
 interface Props {
@@ -43,37 +38,6 @@ interface Props {
   forceExpanded?: boolean
 }
 
-function hasRenderableMessageContent(message: ChatMessage, isStreaming: boolean) {
-  if (message.reasoning || (message.tool_calls?.length ?? 0) > 0) {
-    return true
-  }
-
-  const fileParts = getFileParts(message.content)
-  const imageParts = getImageParts(message.content)
-  const text =
-    typeof message.content === "string"
-      ? message.content.trim()
-      : message.content
-          .filter((part) => part.type === "text")
-          .map((part) => part.text)
-          .join("")
-          .trim()
-
-  if (text || imageParts.length > 0 || fileParts.length > 0 || isStreaming) {
-    return true
-  }
-
-  return (
-    message.blocks?.some(
-      (block) =>
-        block.type === "tool_ui" &&
-        block.tool_call_id &&
-        isUiMeta(block.content) &&
-        block.content.target === "inline",
-    ) ?? false
-  )
-}
-
 function getMessageText(message: ChatMessage) {
   return typeof message.content === "string"
     ? message.content.trim()
@@ -84,12 +48,170 @@ function getMessageText(message: ChatMessage) {
         .trim()
 }
 
+function getLastTextMessage(messages: ChatMessage[]) {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (getMessageText(messages[index])) {
+      return messages[index]
+    }
+  }
+  return null
+}
+
+function getInlineResourceBlocks(messages: ChatMessage[]) {
+  return messages.flatMap((message) =>
+    (message.blocks ?? []).flatMap((block, index) =>
+      block.type === "tool_ui" &&
+      block.tool_call_id &&
+      isUiMeta(block.content) &&
+      block.content.target === "inline"
+        ? [
+            {
+              key: `${message.entry_id ?? message.timestamp ?? "message"}-${block.tool_call_id}-${index}`,
+              ui: block.content,
+            },
+          ]
+        : [],
+    ),
+  )
+}
+
+type ToolRenderItem =
+  | { key: string; kind: "single"; toolCall: ToolCallInfo }
+  | { key: string; kind: "read_group"; toolCalls: ToolCallInfo[] }
+  | { key: string; kind: "load_skill_group"; toolCalls: ToolCallInfo[] }
+
+function groupDetailedToolCalls(toolCalls: ToolCallInfo[]): ToolRenderItem[] {
+  const items: ToolRenderItem[] = []
+  let index = 0
+
+  while (index < toolCalls.length) {
+    const toolCall = toolCalls[index]
+    const normalizedName = formatToolName(toolCall.name)
+    if (normalizedName !== "Read" && normalizedName !== "LoadSkillTools") {
+      items.push({ key: toolCall.id, kind: "single", toolCall })
+      index += 1
+      continue
+    }
+
+    const group = [toolCall]
+    index += 1
+    while (index < toolCalls.length && formatToolName(toolCalls[index].name) === normalizedName) {
+      group.push(toolCalls[index])
+      index += 1
+    }
+
+    const kind = normalizedName === "Read" ? "read_group" : "load_skill_group"
+    items.push(
+      group.length === 1 && normalizedName === "Read"
+        ? { key: group[0].id, kind: "single", toolCall: group[0] }
+        : {
+            key: `${kind}-${group.map((item) => item.id).join("-")}`,
+            kind,
+            toolCalls: group,
+          },
+    )
+  }
+
+  return items
+}
+
+function formatToolDuration(durationMs: number) {
+  if (durationMs < 1000) return `${Math.round(durationMs)}ms`
+  const seconds = durationMs / 1000
+  if (seconds < 60) return `${seconds.toFixed(seconds >= 10 ? 0 : 1)}s`
+  const minutes = Math.floor(seconds / 60)
+  const remainingSeconds = Math.round(seconds % 60)
+  return remainingSeconds > 0 ? `${minutes}m ${remainingSeconds}s` : `${minutes}m`
+}
+
+function formatFileName(filePath: string) {
+  return filePath.split("/").pop() ?? filePath
+}
+
+function parseToolArguments(value: string | null | undefined): Record<string, unknown> | null {
+  if (!value) return null
+  try {
+    const parsed = JSON.parse(value)
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : null
+  } catch {
+    return null
+  }
+}
+
+function getLoadedSkillName(toolCall: ToolCallInfo) {
+  const args = parseToolArguments(toolCall.arguments)
+  const skillId = typeof args?.skill_id === "string" ? args.skill_id.trim() : ""
+  if (skillId) return skillId
+  const skillName = typeof args?.skill_name === "string" ? args.skill_name.trim() : ""
+  return skillName || "未知技能"
+}
+
+function getAgentToolCallIds(messages: ChatMessage[]) {
+  return new Set(
+    messages
+      .flatMap((message) => message.tool_calls ?? [])
+      .filter((toolCall) => formatToolName(toolCall.name) === "Agent")
+      .map((toolCall) => toolCall.id),
+  )
+}
+
+function collectTurnMessages({
+  rootMessages,
+  sessionMessages,
+  agentLoops,
+}: {
+  rootMessages: ChatMessage[]
+  sessionMessages: ChatMessage[]
+  agentLoops: Record<string, { toolCallId: string }>
+}) {
+  const collectedLoopNames = new Set<string>()
+  const visitedToolCallIds = new Set<string>()
+  let pendingToolCallIds = [...getAgentToolCallIds(rootMessages)]
+
+  while (pendingToolCallIds.length > 0) {
+    const currentIds = pendingToolCallIds
+    pendingToolCallIds = []
+
+    for (const [loopName, info] of Object.entries(agentLoops)) {
+      if (collectedLoopNames.has(loopName) || visitedToolCallIds.has(info.toolCallId)) {
+        continue
+      }
+      if (!currentIds.includes(info.toolCallId)) {
+        continue
+      }
+      visitedToolCallIds.add(info.toolCallId)
+      collectedLoopNames.add(loopName)
+      const childMessages = sessionMessages.filter((message) => message.loop_name === loopName)
+      pendingToolCallIds.push(...getAgentToolCallIds(childMessages))
+    }
+  }
+
+  if (collectedLoopNames.size === 0) {
+    return rootMessages
+  }
+
+  const rootIds = new Set(rootMessages.map((message) => message.entry_id).filter(Boolean))
+  const childMessages = sessionMessages.filter(
+    (message) =>
+      message.loop_name &&
+      collectedLoopNames.has(message.loop_name) &&
+      (!message.entry_id || !rootIds.has(message.entry_id)),
+  )
+  const merged = [...rootMessages, ...childMessages]
+  merged.sort((a, b) => {
+    const ta = a.timestamp ?? ""
+    const tb = b.timestamp ?? ""
+    return ta < tb ? -1 : ta > tb ? 1 : 0
+  })
+  return merged
+}
+
 export function AssistantTurnBlock({
-  turnKey,
   sessionId,
   messages: rawMessages,
   isStreaming = false,
-  isLastTurn = false,
   askAnswers,
   onAnswer,
   sessionStatus,
@@ -97,101 +219,35 @@ export function AssistantTurnBlock({
   forceExpanded = false,
 }: Props) {
   const messages = Array.isArray(rawMessages) ? rawMessages : []
-  const allToolCalls = messages.flatMap((message) => message.tool_calls ?? [])
-  const hasErrorTool = allToolCalls.some(
-    (toolCall) => toolCall.status === "error" || toolCall.status === "cancelled",
-  )
-  const hasQuestionTool = allToolCalls.some(
-    (toolCall) =>
-      formatToolName(toolCall.name) === "AskUserQuestion" &&
-      toolCall.status === "awaiting_answer",
-  )
-  const initialExpanded =
-    forceExpanded ||
-    hasErrorTool ||
-    hasQuestionTool ||
-    isStreaming ||
-    (isLastTurn && sessionStatus === "waiting_for_input") ||
-    isLastTurn
-  const [storedExpanded, setStoredExpanded] = useCardState(
-    `turn-expanded:${turnKey}`,
-    initialExpanded,
-  )
-  const [hasStoredPreference, setHasStoredPreference] = useCardState(
-    `turn-expanded-pref:${turnKey}`,
-    false,
-  )
-  const expanded = isStreaming ? true : storedExpanded
-  const collapsedSegments = useMemo(() => getCollapsedTurnSegments(messages), [messages])
-  const summaryToolCalls = allToolCalls.filter(isSuccessfulToolCall)
-  const summaryDisplayToolCalls = useMemo(
+  const allToolCalls = useMemo(() => messages.flatMap((m) => m.tool_calls ?? []), [messages])
+  const hasActionableToolCall = useMemo(
     () =>
-      summaryToolCalls.filter((toolCall) => {
-        const name = formatToolName(toolCall.name)
-        return name !== "Agent" && name !== "FinishTask"
-      }),
-    [summaryToolCalls],
+      allToolCalls.some(
+        (tc) =>
+          tc.status === "error" ||
+          tc.status === "cancelled" ||
+          (formatToolName(tc.name) === "AskUserQuestion" && tc.status === "awaiting_answer"),
+      ),
+    [allToolCalls],
   )
-  const summaryTags = summarizeToolCalls(summaryDisplayToolCalls)
-  const summaryDurationMs = useMemo(() => {
-    for (let index = messages.length - 1; index >= 0; index -= 1) {
-      const message = messages[index]
-      if (typeof message?.duration_ms === "number" && message.duration_ms > 0) {
-        return message.duration_ms
-      }
-    }
-    return null
-  }, [messages])
+  const [displayMode, setDisplayMode] = useState<"compact" | "detail">(
+    forceExpanded ? "detail" : "compact",
+  )
+  const sessionMessages = useChatStore((state) => state.messages[sessionId] ?? [])
+  const agentLoops = useChatStore((state) => state.agentLoops[sessionId] ?? {})
+  const turnMessages = useMemo(
+    () => collectTurnMessages({ rootMessages: messages, sessionMessages, agentLoops }),
+    [agentLoops, messages, sessionMessages],
+  )
+  const resourceBlocks = useMemo(() => getInlineResourceBlocks(turnMessages), [turnMessages])
+  const finalMessage = useMemo(() => getLastTextMessage(turnMessages), [turnMessages])
   const hasInterruptedState = messages.some((message) => message.status === "interrupted")
-  const countLabel =
-    summaryDisplayToolCalls.length > 0
-      ? formatToolCallCount(countSuccessfulToolCalls(summaryDisplayToolCalls))
-      : "未调用工具"
+  const effectiveMode =
+    displayMode === "compact" && !isStreaming && hasActionableToolCall
+      ? "detail"
+      : displayMode
 
   const memoryRefs = Array.isArray(messages[0]?.memory_refs) ? messages[0].memory_refs : []
-
-  useEffect(() => {
-    if (isStreaming || hasStoredPreference || storedExpanded === initialExpanded) {
-      return
-    }
-    setStoredExpanded(initialExpanded)
-  }, [hasStoredPreference, initialExpanded, isStreaming, setStoredExpanded, storedExpanded])
-
-  const toggleExpanded = useCallback(() => {
-    if (isStreaming) {
-      return
-    }
-    setHasStoredPreference(true)
-    setStoredExpanded((value) => !value)
-  }, [isStreaming, setHasStoredPreference, setStoredExpanded])
-
-  if (!expanded) {
-    return (
-      <div className={cn("flex flex-col gap-3", level === 2 && "gap-2.5")}>
-        {collapsedSegments.summaryMessages.length > 0 ? (
-          <TurnSummaryRow
-            countLabel={countLabel}
-            durationMs={summaryDurationMs}
-            interrupted={hasInterruptedState}
-            summary=""
-            tags={summaryTags}
-            level={level}
-            onToggle={toggleExpanded}
-          />
-        ) : null}
-        <AssistantMessages
-          messages={collapsedSegments.visibleMessages}
-          isStreaming={false}
-          sessionId={sessionId}
-          askAnswers={askAnswers}
-          onAnswer={onAnswer}
-          sessionStatus={sessionStatus}
-          level={level}
-          showToolDetails={false}
-        />
-      </div>
-    )
-  }
 
   return (
     <div className={cn("flex flex-col gap-3", level === 2 && "gap-2.5")}>
@@ -203,19 +259,61 @@ export function AssistantTurnBlock({
           已中断
         </div>
       )}
-      <AssistantMessages
-        messages={messages}
-        isStreaming={isStreaming}
-        sessionId={sessionId}
-        askAnswers={askAnswers}
-        onAnswer={onAnswer}
-        sessionStatus={sessionStatus}
-        level={level}
-        showToolDetails
-      />
+      <div className="flex justify-end">
+        <button
+          type="button"
+          onClick={() => setDisplayMode(displayMode === "detail" ? "compact" : "detail")}
+          className="inline-flex shrink-0 items-center gap-1 text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
+        >
+          <span>{effectiveMode === "detail" ? "精简" : "详细"}</span>
+          <ChevronRight
+            size={18}
+            className={cn("transition-transform", effectiveMode === "detail" && "rotate-180")}
+          />
+        </button>
+      </div>
+      {effectiveMode === "detail" ? (
+        <div className="flex flex-col gap-3">
+          <AssistantMessages
+            messages={messages}
+            isStreaming={isStreaming}
+            sessionId={sessionId}
+            askAnswers={askAnswers}
+            onAnswer={onAnswer}
+            sessionStatus={sessionStatus}
+            level={level}
+            showToolDetails
+          />
+        </div>
+      ) : (
+      <div className="flex flex-col gap-4">
+        <div className="flex flex-col gap-4">
+          {resourceBlocks.length > 0 ? (
+            <div className="flex flex-col gap-3">
+              {resourceBlocks.map((block) => (
+                <ResourceIframe key={block.key} ui={block.ui} sessionId={sessionId} />
+              ))}
+            </div>
+          ) : null}
 
-      {!isStreaming && (
-        <DetailToggleButton expanded={expanded} level={level} onToggle={toggleExpanded} />
+          {finalMessage ? (
+            <div
+              className={cn(
+                resourceBlocks.length > 0 && "border-t border-[hsl(var(--border))] pt-4",
+              )}
+            >
+              <AssistantMessageContent
+                message={finalMessage}
+                isStreaming={isStreaming && finalMessage === messages[messages.length - 1]}
+                sessionId={sessionId}
+                reasoning={finalMessage.reasoning}
+              />
+            </div>
+          ) : isStreaming ? (
+            <span className="text-sm text-[hsl(var(--muted-foreground))]">正在生成...</span>
+          ) : null}
+        </div>
+      </div>
       )}
     </div>
   )
@@ -241,7 +339,7 @@ function AssistantMessages({
   showToolDetails: boolean
 }) {
   return messages.map((message, index) =>
-    hasRenderableMessageContent(message, isStreaming && index === messages.length - 1)
+    isRenderableAssistantMessage(message, isStreaming && index === messages.length - 1)
       ? (() => {
           const isStreamingLastMessage = isStreaming && index === messages.length - 1
           const hasText = !!getMessageText(message)
@@ -252,6 +350,7 @@ function AssistantMessages({
           const toolCalls = message.tool_calls ?? []
           const hasToolCalls = toolCalls.length > 0
           const firstToolCallId = toolCalls[0]?.id
+          const toolRenderItems = groupDetailedToolCalls(toolCalls)
           const toolReasoning =
             hasReasoning && !hasText && !hasAttachments && hasToolCalls && !isStreamingLastMessage
               ? reasoning
@@ -281,8 +380,28 @@ function AssistantMessages({
 
               {hasToolCalls && showToolDetails && (
                 <div className="flex flex-col gap-2">
-                  {toolCalls.map((toolCall) =>
-                    formatToolName(toolCall.name) === "Agent" ? (
+                  {toolRenderItems.map((item) => {
+                    if (item.kind === "read_group" || item.kind === "load_skill_group") {
+                      return (
+                        <CompactToolGroupBlock
+                          key={item.key}
+                          toolCalls={item.toolCalls}
+                          kind={item.kind}
+                          reasoning={
+                            item.toolCalls[0]?.id === firstToolCallId ? toolReasoning : undefined
+                          }
+                          sessionId={sessionId}
+                          sessionStatus={sessionStatus}
+                          askAnswers={askAnswers}
+                          onAnswer={onAnswer}
+                          turnBlocks={message.blocks}
+                          level={level}
+                        />
+                      )
+                    }
+
+                    const { toolCall } = item
+                    return formatToolName(toolCall.name) === "Agent" ? (
                       <AgentLoopBlock
                         key={toolCall.id}
                         toolCall={toolCall}
@@ -302,18 +421,18 @@ function AssistantMessages({
                         turnBlocks={message.blocks}
                         reasoning={toolCall.id === firstToolCallId ? toolReasoning : undefined}
                       />
-                    ),
-                  )}
+                    )
+                  })}
                 </div>
               )}
               {showToolDetails && message.blocks?.some((block) => block.type === "tool_ui") ? (
                 <div className="flex flex-col gap-2">
-                  {message.blocks.map((block, index) =>
+                  {message.blocks.map((block, blockIndex) =>
                     block.type === "tool_ui" &&
                     block.tool_call_id &&
                     isUiMeta(block.content) &&
                     block.content.target === "inline" ? (
-                      <div key={`${block.tool_call_id}-${index}`} className="ml-4">
+                      <div key={`${block.tool_call_id}-${blockIndex}`} className="ml-4">
                         <ResourceIframe ui={block.content} sessionId={sessionId} />
                       </div>
                     ) : null,
@@ -324,6 +443,146 @@ function AssistantMessages({
           )
         })()
       : null,
+  )
+}
+
+function isRenderableAssistantMessage(message: ChatMessage, isStreaming: boolean) {
+  if (message.reasoning || (message.tool_calls?.length ?? 0) > 0) {
+    return true
+  }
+
+  const fileParts = getFileParts(message.content)
+  const imageParts = getImageParts(message.content)
+  const text = getMessageText(message)
+
+  if (text || imageParts.length > 0 || fileParts.length > 0 || isStreaming) {
+    return true
+  }
+
+  return (
+    message.blocks?.some(
+      (block) =>
+        block.type === "tool_ui" &&
+        block.tool_call_id &&
+        isUiMeta(block.content) &&
+        block.content.target === "inline",
+    ) ?? false
+  )
+}
+
+function CompactToolGroupBlock({
+  toolCalls,
+  kind,
+  reasoning,
+  sessionId,
+  sessionStatus,
+  askAnswers,
+  onAnswer,
+  turnBlocks,
+  level,
+}: {
+  toolCalls: ToolCallInfo[]
+  kind: "read_group" | "load_skill_group"
+  reasoning?: string
+  sessionId: string
+  sessionStatus?: string
+  askAnswers?: Record<string, AskUserAnswerData>
+  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
+  turnBlocks?: NonNullable<ChatMessage["blocks"]>
+  level: 1 | 2
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const indentClass = level === 2 ? "ml-3" : "ml-4"
+  const hasError = toolCalls.some(
+    (tc) => tc.status === "error" || tc.status === "cancelled",
+  )
+  const totalDurationMs = toolCalls.reduce(
+    (total, toolCall) =>
+      total + (typeof toolCall.duration_ms === "number" && toolCall.duration_ms > 0 ? toolCall.duration_ms : 0),
+    0,
+  )
+  const fileNames = toolCalls.map((toolCall) => {
+    const filePath = extractToolFilePath(toolCall)
+    return filePath ? formatFileName(filePath) : "未知文件"
+  })
+  const tags = kind === "read_group" ? fileNames : toolCalls.map(getLoadedSkillName)
+  const title =
+    kind === "read_group"
+      ? `读取 ${toolCalls.length} 个文件`
+      : toolCalls.length > 1
+        ? `加载 ${toolCalls.length} 个技能`
+        : "加载技能"
+
+  return (
+    <div className={cn(indentClass, "text-xs")}>
+      <div className={cn(
+        "flex items-center gap-2 border-l-[3px] px-3 py-2",
+        hasError ? "border-l-[hsl(var(--destructive))]" : "border-l-[hsl(var(--primary))]",
+      )}>
+        <button
+          type="button"
+          onClick={() => setExpanded((value) => !value)}
+          className="flex min-w-0 shrink-0 items-center gap-2 text-left transition-colors hover:bg-white/3 focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
+          aria-expanded={expanded}
+        >
+          <ChevronRight
+            size={11}
+            className={cn(
+              "shrink-0 text-[hsl(var(--muted-foreground))] transition-transform",
+              expanded && "rotate-90",
+            )}
+          />
+          {hasError ? (
+            <span className="flex shrink-0 items-center gap-1 text-[10px] text-[hsl(var(--destructive))]">
+              <AlertCircle size={11} />
+              <span>失败</span>
+            </span>
+          ) : (
+            <span className="flex shrink-0 items-center gap-1 text-[10px] text-[hsl(var(--primary))]">
+              <Check size={11} />
+              <span>完成</span>
+            </span>
+          )}
+          <span className="min-w-0 shrink-0 font-medium text-[hsl(var(--foreground))]">
+            {title}
+          </span>
+        </button>
+        <div className="flex min-w-0 flex-1 flex-wrap gap-1.5">
+          {tags.map((tag, index) => (
+            <span
+              key={`${tag}-${index}`}
+              className="max-w-40 truncate rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.35)] px-1.5 py-0.5 font-mono text-[10px] text-[hsl(var(--muted-foreground))]"
+              title={tag}
+            >
+              {tag}
+            </span>
+          ))}
+        </div>
+        {reasoning ? <ThinkingBadge reasoning={reasoning} variant="block" /> : null}
+        {totalDurationMs > 0 ? (
+          <span className="shrink-0 font-mono text-[10px] text-[hsl(var(--muted-foreground))]">
+            {formatToolDuration(totalDurationMs)}
+          </span>
+        ) : null}
+      </div>
+      {expanded ? (
+        <div className="mt-1 flex flex-col gap-1">
+          {toolCalls.map((toolCall) => (
+            <ToolCallBlock
+              key={toolCall.id}
+              toolCall={toolCall}
+              answerData={askAnswers?.[toolCall.id]}
+              onAnswer={onAnswer}
+              answered={sessionStatus !== "waiting_for_input"}
+              sessionId={sessionId}
+              sessionStatus={sessionStatus}
+              level={level}
+              turnBlocks={turnBlocks}
+            />
+          ))}
+        </div>
+      ) : null}
+    </div>
   )
 }
 
@@ -421,115 +680,6 @@ function AssistantText({
       </CardContext.Provider>
       {reasoning ? <ThinkingBadge reasoning={reasoning} /> : null}
     </div>
-  )
-}
-
-function formatDuration(durationMs: number) {
-  const totalSeconds = Math.floor(durationMs / 1000)
-
-  if (totalSeconds < 1) {
-    return `${durationMs} ms`
-  }
-  if (totalSeconds < 60) {
-    return `${totalSeconds} 秒`
-  }
-
-  const minutes = Math.floor(totalSeconds / 60)
-  const seconds = totalSeconds % 60
-
-  if (minutes < 60) {
-    return seconds > 0 ? `${minutes} 分 ${seconds} 秒` : `${minutes} 分`
-  }
-
-  const hours = Math.floor(minutes / 60)
-  const remainingMinutes = minutes % 60
-  return remainingMinutes > 0 ? `${hours} 小时 ${remainingMinutes} 分` : `${hours} 小时`
-}
-
-function TurnSummaryRow({
-  countLabel,
-  durationMs,
-  interrupted,
-  summary,
-  tags,
-  level,
-  onToggle,
-}: {
-  countLabel: string
-  durationMs: number | null
-  interrupted: boolean
-  summary: string
-  tags: ToolSummaryTag[]
-  level: 1 | 2
-  onToggle: () => void
-}) {
-  const indentClass = level === 2 ? "ml-3 border-l-[2px]" : "ml-4 border-l-[3px]"
-
-  return (
-    <button
-      type="button"
-      onClick={onToggle}
-      className={cn(
-        "flex w-full flex-wrap items-center gap-2 px-4 py-2 text-left text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-white/3",
-        "border-l-[hsl(var(--primary))]",
-        indentClass,
-      )}
-    >
-      <ChevronRight size={11} className="transition-transform" />
-      <span className="font-mono">{countLabel}</span>
-      {durationMs != null ? (
-        <span className="rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2 py-0.5 font-mono text-[10px] text-[hsl(var(--foreground))]">
-          {formatDuration(durationMs)}
-        </span>
-      ) : null}
-      {interrupted ? (
-        <span className="rounded-md border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 font-mono text-[10px] text-amber-200">
-          已中断
-        </span>
-      ) : null}
-      {tags.map((tag) => (
-        <span
-          key={tag.key}
-          className={cn(
-            "inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-[10px]",
-            tag.tone === "blue"
-              ? "border-blue-500/30 bg-blue-500/10 text-blue-200"
-              : "border-[hsl(var(--primary)/0.25)] bg-[hsl(var(--primary)/0.1)] text-[hsl(var(--primary))]",
-          )}
-        >
-          {tag.label}
-        </span>
-      ))}
-      {summary ? (
-        <span className="basis-full min-w-0 truncate text-[hsl(var(--foreground))]">
-          {summary}
-        </span>
-      ) : null}
-    </button>
-  )
-}
-
-function DetailToggleButton({
-  expanded,
-  level,
-  onToggle,
-}: {
-  expanded: boolean
-  level: 1 | 2
-  onToggle: () => void
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onToggle}
-      className={cn(
-        "inline-flex w-fit items-center gap-1 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]",
-        level === 2 ? "ml-8" : "ml-4",
-      )}
-    >
-      <ChevronRight size={11} className={cn("transition-transform", expanded && "rotate-90")} />
-      {expanded ? "收起本轮详情" : "展开本轮详情"}
-    </button>
   )
 }
 

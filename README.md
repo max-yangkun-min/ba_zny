@@ -62,6 +62,8 @@ uv run uvicorn blade_agent.server.app:create_app --factory --port 8020
 cd web && pnpm install && pnpm dev
 ```
 
+不要使用 reload 启动 Blade Agent 后端。后端运行时会写入 `workspace/` 会话文件；自动重载监听到这些文件变化会重启进程，断开 WebSocket，导致发送消息停在中间态。
+
 ### 语音输入（ASR）的 HTTPS 要求
 
 浏览器对 `getUserMedia`（麦克风）强制要求 **secure context**（HTTPS 或 `localhost` / `127.0.0.1`），这是 W3C Secure Contexts 规范，所有主流浏览器都遵守——不是 Chrome 独有的限制。

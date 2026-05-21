@@ -53,6 +53,11 @@ attachHostBridgeListener(() => {
 })
 setOnWorkspaceFilesChanged(({ filePath, sessionId }) => {
   void useEditorStore.getState().refreshFiles(sessionId, filePath ? [filePath] : undefined)
+  if (!filePath || filePath === "skill_data/SKILL.md") {
+    void queryClient.invalidateQueries({ queryKey: ["skill-content", sessionId] })
+    void queryClient.invalidateQueries({ queryKey: ["skill-info", sessionId] })
+    void queryClient.invalidateQueries({ queryKey: ["sessions", sessionId, "skill-info"] })
+  }
 })
 
 // Wait for WebDAV config to resolve before checking auth,

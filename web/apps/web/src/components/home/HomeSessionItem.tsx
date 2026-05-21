@@ -98,10 +98,30 @@ export function HomeSessionItem({
 
   return (
     <div
+      role={isEditing ? undefined : "button"}
+      tabIndex={isEditing ? undefined : 0}
+      onClick={isEditing ? undefined : (event) => {
+        const target = event.target as HTMLElement
+        if (!event.currentTarget.contains(target)) return
+        const interactive = target.closest("button, a")
+        if (!interactive || interactive === event.currentTarget) {
+          onNavigate()
+        }
+      }}
+      onKeyDown={
+        isEditing
+          ? undefined
+          : (event) => {
+              if ((event.key === "Enter" || event.key === " ") && event.target === event.currentTarget) {
+                event.preventDefault()
+                onNavigate()
+              }
+            }
+      }
       className={cn(
         "group flex w-full flex-col rounded-lg px-2 py-2 text-left transition-colors",
         !isEditing &&
-          "text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
+          "cursor-pointer text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))] focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))] focus-visible:outline-none",
         isActive && "bg-sidebar-item-active text-[hsl(var(--foreground))]",
       )}
       title={isEditing ? undefined : `${label} · ${statusMeta.label} · ${relativeTime}`}
@@ -131,11 +151,7 @@ export function HomeSessionItem({
         </div>
       ) : (
         <div className="relative flex min-w-0 items-center gap-1">
-          <button
-            type="button"
-            onClick={onNavigate}
-            className="flex min-w-0 flex-1 items-center gap-2 rounded-md py-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))]"
-          >
+          <div className="flex min-w-0 flex-1 items-center gap-2 rounded-md py-0.5 text-left">
             {isPinned ? (
               <Pin
                 size={14}
@@ -159,7 +175,7 @@ export function HomeSessionItem({
                 <StatusBadge status="example" />
               </span>
             ) : null}
-          </button>
+          </div>
           <div
             className={cn(
               "pointer-events-none absolute right-0 top-1/2 flex -translate-y-1/2 shrink-0 items-center gap-0.5 rounded-md bg-sidebar-item-hover pl-2 transition-opacity",

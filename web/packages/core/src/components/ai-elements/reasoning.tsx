@@ -266,7 +266,7 @@ export function ThinkingBadge({ reasoning, variant = "inline", onClick }: Thinki
       {open
         ? createPortal(
             <div
-              className="fixed inset-0 z-[70] flex items-center justify-center bg-black/20 p-6"
+              className="fixed inset-0 z-[70] flex items-center justify-center bg-black/10 p-6"
               role="presentation"
               tabIndex={-1}
               onClick={(event) => {
@@ -280,10 +280,8 @@ export function ThinkingBadge({ reasoning, variant = "inline", onClick }: Thinki
                 }
               }}
             >
-              <dialog
-                open
-                className="flex max-h-[min(520px,calc(100vh-48px))] w-[min(760px,calc(100vw-48px))] flex-col overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] text-left text-[13px] leading-6 text-[hsl(var(--popover-foreground))] shadow-xl"
-                aria-modal="true"
+              <div
+                className="m-0 flex max-h-[min(520px,calc(100vh-48px))] w-[min(760px,calc(100vw-48px))] flex-col overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] text-left text-[13px] leading-6 text-[hsl(var(--popover-foreground))] shadow-xl"
                 aria-label="思考详情"
               >
                 <div className="flex items-center justify-between gap-3 border-b border-[hsl(var(--border))] px-4 py-2">
@@ -304,7 +302,7 @@ export function ThinkingBadge({ reasoning, variant = "inline", onClick }: Thinki
                     {compactReasoning}
                   </Streamdown>
                 </div>
-              </dialog>
+              </div>
             </div>,
             document.body,
           )

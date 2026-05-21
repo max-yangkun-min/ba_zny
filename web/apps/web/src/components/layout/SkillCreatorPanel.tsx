@@ -10,7 +10,7 @@ import {
 import { extractLatestPlanMessages, type SkillCatalogItem } from "@blade-hq/agent-kit/plan"
 import { FileText, GitBranch, PanelRightOpen, TestTube2 } from "lucide-react"
 import type { ComponentType } from "react"
-import { Suspense, lazy, useCallback, useMemo } from "react"
+import { Suspense, lazy, useCallback, useEffect, useMemo } from "react"
 import { SkillExistingResources } from "../skill-editor/SkillExistingResources"
 import { DetailPanel } from "../skill-editor/DetailPanel"
 import { useSkillCreatorStore } from "../../stores/skill-creator-store"
@@ -104,10 +104,15 @@ export function SkillCreatorPanel() {
     return result
   }, [hasPlan, hasSkillTest])
 
+  useEffect(() => {
+    if (!activeSessionId) return
+    setTab("visualization" as ActiveRightTab)
+  }, [activeSessionId, setTab])
+
   // If current tab is "situation" but no plan, fall back to "text-editor"
   // If current tab is "skill-test" but no skill test file, fall back to "text-editor"
   const effectiveTab =
-    tab === "situation" && !hasPlan ? "text-editor" : tab === "skill-test" && !hasSkillTest ? "text-editor" : (tab as string)
+    tab === "situation" && !hasPlan ? "visualization" : tab === "skill-test" && !hasSkillTest ? "visualization" : (tab as string)
   const handleSelectResource = useCallback((resource: ResourceBase) => {
     setSelectedResource(resource)
     setDetailPanelOpen(true)

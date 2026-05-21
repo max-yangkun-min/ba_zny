@@ -1,4 +1,4 @@
-import { apiFetchText, useUiStore } from "@blade-hq/agent-kit"
+import { apiFetchText, type ActiveRightTab, useUiStore } from "@blade-hq/agent-kit"
 import { WorkspaceFilesPanel as WorkspaceFilesPanelCore } from "@blade-hq/agent-kit/workspace"
 import { useEditorStore } from "@/stores/editor-store"
 import { openFileInPreview } from "../preview/open-file"
@@ -35,6 +35,7 @@ export function WorkspaceFilesPanel({
           : enableEditor
             ? async (path: string) => {
                 const { openFile, setFileLoading, syncFileContent } = useEditorStore.getState()
+                useUiStore.getState().setActiveRightTab("text-editor" as ActiveRightTab)
                 openFile(sessionId, path, "", true)
                 try {
                   const content = await apiFetchText(

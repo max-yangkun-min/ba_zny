@@ -36,7 +36,8 @@ export function HeaderActions({
   const [memoryOpen, setMemoryOpen] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
   const userDisplayName = displayName?.trim() || "未登录"
-  const roleLabel = bizRoleName?.trim() || null
+  const rawRoleLabel = bizRoleName?.trim() || null
+  const roleLabel = rawRoleLabel === "默认角色" ? null : rawRoleLabel
   const initial = userDisplayName.charAt(0).toUpperCase() || "U"
 
   useEffect(() => {

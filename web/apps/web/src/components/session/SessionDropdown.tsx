@@ -77,9 +77,13 @@ export function SessionDropdown({
   const [roleChoices, setRoleChoices] = useState<BizRole[] | null>(null)
   const [titleDraft, setTitleDraft] = useState("")
   const [titleSaving, setTitleSaving] = useState(false)
-  const isCurrentSessionEmpty =
-    activeSessionId != null && activeMessages !== undefined && activeMessages.length === 0
   const activeSession = sessions.find((session) => session.id === activeSessionId) ?? null
+  const isCurrentSessionEmpty =
+    activeSession != null &&
+    activeSession.status === "created" &&
+    activeSession.intent.trim().length === 0 &&
+    activeMessages !== undefined &&
+    activeMessages.length === 0
   const currentSessionScope = solutionId?.trim() || getSessionListScope(activeSession)
   const currentSolutionId = solutionId?.trim() || activeSession?.solution_id?.trim() || null
   const sessionImport = useSessionImport({ solutionId: currentSolutionId })
