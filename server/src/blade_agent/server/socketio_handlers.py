@@ -580,15 +580,6 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             await sio.emit("system:error", {"message": str(exc)}, to=sid)
             return
 
-        # 本次 chat:send 已通过所有入口校验、确认被接受：runtime_env 按本条消息为准——
-        # 带了就覆盖，没带就清空。放在所有 early-return 校验之后，确保被拒绝的请求
-        # 不会篡改会话级临时变量。
-        store = get_runtime_env_store()
-        if cleaned_runtime_env:
-            store.set(session_id, cleaned_runtime_env)
-        else:
-            store.clear(session_id)
-
         model_override = model.strip() if isinstance(model, str) and model.strip() else None
         if model_override is not None and model_override != getattr(session, "model", None):
             update_session_model = getattr(engine, "update_session_model", None)
@@ -688,6 +679,15 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             if mismatch_payload is not None:
                 await sio.emit("replay:input_mismatch", mismatch_payload, to=sid)
                 return
+
+        # 本次 chat:send 已通过所有入口校验（含 replay 不匹配门）、确认会启动 chat：
+        # runtime_env 按本条消息为准——带了就覆盖，没带就清空。放在所有 early-return
+        # 之后，确保任何被拒绝的请求都不会篡改会话级临时变量。
+        store = get_runtime_env_store()
+        if cleaned_runtime_env:
+            store.set(session_id, cleaned_runtime_env)
+        else:
+            store.clear(session_id)
 
         async def _emit_workspace_files_changed() -> None:
             payload = {"session_id": session_id}

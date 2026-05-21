@@ -30,6 +30,7 @@ from blade_agent.server.deps import (
     get_current_user_id,
     get_current_user_id_with_query_token,
     get_engine,
+    get_runtime_env_store,
     get_software_factory_store,
     get_user_db,
 )
@@ -681,6 +682,8 @@ async def delete_session(session_id: str, user_id: str = Depends(get_current_use
         raise HTTPException(404, "Session not found")
     if session.user_id != user_id:
         raise HTTPException(403, "Access denied")
+    # 清理会话级临时环境变量，避免已删除会话的 runtime_env（可能含敏感值）长期驻留内存。
+    get_runtime_env_store().clear(session_id)
     return {"deleted": await engine.delete_session_async(session_id)}
 
 
