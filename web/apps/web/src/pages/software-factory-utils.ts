@@ -112,9 +112,66 @@ export function getStatusBarClassName(status: ModuleStatus): string {
   }
 }
 
-export const MODULE_SOLUTION_MAP: Record<string, string> = {
-  requirements_discussion: "sf_prd",
-  ui_design: "sf_ui_design",
-  technical_design: "sf_tech_design",
-  work_split: "sf_task_assign",
+export function displaySoftwareFactoryModuleName(name: string): string {
+  return name.replace(/模块$/u, "")
+}
+
+type SoftwareFactorySolution = {
+  id: string
+  roles?: Array<{ id: string }> | null
+  data?: Record<string, unknown> | null
+}
+
+export type SoftwareFactoryConfig = {
+  solutionId: string
+  moduleRoles: Record<string, string>
+  modulePrerequisites: Record<string, string[]>
+  codingModuleKey: string | null
+}
+
+export function getSoftwareFactoryConfig(
+  solutions: SoftwareFactorySolution[] | null | undefined,
+): SoftwareFactoryConfig | null {
+  for (const solution of solutions ?? []) {
+    const softwareFactoryData = solution.data?.software_factory
+    if (!isRecord(softwareFactoryData)) continue
+    const moduleRoles = softwareFactoryData.module_roles
+    const modulePrerequisites = softwareFactoryData.module_prerequisites
+    const codingModule = softwareFactoryData.coding_module
+    return {
+      solutionId: solution.id,
+      moduleRoles: isRecord(moduleRoles) ? stringMap(moduleRoles) : {},
+      modulePrerequisites: isRecord(modulePrerequisites) ? stringArrayMap(modulePrerequisites) : {},
+      codingModuleKey: typeof codingModule === "string" && codingModule.trim() ? codingModule.trim() : null,
+    }
+  }
+  return null
+}
+
+export function isBizRoleAvailableInSolution(
+  solutions: SoftwareFactorySolution[] | null | undefined,
+  solutionId: string,
+  bizRoleId: string | null | undefined,
+): boolean {
+  if (!bizRoleId) return true
+  const solution = solutions?.find((item) => item.id === solutionId)
+  return Boolean(solution?.roles?.some((role) => role.id === bizRoleId))
+}
+
+function stringMap(value: Record<string, unknown>): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+  )
+}
+
+function stringArrayMap(value: Record<string, unknown>): Record<string, string[]> {
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter((entry): entry is [string, unknown[]] => Array.isArray(entry[1]))
+      .map(([key, item]) => [key, item.filter((entry): entry is string => typeof entry === "string")]),
+    )
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
 }

@@ -1,8 +1,0 @@
-id: sf_task_assign
-name: Factory Task Assigner
-version: 0.1.0
-description: 根据需求与UI资料拆分并产出任务包
-layout_type: default
-initial_mode: executing
-initial_message: 请根据当前需求和UI资料，拆分并生成1-3个任务包目录。
-imported_skills: []

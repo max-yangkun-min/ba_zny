@@ -22,6 +22,13 @@ export interface SoftwareFactoryTopicModule {
   updated_at: string
 }
 
+export interface SoftwareFactoryModuleBlueprint {
+  key: string
+  name: string
+  required: boolean
+  order_index: number
+}
+
 export interface SoftwareFactorySoftware {
   id: number
   name: string
@@ -29,6 +36,7 @@ export interface SoftwareFactorySoftware {
   issue_session_id: string | null
   created_at: string
   updated_at: string
+  module_blueprints: SoftwareFactoryModuleBlueprint[]
   topic_modules: SoftwareFactoryTopicModule[]
 }
 

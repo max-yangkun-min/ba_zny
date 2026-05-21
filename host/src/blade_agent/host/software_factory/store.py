@@ -12,6 +12,7 @@ from pathlib import Path
 from .mappers import shared_row_to_record, topic_module_row_to_record, topic_row_to_record
 from .models import (
     MODULE_BLUEPRINTS,
+    ModuleBlueprint,
     SoftwareFactorySharedFile,
     SoftwareFactorySoftware,
     SoftwareFactoryTopic,
@@ -28,10 +29,16 @@ from .share_sync import sync_tree_from_share, sync_tree_into_share
 class SoftwareFactoryStore:
     """SQLite-backed software factory store."""
 
-    def __init__(self, db_path: Path, conn: sqlite3.Connection | None = None) -> None:
+    def __init__(
+        self,
+        db_path: Path,
+        conn: sqlite3.Connection | None = None,
+        module_blueprints: tuple[ModuleBlueprint, ...] | None = None,
+    ) -> None:
         self._db_path = db_path
         self._external_conn = conn
         self._lock = threading.RLock()
+        self._module_blueprints = module_blueprints or MODULE_BLUEPRINTS
         with self._connection() as active_conn:
             self._ensure_schema(active_conn)
 
@@ -95,7 +102,7 @@ class SoftwareFactoryStore:
             conn.close()
 
     def _ensure_schema(self, conn: sqlite3.Connection) -> None:
-        ensure_store_schema(conn, MODULE_BLUEPRINTS)
+        ensure_store_schema(conn, list(self._module_blueprints))
 
     def list_for_user(self, user_id: str) -> list[SoftwareFactorySoftware]:
         with self._connection() as conn:
@@ -713,7 +720,7 @@ class SoftwareFactoryStore:
                         """,
                         (software_id, topic_key, title, description, index, now, now),
                     )
-                    for blueprint in MODULE_BLUEPRINTS:
+                    for blueprint in self._module_blueprints:
                         conn.execute(
                             """
                             INSERT INTO software_factory_topic_module (

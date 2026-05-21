@@ -10,6 +10,7 @@ import pytest
 from blade_agent.host._engine_replay import EngineReplayMixin
 from blade_agent.host.sessions import TemplateId
 from blade_agent.server.auth import UserDB
+from blade_agent.server.routes import software_factory
 from blade_agent.server.routes._session_import_export import import_session_zip
 
 
@@ -137,3 +138,85 @@ def test_import_session_archive_preserves_biz_role_for_same_solution(tmp_path: P
     assert engine.create_kwargs["solution_id"] == "product-dev"
     assert engine.create_kwargs["biz_role_id"] == "frontend"
     assert engine.create_kwargs["template_id"] == TemplateId.DEFAULT
+
+
+def test_software_factory_module_role_respects_whitelist(monkeypatch) -> None:
+    monkeypatch.setattr(
+        software_factory,
+        "get_engine",
+        lambda: SimpleNamespace(
+            solution_registry=SimpleNamespace(
+                list_all=lambda: [
+                    SimpleNamespace(
+                        id="factory-from-manifest",
+                        data={"software_factory": {"issue_role": "split-from-manifest"}},
+                    )
+                ]
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        software_factory,
+        "get_user_db",
+        lambda: SimpleNamespace(
+            get_biz_role_whitelist=lambda user_id, solution_id: ["split-from-manifest"]
+        ),
+    )
+
+    assert software_factory._ensure_software_factory_module_role_available("u1") == (
+        "factory-from-manifest",
+        "split-from-manifest",
+    )
+
+
+def test_software_factory_module_role_rejects_user_without_role(monkeypatch) -> None:
+    monkeypatch.setattr(
+        software_factory,
+        "get_engine",
+        lambda: SimpleNamespace(
+            solution_registry=SimpleNamespace(
+                list_all=lambda: [
+                    SimpleNamespace(
+                        id="factory-from-manifest",
+                        data={"software_factory": {"issue_role": "split-from-manifest"}},
+                    )
+                ]
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        software_factory,
+        "get_user_db",
+        lambda: SimpleNamespace(get_biz_role_whitelist=lambda user_id, solution_id: ["other-role"]),
+    )
+
+    with pytest.raises(Exception) as exc_info:
+        software_factory._ensure_software_factory_module_role_available("u1")
+
+    assert getattr(exc_info.value, "status_code", None) == 403
+
+
+def test_software_factory_issue_setup_rejects_ambiguous_solution(monkeypatch) -> None:
+    monkeypatch.setattr(
+        software_factory,
+        "get_engine",
+        lambda: SimpleNamespace(
+            solution_registry=SimpleNamespace(
+                list_all=lambda: [
+                    SimpleNamespace(
+                        id="factory-a",
+                        data={"software_factory": {"issue_role": "split-a"}},
+                    ),
+                    SimpleNamespace(
+                        id="factory-b",
+                        data={"software_factory": {"issue_role": "split-b"}},
+                    ),
+                ]
+            )
+        ),
+    )
+
+    with pytest.raises(Exception) as exc_info:
+        software_factory._software_factory_issue_setup()
+
+    assert getattr(exc_info.value, "status_code", None) == 500

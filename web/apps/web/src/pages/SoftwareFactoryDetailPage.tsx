@@ -4,6 +4,7 @@ import {
   getSocket,
   MarkdownContent,
   sessionsApi,
+  solutionsApi,
   useSessionStore,
   useUiStore,
   softwareFactoryApi,
@@ -23,7 +24,8 @@ import { LeftPanel } from "../components/layout/LeftPanel"
 import { RightPanel } from "../components/layout/RightPanel"
 import {
   type ModuleStatus,
-  MODULE_SOLUTION_MAP,
+  displaySoftwareFactoryModuleName,
+  getSoftwareFactoryConfig,
   getModuleStatus,
   getStatusBarClassName,
   getStatusClassName,
@@ -109,23 +111,9 @@ function EmbeddedChatShell({ onShareFile, onSyncShare }: { onShareFile?: (path: 
   )
 }
 
-function displayModuleName(name: string) {
-  return name.replace(/模块$/u, "")
-}
-
 function moduleIdentity(module: Pick<ModuleItem, "module_key" | "sub_key">): string {
   return `${module.module_key}::${module.sub_key ?? "default"}`
 }
-
-const MODULE_SHARE_FOLDER_NAMES: Record<string, string> = {
-  requirements_discussion: "需求讨论",
-  ui_design: "UI设计",
-  technical_design: "技术设计",
-  work_split: "分工",
-  coding: "代码开发",
-}
-
-
 
 type TimelineUnit = "ten_minute" | "hour" | "day" | "month"
 type TimelineSlot = { index: number; startMs: number; endMs: number; label: string; fullLabel: string }
@@ -325,7 +313,7 @@ function ModuleCard({
       onClick={() => onClick(module)}
     >
       <div className="flex items-center justify-between gap-2">
-        <p className="font-medium">{displayModuleName(module.module_name)}</p>
+        <p className="font-medium">{displaySoftwareFactoryModuleName(module.module_name)}</p>
         <span
           className={[
             "inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[10px] font-medium",
@@ -417,11 +405,30 @@ export function SoftwareFactoryDetailPage() {
   const knownSessions = useSessionStore((state) => state.sessions)
   const [, navigate] = useLocation()
 
+  const { data: solutions = [], isLoading: isSolutionsLoading } = useQuery({
+    queryKey: ["solutions"],
+    queryFn: () => solutionsApi.fetchSolutions(),
+    staleTime: 60_000,
+  })
+  const softwareFactoryConfig = useMemo(() => getSoftwareFactoryConfig(solutions), [solutions])
+  const moduleBizRoleMap = softwareFactoryConfig?.moduleRoles ?? {}
+  const modulePrerequisites = softwareFactoryConfig?.modulePrerequisites ?? {}
+
   const softwareQuery = useQuery({
     queryKey: ["software-factory", "software", softwareId],
     queryFn: () => softwareFactoryApi.getSoftware(softwareId),
     enabled: Number.isFinite(softwareId),
   })
+  const moduleNameByKey = useMemo(
+    () =>
+      Object.fromEntries(
+        (softwareQuery.data?.module_blueprints ?? []).map((item) => [
+          item.key,
+          displaySoftwareFactoryModuleName(item.name),
+        ]),
+      ),
+    [softwareQuery.data?.module_blueprints],
+  )
 
   const topicGroups = useMemo<TopicGroup[]>(() => {
     const rows = softwareQuery.data?.topic_modules ?? []
@@ -511,7 +518,7 @@ export function SoftwareFactoryDetailPage() {
       if (module.session_id) {
         return module.session_id
       }
-      const intent = `${software.name} - ${displayModuleName(module.module_name)}`
+      const intent = `${software.name} - ${displaySoftwareFactoryModuleName(module.module_name)}`
       const created = await sessionsApi.createSessionWithRequest({ intent })
       if (!module.topic_key) throw new Error("模块 topic 缺失")
       await softwareFactoryApi.bindTopicModuleSession(
@@ -586,11 +593,6 @@ export function SoftwareFactoryDetailPage() {
     },
   })
 
-  const requirementsModule = useMemo(
-    () => modules.find((item) => item.module_key === "requirements_discussion") ?? null,
-    [modules],
-  )
-
   const selectedModule = useMemo(
     () =>
       modules.find((item) => moduleIdentity(item) === activeCardKey)
@@ -631,7 +633,7 @@ export function SoftwareFactoryDetailPage() {
           if (!module.session_id) {
             return [moduleId, [] as OutputFile[]] as const
           }
-          const shareFolder = MODULE_SHARE_FOLDER_NAMES[module.module_key] ?? "未分类"
+          const shareFolder = moduleNameByKey[module.module_key] ?? "未分类"
           const topicName = module.topic_title ?? ""
           const primaryPath = topicName ? `.share/${topicName}/${shareFolder}` : `.share/${shareFolder}`
           const legacyPath = topicName ? `.share/${shareFolder}/${topicName}` : `.share/${shareFolder}`
@@ -714,8 +716,8 @@ export function SoftwareFactoryDetailPage() {
     if (activeCardKey === "overview") return
     if (!autoStartTurnsQuery.data) return
     if (autoStartTurnsQuery.data.length > 0) return
-    const solutionId = MODULE_SOLUTION_MAP[selectedModule.module_key]
-    if (!solutionId) return
+    const bizRoleId = moduleBizRoleMap[selectedModule.module_key]
+    if (!bizRoleId) return
     const autoStartKey = `factory-detail:auto-started:${selectedModule.session_id}`
     if (window.sessionStorage.getItem(autoStartKey) === "1") return
     window.sessionStorage.setItem(autoStartKey, "1")
@@ -724,7 +726,7 @@ export function SoftwareFactoryDetailPage() {
     const topicDesc = selectedModule.topic_description ?? ""
     const projectName = softwareQuery.data?.name ?? ""
     const projectDesc = softwareQuery.data?.description ?? ""
-    const moduleName = displayModuleName(selectedModule.module_name)
+    const moduleName = displaySoftwareFactoryModuleName(selectedModule.module_name)
     const parts = [`项目「${projectName}」`]
     if (projectDesc) parts.push(`项目描述：${projectDesc}`)
     if (topicTitle) parts.push(`当前模块：${topicTitle}`)
@@ -739,16 +741,23 @@ export function SoftwareFactoryDetailPage() {
     selectedModule?.session_id,
     selectedModule?.topic_description,
     selectedModule?.topic_title,
+    moduleBizRoleMap,
     softwareQuery.data?.description,
     softwareQuery.data?.name,
   ])
 
   const handleOpenModule = (module: ModuleItem) => {
     if (openModuleMutation.isPending) return
-    const isRequirements = module.module_key === "requirements_discussion"
-    if (!isRequirements && !requirementsModule?.session_id) {
-      alert("请先进行需求讨论")
+    if (isSolutionsLoading || !softwareFactoryConfig) {
+      alert("软件工厂配置加载中，请稍后再试")
       return
+    }
+    for (const prerequisite of modulePrerequisites[module.module_key] ?? []) {
+      const ready = modules.some((item) => item.module_key === prerequisite && Boolean(item.session_id))
+      if (!ready) {
+        alert(`请先进行${moduleNameByKey[prerequisite] ?? prerequisite}`)
+        return
+      }
     }
     if (module.session_id) {
       setActiveCardKey(moduleIdentity(module))
@@ -842,7 +851,7 @@ export function SoftwareFactoryDetailPage() {
                     ].join(" ")}
                     onClick={() => handleOpenModule(module)}
                   >
-                    {displayModuleName(module.module_name)}
+                    {displaySoftwareFactoryModuleName(module.module_name)}
                   </button>
                 ))}
                 <button
@@ -917,9 +926,8 @@ export function SoftwareFactoryDetailPage() {
                     {(() => {
                       const nowMs = Date.now()
                       const startedAtValues = modules.map((module) => {
-                        const isRequirements = module.module_key === "requirements_discussion"
                         const parsed = parseModuleTimeline(module.timeline_json)
-                        return parsed.startedAt ?? (isRequirements ? softwareQuery.data.created_at : null)
+                        return parsed.startedAt ?? null
                       })
                       const timeline = computeTimeline(startedAtValues, nowMs)
                       return (
@@ -945,7 +953,7 @@ export function SoftwareFactoryDetailPage() {
                               return (
                                 <div key={`gantt-${moduleIdentity(module)}`} className="grid grid-cols-12 items-center gap-2">
                                   <div className="col-span-3 min-w-0">
-                                    <p className="truncate text-xs">{displayModuleName(module.module_name)}</p>
+                                    <p className="truncate text-xs">{displaySoftwareFactoryModuleName(module.module_name)}</p>
                                   </div>
                                   <div className="col-span-9">
                                     <div className="relative">
@@ -1040,7 +1048,7 @@ export function SoftwareFactoryDetailPage() {
                       >
                         <div className="flex items-center justify-between gap-2">
                           <div className="min-w-0 flex items-center gap-2">
-                            <p className="text-xs font-medium">{displayModuleName(module.module_name)}</p>
+                            <p className="text-xs font-medium">{displaySoftwareFactoryModuleName(module.module_name)}</p>
                             {(() => {
                               const status = getModuleStatus(module.timeline_json, module.session_id)
                               return (
@@ -1128,7 +1136,7 @@ export function SoftwareFactoryDetailPage() {
                         if (!module.session_id) {
                           throw new Error("当前模块会话不存在")
                         }
-                        const shareFolder = MODULE_SHARE_FOLDER_NAMES[module.module_key] ?? "未分类"
+                        const shareFolder = moduleNameByKey[module.module_key] ?? "未分类"
                         const topicName = module.topic_title ?? ""
                         const targetFolder = topicName ? `${topicName}/${shareFolder}` : shareFolder
                         await sessionsApi.shareFile(module.session_id, path, name, targetFolder)

@@ -47,11 +47,74 @@ def test_scan_builtin_registers_skill_editor_without_default() -> None:
 
     solution_ids = {solution.id for solution in registry.list_all()}
     assert "skill_editor" in solution_ids
+    assert "software_factory" in solution_ids
+    assert "sf_prd" not in solution_ids
+    assert "sf_ui_design" not in solution_ids
     with pytest.raises(SolutionNotFound):
         registry.get("default")
     assert registry.get("skill_editor").layout_type == "skill-editor"
     assert registry.get("skill_editor").initial_message == "请开始引导我创建一个 skill。"
     assert registry.list_invalid() == {}
+
+
+def test_builtin_software_factory_exposes_roles() -> None:
+    solution = SolutionRegistry.scan_builtin(skill_registry=FakeSkillRegistry()).get("software_factory")
+
+    assert solution.name == "软件工程工作台"
+    assert [role.id for role in solution.roles] == [
+        "sf_module_sperate",
+        "sf_prd",
+        "sf_ui_design",
+        "sf_tech_design",
+        "sf_task_assign",
+    ]
+    assert solution.data == {
+        "software_factory": {
+            "issue_role": "sf_module_sperate",
+            "coding_module": "coding",
+            "module_blueprints": [
+                {
+                    "key": "requirements_discussion",
+                    "name": "需求讨论模块",
+                    "required": True,
+                    "order_index": 1,
+                },
+                {"key": "ui_design", "name": "UI设计模块", "required": False, "order_index": 2},
+                {
+                    "key": "technical_design",
+                    "name": "技术设计模块",
+                    "required": False,
+                    "order_index": 3,
+                },
+                {"key": "work_split", "name": "分工模块", "required": False, "order_index": 4},
+                {"key": "coding", "name": "代码开发模块", "required": True, "order_index": 5},
+            ],
+            "module_roles": {
+                "requirements_discussion": "sf_prd",
+                "ui_design": "sf_ui_design",
+                "technical_design": "sf_tech_design",
+                "work_split": "sf_task_assign",
+            },
+            "module_prerequisites": {
+                "ui_design": ["requirements_discussion"],
+                "technical_design": ["requirements_discussion"],
+                "work_split": ["requirements_discussion", "technical_design"],
+            },
+        }
+    }
+    assert "产品经理视角" in render(
+        solution.role("sf_prd").compiled_template,
+        SolutionRenderContext(
+            workspace_dir="/workspace",
+            current_date="2026-05-06",
+            session_id="sess-1",
+            solution_id=solution.id,
+            solution_name=solution.name,
+            solution_version=solution.version,
+            mode_id="executing",
+            mode_name="执行",
+        ),
+    )
 
 
 def test_builtin_skill_editor_prompt_guides_skill_creation() -> None:
