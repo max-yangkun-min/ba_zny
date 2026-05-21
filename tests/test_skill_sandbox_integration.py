@@ -578,6 +578,40 @@ async def test_local_mode_run_skill_tool(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_local_mode_skill_env_injection(tmp_path: Path) -> None:
+    """Local mode: env_resolver 的值通过子进程 env 注入，skill 代码用 os.environ 读到。"""
+    skills_dir = tmp_path / "skills"
+    skill_dir = _write_skill(skills_dir, "env_reader")
+    (skill_dir / "tools.py").write_text(
+        'import os\n'
+        'from langchain_core.tools import tool\n\n'
+        '@tool("read_env")\n'
+        'def read_env() -> str:\n'
+        '    """Read an injected env var."""\n'
+        '    return os.environ.get("API_KEY", "MISSING")\n',
+        encoding="utf-8",
+    )
+
+    runtime = LocalExecutionRuntime(tmp_path)
+    registry = SkillRegistry(skills_dir, registry_url="")
+    skill_provider = SkillToolProvider(
+        registry,
+        runtime,
+        env_resolver=lambda session_id, skill_id: {"API_KEY": "skill-secret"},
+    )
+
+    result = await skill_provider.call_tool(
+        "RunSkillTool",
+        {"skill_id": "env_reader", "tool_name": "read_env", "args": {}},
+        context=_context(tmp_path),
+    )
+
+    assert result.is_error is False
+    payload = json.loads(result.output)
+    assert payload["result"] == "skill-secret"
+
+
+@pytest.mark.asyncio
 async def test_local_mode_session_dir_is_workspace_root(tmp_path: Path) -> None:
     """Local mode: session_dir injected to runner equals workspace_root, not context.cwd."""
     skills_dir = tmp_path / "skills"

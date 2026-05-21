@@ -25,7 +25,12 @@ from blade_agent.server.asr.factory import AsrProviderNotConfigured, resolve_asr
 from blade_agent.host import ProjectionBuilder
 from blade_agent.server.auth_setup import extract_socket_token, get_auth
 from blade_agent.server.bridge import SocketBridge, shared_viewer_room
-from blade_agent.server.deps import get_background_sessions, get_engine, get_vibe_coding_store
+from blade_agent.server.deps import (
+    get_background_sessions,
+    get_engine,
+    get_runtime_env_store,
+    get_vibe_coding_store,
+)
 from blade_agent.server.model_options import validate_allowed_model
 
 log = logging.getLogger(__name__)
@@ -34,6 +39,25 @@ _SESSION_ID_RE = re.compile(r"^[a-z0-9-]{8,64}$")
 _SCENARIO_CONFIG_PATH = Path(".agent") / "scenario" / "config.json"
 _SCENARIO_INIT_STATE_PATH = Path(".agent") / "scenario" / "runtime_state.json"
 _INIT_SCRIPT_OUTPUT_LIMIT = 4000
+
+_RUNTIME_ENV_MAX_ENTRIES = 50
+_RUNTIME_ENV_MAX_VALUE_LEN = 4096
+
+
+def _coerce_runtime_env(value: Any) -> dict[str, str] | None:
+    """校验 chat:send 的 runtime_env，必须是扁平的 str->str 对象。非法返回 None。"""
+    if not isinstance(value, dict):
+        return None
+    if len(value) > _RUNTIME_ENV_MAX_ENTRIES:
+        return None
+    cleaned: dict[str, str] = {}
+    for key, item in value.items():
+        if not isinstance(key, str) or not key.strip():
+            return None
+        if not isinstance(item, str) or len(item) > _RUNTIME_ENV_MAX_VALUE_LEN:
+            return None
+        cleaned[key] = item
+    return cleaned
 
 
 def _extract_text_from_message(message: Any) -> tuple[str, list[Any]]:
@@ -504,12 +528,27 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         model = data.get("model")
         whatif = data.get("whatif")  # optional: {from_step, quotes, deprecate_entry_ids}
         replay_decision = data.get("replay_decision")
+        runtime_env = data.get("runtime_env")  # optional: 会话级临时环境变量，如 {"SEAT_IP": "..."}
         if not session_id or message in ("", None, []):
             await sio.emit("system:error", {"message": "Missing session_id or message"}, to=sid)
             return
         if not isinstance(session_id, str) or not await _require_session_owner(sid, session_id):
             await sio.emit("system:error", {"message": "Access denied for session"}, to=sid)
             return
+
+        # 仅校验 runtime_env，先不写入共享存储——避免一个被拒绝的 chat:send
+        # 篡改另一个正在运行的 chat 的环境变量。
+        cleaned_runtime_env: dict[str, str] = {}
+        if runtime_env is not None:
+            coerced = _coerce_runtime_env(runtime_env)
+            if coerced is None:
+                await sio.emit(
+                    "system:error",
+                    {"message": "Invalid runtime_env: expected a flat string-to-string object"},
+                    to=sid,
+                )
+                return
+            cleaned_runtime_env = coerced
 
         engine = get_engine()
         bg = get_background_sessions()
@@ -522,6 +561,14 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 to=sid,
             )
             return
+
+        # 本次 chat:send 已被接受：runtime_env 按本条消息为准——
+        # 带了就覆盖，没带就清空，确保会话级临时变量不会跨消息残留。
+        store = get_runtime_env_store()
+        if cleaned_runtime_env:
+            store.set(session_id, cleaned_runtime_env)
+        else:
+            store.clear(session_id)
 
         session = engine.get_session(session_id)
         if not session:

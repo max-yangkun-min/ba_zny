@@ -130,7 +130,14 @@ class SkillRunner(Protocol):
         arguments: dict[str, Any],
         *,
         injections: dict[str, Any] | None = None,
+        env: Mapping[str, str] | None = None,
     ) -> ToolResult: ...
+
+
+# 在工具执行时按会话解析用户配置的环境变量。
+# 入参为 (session_id, skill_id|None)，skill_id 为 None 时返回 global 桶 + runtime_env，
+# 否则额外合并对应 skill 桶。返回值不含宿主 os.environ。
+EnvResolver = Callable[[str, str | None], dict[str, str]]
 
 
 @runtime_checkable

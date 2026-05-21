@@ -42,6 +42,7 @@ from .routes import (
     skills,
     solutions,
     swagger,
+    user_env,
     user_preferences,
     vide_coding,
 )
@@ -318,6 +319,7 @@ def create_app(
     app.include_router(skill_data.router)
     app.include_router(sessions.router)
     app.include_router(user_preferences.router)
+    app.include_router(user_env.router)
     app.include_router(solutions.router)
     app.include_router(solutions.admin_router)
     if share.is_public_sharing_enabled():
