@@ -74,6 +74,34 @@ class FakeOidcClient:
         )
 
 
+class FakeMem0Client:
+    def __init__(self) -> None:
+        self.add_calls: list[dict[str, Any]] = []
+        self.search_calls: list[dict[str, Any]] = []
+        self.update_calls: list[dict[str, Any]] = []
+        self.delete_calls: list[str] = []
+
+    def add(self, messages, *, user_id=None, metadata=None, infer=True):
+        self.add_calls.append(
+            {"messages": messages, "user_id": user_id, "metadata": metadata, "infer": infer}
+        )
+        return {"id": f"mem0-{len(self.add_calls)}"}
+
+    def search(self, query, *, user_id=None, filters=None, limit=None, top_k=None):
+        self.search_calls.append(
+            {"query": query, "user_id": user_id, "filters": filters, "limit": limit, "top_k": top_k}
+        )
+        return []
+
+    def update(self, memory_id, data):
+        self.update_calls.append({"memory_id": memory_id, "data": data})
+        return {"id": memory_id, "memory": data}
+
+    def delete(self, memory_id):
+        self.delete_calls.append(memory_id)
+        return {"id": memory_id}
+
+
 @dataclass
 class AuthHarness:
     config: AuthConfig
@@ -180,6 +208,17 @@ def configure_test_auth(
         lambda user_db: auth_harness.build_auth(user_db),
     )
     monkeypatch.setattr(auth_setup_module, "_auth", None)
+
+
+@pytest.fixture(autouse=True)
+def configure_test_memory_engine(monkeypatch: pytest.MonkeyPatch) -> None:
+    import blade_agent.host.engine as engine_module
+
+    monkeypatch.setattr(
+        engine_module,
+        "create_mem0_client",
+        lambda config: FakeMem0Client(),
+    )
 
 
 @pytest.fixture

@@ -17,6 +17,7 @@ from blade_agent.core.runtime.types import AgentLoopResult, ToolCallContext
 from blade_agent.core.tracing import TracingLLMClient
 from blade_agent.host.engine import Engine
 from blade_agent.host.llm import EngineConfig
+from blade_agent.host.memory import MemoryManagerResult
 from blade_agent.host.orchestrator import ChatResult, PromptBuildResult
 from blade_agent.host.tool_host.fork import ForkRequest
 from blade_agent.host.skills import SkillRegistry
@@ -27,6 +28,7 @@ from tests.test_orchestrator_chat import (
     _RecordingTracingProvider,
     _StubLLM,
 )
+from tests.test_memory_service import FakeMem0Client
 from tests._helpers import make_skill_disk_path
 
 
@@ -101,6 +103,7 @@ async def test_engine_assembles_services_and_delegates_chat(
         tmp_path / "workspace",
         EngineConfig(model="engine-model"),
         llm_client=_StubLLM(),
+        memory_client=FakeMem0Client(),
     )
     session_id = engine.create_session("intent")
 
@@ -129,6 +132,7 @@ def test_engine_wraps_llm_with_tracing_client_when_provider_available(
         tmp_path / "workspace",
         EngineConfig(model="engine-model"),
         llm_client=_StubLLM(),
+        memory_client=FakeMem0Client(),
     )
 
     assert isinstance(engine._llm, TracingLLMClient)
@@ -388,23 +392,16 @@ async def test_engine_queues_and_finalizes_title_and_memory(
         return "生成标题"
 
     monkeypatch.setattr(engine_module, "maybe_generate_session_title", fake_maybe_title)
+
+    async def fake_memory_manager_run(self, context):
+        captured["memory_manager_llm"] = self._llm
+        captured["memory_manager_context"] = context
+        return MemoryManagerResult(actions=[{"tool": "finish"}], finish_reason="done", tool_calls=1)
+
     monkeypatch.setattr(
-        engine_memory_module,
-        "extract_memories",
-        lambda profile, messages, llm_client=None, trace_context=None: (
-            captured.update(
-                {
-                    "extract_profile": profile,
-                    "extract_messages": messages,
-                    "extract_llm_client": llm_client,
-                    "extract_trace_context": trace_context,
-                }
-            )
-            or asyncio.sleep(
-                0,
-                result=[{"type": "feedback", "content": "记住这个偏好"}],
-            )
-        ),
+        engine_memory_module.MemoryManagerAgent,
+        "run",
+        fake_memory_manager_run,
     )
     tracing_provider = _RecordingTracingProvider()
     monkeypatch.setattr(engine_module, "create_tracing_provider", lambda: tracing_provider)
@@ -412,8 +409,9 @@ async def test_engine_queues_and_finalizes_title_and_memory(
     engine = Engine(
         tmp_path / "skills",
         tmp_path / "workspace",
-        EngineConfig(model="engine-model", enable_memory=True),
+        EngineConfig(model="engine-model"),
         llm_client=_StubLLM(),
+        memory_client=FakeMem0Client(),
     )
     session_id = engine.create_session("")
 
@@ -426,7 +424,7 @@ async def test_engine_queues_and_finalizes_title_and_memory(
     await engine.chat(session_id, "third")
 
     pending_title = engine.take_pending_session_title(session_id)
-    pending_memory = engine.take_pending_memory_extraction(session_id)
+    pending_memory = engine.take_pending_memory_extraction(session_id, force=True)
 
     assert pending_title is not None
     assert pending_title["first_user_input"] == "hello"
@@ -452,7 +450,10 @@ async def test_engine_queues_and_finalizes_title_and_memory(
         ],
         "user_id": None,
         "skill_name": "skill/demo",
+        "solution_id": None,
+        "biz_role_id": None,
         "trace_context": pending_memory["trace_context"],
+        "last_user_message_at": pending_memory["last_user_message_at"],
     }
     assert pending_memory["trace_context"] == pending_title["trace_context"]
 
@@ -462,17 +463,14 @@ async def test_engine_queues_and_finalizes_title_and_memory(
     assert engine.get_session(session_id).intent == "生成标题"
     assert captured["title_trace_context"] == pending_title["trace_context"]
     assert captured["conversation_excerpt"] == pending_title["conversation_excerpt"]
-    assert captured["extract_profile"] is engine._profile
-    assert captured["extract_messages"] == pending_memory["messages"]
-    assert captured["extract_llm_client"] is engine._llm
-    assert captured["extract_trace_context"] == pending_memory["trace_context"]
+    assert captured["memory_manager_llm"] is engine._llm
+    manager_context = captured["memory_manager_context"]
+    assert manager_context.session_id == session_id
+    assert manager_context.user_id is None
+    assert manager_context.biz_role_owner is None
+    assert manager_context.skill_names == ("skill/demo",)
+    assert list(manager_context.messages) == pending_memory["messages"]
     assert engine._memory_store is not None
-    memories = engine._memory_store.list_recent(skill_name="skill/demo")
-    assert len(memories) == 1
-    assert memories[0]["type"] == "feedback"
-    assert memories[0]["content"] == "记住这个偏好"
-    assert memories[0]["source_session"] == session_id
-    assert memories[0]["skill_name"] == "skill/demo"
 
 
 def test_auto_title_user_count_and_excerpt_helpers() -> None:
@@ -660,7 +658,11 @@ async def test_engine_background_completion_triggers_chat_when_idle(
 
     monkeypatch.setattr(engine, "chat", fake_chat)
     monkeypatch.setattr(engine, "take_pending_session_title", lambda session_id_arg: None)
-    monkeypatch.setattr(engine, "take_pending_memory_extraction", lambda session_id_arg: None)
+    monkeypatch.setattr(
+        engine,
+        "take_pending_memory_extraction",
+        lambda session_id_arg, **kwargs: None,
+    )
 
     async def _noop_finalize(session_id_arg: str, pending: Any) -> str | None:
         del session_id_arg, pending
@@ -690,6 +692,59 @@ async def test_engine_background_completion_triggers_chat_when_idle(
             handler,
         )
     ]
+
+
+@pytest.mark.asyncio
+async def test_engine_background_completion_forces_pending_memory_take(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_StubLLM(),
+    )
+    session_id = engine.create_session("intent")
+    memory_calls: list[tuple[str, bool]] = []
+    finalized: list[dict[str, str] | None] = []
+
+    async def fake_chat(*args: Any, **kwargs: Any) -> ChatResult:
+        del args, kwargs
+        return ChatResult(output="ok", status="completed", duration_ms=0, mode="executing")
+
+    def fake_take_memory(session_id_arg: str, *, force: bool = False) -> dict[str, str]:
+        memory_calls.append((session_id_arg, force))
+        return {"ok": "yes"}
+
+    async def _noop_title(session_id_arg: str, pending: Any) -> str | None:
+        del session_id_arg, pending
+        return None
+
+    async def fake_finalize_memory(session_id_arg: str, pending: dict[str, str] | None) -> None:
+        del session_id_arg
+        finalized.append(pending)
+
+    monkeypatch.setattr(engine, "chat", fake_chat)
+    monkeypatch.setattr(engine, "take_pending_session_title", lambda session_id_arg: None)
+    monkeypatch.setattr(engine, "take_pending_memory_extraction", fake_take_memory)
+    monkeypatch.setattr(engine, "finalize_pending_session_title", _noop_title)
+    monkeypatch.setattr(engine, "finalize_pending_memory_extraction", fake_finalize_memory)
+
+    engine._on_background_task_completed(
+        session_id,
+        {
+            "id": "task-1",
+            "task_id": "task-1",
+            "status": "done",
+            "command": "sleep 20",
+        },
+    )
+
+    await engine._background_wakeup_tasks[session_id]
+
+    assert memory_calls == [(session_id, True)]
+    assert finalized == [{"ok": "yes"}]
 
 
 @pytest.mark.asyncio

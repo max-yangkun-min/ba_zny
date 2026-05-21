@@ -30,6 +30,7 @@ class EngineSessionCreateMixin:
         solution_id: str | None = None,
         biz_role_id: str | None = None,
         primary_skill_id: str | None = None,
+        memory_enabled: bool = True,
         pre_init_hook: Callable[[str, Path], None] | None = None,
     ) -> str:
         if solution_id is not None and template_id not in (None, TemplateId.DEFAULT, TemplateId.DEFAULT.value, ""):
@@ -75,6 +76,7 @@ class EngineSessionCreateMixin:
             biz_role_id=resolved_biz_role_id,
             template_id=template.id.value if template is not None else None,
             primary_skill_id=primary_skill_id,
+            memory_enabled=memory_enabled,
         )
         user_workspace = self._session_manager.user_workspace(session_id)
         history = self._session_manager.history_store(session_id)

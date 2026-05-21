@@ -24,6 +24,7 @@ web/pnpm-*.tgz
 examples/react-sdk-example/vendor/
 examples/react-sdk-example/node_modules/
 .context/
+.blade/
 progress.md
 task_plan.md
 findings.md

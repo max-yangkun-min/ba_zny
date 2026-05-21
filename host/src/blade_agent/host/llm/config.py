@@ -284,9 +284,9 @@ class EngineConfig(BaseSettings):
             "sandbox_max_pipe_capture_bytes",
         ),
     )
-    enable_memory: bool = Field(
-        default=False,
-        validation_alias=AliasChoices("ENABLE_MEMORY", "enable_memory"),
+    memory_config_path: str = Field(
+        default="",
+        validation_alias=AliasChoices("BLADE_MEMORY_CONFIG", "memory_config_path"),
     )
     enable_html_render_tool: bool = Field(
         default=False,

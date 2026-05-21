@@ -32,7 +32,13 @@ from blade_agent.core.tracing import TracingLLMClient, build_trace_headers
 
 from ..llm import ContextLengthExceeded, OpenAICompatLLMClient
 from ..sessions.compaction import CompactionSkipped
-from ..memory import InjectionResult, MemoryInjectionCoordinator, MemoryStore, detect_latest_skill_for_injection
+from ..memory import (
+    InjectionResult,
+    MemoryInjectionCoordinator,
+    MemoryService,
+    MemoryStore,
+    detect_latest_skill_for_injection,
+)
 from ..paths import to_display_cwd
 from ..sessions import (
     ContextBuilder,
@@ -350,6 +356,23 @@ def _replace_current_user_content(
     return replaced
 
 
+def _message_text_for_memory(message: Any) -> str:
+    if isinstance(message, str):
+        return message
+    if isinstance(message, list):
+        parts: list[str] = []
+        for item in message:
+            if isinstance(item, dict):
+                value = item.get("text") or item.get("content")
+                if isinstance(value, str):
+                    parts.append(value)
+        return "\n".join(parts)
+    if isinstance(message, dict):
+        value = message.get("text") or message.get("content")
+        return value if isinstance(value, str) else ""
+    return str(message or "")
+
+
 class ChatOrchestrator:
     def __init__(
         self,
@@ -361,6 +384,7 @@ class ChatOrchestrator:
         skill_registry: SkillRegistry | None = None,
         solution_registry: SolutionRegistry | None = None,
         memory_store: MemoryStore | None = None,
+        memory_service: MemoryService | None = None,
         tool_approval: ToolApproval | None = None,
         default_enable_thinking: bool | None = None,
         default_max_turns: int = 300,
@@ -382,6 +406,7 @@ class ChatOrchestrator:
         self._skill_registry = skill_registry
         self._solution_registry = solution_registry
         self._memory_store = memory_store
+        self._memory_service = memory_service
         self._tool_approval = tool_approval
         self._default_enable_thinking = default_enable_thinking
         self._default_max_turns = default_max_turns
@@ -604,7 +629,8 @@ class ChatOrchestrator:
 
         # Detect current skill from history for memory injection
         current_skill: str | None = None
-        if self._memory_store is not None:
+        memory_enabled = bool(getattr(session_info, "memory_enabled", True))
+        if memory_enabled and self._memory_store is not None:
             current_skill = detect_latest_skill_for_injection(llm_history)
         prompt, injection_result = self._build_prompt(
             message=request.message,
@@ -617,6 +643,7 @@ class ChatOrchestrator:
             session_dir=user_workspace,
             tools=available_tools,
             current_skill=current_skill,
+            memory_enabled=memory_enabled,
             registry_token=request.registry_token,
         )
         llm_config = self._build_llm_config(request, mode=mode)
@@ -1047,14 +1074,22 @@ class ChatOrchestrator:
         session_dir: Any,
         tools: list[Any],
         current_skill: str | None = None,
+        memory_enabled: bool = True,
         registry_token: str | None = None,
     ) -> tuple[PromptBuildResult, InjectionResult | None]:
         memories_text = ""
         injection_result: InjectionResult | None = None
-        if self._memory_store is not None:
-            coordinator = MemoryInjectionCoordinator(self._memory_store)
-            injection_result = coordinator.inject(
-                user_id=session_user_id, skill_name=current_skill,
+        if memory_enabled and self._memory_store is not None:
+            coordinator = MemoryInjectionCoordinator(self._memory_store, self._memory_service)
+            biz_role_owner = (
+                f"solution:{solution.id}/biz_role:{biz_role_id}"
+                if solution is not None and biz_role_id
+                else None
+            )
+            injection_result = coordinator.inject_for_chat(
+                user_id=session_user_id,
+                query=_message_text_for_memory(message),
+                biz_role_owner=biz_role_owner,
             )
             memories_text = injection_result["text"]
 

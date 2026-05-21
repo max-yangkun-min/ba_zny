@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from blade_agent.server.deps import get_current_user_id, get_engine
+from blade_agent.host.memory import MemoryServiceError
+from blade_agent.host.solutions import SolutionNotFound
+from blade_agent.server.deps import get_current_user_id, get_engine, get_user_db
 
 router = APIRouter(prefix="/api/memories", tags=["memories"])
 
@@ -22,6 +25,13 @@ class MemoryResponse(BaseModel):
     type: str
     content: str
     skill_name: str | None
+    record_type: str | None = None
+    scope: str | None = None
+    owner: str | None = None
+    topic: str | None = None
+    mem0_id: str | None = None
+    superseded_by: int | None = None
+    write_reason: str | None = None
     created_at: str
     updated_at: str | None
     hit_count: int
@@ -39,12 +49,24 @@ class MemoryUpdateBody(BaseModel):
     content: str | None = Field(None, min_length=1, max_length=500)
     type: Literal["feedback", "experience"] | None = None
     skill_name: str | None = Field(None, max_length=255)
+    record_type: Literal["memory", "skill_comment"] | None = None
+    scope: str | None = Field(None, max_length=255)
+    owner: str | None = Field(None, max_length=255)
+    topic: str | None = Field(None, max_length=255)
+    mem0_id: str | None = Field(None, max_length=255)
+    write_reason: str | None = Field(None, max_length=500)
 
 
 class MemoryCreateBody(BaseModel):
     content: str = Field(..., min_length=1, max_length=500)
     type: Literal["feedback", "experience"] = "feedback"
     skill_name: str | None = Field(None, max_length=255)
+    record_type: Literal["memory", "skill_comment"] | None = None
+    scope: str | None = Field(None, max_length=255)
+    owner: str | None = Field(None, max_length=255)
+    topic: str | None = Field(None, max_length=255)
+    mem0_id: str | None = Field(None, max_length=255)
+    write_reason: str | None = Field(None, max_length=500)
 
 
 class MemoryPatchBody(BaseModel):
@@ -52,6 +74,7 @@ class MemoryPatchBody(BaseModel):
 
 
 MANUAL_SOURCE_SESSION = "manual"
+BIZ_ROLE_OWNER_RE = re.compile(r"^solution:(?P<solution_id>[^/]+)/biz_role:(?P<biz_role_id>[^/]+)$")
 
 
 class BatchBody(BaseModel):
@@ -70,6 +93,13 @@ def _to_response(mem: dict[str, Any]) -> MemoryResponse:
         type=mem["type"],
         content=mem["content"],
         skill_name=mem.get("skill_name"),
+        record_type=mem.get("record_type"),
+        scope=mem.get("scope"),
+        owner=mem.get("owner"),
+        topic=mem.get("topic"),
+        mem0_id=mem.get("mem0_id"),
+        superseded_by=mem.get("superseded_by"),
+        write_reason=mem.get("write_reason"),
         created_at=mem["created_at"],
         updated_at=mem.get("updated_at"),
         hit_count=mem.get("hit_count", 0),
@@ -87,6 +117,44 @@ def _get_memory_store():
     return store
 
 
+def _get_memory_service():
+    engine = get_engine()
+    return getattr(engine, "memory_service", None)
+
+
+def _validate_biz_role_owner(*, user_id: str, scope: str, owner: str | None) -> None:
+    if scope != "biz_role":
+        return
+    if not owner:
+        raise HTTPException(400, "BizRole memory owner is required")
+    match = BIZ_ROLE_OWNER_RE.fullmatch(owner)
+    if match is None:
+        raise HTTPException(422, "Invalid BizRole memory owner")
+
+    solution_id = match.group("solution_id")
+    biz_role_id = match.group("biz_role_id")
+    engine = get_engine()
+    solution_registry = getattr(
+        engine,
+        "solution_registry",
+        getattr(engine, "_solution_registry", None),
+    )
+    if solution_registry is None:
+        raise HTTPException(500, "Solution registry is not available")
+    try:
+        solution = solution_registry.get(solution_id)
+    except (KeyError, SolutionNotFound) as exc:
+        raise HTTPException(422, f"unknown solution_id: {solution_id}") from exc
+
+    valid_ids = {role.id for role in getattr(solution, "roles", ())}
+    if biz_role_id not in valid_ids:
+        raise HTTPException(422, f"unknown biz_role_id: {biz_role_id}")
+
+    whitelist = get_user_db().get_biz_role_whitelist(user_id, solution_id)
+    if whitelist is not None and biz_role_id not in set(whitelist):
+        raise HTTPException(403, "BizRole is not available for this user")
+
+
 # ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
@@ -99,13 +167,74 @@ def create_memory(
 ):
     store = _get_memory_store()
     skill_name = body.skill_name.strip() if body.skill_name else None
-    new_id = store.add(
-        type=body.type,
-        content=body.content,
-        source_session=MANUAL_SOURCE_SESSION,
-        user_id=user_id,
-        skill_name=skill_name or None,
-    )
+    record_type = body.record_type or ("skill_comment" if skill_name else "memory")
+    scope = body.scope or ("skill_comment" if record_type == "skill_comment" else "user")
+    owner = body.owner or (skill_name if record_type == "skill_comment" else user_id)
+    if not owner:
+        raise HTTPException(400, "Memory owner is required")
+    if record_type == "skill_comment" and scope != "skill_comment":
+        raise HTTPException(400, "Skill Comment must use skill_comment scope")
+    if record_type == "memory" and scope == "skill_comment":
+        raise HTTPException(400, "Memory cannot use skill_comment scope")
+    if record_type == "memory":
+        if scope == "user":
+            if body.owner not in (None, "", user_id):
+                raise HTTPException(400, "User memory owner must match current user")
+            owner = user_id
+        _validate_biz_role_owner(user_id=user_id, scope=scope, owner=owner)
+    service = _get_memory_service()
+    try:
+        if record_type == "skill_comment":
+            if service is not None:
+                new_id = service.add_skill_comment(
+                    type=body.type,
+                    content=body.content,
+                    source_session=MANUAL_SOURCE_SESSION,
+                    user_id=user_id,
+                    skill_name=owner,
+                    topic=body.topic,
+                    write_reason=body.write_reason,
+                )
+            else:
+                new_id = store.add(
+                    type=body.type,
+                    content=body.content,
+                    source_session=MANUAL_SOURCE_SESSION,
+                    user_id=user_id,
+                    skill_name=owner,
+                    record_type="skill_comment",
+                    scope="skill_comment",
+                    owner=owner,
+                    topic=body.topic,
+                    write_reason=body.write_reason,
+                )
+        elif service is not None:
+            new_id = service.add_memory(
+                type=body.type,
+                content=body.content,
+                source_session=MANUAL_SOURCE_SESSION,
+                user_id=user_id,
+                scope=scope,
+                owner=owner,
+                topic=body.topic,
+                write_reason=body.write_reason,
+            )
+        else:
+            new_id = store.add(
+                type=body.type,
+                content=body.content,
+                source_session=MANUAL_SOURCE_SESSION,
+                user_id=user_id,
+                skill_name=skill_name or None,
+                record_type=record_type,
+                scope=scope,
+                owner=owner,
+                topic=body.topic,
+                mem0_id=body.mem0_id,
+                write_reason=body.write_reason,
+            )
+    except MemoryServiceError as exc:
+        raise HTTPException(502, str(exc)) from exc
     mem = store.get(new_id, user_id=user_id)
     if mem is None:
         raise HTTPException(500, "Memory created but not retrievable")
@@ -117,6 +246,10 @@ def list_memories(
     keyword: str | None = Query(None),
     skill_name: str | None = Query(None),
     type: str | None = Query(None),
+    record_type: str | None = Query(None),
+    scope: str | None = Query(None),
+    owner: str | None = Query(None),
+    topic: str | None = Query(None),
     status: str | None = Query(None),
     offset: int = Query(0, ge=0),
     limit: int = Query(20, ge=1, le=100),
@@ -131,6 +264,14 @@ def list_memories(
         kwargs["keyword"] = keyword
     if type:
         kwargs["type"] = type
+    if record_type:
+        kwargs["record_type"] = record_type
+    if scope:
+        kwargs["scope"] = scope
+    if owner:
+        kwargs["owner"] = owner
+    if topic:
+        kwargs["topic"] = topic
     if status:
         kwargs["status"] = status
     if skill_name is not None:
@@ -173,13 +314,54 @@ def update_memory(
         update_kwargs["type"] = body.type
     if "skill_name" in provided:
         update_kwargs["skill_name"] = body.skill_name  # may be None (clear to general)
+    for field in ("record_type", "scope", "owner", "topic", "write_reason"):
+        if field in provided:
+            update_kwargs[field] = getattr(body, field)
 
     if not update_kwargs:
         raise HTTPException(400, "No fields to update")
-
-    ok = store.update(memory_id, user_id=user_id, **update_kwargs)
-    if not ok:
+    current = store.get(memory_id, user_id=user_id)
+    if current is None:
         raise HTTPException(404, "Memory not found")
+    next_scope = update_kwargs.get("scope", current.get("scope"))
+    next_owner = update_kwargs.get("owner", current.get("owner"))
+    next_record_type = update_kwargs.get("record_type", current.get("record_type"))
+    if next_record_type == "skill_comment":
+        next_skill_name = update_kwargs.get("skill_name", current.get("skill_name"))
+        if not next_skill_name:
+            raise HTTPException(400, "Skill Comment skill_name is required")
+        if "scope" in update_kwargs and update_kwargs["scope"] != "skill_comment":
+            raise HTTPException(400, "Skill Comment must use skill_comment scope")
+        if "owner" in update_kwargs and update_kwargs["owner"] != next_skill_name:
+            raise HTTPException(400, "Skill Comment owner must match skill_name")
+        update_kwargs["scope"] = "skill_comment"
+        update_kwargs["owner"] = next_skill_name
+        next_scope = "skill_comment"
+        next_owner = next_skill_name
+    elif next_record_type == "memory":
+        if next_scope == "skill_comment":
+            raise HTTPException(400, "Memory cannot use skill_comment scope")
+        if next_scope == "user":
+            if "owner" in update_kwargs and update_kwargs["owner"] not in (None, "", user_id):
+                raise HTTPException(400, "User memory owner must match current user")
+            update_kwargs["owner"] = user_id
+            next_owner = user_id
+        _validate_biz_role_owner(
+            user_id=user_id,
+            scope=str(next_scope or ""),
+            owner=str(next_owner or "") if next_owner is not None else None,
+        )
+
+    service = _get_memory_service()
+    try:
+        if service is not None:
+            ok = service.update_memory(memory_id=memory_id, user_id=user_id, **update_kwargs)
+        else:
+            ok = store.update(memory_id, user_id=user_id, **update_kwargs)
+        if not ok:
+            raise HTTPException(404, "Memory not found")
+    except MemoryServiceError as exc:
+        raise HTTPException(502, str(exc)) from exc
 
     mem = store.get(memory_id, user_id=user_id)
     if mem is None:
@@ -194,9 +376,20 @@ def patch_memory(
     user_id: str = Depends(get_current_user_id),
 ):
     store = _get_memory_store()
-    ok = store.update(memory_id, user_id=user_id, disabled=int(body.disabled))
-    if not ok:
-        raise HTTPException(404, "Memory not found")
+    service = _get_memory_service()
+    try:
+        if service is not None:
+            ok = service.update_memory(
+                memory_id=memory_id,
+                user_id=user_id,
+                disabled=int(body.disabled),
+            )
+        else:
+            ok = store.update(memory_id, user_id=user_id, disabled=int(body.disabled))
+        if not ok:
+            raise HTTPException(404, "Memory not found")
+    except MemoryServiceError as exc:
+        raise HTTPException(502, str(exc)) from exc
 
     mem = store.get(memory_id, user_id=user_id)
     if mem is None:
@@ -210,9 +403,16 @@ def delete_memory(
     user_id: str = Depends(get_current_user_id),
 ):
     store = _get_memory_store()
-    ok = store.delete(memory_id, user_id=user_id)
-    if not ok:
-        raise HTTPException(404, "Memory not found")
+    service = _get_memory_service()
+    try:
+        if service is not None:
+            ok = service.delete_memory(memory_id=memory_id, user_id=user_id)
+        else:
+            ok = store.delete(memory_id, user_id=user_id)
+        if not ok:
+            raise HTTPException(404, "Memory not found")
+    except MemoryServiceError as exc:
+        raise HTTPException(502, str(exc)) from exc
     return {"ok": True}
 
 

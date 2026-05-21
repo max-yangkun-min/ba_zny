@@ -8,6 +8,7 @@ from pathlib import Path
 from fastapi import Request
 
 from blade_agent.host import Engine, EngineConfig
+from blade_agent.host.memory import Mem0Client
 from blade_agent.host.skills.source_paths import SkillSourceConfig
 from blade_agent.host.quick_scenarios import QuickScenarioStore
 from blade_agent.host.software_factory import ModuleBlueprint, SoftwareFactoryStore
@@ -24,7 +25,12 @@ _software_factory_store: SoftwareFactoryStore | None = None
 _background_sessions: dict[str, asyncio.Task] = {}
 
 
-def init_deps(workspace: Path, skill_config: SkillSourceConfig) -> None:
+def init_deps(
+    workspace: Path,
+    skill_config: SkillSourceConfig,
+    *,
+    memory_client: Mem0Client | None = None,
+) -> None:
     global _engine, _user_db, _vibe_coding_store, _quick_scenario_store, _software_factory_store
     config = EngineConfig()
     _engine = Engine(
@@ -32,6 +38,7 @@ def init_deps(workspace: Path, skill_config: SkillSourceConfig) -> None:
         workspace_path=workspace,
         config=config,
         download_cache_path=skill_config.download_cache_path,
+        memory_client=memory_client,
     )
     _user_db = UserDB(workspace / ".sessions.db")
     _vibe_coding_store = VibeCodingConfigStore(workspace / ".sessions.db")

@@ -911,7 +911,7 @@ class EngineHelperMixin:
                 "trace_context": dict(trace_context or {}),
             }
 
-        if not self._config.enable_memory or self._memory_store is None:
+        if self._memory_store is None:
             return
         # Full history for the >= 4 message gate; current interaction only
         # for signal detection — avoids re-triggering extraction on every
@@ -921,6 +921,9 @@ class EngineHelperMixin:
             for entry in history.entries()
             if isinstance(entry, dict) and "message" in entry
         ]
+        session = self.get_session(session_id)
+        if session is not None and not getattr(session, "memory_enabled", True):
+            return
         if not should_extract(all_messages, interaction_messages_list):
             return
 
@@ -932,13 +935,16 @@ class EngineHelperMixin:
         if detected_skill == _MULTI_SKILL:
             return
 
-        session = self.get_session(session_id)
         self._pending_memory_extractions[session_id] = {
             "messages": all_messages,
             "user_id": session.user_id if session is not None else None,
             "skill_name": detected_skill,
+            "solution_id": session.solution_id if session is not None else None,
+            "biz_role_id": session.biz_role_id if session is not None else None,
             "trace_context": dict(trace_context or {}),
+            "last_user_message_at": datetime.now(timezone.utc).isoformat(),
         }
+        self._schedule_pending_memory_review(session_id)
 
     @staticmethod
     def _build_plan_summary(plan_yaml: str) -> str:

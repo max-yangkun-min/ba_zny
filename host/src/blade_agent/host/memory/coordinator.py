@@ -6,6 +6,8 @@ import json
 import logging
 from typing import Any, TypedDict
 
+from .relevance import should_keep_memory_candidate
+from .service import MemoryService
 from .store import MemoryStore, format_for_injection
 
 logger = logging.getLogger(__name__)
@@ -23,8 +25,9 @@ class InjectionResult(TypedDict):
 class MemoryInjectionCoordinator:
     """Coordinate memory retrieval and injection for chat, skill, and fork paths."""
 
-    def __init__(self, store: MemoryStore) -> None:
+    def __init__(self, store: MemoryStore, service: MemoryService | None = None) -> None:
         self._store = store
+        self._service = service
 
     def inject(
         self,
@@ -33,6 +36,7 @@ class MemoryInjectionCoordinator:
         skill_name: str | None = None,
         limit: int = _DEFAULT_INJECTION_LIMIT,
         update_hit_count: bool = True,
+        include_general: bool = True,
     ) -> InjectionResult:
         """Retrieve and format memories for injection.
 
@@ -52,7 +56,9 @@ class MemoryInjectionCoordinator:
             user_id=user_id, skill_name=skill_name, limit=limit,
         )
 
-        # Merge: skill first, then general
+        if not include_general:
+            general_memories = []
+
         injected = skill_memories + general_memories
 
         # Format text
@@ -74,6 +80,121 @@ class MemoryInjectionCoordinator:
             text=text,
         )
 
+    def inject_for_chat(
+        self,
+        *,
+        user_id: str | None,
+        query: str,
+        biz_role_owner: str | None = None,
+        per_scope_limit: int = 6,
+        min_similarity: float = 0.18,
+        update_hit_count: bool = True,
+    ) -> InjectionResult:
+        """Retrieve user and BizRole memory with the current user message.
+
+        Skill Comments are intentionally excluded here. They are attached by
+        the skill content path because they behave like comments on a skill,
+        not like globally retrievable memory.
+        """
+        injected: list[dict[str, Any]] = []
+        if self._service is not None and query.strip():
+            injected.extend(
+                self._semantic_scope_rows(
+                    query=query,
+                    user_id=user_id,
+                    scope="user",
+                    owner=user_id or "",
+                    limit=per_scope_limit,
+                    min_similarity=min_similarity,
+                )
+            )
+            if biz_role_owner:
+                injected.extend(
+                    self._semantic_scope_rows(
+                        query=query,
+                        user_id=user_id,
+                        scope="biz_role",
+                        owner=biz_role_owner,
+                        limit=per_scope_limit,
+                        min_similarity=min_similarity,
+                    )
+                )
+        else:
+            _, general_memories = self._store.list_for_injection(
+                user_id=user_id,
+                skill_name=None,
+                limit=per_scope_limit,
+            )
+            injected = [
+                item
+                for item in general_memories
+                if item.get("record_type") == "memory"
+                and item.get("scope") in (None, "user")
+            ]
+
+        injected = _dedupe_rows(injected)
+        text = format_for_injection(injected) if injected else ""
+        if injected and update_hit_count:
+            self._store.increment_hit_count([int(m["id"]) for m in injected])
+            logger.info("[Memory:语义注入] user=%s 注入 %d 条", user_id, len(injected))
+        return InjectionResult(
+            injected=injected,
+            skill_memories=[],
+            general_memories=injected,
+            text=text,
+        )
+
+    def _semantic_scope_rows(
+        self,
+        *,
+        query: str,
+        user_id: str | None,
+        scope: str,
+        owner: str,
+        limit: int,
+        min_similarity: float,
+    ) -> list[dict[str, Any]]:
+        if self._service is None or (not owner and scope != "user"):
+            return []
+        results = self._service.search_memory(
+            query=query,
+            user_id=user_id,
+            scope=scope,
+            owner=owner,
+            limit=limit,
+        )
+        result_ids = [
+            str(item.get("memory_id") or item.get("id") or "")
+            for item in results
+            if should_keep_memory_candidate(
+                item.get("normalized_score"),
+                kind="similarity",
+                min_similarity=min_similarity,
+            )
+        ]
+        if not result_ids:
+            return []
+        rows, _ = self._store.list_page(
+            user_id,
+            include_all_users=scope == "biz_role",
+            record_type="memory",
+            scope=scope,
+            owner=owner,
+            status="active",
+            limit=100,
+        )
+        rows_by_mem0 = {
+            str(row.get("mem0_id")): row
+            for row in rows
+            if row.get("mem0_id")
+        }
+        rows_by_id = {str(row["id"]): row for row in rows}
+        return [
+            rows_by_id[result_id] if result_id in rows_by_id else rows_by_mem0[result_id]
+            for result_id in result_ids
+            if result_id in rows_by_id or result_id in rows_by_mem0
+        ]
+
     def commit_hit_count(self, result: InjectionResult) -> None:
         """Manually commit hit_count for an InjectionResult.
 
@@ -84,6 +205,21 @@ class MemoryInjectionCoordinator:
             self._store.increment_hit_count(
                 [int(m["id"]) for m in result["injected"]]
             )
+
+
+def _dedupe_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    seen: set[int] = set()
+    unique: list[dict[str, Any]] = []
+    for row in rows:
+        try:
+            row_id = int(row["id"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if row_id in seen:
+            continue
+        seen.add(row_id)
+        unique.append(row)
+    return unique
 
 
 # ---------------------------------------------------------------------------

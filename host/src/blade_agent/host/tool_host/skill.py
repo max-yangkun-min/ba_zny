@@ -78,6 +78,7 @@ class SkillToolProvider:
         adapter_cls: type[LangChainToolAdapter] = LangChainToolAdapter,
         memory_store: MemoryStore | None = None,
         user_id_resolver: Callable[[str], str | None] | None = None,
+        memory_enabled_resolver: Callable[[str], bool] | None = None,
         registry_token_resolver: Callable[[str], str | None] | None = None,
         session_only_resolver: Callable[[str], bool] | None = None,
         # 回调返回值约定：
@@ -94,6 +95,7 @@ class SkillToolProvider:
         self._adapter_cache: dict[Path, LangChainToolAdapter] = {}
         self._memory_store = memory_store
         self._user_id_resolver = user_id_resolver
+        self._memory_enabled_resolver = memory_enabled_resolver
         self._registry_token_resolver = registry_token_resolver
         self._session_only_resolver = session_only_resolver
         self._on_first_skill_use = on_first_skill_use
@@ -551,6 +553,8 @@ class SkillToolProvider:
         """Attach skill-scoped memories to a GetSkillContent result."""
         if self._memory_store is None:
             return
+        if self._memory_enabled_resolver and session_id and not self._memory_enabled_resolver(session_id):
+            return
         user_id = (
             self._user_id_resolver(session_id)
             if self._user_id_resolver and session_id
@@ -559,12 +563,18 @@ class SkillToolProvider:
         coordinator = MemoryInjectionCoordinator(self._memory_store)
         # Try requested name first, without auto-incrementing hit_count
         result = coordinator.inject(
-            user_id=user_id, skill_name=skill_name, update_hit_count=False,
+            user_id=user_id,
+            skill_name=skill_name,
+            update_hit_count=False,
+            include_general=False,
         )
         # Fallback: try canonical name if different and no skill-specific memories
         if not result["skill_memories"] and canonical_name and canonical_name != skill_name:
             result = coordinator.inject(
-                user_id=user_id, skill_name=canonical_name, update_hit_count=False,
+                user_id=user_id,
+                skill_name=canonical_name,
+                update_hit_count=False,
+                include_general=False,
             )
         if result["text"]:
             payload["workspace_memory"] = result["text"]

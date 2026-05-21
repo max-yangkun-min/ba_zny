@@ -23,6 +23,7 @@ export type {
 } from "./api/memories"
 export * as partnerSkillApi from "./api/partner-skill"
 export * as sessionsApi from "./api/sessions"
+export * as userPreferencesApi from "./api/user-preferences"
 export * as solutionsApi from "./api/solutions"
 export * as scenariosApi from "./api/scenarios"
 export * as softwareFactoryApi from "./api/software-factory"

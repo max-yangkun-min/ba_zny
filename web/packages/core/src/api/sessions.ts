@@ -13,6 +13,7 @@ export interface CreateSessionRequest {
   primary_skill_id?: string | null
   model?: string | null
   software_factory_id?: number | null
+  memory_enabled?: boolean | null
 }
 
 export interface CheckpointNode {
@@ -158,6 +159,7 @@ function toCreateSessionPayload(request: CreateSessionRequest) {
     solution_id: request.solution_id,
     biz_role_id: request.biz_role_id ?? null,
     model: request.model ?? null,
+    memory_enabled: request.memory_enabled ?? null,
     // primary_skill_id undefined/null 都让后端当成"未绑定"处理
     primary_skill_id: request.primary_skill_id ?? null,
     software_factory_id: request.software_factory_id ?? null,
@@ -219,6 +221,17 @@ export async function updateSharing(
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ shared }),
+  })
+}
+
+export async function updateSessionMemory(
+  sessionId: string,
+  memoryEnabled: boolean,
+): Promise<{ memory_enabled: boolean }> {
+  return apiFetch(`/api/sessions/${sessionId}/memory`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ memory_enabled: memoryEnabled }),
   })
 }
 

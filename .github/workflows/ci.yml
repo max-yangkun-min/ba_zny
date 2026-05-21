@@ -68,10 +68,12 @@ jobs:
           python3 --version
 
       - name: Install dependencies
-        run: uv sync --group dev
+        run: |
+          rm -rf .venv
+          uv sync --frozen --group dev
 
       - name: Ruff lint
-        run: uv run ruff check core/src/ host/src/ tui/src/ server/src/ tests/
+        run: uv run --no-sync ruff check core/src/ host/src/ tui/src/ server/src/ tests/
 
       - name: Check PyArmor encryption
         run: |
@@ -84,7 +86,7 @@ jobs:
             host/src/blade_agent/host
 
       - name: Pyright type check
-        run: uv run pyright core/src/ server/src/ tui/src/
+        run: uv run --no-sync pyright core/src/ server/src/ tui/src/
 
   validate-web:
     needs: changes
