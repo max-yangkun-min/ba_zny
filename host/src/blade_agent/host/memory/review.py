@@ -95,6 +95,9 @@ def should_start_memory_review(
     if not isinstance(messages, list) or is_low_value_session(messages):
         return MemoryReviewDecision(False, "low_value_session")
 
+    if pending.get("force_review") is True:
+        return MemoryReviewDecision(True, "forced")
+
     last_user = parse_iso_datetime(pending.get("last_user_message_at"))
     if last_user is None:
         return MemoryReviewDecision(False, "missing_last_user_message_at")

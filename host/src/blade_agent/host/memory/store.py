@@ -25,9 +25,6 @@ class _Sentinel:
 
 _UNSET = _Sentinel()
 
-_CORRECTION_KEYWORDS = re.compile(
-    r"不对|错了|不是这样|应该是|改成|不要|换一种|别用|搞错|重新来|不行"
-)
 _MEMORY_REQUEST_KEYWORDS = re.compile(
     r"记下|记住|记录|remember|偏好|喜欢用|习惯用|而非|而不是|优先用"
 )
@@ -734,31 +731,13 @@ class MemoryStore:
         return deleted
 
 
-def should_extract(
-    all_messages: list[dict[str, Any]],
-    interaction_messages: list[dict[str, Any]] | None = None,
-) -> bool:
-    """Decide whether to trigger memory extraction.
-
-    ``all_messages`` is the full session history — used only for the
-    minimum-length gate (>= 4 messages).  Signal detection (corrections,
-    tool errors) runs on ``interaction_messages`` only so that a single
-    earlier correction does not cause extraction on every subsequent turn.
-    """
-    if len(all_messages) < 4:
-        return False
-    scan = interaction_messages if interaction_messages is not None else all_messages
-    for message in scan:
-        role = message.get("role", "")
-        content = message.get("content", "")
-        if not isinstance(content, str):
+def has_explicit_memory_request(messages: list[dict[str, Any]]) -> bool:
+    """Return True when the current interaction explicitly asks to remember something."""
+    for message in messages:
+        if message.get("role") != "user":
             continue
-        if role == "tool" and "error" in content.lower():
-            return True
-        if role == "user" and (
-            _CORRECTION_KEYWORDS.search(content)
-            or _MEMORY_REQUEST_KEYWORDS.search(content)
-        ):
+        content = message.get("content", "")
+        if isinstance(content, str) and _MEMORY_REQUEST_KEYWORDS.search(content):
             return True
     return False
 

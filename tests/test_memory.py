@@ -11,7 +11,7 @@ from blade_agent.host.memory import (
     MemoryStore,
     detect_skill_from_messages,
     format_for_injection,
-    should_extract,
+    has_explicit_memory_request,
 )
 from blade_agent.host.memory.store import _parse_extraction_response
 
@@ -89,87 +89,13 @@ class TestMemoryStore:
         assert memory_store.count() == 1
 
 
-# ---------------------------------------------------------------------------
-# should_extract
-# ---------------------------------------------------------------------------
-
-
-class TestShouldExtract:
-    def test_too_few_messages(self):
+class TestMemoryRequestDetection:
+    def test_detects_explicit_memory_request_for_immediate_review(self):
         messages = [
-            {"role": "user", "content": "hello"},
-            {"role": "assistant", "content": "hi"},
-        ]
-        assert should_extract(messages) is False
-
-    def test_tool_error_triggers(self):
-        messages = [
-            {"role": "user", "content": "run the build"},
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {
-                        "function": {
-                            "name": "Bash",
-                            "arguments": '{"command":"build","description":"运行构建"}',
-                        }
-                    }
-                ],
-            },
-            {"role": "tool", "content": '{"error": "command not found"}'},
-            {"role": "assistant", "content": "let me try another way"},
-            {"role": "tool", "content": '{"result": "success"}'},
-        ]
-        assert should_extract(messages) is True
-
-    def test_user_correction_triggers(self):
-        messages = [
-            {"role": "user", "content": "帮我部署"},
-            {"role": "assistant", "content": "我来用 npm install"},
-            {"role": "user", "content": "不对，应该是用 pnpm"},
-            {"role": "assistant", "content": "好的，使用 pnpm"},
-        ]
-        assert should_extract(messages) is True
-
-    def test_user_memory_request_triggers(self):
-        messages = [
-            {"role": "user", "content": "帮我看一下项目"},
+            {"role": "user", "content": "请记住：以后处理前端问题必须用浏览器验证。"},
             {"role": "assistant", "content": "好的"},
-            {"role": "user", "content": "你帮我记下，我喜欢用 bun + ts，而不是 curl"},
-            {"role": "assistant", "content": "已了解"},
         ]
-        assert should_extract(messages) is True
-
-    def test_no_signal_skips(self):
-        messages = [
-            {"role": "user", "content": "帮我写一个函数"},
-            {"role": "assistant", "content": "好的"},
-            {"role": "tool", "content": '{"result": "done"}'},
-            {"role": "assistant", "content": "完成了"},
-        ]
-        assert should_extract(messages) is False
-
-    def test_correction_keyword_不要(self):
-        messages = [
-            {"role": "user", "content": "查询数据"},
-            {"role": "assistant", "content": "结果"},
-            {"role": "user", "content": "不要用这个方法"},
-            {"role": "assistant", "content": "换一种"},
-        ]
-        assert should_extract(messages) is True
-
-    def test_historical_signal_does_not_retrigger_on_clean_interaction(self):
-        all_messages = [
-            {"role": "user", "content": "帮我部署"},
-            {"role": "assistant", "content": "用 npm"},
-            {"role": "user", "content": "不对，改成 pnpm"},
-            {"role": "assistant", "content": "好的，改成 pnpm"},
-            {"role": "user", "content": "顺便看看日志"},
-            {"role": "assistant", "content": "日志已经整理好了"},
-        ]
-        interaction_messages = all_messages[-2:]
-        assert should_extract(all_messages, interaction_messages) is False
+        assert has_explicit_memory_request(messages) is True
 
 
 # ---------------------------------------------------------------------------

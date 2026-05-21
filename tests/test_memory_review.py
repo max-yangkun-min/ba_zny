@@ -50,6 +50,23 @@ def test_review_waits_for_idle_window() -> None:
     assert decision.reason == "idle_window_not_elapsed"
 
 
+def test_explicit_memory_request_bypasses_idle_window() -> None:
+    now = datetime(2026, 5, 20, 12, 0, tzinfo=timezone.utc)
+    pending = _pending(
+        last_user_message_at=now,
+        messages=[
+            {"role": "user", "content": "请记住：以后竞品分析先列结论，再列证据。"},
+            {"role": "assistant", "content": "明白。"},
+        ],
+    )
+    pending["force_review"] = True
+
+    decision = should_start_memory_review(pending, now=now)
+
+    assert decision.should_review
+    assert decision.reason == "forced"
+
+
 def test_review_starts_after_idle_window() -> None:
     now = datetime(2026, 5, 20, 12, 0, tzinfo=timezone.utc)
     pending = _pending(

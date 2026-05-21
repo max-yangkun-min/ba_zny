@@ -31,7 +31,8 @@ from .memory import (
     MemoryStore,
     _MULTI_SKILL,
     detect_skill_from_messages,
-    should_extract,
+    has_explicit_memory_request,
+    is_low_value_session,
 )
 from .orchestrator import load_tasks_from_plan_yaml
 from .orchestrator.chat_history import (
@@ -231,6 +232,14 @@ def sync_session_skills(user_workspace: Path, registry: Any) -> list[str]:
 
 def _llm_visible_message(message: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in message.items() if not key.startswith("_")}
+
+
+def _memory_visible_message(message: dict[str, Any]) -> dict[str, Any]:
+    visible = _llm_visible_message(message)
+    display_content = message.get("_display_content")
+    if message.get("role") == "user" and isinstance(display_content, str):
+        visible["content"] = display_content
+    return visible
 
 
 def write_session_skill_sources_manifest(skill_root: Path, synced_from_sources: list[str]) -> None:
@@ -876,12 +885,14 @@ class EngineHelperMixin:
         history = self._session_manager.history_store(session_id)
         if interaction_messages is None:
             interaction_messages_list = [
-                entry["message"]
+                _memory_visible_message(entry["message"])
                 for entry in history.entries()[interaction_start:]
                 if isinstance(entry, dict) and "message" in entry
             ]
         else:
-            interaction_messages_list = list(interaction_messages)
+            interaction_messages_list = [
+                _memory_visible_message(message) for message in interaction_messages
+            ]
 
         if should_generate_title:
             first_assistant_output = next(
@@ -913,18 +924,15 @@ class EngineHelperMixin:
 
         if self._memory_store is None:
             return
-        # Full history for the >= 4 message gate; current interaction only
-        # for signal detection — avoids re-triggering extraction on every
-        # turn once a correction keyword appeared anywhere in the session.
         all_messages = [
-            _llm_visible_message(entry["message"])
+            _memory_visible_message(entry["message"])
             for entry in history.entries()
             if isinstance(entry, dict) and "message" in entry
         ]
         session = self.get_session(session_id)
         if session is not None and not getattr(session, "memory_enabled", True):
             return
-        if not should_extract(all_messages, interaction_messages_list):
+        if is_low_value_session(all_messages):
             return
 
         detected_skill = detect_skill_from_messages(interaction_messages_list)
@@ -943,6 +951,7 @@ class EngineHelperMixin:
             "biz_role_id": session.biz_role_id if session is not None else None,
             "trace_context": dict(trace_context or {}),
             "last_user_message_at": datetime.now(timezone.utc).isoformat(),
+            "force_review": has_explicit_memory_request(interaction_messages_list),
         }
         self._schedule_pending_memory_review(session_id)
 

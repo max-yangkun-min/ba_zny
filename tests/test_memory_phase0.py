@@ -12,7 +12,6 @@ from blade_agent.host.memory import (
     MemoryStore,
     detect_latest_skill_for_injection,
     detect_skill_from_messages,
-    should_extract,
 )
 
 
@@ -375,39 +374,6 @@ class TestDetectLatestSkillForInjection:
         assert detect_skill_from_messages(messages) == _MULTI_SKILL
         # Aggressive: returns latest
         assert detect_latest_skill_for_injection(messages) == "B"
-
-
-# ---------------------------------------------------------------------------
-# 7. ENABLE_MEMORY=false should not trigger extraction
-# ---------------------------------------------------------------------------
-
-
-class TestFeatureSwitch:
-    def test_should_extract_basic_signals(self):
-        # With correction keyword → should extract
-        messages = [
-            {"role": "user", "content": "帮我部署"},
-            {"role": "assistant", "content": "好"},
-            {"role": "user", "content": "不对"},
-            {"role": "assistant", "content": "换"},
-        ]
-        assert should_extract(messages) is True
-
-    def test_should_extract_too_few_messages(self):
-        messages = [
-            {"role": "user", "content": "hello"},
-            {"role": "assistant", "content": "hi"},
-        ]
-        assert should_extract(messages) is False
-
-    def test_should_extract_no_signals(self):
-        messages = [
-            {"role": "user", "content": "写个函数"},
-            {"role": "assistant", "content": "好"},
-            {"role": "tool", "content": "success"},
-            {"role": "assistant", "content": "完成"},
-        ]
-        assert should_extract(messages) is False
 
 
 # ---------------------------------------------------------------------------

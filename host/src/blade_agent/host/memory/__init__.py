@@ -49,7 +49,7 @@ from .store import (
     detect_skill_from_messages,
     extract_memories,
     format_for_injection,
-    should_extract,
+    has_explicit_memory_request,
 )
 
 __all__ = [
@@ -79,11 +79,11 @@ __all__ = [
     "detect_skill_from_messages",
     "extract_memories",
     "format_for_injection",
+    "has_explicit_memory_request",
     "is_low_value_session",
     "load_memory_backend_config",
     "MemoryStore",
     "normalize_vector_score",
-    "should_extract",
     "should_keep_memory_candidate",
     "should_start_memory_review",
     "create_mem0_client",

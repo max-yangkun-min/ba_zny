@@ -371,7 +371,7 @@ async def test_engine_queues_and_finalizes_title_and_memory(
         return AgentLoopResult(output="assistant-output", turns_used=1)
 
     monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
-    monkeypatch.setattr(helpers_module, "should_extract", lambda all_msgs, interaction=None: bool(all_msgs))
+    monkeypatch.setattr(helpers_module, "is_low_value_session", lambda all_msgs: False)
     monkeypatch.setattr(
         helpers_module,
         "detect_skill_from_messages",
@@ -454,6 +454,7 @@ async def test_engine_queues_and_finalizes_title_and_memory(
         "biz_role_id": None,
         "trace_context": pending_memory["trace_context"],
         "last_user_message_at": pending_memory["last_user_message_at"],
+        "force_review": False,
     }
     assert pending_memory["trace_context"] == pending_title["trace_context"]
 
