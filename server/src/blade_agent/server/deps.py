@@ -68,23 +68,26 @@ def init_deps(
     global _engine, _user_db, _vibe_coding_store, _quick_scenario_store, _software_factory_store
     global _runtime_env_store
     config = EngineConfig()
-    _engine = Engine(
+    engine = Engine(
         skill_source_paths=skill_config.source_paths,
         workspace_path=workspace,
         config=config,
         download_cache_path=skill_config.download_cache_path,
         memory_client=memory_client,
     )
-    _user_db = UserDB(workspace / ".sessions.db")
+    user_db = UserDB(workspace / ".sessions.db")
+    runtime_env_store = RuntimeEnvStore()
+    _engine = engine
+    _user_db = user_db
+    _runtime_env_store = runtime_env_store
     _vibe_coding_store = VibeCodingConfigStore(workspace / ".sessions.db")
     _quick_scenario_store = QuickScenarioStore(workspace / ".sessions.db")
     _software_factory_store = SoftwareFactoryStore(
         workspace / ".sessions.db",
-        module_blueprints=_software_factory_module_blueprints(_engine),
+        module_blueprints=_software_factory_module_blueprints(engine),
     )
-    init_auth(_user_db)
-    _runtime_env_store = RuntimeEnvStore()
-    _engine.set_env_resolver(_make_env_resolver(_user_db, _runtime_env_store, _engine))
+    init_auth(user_db)
+    engine.set_env_resolver(_make_env_resolver(user_db, runtime_env_store, engine))
 
 
 def _software_factory_module_blueprints(engine: Engine) -> tuple[ModuleBlueprint, ...]:
