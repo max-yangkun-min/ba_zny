@@ -5,6 +5,7 @@ import type { SessionInfo } from "@blade-hq/agent-kit"
 import { useQueryClient } from "@tanstack/react-query"
 import { Check, Download, Link2, Loader2, Play, Settings } from "lucide-react"
 import { useEffect, useState } from "react"
+import { toast } from "sonner"
 
 type ReplaySpeed = 1 | 2 | 5
 
@@ -64,6 +65,10 @@ export function SessionSettingsMenu({ session }: { session: SessionInfo }) {
       const result = await sessionsApi.startReplaySession(session.id, replaySpeed)
       await queryClient.invalidateQueries({ queryKey: ["sessions"] })
       window.location.href = `/chat/${result.session_id}`
+    } catch (error) {
+      // 后端会返回明确原因（如「不支持包含并行处理的会话作为回放范围」），
+      // 必须弹给用户——否则按钮点下去毫无反馈，像是坏了。
+      toast.error(error instanceof Error ? error.message : "开启回放会话失败")
     } finally {
       setIsStartingReplay(false)
     }
