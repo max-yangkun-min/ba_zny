@@ -141,6 +141,29 @@ class UserDB:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS user_api_keys (
+                id           TEXT PRIMARY KEY,
+                user_id      TEXT NOT NULL,
+                name         TEXT NOT NULL,
+                key_hash     TEXT NOT NULL UNIQUE,
+                key_prefix   TEXT NOT NULL,
+                key_suffix   TEXT NOT NULL,
+                created_at   TEXT NOT NULL,
+                last_used_at TEXT,
+                revoked_at   TEXT
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_user_api_keys_user "
+            "ON user_api_keys(user_id, revoked_at)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_user_api_keys_hash_active "
+            "ON user_api_keys(key_hash) WHERE revoked_at IS NULL"
+        )
         conn.commit()
 
     def ensure_admin_from_env_or_bootstrap(

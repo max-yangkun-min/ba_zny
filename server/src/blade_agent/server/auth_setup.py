@@ -151,7 +151,21 @@ async def authenticate_request(
     还有若干 ``?token=`` 场景（图片下载、SSE 等），保留本地入口并复用 SDK
     ``authenticate_request``：拿到失效 cookie 时自动回 ``Set-Cookie; Max-Age=0``
     清掉，行为与 ``/me`` 一致。
+
+    若 :class:`api_key_middleware.ApiKeyAuthMiddleware` 已识别 Bearer 并注入
+    ``request.state.api_key_user``，则直接构造 ``AuthenticatedUser`` 返回，
+    跳过 SDK 解析（API key 优先于 cookie，符合 spec 需求 5.3）。
     """
+    api_key_user: User | None = getattr(request.state, "api_key_user", None)
+    if api_key_user is not None:
+        return AuthenticatedUser(
+            user_id=api_key_user.id,
+            username=api_key_user.username,
+            avatar_url=api_key_user.avatar_url,
+            token="",
+            claims={"sub": api_key_user.id, "email": None},
+        )
+
     auth = get_auth()
     # 访问 lazy props 一次，确保内部 _verifier / _oidc 已构造（测试里会 monkeypatch）
     _ = auth.config

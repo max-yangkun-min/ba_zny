@@ -112,6 +112,10 @@ async function performJsonFetch<T>(path: string, init: RequestInit | undefined, 
     }
     throw new Error(detail || `API ${res.status}: ${body}`)
   }
+  // 204 No Content (e.g. DELETE) — 没有 body，调 res.json() 会抛 SyntaxError
+  if (res.status === 204) {
+    return undefined as T
+  }
   return res.json()
 }
 

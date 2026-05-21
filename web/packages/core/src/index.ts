@@ -1,5 +1,7 @@
 // Schemas
 
+export * as apiKeysApi from "./api/api-keys"
+export type { ApiKeyCreateResponse, ApiKeyPublic } from "./api/api-keys"
 export * as authApi from "./api/auth"
 // API
 export {
