@@ -1,0 +1,272 @@
+"""Personal API key store backed by the same SQLite database as :class:`UserDB`.
+
+每个 ``ApiKeyStore`` 实例打开自己的连接（``check_same_thread=False`` + WAL），
+与 :mod:`auth` 中 ``UserDB`` 的连接管理风格一致。该模块只关心 ``user_api_keys``
+表的 CRUD 与 hash 校验，不直接处理 HTTP；middleware 与 REST 路由分别在
+:mod:`api_key_middleware` 与 :mod:`routes.api_keys` 中调用本模块。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import secrets
+import sqlite3
+import threading
+import uuid
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+KEY_PREFIX = "sk-blade-"
+"""所有合法 key 的固定前缀。Bearer 不以此前缀开头时 middleware 应当放行给 cookie 鉴权。"""
+
+_RANDOM_BYTES = 24
+"""``secrets.token_urlsafe(24)`` 输出 32 字符 base64url，~192 bit 熵。"""
+
+MASK_PREFIX_LEN = 12
+"""列表展示时保留的前缀字符数；包含 ``sk-blade-`` 共 12 字符。"""
+
+MASK_SUFFIX_LEN = 4
+"""列表展示时保留的尾部字符数。"""
+
+MAX_KEYS_PER_USER = 20
+"""单用户活跃 key 上限。超出后 :meth:`ApiKeyStore.create` 抛 :class:`ApiKeyQuotaExceeded`。"""
+
+
+class ApiKeyError(Exception):
+    """所有本模块异常的基类。"""
+
+
+class ApiKeyNotFound(ApiKeyError):
+    """key 不存在、不属于当前用户、或已被撤销。"""
+
+
+class ApiKeyQuotaExceeded(ApiKeyError):
+    """单用户活跃 key 数已达 :data:`MAX_KEYS_PER_USER`。"""
+
+
+@dataclass(frozen=True)
+class ApiKeyRecord:
+    """对外暴露的 API key 元数据；不含 hash 也不含明文。"""
+
+    id: str
+    user_id: str
+    name: str
+    key_prefix: str
+    key_suffix: str
+    created_at: datetime
+    last_used_at: datetime | None
+    revoked_at: datetime | None
+
+    @property
+    def masked(self) -> str:
+        """``sk-blade-abc12345...wXyZ`` 形式，供前端列表展示。"""
+        return f"{self.key_prefix}...{self.key_suffix}"
+
+    @property
+    def is_active(self) -> bool:
+        return self.revoked_at is None
+
+
+def _hash_key(plaintext: str) -> str:
+    return hashlib.sha256(plaintext.encode("utf-8")).hexdigest()
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(dt: datetime | None) -> str | None:
+    return None if dt is None else dt.isoformat()
+
+
+def _parse_dt(raw: str | None) -> datetime | None:
+    return None if raw is None else datetime.fromisoformat(raw)
+
+
+def _row_to_record(row: tuple) -> ApiKeyRecord:
+    return ApiKeyRecord(
+        id=str(row[0]),
+        user_id=str(row[1]),
+        name=str(row[2]),
+        key_prefix=str(row[3]),
+        key_suffix=str(row[4]),
+        created_at=datetime.fromisoformat(str(row[5])),
+        last_used_at=_parse_dt(row[6]),
+        revoked_at=_parse_dt(row[7]),
+    )
+
+
+_RECORD_COLS = "id, user_id, name, key_prefix, key_suffix, created_at, last_used_at, revoked_at"
+
+
+class ApiKeyStore:
+    """``user_api_keys`` 表的应用层封装。线程安全（连接级 lock + WAL）。"""
+
+    def __init__(self, db_path: Path) -> None:
+        self._db_path = db_path
+        self._lock = threading.Lock()
+
+    @contextmanager
+    def _connection(self):
+        conn = sqlite3.connect(str(self._db_path), timeout=10, check_same_thread=False)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    # ---------- mutating ----------
+
+    def create(self, user_id: str, name: str) -> tuple[ApiKeyRecord, str]:
+        """生成新 key 并落库，返回 (record, plaintext)。
+
+        ``plaintext`` 只在此处返回一次；调用方必须立刻交给前端，**不要写日志**。
+        """
+        cleaned = name.strip()
+        if not cleaned:
+            raise ValueError("name must not be empty")
+        if len(cleaned) > 50:
+            raise ValueError("name must not exceed 50 chars")
+
+        plaintext = KEY_PREFIX + secrets.token_urlsafe(_RANDOM_BYTES)
+        key_hash = _hash_key(plaintext)
+        key_prefix = plaintext[:MASK_PREFIX_LEN]
+        key_suffix = plaintext[-MASK_SUFFIX_LEN:]
+        record_id = uuid.uuid4().hex
+        created_at = _now()
+
+        with self._lock, self._connection() as conn:
+            active = conn.execute(
+                "SELECT COUNT(*) FROM user_api_keys WHERE user_id = ? AND revoked_at IS NULL",
+                (user_id,),
+            ).fetchone()
+            if int(active[0]) >= MAX_KEYS_PER_USER:
+                raise ApiKeyQuotaExceeded(
+                    f"已达上限 {MAX_KEYS_PER_USER} 个，请删除不再使用的 key 后重试"
+                )
+            conn.execute(
+                """
+                INSERT INTO user_api_keys
+                  (id, user_id, name, key_hash, key_prefix, key_suffix, created_at,
+                   last_used_at, revoked_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)
+                """,
+                (
+                    record_id,
+                    user_id,
+                    cleaned,
+                    key_hash,
+                    key_prefix,
+                    key_suffix,
+                    created_at.isoformat(),
+                ),
+            )
+            conn.commit()
+
+        record = ApiKeyRecord(
+            id=record_id,
+            user_id=user_id,
+            name=cleaned,
+            key_prefix=key_prefix,
+            key_suffix=key_suffix,
+            created_at=created_at,
+            last_used_at=None,
+            revoked_at=None,
+        )
+        return record, plaintext
+
+    def rename(self, user_id: str, key_id: str, new_name: str) -> ApiKeyRecord:
+        cleaned = new_name.strip()
+        if not cleaned:
+            raise ValueError("name must not be empty")
+        if len(cleaned) > 50:
+            raise ValueError("name must not exceed 50 chars")
+
+        with self._lock, self._connection() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE user_api_keys SET name = ?
+                WHERE id = ? AND user_id = ? AND revoked_at IS NULL
+                """,
+                (cleaned, key_id, user_id),
+            )
+            conn.commit()
+            if cursor.rowcount == 0:
+                raise ApiKeyNotFound(key_id)
+            row = conn.execute(
+                f"SELECT {_RECORD_COLS} FROM user_api_keys WHERE id = ?",
+                (key_id,),
+            ).fetchone()
+        assert row is not None  # 刚 update 成功
+        return _row_to_record(row)
+
+    def revoke(self, user_id: str, key_id: str) -> None:
+        now = _now().isoformat()
+        with self._lock, self._connection() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE user_api_keys SET revoked_at = ?
+                WHERE id = ? AND user_id = ? AND revoked_at IS NULL
+                """,
+                (now, key_id, user_id),
+            )
+            conn.commit()
+            if cursor.rowcount == 0:
+                raise ApiKeyNotFound(key_id)
+
+    def touch_last_used(self, updates: dict[str, datetime]) -> None:
+        """批量更新 ``last_used_at``。由 middleware 的 flush 协程调用。
+
+        ``updates`` 是 ``{key_id: latest_ts}``；本方法尽力写入并 swallow 单条失败，
+        因为它只更新统计字段，丢失个别样本不影响业务。
+        """
+        if not updates:
+            return
+        rows = [(_iso(when), key_id) for key_id, when in updates.items()]
+        with self._lock, self._connection() as conn:
+            conn.executemany(
+                "UPDATE user_api_keys SET last_used_at = ? WHERE id = ?",
+                rows,
+            )
+            conn.commit()
+
+    # ---------- reading ----------
+
+    def list_active(self, user_id: str) -> list[ApiKeyRecord]:
+        with self._connection() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT {_RECORD_COLS} FROM user_api_keys
+                WHERE user_id = ? AND revoked_at IS NULL
+                ORDER BY created_at DESC
+                """,
+                (user_id,),
+            ).fetchall()
+        return [_row_to_record(row) for row in rows]
+
+    def lookup_by_plaintext(self, plaintext_key: str) -> ApiKeyRecord | None:
+        """sha256 查表；未命中、不是本系统 key 或已撤销返回 None。"""
+        if not plaintext_key or not plaintext_key.startswith(KEY_PREFIX):
+            return None
+        key_hash = _hash_key(plaintext_key)
+        with self._connection() as conn:
+            row = conn.execute(
+                f"""
+                SELECT {_RECORD_COLS} FROM user_api_keys
+                WHERE key_hash = ? AND revoked_at IS NULL
+                """,
+                (key_hash,),
+            ).fetchone()
+        return None if row is None else _row_to_record(row)
+
+    def get_by_id(self, key_id: str) -> ApiKeyRecord | None:
+        """无 user_id 校验地按 id 查询；仅用于测试断言或 admin 工具。"""
+        with self._connection() as conn:
+            row = conn.execute(
+                f"SELECT {_RECORD_COLS} FROM user_api_keys WHERE id = ?",
+                (key_id,),
+            ).fetchone()
+        return None if row is None else _row_to_record(row)

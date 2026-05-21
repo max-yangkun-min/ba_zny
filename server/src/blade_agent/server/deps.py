@@ -14,6 +14,8 @@ from blade_agent.host.quick_scenarios import QuickScenarioStore
 from blade_agent.host.software_factory import ModuleBlueprint, SoftwareFactoryStore
 from blade_agent.host.vibe_coding import VibeCodingConfigStore
 
+from .api_key_middleware import LastUsedBuffer
+from .api_keys import ApiKeyStore
 from .auth import AuthenticatedUser, UserDB
 from .auth_setup import authenticate_request, init_auth
 
@@ -22,6 +24,8 @@ _user_db: UserDB | None = None
 _vibe_coding_store: VibeCodingConfigStore | None = None
 _quick_scenario_store: QuickScenarioStore | None = None
 _software_factory_store: SoftwareFactoryStore | None = None
+_api_key_store: ApiKeyStore | None = None
+_api_key_last_used_buffer: LastUsedBuffer | None = None
 _background_sessions: dict[str, asyncio.Task] = {}
 
 
@@ -32,6 +36,7 @@ def init_deps(
     memory_client: Mem0Client | None = None,
 ) -> None:
     global _engine, _user_db, _vibe_coding_store, _quick_scenario_store, _software_factory_store
+    global _api_key_store, _api_key_last_used_buffer
     config = EngineConfig()
     _engine = Engine(
         skill_source_paths=skill_config.source_paths,
@@ -47,6 +52,8 @@ def init_deps(
         workspace / ".sessions.db",
         module_blueprints=_software_factory_module_blueprints(_engine),
     )
+    _api_key_store = ApiKeyStore(workspace / ".sessions.db")
+    _api_key_last_used_buffer = LastUsedBuffer()
     init_auth(_user_db)
 
 
@@ -123,6 +130,16 @@ def get_software_factory_store() -> SoftwareFactoryStore:
 
 def get_background_sessions() -> dict[str, asyncio.Task]:
     return _background_sessions
+
+
+def get_api_key_store() -> ApiKeyStore:
+    assert _api_key_store is not None, "ApiKeyStore not initialized"
+    return _api_key_store
+
+
+def get_api_key_last_used_buffer() -> LastUsedBuffer:
+    assert _api_key_last_used_buffer is not None, "ApiKey last_used buffer not initialized"
+    return _api_key_last_used_buffer
 
 
 async def get_current_auth(request: Request) -> AuthenticatedUser:

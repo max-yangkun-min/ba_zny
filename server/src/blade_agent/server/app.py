@@ -24,9 +24,17 @@ from blade_agent.host.memory import Mem0Client
 from blade_agent.host.skills.source_paths import resolve_skill_source_paths
 from blade_agent.host.tool_host._document_reader_config import describe_document_reader_config
 
+from .api_key_middleware import ApiKeyAuthMiddleware, run_flush_loop
 from .auth_setup import get_auth, load_auth_config, resolve_session_secret
-from .deps import get_engine, init_deps
+from .deps import (
+    get_api_key_last_used_buffer,
+    get_api_key_store,
+    get_engine,
+    get_user_db,
+    init_deps,
+)
 from .routes import (
+    api_keys,
     config,
     env,
     frontend_config,
@@ -264,6 +272,8 @@ def create_app(
 
     @asynccontextmanager
     async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+        import asyncio
+
         try:
             await get_engine().reap_sandbox_orphans()
         except Exception:
@@ -279,7 +289,28 @@ def create_app(
                 "Token counting may fail until tokenizer.json is downloaded successfully."
             )
             logger.warning("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!", exc_info=True)
-        yield
+
+        api_key_store = get_api_key_store()
+        api_key_buffer = get_api_key_last_used_buffer()
+        flush_task = asyncio.create_task(
+            run_flush_loop(api_key_store, api_key_buffer, interval_seconds=5.0)
+        )
+
+        try:
+            yield
+        finally:
+            flush_task.cancel()
+            try:
+                await flush_task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+            # 关停前最后 flush 一次，避免丢失最近 5 秒内的 last_used 更新
+            try:
+                from .api_key_middleware import flush_buffer_once
+
+                flush_buffer_once(api_key_store, api_key_buffer)
+            except Exception:
+                logger.debug("final api key flush failed", exc_info=True)
 
     # FastAPI app — disable default /docs (CDN); use routes/swagger + local /static
     app = FastAPI(title="Agent Server", docs_url=None, redoc_url=None, lifespan=_lifespan)
@@ -311,6 +342,14 @@ def create_app(
         same_site="lax",
         max_age=SESSION_MAX_AGE_SECONDS,
     )
+    # API key middleware：在 SessionMiddleware 之后注册（add_middleware 倒序应用，
+    # 实际执行顺序是 API key → Session → CORS）；让 Bearer 鉴权先于 cookie 跑。
+    app.add_middleware(
+        ApiKeyAuthMiddleware,
+        store=get_api_key_store(),
+        user_db=get_user_db(),
+        buffer=get_api_key_last_used_buffer(),
+    )
 
     # REST routes
     app.include_router(config.router)
@@ -320,6 +359,7 @@ def create_app(
     app.include_router(skill_data.router)
     app.include_router(sessions.router)
     app.include_router(user_preferences.router)
+    app.include_router(api_keys.router)
     app.include_router(solutions.router)
     app.include_router(solutions.admin_router)
     if share.is_public_sharing_enabled():
