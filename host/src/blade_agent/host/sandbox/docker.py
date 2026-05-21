@@ -61,7 +61,7 @@ HEARTBEAT_FILE = "/tmp/.blade_last_active"
 class SandboxConfig:
     """Docker 沙盒配置。"""
 
-    image: str = "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:default-latest"
+    image: str = "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:latest"
     session_cleanup_timeout_sec: int = 1800
     orphan_grace_period_sec: int = 300
     local_registry: bool = False
@@ -92,7 +92,7 @@ class DockerSandboxProvider(DockerBackgroundMixin):
         *,
         bg_logs_dir: Path | None = None,
         skills_root: Path | None = None,
-        image: str = "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:default-latest",
+        image: str = "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:latest",
         event_handler: EventHandler | None = None,
         session_id: str = "",
         max_output_bytes: int = 100 * 1024,

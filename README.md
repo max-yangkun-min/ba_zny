@@ -121,7 +121,7 @@ docker run --rm \
 `SANDBOX_IMAGE` 直接使用完整镜像名（含 tag）。`sandbox_type` 仅用于容器池分组，
 不再参与镜像名拼接。默认示例：
 
-- `registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:default-latest`
+- `registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:latest`
 
 仓库内置的沙盒镜像目录：
 

@@ -28,6 +28,9 @@ mutagen
 # ---- 语音(可选,体积大但常用) ----
 SpeechRecognition
 
+# ---- TTS 配音(edge-tts,运行期需联网访问微软 TTS 服务) ----
+edge-tts
+
 # ---- OCR(配合 tesseract) ----
 pytesseract
 
