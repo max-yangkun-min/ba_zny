@@ -25,7 +25,12 @@ from blade_agent.server.asr.factory import AsrProviderNotConfigured, resolve_asr
 from blade_agent.host import ProjectionBuilder
 from blade_agent.server.auth_setup import extract_socket_token, get_auth
 from blade_agent.server.bridge import SocketBridge, shared_viewer_room
-from blade_agent.server.deps import get_background_sessions, get_engine, get_vibe_coding_store
+from blade_agent.server.deps import (
+    get_background_sessions,
+    get_engine,
+    get_runtime_env_store,
+    get_vibe_coding_store,
+)
 from blade_agent.server.model_options import validate_allowed_model
 
 log = logging.getLogger(__name__)
@@ -34,6 +39,33 @@ _SESSION_ID_RE = re.compile(r"^[a-z0-9-]{8,64}$")
 _SCENARIO_CONFIG_PATH = Path(".agent") / "scenario" / "config.json"
 _SCENARIO_INIT_STATE_PATH = Path(".agent") / "scenario" / "runtime_state.json"
 _INIT_SCRIPT_OUTPUT_LIMIT = 4000
+
+_RUNTIME_ENV_MAX_ENTRIES = 50
+_RUNTIME_ENV_MAX_NAME_LEN = 128
+_RUNTIME_ENV_MAX_VALUE_LEN = 4096
+# 环境变量名必须是合法 shell 标识符，否则注入子进程 env 时 Python 会抛
+# ValueError: illegal environment variable name，导致工具调用在运行期失败。
+_ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _coerce_runtime_env(value: Any) -> dict[str, str] | None:
+    """校验 chat:send 的 runtime_env，必须是扁平的 str->str 对象。非法返回 None。"""
+    if not isinstance(value, dict):
+        return None
+    if len(value) > _RUNTIME_ENV_MAX_ENTRIES:
+        return None
+    cleaned: dict[str, str] = {}
+    for key, item in value.items():
+        if not isinstance(key, str) or len(key) > _RUNTIME_ENV_MAX_NAME_LEN:
+            return None
+        if not _ENV_NAME_RE.match(key):
+            return None
+        if not isinstance(item, str) or len(item) > _RUNTIME_ENV_MAX_VALUE_LEN:
+            return None
+        if "\x00" in item:
+            return None
+        cleaned[key] = item
+    return cleaned
 
 
 def _extract_text_from_message(message: Any) -> tuple[str, list[Any]]:
@@ -504,12 +536,27 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         model = data.get("model")
         whatif = data.get("whatif")  # optional: {from_step, quotes, deprecate_entry_ids}
         replay_decision = data.get("replay_decision")
+        runtime_env = data.get("runtime_env")  # optional: 会话级临时环境变量，如 {"SEAT_IP": "..."}
         if not session_id or message in ("", None, []):
             await sio.emit("system:error", {"message": "Missing session_id or message"}, to=sid)
             return
         if not isinstance(session_id, str) or not await _require_session_owner(sid, session_id):
             await sio.emit("system:error", {"message": "Access denied for session"}, to=sid)
             return
+
+        # 仅校验 runtime_env，先不写入共享存储——避免一个被拒绝的 chat:send
+        # 篡改另一个正在运行的 chat 的环境变量。
+        cleaned_runtime_env: dict[str, str] = {}
+        if runtime_env is not None:
+            coerced = _coerce_runtime_env(runtime_env)
+            if coerced is None:
+                await sio.emit(
+                    "system:error",
+                    {"message": "Invalid runtime_env: expected a flat string-to-string object"},
+                    to=sid,
+                )
+                return
+            cleaned_runtime_env = coerced
 
         engine = get_engine()
         bg = get_background_sessions()
@@ -532,6 +579,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         except ValueError as exc:
             await sio.emit("system:error", {"message": str(exc)}, to=sid)
             return
+
         model_override = model.strip() if isinstance(model, str) and model.strip() else None
         if model_override is not None and model_override != getattr(session, "model", None):
             update_session_model = getattr(engine, "update_session_model", None)
@@ -631,6 +679,15 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             if mismatch_payload is not None:
                 await sio.emit("replay:input_mismatch", mismatch_payload, to=sid)
                 return
+
+        # 本次 chat:send 已通过所有入口校验（含 replay 不匹配门）、确认会启动 chat：
+        # runtime_env 按本条消息为准——带了就覆盖，没带就清空。放在所有 early-return
+        # 之后，确保任何被拒绝的请求都不会篡改会话级临时变量。
+        store = get_runtime_env_store()
+        if cleaned_runtime_env:
+            store.set(session_id, cleaned_runtime_env)
+        else:
+            store.clear(session_id)
 
         async def _emit_workspace_files_changed() -> None:
             payload = {"session_id": session_id}

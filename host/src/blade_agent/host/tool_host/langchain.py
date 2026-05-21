@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +44,7 @@ class LangChainToolAdapter:
         *,
         context: ToolCallContext,
         injections: dict[str, Any] | None = None,
+        env: Mapping[str, str] | None = None,
     ) -> ToolResult:
         # session_dir 用于 SessionExecutionRuntime 路由到正确的 per-session runtime。
         # 实际传给 runner 的 session_dir 由 LocalExecutionRuntime 统一决定
@@ -56,4 +58,5 @@ class LangChainToolAdapter:
                 tool_name,
                 arguments,
                 injections=final_injections,
+                env=env,
             )

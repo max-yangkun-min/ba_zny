@@ -8,7 +8,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from blade_agent.core.events import emit
-from blade_agent.core.protocols.execution import CommandRunner
+from blade_agent.core.protocols.execution import CommandRunner, EnvResolver
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
 from blade_agent.host.paths import ResolvedWorkspacePath, resolve_tool_path
 
@@ -68,10 +68,12 @@ class BashToolProvider:
         *,
         on_bg_complete: Callable[[str, dict[str, Any]], None] | None = None,
         sandbox_enabled: bool = False,
+        env_resolver: EnvResolver | None = None,
     ) -> None:
         self._command_runner = command_runner
         self._on_bg_complete = on_bg_complete
         self._sandbox_enabled = sandbox_enabled
+        self._env_resolver = env_resolver
 
     async def _get_background_status(self, task_id: str) -> dict[str, Any] | None:
         getter = getattr(self._command_runner, "get_background_status", None)
@@ -172,13 +174,21 @@ class BashToolProvider:
             return _json_error(str(exc))
 
         if local_name == "Bash":
+            # 合并顺序：用户配置的会话 env（global 桶 + runtime_env）在下，
+            # LLM 通过 env 参数传入的值在上覆盖。宿主 os.environ 由 sandbox 层兜底。
+            session_env = (
+                self._env_resolver(context.session_id, None)
+                if self._env_resolver is not None
+                else {}
+            )
+            merged_env: dict[str, str] = {**session_env, **dict(env or {})}
             try:
                 with activation_scope(self._command_runner, context.session_id):
                     result = await self._command_runner.run_command(
                         command,
                         cwd=str(cwd.as_host_path()),
                         timeout=_coerce_timeout_ms(arguments.get("timeout")),
-                        env=env,
+                        env=merged_env or None,
                     )
             except Exception as exc:
                 logger.exception("Failed to execute foreground command: %s", command)

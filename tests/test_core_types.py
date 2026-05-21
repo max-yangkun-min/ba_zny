@@ -86,6 +86,7 @@ class _FakeSkillRunner:
         arguments: dict[str, object],
         *,
         injections: dict[str, object] | None = None,
+        env: dict | None = None,
     ) -> ToolResult:
         return ToolResult(output=f"{skill_dir}:{tool_name}:{arguments}:{injections}")
 

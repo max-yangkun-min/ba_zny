@@ -13,6 +13,7 @@ from blade_agent.core.events import EventHandler, emit
 from blade_agent.core.protocols.execution import (
     BackgroundTaskManager,
     CommandRunner,
+    EnvResolver,
     ExecutionRuntime,
     FileSystem,
     SkillRunner,
@@ -153,7 +154,7 @@ class Engine(
             self._memory_store = MemoryStore(
                 self._session_manager.index._conn,
                 self._session_manager.index._lock,
-        )
+            )
         self._memory_service = memory_service
         if self._memory_service is None:
             if memory_client is None:
@@ -195,6 +196,7 @@ class Engine(
                     store=self._memory_store,
                     client=memory_client,
                 )
+        self._env_resolver: EnvResolver | None = None
         if tool_registry is None:
             self._register_builtin_providers(self._execution_runtime)
         self._pending_session_titles: dict[str, dict[str, Any]] = {}
@@ -232,6 +234,7 @@ class Engine(
                 event_handler=self._event_handler,
             ),
             compaction_enabled=config.compaction_ratio > 0,
+            env_resolver=self._resolve_tool_env,
         )
         self.chat = _ChatService(self)
         self._projection_builder_factory = lambda session_id: ProjectionBuilder(
@@ -336,6 +339,20 @@ class Engine(
     def _resolve_session_user_id(self, session_id: str) -> str | None:
         info = self._session_manager.index.get(session_id)
         return info.user_id if info is not None else None
+
+    def set_env_resolver(self, resolver: EnvResolver | None) -> None:
+        """注入用户环境变量解析器。由 server 层装配（闭包内含 UserDB + runtime_env store）。"""
+        self._env_resolver = resolver
+
+    def _resolve_tool_env(self, session_id: str, skill_id: str | None) -> dict[str, str]:
+        """稳定的间接层：构造期传给各 ToolProvider，运行期始终读取最新的 _env_resolver。"""
+        if self._env_resolver is None:
+            return {}
+        try:
+            return self._env_resolver(session_id, skill_id)
+        except Exception:
+            logger.warning("env resolver failed for session %s", session_id, exc_info=True)
+            return {}
 
     def _is_session_memory_enabled(self, session_id: str) -> bool:
         info = self._session_manager.index.get(session_id)
@@ -737,6 +754,7 @@ class Engine(
                     runtime,
                     on_bg_complete=self._on_background_task_completed,
                     sandbox_enabled=self._config.sandbox_enabled,
+                    env_resolver=self._resolve_tool_env,
                 )
             )
         if isinstance(runtime, FileSystem):
@@ -767,6 +785,7 @@ class Engine(
                     registry_token_resolver=self._resolve_session_registry_token,
                     session_only_resolver=self._is_solution_session,
                     on_first_skill_use=self._maybe_bind_first_skill,
+                    env_resolver=self._resolve_tool_env,
                 )
             )
         self._tool_registry.register(

@@ -31,6 +31,7 @@ class _FakeSkillRunner:
         arguments: dict[str, Any],
         *,
         injections: dict[str, Any] | None = None,
+        env: dict | None = None,
     ) -> ToolResult:
         return ToolResult(output=json.dumps({"ok": True}, ensure_ascii=False))
 
@@ -290,8 +291,9 @@ async def test_dynamic_skill_tool_validation_error_does_not_trigger_callback(
             arguments: dict[str, Any],
             *,
             injections: dict[str, Any] | None = None,
+            env: dict | None = None,
         ) -> ToolResult:
-            del skill_dir, tool_name, arguments, injections
+            del skill_dir, tool_name, arguments, injections, env
             return ToolResult(
                 output=json.dumps({"error": "validation error: Field required"}, ensure_ascii=False),
                 is_error=True,

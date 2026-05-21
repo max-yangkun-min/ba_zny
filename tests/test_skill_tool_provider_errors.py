@@ -20,6 +20,7 @@ class FakeSkillRunner:
         arguments: dict[str, Any],
         *,
         injections: dict[str, Any] | None = None,
+        env: dict | None = None,
     ) -> ToolResult:
         return ToolResult(output=json.dumps({"ok": True}, ensure_ascii=False))
 

@@ -271,13 +271,14 @@ class SessionExecutionRuntime(ExecutionRuntime):
         arguments: dict[str, Any],
         *,
         injections: dict[str, Any] | None = None,
+        env: Mapping[str, str] | None = None,
     ) -> ToolResult:
         # 优先通过 active session context 路由（session_id 驱动），
         # 回退到 injections.session_dir 做路径解析（兼容旧路径）。
         active = self._active_session.get()
         if active is not None:
             return await self.runtime_for_session(active).run_skill_tool(
-                skill_dir, tool_name, arguments, injections=injections,
+                skill_dir, tool_name, arguments, injections=injections, env=env,
             )
         session_dir = injections.get("session_dir") if isinstance(injections, dict) else None
         if not isinstance(session_dir, str) or not session_dir:
@@ -287,4 +288,5 @@ class SessionExecutionRuntime(ExecutionRuntime):
             tool_name,
             arguments,
             injections=injections,
+            env=env,
         )

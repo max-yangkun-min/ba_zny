@@ -99,6 +99,7 @@ class PromptBuilder:
         user_workspace: Path | None = None,
         sandbox_enabled: bool = False,
         compaction_enabled: bool = False,
+        available_env_keys: Sequence[str] = (),
     ) -> PromptBuildResult:
         role = solution.role(biz_role_id) if solution is not None and biz_role_id else None
         template_to_render = (
@@ -138,6 +139,7 @@ class PromptBuilder:
             _COMPACTION_ARCHIVE_HINT if compaction_enabled else None,
             memory,
             self._build_cwd_info(cwd, sandbox_enabled=sandbox_enabled),
+            self._build_env_keys_hint(available_env_keys),
             self._build_date_reminder(today),
         )
         user_message_injections = tuple(
@@ -222,6 +224,20 @@ class PromptBuilder:
     @staticmethod
     def build_tool_guidance(tools: Sequence[ToolSpec | dict[str, Any]]) -> str:
         return PromptBuilder._build_tool_guidance(tools)
+
+    @staticmethod
+    def _build_env_keys_hint(env_keys: Sequence[str]) -> str:
+        keys = sorted({str(key).strip() for key in env_keys if str(key).strip()})
+        if not keys:
+            return ""
+        lines = [
+            "<environment-variables>",
+            "当前环境已配置以下变量，可在 Bash 命令中用 $变量名 引用：",
+        ]
+        lines.extend(f"- {escape(key, quote=False)}" for key in keys)
+        lines.append("不要尝试打印或回显这些变量的值。")
+        lines.append("</environment-variables>")
+        return "\n".join(lines)
 
     @staticmethod
     def _llm_visible_tool_name(name: str) -> str:

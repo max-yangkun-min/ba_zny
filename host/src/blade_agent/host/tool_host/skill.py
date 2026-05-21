@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from blade_agent.core.events import emit
-from blade_agent.core.protocols.execution import SkillRunner
+from blade_agent.core.protocols.execution import EnvResolver, SkillRunner
 from blade_agent.core.runtime.types import (ToolCallContext, ToolResult,
                                             ToolSpec)
 
@@ -85,6 +85,7 @@ class SkillToolProvider:
         #   - None = 本次没有发生绑定（已绑定 / 非 ship-attack / skill 未知 / 异常）
         #   - str  = 本次为首次成功绑定，返回绑定后的 intent（用于 emit session:updated）
         on_first_skill_use: Callable[[str, str], str | None] | None = None,
+        env_resolver: EnvResolver | None = None,
     ) -> None:
         self._skill_registry = skill_registry
         self._skill_runner = skill_runner
@@ -99,6 +100,7 @@ class SkillToolProvider:
         self._registry_token_resolver = registry_token_resolver
         self._session_only_resolver = session_only_resolver
         self._on_first_skill_use = on_first_skill_use
+        self._env_resolver = env_resolver
         self._listed_tools: dict[tuple[str, str], set[str]] = {}
 
     def list_tools(self) -> list[ToolSpec]:
@@ -816,11 +818,17 @@ class SkillToolProvider:
             "session_dir": str(session_workspace),
             "skill_state_dir": str(skill_state_dir),
         }
+        skill_env = (
+            self._env_resolver(context.session_id, meta.skill_id)
+            if self._env_resolver is not None
+            else {}
+        )
         result = await adapter.call_tool(
             tool_local_name,
             tool_args,
             context=context,
             injections=skill_injections,
+            env=skill_env or None,
         )
         if rt is not None and rt.sandbox.supports_deps_install():
             result = ToolResult(

@@ -39,6 +39,7 @@ class FakeSkillRunner:
         arguments: dict[str, Any],
         *,
         injections: dict[str, Any] | None = None,
+        env: dict | None = None,
     ) -> ToolResult:
         self.calls.append((skill_dir, tool_name, arguments, injections))
         return ToolResult(output=json.dumps({"value": 42}, ensure_ascii=False))

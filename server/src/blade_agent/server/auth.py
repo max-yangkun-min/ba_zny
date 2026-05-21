@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import json
 import secrets
 import sqlite3
 import threading
@@ -106,6 +107,17 @@ class UserDB:
                 value TEXT NOT NULL,
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 PRIMARY KEY (user_id, key)
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS user_env_bucket (
+                user_id TEXT NOT NULL,
+                bucket TEXT NOT NULL,
+                env_json TEXT NOT NULL,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (user_id, bucket)
             )
             """
         )
@@ -259,6 +271,61 @@ class UserDB:
                     updated_at = CURRENT_TIMESTAMP
                 """,
                 (user_id, key, value),
+            )
+            conn.commit()
+
+    def get_env_bucket(self, user_id: str, bucket: str) -> dict[str, str]:
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT env_json FROM user_env_bucket WHERE user_id = ? AND bucket = ?",
+                (user_id, bucket),
+            ).fetchone()
+        if row is None:
+            return {}
+        try:
+            parsed = json.loads(str(row[0]))
+        except (ValueError, TypeError):
+            return {}
+        if not isinstance(parsed, dict):
+            return {}
+        return {str(k): str(v) for k, v in parsed.items()}
+
+    def set_env_bucket(self, user_id: str, bucket: str, env: dict[str, str]) -> None:
+        env_json = json.dumps({str(k): str(v) for k, v in env.items()}, ensure_ascii=False)
+        with self._connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO user_env_bucket (user_id, bucket, env_json, updated_at)
+                VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(user_id, bucket) DO UPDATE SET
+                    env_json = excluded.env_json,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (user_id, bucket, env_json),
+            )
+            conn.commit()
+
+    def list_env_buckets(self, user_id: str) -> dict[str, dict[str, str]]:
+        with self._connection() as conn:
+            rows = conn.execute(
+                "SELECT bucket, env_json FROM user_env_bucket WHERE user_id = ? ORDER BY bucket ASC",
+                (user_id,),
+            ).fetchall()
+        result: dict[str, dict[str, str]] = {}
+        for bucket, env_json in rows:
+            try:
+                parsed = json.loads(str(env_json))
+            except (ValueError, TypeError):
+                continue
+            if isinstance(parsed, dict):
+                result[str(bucket)] = {str(k): str(v) for k, v in parsed.items()}
+        return result
+
+    def delete_env_bucket(self, user_id: str, bucket: str) -> None:
+        with self._connection() as conn:
+            conn.execute(
+                "DELETE FROM user_env_bucket WHERE user_id = ? AND bucket = ?",
+                (user_id, bucket),
             )
             conn.commit()
 

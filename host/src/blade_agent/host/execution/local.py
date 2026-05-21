@@ -223,6 +223,7 @@ class LocalExecutionRuntime(ExecutionRuntime):
         arguments: dict[str, Any],
         *,
         injections: dict[str, Any] | None = None,
+        env: Mapping[str, str] | None = None,
     ) -> ToolResult:
         tool_path = skill_dir / "tools.py"
         if not tool_path.exists():
@@ -247,15 +248,19 @@ class LocalExecutionRuntime(ExecutionRuntime):
         injections = dict(injections or {})
         sandbox_type = injections.pop("_sandbox_type", "default")
 
+        user_env = {str(k): str(v) for k, v in dict(env or {}).items()}
+
         if self._is_docker_mode:
             return await self._run_skill_in_docker(
                 skill_dir, tool_name, arguments,
                 injections=injections,
                 sandbox_type=sandbox_type,
+                user_env=user_env,
             )
         return await self._run_skill_local(
             skill_dir, tool_name, arguments,
             injections=injections,
+            user_env=user_env,
         )
 
     async def _run_skill_local(
@@ -265,6 +270,7 @@ class LocalExecutionRuntime(ExecutionRuntime):
         arguments: dict[str, Any],
         *,
         injections: dict[str, Any],
+        user_env: dict[str, str],
     ) -> ToolResult:
         """本地模式：宿主进程内直接 subprocess 执行 runner。"""
         # 始终使用 workspace_root 作为 runner 的工作目录和 request 文件存放位置。
@@ -299,7 +305,9 @@ class LocalExecutionRuntime(ExecutionRuntime):
             stderr=asyncio.subprocess.PIPE,
             cwd=str(session_dir),
             env={
+                # 用户 env 先写，控制变量后写，确保 SESSION_DIR/SKILL_STATE_DIR 不被覆盖。
                 **dict(os.environ),
+                **user_env,
                 "SESSION_DIR": str(session_dir),
                 "SKILL_STATE_DIR": str(skill_state_dir),
             },
@@ -315,6 +323,7 @@ class LocalExecutionRuntime(ExecutionRuntime):
         *,
         injections: dict[str, Any],
         sandbox_type: str,
+        user_env: dict[str, str],
     ) -> ToolResult:
         """Docker 模式：通过 sandbox.execute() 在容器内运行 runner。"""
         sandbox = self._sandbox
@@ -370,6 +379,9 @@ class LocalExecutionRuntime(ExecutionRuntime):
             cwd=".",
             timeout=120,
             env={
+                # 容器不继承宿主 os.environ，用户 env 必须显式注入；
+                # 用户 env 先写，控制变量后写，确保控制变量不被覆盖。
+                **user_env,
                 "SESSION_DIR": container_session_dir,
                 "SKILL_STATE_DIR": container_skill_state_dir,
             },

@@ -21,6 +21,7 @@ from blade_agent.core.hooks import (
     LlmRequestHookOutput,
     copy_messages,
 )
+from blade_agent.core.protocols.execution import EnvResolver
 from blade_agent.core.protocols.llm import LLMClient
 from blade_agent.core.protocols.tracing import TracingProvider
 from blade_agent.core.protocols.tool_host import ToolApproval
@@ -399,6 +400,7 @@ class ChatOrchestrator:
         sandbox_enabled: bool = False,
         compactor_factory: Callable[[str], Any] | None = None,
         compaction_enabled: bool = False,
+        env_resolver: EnvResolver | None = None,
     ) -> None:
         self._llm = llm
         self._session_manager = session_manager
@@ -424,6 +426,7 @@ class ChatOrchestrator:
         self._sandbox_enabled = sandbox_enabled
         self._compactor_factory = compactor_factory
         self._compaction_enabled = compaction_enabled
+        self._env_resolver = env_resolver
         self._running_tasks: dict[str, asyncio.Task[ChatResult]] = {}
         self._compaction_tasks: dict[str, CompactionTaskState] = {}
         self._paused_root_dynamic_tools: dict[str, tuple[Any, ...]] = {}
@@ -1137,6 +1140,14 @@ class ChatOrchestrator:
             session_dir,
             sandbox_enabled=self._sandbox_enabled,
         )
+        # 仅暴露 Bash 作用域的变量名（global 桶 + 会话 runtime_env）；
+        # skill 桶的 key 不暴露——LLM 不编写 skill 代码，无需知道。
+        available_env_keys: list[str] = []
+        if self._env_resolver is not None:
+            try:
+                available_env_keys = list(self._env_resolver(session_id, None).keys())
+            except Exception:
+                logger.warning("env resolver failed while building prompt", exc_info=True)
         prompt = self._prompt_builder.build_prompt(
             template=template,
             solution=solution,
@@ -1153,6 +1164,7 @@ class ChatOrchestrator:
             user_workspace=Path(session_dir),
             sandbox_enabled=self._sandbox_enabled,
             compaction_enabled=self._compaction_enabled,
+            available_env_keys=available_env_keys,
         )
         return prompt, injection_result
 

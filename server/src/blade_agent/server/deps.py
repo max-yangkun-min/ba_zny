@@ -27,6 +27,40 @@ _software_factory_store: SoftwareFactoryStore | None = None
 _api_key_store: ApiKeyStore | None = None
 _api_key_last_used_buffer: LastUsedBuffer | None = None
 _background_sessions: dict[str, asyncio.Task] = {}
+_runtime_env_store: "RuntimeEnvStore | None" = None
+
+
+class RuntimeEnvStore:
+    """会话级临时环境变量（如 seat_ip），由 chat:send 写入，不持久化。"""
+
+    def __init__(self) -> None:
+        self._store: dict[str, dict[str, str]] = {}
+
+    def set(self, session_id: str, env: dict[str, str]) -> None:
+        self._store[session_id] = dict(env)
+
+    def get(self, session_id: str) -> dict[str, str]:
+        return dict(self._store.get(session_id, {}))
+
+    def clear(self, session_id: str) -> None:
+        self._store.pop(session_id, None)
+
+
+def _make_env_resolver(user_db: UserDB, runtime_store: RuntimeEnvStore, engine: Engine):
+    """解析某次工具调用的用户环境变量。合并顺序（后者覆盖前者）：
+    global 桶 → <skill_id> 桶 → 会话 runtime_env。返回值不含宿主 os.environ。"""
+
+    def resolve(session_id: str, skill_id: str | None) -> dict[str, str]:
+        merged: dict[str, str] = {}
+        user_id = engine._resolve_session_user_id(session_id)
+        if user_id:
+            merged.update(user_db.get_env_bucket(user_id, "global"))
+            if skill_id:
+                merged.update(user_db.get_env_bucket(user_id, skill_id))
+        merged.update(runtime_store.get(session_id))
+        return merged
+
+    return resolve
 
 
 def init_deps(
@@ -36,25 +70,31 @@ def init_deps(
     memory_client: Mem0Client | None = None,
 ) -> None:
     global _engine, _user_db, _vibe_coding_store, _quick_scenario_store, _software_factory_store
+    global _runtime_env_store
     global _api_key_store, _api_key_last_used_buffer
     config = EngineConfig()
-    _engine = Engine(
+    engine = Engine(
         skill_source_paths=skill_config.source_paths,
         workspace_path=workspace,
         config=config,
         download_cache_path=skill_config.download_cache_path,
         memory_client=memory_client,
     )
-    _user_db = UserDB(workspace / ".sessions.db")
+    user_db = UserDB(workspace / ".sessions.db")
+    runtime_env_store = RuntimeEnvStore()
+    _engine = engine
+    _user_db = user_db
+    _runtime_env_store = runtime_env_store
     _vibe_coding_store = VibeCodingConfigStore(workspace / ".sessions.db")
     _quick_scenario_store = QuickScenarioStore(workspace / ".sessions.db")
     _software_factory_store = SoftwareFactoryStore(
         workspace / ".sessions.db",
-        module_blueprints=_software_factory_module_blueprints(_engine),
+        module_blueprints=_software_factory_module_blueprints(engine),
     )
     _api_key_store = ApiKeyStore(workspace / ".sessions.db")
     _api_key_last_used_buffer = LastUsedBuffer()
-    init_auth(_user_db)
+    init_auth(user_db)
+    engine.set_env_resolver(_make_env_resolver(user_db, runtime_env_store, engine))
 
 
 def _software_factory_module_blueprints(engine: Engine) -> tuple[ModuleBlueprint, ...]:
@@ -130,6 +170,11 @@ def get_software_factory_store() -> SoftwareFactoryStore:
 
 def get_background_sessions() -> dict[str, asyncio.Task]:
     return _background_sessions
+
+
+def get_runtime_env_store() -> RuntimeEnvStore:
+    assert _runtime_env_store is not None, "RuntimeEnvStore not initialized"
+    return _runtime_env_store
 
 
 def get_api_key_store() -> ApiKeyStore:
