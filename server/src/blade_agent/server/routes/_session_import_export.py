@@ -49,6 +49,9 @@ class _ZipStreamBuffer:
     def flush(self) -> None:  # zipfile 关闭时会调用
         pass
 
+    def close(self) -> None:  # 满足 zipfile 的 _ZipWritable 协议；字节由 drain 取走
+        pass
+
     def drain(self) -> bytes:
         if not self._chunks:
             return b""
