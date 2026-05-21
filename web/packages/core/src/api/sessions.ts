@@ -2,7 +2,7 @@ import type { BackgroundTask } from "../schemas/background"
 import type { TurnProjection } from "../schemas/projection"
 import type { SessionDetail, SessionInfo, TemplateId } from "../schemas/session"
 import type { Task } from "../schemas/task"
-import { apiFetch, getAuthedUrl, getBaseUrl } from "./client"
+import { apiFetch, apiFetchResponse, getAuthedUrl, getBaseUrl } from "./client"
 import { useAuthStore } from "../stores/auth-store"
 
 export interface CreateSessionRequest {
@@ -527,10 +527,14 @@ export function getDownloadDirUrl(sessionId: string, dirPath: string): string {
   return getAuthedUrl(`/api/sessions/${sessionId}/download-dir/${encodeURIComponent(dirPath)}`)
 }
 
-export function exportSession(sessionId: string): void {
-  // 直接用带 token 的下载 URL 触发浏览器原生下载：会话工作区可能上 GB
+export async function exportSession(sessionId: string): Promise<void> {
+  // 先发一次轻量预检请求：拿到响应头就立刻取消 body，不下载整包。
+  // 这样 401/404/500 等失败会由 apiFetchResponse 抛出，调用方 catch 能弹提示；
+  // 确认可用后再交给浏览器原生下载管理器流式写盘——会话工作区可能上 GB
   // （含录屏视频），用 fetch + res.blob() 会把整包读进内存卡死页面。
-  // 交给浏览器的下载管理器流式写盘，零 JS 内存占用，还自带进度条。
+  const res = await apiFetchResponse(`/api/sessions/${sessionId}/export`)
+  void res.body?.cancel()
+
   const a = document.createElement("a")
   a.href = getAuthedUrl(`/api/sessions/${sessionId}/export`)
   a.download = `${sessionId}.zip`

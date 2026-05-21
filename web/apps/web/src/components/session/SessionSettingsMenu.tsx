@@ -79,6 +79,8 @@ export function SessionSettingsMenu({ session }: { session: SessionInfo }) {
     setIsExporting(true)
     try {
       await sessionsApi.exportSession(session.id)
+    } catch (error) {
+      toast.error(error instanceof Error ? `导出失败: ${error.message}` : "导出会话失败")
     } finally {
       setIsExporting(false)
     }
