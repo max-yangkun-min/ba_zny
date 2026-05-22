@@ -60,16 +60,19 @@ jobs:
       # gpu23 上 dockerd 的 registry-mirrors 只对 docker pull 生效，
       # buildx 用独立的 buildkit 容器（docker-container driver），需要给
       # buildkitd 自己注入 mirror，否则会直连 docker.io 超时。
-      # 走宿主 LAN IP 上的 Nexus docker-hub-proxy（HTTP，需要 insecure）。
-      # 固定 builder 名复用 buildkit 容器及其 cache volume；同时使用 GitHub
-      # Actions cache exporter，让重建 builder 或换 runner 后仍能恢复 layer cache。
+      # 走 gpu23 本机 Nexus docker-hub-proxy（HTTP，需要 insecure）。
+      # 固定 builder 名并保留 buildkit 容器，直接复用 gpu23 上的 BuildKit state/cache。
       - uses: docker/setup-buildx-action@v3
         with:
           name: blade-agent-release
           keep-state: true
+          cleanup: false
           buildkitd-config-inline: |
             [registry."docker.io"]
-              mirrors = ["192.168.130.23:5001", "docker.m.daocloud.io"]
+              mirrors = ["127.0.0.1:5001", "192.168.130.23:5001", "docker.m.daocloud.io"]
+            [registry."127.0.0.1:5001"]
+              http = true
+              insecure = true
             [registry."192.168.130.23:5001"]
               http = true
               insecure = true
@@ -99,7 +102,7 @@ jobs:
       - name: Build web dist once
         working-directory: web
         env:
-          NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+          NPM_CONFIG_REGISTRY: http://127.0.0.1:8081/repository/npm-proxy/
         run: |
           pnpm install --frozen-lockfile
           pnpm build
@@ -115,25 +118,11 @@ jobs:
           build-args: |
             ENCRYPT=true
             APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
-            UV_INDEX_URL=http://192.168.130.23:8081/repository/pypi-proxy/simple
+            UV_INDEX_URL=http://192.168.130.23:8081/repository/pypi-files-proxy/simple
+            PYTHON_FILES_BASE_URL=http://192.168.130.23:8081/repository/pypi-files-proxy
             PYTHON_INDEX_TRUSTED_HOST=192.168.130.23
             PYTHON_IMAGE=python:3.12-slim
             DOCKER_CLI_IMAGE=docker:27-cli
-          cache-from: type=local,src=/home/ai/.cache/buildx/blade-agent-release
-          cache-to: type=local,dest=/home/ai/.cache/buildx/blade-agent-release-next,mode=max
-
-      - name: Rotate local build cache
-        if: always()
-        shell: bash
-        run: |
-          cache_root=/home/ai/.cache/buildx
-          cache_dir="${cache_root}/blade-agent-release"
-          next_dir="${cache_root}/blade-agent-release-next"
-
-          if [ -d "${next_dir}" ]; then
-            rm -rf "${cache_dir}"
-            mv "${next_dir}" "${cache_dir}"
-          fi
 
   publish-packages:
     needs:

@@ -6,19 +6,6 @@ FROM ${PYTHON_IMAGE} AS python-build
 # 多架构构建时 amd64/arm64 并行执行，缓存挂载 id 按架构区分，避免抢同一把锁
 ARG TARGETARCH
 ARG APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
-ARG UV_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
-ARG PYTHON_INDEX_TRUSTED_HOST=
-ENV PYTHONUNBUFFERED=1 \
-    UV_COMPILE_BYTECODE=1 \
-    UV_LINK_MODE=copy \
-    UV_LOCK_TIMEOUT=1200 \
-    UV_HTTP_TIMEOUT=600 \
-    UV_HTTP_RETRIES=10 \
-    UV_DEFAULT_INDEX=${UV_INDEX_URL} \
-    UV_INDEX_URL=${UV_INDEX_URL} \
-    UV_INSECURE_HOST=${PYTHON_INDEX_TRUSTED_HOST} \
-    PIP_INDEX_URL=${UV_INDEX_URL} \
-    PIP_TRUSTED_HOST=${PYTHON_INDEX_TRUSTED_HOST}
 
 WORKDIR /app
 
@@ -29,9 +16,27 @@ RUN sed -i "s|deb.debian.org|${APT_MIRROR}|g; s|security.debian.org|${APT_MIRROR
         g++ libgeos-dev libproj-dev && \
     rm -rf /var/lib/apt/lists/*
 
+ARG UV_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+ARG PYTHON_INDEX_TRUSTED_HOST=
+ARG PYTHON_FILES_BASE_URL=https://files.pythonhosted.org
+ENV PYTHONUNBUFFERED=1 \
+    UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_LOCK_TIMEOUT=1200 \
+    UV_HTTP_TIMEOUT=600 \
+    UV_HTTP_RETRIES=10 \
+    UV_DEFAULT_INDEX=${UV_INDEX_URL} \
+    UV_INDEX_URL=${UV_INDEX_URL} \
+    UV_INSECURE_HOST=${PYTHON_INDEX_TRUSTED_HOST} \
+    PIP_INDEX_URL=${UV_INDEX_URL} \
+    PIP_TRUSTED_HOST=${PYTHON_INDEX_TRUSTED_HOST} \
+    PIP_DEFAULT_TIMEOUT=600
+
 RUN pip install --no-cache-dir --timeout 600 --retries 5 uv==0.11.11
 
 COPY pyproject.toml uv.lock ./
+# uv.lock 里包含 files.pythonhosted.org 的直链；构建时改写到 raw Nexus proxy，避免绕过本地缓存。
+RUN sed -i "s|https://files.pythonhosted.org|${PYTHON_FILES_BASE_URL}|g" uv.lock
 COPY core/pyproject.toml core/pyproject.toml
 COPY host/pyproject.toml host/pyproject.toml
 COPY server/pyproject.toml server/pyproject.toml
@@ -82,18 +87,6 @@ FROM ${PYTHON_IMAGE} AS third-party-build
 
 ARG TARGETARCH
 ARG APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
-ARG UV_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
-ARG PYTHON_INDEX_TRUSTED_HOST=
-ENV PYTHONUNBUFFERED=1 \
-    UV_COMPILE_BYTECODE=1 \
-    UV_LOCK_TIMEOUT=1200 \
-    UV_HTTP_TIMEOUT=600 \
-    UV_HTTP_RETRIES=10 \
-    UV_DEFAULT_INDEX=${UV_INDEX_URL} \
-    UV_INDEX_URL=${UV_INDEX_URL} \
-    UV_INSECURE_HOST=${PYTHON_INDEX_TRUSTED_HOST} \
-    PIP_INDEX_URL=${UV_INDEX_URL} \
-    PIP_TRUSTED_HOST=${PYTHON_INDEX_TRUSTED_HOST}
 
 WORKDIR /third-party
 
@@ -102,6 +95,21 @@ RUN sed -i "s|deb.debian.org|${APT_MIRROR}|g; s|security.debian.org|${APT_MIRROR
     apt-get install -y --no-install-recommends \
         g++ libgeos-dev libproj-dev && \
     rm -rf /var/lib/apt/lists/*
+
+ARG UV_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+ARG PYTHON_INDEX_TRUSTED_HOST=
+ENV PYTHONUNBUFFERED=1 \
+    UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_LOCK_TIMEOUT=1200 \
+    UV_HTTP_TIMEOUT=600 \
+    UV_HTTP_RETRIES=10 \
+    UV_DEFAULT_INDEX=${UV_INDEX_URL} \
+    UV_INDEX_URL=${UV_INDEX_URL} \
+    UV_INSECURE_HOST=${PYTHON_INDEX_TRUSTED_HOST} \
+    PIP_INDEX_URL=${UV_INDEX_URL} \
+    PIP_TRUSTED_HOST=${PYTHON_INDEX_TRUSTED_HOST} \
+    PIP_DEFAULT_TIMEOUT=600
 
 RUN pip install --no-cache-dir --timeout 600 --retries 5 uv==0.11.11
 
