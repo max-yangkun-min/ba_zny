@@ -6,6 +6,7 @@ description: 将软件需求从模块拆分、PRD、UI、技术设计到任务�
 layout_type: default
 initial_mode: executing
 initial_message: 请选择一个工作角色开始软件工程任务。
+skill_tools_enabled: true
 data:
   software_factory:
     issue_role: sf_module_sperate

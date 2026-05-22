@@ -90,6 +90,7 @@ class SolutionRegistry:
             initial_mode=manifest.initial_mode,
             initial_message=manifest.initial_message,
             imported_skills=manifest.imported_skills,
+            skill_tools_enabled=manifest.skill_tools_enabled,
             roles=roles,
             data=manifest.data,
             source_dir=solution_dir.resolve(),

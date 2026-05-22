@@ -205,12 +205,14 @@ class EngineTokenCountMixin:
         resolved_id = resolved.id
 
         extra_tools: frozenset[str] = frozenset()
+        skill_tools_enabled = True
         if resolved_kind == "solution":
             if self._solution_registry is None:
                 if resolved_id == TemplateId.SKILL_EDITOR.value:
                     extra_tools = SKILL_EDITOR_TEMPLATE.extra_tools
             else:
                 solution = self._solution_registry.get(resolved_id)
+                skill_tools_enabled = solution.skill_tools_enabled
                 if solution.id == TemplateId.SKILL_EDITOR.value:
                     extra_tools = SKILL_EDITOR_TEMPLATE.extra_tools
         else:
@@ -228,7 +230,7 @@ class EngineTokenCountMixin:
             self._tool_registry,
             mode.tool_filter,
             extra_tools,
-            expose_skill_search=resolved_kind != "solution",
+            skill_tools_enabled=skill_tools_enabled,
         )
         return mode_registry.to_llm_schema()
 

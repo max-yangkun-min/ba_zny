@@ -76,7 +76,7 @@ from .chat_history import (
     normalize_runtime_entry_in_place,
 )
 from .plan_progress import PlanProgressTracker
-from .prompt import DEFAULT_BASE_PROMPT, PromptBuildResult, PromptBuilder
+from .prompt import DEFAULT_BASE_PROMPT, DEFAULT_NO_SKILL_BASE_PROMPT, PromptBuildResult, PromptBuilder
 
 logger = logging.getLogger(__name__)
 
@@ -113,7 +113,8 @@ def _build_mode_tool_registry(
     tool_filter: ToolFilter,
     extra_tools: frozenset[str],
     *,
-    expose_skill_search: bool = True,
+    skill_tools_enabled: bool = True,
+    expose_skill_search: bool | None = None,
 ) -> MutableLoopToolRegistry:
     template_scoped_tools = frozenset().union(
         *(template.extra_tools for template in TEMPLATES.values()),
@@ -121,7 +122,13 @@ def _build_mode_tool_registry(
     )
     include_names = tool_filter.include_names
     exclude_names = set(tool_filter.exclude_names)
-    if not expose_skill_search:
+    if not skill_tools_enabled:
+        exclude_names.update(
+            runtime_name
+            for runtime_name in registry.list_runtime_names()
+            if _is_skill_tool_runtime(runtime_name)
+        )
+    elif expose_skill_search is False:
         exclude_names.add("skill:SearchSkills")
     if include_names is None:
         exclude_names.update(template_scoped_tools - set(extra_tools))
@@ -134,6 +141,10 @@ def _build_mode_tool_registry(
     exclude = set(registry.list_runtime_names()) - allowed
     exclude.update(exclude_names)
     return MutableLoopToolRegistry(registry.subset(exclude_tools=exclude or None))
+
+
+def _is_skill_tool_runtime(runtime_name: str) -> bool:
+    return runtime_name.startswith("skill:") or runtime_name.startswith("skill_dynamic:")
 
 
 _MODE_MAX_TURNS_DEFAULT = int(ModeSpec.__dataclass_fields__["max_turns"].default)
@@ -599,7 +610,7 @@ class ChatOrchestrator:
             self._tool_registry,
             mode.tool_filter,
             extra_tools,
-            expose_skill_search=resolved_kind != "solution",
+            skill_tools_enabled=solution.skill_tools_enabled if solution is not None else True,
         )
         mode_registry = narrow_mode_registry_to_session_mcp(
             mode_registry,
@@ -607,7 +618,17 @@ class ChatOrchestrator:
             allowed_mcp_providers=allowed_mcp_providers,
         )
         if paused_dynamic_tools:
-            mode_registry.load_dynamic_tools(list(paused_dynamic_tools))
+            entries_to_load = (
+                [
+                    entry
+                    for entry in paused_dynamic_tools
+                    if not _is_skill_tool_runtime(getattr(entry, "runtime_name", ""))
+                ]
+                if solution is not None and not solution.skill_tools_enabled
+                else list(paused_dynamic_tools)
+            )
+            if entries_to_load:
+                mode_registry.load_dynamic_tools(entries_to_load)
         effective_max_turns = self._resolve_max_turns(mode)
         # 该变量未使用
         # tool_specs = mode_registry.to_llm_schema()
@@ -652,6 +673,7 @@ class ChatOrchestrator:
             current_skill=current_skill,
             memory_enabled=memory_enabled,
             registry_token=request.registry_token,
+            skill_tools_enabled=solution.skill_tools_enabled if solution is not None else True,
         )
         llm_config = self._build_llm_config(request, mode=mode)
         chat_run_id = str(uuid.uuid4())
@@ -1106,6 +1128,7 @@ class ChatOrchestrator:
         current_skill: str | None = None,
         memory_enabled: bool = True,
         registry_token: str | None = None,
+        skill_tools_enabled: bool = True,
     ) -> tuple[PromptBuildResult, InjectionResult | None]:
         memories_text = ""
         injection_result: InjectionResult | None = None
@@ -1125,7 +1148,7 @@ class ChatOrchestrator:
 
         session_skills = (
             self._skill_registry.get_session_skills(session_dir)
-            if self._skill_registry is not None
+            if self._skill_registry is not None and skill_tools_enabled
             else []
         )
         auto_search_results = (
@@ -1155,7 +1178,7 @@ class ChatOrchestrator:
             session_id=session_id,
             user_id=session_user_id,
             mode=mode,
-            base_prompt=DEFAULT_BASE_PROMPT,
+            base_prompt=DEFAULT_BASE_PROMPT if skill_tools_enabled else DEFAULT_NO_SKILL_BASE_PROMPT,
             tools=tools,
             skills=session_skills,
             memory=memories_text,

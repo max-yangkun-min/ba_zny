@@ -37,6 +37,7 @@ class Solution:
     initial_mode: str | None = None
     initial_message: str | None = None
     imported_skills: tuple[str, ...] = ()
+    skill_tools_enabled: bool = True
     roles: tuple[BizRole, ...] = ()
     data: dict[str, Any] | None = None
 
@@ -66,5 +67,6 @@ class SolutionManifest:
     initial_mode: str | None = None
     initial_message: str | None = None
     imported_skills: tuple[str, ...] = ()
+    skill_tools_enabled: bool = True
     roles: tuple[BizRoleManifest, ...] = ()
     data: dict[str, Any] | None = None

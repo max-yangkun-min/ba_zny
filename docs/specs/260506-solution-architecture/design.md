@@ -153,6 +153,7 @@ class Solution:
   - Solution 编译失败 → 仅记录到 `invalid_solutions: dict[id, error]`，**不阻断普通 chat 启动**；该 Solution 不出现在 `list_all()`，创建该 ID 时返回 5xx
   - manifest 中含 `system_prompt:` 字符串 key → 视为开发错误直接报错
   - `imported_skills` 中 ID 在 SkillRegistry 中找不到 → 报错（同上）
+  - `skill_tools_enabled` 为可选布尔字段，默认 `true`；设为 `false` 时聊天路径不暴露 Skill 工具链
 - **API**：
   - `get(solution_id) -> Solution`：未找到（含 invalid）抛 `SolutionNotFound`
   - `list_all() -> list[Solution]`：仅返回有效 Solution

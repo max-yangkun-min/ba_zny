@@ -19,6 +19,7 @@ from blade_agent.host.orchestrator import (
     ChatResult,
     PromptBuildResult,
 )
+from blade_agent.host.orchestrator.chat import _build_mode_tool_registry
 from blade_agent.host.sessions import ModeId, ModeSpec, SessionConfig, SessionStatus, TemplateId
 from blade_agent.host.sessions.modes import ToolFilter
 from blade_agent.host.tool_host import DynamicToolEntry
@@ -34,6 +35,7 @@ class _SessionInfo:
     plan_summary: str | None = None
     user_id: str | None = "user-1"
     template_id: str = TemplateId.DEFAULT.value
+    solution_id: str | None = None
 
 
 class _RecordingEventHandler:
@@ -149,6 +151,10 @@ class _RecordingSessionManager:
     def user_workspace(self, session_id: str) -> Path:
         return self.session_dir(session_id)
 
+    def read_session_setup_snapshot(self, session_id: str) -> dict[str, Any] | None:
+        assert session_id == "session-1"
+        return None
+
     def get_session_config(self, session_id: str) -> SessionConfig:
         assert session_id == "session-1"
         return SessionConfig(model="session-model", enable_thinking=True)
@@ -177,7 +183,31 @@ class _ScopedRegistry:
                 display_name="提问",
                 description="ask",
                 parameters={},
-            )
+            ),
+            ToolSpec(
+                name="skill:SearchSkills",
+                display_name="搜索技能",
+                description="search",
+                parameters={},
+            ),
+            ToolSpec(
+                name="skill:GetSkillContent",
+                display_name="读取技能",
+                description="get skill",
+                parameters={},
+            ),
+            ToolSpec(
+                name="skill:LoadSkillTools",
+                display_name="加载技能工具",
+                description="load skill tools",
+                parameters={},
+            ),
+            ToolSpec(
+                name="skill:RunSkillTool",
+                display_name="运行技能工具",
+                description="run skill tool",
+                parameters={},
+            ),
         ]
 
     def get_tool_spec(self, runtime_name: str) -> ToolSpec | None:
@@ -230,6 +260,28 @@ class _RecordingPromptBuilder:
             system_prompt="system-prompt",
             user_message_injections=("inject-1", "inject-2"),
         )
+
+
+def test_build_mode_tool_registry_accepts_legacy_expose_skill_search_kwarg() -> None:
+    registry = _RecordingToolRegistry()
+
+    _build_mode_tool_registry(
+        registry,
+        ToolFilter(),
+        frozenset(),
+        expose_skill_search=False,
+    )
+
+    assert registry.subset_calls == [
+        (
+            None,
+            {
+                "builtin:GetSessionHistory",
+                "builtin:ListSessions",
+                "skill:SearchSkills",
+            },
+        )
+    ]
 
 
 class _RecordingSkillRegistry:
@@ -550,13 +602,64 @@ async def test_chat_orchestrator_preserves_template_extra_tools(
 
     await orchestrator.chat(ChatRequest(session_id="session-1", message="hello"))
 
-    assert orchestrator._tool_registry.subset_calls == [
-        (None, {"skill:SearchSkills"})
-    ]
+    assert orchestrator._tool_registry.subset_calls == []
     assert (
         prompt_builder.build_calls[0]["template"].id
         == TemplateId.SKILL_EDITOR
     )
+
+
+@pytest.mark.asyncio
+async def test_chat_orchestrator_can_disable_solution_skill_tools(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
+        return AgentLoopResult(output="ok", turns_used=1)
+
+    monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
+
+    session_manager = _RecordingSessionManager(tmp_path)
+    session_manager.index._session_info.solution_id = "custom_solution"
+    session_manager.index._session_info.template_id = None
+    solution = SimpleNamespace(
+        id="custom_solution",
+        skill_tools_enabled=False,
+        compiled_template=None,
+        role=lambda _role_id: SimpleNamespace(compiled_template=None),
+    )
+    prompt_builder = _RecordingPromptBuilder()
+    tool_registry = _RecordingToolRegistry()
+    orchestrator = ChatOrchestrator(
+        llm=_StubLLM(),
+        session_manager=session_manager,
+        tool_registry=tool_registry,
+        prompt_builder=prompt_builder,
+        skill_registry=_RecordingSkillRegistry(),
+        memory_store=_RecordingMemoryStore(),
+        solution_registry=SimpleNamespace(get=lambda _solution_id: solution),
+    )
+
+    await orchestrator.chat(ChatRequest(session_id="session-1", message="hello"))
+
+    build_call = prompt_builder.build_calls[0]
+    assert build_call["skills"] == []
+    assert "SearchSkills" not in build_call["base_prompt"]
+    assert "GetSkillContent" not in build_call["base_prompt"]
+    assert "LoadSkillTools" not in build_call["base_prompt"]
+    assert tool_registry.subset_calls == [
+        (
+            None,
+            {
+                "builtin:GetSessionHistory",
+                "builtin:ListSessions",
+                "skill:GetSkillContent",
+                "skill:LoadSkillTools",
+                "skill:RunSkillTool",
+                "skill:SearchSkills",
+            },
+        )
+    ]
 
 
 @pytest.mark.asyncio

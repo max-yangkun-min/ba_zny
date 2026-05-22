@@ -36,9 +36,9 @@
 - **D-04 Jinja2 系统提示词**：`AGENTS.md.j2` 是可选文件；存在时在 Solution 注册时**编译一次**，运行期每次构建 LLM 上下文用当前变量 `render()`（缓存编译产物，不缓存渲染结果，因为 mode/current_date/session/user 等变量会变）；不存在时按空模板处理。失败直接报错并暴露到前端，无静默回退。仅 Solution 路径走 Jinja2；SessionTemplate 路径继续用现有字符串拼接。`{% include %}` 通过空 `BaseLoader` 实现禁用。
 - **D-05 注入变量集合**：`workspace_dir / current_date / user.* / session.id / solution.* / mode.*` 六类，**不注入可见 skill 列表**。
 - **D-06 init/run.sh 同步执行**：`session.create` 成功且 workspace 建好后同步执行；失败或超时则会话创建失败；**默认超时 120 秒**（避免卡死创建 API），不限网；通过 `WORKSPACE_DIR` 与 `SOLUTION_DIR` 两个环境变量与外界交互。
-- **D-07 不引入 skill scope 隔离**：因 Solution 全部内置在 blade-agent 仓库 + 启动时把可见 skill 快照到 session 的 skill 目录 + Solution 路径下不暴露 skill 搜索工具，"隔离"自动达成。**不为 SkillRegistry 引入 `scope` 字段、不引入 `solution:<id>/<skill_id>` 命名空间。** 私有 skill 与 imported_skills 在拷入同一 session skill 目录时仍要做路径冲突校验，避免覆盖（见需求 1.6）。
+- **D-07 不引入 skill scope 隔离**：因 Solution 全部内置在 blade-agent 仓库 + 启动时把可见 skill 快照到 session 的 skill 目录，"隔离"主要由会话 skill 快照与 manifest 控制达成。**不为 SkillRegistry 引入 `scope` 字段、不引入 `solution:<id>/<skill_id>` 命名空间。** 私有 skill 与 imported_skills 在拷入同一 session skill 目录时仍要做路径冲突校验，避免覆盖（见需求 1.6）。
 - **D-08 Skill 注入机制**：Solution 启动时，引擎把"Solution 私有 skill（其 `skills/` 子目录）+ `imported_skills` 列出的全局 skill"复制到该 session 的 skill 快照目录（即现有 `skill_root` 机制），二者使用相同的 `<skill_id>/` 平铺结构；运行期 LLM 通过 AGENTS prompt 与 SkillToolProvider 触达这些 skill。SessionTemplate 路径与现有逻辑一致。
-- **D-09 Skill 搜索固定禁用**：Solution 路径下不向 Agent 暴露 skill 搜索工具（manifest 不引入 `allow_skill_search` 字段，未来需要时再加，避免无价值的 schema 复杂度）。SessionTemplate 路径行为不变。
+- **D-09 Skill 工具可配置**：Solution 路径默认向 Agent 暴露 Skill 工具链；manifest 可通过 `skill_tools_enabled: false` 禁用 `SearchSkills`、`GetSkillContent`、`LoadSkillTools`、`RunSkillTool` 以及已加载的 `skill_dynamic:*` 工具。SessionTemplate 路径行为不变。
 - **D-10 数据库简化迁移**：仅 `ALTER TABLE sessions ADD COLUMN solution_id TEXT`，**不回填、不双写**。读取时按 `solution_id != null` 且不是 `default` 走 Solution 路径；`solution_id=default`、`template_id=default`、两者均空都视为普通默认 chat；`template_id=skill_editor` 通过 LegacyResolver 映射到 `skill_editor` Solution；其余非空 `template_id` 走 SessionTemplate 路径；两者同时非空视为数据损坏并报错。
 - **D-11 内置 Solution 注册**：`skill_editor` 完整迁移到 Solution 形态（必含 `solution.yaml`，可选 `AGENTS.md.j2`），并从 `SessionTemplate` 注册表中移除同名条目；不注册 `default` Solution；`vibe_coding`、`ship_attack` 留在 `SessionTemplate` 不动。Solution 内置目录定为 `host/src/blade_agent/host/solutions/builtin/<id>/`（具体路径在 design.md 中确认）。
 - **D-12 primary skill 仅 legacy 路径使用**：`.blade/primary-skill.json` 与 `primary_skill_id` 字段保留行为不变，**但仅在 SessionTemplate 路径（特别是 `ship_attack`）下生效**。`POST /api/sessions` 在收到 `solution_id` 同时收到 `primary_skill_id` 时应当返回 4xx，避免语义污染。
@@ -77,6 +77,7 @@ description: 编辑与发布 skill        # 可选，Launcher 卡片说明
 layout_type: skill-editor            # 必需，枚举：skill-editor / default
 initial_mode: executing              # 可选，内置 ModeSpec id：planning / executing
 initial_message: 欢迎使用…           # 可选
+skill_tools_enabled: true            # 可选，默认 true；设为 false 可禁用 Skill 工具链
 imported_skills:                        # 可选；除私有 skills/ 外额外引入的全局 skill ID 白名单
   - blade/git-helper
 ```
@@ -89,7 +90,8 @@ imported_skills:                        # 可选；除私有 skills/ 外额外�
 4. 当 `solution.yaml` 中尝试以字符串内联 AGENTS prompt 时，系统应当报错——提示词必须走 `AGENTS.md.j2` 文件。
 5. 当 `solution.yaml` 中 `imported_skills` 列出的全局 skill ID 不存在时，系统应当在加载阶段报错。
 6. 当 Solution 的 `skills/` 子目录中某个 `<skill_id>` 与 `imported_skills` 中某个 `<org>/<skill_id>` 在最终复制到 session skill 快照目录时会产生路径冲突，系统应当在加载阶段报错。
-7. _关联决策：D-04, D-05, D-08_
+7. 当 `solution.yaml` 未声明 `skill_tools_enabled` 时，系统应该默认暴露 Skill 工具链；当声明为 `false` 时，系统应该禁用 Skill 工具链。
+8. _关联决策：D-04, D-05, D-08, D-09_
 
 ### 需求 2 - 系统提示词 Jinja2 渲染
 

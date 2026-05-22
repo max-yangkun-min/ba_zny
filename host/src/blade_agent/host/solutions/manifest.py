@@ -65,6 +65,12 @@ def _parse_manifest(raw: Mapping[str, Any], manifest_path: Path) -> SolutionMani
         )
 
     imported_skills = _string_tuple(raw.get("imported_skills"), "imported_skills", manifest_path)
+    skill_tools_enabled = _optional_bool(
+        raw.get("skill_tools_enabled"),
+        "skill_tools_enabled",
+        manifest_path,
+        default=True,
+    )
     roles = _parse_roles(raw.get("roles"), manifest_path)
     data = _optional_mapping(raw.get("data"), "data", manifest_path)
     return SolutionManifest(
@@ -77,6 +83,7 @@ def _parse_manifest(raw: Mapping[str, Any], manifest_path: Path) -> SolutionMani
         initial_mode=initial_mode,
         initial_message=_optional_str(raw.get("initial_message"), "initial_message", manifest_path),
         imported_skills=imported_skills,
+        skill_tools_enabled=skill_tools_enabled,
         roles=roles,
         data=_expand_env(data) if data is not None else None,
     )
@@ -159,6 +166,14 @@ def _optional_mapping(value: object, field: str, manifest_path: Path) -> dict[st
     if not isinstance(value, Mapping):
         raise SolutionLoadError(f"{manifest_path} field {field} must be a mapping")
     return dict(value)
+
+
+def _optional_bool(value: object, field: str, manifest_path: Path, *, default: bool) -> bool:
+    if value is None:
+        return default
+    if not isinstance(value, bool):
+        raise SolutionLoadError(f"{manifest_path} field {field} must be a boolean")
+    return value
 
 
 def _expand_env(value: Any) -> Any:

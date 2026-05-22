@@ -182,6 +182,8 @@ class Solution:
 - `manifest_version: 2`：按 v2 解析，允许声明 roles。
 - 其他版本：加载失败，并提示不支持的 manifest version。
 
+`skill_tools_enabled` 是所有 manifest 版本都支持的可选兼容字段，默认 `true`；不需要为了启用或禁用 Skill 工具链升级 `manifest_version`。
+
 ### 3.3 admin 表
 
 建议在现有用户数据库中增加：
