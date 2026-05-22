@@ -1,6 +1,6 @@
 import { Loader2, Sparkles } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
-import { useModelPreferencesStore } from "../../stores/model-preferences-store"
+import { useModelConfig } from "../../hooks/use-model-preferences"
 
 type ModelSelectorProps = {
   value: string
@@ -17,9 +17,7 @@ export function ModelSelector({
   compact = false,
   placement = "bottom",
 }: ModelSelectorProps) {
-  const defaultModel = useModelPreferencesStore((state) => state.defaultModel)
-  const models = useModelPreferencesStore((state) => state.availableModels)
-  const isLoading = useModelPreferencesStore((state) => state.loading)
+  const { models, defaultModel, isLoading } = useModelConfig()
   const [isOpen, setIsOpen] = useState(false)
   const [query, setQuery] = useState("")
   const rootRef = useRef<HTMLDivElement | null>(null)

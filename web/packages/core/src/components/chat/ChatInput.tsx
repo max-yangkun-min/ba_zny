@@ -41,11 +41,11 @@ import type { VoiceInputError } from "../../asr/voice-input-support"
 import { VoiceWaveform } from "../../asr/VoiceWaveform"
 import { ModelSelector } from "../model/ModelSelector"
 import { useRuntimeFeaturesStore } from "../../stores/runtime-features-store"
-import { useModelPreferencesStore } from "../../stores/model-preferences-store"
 import { getAuthedUrl } from "../../api/client"
 import { getSessionTurns, listSessions, uploadFiles, writeFile } from "../../api/sessions"
 import { listSessionSkills, searchSkills } from "../../api/skills"
 import { useInputHistory } from "../../hooks/use-input-history"
+import { useModelConfig, usePreferredModel } from "../../hooks/use-model-preferences"
 import {
   ATTACHMENT_SIZE_LIMIT_BYTES,
   splitFilesBySize,
@@ -939,9 +939,8 @@ export function ChatInput({
   const [isEditorFocused, setIsEditorFocused] = useState(false)
   const [oversizedFiles, setOversizedFiles] = useState<OversizedFileInfo[]>([])
   const [selectedModel, setSelectedModel] = useState("")
-  const defaultModel = useModelPreferencesStore((state) => state.defaultModel)
-  const initializeModels = useModelPreferencesStore((state) => state.initialize)
-  const setPreferredModel = useModelPreferencesStore((state) => state.setPreferredModel)
+  const { defaultModel } = useModelConfig()
+  const { setPreferredModel } = usePreferredModel()
   const queryClient = useQueryClient()
   const actionMenuRef = useRef<HTMLDetailsElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -965,10 +964,6 @@ export function ChatInput({
   const draftAppends = useUiBridgeStore((state) =>
     activeSessionId ? state.draftAppends[activeSessionId] : undefined,
   )
-  useEffect(() => {
-    void initializeModels()
-  }, [initializeModels])
-
   useEffect(() => {
     setSelectedModel(activeSessionModel || defaultModel)
   }, [activeSessionModel, defaultModel])
@@ -1891,7 +1886,7 @@ export function ChatInput({
                           if (activeSessionId) {
                             patchSession(activeSessionId, { model })
                           }
-                          void setPreferredModel(model)
+                          setPreferredModel(model)
                         }}
                         compact
                         placement="top"

@@ -1,0 +1,62 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { getModelsConfig, type ModelOption } from "../api/models"
+import { getUserPreference, setUserPreference } from "../api/user-preferences"
+
+const PREFERRED_MODEL_KEY = "preferred_model"
+const MODEL_CONFIG_QUERY_KEY = ["model-config"] as const
+const PREFERRED_MODEL_QUERY_KEY = ["user-preference", PREFERRED_MODEL_KEY] as const
+
+export function useModelConfig(): {
+  models: ModelOption[]
+  defaultModel: string
+  isLoading: boolean
+} {
+  const { data, isLoading } = useQuery({
+    queryKey: MODEL_CONFIG_QUERY_KEY,
+    queryFn: () => getModelsConfig(),
+    staleTime: 5 * 60 * 1000,
+    // 全局 QueryClient 默认关闭 refetchOnWindowFocus，这里显式开启，
+    // 让模型列表在 staleTime 过期后能随窗口聚焦自动刷新
+    refetchOnWindowFocus: true,
+  })
+
+  return {
+    models: data?.models ?? [],
+    defaultModel: data?.default ?? "",
+    isLoading,
+  }
+}
+
+export function usePreferredModel(): {
+  preferredModel: string | null
+  setPreferredModel: (modelId: string) => void
+} {
+  const queryClient = useQueryClient()
+
+  const { data } = useQuery({
+    queryKey: PREFERRED_MODEL_QUERY_KEY,
+    queryFn: () => getUserPreference(PREFERRED_MODEL_KEY),
+    staleTime: Number.POSITIVE_INFINITY,
+  })
+
+  const mutation = useMutation({
+    mutationFn: (modelId: string) => setUserPreference(PREFERRED_MODEL_KEY, modelId),
+    onMutate: async (modelId) => {
+      await queryClient.cancelQueries({ queryKey: PREFERRED_MODEL_QUERY_KEY })
+      const previous = queryClient.getQueryData<string | null>(PREFERRED_MODEL_QUERY_KEY)
+      queryClient.setQueryData(PREFERRED_MODEL_QUERY_KEY, modelId)
+      return { previous }
+    },
+    onError: (_error, _modelId, context) => {
+      queryClient.setQueryData(PREFERRED_MODEL_QUERY_KEY, context?.previous ?? null)
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: PREFERRED_MODEL_QUERY_KEY })
+    },
+  })
+
+  return {
+    preferredModel: data ?? null,
+    setPreferredModel: (modelId: string) => mutation.mutate(modelId),
+  }
+}

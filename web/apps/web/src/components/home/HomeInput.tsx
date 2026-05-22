@@ -18,7 +18,8 @@ import {
   type SkillCompletionMenuRef,
   type SkillSuggestionItem,
   useInputHistory,
-  useModelPreferencesStore,
+  useModelConfig,
+  usePreferredModel,
   type QuickScenario,
 } from "@blade-hq/agent-kit"
 import Placeholder from "@tiptap/extension-placeholder"
@@ -206,12 +207,8 @@ export function HomeInput({
   const [oversizedFiles, setOversizedFiles] = useState<OversizedFileInfo[]>([])
   const [isPlanningMode, setIsPlanningMode] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
-  const preferredModel = useModelPreferencesStore((state) => state.preferredModel)
-  const availableModels = useModelPreferencesStore((state) => state.availableModels)
-  const defaultModel = useModelPreferencesStore((state) => state.defaultModel)
-  const isModelLoading = useModelPreferencesStore((state) => state.loading)
-  const initializeModels = useModelPreferencesStore((state) => state.initialize)
-  const setPreferredModel = useModelPreferencesStore((state) => state.setPreferredModel)
+  const { models: availableModels, defaultModel, isLoading: isModelLoading } = useModelConfig()
+  const { preferredModel, setPreferredModel } = usePreferredModel()
   const fileInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
   const actionMenuRef = useRef<HTMLDetailsElement>(null)
@@ -226,10 +223,6 @@ export function HomeInput({
     }
     return defaultModel
   }, [availableModels, defaultModel, preferredModel])
-
-  useEffect(() => {
-    void initializeModels()
-  }, [initializeModels])
 
   const syncValue = (nextValue: string) => {
     setEditorText(nextValue)
@@ -672,7 +665,7 @@ export function HomeInput({
                   <ModelSelector
                     value={selectedModel}
                     onValueChange={(model) => {
-                      void setPreferredModel(model)
+                      setPreferredModel(model)
                     }}
                     disabled={isSubmitting}
                     compact
