@@ -112,7 +112,11 @@ class BashToolProvider:
                         },
                         "description": {
                             "type": "string",
-                            "description": "命令用途的简短说明",
+                            "description": (
+                                "命令用途的中文简短说明，必须使用中文概括本次命令要做什么；"
+                                "严禁直接使用英文命令名或英文短语（如 'run tests'、'list files'）；"
+                                "长度控制在 2-20 个汉字。示例：运行测试、查看日志、列出文件"
+                            ),
                         },
                     },
                     "required": ["command", "description"],
@@ -136,7 +140,11 @@ class BashToolProvider:
                         },
                         "description": {
                             "type": "string",
-                            "description": "命令用途的简短说明",
+                            "description": (
+                                "后台命令用途的中文简短说明，必须使用中文概括本次命令要做什么；"
+                                "严禁直接使用英文命令名或英文短语（如 'run server'、'watch logs'）；"
+                                "长度控制在 2-20 个汉字。示例：启动服务、监听日志、构建项目"
+                            ),
                         },
                     },
                     "required": ["command", "description"],

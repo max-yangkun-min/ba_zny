@@ -33,24 +33,37 @@ async def test_bash_tool_provider_runs_foreground_and_background(tmp_path: Path)
             "command": "printf hello",
             "timeout": 5000,
             "env": {"A": 1},
-            "description": "print hello",
+            "description": "打印问候",
         },
         context=_context(tmp_path, handler),
     )
     bg_result = await provider.call_tool(
         "BgBash",
-        {"command": "sleep 1", "task_id": "task-1", "description": "run task"},
+        {"command": "sleep 1", "task_id": "task-1", "description": "运行任务"},
         context=_context(tmp_path, handler),
     )
 
     assert json.loads(result.output)["output"] == "hello"
     assert json.loads(bg_result.output)["task_id"] == "task-1"
     assert runner.bg_calls == [
-        ("sleep 1", str(tmp_path), "task-1", "run task")
+        ("sleep 1", str(tmp_path), "task-1", "运行任务")
     ]
     await asyncio.sleep(0)
     assert [event.type for event in handler.events] == ["bg:started", "bg:tasks_completed"]
-    assert handler.events[-1].payload["description"] == "run task"
+    assert handler.events[-1].payload["description"] == "运行任务"
+
+
+def test_bash_tool_description_schema_requires_chinese() -> None:
+    provider = BashToolProvider(FakeCommandRunner())
+    specs = {tool.name: tool for tool in provider.list_tools()}
+
+    bash_description = specs["Bash"].parameters["properties"]["description"]["description"]
+    bg_description = specs["BgBash"].parameters["properties"]["description"]["description"]
+
+    assert "必须使用中文" in bash_description
+    assert "run tests" in bash_description
+    assert "必须使用中文" in bg_description
+    assert "run server" in bg_description
 
 
 @pytest.mark.asyncio
@@ -79,7 +92,7 @@ async def test_bash_tool_provider_notifies_background_completion_callback(tmp_pa
 
     await provider.call_tool(
         "BgBash",
-        {"command": "sleep 1", "task_id": "task-1", "description": "run task"},
+        {"command": "sleep 1", "task_id": "task-1", "description": "运行任务"},
         context=ToolCallContext(
             session_id="s1",
             loop_name="root",
@@ -99,7 +112,7 @@ async def test_bash_tool_provider_notifies_background_completion_callback(tmp_pa
                 "id": "task-1",
                 "task_id": "task-1",
                 "command": "sleep 1",
-                "description": "run task",
+                "description": "运行任务",
                 "status": "done",
                 "exit_code": 0,
                 "elapsed_seconds": 0.1,

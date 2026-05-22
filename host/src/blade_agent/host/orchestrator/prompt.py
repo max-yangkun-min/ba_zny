@@ -170,6 +170,10 @@ class PromptBuilder:
             "<tool-guidance>",
             "- 只在真正需要信息或执行动作时调用工具",
             "- 如果一个工具足够，就不要连续试探多个等价工具",
+            (
+                "- 所有工具参数中名为 `description` 的字段都必须用中文填写，"
+                "用业务语言概括本次工具调用的用途；严禁填写英文短语、英文命令名或拼音。"
+            ),
         ]
         for tool in tools:
             if isinstance(tool, ToolSpec):

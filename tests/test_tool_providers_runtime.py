@@ -549,6 +549,18 @@ async def test_fork_tool_provider_passes_subset_registry() -> None:
     assert captured[0].max_turns == 12
 
 
+def test_fork_tool_description_schema_requires_chinese() -> None:
+    async def spawn(request: ForkRequest) -> ToolResult:
+        return ToolResult(output="child done")
+
+    provider = ForkToolProvider(spawn)
+    spec = provider.list_tools()[0]
+
+    description_schema = spec.parameters["properties"]["description"]["description"]
+    assert "必须使用中文" in description_schema
+    assert "严禁直接使用英文短语" in description_schema
+
+
 @pytest.mark.asyncio
 async def test_fork_tool_provider_looks_up_plan_tracker_by_session() -> None:
     captured: list[ForkRequest] = []

@@ -61,7 +61,11 @@ class ForkToolProvider:
                     "properties": {
                         "description": {
                             "type": "string",
-                            "description": "5 词以内的简短摘要",
+                            "description": (
+                                "子任务的中文简短摘要，必须使用中文概括子智能体要做什么；"
+                                "严禁直接使用英文短语；长度控制在 2-20 个汉字。"
+                                "示例：分析日志、整理需求、核对数据"
+                            ),
                         },
                         "prompt": {
                             "type": "string",
