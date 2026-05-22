@@ -1,5 +1,5 @@
 import { AlertCircle, BookOpen, Check, ChevronRight } from "lucide-react"
-import { useCallback, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { getSocket } from "../../api/socket"
 import { getFileParts, getImageParts } from "../../lib/chat"
 import { isUiMeta } from "../../lib/ui-meta"
@@ -233,6 +233,14 @@ export function AssistantTurnBlock({
   const [displayMode, setDisplayMode] = useState<"compact" | "detail">(
     forceExpanded ? "detail" : "compact",
   )
+  const wasStreamingRef = useRef(isStreaming)
+  useEffect(() => {
+    if (wasStreamingRef.current && !isStreaming && !forceExpanded) {
+      setDisplayMode("compact")
+    }
+    wasStreamingRef.current = isStreaming
+  }, [forceExpanded, isStreaming])
+
   const sessionMessages = useChatStore((state) => state.messages[sessionId] ?? [])
   const agentLoops = useChatStore((state) => state.agentLoops[sessionId] ?? {})
   const turnMessages = useMemo(
@@ -242,8 +250,9 @@ export function AssistantTurnBlock({
   const resourceBlocks = useMemo(() => getInlineResourceBlocks(turnMessages), [turnMessages])
   const finalMessage = useMemo(() => getLastTextMessage(turnMessages), [turnMessages])
   const hasInterruptedState = messages.some((message) => message.status === "interrupted")
-  const effectiveMode =
-    displayMode === "compact" && !isStreaming && hasActionableToolCall
+  const effectiveMode = isStreaming
+    ? "detail"
+    : displayMode === "compact" && hasActionableToolCall
       ? "detail"
       : displayMode
 
@@ -259,19 +268,21 @@ export function AssistantTurnBlock({
           已中断
         </div>
       )}
-      <div className="flex justify-end">
-        <button
-          type="button"
-          onClick={() => setDisplayMode(displayMode === "detail" ? "compact" : "detail")}
-          className="inline-flex shrink-0 items-center gap-1 text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
-        >
-          <span>{effectiveMode === "detail" ? "精简" : "详细"}</span>
-          <ChevronRight
-            size={18}
-            className={cn("transition-transform", effectiveMode === "detail" && "rotate-180")}
-          />
-        </button>
-      </div>
+      {!isStreaming && (
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={() => setDisplayMode(displayMode === "detail" ? "compact" : "detail")}
+            className="inline-flex shrink-0 items-center gap-1 text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
+          >
+            <span>{effectiveMode === "detail" ? "精简" : "详细"}</span>
+            <ChevronRight
+              size={18}
+              className={cn("transition-transform", effectiveMode === "detail" && "rotate-180")}
+            />
+          </button>
+        </div>
+      )}
       {effectiveMode === "detail" ? (
         <div className="flex flex-col gap-3">
           <AssistantMessages
