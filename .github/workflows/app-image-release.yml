@@ -4,6 +4,17 @@ on:
   release:
     types:
       - published
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Image tag to build, for example v0.4.3
+        required: true
+        default: v0.4.3
+      publish_packages:
+        description: Also publish NPM/PyPI packages
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -11,7 +22,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: app-image-release-${{ github.ref }}
+  group: app-image-release-${{ github.event.release.tag_name || inputs.release_tag || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -24,7 +35,7 @@ jobs:
     runs-on: ubuntu-latest
     # 仅 v*.*.* 形式的 release(blade-agent 主镜像)走这个 workflow,
     # 避免 sandbox-v*.*.* 等其它 release 误触把 sandbox tag 当主镜像 tag 推上去
-    if: startsWith(github.event.release.tag_name, 'v')
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'v')
     outputs:
       aliyun_image: ${{ steps.meta.outputs.aliyun_image }}
       release_tag: ${{ steps.meta.outputs.release_tag }}
@@ -32,9 +43,12 @@ jobs:
       - name: Prepare image metadata
         id: meta
         shell: bash
+        env:
+          EVENT_RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           aliyun_image="${ALIYUN_REGISTRY}/${ALIYUN_NAMESPACE}/${IMAGE_NAME}"
-          release_tag="${GITHUB_EVENT_RELEASE_TAG_NAME:-${GITHUB_REF_NAME}}"
+          release_tag="${EVENT_RELEASE_TAG:-${INPUT_RELEASE_TAG:-${GITHUB_REF_NAME}}}"
 
           if ! [[ "${release_tag}" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
             echo "::error::Release tag must use v<major>.<minor>.<patch>, got '${release_tag}'."
@@ -128,6 +142,7 @@ jobs:
     needs:
       - prepare
       - build-and-push
+    if: github.event_name == 'release' || inputs.publish_packages
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -249,7 +264,7 @@ jobs:
           RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          raw_changelog="$(bash cicd/release_changelog.sh "${GITHUB_REF_NAME}")"
+          raw_changelog="$(bash cicd/release_changelog.sh "${RELEASE_TAG}")"
           trigger_time="$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S')"
           commit_sha="${GITHUB_SHA:0:7}"
 
@@ -258,6 +273,11 @@ jobs:
             status_text="发布成功"
             color="green"
             summary="release 镜像已完成构建并推送到阿里云，NPM 和 Python 包已发布。"
+          elif [ "${BUILD_STATUS}" = "success" ] && [ "${PACKAGE_STATUS}" = "skipped" ]; then
+            event_key="release_image_succeeded"
+            status_text="镜像发布成功"
+            color="green"
+            summary="release 镜像已完成构建并推送到阿里云，包发布已跳过。"
           elif [ "${BUILD_STATUS}" = "cancelled" ] || [ "${PACKAGE_STATUS}" = "cancelled" ]; then
             event_key="workflow_cancelled"
             status_text="发布取消"
@@ -271,7 +291,7 @@ jobs:
           fi
 
           details="$(cat <<EOF
-          版本：${GITHUB_REF_NAME}
+          版本：${RELEASE_TAG}
           提交：${commit_sha}
           触发人：${GITHUB_ACTOR}
           触发时间：${trigger_time}
