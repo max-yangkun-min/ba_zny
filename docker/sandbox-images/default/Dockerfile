@@ -27,7 +27,9 @@ ARG UV_INDEX_URL
 ARG PYTHON_INDEX_TRUSTED_HOST
 
 # pip 稳定性：增加超时与重试,缓解网络抖动导致的下载失败 / hash mismatch
-ENV PIP_DEFAULT_TIMEOUT=120 \
+# 超时调大到 600s：内网 Nexus 代理回源大 wheel(如 nvidia-nccl-cu12 约 400MB)较慢,
+# 120s 读超时不够,会在大包上反复 ReadTimeout 直至构建失败
+ENV PIP_DEFAULT_TIMEOUT=600 \
     PIP_RETRIES=5 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_INDEX_URL=${UV_INDEX_URL} \
