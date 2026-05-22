@@ -26,7 +26,7 @@ RUN sed -i "s|deb.debian.org|${APT_MIRROR}|g; s|security.debian.org|${APT_MIRROR
         g++ libgeos-dev libproj-dev && \
     rm -rf /var/lib/apt/lists/*
 
-RUN pip install --no-cache-dir uv==0.11.11
+RUN pip install --no-cache-dir --timeout 600 --retries 5 uv==0.11.11
 
 COPY pyproject.toml uv.lock ./
 COPY core/pyproject.toml core/pyproject.toml
@@ -97,7 +97,7 @@ RUN sed -i "s|deb.debian.org|${APT_MIRROR}|g; s|security.debian.org|${APT_MIRROR
         g++ libgeos-dev libproj-dev && \
     rm -rf /var/lib/apt/lists/*
 
-RUN pip install --no-cache-dir uv==0.11.11
+RUN pip install --no-cache-dir --timeout 600 --retries 5 uv==0.11.11
 
 COPY cicd/third-party/pyproject.toml ./
 
