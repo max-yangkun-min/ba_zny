@@ -3,12 +3,15 @@ ARG DOCKER_CLI_IMAGE=docker:27-cli
 
 FROM ${PYTHON_IMAGE} AS python-build
 
+# 多架构构建时 amd64/arm64 并行执行，缓存挂载 id 按架构区分，避免抢同一把锁
+ARG TARGETARCH
 ARG APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
 ARG UV_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 ARG PYTHON_INDEX_TRUSTED_HOST=
 ENV PYTHONUNBUFFERED=1 \
     UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
+    UV_LOCK_TIMEOUT=1200 \
     UV_INDEX_URL=${UV_INDEX_URL} \
     UV_INSECURE_HOST=${PYTHON_INDEX_TRUSTED_HOST} \
     PIP_INDEX_URL=${UV_INDEX_URL} \
@@ -31,7 +34,7 @@ COPY host/pyproject.toml host/pyproject.toml
 COPY server/pyproject.toml server/pyproject.toml
 COPY tui/pyproject.toml tui/pyproject.toml
 
-RUN --mount=type=cache,id=blade-agent-uv-cache,target=/root/.cache/uv \
+RUN --mount=type=cache,id=blade-agent-uv-cache-${TARGETARCH},target=/root/.cache/uv,sharing=locked \
     uv sync --frozen --no-dev --no-install-workspace
 
 COPY coding_templates ./coding_templates
@@ -40,12 +43,12 @@ COPY host ./host
 COPY server ./server
 COPY tui ./tui
 
-RUN --mount=type=cache,id=blade-agent-uv-cache,target=/root/.cache/uv \
+RUN --mount=type=cache,id=blade-agent-uv-cache-${TARGETARCH},target=/root/.cache/uv,sharing=locked \
     uv sync --frozen --no-dev
 
 # 预热 tokenizer 资源：构建期下载并固化到镜像，避免运行时首次请求再联网下载。
 # 当前固定覆盖 4 个模型目录：qwen3.5 / glm4.5 / glm5 / minimax-m2
-RUN --mount=type=cache,id=blade-agent-uv-cache,target=/root/.cache/uv \
+RUN --mount=type=cache,id=blade-agent-uv-cache-${TARGETARCH},target=/root/.cache/uv,sharing=locked \
     .venv/bin/python - <<'PY'
 from blade_agent.host.tokenize.client import TokenizerClient, TokenizerClientConfig
 
@@ -74,11 +77,13 @@ RUN if [ "$ENCRYPT" = "true" ]; then \
 
 FROM ${PYTHON_IMAGE} AS third-party-build
 
+ARG TARGETARCH
 ARG APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
 ARG UV_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 ARG PYTHON_INDEX_TRUSTED_HOST=
 ENV PYTHONUNBUFFERED=1 \
     UV_COMPILE_BYTECODE=1 \
+    UV_LOCK_TIMEOUT=1200 \
     UV_INDEX_URL=${UV_INDEX_URL} \
     UV_INSECURE_HOST=${PYTHON_INDEX_TRUSTED_HOST} \
     PIP_INDEX_URL=${UV_INDEX_URL} \
@@ -97,7 +102,7 @@ RUN pip install --no-cache-dir uv==0.11.11
 COPY cicd/third-party/pyproject.toml ./
 
 # 逐包安装：单个包失败（如无 ARM wheel 且编译失败）只跳过，不阻塞整体
-RUN --mount=type=cache,id=blade-agent-uv-cache,target=/root/.cache/uv \
+RUN --mount=type=cache,id=blade-agent-uv-cache-${TARGETARCH},target=/root/.cache/uv,sharing=locked \
     uv venv /third-party/.venv && \
     python -c "\
 import tomllib, pathlib; \
