@@ -528,32 +528,18 @@ export function getDownloadDirUrl(sessionId: string, dirPath: string): string {
 }
 
 export async function exportSession(sessionId: string): Promise<void> {
-  const token = useAuthStore.getState().token
-  const headers: Record<string, string> = {}
-  if (token) {
-    headers.Authorization = `Bearer ${token}`
-  }
-  const res = await fetch(`${getBaseUrl()}/api/sessions/${sessionId}/export`, {
-    credentials: "include",
-    headers,
-  })
-  if (!res.ok) {
-    const body = await res.text()
-    let detail: string | undefined
-    try {
-      detail = JSON.parse(body).detail
-    } catch { /* not JSON */ }
-    throw new Error(detail || `API ${res.status}: ${body}`)
-  }
-  const blob = await res.blob()
-  const url = URL.createObjectURL(blob)
+  // 先用一次轻量的会话查询做预检：它只读会话元数据，不触碰导出/打包路径，
+  // 但同样会在权限不足/会话不存在时抛出（401/404），让调用方 catch 弹出提示。
+  // 确认后再交给浏览器原生下载管理器流式写盘——会话工作区可能上 GB
+  // （含录屏视频），用 fetch + res.blob() 会把整包读进内存卡死页面。
+  await getSession(sessionId)
+
   const a = document.createElement("a")
-  a.href = url
+  a.href = getAuthedUrl(`/api/sessions/${sessionId}/export`)
   a.download = `${sessionId}.zip`
   document.body.appendChild(a)
   a.click()
   a.remove()
-  URL.revokeObjectURL(url)
 }
 
 export interface ImportPreviewSkill {

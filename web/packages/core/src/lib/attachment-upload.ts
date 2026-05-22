@@ -1,4 +1,4 @@
-export const ATTACHMENT_SIZE_LIMIT_BYTES = 100 * 1024 * 1024
+export const ATTACHMENT_SIZE_LIMIT_BYTES = 1000 * 1024 * 1024
 
 export type OversizedFileInfo = {
   name: string

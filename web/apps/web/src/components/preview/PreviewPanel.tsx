@@ -25,6 +25,8 @@ const DownloadPreview = lazyNamed(() => import("./DownloadPreview"), "DownloadPr
 const ImagePreview = lazyNamed(() => import("./ImagePreview"), "ImagePreview")
 const ExcelPreview = lazyNamed(() => import("./ExcelPreview"), "ExcelPreview")
 const PdfPreview = lazyNamed(() => import("./PdfPreview"), "PdfPreview")
+const VideoPreview = lazyNamed(() => import("./VideoPreview"), "VideoPreview")
+const AudioPreview = lazyNamed(() => import("./AudioPreview"), "AudioPreview")
 const PptPreview = lazyNamed(() => import("./PptPreview"), "PptPreview")
 const ResourceHtmlPreview = lazyNamed(() => import("./ResourceHtmlPreview"), "ResourceHtmlPreview")
 const ResourceUriPreview = lazyNamed(() => import("./ResourceUriPreview"), "ResourceUriPreview")
@@ -122,6 +124,10 @@ function PreviewContent({
         return <ResourceUriPreview target={target} />
       case "pdf":
         return <PdfPreview url={target.content} title={target.title} />
+      case "video":
+        return <VideoPreview src={target.content} title={target.title} />
+      case "audio":
+        return <AudioPreview src={target.content} title={target.title} />
       case "ppt":
         return (
           <PptPreview

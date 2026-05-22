@@ -119,7 +119,11 @@ async function performJsonFetch<T>(path: string, init: RequestInit | undefined, 
   return res.json()
 }
 
-async function performTextFetch(path: string, init: RequestInit | undefined, isRetry: boolean): Promise<string> {
+async function performResponseFetch(
+  path: string,
+  init: RequestInit | undefined,
+  isRetry: boolean,
+): Promise<Response> {
   const token = resolveAccessToken()
   const headers: Record<string, string> = {
     ...((init?.headers as Record<string, string>) ?? {}),
@@ -135,14 +139,14 @@ async function performTextFetch(path: string, init: RequestInit | undefined, isR
   if (res.status === 401 && !isRetry && path !== REFRESH_PATH && !clientAuthOverrideActive()) {
     const ok = await tryRefresh()
     if (ok) {
-      return performTextFetch(path, init, true)
+      return performResponseFetch(path, init, true)
     }
   }
   if (!res.ok) {
     const body = await res.text()
     throw new Error(`API ${res.status}: ${body}`)
   }
-  return res.text()
+  return res
 }
 
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
@@ -150,5 +154,15 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
 }
 
 export async function apiFetchText(path: string, init?: RequestInit): Promise<string> {
-  return performTextFetch(path, init, false)
+  const res = await performResponseFetch(path, init, false)
+  return res.text()
+}
+
+/**
+ * 返回原始 Response，调用方可在读取 body 前先检查 Content-Type。
+ * 用于预览这类场景：必须先判断是文本还是二进制，避免把视频等大二进制
+ * 文件整体读进内存而卡死页面。
+ */
+export async function apiFetchResponse(path: string, init?: RequestInit): Promise<Response> {
+  return performResponseFetch(path, init, false)
 }

@@ -57,7 +57,7 @@ router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 
 _resolve_import_target = _session_import_target
 
-MAX_UPLOAD_FILE_SIZE = 100 * 1024 * 1024
+MAX_UPLOAD_FILE_SIZE = 1000 * 1024 * 1024
 EXCEL_EXTENSIONS = {".xlsx", ".xls", ".xlsm", ".xlsb"}
 PPTX_EXTENSIONS = {".pptx", ".ppt", ".pptm"}
 EXCEL_MIME_TYPES = {
@@ -72,6 +72,26 @@ PRESENTATION_MIME_TYPES = {
     "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     "application/vnd.ms-powerpoint.presentation.macroEnabled.12",
     "application/vnd.ms-powerpoint.presentation.macroenabled.12",
+}
+# 视频/音频按扩展名兜底：mimetypes 在不同系统对 .mkv/.flac 等格式识别不全，
+# 这里显式映射，确保它们走 FileResponse（支持 HTTP Range 流式播放）而非被读进内存。
+MEDIA_MIME_BY_EXTENSION = {
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".ogv": "video/ogg",
+    ".mov": "video/quicktime",
+    ".m4v": "video/x-m4v",
+    ".mkv": "video/x-matroska",
+    ".avi": "video/x-msvideo",
+    ".wmv": "video/x-ms-wmv",
+    ".flv": "video/x-flv",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".oga": "audio/ogg",
+    ".flac": "audio/flac",
+    ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
 }
 MAX_DOWNLOAD_DIR_FILES = 10_000
 MAX_DOWNLOAD_DIR_SIZE = 512 * 1024 * 1024
@@ -1421,13 +1441,19 @@ def read_file(
     resolved = _resolve_sandbox_path(sandbox, file_path)
     if not resolved.exists() or resolved.is_dir():
         raise HTTPException(404, "File not found")
-    # Serve binary files (images, PDF, Excel, PPT) as FileResponse
+    # Serve binary files (images, PDF, Excel, PPT, video, audio) as FileResponse.
+    # FileResponse 支持 HTTP Range，视频/音频可被浏览器流式拉取；否则会落到下面的
+    # read_text 分支，把整个文件读进内存（30MB 视频会卡死前端预览）。
     mime, _ = mimetypes.guess_type(str(resolved))
     ext = resolved.suffix.lower()
+    if not mime and ext in MEDIA_MIME_BY_EXTENSION:
+        mime = MEDIA_MIME_BY_EXTENSION[ext]
     if (
         mime
         and (
             mime.startswith("image/")
+            or mime.startswith("video/")
+            or mime.startswith("audio/")
             or mime == "application/pdf"
             or mime in EXCEL_MIME_TYPES
             or mime in PRESENTATION_MIME_TYPES

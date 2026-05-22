@@ -1,4 +1,4 @@
-import { apiFetchText, getAuthedUrl } from "../api/client"
+import { apiFetchResponse, getAuthedUrl } from "../api/client"
 import type { PreviewTarget } from "../stores/ui-store"
 
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "bmp"])
@@ -23,6 +23,20 @@ function getSessionFilePath(sessionId: string, filePath: string): string {
 
 function getSessionFileDownloadUrl(sessionId: string, filePath: string): string {
   return getAuthedUrl(getSessionFilePath(sessionId, filePath))
+}
+
+/**
+ * 后端把可解码为 UTF-8 的文件返回为 text/plain，二进制文件返回各自的 MIME。
+ * 只有文本类内容才能安全地整体读进内存渲染——其余一律不能读 body。
+ */
+function isTextualContentType(contentType: string): boolean {
+  return (
+    contentType.startsWith("text/") ||
+    contentType.includes("json") ||
+    contentType.includes("xml") ||
+    contentType.includes("yaml") ||
+    contentType.includes("javascript")
+  )
 }
 
 export function buildSessionBinaryPreviewTarget(
@@ -75,15 +89,38 @@ export async function resolveSessionFilePreviewTarget(
     return binaryTarget
   }
 
-  const content = await apiFetchText(`/api/sessions/${sessionId}/files/${encodeURIComponent(filePath)}`)
+  const downloadUrl = getSessionFileDownloadUrl(sessionId, filePath)
+
+  // 其余文件按后端返回的 Content-Type 分派，而不是猜扩展名：
+  // 视频/音频/压缩包等二进制文件绝不能读 body（整体读进内存会卡死页面），
+  // 改为把下载 URL 交给原生 <video>/<audio> 流式播放，或回退为下载。
+  const res = await apiFetchResponse(getSessionFilePath(sessionId, filePath))
+  const contentType = (res.headers.get("content-type") ?? "").toLowerCase()
+
+  if (contentType.startsWith("video/")) {
+    void res.body?.cancel()
+    return { type: "video", content: downloadUrl, title: resolvedFileName, key: filePath }
+  }
+
+  if (contentType.startsWith("audio/")) {
+    void res.body?.cancel()
+    return { type: "audio", content: downloadUrl, title: resolvedFileName, key: filePath }
+  }
+
+  if (!isTextualContentType(contentType)) {
+    void res.body?.cancel()
+    return { type: "download", content: downloadUrl, title: resolvedFileName, key: filePath }
+  }
+
+  const content = await res.text()
   const ext = getExt(resolvedFileName)
   const type: PreviewTarget["type"] = MARKDOWN_EXTS.has(ext)
     ? "markdown"
     : CSV_EXTS.has(ext)
       ? "csv"
-    : HTML_EXTS.has(ext)
-      ? "html"
-      : "file"
+      : HTML_EXTS.has(ext)
+        ? "html"
+        : "file"
 
   return {
     type,
