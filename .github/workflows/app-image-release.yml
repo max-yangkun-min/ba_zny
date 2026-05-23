@@ -62,21 +62,40 @@ jobs:
 
   build-and-push:
     needs: prepare
-    runs-on: gpu23
+    name: build-and-push (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runner: gpu23
+            apt_mirror: mirrors.tuna.tsinghua.edu.cn
+            uv_index_url: http://192.168.130.23:8081/repository/pypi-files-proxy/simple
+            python_files_base_url: http://192.168.130.23:8081/repository/pypi-files-proxy
+            python_index_trusted_host: 192.168.130.23
+          - arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            apt_mirror: deb.debian.org
+            uv_index_url: https://pypi.org/simple
+            python_files_base_url: https://files.pythonhosted.org
+            python_index_trusted_host: ""
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
       actions: write
     steps:
       - uses: actions/checkout@v4
 
-      - uses: docker/setup-qemu-action@v3
-
       # gpu23 上 dockerd 的 registry-mirrors 只对 docker pull 生效，
       # buildx 用独立的 buildkit 容器（docker-container driver），需要给
       # buildkitd 自己注入 mirror，否则会直连 docker.io 超时。
       # 走 gpu23 本机 Nexus docker-hub-proxy（HTTP，需要 insecure）。
       # 固定 builder 名并保留 buildkit 容器，直接复用 gpu23 上的 BuildKit state/cache。
-      - uses: docker/setup-buildx-action@v3
+      - name: Set up Buildx on gpu23
+        if: matrix.arch == 'amd64'
+        uses: docker/setup-buildx-action@v3
         with:
           name: blade-agent-release
           keep-state: true
@@ -90,6 +109,10 @@ jobs:
             [registry."192.168.130.23:5001"]
               http = true
               insecure = true
+
+      - name: Set up Buildx on GitHub hosted arm64
+        if: matrix.arch == 'arm64'
+        uses: docker/setup-buildx-action@v3
 
       - name: Login to Aliyun registry
         shell: bash
@@ -126,22 +149,52 @@ jobs:
         with:
           context: .
           file: cicd/Dockerfile.release
-          platforms: linux/amd64,linux/arm64
+          platforms: ${{ matrix.platform }}
           push: true
-          tags: ${{ needs.prepare.outputs.aliyun_image }}:${{ needs.prepare.outputs.release_tag }}
+          tags: ${{ needs.prepare.outputs.aliyun_image }}:${{ needs.prepare.outputs.release_tag }}-${{ matrix.arch }}
           build-args: |
             ENCRYPT=true
-            APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
-            UV_INDEX_URL=http://192.168.130.23:8081/repository/pypi-files-proxy/simple
-            PYTHON_FILES_BASE_URL=http://192.168.130.23:8081/repository/pypi-files-proxy
-            PYTHON_INDEX_TRUSTED_HOST=192.168.130.23
+            APT_MIRROR=${{ matrix.apt_mirror }}
+            UV_INDEX_URL=${{ matrix.uv_index_url }}
+            PYTHON_FILES_BASE_URL=${{ matrix.python_files_base_url }}
+            PYTHON_INDEX_TRUSTED_HOST=${{ matrix.python_index_trusted_host }}
             PYTHON_IMAGE=python:3.12-slim
             DOCKER_CLI_IMAGE=docker:27-cli
+
+  publish-manifest:
+    needs:
+      - prepare
+      - build-and-push
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Login to Aliyun registry
+        shell: bash
+        env:
+          ALIYUN_REGISTRY_USERNAME: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
+          ALIYUN_REGISTRY_PASSWORD: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
+        run: |
+          printf '%s' "${ALIYUN_REGISTRY_PASSWORD}" | docker login "${ALIYUN_REGISTRY}" \
+            --username "${ALIYUN_REGISTRY_USERNAME}" \
+            --password-stdin
+
+      - name: Publish multi-arch manifest
+        env:
+          IMAGE: ${{ needs.prepare.outputs.aliyun_image }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+        run: |
+          docker buildx imagetools create \
+            -t "${IMAGE}:${RELEASE_TAG}" \
+            "${IMAGE}:${RELEASE_TAG}-amd64" \
+            "${IMAGE}:${RELEASE_TAG}-arm64"
 
   publish-packages:
     needs:
       - prepare
-      - build-and-push
+      - publish-manifest
     if: github.event_name == 'release' || inputs.publish_packages
     runs-on: ubuntu-latest
     permissions:
@@ -240,6 +293,7 @@ jobs:
     needs:
       - prepare
       - build-and-push
+      - publish-manifest
       - publish-packages
     if: always()
     runs-on: ubuntu-latest
@@ -259,6 +313,7 @@ jobs:
         shell: bash
         env:
           BUILD_STATUS: ${{ needs.build-and-push.result }}
+          MANIFEST_STATUS: ${{ needs.publish-manifest.result }}
           PACKAGE_STATUS: ${{ needs.publish-packages.result }}
           ALIYUN_IMAGE: ${{ needs.prepare.outputs.aliyun_image }}
           RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
@@ -268,17 +323,17 @@ jobs:
           trigger_time="$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S')"
           commit_sha="${GITHUB_SHA:0:7}"
 
-          if [ "${BUILD_STATUS}" = "success" ] && [ "${PACKAGE_STATUS}" = "success" ]; then
+          if [ "${BUILD_STATUS}" = "success" ] && [ "${MANIFEST_STATUS}" = "success" ] && [ "${PACKAGE_STATUS}" = "success" ]; then
             event_key="release_succeeded"
             status_text="发布成功"
             color="green"
             summary="release 镜像已完成构建并推送到阿里云，NPM 和 Python 包已发布。"
-          elif [ "${BUILD_STATUS}" = "success" ] && [ "${PACKAGE_STATUS}" = "skipped" ]; then
+          elif [ "${BUILD_STATUS}" = "success" ] && [ "${MANIFEST_STATUS}" = "success" ] && [ "${PACKAGE_STATUS}" = "skipped" ]; then
             event_key="release_image_succeeded"
             status_text="镜像发布成功"
             color="green"
             summary="release 镜像已完成构建并推送到阿里云，包发布已跳过。"
-          elif [ "${BUILD_STATUS}" = "cancelled" ] || [ "${PACKAGE_STATUS}" = "cancelled" ]; then
+          elif [ "${BUILD_STATUS}" = "cancelled" ] || [ "${MANIFEST_STATUS}" = "cancelled" ] || [ "${PACKAGE_STATUS}" = "cancelled" ]; then
             event_key="workflow_cancelled"
             status_text="发布取消"
             color="yellow"
