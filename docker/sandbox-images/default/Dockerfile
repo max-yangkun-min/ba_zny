@@ -17,19 +17,22 @@
 # workflow 覆盖为宿主 LAN 内的 Nexus 代理。与 cicd/Dockerfile.release 保持一致。
 ARG PYTHON_IMAGE=python:3.12-slim
 ARG APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
+ARG APT_HTTP_PROXY=
 ARG UV_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 ARG PYTHON_INDEX_TRUSTED_HOST=
 
 FROM ${PYTHON_IMAGE}
 
 ARG APT_MIRROR
+ARG APT_HTTP_PROXY
 ARG UV_INDEX_URL
 ARG PYTHON_INDEX_TRUSTED_HOST
 
 # pip 稳定性：增加超时与重试,缓解网络抖动导致的下载失败 / hash mismatch
 # 超时调大到 600s：内网 Nexus 代理回源大 wheel(如 nvidia-nccl-cu12 约 400MB)较慢,
 # 120s 读超时不够,会在大包上反复 ReadTimeout 直至构建失败
-ENV PIP_DEFAULT_TIMEOUT=600 \
+ENV DEBIAN_FRONTEND=noninteractive \
+    PIP_DEFAULT_TIMEOUT=600 \
     PIP_RETRIES=5 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_INDEX_URL=${UV_INDEX_URL} \
@@ -38,41 +41,116 @@ ENV PIP_DEFAULT_TIMEOUT=600 \
 # ---- 系统软件包 ----------------------------------------------------------
 # 一次装齐,接受 ttf-mscorefonts EULA。`grep -v` 过滤掉注释/空行。
 COPY apt-packages.txt /tmp/apt-packages.txt
-RUN sed -i "s|deb.debian.org|${APT_MIRROR}|g; s|security.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources && \
+RUN --mount=type=cache,id=blade-sandbox-corefonts,target=/var/cache/msttcorefonts,sharing=locked \
+    set -e; \
+    step_start="$(date +%s)"; \
+    echo "sandbox build step start: apt packages $(date -Is)"; \
+    sed -i "s|deb.debian.org|${APT_MIRROR}|g; s|security.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources && \
+    if [ -n "${APT_HTTP_PROXY}" ]; then \
+        printf 'Acquire::http::Proxy "%s";\n' "${APT_HTTP_PROXY}" > /etc/apt/apt.conf.d/01proxy; \
+    fi && \
     sed -i 's/^Components: main$/Components: main contrib/' /etc/apt/sources.list.d/debian.sources && \
     apt-get update && \
     echo "ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula select true" \
         | debconf-set-selections && \
+    echo "ttf-mscorefonts-installer msttcorefonts/savedir string /var/cache/msttcorefonts" \
+        | debconf-set-selections && \
+    corefonts_ready=true; \
+    for font in \
+        "0524fe42951adc3a7eb870e32f0920313c71f170c859b5f770d82b4ee111e970 andale32.exe" \
+        "85297a4d146e9c87ac6f74822734bdee5f4b2a722d7eaa584b7f2cbf76f478f6 arial32.exe" \
+        "a425f0ffb6a1a5ede5b979ed6177f4f4f4fdef6ae7c302a7b7720ef332fec0a8 arialb32.exe" \
+        "9c6df3feefde26d4e41d4a4fe5db2a89f9123a772594d7f59afd062625cd204e comic32.exe" \
+        "bb511d861655dde879ae552eb86b134d6fae67cb58502e6ff73ec5d9151f3384 courie32.exe" \
+        "2c2c7dcda6606ea5cf08918fb7cd3f3359e9e84338dc690013f20cd42e930301 georgi32.exe" \
+        "6061ef3b7401d9642f5dfdb5f2b376aa14663f6275e60a51207ad4facf2fccfb impact32.exe" \
+        "db56595ec6ef5d3de5c24994f001f03b2a13e37cee27bc25c58f6f43e8f807ab times32.exe" \
+        "5a690d9bb8510be1b8b4fe49f1f2319651fe51bbe54775ddddd8ef0bd07fdac9 trebuc32.exe" \
+        "c1cb61255e363166794e47664e2f21af8e3a26cb6346eb8d2ae2fa85dd5aad96 verdan32.exe" \
+        "64595b5abc1080fba8610c5c34fab5863408e806aafe84653ca8575bed17d75a webdin32.exe"; do \
+        sha="${font%% *}"; \
+        file="${font#* }"; \
+        if ! printf '%s  %s\n' "${sha}" "/var/cache/msttcorefonts/${file}" | sha256sum -c - >/dev/null 2>&1; then \
+            corefonts_ready=false; \
+            break; \
+        fi; \
+    done; \
+    if [ "${corefonts_ready}" = "true" ]; then \
+        echo "sandbox corefonts cache: hit /var/cache/msttcorefonts"; \
+        echo "ttf-mscorefonts-installer msttcorefonts/dldir string /var/cache/msttcorefonts" \
+            | debconf-set-selections; \
+    else \
+        echo "sandbox corefonts cache: miss /var/cache/msttcorefonts"; \
+    fi && \
     grep -vE '^\s*(#|$)' /tmp/apt-packages.txt | xargs apt-get install -y --no-install-recommends && \
-    rm -rf /var/lib/apt/lists/* /tmp/apt-packages.txt
+    rm -rf /var/lib/apt/lists/* /tmp/apt-packages.txt; \
+    step_end="$(date +%s)"; \
+    echo "sandbox build step done: apt packages $(date -Is) elapsed=$((step_end - step_start))s"
 
-RUN pip install --no-cache-dir --upgrade pip
+RUN set -e; \
+    step_start="$(date +%s)"; \
+    echo "sandbox build step start: upgrade pip $(date -Is)"; \
+    pip install --no-cache-dir --upgrade pip; \
+    step_end="$(date +%s)"; \
+    echo "sandbox build step done: upgrade pip $(date -Is) elapsed=$((step_end - step_start))s"
+
+RUN cat > /usr/local/bin/pip-install-timed <<'SH' && chmod +x /usr/local/bin/pip-install-timed
+#!/bin/sh
+set -eu
+
+requirements_file="$1"
+section_name="$2"
+section_start="$(date +%s)"
+echo "sandbox build step start: ${section_name} $(date -Is)"
+
+grep -vE '^[[:space:]]*(#|$)' "${requirements_file}" | while IFS= read -r package; do
+    package_start="$(date +%s)"
+    echo "sandbox pip package start: ${section_name} package=${package} $(date -Is)"
+    pip install "${package}"
+    package_end="$(date +%s)"
+    echo "sandbox pip package done: ${section_name} package=${package} $(date -Is) elapsed=$((package_end - package_start))s"
+done
+
+rm "${requirements_file}"
+section_end="$(date +%s)"
+echo "sandbox build step done: ${section_name} $(date -Is) elapsed=$((section_end - section_start))s"
+SH
 
 # ---- Python 依赖（按域分层,缓存友好）----------------------------------
 # 1) 科学计算（变化最少,放最前）
 COPY requirements-sci.txt /tmp/requirements-sci.txt
-RUN pip install --no-cache-dir -r /tmp/requirements-sci.txt && rm /tmp/requirements-sci.txt
+RUN --mount=type=cache,id=blade-sandbox-pip,target=/root/.cache/pip,sharing=locked \
+    pip-install-timed /tmp/requirements-sci.txt requirements-sci
 
 # 2) 办公文档
 COPY requirements-office.txt /tmp/requirements-office.txt
-RUN pip install --no-cache-dir -r /tmp/requirements-office.txt && rm /tmp/requirements-office.txt
+RUN --mount=type=cache,id=blade-sandbox-pip,target=/root/.cache/pip,sharing=locked \
+    pip-install-timed /tmp/requirements-office.txt requirements-office
 
 # 3) 影音 / 图像
 COPY requirements-media.txt /tmp/requirements-media.txt
-RUN pip install --no-cache-dir -r /tmp/requirements-media.txt && rm /tmp/requirements-media.txt
+RUN --mount=type=cache,id=blade-sandbox-pip,target=/root/.cache/pip,sharing=locked \
+    pip-install-timed /tmp/requirements-media.txt requirements-media
 
 # 4) Web 服务（中等变化频率）
 COPY requirements-web.txt /tmp/requirements-web.txt
-RUN pip install --no-cache-dir -r /tmp/requirements-web.txt && rm /tmp/requirements-web.txt
+RUN --mount=type=cache,id=blade-sandbox-pip,target=/root/.cache/pip,sharing=locked \
+    pip-install-timed /tmp/requirements-web.txt requirements-web
 
 # 5) AI / NLP / 向量库（变化最频繁,放最后）
 COPY requirements-ai.txt /tmp/requirements-ai.txt
-RUN pip install --no-cache-dir -r /tmp/requirements-ai.txt && rm /tmp/requirements-ai.txt
+RUN --mount=type=cache,id=blade-sandbox-pip,target=/root/.cache/pip,sharing=locked \
+    pip-install-timed /tmp/requirements-ai.txt requirements-ai
 
 # ---- 清掉构建期依赖,缩小镜像 -------------------------------------------
-RUN apt-get purge -y build-essential && \
+RUN set -e; \
+    step_start="$(date +%s)"; \
+    echo "sandbox build step start: apt cleanup $(date -Is)"; \
+    apt-get purge -y build-essential && \
     apt-get autoremove -y && \
-    rm -rf /var/lib/apt/lists/*
+    rm -rf /var/lib/apt/lists/*; \
+    step_end="$(date +%s)"; \
+    echo "sandbox build step done: apt cleanup $(date -Is) elapsed=$((step_end - step_start))s"
 
 RUN mkdir -p /workspace /opt/blade/skills
 
