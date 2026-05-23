@@ -705,7 +705,7 @@ function MemoryRefsHint({ refs: rawRefs }: { refs: MemoryRefInfo[] }) {
       <button
         type="button"
         onClick={() => setExpanded(!expanded)}
-        className="inline-flex items-center gap-1.5 rounded-md border border-violet-500/20 bg-violet-500/5 px-2.5 py-1 text-[11px] text-violet-300 transition-colors hover:bg-violet-500/10"
+        className="inline-flex items-center gap-1.5 rounded-md border border-[hsl(var(--primary)/0.25)] bg-[hsl(var(--primary)/0.08)] px-2.5 py-1 text-[11px] text-[hsl(var(--primary))] transition-colors hover:bg-[hsl(var(--primary)/0.12)]"
       >
         <BookOpen size={12} />
         <span>{label}（{refs.length}）</span>
@@ -715,13 +715,13 @@ function MemoryRefsHint({ refs: rawRefs }: { refs: MemoryRefInfo[] }) {
         />
       </button>
       {expanded && (
-        <div className="mt-1.5 flex flex-col gap-1 rounded-md border border-violet-500/10 bg-violet-500/5 px-3 py-2">
+        <div className="mt-1.5 flex flex-col gap-1 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.45)] px-3 py-2">
           {refs.map((ref) => (
-            <div key={ref.id} className="flex items-start gap-2 text-[11px] text-violet-200/80">
-              <span className="mt-0.5 shrink-0 text-violet-400">•</span>
+            <div key={ref.id} className="flex items-start gap-2 text-[11px] text-[hsl(var(--foreground)/0.82)]">
+              <span className="mt-0.5 shrink-0 text-[hsl(var(--primary)/0.75)]">•</span>
               <span className="line-clamp-1">{ref.content_preview}</span>
               {ref.skill_name && (
-                <span className="ml-auto shrink-0 rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] text-violet-300">
+                <span className="ml-auto shrink-0 rounded bg-[hsl(var(--primary)/0.12)] px-1.5 py-0.5 text-[10px] text-[hsl(var(--primary))]">
                   {ref.skill_name}
                 </span>
               )}
@@ -729,7 +729,7 @@ function MemoryRefsHint({ refs: rawRefs }: { refs: MemoryRefInfo[] }) {
           ))}
           <a
             href={MEMORIES_ROUTE}
-            className="mt-1 self-start text-[10px] text-violet-400 transition-colors hover:text-violet-300"
+            className="mt-1 self-start text-[10px] text-[hsl(var(--primary))] transition-colors hover:opacity-80"
           >
             查看全部经验 →
           </a>
