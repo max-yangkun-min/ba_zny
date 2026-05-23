@@ -24,12 +24,15 @@ from blade_agent.host.orchestrator.whatif_rerun import WhatIfRerunService
 from blade_agent.server.asr import AsrBridge, AsrCallbacks, build_asr_bridge
 from blade_agent.server.asr.factory import AsrProviderNotConfigured, resolve_asr_provider
 from blade_agent.host import ProjectionBuilder
+from blade_agent.server.api_keys import KEY_PREFIX as API_KEY_PREFIX
 from blade_agent.server.auth_setup import extract_socket_token, get_auth
 from blade_agent.server.bridge import SocketBridge, shared_viewer_room
 from blade_agent.server.deps import (
+    get_api_key_store,
     get_background_sessions,
     get_engine,
     get_runtime_env_store,
+    get_user_db,
     get_vibe_coding_store,
 )
 from blade_agent.server.model_options import validate_allowed_model
@@ -474,14 +477,31 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         token = extract_socket_token(environ, auth, blade_auth.config.cookie.name)
         if token is None:
             return False
-        try:
-            claims = await blade_auth.verify(token)
-            auth_user = await blade_auth.provision(claims)
-        except Exception:
-            # 过期/失效 token、JWKS 拉取失败、provisioner 抛错等都是"未认证"的
-            # 等价场景，不应抛到 socket 框架外产生噪声日志
-            log.info("socketio connect rejected: auth failed", exc_info=True)
-            return False
+        # sk-blade-* API key 不是 JWT，走 api_keys 表查询；其余按 OAuth JWT 验签。
+        # registry_token 留给下游 skill registry 调用（需要 OAuth/JWT），API key
+        # 不能直接当 Bearer 转发：一会泄露密钥到外部 registry，二会破坏 registry
+        # 鉴权（它不认 sk-blade 格式）。对齐 REST 路径 authenticate_request() 的行为，
+        # API key 鉴权时下游用空字符串。
+        if token.startswith(API_KEY_PREFIX):
+            record = get_api_key_store().lookup_by_plaintext(token)
+            if record is None:
+                log.info("socketio connect rejected: api key invalid or revoked")
+                return False
+            auth_user = get_user_db().get_by_id(record.user_id)
+            if auth_user is None:
+                log.warning("api key %s references missing user %s", record.id, record.user_id)
+                return False
+            registry_token = ""
+        else:
+            try:
+                claims = await blade_auth.verify(token)
+                auth_user = await blade_auth.provision(claims)
+            except Exception:
+                # 过期/失效 token、JWKS 拉取失败、provisioner 抛错等都是"未认证"的
+                # 等价场景，不应抛到 socket 框架外产生噪声日志
+                log.info("socketio connect rejected: auth failed", exc_info=True)
+                return False
+            registry_token = token
         user_id = getattr(auth_user, "id", None) or getattr(auth_user, "user_id", None)
         username = getattr(auth_user, "username", None) or getattr(auth_user, "name", None)
         if not isinstance(user_id, str) or not isinstance(username, str):
@@ -491,7 +511,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             {
                 "user_id": user_id,
                 "username": username,
-                "registry_token": token,
+                "registry_token": registry_token,
             },
         )
         log.info("authenticated user=%s sid=%s", username, sid)
@@ -542,7 +562,11 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         session_id = payload.session_id
         access_level = await _resolve_session_access_level(sid, session_id)
         if access_level is None:
-            await sio.emit("system:error", {"message": "Access denied for session"}, to=sid)
+            await sio.emit(
+                "system:error",
+                {"message": "Access denied for session", "session_id": session_id},
+                to=sid,
+            )
             return
 
         room = session_id if access_level == "owner" else shared_viewer_room(session_id)
@@ -571,11 +595,22 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         whatif = data.get("whatif")  # optional: {from_step, quotes, deprecate_entry_ids}
         replay_decision = data.get("replay_decision")
         runtime_env = data.get("runtime_env")  # optional: 会话级临时环境变量，如 {"SEAT_IP": "..."}
+        # chat:send 校验失败的 system:error 一律带上 session_id（即使是空串/非串原值），
+        # 让 SDK 端能按 session_id 精确路由到发起者，避免多流并发时归属不明被丢弃或广播。
+        err_sid = session_id if isinstance(session_id, str) else ""
         if not session_id or message in ("", None, []):
-            await sio.emit("system:error", {"message": "Missing session_id or message"}, to=sid)
+            await sio.emit(
+                "system:error",
+                {"message": "Missing session_id or message", "session_id": err_sid},
+                to=sid,
+            )
             return
         if not isinstance(session_id, str) or not await _require_session_owner(sid, session_id):
-            await sio.emit("system:error", {"message": "Access denied for session"}, to=sid)
+            await sio.emit(
+                "system:error",
+                {"message": "Access denied for session", "session_id": err_sid},
+                to=sid,
+            )
             return
 
         # 仅校验 runtime_env，先不写入共享存储——避免一个被拒绝的 chat:send
@@ -586,7 +621,10 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             if coerced is None:
                 await sio.emit(
                     "system:error",
-                    {"message": "Invalid runtime_env: expected a flat string-to-string object"},
+                    {
+                        "message": "Invalid runtime_env: expected a flat string-to-string object",
+                        "session_id": session_id,
+                    },
                     to=sid,
                 )
                 return
@@ -599,19 +637,27 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         if session_id in bg and not bg[session_id].done():
             await sio.emit(
                 "system:error",
-                {"message": "Session already has an active chat"},
+                {"message": "Session already has an active chat", "session_id": session_id},
                 to=sid,
             )
             return
 
         session = engine.get_session(session_id)
         if not session:
-            await sio.emit("system:error", {"message": "Session not found"}, to=sid)
+            await sio.emit(
+                "system:error",
+                {"message": "Session not found", "session_id": session_id},
+                to=sid,
+            )
             return
         try:
             validate_allowed_model(model if isinstance(model, str) else None)
         except ValueError as exc:
-            await sio.emit("system:error", {"message": str(exc)}, to=sid)
+            await sio.emit(
+                "system:error",
+                {"message": str(exc), "session_id": session_id},
+                to=sid,
+            )
             return
 
         model_override = model.strip() if isinstance(model, str) and model.strip() else None

@@ -1,0 +1,38 @@
+"""Typed request payloads for Blade Agent server APIs."""
+
+from __future__ import annotations
+
+from typing import Any, Literal, NotRequired, TypedDict
+
+
+class WhatIfPayload(TypedDict, total=False):
+    from_step: int
+    quotes: list[dict[str, Any]]
+    deprecate_entry_ids: list[str]
+
+
+class AskUserAnswerPayload(TypedDict, total=False):
+    prompt_id: str
+    answer: str
+
+
+class ChatSendPayload(TypedDict):
+    session_id: str
+    message: str | list[dict[str, Any]]
+    mode: NotRequired[Literal["planning", "executing"]]
+    model: NotRequired[str]
+    askuser_answer: NotRequired[AskUserAnswerPayload]
+    whatif: NotRequired[WhatIfPayload]
+    replay_decision: NotRequired[Literal["keep_replay", "continue_replay"]]
+    runtime_env: NotRequired[dict[str, str]]
+
+
+class CreateSessionPayload(TypedDict, total=False):
+    intent: str
+    solution_id: str
+    biz_role_id: str
+    template_id: str
+    primary_skill_id: str
+    model: str
+    software_factory_id: int
+    memory_enabled: bool

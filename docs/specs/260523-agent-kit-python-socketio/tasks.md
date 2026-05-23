@@ -1,0 +1,64 @@
+# 实施计划
+
+- [ ] 1. SDK 核心重写：全 async + 类型 + Socket.IO
+  - **文件**:
+    - `agent-kit-python/pyproject.toml`
+    - `agent-kit-python/src/blade_agent_kit/__init__.py`
+    - `agent-kit-python/src/blade_agent_kit/client.py`（全 async 重写）
+    - `agent-kit-python/src/blade_agent_kit/_rest.py`（新）
+    - `agent-kit-python/src/blade_agent_kit/_socket.py`（新）
+    - `agent-kit-python/src/blade_agent_kit/models.py`（新）
+    - `agent-kit-python/src/blade_agent_kit/events.py`（新）
+    - `agent-kit-python/src/blade_agent_kit/payloads.py`（新）
+    - `agent-kit-python/src/blade_agent_kit/errors.py`（新）
+    - `agent-kit-python/src/blade_agent_kit/py.typed`（空文件）
+    - `agent-kit-python/tests/test_list_sessions.py`（改 async）
+    - `agent-kit-python/tests/test_models.py`（新）
+    - `agent-kit-python/tests/test_chat_iterator.py`（新）
+  - **做什么**:
+    - 按 design.md §1-4、§7 实现：完全废弃同步 client，所有方法 `async def`
+    - REST 用 `httpx.AsyncClient`，Socket.IO 用 `socketio.AsyncClient`
+    - 实现 chat() async iterator（用 asyncio.Queue 桥接）、subscribe() 异步上下文
+    - dataclass 响应模型 + TypedDict 请求 payload + 事件 dataclass union
+    - 构造时 token 缺失 raise ValueError
+    - 单元测试覆盖 dataclass 解析、chat iterator 在 mock socketio 上的行为
+  - **完成标准**:
+    - `uv run pytest agent-kit-python/` 通过
+    - `uv run ruff check agent-kit-python/`通过
+    - `uv run mypy --strict agent-kit-python/src/blade_agent_kit/` 通过（或仅留必要的 socketio stub `type: ignore`）
+  - **关联决策**: D-01, D-02, D-03, D-04, D-06
+
+- [x] 2. examples 全部改 async + quickstart.py 端到端 demo
+  - **文件**:
+    - `examples/python/scripts/quickstart.py`（新，< 80 行）
+    - `examples/python/scripts/_env.py`（改：提供 async client factory）
+    - `examples/python/scripts/00_run_all.py` ~ `09_socket_subscribe.py`（全改 async）
+    - `agent-kit-python/README.md`（新，指向 quickstart）
+  - **做什么**:
+    - 按 design.md §5 实现 quickstart.py：单脚本完成 create → chat 流式 → 取最终回复 → delete
+    - 改造 01-08 用 `asyncio.run(main())` 包装，调用 async SDK 方法
+    - 09_socket_subscribe.py 改用 `client.subscribe()`，删除 `import socketio`
+    - 00_run_all.py 顺序跑全部脚本，末尾跑 quickstart
+    - README.md 包含安装命令 + quickstart 示例 + token 创建链接
+  - **完成标准**:
+    - 所有 examples 脚本通过 `python -c "import ast; ast.parse(open('<script>').read())"` 语法检查
+    - examples 目录下 `grep -r "import socketio" examples/python/scripts/` 无结果（SDK 内部除外）
+    - quickstart.py < 80 行
+  - **关联决策**: D-02, D-05, D-07
+
+- [x] 3. E2E 测试套件
+  - **文件**:
+    - `agent-kit-python/tests/e2e/__init__.py`
+    - `agent-kit-python/tests/e2e/conftest.py`
+    - `agent-kit-python/tests/e2e/test_chat_flow.py`
+    - `agent-kit-python/pyproject.toml`（加 `[tool.pytest.ini_options]` markers）
+  - **做什么**:
+    - 按 design.md §6 实现 fixture：subprocess 启动真实 server，等 /api/health
+    - 测试用例：创建 token → 用 SDK 创建 session → async for chat 流式断言收到至少一个 TurnStart + ChatEnd → 删除 session
+    - 标记 `@pytest.mark.e2e`，默认 skip
+    - 若 server 鉴权无法在测试环境绕过，提 `gh issue create` 记录并把测试 `@pytest.mark.skip(reason="blocked by issue #N")`，但 fixture 代码完整保留
+  - **完成标准**:
+    - `uv run pytest agent-kit-python/`（不带 -m e2e）通过且默认跳过 e2e
+    - `uv run pytest agent-kit-python/ -m e2e --collect-only` 能成功 collect 到测试
+    - 如能解决鉴权：`uv run pytest agent-kit-python/ -m e2e` 至少跑通一个完整流程
+  - **关联决策**: D-05

@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Get session detail."""
 
+import asyncio
+
 from _env import load_client, session_id_from_env
 
 
-def main() -> None:
-    client = load_client()
+async def main() -> None:
     session_id = session_id_from_env()
-    print(client.get_session(session_id))
+    async with await load_client() as client:
+        session = await client.get_session(session_id)
+    print(session.raw)
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())

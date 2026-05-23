@@ -1,10 +1,17 @@
-"""Minimal REST client for Blade Agent (v1: no Socket.IO)."""
+"""Async public client for Blade Agent."""
 
 from __future__ import annotations
 
+import os
+from collections.abc import AsyncIterator
 from typing import Any
+from urllib.parse import quote
 
-import httpx
+from ._rest import RestClient
+from ._socket import EventSubscription, SocketClient
+from .events import Event
+from .models import Checkpoints, DirEntry, Session, SessionHistory, SessionPage
+from .payloads import ChatSendPayload, CreateSessionPayload
 
 
 class BladeAgentClient:
@@ -15,123 +22,137 @@ class BladeAgentClient:
         token: str | None = None,
         timeout: float = 60.0,
     ) -> None:
-        self._base = base_url.rstrip("/")
-        self._token = token
+        resolved_token = token or os.environ.get("BLADE_AGENT_TOKEN")
+        if not resolved_token:
+            raise ValueError("token is required: pass token= or set BLADE_AGENT_TOKEN")
+        self._base_url = base_url.rstrip("/")
+        self._token = resolved_token
         self._timeout = timeout
+        self._rest = RestClient(self._base_url, token=self._token, timeout=timeout)
+        self._socket = SocketClient(self._base_url, token=self._token)
 
-    def _headers(self) -> dict[str, str]:
-        h: dict[str, str] = {"Accept": "application/json"}
-        if self._token:
-            h["Authorization"] = f"Bearer {self._token}"
-        return h
+    async def __aenter__(self) -> BladeAgentClient:
+        await self._rest.open()
+        return self
 
-    def _client(self) -> httpx.Client:
-        return httpx.Client(
-            base_url=self._base,
-            timeout=self._timeout,
-            headers=self._headers(),
-        )
+    async def __aexit__(self, *exc: object) -> None:
+        await self.close()
 
-    def health(self) -> dict[str, Any]:
-        with self._client() as c:
-            r = c.get("/api/health")
-            r.raise_for_status()
-            return r.json()
+    async def close(self) -> None:
+        await self._socket.close()
+        await self._rest.close()
 
-    def list_sessions(
+    async def health(self) -> dict[str, Any]:
+        return await self._rest.get_json("/api/health")
+
+    async def list_sessions(
         self,
         *,
         limit: int = 100,
         offset: int = 0,
         template_id_prefix: str | None = None,
         q: str | None = None,
-    ) -> list[dict[str, Any]]:
-        """Return session items from paginated GET /api/sessions."""
-        params: dict[str, Any] = {"limit": limit, "offset": offset}
-        if template_id_prefix:
-            params["template_id_prefix"] = template_id_prefix
-        if q:
-            params["q"] = q.strip()
-        with self._client() as c:
-            r = c.get("/api/sessions", params=params)
-            r.raise_for_status()
-            payload = r.json()
-        if isinstance(payload, list):
-            return payload
-        if isinstance(payload, dict):
-            items = payload.get("items")
-            if isinstance(items, list):
-                return items
-        raise TypeError(f"unexpected /api/sessions response: {type(payload).__name__}")
+    ) -> list[Session]:
+        return (
+            await self.list_sessions_page(
+                limit=limit,
+                offset=offset,
+                template_id_prefix=template_id_prefix,
+                q=q,
+            )
+        ).items
 
-    def list_sessions_page(
+    async def list_sessions_page(
         self,
         *,
         limit: int = 20,
         offset: int = 0,
         template_id_prefix: str | None = None,
         q: str | None = None,
-    ) -> dict[str, Any]:
-        """Return full paginated payload: items, total, limit, offset."""
+    ) -> SessionPage:
         params: dict[str, Any] = {"limit": limit, "offset": offset}
         if template_id_prefix:
             params["template_id_prefix"] = template_id_prefix
         if q:
             params["q"] = q.strip()
-        with self._client() as c:
-            r = c.get("/api/sessions", params=params)
-            r.raise_for_status()
-            payload = r.json()
+        payload = await self._rest.get_json("/api/sessions", params=params)
+        if isinstance(payload, list):
+            payload = {"items": payload, "total": len(payload), "limit": limit, "offset": offset}
         if not isinstance(payload, dict):
             raise TypeError(f"unexpected /api/sessions response: {type(payload).__name__}")
+        return SessionPage.from_payload(payload)
+
+    async def get_session(self, session_id: str) -> Session:
+        payload = await self._rest.get_json(f"/api/sessions/{session_id}")
+        if not isinstance(payload, dict):
+            raise TypeError(f"unexpected session response: {type(payload).__name__}")
+        return Session.from_payload(payload)
+
+    async def get_history(self, session_id: str) -> SessionHistory:
+        payload = await self._rest.get_json(f"/api/sessions/{session_id}/history")
+        if not isinstance(payload, dict):
+            raise TypeError(f"unexpected history response: {type(payload).__name__}")
+        return SessionHistory.from_payload(payload)
+
+    async def create_session(
+        self,
+        intent: str = "",
+        **payload: CreateSessionPayload,
+    ) -> Session:
+        body: dict[str, Any] = {"intent": intent, **payload}
+        response = await self._rest.post_json("/api/sessions", json=body)
+        if not isinstance(response, dict):
+            raise TypeError(f"unexpected create session response: {type(response).__name__}")
+        session_id = response.get("session_id") or response.get("id")
+        if not isinstance(session_id, str) or not session_id:
+            return Session.from_payload(response)
+        try:
+            return await self.get_session(session_id)
+        except Exception:
+            fallback = dict(response)
+            fallback.setdefault("id", session_id)
+            fallback.setdefault("intent", intent)
+            return Session.from_payload(fallback)
+
+    async def delete_session(self, session_id: str) -> dict[str, Any]:
+        payload = await self._rest.delete_json(f"/api/sessions/{session_id}")
+        if not isinstance(payload, dict):
+            raise TypeError(f"unexpected delete session response: {type(payload).__name__}")
         return payload
 
-    def get_session(self, session_id: str) -> dict[str, Any]:
-        with self._client() as c:
-            r = c.get(f"/api/sessions/{session_id}")
-            r.raise_for_status()
-            return r.json()
+    async def list_dir(self, session_id: str, dir_path: str = ".") -> list[DirEntry]:
+        payload = await self._rest.get_json(
+            f"/api/sessions/{session_id}/ls/{_encode_ls_path(dir_path)}"
+        )
+        if not isinstance(payload, list):
+            raise TypeError(f"unexpected list dir response: {type(payload).__name__}")
+        return [DirEntry.from_payload(item) for item in payload if isinstance(item, dict)]
 
-    def get_history(self, session_id: str) -> dict[str, Any]:
-        with self._client() as c:
-            r = c.get(f"/api/sessions/{session_id}/history")
-            r.raise_for_status()
-            return r.json()
+    async def get_checkpoints(self, session_id: str) -> Checkpoints:
+        payload = await self._rest.get_json(f"/api/sessions/{session_id}/checkpoints")
+        if not isinstance(payload, dict | list):
+            raise TypeError(f"unexpected checkpoints response: {type(payload).__name__}")
+        return Checkpoints.from_payload(payload)
 
-    def create_session(self, intent: str = "") -> dict[str, Any]:
-        with self._client() as c:
-            r = c.post("/api/sessions", json={"intent": intent})
-            r.raise_for_status()
-            return r.json()
+    def chat(
+        self,
+        session_id: str,
+        message: str | list[dict[str, Any]],
+        **opts: Any,
+    ) -> AsyncIterator[Event]:
+        payload: ChatSendPayload = {"session_id": session_id, "message": message}
+        payload.update(opts)
+        return self._socket.chat(session_id, payload)
 
-    def delete_session(self, session_id: str) -> dict[str, Any]:
-        with self._client() as c:
-            r = c.delete(f"/api/sessions/{session_id}")
-            r.raise_for_status()
-            return r.json()
+    def subscribe(self, session_id: str) -> EventSubscription:
+        return self._socket.subscribe(session_id)
 
-    def list_dir(self, session_id: str, dir_path: str = ".") -> list[dict[str, Any]]:
-        with self._client() as c:
-            r = c.get(f"/api/sessions/{session_id}/ls/{_encode_ls_path(dir_path)}")
-            r.raise_for_status()
-            return r.json()
-
-    def get_checkpoints(self, session_id: str) -> dict[str, Any]:
-        with self._client() as c:
-            r = c.get(f"/api/sessions/{session_id}/checkpoints")
-            r.raise_for_status()
-            return r.json()
+    async def stop(self, session_id: str) -> None:
+        await self._socket.stop(session_id)
 
 
 def _encode_ls_path(dir_path: str) -> str:
-    """Encode path for GET /api/sessions/{id}/ls/{dir_path}.
-
-    Root ``.`` must be sent as ``%2E``: ``/ls/.`` is normalized to ``/ls`` by HTTP
-    clients and does not match the server route (404). Aligns with browser
-    ``encodeURIComponent`` for nested paths (``/`` → ``%2F``).
-    """
-    from urllib.parse import quote
-
+    """Encode path for GET /api/sessions/{id}/ls/{dir_path}."""
     normalized = (dir_path or ".").strip()
     if normalized == ".":
         return "%2E"

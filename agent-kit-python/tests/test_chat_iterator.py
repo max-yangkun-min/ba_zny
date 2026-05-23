@@ -1,0 +1,292 @@
+"""Socket.IO chat iterator behavior."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+import pytest
+
+from blade_agent_kit._socket import SocketClient
+from blade_agent_kit.errors import BladeChatError
+
+
+class FakeSocket:
+    connected = True
+
+    def __init__(self) -> None:
+        self.handlers: dict[str, dict[str, Any]] = {"/": {}}
+        self.emits: list[tuple[str, dict[str, Any]]] = []
+
+    async def connect(self, base_url: str, *, auth: dict[str, str]) -> None:
+        self.connected = True
+
+    async def disconnect(self) -> None:
+        self.connected = False
+
+    def on(self, event_name: str, handler: Any) -> None:
+        self.handlers["/"][event_name] = handler
+
+    async def emit(self, event_name: str, payload: dict[str, Any]) -> None:
+        self.emits.append((event_name, payload))
+
+    def trigger(self, event_name: str, payload: dict[str, Any]) -> None:
+        self.handlers["/"][event_name](payload)
+
+
+def make_socket_client(fake: FakeSocket) -> SocketClient:
+    client = SocketClient("http://test", token="sk-blade-test")
+    client._sio = fake
+    return client
+
+
+@pytest.mark.asyncio
+async def test_chat_iterator_yields_until_chat_end() -> None:
+    fake = FakeSocket()
+    client = make_socket_client(fake)
+    events = []
+
+    async def collect() -> None:
+        async for event in client.chat("s1", {"session_id": "s1", "message": "hi"}):
+            events.append(event)
+
+    task = asyncio.create_task(collect())
+    await asyncio.sleep(0)
+    fake.trigger("turn:start", {"session_id": "s1", "turn_id": "t1"})
+    fake.trigger("chat:end", {"session_id": "s1", "status": "completed"})
+    await task
+
+    assert [event.kind for event in events] == ["turn:start", "chat:end"]
+    assert ("session:subscribe", {"session_id": "s1"}) in fake.emits
+    assert ("chat:send", {"session_id": "s1", "message": "hi"}) in fake.emits
+    assert ("chat:stop", {"session_id": "s1"}) not in fake.emits
+    # 共享 dispatcher 常驻；订阅完成后只需从路由表移除即可
+    assert "s1" not in client._subs
+    assert set(fake.handlers["/"]) == {
+        "turn:start", "turn:patch", "turn:end", "chat:end",
+        "system:error", "disconnect", "connect_error",
+    }
+
+
+@pytest.mark.asyncio
+async def test_chat_iterator_raises_after_system_error() -> None:
+    fake = FakeSocket()
+    client = make_socket_client(fake)
+    events = []
+
+    async def collect() -> None:
+        async for event in client.chat("s1", {"session_id": "s1", "message": "hi"}):
+            events.append(event)
+
+    task = asyncio.create_task(collect())
+    await asyncio.sleep(0)
+    fake.trigger("system:error", {"session_id": "s1", "message": "boom"})
+
+    with pytest.raises(BladeChatError, match="boom"):
+        await task
+    assert [event.kind for event in events] == ["system:error"]
+
+
+@pytest.mark.asyncio
+async def test_rejected_chat_does_not_emit_stop() -> None:
+    """chat:send 被 server 拒绝（system:error 在 turn:start 之前到）时，
+    不应在 finally 阶段误发 chat:stop，避免误杀同 session 上别人的活跃 chat。"""
+    fake = FakeSocket()
+    client = make_socket_client(fake)
+
+    async def collect() -> None:
+        async for _ in client.chat("s1", {"session_id": "s1", "message": "hi"}):
+            pass
+
+    task = asyncio.create_task(collect())
+    await asyncio.sleep(0)
+    fake.trigger("system:error", {"session_id": "s1", "message": "Session already has an active chat"})
+
+    with pytest.raises(BladeChatError):
+        await task
+
+    assert ("chat:stop", {"session_id": "s1"}) not in fake.emits
+
+
+@pytest.mark.asyncio
+async def test_disconnect_then_close_does_not_mask_error() -> None:
+    """传输断开后 finally 阶段的 emit 失败不能反向抹掉 BladeChatError。"""
+
+    class DropOnEmitSocket(FakeSocket):
+        def __init__(self) -> None:
+            super().__init__()
+            self._dropped = False
+
+        async def emit(self, event_name: str, payload: dict[str, Any]) -> None:
+            if self._dropped:
+                raise RuntimeError("connection closed")
+            await super().emit(event_name, payload)
+
+    fake = DropOnEmitSocket()
+    client = make_socket_client(fake)
+
+    async def collect() -> None:
+        async for _ in client.chat("s1", {"session_id": "s1", "message": "hi"}):
+            pass
+
+    task = asyncio.create_task(collect())
+    await asyncio.sleep(0)
+    # 触发传输断开 + 后续 close 阶段任何 emit 都炸
+    fake._dropped = True
+    fake.trigger("disconnect", {})
+
+    # 调用方必须看到 BladeChatError("socket disconnected")，而不是 RuntimeError
+    with pytest.raises(BladeChatError, match="socket disconnected"):
+        await task
+
+
+@pytest.mark.asyncio
+async def test_transport_disconnect_wakes_all_streams() -> None:
+    """传输层 disconnect 必须把所有阻塞的迭代器都唤醒，否则永久 hang。"""
+    fake = FakeSocket()
+    client = make_socket_client(fake)
+
+    async def collect(session_id: str) -> str:
+        try:
+            async for _ in client.chat(session_id, {"session_id": session_id, "message": "hi"}):
+                pass
+        except BladeChatError as exc:
+            return str(exc)
+        return ""
+
+    task_a = asyncio.create_task(collect("a"))
+    task_b = asyncio.create_task(collect("b"))
+    await asyncio.sleep(0)
+    fake.trigger("disconnect", {})
+
+    msg_a, msg_b = await asyncio.gather(task_a, task_b)
+    assert "socket disconnected" in msg_a
+    assert "socket disconnected" in msg_b
+
+
+@pytest.mark.asyncio
+async def test_cancel_before_turn_start_still_emits_stop() -> None:
+    """chat:send 已发但 turn:start 尚未到达时取消，应发 chat:stop 让 server 终止后台任务。"""
+    fake = FakeSocket()
+    client = make_socket_client(fake)
+
+    async def collect() -> None:
+        async for _ in client.chat("s1", {"session_id": "s1", "message": "hi"}):
+            pass
+
+    task = asyncio.create_task(collect())
+    await asyncio.sleep(0)
+    # 模拟用户取消（在 turn:start 到达之前）
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+    # 必须发了 chat:stop（server 端任务可能已经在跑）
+    assert ("chat:stop", {"session_id": "s1"}) in fake.emits
+
+
+@pytest.mark.asyncio
+async def test_external_close_wakes_blocked_iterator() -> None:
+    """外部 close() 时必须唤醒阻塞在 queue.get() 的迭代器，否则永久 hang。"""
+    fake = FakeSocket()
+    client = make_socket_client(fake)
+    events: list[str] = []
+
+    async def collect() -> None:
+        async for event in client.subscribe("s1"):
+            events.append(event.kind)
+
+    task = asyncio.create_task(collect())
+    await asyncio.sleep(0)
+    # 主动关 client（模拟 BladeAgentClient.close() 或用户 break）
+    await client.close()
+    # 不应永久挂起
+    await asyncio.wait_for(task, timeout=1.0)
+
+
+@pytest.mark.asyncio
+async def test_start_failure_rolls_back_tracking() -> None:
+    """_start() emit 抛异常时必须把订阅从路由表撤掉，不留 orphan。"""
+
+    class FailingSocket(FakeSocket):
+        async def emit(self, event_name: str, payload: dict[str, Any]) -> None:
+            raise RuntimeError("transport drop")
+
+    fake = FailingSocket()
+    client = make_socket_client(fake)
+
+    with pytest.raises(RuntimeError, match="transport drop"):
+        async for _ in client.chat("s1", {"session_id": "s1", "message": "hi"}):
+            pass
+
+    assert "s1" not in client._subs
+
+
+@pytest.mark.asyncio
+async def test_sessionless_error_routes_to_only_active_stream() -> None:
+    """单流场景下 server 发不带 session_id 的错误，应路由给该流，避免无限阻塞。"""
+    fake = FakeSocket()
+    client = make_socket_client(fake)
+    events: list[str] = []
+
+    async def collect() -> None:
+        async for event in client.chat("s1", {"session_id": "s1", "message": ""}):
+            events.append(event.kind)
+
+    task = asyncio.create_task(collect())
+    await asyncio.sleep(0)
+    fake.trigger("system:error", {"message": "Missing session_id or message"})
+
+    with pytest.raises(BladeChatError, match="Missing"):
+        await task
+
+
+@pytest.mark.asyncio
+async def test_sessionless_error_dropped_with_multiple_streams() -> None:
+    """多流并发下，归属不明的错误必须丢弃，避免误杀无关流。"""
+    fake = FakeSocket()
+    client = make_socket_client(fake)
+
+    async def collect(session_id: str) -> list[str]:
+        kinds: list[str] = []
+        async for event in client.chat(session_id, {"session_id": session_id, "message": "hi"}):
+            kinds.append(event.kind)
+        return kinds
+
+    task_a = asyncio.create_task(collect("a"))
+    task_b = asyncio.create_task(collect("b"))
+    await asyncio.sleep(0)
+    fake.trigger("system:error", {"message": "ambiguous"})
+    # 仍能各自正常结束，没被错误杀掉
+    fake.trigger("chat:end", {"session_id": "a", "status": "completed"})
+    fake.trigger("chat:end", {"session_id": "b", "status": "completed"})
+
+    assert await task_a == ["chat:end"]
+    assert await task_b == ["chat:end"]
+
+
+@pytest.mark.asyncio
+async def test_concurrent_streams_route_by_session_id() -> None:
+    """两路 chat 并发在同一个 client 上，事件按 session_id 路由不串台。"""
+    fake = FakeSocket()
+    client = make_socket_client(fake)
+    events_a: list[str] = []
+    events_b: list[str] = []
+
+    async def collect(session_id: str, sink: list[str]) -> None:
+        async for event in client.chat(session_id, {"session_id": session_id, "message": "hi"}):
+            sink.append(event.kind)
+
+    task_a = asyncio.create_task(collect("a", events_a))
+    task_b = asyncio.create_task(collect("b", events_b))
+    await asyncio.sleep(0)
+
+    fake.trigger("turn:start", {"session_id": "a", "turn_id": "t-a"})
+    fake.trigger("turn:start", {"session_id": "b", "turn_id": "t-b"})
+    fake.trigger("chat:end", {"session_id": "a", "status": "completed"})
+    fake.trigger("chat:end", {"session_id": "b", "status": "completed"})
+
+    await asyncio.gather(task_a, task_b)
+    assert events_a == ["turn:start", "chat:end"]
+    assert events_b == ["turn:start", "chat:end"]

@@ -1,0 +1,58 @@
+"""Dataclass payload parsing."""
+
+from blade_agent_kit.events import ChatEnd, TurnPatch
+from blade_agent_kit.models import Checkpoints, DirEntry, Session, SessionPage
+
+
+def test_session_page_from_payload() -> None:
+    page = SessionPage.from_payload(
+        {
+            "items": [{"id": "s1", "intent": "审合同", "template_id": None}],
+            "total": 1,
+            "limit": 20,
+            "offset": 0,
+        }
+    )
+
+    assert page.total == 1
+    assert page.items == [
+        Session(
+            id="s1",
+            intent="审合同",
+            template_id=None,
+            created_at="",
+            raw={"id": "s1", "intent": "审合同", "template_id": None},
+        )
+    ]
+
+
+def test_dir_entry_and_checkpoints_from_payload() -> None:
+    entry = DirEntry.from_payload(
+        {"name": "a.txt", "path": "a.txt", "is_dir": False, "created_at": 1.5, "tags": ["用户上传"]}
+    )
+    checkpoints_list = Checkpoints.from_payload([{"id": "c1"}])
+    # server engine.list_checkpoints() 返回的真实结构
+    checkpoints_nodes = Checkpoints.from_payload({"nodes": [{"id": "n1"}], "leaf_id": "n1"})
+
+    assert entry.name == "a.txt"
+    assert entry.tags == ["用户上传"]
+    assert checkpoints_list.items == [{"id": "c1"}]
+    assert checkpoints_nodes.items == [{"id": "n1"}]
+    assert checkpoints_nodes.leaf_id == "n1"
+
+
+def test_event_payloads() -> None:
+    patch = TurnPatch.from_payload(
+        {
+            "session_id": "s1",
+            "turn_id": "t1",
+            "sequence": 2,
+            "patch_type": "append",
+            "data": {"delta": "hi"},
+        }
+    )
+    done = ChatEnd.from_payload({"session_id": "s1", "status": "completed"})
+
+    assert patch.kind == "turn:patch"
+    assert patch.data["delta"] == "hi"
+    assert done.kind == "chat:end"

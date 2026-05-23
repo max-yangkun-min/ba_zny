@@ -17,9 +17,7 @@ def load_dotenv() -> None:
         return
     for raw in _ENV_FILE.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        if "=" not in line:
+        if not line or line.startswith("#") or "=" not in line:
             continue
         key, _, value = line.partition("=")
         key = key.strip()
@@ -28,7 +26,7 @@ def load_dotenv() -> None:
             os.environ[key] = value
 
 
-def load_client() -> BladeAgentClient:
+async def load_client() -> BladeAgentClient:
     load_dotenv()
     base_url = os.environ.get("BLADE_AGENT_URL", "http://127.0.0.1:8020")
     token = os.environ.get("BLADE_AGENT_TOKEN") or None
