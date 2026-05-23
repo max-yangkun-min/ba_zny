@@ -22,7 +22,6 @@ jobs:
       python: ${{ steps.filter.outputs.python }}
       web: ${{ steps.filter.outputs.web }}
     steps:
-      - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v3
         id: filter
         with:
@@ -53,19 +52,18 @@ jobs:
         shell: bash
         run: |
           src=/home/ai/code-space/blade-agent
-          if [ ! -d .git ] && [ -d "${src}" ]; then
-            cp -a "${src}/." . 2>/dev/null || true
+          if [ ! -d .git ] && [ -d "${src}/.git" ]; then
+            mkdir -p .git
+            cp -a "${src}/.git/." .git/ 2>/dev/null || true
           fi
 
       - uses: actions/checkout@v4
-        with:
-          clean: false
 
       - name: Configure local toolchain
         shell: bash
         run: |
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "UV_INDEX_URL=http://127.0.0.1:8081/repository/pypi-proxy/simple" >> "$GITHUB_ENV"
+          echo "UV_INDEX_URL=http://127.0.0.1:8081/repository/pypi-files-proxy/simple" >> "$GITHUB_ENV"
           export PATH="$HOME/.local/bin:$PATH"
           uv --version
           python3 --version
@@ -100,13 +98,12 @@ jobs:
         shell: bash
         run: |
           src=/home/ai/code-space/blade-agent
-          if [ ! -d .git ] && [ -d "${src}" ]; then
-            cp -a "${src}/." . 2>/dev/null || true
+          if [ ! -d .git ] && [ -d "${src}/.git" ]; then
+            mkdir -p .git
+            cp -a "${src}/.git/." .git/ 2>/dev/null || true
           fi
 
       - uses: actions/checkout@v4
-        with:
-          clean: false
 
       - name: Configure local toolchain
         shell: bash
@@ -114,6 +111,7 @@ jobs:
           echo "$HOME/.local/node24/bin" >> "$GITHUB_PATH"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "NPM_CONFIG_REGISTRY=http://127.0.0.1:8081/repository/npm-proxy/" >> "$GITHUB_ENV"
+          echo "UV_INDEX_URL=http://127.0.0.1:8081/repository/pypi-files-proxy/simple" >> "$GITHUB_ENV"
           export PATH="$HOME/.local/node24/bin:$HOME/.local/bin:$PATH"
           node --version
           pnpm --version

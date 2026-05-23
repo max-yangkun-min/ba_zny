@@ -11,7 +11,7 @@ import uuid
 from dataclasses import asdict, is_dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import socketio
 from pydantic import BaseModel, ValidationError
@@ -46,6 +46,8 @@ from blade_agent.server.socket_schemas import (
 
 log = logging.getLogger(__name__)
 
+SocketPayloadT = TypeVar("SocketPayloadT", bound=BaseModel)
+
 _SESSION_ID_RE = re.compile(r"^[a-z0-9-]{8,64}$")
 _SCENARIO_CONFIG_PATH = Path(".agent") / "scenario" / "config.json"
 _SCENARIO_INIT_STATE_PATH = Path(".agent") / "scenario" / "runtime_state.json"
@@ -62,9 +64,9 @@ _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 async def _validate_socket_payload(
     sio: socketio.AsyncServer,
     sid: str,
-    model: type[BaseModel],
+    model: type[SocketPayloadT],
     data: Any,
-) -> BaseModel | None:
+) -> SocketPayloadT | None:
     try:
         return model.model_validate(data)
     except ValidationError as exc:

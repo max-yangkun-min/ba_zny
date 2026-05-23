@@ -1,4 +1,4 @@
-import { type BladeClient, type BladeClientOptions } from "../../client"
+import type { BladeClient, BladeClientOptions } from "../../client"
 import { getBootstrappedClient } from "../bootstrap"
 
 export function getBaseUrl(): string {
