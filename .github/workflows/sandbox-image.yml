@@ -75,8 +75,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: docker/setup-qemu-action@v3
+      - name: Ensure arm64 binfmt
         if: github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ -r /proc/sys/fs/binfmt_misc/qemu-aarch64 ] \
+            && grep -q '^enabled$' /proc/sys/fs/binfmt_misc/qemu-aarch64; then
+            cat /proc/sys/fs/binfmt_misc/qemu-aarch64
+            exit 0
+          fi
+
+          docker run --privileged --rm tonistiigi/binfmt:latest --install arm64
+          cat /proc/sys/fs/binfmt_misc/qemu-aarch64
 
       # gpu23 上 dockerd 的 registry-mirrors 只对 docker pull 生效,
       # buildx 用独立的 buildkit 容器,需要单独给 buildkitd 注入 mirror,
