@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import time
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 
+from blade_agent.host.engine import Engine
+from blade_agent.server import app as app_module
 from blade_agent.server.app import create_app
 
 
@@ -22,3 +26,25 @@ def test_health_endpoint_returns_ok(tmp_path: Path) -> None:
 
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
+
+
+def test_lifespan_runs_periodic_sandbox_orphan_reaper(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(app_module, "SANDBOX_ORPHAN_REAP_INTERVAL_SECONDS", 0.01)
+
+    with (
+        patch.object(Engine, "reap_sandbox_orphans", new_callable=AsyncMock) as mock_reap,
+        patch.object(Engine, "warmup_tokenizer_assets", return_value={"model": "test"}),
+    ):
+        with _make_client(tmp_path):
+            deadline = time.monotonic() + 1.0
+            while mock_reap.await_count < 2 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert mock_reap.await_count >= 2
+
+        call_count_after_shutdown = mock_reap.await_count
+        time.sleep(0.05)
+
+    assert mock_reap.await_count == call_count_after_shutdown

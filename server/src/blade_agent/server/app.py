@@ -74,6 +74,7 @@ _SPA_EXCLUDED_PREFIXES = {"api", "frontend_config", "static"}
 _FRONTEND_HTML_CACHE_CONTROL = "no-cache"
 _FRONTEND_ASSET_CACHE_CONTROL = "public, max-age=31536000, immutable"
 SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7
+SANDBOX_ORPHAN_REAP_INTERVAL_SECONDS = 300.0
 
 
 def _resolve_repo_root() -> Path:
@@ -175,6 +176,17 @@ def _configure_server_file_logging(log_path: Path | None = None) -> Path:
 
     logger.info("server file logging enabled: %s", resolved_log_path)
     return resolved_log_path
+
+
+async def _run_sandbox_orphan_reaper(interval_seconds: float) -> None:
+    import asyncio
+
+    while True:
+        await asyncio.sleep(interval_seconds)
+        try:
+            await get_engine().reap_sandbox_orphans()
+        except Exception:
+            logger.debug("periodic orphan reap failed (non-fatal)", exc_info=True)
 
 
 def _resolve_frontend_dist_dir() -> Path:
@@ -296,10 +308,18 @@ def create_app(
         flush_task = asyncio.create_task(
             run_flush_loop(api_key_store, api_key_buffer, interval_seconds=5.0)
         )
+        sandbox_reap_task = asyncio.create_task(
+            _run_sandbox_orphan_reaper(SANDBOX_ORPHAN_REAP_INTERVAL_SECONDS)
+        )
 
         try:
             yield
         finally:
+            sandbox_reap_task.cancel()
+            try:
+                await sandbox_reap_task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
             flush_task.cancel()
             try:
                 await flush_task
