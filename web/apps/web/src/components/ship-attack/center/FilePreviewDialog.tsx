@@ -1,4 +1,9 @@
-import { MarkdownContent, apiFetchText, getAuthedUrl } from "@blade-hq/agent-kit"
+import {
+  MarkdownContent,
+  apiFetchResponse,
+  apiFetchText,
+  getAuthedUrl,
+} from "@blade-hq/agent-kit/react"
 import { useQuery } from "@tanstack/react-query"
 import { Download, ExternalLink, X } from "lucide-react"
 import { useEffect } from "react"
@@ -32,7 +37,7 @@ export function FilePreviewDialog({ file, sessionId, onClose }: FilePreviewDialo
   const shouldFetchText = !isBinary && !isPpt
 
   const handleDownload = async () => {
-    const res = await fetch(downloadFileUrl, { credentials: "include" })
+    const res = await apiFetchResponse(downloadFileUrl)
     const blob = await res.blob()
     const blobUrl = URL.createObjectURL(blob)
     const a = document.createElement("a")

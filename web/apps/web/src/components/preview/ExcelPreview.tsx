@@ -1,3 +1,4 @@
+import { apiFetchResponse } from "@blade-hq/agent-kit/react"
 import { Loader2 } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
 import * as XLSX from "xlsx-js-style"
@@ -229,8 +230,7 @@ export function ExcelPreview({ src }: Props) {
       setError(null)
 
       try {
-        const response = await fetch(src, { credentials: "include" })
-        if (!response.ok) throw new Error("无法预览此文件")
+        const response = await apiFetchResponse(src)
         const arrayBuffer = await response.arrayBuffer()
 
         const parsedSheets = parseExcelFile(arrayBuffer)

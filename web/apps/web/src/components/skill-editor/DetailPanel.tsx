@@ -1,6 +1,6 @@
 import { GripVertical, X } from "lucide-react"
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react"
-import type { ResourceBase } from "@blade-hq/agent-kit"
+import type { ResourceBase } from "@blade-hq/agent-kit/react"
 
 type DetailPanelResource = ResourceBase & {
   type?: string

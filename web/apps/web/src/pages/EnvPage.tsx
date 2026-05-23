@@ -1,5 +1,4 @@
-import { apiFetch, getBaseUrl } from "@blade-hq/agent-kit"
-import { useAuthStore } from "@blade-hq/agent-kit"
+import { apiFetch, apiFetchResponse } from "@blade-hq/agent-kit/react"
 import { useQuery } from "@tanstack/react-query"
 import {
   AlertTriangle,
@@ -91,12 +90,7 @@ export function EnvPage() {
     setChecks([])
     setChecking(true)
     setDialogOpen(true)
-    const token = useAuthStore.getState().token
-    const url = `${getBaseUrl()}/api/env/check`
-    const headers: Record<string, string> = {}
-    if (token) headers.Authorization = `Bearer ${token}`
-
-    fetch(url, { headers })
+    apiFetchResponse("/api/env/check")
       .then((res) => {
         if (!res.ok || !res.body) {
           setChecking(false)
@@ -173,11 +167,7 @@ export function EnvPage() {
       ),
     )
     if (checkId === "context_window") {
-      const token = useAuthStore.getState().token
-      const url = `${getBaseUrl()}/api/env/check/${checkId}`
-      const headers: Record<string, string> = {}
-      if (token) headers.Authorization = `Bearer ${token}`
-      fetch(url, { method: "POST", headers })
+      apiFetchResponse(`/api/env/check/${checkId}`, { method: "POST" })
         .then((res) => {
           if (!res.ok || !res.body) {
             throw new Error(`请求失败: HTTP ${res.status}`)

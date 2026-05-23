@@ -1,4 +1,4 @@
-import { apiFetch, skillDisplayName, type ResourceBase } from "@blade-hq/agent-kit"
+import { apiFetch, skillDisplayName, type ResourceBase } from "@blade-hq/agent-kit/react"
 import { useQuery } from "@tanstack/react-query"
 import { ArrowUpRight, BookOpen, Database, Loader2, Settings, Wrench } from "lucide-react"
 import { useCallback, useEffect, useMemo, useState } from "react"

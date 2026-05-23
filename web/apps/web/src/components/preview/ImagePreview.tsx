@@ -1,4 +1,4 @@
-import { getBaseUrl, useAuthStore } from "@blade-hq/agent-kit"
+import { apiFetchResponse, getBaseUrl } from "@blade-hq/agent-kit/react"
 import { ImageOff, Loader2 } from "lucide-react"
 import { useEffect, useState } from "react"
 
@@ -18,14 +18,8 @@ export function ImagePreview({ src }: { src: string }) {
 
     async function load() {
       try {
-        const token = useAuthStore.getState().token
         const url = src.startsWith("http") ? src : `${getBaseUrl()}${src}`
-        const res = await fetch(url, {
-          credentials: "include",
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
-          signal: ac.signal,
-        })
-        if (!res.ok) throw new Error(`${res.status}`)
+        const res = await apiFetchResponse(url, { signal: ac.signal })
         const blob = await res.blob()
         if (ac.signal.aborted) return
         objectUrl = URL.createObjectURL(blob)

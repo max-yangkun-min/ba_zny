@@ -1,4 +1,4 @@
-import { type GisMapCommand, useGisStore } from "@blade-hq/agent-kit"
+import { type GisMapCommand, useGisStore } from "@blade-hq/agent-kit/react"
 import { MapPinned } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 

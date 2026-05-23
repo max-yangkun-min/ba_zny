@@ -59,7 +59,7 @@ export function getStoredConfigSnapshot() {
 
 export async function readConfig(): Promise<FrontendConfig> {
   try {
-    const response = await fetch(CONFIG_URL, {
+    const response = await fetch(CONFIG_URL, { // SDK-EXEMPT: frontend WebDAV config is served outside the backend SDK
       method: "GET",
       headers: {
         Accept: "application/json",
@@ -87,7 +87,7 @@ export async function writeConfig(config: FrontendConfig): Promise<boolean> {
   writeLocalConfig(normalizedConfig)
 
   try {
-    const response = await fetch(CONFIG_URL, {
+    const response = await fetch(CONFIG_URL, { // SDK-EXEMPT: frontend WebDAV config is served outside the backend SDK
       method: "PUT",
       headers: {
         "Content-Type": "application/json",

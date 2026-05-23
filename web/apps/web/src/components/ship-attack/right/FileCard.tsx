@@ -1,11 +1,10 @@
 import {
   MarkdownContent,
+  apiFetchResponse,
   apiFetchText,
-  getBaseUrl,
   resolveSessionFilePreviewTarget,
-  useAuthStore,
   useUiStore,
-} from "@blade-hq/agent-kit"
+} from "@blade-hq/agent-kit/react"
 import { useQueries, useQuery } from "@tanstack/react-query"
 import {
   ChevronDown,
@@ -257,13 +256,7 @@ function ImageCard({
   const { data: blobUrl } = useQuery({
     queryKey: ["session-image", sessionId, file.path],
     queryFn: async ({ signal }) => {
-      const token = useAuthStore.getState().token
-      const res = await fetch(`${getBaseUrl()}${apiPath}`, {
-        credentials: "include",
-        signal,
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      })
-      if (!res.ok) throw new Error("Failed to fetch image")
+      const res = await apiFetchResponse(apiPath, { signal })
       const blob = await res.blob()
       return URL.createObjectURL(blob)
     },
@@ -498,13 +491,7 @@ export function FigurePairCarousel({
       queryKey: ["session-image", sessionId, p.figure.path] as const,
       queryFn: async ({ signal }: { signal: AbortSignal }) => {
         const apiPath = `/api/sessions/${sessionId}/files/${encodeURIComponent(p.figure.path)}`
-        const token = useAuthStore.getState().token
-        const res = await fetch(`${getBaseUrl()}${apiPath}`, {
-          credentials: "include",
-          signal,
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
-        })
-        if (!res.ok) throw new Error("Failed to fetch image")
+        const res = await apiFetchResponse(apiPath, { signal })
         const blob = await res.blob()
         return URL.createObjectURL(blob)
       },

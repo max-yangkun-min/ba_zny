@@ -1,4 +1,4 @@
-import { apiFetchText, useSessionStore } from "@blade-hq/agent-kit"
+import { apiFetchText, useSessionStore } from "@blade-hq/agent-kit/react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Quote } from "lucide-react"
 import { useCallback } from "react"

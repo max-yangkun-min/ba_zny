@@ -1,4 +1,4 @@
-import { buildWhatIfPrompt, type MessageContent, sessionsApi, useChat, useSessionStore } from "@blade-hq/agent-kit"
+import { buildWhatIfPrompt, type MessageContent, sessionsApi, useChat, useSessionStore } from "@blade-hq/agent-kit/react"
 import { useCallback, useEffect, useState } from "react"
 import { DRAFT_PLACEHOLDER_KEY, useChatDraftStore } from "../chat-draft-store"
 
@@ -186,7 +186,7 @@ export function useShipAttackSend() {
         // only when we need to thread extras (whatif) through.
         send(outboundMessage, mode)
       } else {
-        const { getSocket } = await import("@blade-hq/agent-kit")
+        const { getSocket } = await import("@blade-hq/agent-kit/react")
         getSocket().send(targetId, outboundMessage, mode, undefined, extras)
       }
     },

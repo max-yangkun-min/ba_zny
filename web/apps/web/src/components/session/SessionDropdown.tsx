@@ -8,7 +8,7 @@ import {
   useChatStore,
   useSession,
   useSessionStore,
-} from "@blade-hq/agent-kit"
+} from "@blade-hq/agent-kit/react"
 import { useQueryClient } from "@tanstack/react-query"
 import * as Tooltip from "@radix-ui/react-tooltip"
 import {

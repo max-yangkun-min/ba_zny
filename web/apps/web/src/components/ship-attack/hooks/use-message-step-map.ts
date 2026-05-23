@@ -1,4 +1,4 @@
-import { buildStepRanges, type ChatMessage, type StepMessageRange } from "@blade-hq/agent-kit"
+import { buildStepRanges, type ChatMessage, type StepMessageRange } from "@blade-hq/agent-kit/react"
 import { useMemo } from "react"
 import type { StepInfo } from "../store"
 

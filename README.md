@@ -16,7 +16,7 @@ UV workspace monorepo，4 个 Python 包通过 namespace package `blade_agent` �
 | `host/` | `blade-agent-host` | 所有具体实现：Engine 总调度台、execution、sessions、llm、skills、tool_host、orchestrator、projections（~12,846 行） |
 | `tui/` | `blade-agent-tui` | 终端交互界面，依赖 host。基于 Textual 框架 |
 | `server/` | `blade-agent-server` | HTTP/WebSocket 传输层，依赖 host。FastAPI + Socket.IO + JWT 认证（~2,107 行） |
-| `web/` | pnpm monorepo | React 前端（独立于 Python workspace）。`packages/core` 共享库 + `apps/web` 主应用 |
+| `web/` | pnpm monorepo | React 前端（独立于 Python workspace）。`packages/agent-kit` SDK + `apps/web` 主应用 |
 
 ## 环境要求
 

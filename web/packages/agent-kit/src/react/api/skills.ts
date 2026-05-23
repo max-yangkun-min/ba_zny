@@ -1,0 +1,13 @@
+import type { SkillsResource } from "../../client/resources/skills"
+import { getClient } from "./client"
+export type * from "../../client/resources/skills"
+
+const r = (): SkillsResource => getClient().skills
+export const listSkills = (...args: Parameters<SkillsResource["listSkills"]>) => r().listSkills(...args)
+export const listSessionSkills = (...args: Parameters<SkillsResource["listSessionSkills"]>) => r().listSessionSkills(...args)
+export const resyncSkills = (...args: Parameters<SkillsResource["resyncSkills"]>) => r().resyncSkills(...args)
+export const searchSkills = (...args: Parameters<SkillsResource["searchSkills"]>) => r().searchSkills(...args)
+export const getSkillStats = (...args: Parameters<SkillsResource["getSkillStats"]>) => r().getSkillStats(...args)
+export const getGlobalSkillStats = (...args: Parameters<SkillsResource["getGlobalSkillStats"]>) => r().getGlobalSkillStats(...args)
+export const getSkill = (...args: Parameters<SkillsResource["getSkill"]>) => r().getSkill(...args)
+export const installPartnerSkill = (...args: Parameters<SkillsResource["installPartnerSkill"]>) => r().installPartnerSkill(...args)

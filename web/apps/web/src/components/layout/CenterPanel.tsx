@@ -4,7 +4,7 @@ import {
   useRuntimeFeaturesStore,
   useSessionStore,
   type MessageContent,
-} from "@blade-hq/agent-kit"
+} from "@blade-hq/agent-kit/react"
 import { ChatView } from "@blade-hq/agent-kit/chat"
 import { MessageSquare } from "lucide-react"
 import type { ReactNode } from "react"

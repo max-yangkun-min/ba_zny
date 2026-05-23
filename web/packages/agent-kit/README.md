@@ -1,0 +1,67 @@
+# Blade Agent 前端 SDK
+
+`@blade-hq/agent-kit` 是 Blade Agent 的前端 SDK。本期只在仓库内使用和验证，不包含 npm 发布说明。
+
+## 子包
+
+SDK 通过两个子包暴露能力：
+
+- `@blade-hq/agent-kit/client`：纯网络客户端，提供 `BladeClient`、REST 资源方法和强类型 Socket.IO 连接。它不依赖 React，适合 Vue 项目、Node.js 服务端脚本和其他第三方集成。
+- `@blade-hq/agent-kit/react`：React 绑定，提供 Provider、Hooks、Stores、组件和内部业务视图。Blade Agent 自带的 `apps/web` 使用这个子包完成全栈 dogfooding。
+
+## 安装
+
+仓库内应用通过 pnpm workspace 直接引用：
+
+```bash
+pnpm install
+```
+
+第三方项目未来发布后可安装同一个包，并按需要选择子包入口：
+
+```ts
+import { BladeClient } from "@blade-hq/agent-kit/client"
+import { BladeClientProvider } from "@blade-hq/agent-kit/react"
+```
+
+## 认证
+
+SDK 支持 cookie 会话和 Bearer Token 两种模式。
+
+首方 Web 应用通常使用 cookie 会话：
+
+```ts
+const client = new BladeClient({ baseUrl: "https://blade.example.com" })
+```
+
+这种模式下，REST 请求始终使用 `credentials: "include"`，不会发送 `Authorization`；Socket.IO 连接不发送 token，由浏览器自动携带 cookie。
+
+第三方接入使用 Bearer Token。Token 必须在构造 `BladeClient` 时注入，不能在单次方法调用时临时传入：
+
+```ts
+const client = new BladeClient({
+  baseUrl: "https://blade.example.com",
+  token: "sk-blade-xxx",
+})
+```
+
+这种模式下，REST 请求仍然携带 cookie，同时额外发送 `Authorization: Bearer sk-blade-xxx`；Socket.IO 连接会发送 `auth: { token: "sk-blade-xxx" }`。当 cookie 和 Bearer Token 同时存在时，由后端按现有规则优先识别 Bearer Token，SDK 不主动二选一。
+
+如果 `token` 是空字符串，SDK 按 cookie 会话模式处理，不会发送空的 `Authorization` 或 Socket.IO token。`buildAuthedUrl()` 只会给同一后端域名追加 `?token=...`，用于文件预览等无法自定义请求头的场景；外部绝对 URL 不会被追加 Blade token。
+
+## 类型生成
+
+SDK 的类型来源以后端为准，生成产物提交到仓库，确保本地安装后可以直接 typecheck。
+
+- REST 类型来自 FastAPI 暴露的 `/openapi.json`，由 `openapi-typescript` 生成到 `src/client/types/rest.ts`。
+- Socket.IO 事件类型来自后端 `socket_schemas` 中的 Pydantic schema，生成到 `src/client/types/socket-events.ts`。
+- `src/client/types/index.ts` 提供业务侧常用类型别名，避免应用代码直接依赖冗长的 OpenAPI 路径类型。
+
+本地更新类型时，需要先启动后端，再执行：
+
+```bash
+cd web
+pnpm -F @blade-hq/agent-kit gen:types
+```
+
+CI 会重新生成类型并校验 `web/packages/agent-kit/src/client/types/` 没有 diff，用来阻止后端 schema 与前端 SDK 类型漂移。

@@ -1,4 +1,4 @@
-import { useHighlightedCodeHtml } from "@blade-hq/agent-kit"
+import { useHighlightedCodeHtml } from "@blade-hq/agent-kit/react"
 
 const EXT_TO_LANG: Record<string, string> = {
   ".js": "javascript",

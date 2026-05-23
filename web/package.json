@@ -5,7 +5,7 @@
     "preinstall": "npx only-allow pnpm",
     "dev": "pnpm --filter @agent/web dev",
     "build": "pnpm -r build",
-    "test": "pnpm --filter @bladeai/agent-core test",
+    "test": "pnpm --filter @blade-hq/agent-kit test",
     "lint": "biome lint .",
     "lint:compat": "eslint .",
     "typecheck": "pnpm -r typecheck",

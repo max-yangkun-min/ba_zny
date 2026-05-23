@@ -14,7 +14,7 @@ import {
   useToolProviders,
   useUiBridgeStore,
   useUiStore,
-} from "@blade-hq/agent-kit"
+} from "@blade-hq/agent-kit/react"
 import {
   DiffAttachment,
   QuoteAttachment,

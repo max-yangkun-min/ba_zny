@@ -11,7 +11,7 @@ import {
   updateVibeCodingDebugService,
   probeVibeCodingService,
 } from "@blade-hq/agent-kit/api/vibe-coding"
-import { getSocket, useRuntimeConfig } from "@blade-hq/agent-kit"
+import { getSocket, useRuntimeConfig } from "@blade-hq/agent-kit/react"
 import { useQuery } from "@tanstack/react-query"
 import { CheckCircle2, Download, ExternalLink, Loader2, ScrollText, Square, Triangle, Trash2, Wrench, X } from "lucide-react"
 import { useEffect, useRef, useState } from "react"

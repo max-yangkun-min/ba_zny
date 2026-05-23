@@ -27,7 +27,6 @@ for (const old of readdirSync(vendorDir).filter((f) => f.endsWith(".tgz"))) {
 }
 
 console.log("\n=== Building AgentKit packages ===")
-execSync("pnpm --filter @bladeai/agent-core build", { cwd: webDir, stdio: "inherit" })
 execSync("pnpm --filter @blade-hq/agent-kit build", { cwd: webDir, stdio: "inherit" })
 
 console.log("\n=== Preparing public @blade-hq/agent-kit package ===")

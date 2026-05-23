@@ -2,7 +2,7 @@ import {
   type PrimarySkillSnapshot,
   sessionsApi,
   useSessionStore,
-} from "@blade-hq/agent-kit"
+} from "@blade-hq/agent-kit/react"
 import { useQuery } from "@tanstack/react-query"
 
 /**

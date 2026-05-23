@@ -28,6 +28,7 @@ jobs:
         with:
           filters: |
             python:
+              - 'configs/**'
               - 'core/**'
               - 'host/**'
               - 'server/**'
@@ -38,6 +39,8 @@ jobs:
               - 'pyrightconfig.json'
               - '.github/workflows/ci.yml'
             web:
+              - 'configs/**'
+              - 'server/**'
               - 'web/**'
               - '.github/workflows/ci.yml'
 
@@ -118,6 +121,34 @@ jobs:
       - name: Install dependencies
         working-directory: web
         run: pnpm install --frozen-lockfile
+
+      - name: Provide OAuth mock config
+        run: cp configs/oauth_config.mock.yaml configs/oauth_config.yaml
+
+      - name: Start backend for type generation
+        env:
+          OAUTH_CONFIG_YAML_PATH: configs/oauth_config.yaml
+          WORKSPACE_PATH: ${{ runner.temp }}/blade-workspace
+        run: |
+          set -euo pipefail
+          uv sync
+          mkdir -p "$WORKSPACE_PATH"
+          uv run uvicorn blade_agent.server.app:create_app --factory --port 8020 >"${RUNNER_TEMP}/blade-backend.log" 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8020/openapi.json -o /dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          cat "${RUNNER_TEMP}/blade-backend.log"
+          exit 1
+
+      - name: Regenerate SDK types
+        working-directory: web
+        run: pnpm -F @blade-hq/agent-kit gen:types
+
+      - name: Verify SDK type drift
+        run: git diff --exit-code web/packages/agent-kit/src/client/types/
 
       - name: Biome lint
         working-directory: web

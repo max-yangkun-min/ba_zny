@@ -1,4 +1,4 @@
-import type { SessionInfo } from "@blade-hq/agent-kit"
+import type { SessionInfo } from "@blade-hq/agent-kit/react"
 import { SessionList as SessionListCore } from "@blade-hq/agent-kit/session"
 import { useLocation } from "wouter"
 

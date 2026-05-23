@@ -1,5 +1,5 @@
-import type { PreviewTarget } from "@blade-hq/agent-kit"
-import { resolveSessionFilePreviewTarget } from "@blade-hq/agent-kit"
+import type { PreviewTarget } from "@blade-hq/agent-kit/react"
+import { resolveSessionFilePreviewTarget } from "@blade-hq/agent-kit/react"
 
 type PushArtifact = (target: PreviewTarget) => void
 

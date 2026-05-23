@@ -1,5 +1,5 @@
 import { create } from "zustand"
-import type { ResourceBase } from "@blade-hq/agent-kit"
+import type { ResourceBase } from "@blade-hq/agent-kit/react"
 
 interface SkillCreatorState {
   activeView: "markdown" | "flow"

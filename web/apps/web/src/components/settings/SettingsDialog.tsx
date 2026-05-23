@@ -3,7 +3,7 @@ import {
   sessionsApi,
   userPreferencesApi,
   useSessionStore,
-} from "@blade-hq/agent-kit"
+} from "@blade-hq/agent-kit/react"
 import { KeyRound, Settings, X } from "lucide-react"
 import { useEffect, useState } from "react"
 

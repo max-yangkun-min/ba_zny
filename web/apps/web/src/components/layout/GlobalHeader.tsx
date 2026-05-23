@@ -8,7 +8,7 @@ import {
   useSessionStore,
   useUiStore,
   copyToClipboard,
-} from "@blade-hq/agent-kit"
+} from "@blade-hq/agent-kit/react"
 import { createVibeCodingSession } from "@blade-hq/agent-kit/api/vibe-coding"
 import { Check, Copy, Lightbulb, Loader2, Pencil, Rocket, Star } from "lucide-react"
 import { useQueryClient } from "@tanstack/react-query"

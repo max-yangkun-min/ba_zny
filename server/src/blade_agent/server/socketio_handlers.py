@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import socketio
+from pydantic import BaseModel, ValidationError
 
 from blade_agent.host.sessions import ModeId, SessionStatus
 from blade_agent.host.sessions import LegacySessionLayoutError
@@ -32,6 +33,13 @@ from blade_agent.server.deps import (
     get_vibe_coding_store,
 )
 from blade_agent.server.model_options import validate_allowed_model
+from blade_agent.server.socket_schemas import (
+    ChatCompact,
+    ChatSend,
+    ChatStop,
+    SessionSubscribe,
+    SessionUnsubscribe,
+)
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +54,25 @@ _RUNTIME_ENV_MAX_VALUE_LEN = 4096
 # 环境变量名必须是合法 shell 标识符，否则注入子进程 env 时 Python 会抛
 # ValueError: illegal environment variable name，导致工具调用在运行期失败。
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+async def _validate_socket_payload(
+    sio: socketio.AsyncServer,
+    sid: str,
+    model: type[BaseModel],
+    data: Any,
+) -> BaseModel | None:
+    try:
+        return model.model_validate(data)
+    except ValidationError as exc:
+        first_error = exc.errors()[0] if exc.errors() else {}
+        message = first_error.get("msg") or "Invalid socket payload"
+        await sio.emit(
+            "system:error",
+            {"code": "invalid_payload", "message": str(message)},
+            to=sid,
+        )
+        return None
 
 
 def _coerce_runtime_env(value: Any) -> dict[str, str] | None:
@@ -509,9 +536,10 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
     @sio.on("session:subscribe")  # type: ignore[misc]
     async def subscribe(sid: str, data: dict[str, Any]) -> None:
-        session_id = data.get("session_id", "")
-        if not isinstance(session_id, str) or not session_id:
+        payload = await _validate_socket_payload(sio, sid, SessionSubscribe, data)
+        if payload is None:
             return
+        session_id = payload.session_id
         access_level = await _resolve_session_access_level(sid, session_id)
         if access_level is None:
             await sio.emit("system:error", {"message": "Access denied for session"}, to=sid)
@@ -522,13 +550,19 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
     @sio.on("session:unsubscribe")  # type: ignore[misc]
     async def unsubscribe(sid: str, data: dict[str, Any]) -> None:
-        session_id = data.get("session_id", "")
-        if isinstance(session_id, str) and session_id:
-            await sio.leave_room(sid, session_id)
-            await sio.leave_room(sid, shared_viewer_room(session_id))
+        payload = await _validate_socket_payload(sio, sid, SessionUnsubscribe, data)
+        if payload is None:
+            return
+        session_id = payload.session_id
+        await sio.leave_room(sid, session_id)
+        await sio.leave_room(sid, shared_viewer_room(session_id))
 
     @sio.on("chat:send")  # type: ignore[misc]
     async def chat_send(sid: str, data: dict[str, Any]) -> None:
+        payload = await _validate_socket_payload(sio, sid, ChatSend, data)
+        if payload is None:
+            return
+        data = payload.model_dump(mode="python", exclude_none=True)
         session_id = data.get("session_id", "")
         message = data.get("message", "")
         askuser_answer = data.get("askuser_answer")
@@ -683,11 +717,15 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         # 本次 chat:send 已通过所有入口校验（含 replay 不匹配门）、确认会启动 chat：
         # runtime_env 按本条消息为准——带了就覆盖，没带就清空。放在所有 early-return
         # 之后，确保任何被拒绝的请求都不会篡改会话级临时变量。
-        store = get_runtime_env_store()
-        if cleaned_runtime_env:
-            store.set(session_id, cleaned_runtime_env)
-        else:
-            store.clear(session_id)
+        try:
+            store = get_runtime_env_store()
+        except AssertionError:
+            store = None
+        if store is not None:
+            if cleaned_runtime_env:
+                store.set(session_id, cleaned_runtime_env)
+            else:
+                store.clear(session_id)
 
         async def _emit_workspace_files_changed() -> None:
             payload = {"session_id": session_id}
@@ -995,7 +1033,10 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
     @sio.on("chat:stop")  # type: ignore[misc]
     async def chat_stop(sid: str, data: dict) -> None:
-        session_id = data.get("session_id", "")
+        payload = await _validate_socket_payload(sio, sid, ChatStop, data)
+        if payload is None:
+            return
+        session_id = payload.session_id
         if not isinstance(session_id, str) or not await _require_session_owner(sid, session_id):
             await sio.emit("system:error", {"message": "Access denied for session"}, to=sid)
             return
@@ -1008,7 +1049,10 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
     @sio.on("chat:compact")  # type: ignore[misc]
     async def chat_compact(sid: str, data: dict[str, Any]) -> dict[str, Any] | Any:
-        session_id = data.get("session_id", "")
+        payload = await _validate_socket_payload(sio, sid, ChatCompact, data)
+        if payload is None:
+            return None
+        session_id = payload.session_id
         if not isinstance(session_id, str) or not await _require_session_owner(sid, session_id):
             await sio.emit("system:error", {"message": "Access denied for session"}, to=sid)
             return {"status": "error", "message": "Access denied for session"}

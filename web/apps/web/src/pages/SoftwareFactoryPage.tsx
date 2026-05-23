@@ -1,4 +1,4 @@
-import { softwareFactoryApi } from "@blade-hq/agent-kit"
+import { softwareFactoryApi } from "@blade-hq/agent-kit/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Download, Pencil, Trash2, X } from "lucide-react"
 import { useMemo, useRef, useState } from "react"

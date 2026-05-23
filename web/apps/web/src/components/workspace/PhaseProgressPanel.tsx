@@ -1,4 +1,5 @@
-import { apiFetchText, cn } from "@blade-hq/agent-kit"
+import { apiFetchText, cn } from "@blade-hq/agent-kit/react"
+import { BladeApiError } from "@blade-hq/agent-kit/client"
 import { useQuery } from "@tanstack/react-query"
 
 type PhaseStatus = "pending" | "running" | "success" | "failed"
@@ -109,7 +110,7 @@ async function fetchPhaseProgress(sessionId: string, signal?: AbortSignal): Prom
     )
     return normalizePhaseProgress(JSON.parse(raw))
   } catch (error) {
-    if (error instanceof Error && error.message.startsWith("API 404:")) {
+    if (error instanceof BladeApiError && error.status === 404) {
       return null
     }
     if (error instanceof SyntaxError) {

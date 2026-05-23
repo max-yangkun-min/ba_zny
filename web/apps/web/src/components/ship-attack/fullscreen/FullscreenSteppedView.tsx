@@ -1,4 +1,4 @@
-import { type ChatMessage, getTextContent, groupMessagesByLoop } from "@blade-hq/agent-kit"
+import { type ChatMessage, getTextContent, groupMessagesByLoop } from "@blade-hq/agent-kit/react"
 import {
   AssistantTurnBlock,
   ErrorMessageBlock,

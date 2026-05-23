@@ -1,4 +1,4 @@
-import { apiFetchText, skillDisplayName } from "@blade-hq/agent-kit"
+import { apiFetch, apiFetchText, skillDisplayName } from "@blade-hq/agent-kit/react"
 import { useQuery } from "@tanstack/react-query"
 import {
   AlertTriangle,
@@ -533,11 +533,9 @@ export function SkillVisualization({ sessionId, hideResources = false }: SkillVi
   const { data: skillInfo, isLoading: infoLoading } = useQuery({
     queryKey: ["skill-info", sessionId],
     queryFn: async () => {
-      const response = await fetch(
+      return apiFetch<SkillInfo>(
         `/api/sessions/${encodeURIComponent(sessionId)}/skill-info`,
       )
-      if (!response.ok) throw new Error("Failed to fetch skill info")
-      return response.json() as Promise<SkillInfo>
     },
     enabled: !!sessionId,
   })

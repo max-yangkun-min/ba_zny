@@ -6,7 +6,7 @@ import {
   useSessionStore,
   useSkills,
   useUiStore,
-} from "@blade-hq/agent-kit"
+} from "@blade-hq/agent-kit/react"
 import { extractLatestPlanMessages } from "@blade-hq/agent-kit/plan"
 import {
   FileText,

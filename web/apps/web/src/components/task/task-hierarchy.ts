@@ -1,4 +1,4 @@
-import type { Task } from "@blade-hq/agent-kit"
+import type { Task } from "@blade-hq/agent-kit/react"
 
 export type TaskGroupStatus = "done" | "in_progress" | "pending" | "failed"
 

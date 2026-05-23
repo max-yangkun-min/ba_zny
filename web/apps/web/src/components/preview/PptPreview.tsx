@@ -1,4 +1,4 @@
-import { getBaseUrl, useAuthStore } from "@blade-hq/agent-kit"
+import { apiFetchResponse, getBaseUrl } from "@blade-hq/agent-kit/react"
 import { Download, FileWarning, Loader2 } from "lucide-react"
 import { useDeferredValue, useEffect, useRef, useState } from "react"
 import { pptxToHtml } from "@jvmr/pptx-to-html"
@@ -159,24 +159,8 @@ export function PptPreview({ fileUrl, sourceUrl, title, fileKey, revision }: Pro
     async function load() {
       try {
         setIsLoading(true)
-        const token = useAuthStore.getState().token
         const resolvedUrl = fileUrl.startsWith("http") ? fileUrl : `${getBaseUrl()}${fileUrl}`
-        const res = await fetch(resolvedUrl, {
-          credentials: "include",
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
-          signal: ac.signal,
-        })
-        if (!res.ok) {
-          const body = await res.text()
-          let detail = body
-          try {
-            const parsed = JSON.parse(body) as { detail?: string }
-            detail = parsed.detail ?? body
-          } catch {
-            /* keep raw text */
-          }
-          throw new Error(detail || `${res.status}`)
-        }
+        const res = await apiFetchResponse(resolvedUrl, { signal: ac.signal })
 
         const buffer = await res.arrayBuffer()
         if (ac.signal.aborted) return

@@ -5,8 +5,8 @@
  * Plays mock event sequences into stores to render MessageList
  * without a real backend connection.
  */
-import type { ChatMessage } from "@blade-hq/agent-kit"
-import { useChatStore } from "@blade-hq/agent-kit"
+import type { ChatMessage } from "@blade-hq/agent-kit/react"
+import { useChatStore } from "@blade-hq/agent-kit/react"
 import { MessageList } from "@blade-hq/agent-kit/chat"
 import { useCallback, useRef, useState } from "react"
 import { MOCK_SESSION_ID, mockScenarioGroups, mockScenarios } from "../fixtures/chat-mock"

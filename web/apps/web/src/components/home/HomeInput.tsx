@@ -21,7 +21,7 @@ import {
   useModelConfig,
   usePreferredModel,
   type QuickScenario,
-} from "@blade-hq/agent-kit"
+} from "@blade-hq/agent-kit/react"
 import Placeholder from "@tiptap/extension-placeholder"
 import { EditorContent, type Editor as TiptapEditor, useEditor } from "@tiptap/react"
 import StarterKit from "@tiptap/starter-kit"

@@ -1,38 +1,118 @@
 {
   "name": "@blade-hq/agent-kit",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "main": "src/index.ts",
-  "types": "src/index.ts",
   "exports": {
-    ".": "./src/index.ts",
-    "./client": "./src/client.ts",
-    "./react": "./src/react.ts",
-    "./ui": "./src/ui.ts",
-    "./api/licenses": "./src/api-licenses.ts",
-    "./api/vibe-coding": "./src/api-vibe-coding.ts",
-    "./chat": "./src/chat.ts",
-    "./plan": "./src/plan.ts",
-    "./cards/register": "./src/cards-register.ts",
-    "./devtools/bridge-devtools": "./src/devtools-bridge.ts",
-    "./session": "./src/session.ts",
-    "./workspace": "./src/workspace.ts"
+    "./client": {
+      "source": "./src/client/index.ts",
+      "types": "./src/client/index.ts",
+      "import": "./src/client/index.ts"
+    },
+    "./react": {
+      "source": "./src/react/index.ts",
+      "types": "./src/react/index.ts",
+      "import": "./src/react/index.ts"
+    },
+    "./chat": "./src/react/components/chat/index.ts",
+    "./plan": "./src/react/components/plan/index.ts",
+    "./session": "./src/react/components/session/index.ts",
+    "./workspace": "./src/react/components/workspace/index.ts",
+    "./api/licenses": "./src/react/api/licenses.ts",
+    "./api/vibe-coding": "./src/react/api/vibe-coding.ts",
+    "./cards/register": "./src/react/cards/register.ts",
+    "./devtools/bridge-devtools": "./src/react/devtools/bridge-devtools/index.ts",
+    "./components/session": "./src/react/components/session/index.ts",
+    "./components/workspace": "./src/react/components/workspace/index.ts"
   },
+  "publishConfig": {
+    "exports": {
+      "./client": {
+        "types": "./dist/client/index.d.ts",
+        "import": "./dist/client/index.js"
+      },
+      "./react": {
+        "types": "./dist/react/index.d.ts",
+        "import": "./dist/react/index.js"
+      },
+      "./chat": "./dist/react/components/chat/index.js",
+      "./plan": "./dist/react/components/plan/index.js",
+      "./session": "./dist/react/components/session/index.js",
+      "./workspace": "./dist/react/components/workspace/index.js",
+      "./api/licenses": "./dist/react/api/licenses.js",
+      "./api/vibe-coding": "./dist/react/api/vibe-coding.js",
+      "./cards/register": "./dist/react/cards/register.js",
+      "./devtools/bridge-devtools": "./dist/react/devtools/bridge-devtools/index.js",
+      "./components/session": "./dist/react/components/session/index.js",
+      "./components/workspace": "./dist/react/components/workspace/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "README.md"
+  ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc --noEmit"
+    "build": "tsup",
+    "gen:types": "node scripts/gen-types.mjs",
+    "gen:types:check": "node scripts/gen-types.mjs && git diff --exit-code src/client/types/",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
   },
   "dependencies": {
-    "@bladeai/agent-core": "workspace:*"
+    "@radix-ui/react-tooltip": "^1.2.7",
+    "@radix-ui/react-use-controllable-state": "^1.2.2",
+    "@shikijs/langs": "^4.0.1",
+    "@shikijs/themes": "^4.0.1",
+    "@streamdown/cjk": "^1.0.3",
+    "@streamdown/math": "^1.0.2",
+    "@streamdown/mermaid": "^1.0.2",
+    "@tiptap/extension-mention": "^3.20.4",
+    "@tiptap/pm": "^3.20.4",
+    "@tiptap/react": "^3.20.4",
+    "@tiptap/starter-kit": "^3.20.4",
+    "@tiptap/suggestion": "^3.20.4",
+    "arktype": "^2.1.0",
+    "clsx": "^2.1.0",
+    "js-yaml": "^4.1.0",
+    "lucide-react": "^0.468.0",
+    "motion": "^12.38.0",
+    "radix-ui": "^1.4.3",
+    "shiki": "^4.0.1",
+    "socket.io-client": "^4.8.0",
+    "streamdown": "^2.0.0",
+    "tailwind-merge": "^2.6.0",
+    "zustand": "^5.0.0"
   },
   "peerDependencies": {
+    "@tanstack/react-query": "^5.0.0",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "sonner": "^2.0.7"
+  },
+  "peerDependenciesMeta": {
+    "@tanstack/react-query": {
+      "optional": true
+    },
+    "react": {
+      "optional": true
+    },
+    "react-dom": {
+      "optional": true
+    },
+    "sonner": {
+      "optional": true
+    }
   },
   "devDependencies": {
-    "@types/react": "^19.0.0",
-    "@types/react-dom": "^19.0.0",
-    "typescript": "^5.7.0"
+    "@types/js-yaml": "^4.0.9",
+    "@types/react": "^19.2.14",
+    "@types/react-dom": "^19.2.3",
+    "json-schema-to-typescript": "^15.0.4",
+    "openapi-typescript": "^7.10.1",
+    "sonner": "^2.0.7",
+    "tsup": "^8.5.1",
+    "typescript": "^5.7.0",
+    "vitest": "^3.2.4"
   }
 }

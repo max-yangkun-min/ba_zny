@@ -1,4 +1,4 @@
-import { deriveDeprecateEntryIds, type MessageContent, type RuntimeEvent, sessionsApi, useChat, useRuntimeStore, useSessionStore } from "@blade-hq/agent-kit"
+import { deriveDeprecateEntryIds, type MessageContent, type RuntimeEvent, sessionsApi, useChat, useRuntimeStore, useSessionStore } from "@blade-hq/agent-kit/react"
 import { ChatInput, type FileComposerAttachment } from "@blade-hq/agent-kit/chat"
 import { ChevronDown, ChevronUp, Clock, Maximize2, MessageSquare, Plus } from "lucide-react"
 import { useCallback, useState } from "react"

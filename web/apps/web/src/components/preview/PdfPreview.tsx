@@ -1,4 +1,4 @@
-import { getBaseUrl, useAuthStore } from "@blade-hq/agent-kit"
+import { apiFetchResponse, getBaseUrl } from "@blade-hq/agent-kit/react"
 import { Download, ExternalLink, FileWarning, Loader2 } from "lucide-react"
 import { useEffect, useState } from "react"
 
@@ -20,14 +20,8 @@ export function PdfPreview({ url, title }: Props) {
 
     async function load() {
       try {
-        const token = useAuthStore.getState().token
         const resolvedUrl = url.startsWith("http") ? url : `${getBaseUrl()}${url}`
-        const res = await fetch(resolvedUrl, {
-          credentials: "include",
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
-          signal: ac.signal,
-        })
-        if (!res.ok) throw new Error(`${res.status}`)
+        const res = await apiFetchResponse(resolvedUrl, { signal: ac.signal })
         const blob = await res.blob()
         if (ac.signal.aborted) return
         objectUrl = URL.createObjectURL(blob)

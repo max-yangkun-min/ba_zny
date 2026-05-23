@@ -1,3 +1,4 @@
+import { apiFetchResponse } from "@blade-hq/agent-kit/react"
 import { Download, Loader2 } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 
@@ -22,8 +23,7 @@ export function DocxPreview({ src }: Props) {
 
       try {
         const { renderAsync } = await import("docx-preview")
-        const response = await fetch(src, { credentials: "include" })
-        if (!response.ok) throw new Error(`HTTP ${response.status}`)
+        const response = await apiFetchResponse(src)
         const blob = await response.blob()
 
         if (cancelled || !containerRef.current) return

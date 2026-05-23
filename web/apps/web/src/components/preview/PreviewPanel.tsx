@@ -1,5 +1,5 @@
-import type { PreviewTarget } from "@blade-hq/agent-kit"
-import { useUiStore } from "@blade-hq/agent-kit"
+import type { PreviewTarget } from "@blade-hq/agent-kit/react"
+import { useUiStore } from "@blade-hq/agent-kit/react"
 import { X } from "lucide-react"
 import type { ComponentType } from "react"
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react"

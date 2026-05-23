@@ -2,18 +2,14 @@ import { useConfigStore } from "@/stores/config-store"
 import { useEditorStore } from "@/stores/editor-store"
 import * as Sentry from "@sentry/react"
 import {
-  attachHostBridgeListener,
-  initSocket,
+  BladeClientProvider,
+  attachClientToStores,
+  bootstrapBladeClient,
   resolveEffectiveTheme,
-  setBaseUrl,
-  setOnWorkspaceFilesChanged,
-  setSocketBaseUrl,
   setAnalyticsClient,
-  useChatStore,
   useRuntimeFeaturesStore,
-  useSessionStore,
   useUiStore,
-} from "@blade-hq/agent-kit"
+} from "@blade-hq/agent-kit/react"
 import "@blade-hq/agent-kit/cards/register"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { StrictMode } from "react"
@@ -27,7 +23,6 @@ import { AppCrashBoundary } from "./components/common/AppCrashBoundary"
 const params = new URLSearchParams(location.search)
 const embeddedBackendUrl = params.get("backend_url")
 const fallbackBackendUrl = import.meta.env.VITE_BACKEND_URL ?? ""
-const isSharePage = location.pathname.startsWith("/share/")
 
 function resolveBackendUrl(configBackendUrl: string) {
   if (embeddedBackendUrl) {
@@ -42,16 +37,26 @@ function resolveBackendUrl(configBackendUrl: string) {
 }
 
 let currentBackendUrl = resolveBackendUrl(useConfigStore.getState().backendUrl)
-setBaseUrl(currentBackendUrl)
-attachHostBridgeListener(() => {
-  const activeSessionId = useSessionStore.getState().activeSessionId
-  return {
-    sessionId: activeSessionId,
-    activeSessionId,
-    isStreaming: activeSessionId ? (useChatStore.getState().isStreaming[activeSessionId] ?? false) : false,
-  }
+const queryClient = new QueryClient({
+  defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
 })
-setOnWorkspaceFilesChanged(({ filePath, sessionId }) => {
+
+;(globalThis as { __agentQueryClient?: QueryClient }).__agentQueryClient = queryClient
+
+const client = bootstrapBladeClient({ baseUrl: currentBackendUrl })
+
+function applyBackendUrl(nextUrl: string) {
+  if (nextUrl === currentBackendUrl) {
+    return
+  }
+  currentBackendUrl = nextUrl
+  client.setBaseUrl(nextUrl)
+  attachClientToStores(client)
+}
+
+window.addEventListener("blade:workspace-files-changed", (event) => {
+  const { filePath, sessionId } = (event as CustomEvent<{ filePath?: string; sessionId: string }>)
+    .detail
   void useEditorStore.getState().refreshFiles(sessionId, filePath ? [filePath] : undefined)
   if (!filePath || filePath === "skill_data/SKILL.md") {
     void queryClient.invalidateQueries({ queryKey: ["skill-content", sessionId] })
@@ -71,10 +76,7 @@ function waitForConfig(): Promise<void> {
       if (next.initialized) {
         unsubscribe()
         const nextUrl = resolveBackendUrl(next.backendUrl)
-        if (nextUrl !== currentBackendUrl) {
-          currentBackendUrl = nextUrl
-          setBaseUrl(nextUrl)
-        }
+        applyBackendUrl(nextUrl)
         resolve()
       }
     })
@@ -83,8 +85,6 @@ function waitForConfig(): Promise<void> {
 
 async function loadRuntimeConfig(baseUrl: string) {
   try {
-    const res = await fetch(`${baseUrl.replace(/\/$/, "")}/api/config`)
-    if (!res.ok) return
     const {
       sentryDsn,
       posthogKey,
@@ -93,7 +93,7 @@ async function loadRuntimeConfig(baseUrl: string) {
       asrProvider,
       publicSharingEnabled,
       memoryEnabled,
-    } = (await res.json()) as {
+    } = await client.json<{
       sentryDsn?: string
       posthogKey?: string
       posthogHost?: string
@@ -101,7 +101,7 @@ async function loadRuntimeConfig(baseUrl: string) {
       asrProvider?: "volcengine" | "qwen"
       publicSharingEnabled?: boolean
       memoryEnabled?: boolean
-    }
+    }>("GET", `${baseUrl.replace(/\/$/, "")}/api/config`)
     if (sentryDsn) {
       Sentry.init({
         dsn: sentryDsn,
@@ -126,7 +126,14 @@ async function loadRuntimeConfig(baseUrl: string) {
         script.src = `${assetHost}/static/array.js`
         script.async = true
         script.onload = () => {
-          const ph = (window as unknown as { posthog?: { init: (k: string, c: object) => void } }).posthog
+          const ph = (
+            window as unknown as {
+              posthog?: {
+                capture: (name: string, props?: Record<string, unknown>) => void
+                init: (key: string, config: object) => void
+              }
+            }
+          ).posthog
           if (!ph) {
             resolve()
             return
@@ -137,7 +144,7 @@ async function loadRuntimeConfig(baseUrl: string) {
             disable_session_recording: true,
             capture_pageview: true,
           })
-          setAnalyticsClient(ph as never)
+          setAnalyticsClient(ph)
           resolve()
         }
         script.onerror = () => resolve()
@@ -154,28 +161,10 @@ waitForConfig()
     void loadRuntimeConfig(currentBackendUrl)
   })
   .finally(() => {
-    if (!isSharePage) {
-      initSocket(currentBackendUrl)
-    }
     useConfigStore.subscribe((state) => {
-      const nextBackendUrl = resolveBackendUrl(state.backendUrl)
-      if (nextBackendUrl === currentBackendUrl) {
-        return
-      }
-
-      currentBackendUrl = nextBackendUrl
-      setBaseUrl(nextBackendUrl)
-      if (!isSharePage) {
-        setSocketBaseUrl(nextBackendUrl)
-      }
+      applyBackendUrl(resolveBackendUrl(state.backendUrl))
     })
   })
-
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
-})
-
-;(globalThis as { __agentQueryClient?: QueryClient }).__agentQueryClient = queryClient
 
 const OVERSIZED_FILE_TOASTER_ID = "oversized-file-toast"
 
@@ -206,12 +195,14 @@ function AppToaster() {
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <QueryClientProvider client={queryClient}>
-      <AppCrashBoundary>
-        <App />
-      </AppCrashBoundary>
-      <AppToaster />
-    </QueryClientProvider>
+    <BladeClientProvider client={client}>
+      <QueryClientProvider client={queryClient}>
+        <AppCrashBoundary>
+          <App />
+        </AppCrashBoundary>
+        <AppToaster />
+      </QueryClientProvider>
+    </BladeClientProvider>
   </StrictMode>,
 )
 

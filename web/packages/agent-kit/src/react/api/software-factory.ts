@@ -1,0 +1,25 @@
+import type { SoftwareFactoryResource } from "../../client/resources/software-factory"
+import { getClient } from "./client"
+export type * from "../../client/resources/software-factory"
+const r = (): SoftwareFactoryResource => getClient().softwareFactory
+export const listSoftware = (...args: Parameters<SoftwareFactoryResource["listSoftware"]>) => r().listSoftware(...args)
+export const getSoftware = (...args: Parameters<SoftwareFactoryResource["getSoftware"]>) => r().getSoftware(...args)
+export const deleteSoftware = (...args: Parameters<SoftwareFactoryResource["deleteSoftware"]>) => r().deleteSoftware(...args)
+export const createSoftware = (...args: Parameters<SoftwareFactoryResource["createSoftware"]>) => r().createSoftware(...args)
+export const updateSoftware = (...args: Parameters<SoftwareFactoryResource["updateSoftware"]>) => r().updateSoftware(...args)
+export const bindTopicModuleSession = (...args: Parameters<SoftwareFactoryResource["bindTopicModuleSession"]>) => r().bindTopicModuleSession(...args)
+export const submitModuleForReview = (...args: Parameters<SoftwareFactoryResource["submitModuleForReview"]>) => r().submitModuleForReview(...args)
+export const completeModule = (...args: Parameters<SoftwareFactoryResource["completeModule"]>) => r().completeModule(...args)
+export const reopenModule = (...args: Parameters<SoftwareFactoryResource["reopenModule"]>) => r().reopenModule(...args)
+export const listSharedFiles = (...args: Parameters<SoftwareFactoryResource["listSharedFiles"]>) => r().listSharedFiles(...args)
+export const createSharedFile = (...args: Parameters<SoftwareFactoryResource["createSharedFile"]>) => r().createSharedFile(...args)
+export const uploadSoftwareDocuments = (...args: Parameters<SoftwareFactoryResource["uploadSoftwareDocuments"]>) => r().uploadSoftwareDocuments(...args)
+export const ensureIssueSession = (...args: Parameters<SoftwareFactoryResource["ensureIssueSession"]>) => r().ensureIssueSession(...args)
+export const listCodingTasks = (...args: Parameters<SoftwareFactoryResource["listCodingTasks"]>) => r().listCodingTasks(...args)
+export const startCoding = (...args: Parameters<SoftwareFactoryResource["startCoding"]>) => r().startCoding(...args)
+export const readShareFileContent = (...args: Parameters<SoftwareFactoryResource["readShareFileContent"]>) => r().readShareFileContent(...args)
+export const syncShare = (...args: Parameters<SoftwareFactoryResource["syncShare"]>) => r().syncShare(...args)
+export const listTopics = (...args: Parameters<SoftwareFactoryResource["listTopics"]>) => r().listTopics(...args)
+export const replaceTopics = (...args: Parameters<SoftwareFactoryResource["replaceTopics"]>) => r().replaceTopics(...args)
+export const getFactoryExportUrl = (...args: Parameters<SoftwareFactoryResource["getFactoryExportUrl"]>) => r().getFactoryExportUrl(...args)
+export const importFactory = (...args: Parameters<SoftwareFactoryResource["importFactory"]>) => r().importFactory(...args)

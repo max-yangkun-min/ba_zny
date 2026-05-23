@@ -1,4 +1,4 @@
-import { copyToClipboard } from "@blade-hq/agent-kit"
+import { copyToClipboard } from "@blade-hq/agent-kit/react"
 import * as Sentry from "@sentry/react"
 import { AlertTriangle, Copy, RefreshCcw } from "lucide-react"
 import { Component, type ErrorInfo, type ReactNode } from "react"

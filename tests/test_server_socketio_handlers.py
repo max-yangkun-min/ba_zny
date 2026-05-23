@@ -562,6 +562,47 @@ async def test_unsubscribe_leaves_owner_and_shared_rooms() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "event_name",
+    [
+        "session:subscribe",
+        "session:unsubscribe",
+        "chat:send",
+        "chat:stop",
+        "chat:compact",
+    ],
+)
+async def test_core_socket_handlers_emit_system_error_for_invalid_payload(
+    event_name: str,
+) -> None:
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+    emitted: list[tuple[str, dict[str, object], str | None]] = []
+
+    async def fake_emit(
+        event: str,
+        data: dict[str, object],
+        to: str | None = None,
+        room: str | None = None,
+    ) -> None:
+        del room
+        emitted.append((event, data, to))
+
+    sio.emit = fake_emit  # type: ignore[method-assign]
+
+    result = await sio.handlers["/"][event_name]("sid-invalid", {})
+
+    assert result is None
+    assert emitted == [
+        (
+            "system:error",
+            {"code": "invalid_payload", "message": "Field required"},
+            "sid-invalid",
+        )
+    ]
+
+
+@pytest.mark.asyncio
 async def test_chat_send_rejects_shared_viewer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

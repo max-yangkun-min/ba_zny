@@ -1,4 +1,4 @@
-import { ResourceIframe, type PreviewTarget, type UiMeta } from "@blade-hq/agent-kit"
+import { ResourceIframe, type PreviewTarget, type UiMeta } from "@blade-hq/agent-kit/react"
 import { HtmlPreview } from "./HtmlPreview"
 
 function buildUi(target: PreviewTarget): UiMeta {

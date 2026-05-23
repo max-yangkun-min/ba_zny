@@ -1,0 +1,4 @@
+- `react/sockets/event-bridge.ts` 仍需兼容旧 store 事件处理逻辑，生成的 Socket payload 类型与旧 `TurnProjection` / `PatchEnvelope` 形态不完全一致；本任务先保留 client/socket 的强类型实例，在 bridge 内用 legacy payload 适配，后续应按生成类型逐个收敛。
+- `attachClientToStores(client)` 已改为调用所有 store 的显式 `setClient` action，不再通过兼容包装直接写入 `_client`。
+- TODO: `react/sockets/event-bridge.ts` 的 `chat:start` 等 legacy 事件仍未纳入生成的 `ServerToClientEvents`，bridge 继续保留 legacy payload 适配；后续需要补齐后端 socket schema 后移除宽松监听。
+- `web/apps/web/src/lib/webdav-config.ts`: 读取/写入前端 WebDAV 配置文件，不属于后端 SDK API，保留 `fetch` 并标注 `SDK-EXEMPT`。

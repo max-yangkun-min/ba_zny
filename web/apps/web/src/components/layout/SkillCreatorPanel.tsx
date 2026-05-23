@@ -6,7 +6,7 @@ import {
   useChatStore,
   useSessionStore,
   useUiStore,
-} from "@blade-hq/agent-kit"
+} from "@blade-hq/agent-kit/react"
 import { extractLatestPlanMessages, type SkillCatalogItem } from "@blade-hq/agent-kit/plan"
 import { FileText, GitBranch, PanelRightOpen, TestTube2 } from "lucide-react"
 import type { ComponentType } from "react"

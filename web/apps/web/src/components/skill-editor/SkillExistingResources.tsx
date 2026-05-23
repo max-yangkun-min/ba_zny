@@ -1,4 +1,4 @@
-import { apiFetch } from "@blade-hq/agent-kit"
+import { apiFetch } from "@blade-hq/agent-kit/react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { BookOpen, ChevronDown, ChevronUp, Database, Send, Trash2, Wrench, X } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"

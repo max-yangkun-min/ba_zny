@@ -1,4 +1,4 @@
-import { useSession } from "@blade-hq/agent-kit"
+import { useSession } from "@blade-hq/agent-kit/react"
 import { useState } from "react"
 import { useRoute } from "wouter"
 import { isReplaySession } from "../session/session-utils"

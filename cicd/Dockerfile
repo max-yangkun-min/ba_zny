@@ -21,7 +21,6 @@ RUN npm install -g pnpm@10.33.0 --registry="${NPM_CONFIG_REGISTRY}"
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
 COPY web/apps/web/package.json apps/web/package.json
 COPY web/packages/agent-kit/package.json packages/agent-kit/package.json
-COPY web/packages/core/package.json packages/core/package.json
 COPY web/packages/collab-editor/package.json packages/collab-editor/package.json
 COPY web/scripts/install-git-hooks.cjs scripts/install-git-hooks.cjs
 
