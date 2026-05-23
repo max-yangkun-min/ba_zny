@@ -151,7 +151,7 @@ jobs:
           NPM_CONFIG_REGISTRY: ${{ matrix.npm_registry }}
         run: |
           pnpm install --frozen-lockfile
-          pnpm build
+          pnpm --filter @agent/web build
 
       - name: Build and push image
         uses: docker/build-push-action@v6
