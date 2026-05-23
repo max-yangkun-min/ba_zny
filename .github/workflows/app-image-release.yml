@@ -74,6 +74,7 @@ jobs:
             uv_index_url: http://192.168.130.23:8081/repository/pypi-files-proxy/simple
             python_files_base_url: http://192.168.130.23:8081/repository/pypi-files-proxy
             python_index_trusted_host: 192.168.130.23
+            npm_registry: http://127.0.0.1:8081/repository/npm-proxy/
           - arch: arm64
             platform: linux/arm64
             runner: ubuntu-24.04-arm
@@ -81,6 +82,7 @@ jobs:
             uv_index_url: https://pypi.org/simple
             python_files_base_url: https://files.pythonhosted.org
             python_index_trusted_host: ""
+            npm_registry: https://registry.npmjs.org
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -124,12 +126,19 @@ jobs:
             --username "${ALIYUN_REGISTRY_USERNAME}" \
             --password-stdin
 
-      - name: Configure Node.js
+      - name: Configure Node.js on gpu23
+        if: matrix.arch == 'amd64'
         shell: bash
         run: |
           echo "$HOME/.local/node24/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.local/node24/bin:$PATH"
           node --version
+
+      - name: Configure Node.js on GitHub hosted arm64
+        if: matrix.arch == 'arm64'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -139,7 +148,7 @@ jobs:
       - name: Build web dist once
         working-directory: web
         env:
-          NPM_CONFIG_REGISTRY: http://127.0.0.1:8081/repository/npm-proxy/
+          NPM_CONFIG_REGISTRY: ${{ matrix.npm_registry }}
         run: |
           pnpm install --frozen-lockfile
           pnpm build
