@@ -5,6 +5,7 @@ import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
+from http.client import HTTPException
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -156,7 +157,7 @@ class TokenizerClient:
             try:
                 self._download_tokenizer_json(url, tokenizer_path, expected_sha256=expected_sha256)
                 return tokenizer_path
-            except (HTTPError, URLError, OSError, TimeoutError, ValueError) as exc:
+            except (HTTPError, URLError, OSError, TimeoutError, ValueError, HTTPException) as exc:
                 download_errors.append(f"{url}: {exc}")
 
         detail = "; ".join(download_errors) if download_errors else "no candidate URL"
