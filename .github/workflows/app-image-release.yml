@@ -244,6 +244,8 @@ jobs:
 
       - name: Build NPM package
         working-directory: web
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
         run: |
           pnpm install --frozen-lockfile
           pnpm --filter @bladeai/agent-core build
@@ -304,7 +306,7 @@ jobs:
       - build-and-push
       - publish-manifest
       - publish-packages
-    if: always()
+    if: always() && (github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'v'))
     runs-on: ubuntu-latest
     outputs:
       event_key: ${{ steps.render.outputs.event_key }}
