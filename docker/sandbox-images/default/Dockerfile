@@ -152,7 +152,14 @@ RUN set -e; \
     step_end="$(date +%s)"; \
     echo "sandbox build step done: apt cleanup $(date -Is) elapsed=$((step_end - step_start))s"
 
-RUN mkdir -p /workspace /opt/blade/skills
+RUN mkdir -p /workspace /opt/blade/skills /root/.blade /opt/blade/sandbox-meta
+
+# AGENTS.md：智能体启动时由 host 自动注入到 system prompt（host 读 ~/.blade/AGENTS.md）
+COPY AGENTS.md.tmpl /root/.blade/AGENTS.md
+# 完整包清单：智能体需要确认某个包是否存在/查精确版本时读这里
+COPY apt-packages.txt requirements-sci.txt requirements-office.txt \
+     requirements-media.txt requirements-web.txt requirements-ai.txt \
+     /opt/blade/sandbox-meta/
 
 ENV HOME=/root
 

@@ -1,0 +1,142 @@
+"""Tests for AGENTS.md injection and runtime-context generation in PromptBuilder."""
+
+from __future__ import annotations
+
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from blade_agent.host.orchestrator.prompt import PromptBuilder
+from blade_agent.host.sessions.modes import ModeId, ModeSpec
+
+
+_MODE = ModeSpec(id=ModeId.EXECUTING, title="执行", prompt="mode prompt")
+
+
+def _build(
+    *,
+    network_online: bool = False,
+    user_workspace: Path | None = None,
+) -> str:
+    builder = PromptBuilder(network_online=network_online)
+    return builder.build_prompt(
+        mode=_MODE,
+        base_prompt="base prompt",
+        today=date(2026, 5, 24),
+        cwd="/workspace",
+        user_workspace=user_workspace,
+    ).system_prompt
+
+
+# ---------- runtime-context ----------
+
+
+def test_runtime_context_offline_by_default() -> None:
+    prompt = _build()
+    assert "<runtime-context>" in prompt
+    assert "当前网络状态：离线" in prompt
+    assert "当前网络状态：联网" not in prompt
+
+
+def test_runtime_context_online_when_flag_set() -> None:
+    prompt = _build(network_online=True)
+    assert "当前网络状态：联网" in prompt
+    assert "当前网络状态：离线" not in prompt
+
+
+# ---------- AGENTS.md injection ----------
+
+
+def test_agents_md_absent_emits_no_tag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    prompt = _build(user_workspace=workspace)
+    assert "<agents-md" not in prompt
+
+
+def test_agents_md_home_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = tmp_path / "home"
+    (home / ".blade").mkdir(parents=True)
+    (home / ".blade" / "AGENTS.md").write_text("HOME_AGENTS_BODY", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+
+    prompt = _build(user_workspace=workspace)
+    assert '<agents-md source="home">' in prompt
+    assert "HOME_AGENTS_BODY" in prompt
+    assert '<agents-md source="workspace">' not in prompt
+
+
+def test_agents_md_workspace_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
+    workspace = tmp_path / "ws"
+    (workspace / ".blade").mkdir(parents=True)
+    (workspace / ".blade" / "AGENTS.md").write_text("WS_BODY", encoding="utf-8")
+
+    prompt = _build(user_workspace=workspace)
+    assert '<agents-md source="workspace">' in prompt
+    assert "WS_BODY" in prompt
+    assert '<agents-md source="home">' not in prompt
+
+
+def test_agents_md_both_present_home_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    (home / ".blade").mkdir(parents=True)
+    (home / ".blade" / "AGENTS.md").write_text("HOME_BODY", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+
+    workspace = tmp_path / "ws"
+    (workspace / ".blade").mkdir(parents=True)
+    (workspace / ".blade" / "AGENTS.md").write_text("WS_BODY", encoding="utf-8")
+
+    prompt = _build(user_workspace=workspace)
+    home_pos = prompt.find("HOME_BODY")
+    ws_pos = prompt.find("WS_BODY")
+    assert 0 <= home_pos < ws_pos
+
+
+def test_agents_md_empty_file_is_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    (home / ".blade").mkdir(parents=True)
+    (home / ".blade" / "AGENTS.md").write_text("   \n\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+
+    prompt = _build(user_workspace=None)
+    assert "<agents-md" not in prompt
+
+
+def test_agents_md_invalid_utf8_does_not_raise(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    home = tmp_path / "home"
+    (home / ".blade").mkdir(parents=True)
+    (home / ".blade" / "AGENTS.md").write_bytes(b"\xff\xfe\xfdnot utf-8")
+    monkeypatch.setenv("HOME", str(home))
+
+    with caplog.at_level("WARNING"):
+        prompt = _build(user_workspace=None)
+    assert "<agents-md" not in prompt
+    assert any("AGENTS.md" in record.message for record in caplog.records)
+
+
+# ---------- position relative to other segments ----------
+
+
+def test_runtime_context_appears_after_agents_md(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    (home / ".blade").mkdir(parents=True)
+    (home / ".blade" / "AGENTS.md").write_text("HOME_MARKER", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+
+    prompt = _build(network_online=True, user_workspace=None)
+    assert prompt.find("HOME_MARKER") < prompt.find("<runtime-context>")

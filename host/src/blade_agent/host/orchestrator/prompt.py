@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import date
 from html import escape
@@ -16,6 +17,8 @@ from blade_agent.host.tool_host.registry import llm_visible_tool_name
 
 if TYPE_CHECKING:
     from ..skills import SkillMeta
+
+logger = logging.getLogger(__name__)
 
 
 DEFAULT_BASE_PROMPT_COMMON = """\
@@ -84,6 +87,9 @@ class PromptBuildResult:
 class PromptBuilder:
     """Build prompts from a fixed template + mode composition."""
 
+    def __init__(self, *, network_online: bool = False) -> None:
+        self._network_online = bool(network_online)
+
     def build_prompt(
         self,
         *,
@@ -143,6 +149,8 @@ class PromptBuilder:
             _COMPACTION_ARCHIVE_HINT if compaction_enabled else None,
             memory,
             self._build_cwd_info(cwd, sandbox_enabled=sandbox_enabled),
+            self._build_agents_md(user_workspace=user_workspace),
+            self._build_runtime_context(network_online=self._network_online),
             self._build_env_keys_hint(available_env_keys),
             self._build_date_reminder(today),
         )
@@ -331,6 +339,54 @@ class PromptBuilder:
     @staticmethod
     def build_cwd_info(cwd: str | None, *, sandbox_enabled: bool = False) -> str:
         return PromptBuilder._build_cwd_info(cwd, sandbox_enabled=sandbox_enabled)
+
+    @staticmethod
+    def _build_agents_md(*, user_workspace: Path | None) -> str:
+        candidates: list[tuple[str, Path]] = [("home", Path.home() / ".blade" / "AGENTS.md")]
+        if user_workspace is not None:
+            candidates.append(("workspace", Path(user_workspace) / ".blade" / "AGENTS.md"))
+        segments: list[str] = []
+        for source, path in candidates:
+            try:
+                if not path.is_file():
+                    continue
+                content = path.read_text(encoding="utf-8").strip()
+            except OSError as exc:
+                logger.warning("failed to read AGENTS.md at %s: %s", path, exc)
+                continue
+            except UnicodeDecodeError as exc:
+                logger.warning("AGENTS.md at %s is not valid utf-8: %s", path, exc)
+                continue
+            if not content:
+                continue
+            segments.append(
+                f'<agents-md source="{source}">\n{content}\n</agents-md>'
+            )
+        return "\n\n".join(segments)
+
+    @staticmethod
+    def build_agents_md(*, user_workspace: Path | None) -> str:
+        return PromptBuilder._build_agents_md(user_workspace=user_workspace)
+
+    @staticmethod
+    def _build_runtime_context(*, network_online: bool) -> str:
+        if network_online:
+            return (
+                "<runtime-context>\n"
+                "当前网络状态：联网\n"
+                "如果工具列表里有 WebSearch / WebFetch 等联网工具，可直接使用它们检索互联网信息。\n"
+                "</runtime-context>"
+            )
+        return (
+            "<runtime-context>\n"
+            "当前网络状态：离线\n"
+            "当前环境无法访问互联网，不要尝试调用 WebSearch、WebFetch 或任何外部 HTTP API。\n"
+            "</runtime-context>"
+        )
+
+    @staticmethod
+    def build_runtime_context(*, network_online: bool) -> str:
+        return PromptBuilder._build_runtime_context(network_online=network_online)
 
     @staticmethod
     def _build_date_reminder(today: date | None = None) -> str:

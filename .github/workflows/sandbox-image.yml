@@ -4,7 +4,11 @@ on:
   release:
     types:
       - published
-  pull_request:
+  # 仅在沙盒相关文件合并进 main 时构建并推 latest。PR 阶段不构建，
+  # 因为沙盒镜像很大、构建慢，PR 验证开销过高。
+  push:
+    branches:
+      - main
     paths:
       - "docker/sandbox-images/**"
       - ".github/workflows/sandbox-image.yml"
@@ -52,8 +56,12 @@ jobs:
           elif [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${INPUT_VERSION}" ]; then
             release_tag="${INPUT_VERSION#sandbox-}"
             should_push="true"
+          elif [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            # 合并到 main 时构建并推 latest
+            release_tag="latest"
+            should_push="true"
           else
-            release_tag="pr-${GITHUB_RUN_ID}"
+            release_tag="manual-${GITHUB_RUN_ID}"
             should_push="false"
           fi
 
@@ -135,9 +143,12 @@ jobs:
         run: |
           set -euo pipefail
 
+          tag_args=("--tag" "${TARGET_IMAGE}:${RELEASE_TAG}")
+          if [ "${RELEASE_TAG}" != "latest" ]; then
+            tag_args+=("--tag" "${TARGET_IMAGE}:latest")
+          fi
           docker buildx imagetools create \
-            --tag "${TARGET_IMAGE}:${RELEASE_TAG}" \
-            --tag "${TARGET_IMAGE}:latest" \
+            "${tag_args[@]}" \
             "${TARGET_IMAGE}:${RELEASE_TAG}-amd64" \
             "${TARGET_IMAGE}:${RELEASE_TAG}-arm64"
 

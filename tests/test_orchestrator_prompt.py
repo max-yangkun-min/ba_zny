@@ -54,6 +54,7 @@ def test_prompt_builder_builds_prompt_in_fixed_order() -> None:
         ]),
         PromptBuilder.build_skills_prompt([skill]),
         "memory",
+        PromptBuilder.build_runtime_context(network_online=False),
         PromptBuilder.build_date_reminder(date(2026, 4, 8)),
     ]
     assert result.system_prompt == "\n\n".join(expected_system_parts)

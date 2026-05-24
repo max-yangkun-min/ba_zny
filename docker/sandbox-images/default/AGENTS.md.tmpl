@@ -1,0 +1,26 @@
+# 关于你的运行环境
+
+你运行在 Blade 沙盒（隔离的 Linux 容器）里，工作目录 /workspace。
+
+## 已预装
+
+任务匹配时直接用，别先做存在性探测，也别重复 pip / npm install。
+
+- **运行时与 CLI**：python 3.12 (pip), node + npm, bash, git, curl, wget,
+  ripgrep, fd-find, jq, tree, less, vi, pandoc, rsync, openssh-client,
+  unzip / zip / p7zip, postgresql-client, mysql-client, sqlite3, redis-tools
+- **文档转换 (CLI)**：libreoffice（Office ↔ PDF 互转，含中文），poppler-utils, antiword, ghostscript
+- **OCR 与图像 (CLI)**：tesseract-ocr（含中英简繁语言包），imagemagick, exiftool
+- **音视频 (CLI)**：ffmpeg, sox, mediainfo
+- **Office / PDF (Python)**：python-docx, python-pptx, openpyxl, pymupdf, weasyprint
+- **媒体 (Python)**：opencv-python-headless, librosa, pydub, moviepy, pillow-heif
+- **数据 / 科学 (Python)**：polars, pyarrow, xarray, statsmodels, numba
+  （pandas / numpy / scipy / matplotlib / scikit-learn 也都有，这里只列不那么显然的）
+- **地理与制图**：cartopy, geopandas, shapely, pyproj, folium
+- **Web / DB 客户端**：httpx, asyncpg, sqlalchemy, redis, pymongo
+- **AI / NLP**：tiktoken, chromadb, faiss-cpu, jieba, edge-tts
+- **字体**：中文（思源 / 文泉驿）+ 西文（DejaVu / MS core）已装齐，matplotlib / weasyprint 出图不会乱码
+
+精确版本或上面未列出的包：
+- /opt/blade/sandbox-meta/apt-packages.txt
+- /opt/blade/sandbox-meta/requirements-{sci,office,media,web,ai}.txt
