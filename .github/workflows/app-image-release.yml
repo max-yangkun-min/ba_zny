@@ -20,6 +20,7 @@ permissions:
   contents: read
   actions: write
   id-token: write
+  packages: write
 
 concurrency:
   group: app-image-release-${{ github.event.release.tag_name || inputs.release_tag || github.ref }}
@@ -29,6 +30,8 @@ env:
   IMAGE_NAME: blade-agent
   ALIYUN_REGISTRY: registry.cn-beijing.aliyuncs.com
   ALIYUN_NAMESPACE: bladeai
+  GHCR_REGISTRY: ghcr.io
+  GHCR_NAMESPACE: blade-hq
 
 jobs:
   prepare:
@@ -38,6 +41,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'v')
     outputs:
       aliyun_image: ${{ steps.meta.outputs.aliyun_image }}
+      ghcr_image: ${{ steps.meta.outputs.ghcr_image }}
       release_tag: ${{ steps.meta.outputs.release_tag }}
     steps:
       - name: Prepare image metadata
@@ -48,6 +52,7 @@ jobs:
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           aliyun_image="${ALIYUN_REGISTRY}/${ALIYUN_NAMESPACE}/${IMAGE_NAME}"
+          ghcr_image="${GHCR_REGISTRY}/${GHCR_NAMESPACE}/${IMAGE_NAME}"
           release_tag="${EVENT_RELEASE_TAG:-${INPUT_RELEASE_TAG:-${GITHUB_REF_NAME}}}"
 
           if ! [[ "${release_tag}" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
@@ -58,15 +63,49 @@ jobs:
           {
             echo "aliyun_image=${aliyun_image}"
             echo "release_tag=${release_tag}"
+            echo "ghcr_image=${ghcr_image}"
           } >> "${GITHUB_OUTPUT}"
 
-  build-and-push:
+  # web dist 是纯前端静态产物,与目标 CPU 架构无关,所以独立构建一次,
+  # 后续 amd64 / arm64 通过 actions/download-artifact 共享同一份产物。
+  build-web:
     needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+
+      - name: Build web dist
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter @agent/web build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/apps/web/dist
+          retention-days: 1
+          if-no-files-found: error
+
+  build-and-push:
+    needs:
+      - prepare
+      - build-web
     name: build-and-push (${{ matrix.arch }})
     strategy:
       fail-fast: false
       matrix:
         include:
+          # amd64 跑在 gpu23 自托管 runner: 国内网络直推阿里云北京最快,
+          # 同时复用 gpu23 上的 Nexus / Tuna 镜像源加速 apt/uv/npm。
           - arch: amd64
             platform: linux/amd64
             runner: gpu23
@@ -75,6 +114,8 @@ jobs:
             python_files_base_url: http://192.168.130.23:8081/repository/pypi-files-proxy
             python_index_trusted_host: 192.168.130.23
             npm_registry: http://127.0.0.1:8081/repository/npm-proxy/
+          # arm64 用 GitHub hosted ARM runner: 跨境推阿里云慢但稳定(实测 ~25min)。
+          # 自托管 ARM 机器目前没有,先这样。
           - arch: arm64
             platform: linux/arm64
             runner: ubuntu-24.04-arm
@@ -87,6 +128,7 @@ jobs:
     permissions:
       contents: read
       actions: write
+      packages: write
     steps:
       - uses: actions/checkout@v4
 
@@ -126,6 +168,16 @@ jobs:
             --username "${ALIYUN_REGISTRY_USERNAME}" \
             --password-stdin
 
+      # buildx cache 推到 GHCR 上一个独立 tag, 仅做构建加速用, 不参与镜像分发。
+      # GitHub runner <-> GHCR 同机房, cache push/pull 极快, 后续 release 能
+      # 复用大部分 layer 加速 build 阶段。cache tag 长期保留, 不删除。
+      - name: Login to GHCR (for buildx cache)
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.GHCR_REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Configure Node.js on gpu23
         if: matrix.arch == 'amd64'
         shell: bash
@@ -145,13 +197,10 @@ jobs:
         with:
           package_json_file: web/package.json
 
-      - name: Build web dist once
-        working-directory: web
-        env:
-          NPM_CONFIG_REGISTRY: ${{ matrix.npm_registry }}
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm --filter @agent/web build
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/apps/web/dist
 
       - name: Build and push image
         uses: docker/build-push-action@v6
@@ -161,6 +210,8 @@ jobs:
           platforms: ${{ matrix.platform }}
           push: true
           tags: ${{ needs.prepare.outputs.aliyun_image }}:${{ needs.prepare.outputs.release_tag }}-${{ matrix.arch }}
+          cache-from: type=registry,ref=${{ needs.prepare.outputs.ghcr_image }}:buildcache-${{ matrix.arch }}
+          cache-to: type=registry,ref=${{ needs.prepare.outputs.ghcr_image }}:buildcache-${{ matrix.arch }},mode=max
           build-args: |
             ENCRYPT=true
             APT_MIRROR=${{ matrix.apt_mirror }}
