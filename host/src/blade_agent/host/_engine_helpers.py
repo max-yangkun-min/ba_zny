@@ -179,12 +179,20 @@ def build_sandbox_config(host_config: Any) -> SandboxConfig:
 
 
 def resolve_builtin_skills_dir() -> Path | None:
-    """Locate the builtin_skills directory shipped with core."""
+    """Locate the builtin_skills directory shipped with core.
+
+    Search order:
+    1. Walk up from this file until we hit a directory that has ``core/builtin_skills/``.
+       This works both in dev checkouts (where the matching ancestor also has ``.git``)
+       and in installed/containerized layouts (e.g. ``/app/core/builtin_skills``),
+       where ``.git`` is absent but the ``core`` tree is shipped alongside the
+       installed Python packages.
+    """
     current = Path(__file__).resolve().parent
     while current != current.parent:
-        if (current / ".git").exists():
-            candidate = current / "core" / "builtin_skills"
-            return candidate if candidate.is_dir() else None
+        candidate = current / "core" / "builtin_skills"
+        if candidate.is_dir():
+            return candidate
         current = current.parent
     return None
 

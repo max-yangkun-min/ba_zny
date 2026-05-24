@@ -38,6 +38,7 @@ export function ApiKeysPanel({ active }: ApiKeysPanelProps) {
   const [editingDraft, setEditingDraft] = useState("")
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const [submitError, setSubmitError] = useState<string | null>(null)
+  const [rowCopiedId, setRowCopiedId] = useState<string | null>(null)
 
   const listQuery = useQuery({
     queryKey: API_KEYS_QUERY_KEY,
@@ -109,6 +110,24 @@ export function ApiKeysPanel({ active }: ApiKeysPanelProps) {
       setCopied(true)
       toast.success("已复制到剪贴板")
       window.setTimeout(() => setCopied(false), 2000)
+    } else {
+      toast.error("复制失败，请手动选择文本")
+    }
+  }
+
+  const handleRowCopy = async (key: ApiKeyPublic) => {
+    if (!key.plaintext) {
+      toast.error("当前 key 没有保存原文，请删除后重新创建")
+      return
+    }
+    const ok = await copyToClipboard(key.plaintext)
+    if (ok) {
+      setRowCopiedId(key.id)
+      toast.success("已复制到剪贴板")
+      window.setTimeout(
+        () => setRowCopiedId((current) => (current === key.id ? null : current)),
+        2000,
+      )
     } else {
       toast.error("复制失败，请手动选择文本")
     }
@@ -373,6 +392,20 @@ export function ApiKeysPanel({ active }: ApiKeysPanelProps) {
                         </td>
                         <td className="px-5 py-3">
                           <div className="flex items-center justify-end gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+                            <button
+                              type="button"
+                              onClick={() => void handleRowCopy(key)}
+                              disabled={!key.plaintext}
+                              className="rounded-md p-1.5 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-40"
+                              aria-label={`复制 ${key.name} 的完整 key`}
+                              title={
+                                key.plaintext
+                                  ? "复制完整 key"
+                                  : "原文不可用（旧 hash-only 数据），请删除后重新创建"
+                              }
+                            >
+                              {rowCopiedId === key.id ? <Check size={12} /> : <Copy size={12} />}
+                            </button>
                             <button
                               type="button"
                               onClick={() => {

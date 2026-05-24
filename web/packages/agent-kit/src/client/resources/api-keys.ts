@@ -6,6 +6,10 @@ export interface ApiKeyPublic {
   masked: string
   created_at: string
   last_used_at: string | null
+  /**
+   * 完整 key 原文。后端按 #761 设计存明文，支持反复获取；存量 hash-only 行为 null。
+   */
+  plaintext: string | null
 }
 
 export interface ApiKeyCreateResponse {

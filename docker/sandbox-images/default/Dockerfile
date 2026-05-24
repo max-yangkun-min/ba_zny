@@ -172,10 +172,14 @@ RUN set -e; \
 RUN mkdir -p /workspace /opt/blade/skills /root/.blade /opt/blade/sandbox-meta
 
 # AGENTS.md：智能体启动时由 host 自动注入到 system prompt（host 读 ~/.blade/AGENTS.md）
-COPY AGENTS.md.tmpl /root/.blade/AGENTS.md
+COPY docker/sandbox-images/default/AGENTS.md.tmpl /root/.blade/AGENTS.md
 # 完整包清单：智能体需要确认某个包是否存在/查精确版本时读这里
-COPY apt-packages.txt requirements-sci.txt requirements-office.txt \
-     requirements-media.txt requirements-web.txt requirements-ai.txt \
+COPY docker/sandbox-images/default/apt-packages.txt \
+     docker/sandbox-images/default/requirements-sci.txt \
+     docker/sandbox-images/default/requirements-office.txt \
+     docker/sandbox-images/default/requirements-media.txt \
+     docker/sandbox-images/default/requirements-web.txt \
+     docker/sandbox-images/default/requirements-ai.txt \
      /opt/blade/sandbox-meta/
 
 # Blade CLI：从 blade-cli-builder stage 拷入，沙盒内直接 `blade memory ...`

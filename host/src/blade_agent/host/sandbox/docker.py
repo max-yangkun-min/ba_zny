@@ -6,6 +6,7 @@ import asyncio
 import logging
 import math
 import os
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -56,6 +57,25 @@ LABEL_SESSION = "blade.session_id"
 LABEL_TYPE = "blade.sandbox_type"
 LABEL_LAST_ACTIVE = "blade.last_active"
 HEARTBEAT_FILE = "/tmp/.blade_last_active"
+
+# Docker 容器名只允许 [a-zA-Z0-9_.-]，且首字符必须是 [a-zA-Z0-9]。
+_CONTAINER_NAME_SAFE = re.compile(r"[^a-zA-Z0-9_.-]+")
+
+
+def _build_container_name(session_id: str, sandbox_type: str) -> str:
+    """生成 docker ps 一眼能定位的容器名：blade-{session}-{type}-{short}。
+
+    short 后缀让 backend 重启或并发 reap 时不会和遗留同名容器冲撞；运维仍可按
+    `docker ps --filter "name=blade-<session>-"` 精确锁到目标会话。
+    """
+    short = uuid.uuid4().hex[:6]
+    sanitized_session = _CONTAINER_NAME_SAFE.sub("-", session_id).strip("-") or "anon"
+    sanitized_type = _CONTAINER_NAME_SAFE.sub("-", sandbox_type).strip("-") or "default"
+    name = f"blade-{sanitized_session}-{sanitized_type}-{short}"
+    if not name[:1].isalnum():
+        name = f"b-{name}"
+    # docker name 上限 253，session_id 理论上不会超，截断兜底防御
+    return name[:253]
 
 @dataclass
 class SandboxConfig:
@@ -402,6 +422,7 @@ class DockerSandboxProvider(DockerBackgroundMixin):
         run_kwargs: dict[str, Any] = {
             "image": image,
             "detach": True,
+            "name": _build_container_name(self._session_id, sandbox_type),
             "user": self._resolve_container_user(),
             "volumes": volumes,
             "working_dir": WORKSPACE_MOUNT_PATH,
