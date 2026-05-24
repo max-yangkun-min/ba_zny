@@ -9,6 +9,8 @@ export interface ProdSolution {
   created_by: string
   created_at: string
   updated_at: string
+  session_id?: string | null
+  ai_assist?: boolean
 }
 
 export interface DslStep {
@@ -59,6 +61,8 @@ export async function listProdSolutions(): Promise<ProdSolution[]> {
 export async function createProdSolution(request: {
   name: string
   description?: string | null
+  session_id?: string | null
+  ai_assist?: boolean
 }): Promise<ProdSolution> {
   return apiFetch<ProdSolution>("/api/prod_solution", {
     method: "POST",
@@ -69,6 +73,13 @@ export async function createProdSolution(request: {
 export async function deleteProdSolution(solutionId: string): Promise<{ ok: boolean }> {
   return apiFetch<{ ok: boolean }>(`/api/prod_solution/${encodeURIComponent(solutionId)}`, {
     method: "DELETE",
+  })
+}
+
+export async function updateSessionId(solutionId: string, sessionId: string): Promise<{ ok: boolean }> {
+  return apiFetch(`/api/prod_solution/${encodeURIComponent(solutionId)}/session`, {
+    method: "PUT",
+    body: JSON.stringify({ session_id: sessionId }),
   })
 }
 

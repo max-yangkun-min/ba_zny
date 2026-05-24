@@ -18,6 +18,8 @@ router = APIRouter(prefix="/api/prod_solution", tags=["prod-solution"])
 class CreateProdSolutionRequest(BaseModel):
     name: str = Field(min_length=1)
     description: str | None = None
+    session_id: str | None = None
+    ai_assist: bool = False
 
 
 class UpdateProdSolutionRequest(BaseModel):
@@ -65,7 +67,10 @@ def create_prod_solution(
     auth: AuthenticatedUser = Depends(get_current_auth),
     store: ProdSolutionStore = Depends(get_prod_solution_store),
 ) -> dict[str, Any]:
-    return store.create_prod_solution(name=body.name, description=body.description, user_id=auth.user_id)
+    return store.create_prod_solution(
+        name=body.name, description=body.description, user_id=auth.user_id,
+        session_id=body.session_id, ai_assist=body.ai_assist,
+    )
 
 
 @router.get("/{prod_solution_id}")
@@ -92,6 +97,23 @@ def patch_prod_solution(
             description=body.description,
             status=body.status,
         )
+    except KeyError as exc:
+        raise HTTPException(404, f"prod_solution not found: {prod_solution_id}") from exc
+
+
+class UpdateSessionRequest(BaseModel):
+    session_id: str = Field(min_length=1)
+
+
+@router.put("/{prod_solution_id}/session")
+def update_session(
+    prod_solution_id: str,
+    body: UpdateSessionRequest,
+    store: ProdSolutionStore = Depends(get_prod_solution_store),
+) -> dict[str, bool]:
+    try:
+        store.update_session_id(prod_solution_id, body.session_id)
+        return {"ok": True}
     except KeyError as exc:
         raise HTTPException(404, f"prod_solution not found: {prod_solution_id}") from exc
 

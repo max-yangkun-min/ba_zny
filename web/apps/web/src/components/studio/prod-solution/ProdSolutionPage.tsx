@@ -4,12 +4,52 @@ import {
   type DagVersionListItem,
   type ProdSolution,
   prodSolutionApi,
+  sessionsApi,
 } from "@blade-hq/agent-kit"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { ArrowLeft, Clock3, GitBranch, Plus, Trash2 } from "lucide-react"
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { ArrowLeft, Clock3, GitBranch, MessageSquare, Plus, Trash2, X } from "lucide-react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useLocation, useRoute } from "wouter"
+import { getSocket, useChatStore, useSessionStore } from "@blade-hq/agent-kit"
+import { CenterPanel } from "../../layout/CenterPanel"
 import { SimpleDagFlowEditor } from "./SimpleDagFlowEditor"
+
+const DAG_SPEC_CONTENT = `# DAG DSL 编写说明
+
+## 数据格式
+
+\`\`\`json
+[
+  { "id": "step1", "type": "task", "name": "步骤名称", "next": ["step2"] }
+]
+\`\`\`
+
+## 节点类型
+
+| type | 说明 | 特有字段 |
+|------|------|---------|
+| start | 开始节点（必须且仅 1 个） | next: 后续步骤 ID 列表 |
+| end | 结束节点（至少 1 个） | 无出边 |
+| task | 普通任务 | next: 后续步骤 ID 列表 |
+| parallel | 并行分支 | branches: 并行执行的步骤 ID 列表 |
+| join | 收束 | next: 后续步骤 ID 列表 |
+| if | 条件分支 | condition, true: [...], false: [...] |
+| while | 循环 | condition, body: [...], next: [...] |
+
+## 示例
+
+\`\`\`json
+[
+  { "id": "start", "type": "start", "name": "开始", "next": ["check"] },
+  { "id": "check", "type": "if", "name": "审核", "condition": "amount > 1000", "true": ["review"], "false": ["approve"] },
+  { "id": "review", "type": "task", "name": "人工复审", "next": ["approve"] },
+  { "id": "approve", "type": "task", "name": "通过", "next": ["end"] },
+  { "id": "end", "type": "end", "name": "结束" }
+]
+\`\`\`
+
+请将生成的 DAG 数据写入 /workspace/dag.json（纯 JSON 数组，不含其他包装）。
+`
 
 const TAB_ITEMS = ["方案", "智能体", "技能"] as const
 
@@ -50,8 +90,18 @@ export function ProdSolutionPage() {
   })
 
   const createMutation = useMutation({
-    mutationFn: (request: { name: string; description?: string }) =>
-      prodSolutionApi.createProdSolution(request),
+    mutationFn: async (request: { name: string; description?: string; ai_assist: boolean; files?: File[] }) => {
+      const session = await sessionsApi.createSessionWithRequest({ intent: request.name })
+      if (request.files && request.files.length > 0) {
+        await sessionsApi.uploadFiles(session.session_id, ".", request.files, "tmp")
+      }
+      return prodSolutionApi.createProdSolution({
+        name: request.name,
+        description: request.description,
+        session_id: session.session_id,
+        ai_assist: request.ai_assist,
+      })
+    },
     onSuccess: (created) => {
       void queryClient.invalidateQueries({ queryKey: ["prod-solution", "list"] })
       setLocation(`/studio/prod_solution/${created.id}`)
@@ -107,10 +157,7 @@ export function ProdSolutionPage() {
             deleting={deleteMutation.isPending}
             loading={listQuery.isLoading}
             solutions={listQuery.data ?? []}
-            onCreate={() => {
-              const name = `新方案-${new Date().toLocaleString("zh-CN", { hour12: false })}`
-              createMutation.mutate({ name, description: "" })
-            }}
+            onCreate={(request) => createMutation.mutate(request)}
             onDelete={(solutionId) => {
               deleteMutation.mutate(solutionId)
             }}
@@ -135,10 +182,32 @@ function SolutionListPanel({
   loading: boolean
   creating: boolean
   deleting: boolean
-  onCreate: () => void
+  onCreate: (request: { name: string; description?: string; ai_assist: boolean; files?: File[] }) => void
   onDelete: (solutionId: string) => void
   onSelect: (solutionId: string) => void
 }) {
+  const [showDialog, setShowDialog] = useState(false)
+  const [name, setName] = useState("")
+  const [description, setDescription] = useState("")
+  const [aiAssist, setAiAssist] = useState(false)
+  const [uploadedFiles, setUploadedFiles] = useState<File[]>([])
+  const fileInputRef = useRef<HTMLInputElement>(null)
+
+  const handleCreate = () => {
+    if (!name.trim()) return
+    onCreate({
+      name: name.trim(),
+      description: description.trim() || undefined,
+      ai_assist: aiAssist,
+      files: uploadedFiles.length > 0 ? uploadedFiles : undefined,
+    })
+    setShowDialog(false)
+    setName("")
+    setDescription("")
+    setAiAssist(false)
+    setUploadedFiles([])
+  }
+
   return (
     <section className="h-full overflow-y-auto p-5">
       <div className="mx-auto max-w-5xl">
@@ -150,11 +219,11 @@ function SolutionListPanel({
           <button
             className="inline-flex items-center gap-2 rounded-lg border border-[hsl(var(--border))] px-3 py-1.5 text-sm"
             disabled={creating}
-            onClick={onCreate}
+            onClick={() => setShowDialog(true)}
             type="button"
           >
             <Plus className="h-4 w-4" />
-            新建方案
+            {creating ? "创建中..." : "新建方案"}
           </button>
         </div>
 
@@ -162,7 +231,7 @@ function SolutionListPanel({
           <div className="text-sm text-[hsl(var(--muted-foreground))]">加载中...</div>
         ) : solutions.length === 0 ? (
           <div className="rounded-xl border border-dashed border-[hsl(var(--border))] p-6 text-sm text-[hsl(var(--muted-foreground))]">
-            还没有方案，点击“新建方案”开始。
+            还没有方案，点击"新建方案"开始。
           </div>
         ) : (
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -175,9 +244,7 @@ function SolutionListPanel({
                   className="absolute right-2 top-2 inline-flex h-6 w-6 items-center justify-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
                   disabled={deleting}
                   onClick={() => {
-                    if (!window.confirm(`确认删除方案「${solution.name}」吗？`)) {
-                      return
-                    }
+                    if (!window.confirm(`确认删除方案「${solution.name}」吗？`)) return
                     onDelete(solution.id)
                   }}
                   title="删除方案"
@@ -199,6 +266,101 @@ function SolutionListPanel({
           </div>
         )}
       </div>
+
+      {showDialog ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 px-4">
+          <div className="w-full max-w-lg rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5">
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-medium">新建方案</h2>
+              <button
+                type="button"
+                className="rounded-md p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
+                onClick={() => setShowDialog(false)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="mt-4 space-y-3">
+              <div>
+                <span className="mb-1 block text-sm">方案名称</span>
+                <input
+                  className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="例如：订单审批流程"
+                />
+              </div>
+              <div>
+                <span className="mb-1 block text-sm">业务描述</span>
+                <textarea
+                  rows={3}
+                  className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]"
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder="描述方案的业务场景和目标"
+                />
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  id="ai-assist"
+                  checked={aiAssist}
+                  onChange={(e) => setAiAssist(e.target.checked)}
+                  className="h-4 w-4 rounded border-[hsl(var(--border))]"
+                />
+                <label htmlFor="ai-assist" className="cursor-pointer text-sm">生成基本编排(AI辅助)</label>
+              </div>
+              <div>
+                <span className="mb-1 block text-sm">上传参考资料（可选）</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    className="rounded-md border border-[hsl(var(--border))] px-3 py-2 text-sm"
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    选择文件
+                  </button>
+                  <span className="text-xs text-[hsl(var(--muted-foreground))]">上传到会话临时区供 AI 参考</span>
+                </div>
+                {uploadedFiles.length > 0 ? (
+                  <p className="mt-2 text-xs text-[hsl(var(--muted-foreground))]">
+                    已选择：{uploadedFiles.map((f) => f.name).join("、")}
+                  </p>
+                ) : (
+                  <p className="mt-2 text-xs text-[hsl(var(--muted-foreground))]">未选择文件</p>
+                )}
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => {
+                    if (e.target.files) setUploadedFiles(Array.from(e.target.files))
+                    e.target.value = ""
+                  }}
+                />
+              </div>
+            </div>
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                className="rounded-md border border-[hsl(var(--border))] px-4 py-2 text-sm"
+                onClick={() => setShowDialog(false)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="rounded-md bg-[hsl(var(--primary))] px-4 py-2 text-sm font-medium text-[hsl(var(--primary-foreground))] disabled:opacity-50"
+                disabled={!name.trim() || creating}
+                onClick={handleCreate}
+              >
+                {creating ? "创建中..." : "确认创建"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </section>
   )
 }
@@ -217,6 +379,68 @@ function ProdSolutionEditor({
   const [draftDag, setDraftDag] = useState<DagPayload>({ steps: [], viewport: { x: 0, y: 0, zoom: 1 } })
   const [draftText, setDraftText] = useState("")
   const [textError, setTextError] = useState<string | null>(null)
+  const [chatCollapsed, setChatCollapsed] = useState(true)
+  const sessionId = solution.session_id ?? null
+  const setActiveSession = useSessionStore((s) => s.setActiveSession)
+
+  // 进入编辑页时激活 session，CenterPanel 自动关联
+  useEffect(() => {
+    if (sessionId) setActiveSession(sessionId)
+  }, [sessionId, setActiveSession])
+  const chatMessages = useChatStore((s) => (sessionId ? s.messages[sessionId] : undefined))
+  const specWrittenRef = useRef(false)
+
+  // 写入 dag-spec.md 到工作区
+  useEffect(() => {
+    if (!sessionId || specWrittenRef.current) return
+    specWrittenRef.current = true
+    void sessionsApi.writeFile(sessionId, "dag-spec.md", DAG_SPEC_CONTENT, "tmp")
+  }, [sessionId])
+
+  // AI 辅助：自动发送初始提示词
+  useEffect(() => {
+    if (!sessionId || !solution.ai_assist) return
+    if (chatMessages && chatMessages.length > 0) return
+    const key = `dag-kickoff:${solution.id}`
+    if (window.sessionStorage.getItem(key)) return
+    window.sessionStorage.setItem(key, "1")
+    const parts = [`请为方案「${solution.name}」设计流程。`]
+    if (solution.description) parts.push(`描述：${solution.description}`)
+    parts.push("请根据 /tmp/dag-spec.md 中的规范生成 DAG，写入 /workspace/dag.json。")
+    setChatCollapsed(false)
+    getSocket().send(sessionId, parts.join("\n"))
+  }, [sessionId, solution, chatMessages])
+
+  // 轮询读取工作区 dag.json → 同步到编辑器（与 factory 的 topics-list.json 同步机制一致）
+  const isStreaming = useChatStore((s) => (sessionId ? (s.isStreaming[sessionId] ?? false) : false))
+  const prevDagFileRef = useRef<string | null>(null)
+  const dagFileQuery = useQuery({
+    queryKey: ["dag-file-sync", sessionId],
+    queryFn: async (): Promise<DagPayload["steps"] | null> => {
+      if (!sessionId) return null
+      try {
+        const res = await fetch(`/api/sessions/${sessionId}/files/${encodeURIComponent("dag.json")}`)
+        if (!res.ok) return null
+        const text = await res.text()
+        const parsed = JSON.parse(text)
+        return Array.isArray(parsed) ? (parsed as DagPayload["steps"]) : null
+      } catch { return null }
+    },
+    enabled: !!sessionId,
+    refetchInterval: 3000,
+    refetchIntervalInBackground: true,
+  })
+  useEffect(() => {
+    const steps = dagFileQuery.data
+    if (!steps || !Array.isArray(steps)) return
+    // 用户刚编辑过 5 秒内不从文件同步，避免覆盖用户修改
+    if (Date.now() - lastUserEditRef.current < 5000) return
+    const key = JSON.stringify(steps)
+    if (key === prevDagFileRef.current) return
+    prevDagFileRef.current = key
+    setDraftDag({ steps, viewport: { x: 0, y: 0, zoom: 1 } })
+    setDraftText(prettyJson(steps))
+  }, [dagFileQuery.data])
 
   const dagQuery = useQuery({
     queryKey: ["prod-solution", "dag", solution.id],
@@ -252,16 +476,59 @@ function ProdSolutionEditor({
     }
     setDraftDag(nextDag)
     setDraftText(prettyJson(nextDag.steps))
+    prevDagFileRef.current = JSON.stringify(nextDag.steps)
     setTextError(null)
   }, [baseDag, selectedVersion])
 
+  const lastUserEditRef = useRef(0)
   const handleDagChange = useCallback((nextDag: DagPayload) => {
     setDraftDag(nextDag)
     setDraftText(prettyJson(nextDag.steps))
+    prevDagFileRef.current = JSON.stringify(nextDag.steps)
+    lastUserEditRef.current = Date.now()
   }, [])
 
+  const validateBeforePublish = useCallback((): string | null => {
+    const steps = draftDag.steps
+    const starts = steps.filter((s) => s.type === "start")
+    const ends = steps.filter((s) => s.type === "end")
+    if (starts.length !== 1) return `必须有且仅有 1 个开始节点，当前有 ${starts.length} 个`
+    if (ends.length < 1) return "至少需要 1 个结束节点"
+    // 检查从开始节点出发能否到达所有结束节点
+    const endIds = new Set(ends.map((s) => s.id))
+    const stepMap = new Map(steps.map((s) => [s.id, s]))
+    const reachable = new Set<string>()
+    const queue = [starts[0].id]
+    while (queue.length > 0) {
+      const id = queue.shift()!
+      if (reachable.has(id)) continue
+      reachable.add(id)
+      const step = stepMap.get(id)
+      if (!step) continue
+      for (const t of step.next ?? []) queue.push(t)
+      for (const t of step.branches ?? []) queue.push(t)
+      for (const t of step.true ?? []) queue.push(t)
+      for (const t of step.false ?? []) queue.push(t)
+      for (const t of step.body ?? []) queue.push(t)
+    }
+    const unreachableEnds = ends.filter((e) => !reachable.has(e.id))
+    if (unreachableEnds.length > 0) return "存在从开始节点无法到达的结束节点"
+    // 检查是否有非结束的叶子节点（没有出边且不是 end 类型）
+    for (const step of steps) {
+      if (step.type === "end" || step.type === "start") continue
+      const hasOut = (step.next?.length ?? 0) + (step.branches?.length ?? 0) +
+        (step.true?.length ?? 0) + (step.false?.length ?? 0) + (step.body?.length ?? 0)
+      if (hasOut === 0 && reachable.has(step.id)) return `节点「${step.name}」没有连接到结束节点`
+    }
+    return null
+  }, [draftDag])
+
   const publishMutation = useMutation({
-    mutationFn: () => prodSolutionApi.publishDag(solution.id, { dag: draftDag, message: "发布" }),
+    mutationFn: () => {
+      const error = validateBeforePublish()
+      if (error) throw new Error(error)
+      return prodSolutionApi.publishDag(solution.id, { dag: draftDag, message: "发布" })
+    },
     onSuccess: () => {
       setSelectedVersion(null)
       void queryClient.invalidateQueries({ queryKey: ["prod-solution", "dag", solution.id] })
@@ -312,18 +579,51 @@ function ProdSolutionEditor({
               当前状态：{solution.status} · 当前版本：{solution.current_dag_version}
             </div>
           </div>
-          <button
-            className="inline-flex items-center gap-1 rounded-lg border border-[hsl(var(--border))] px-2 py-1 text-xs text-[hsl(var(--muted-foreground))]"
-            onClick={() => setShowHistory((current) => !current)}
-            type="button"
-          >
-            <Clock3 className="h-3 w-3" />
-            版本档案
-          </button>
+          <div className="flex items-center gap-2">
+            {sessionId ? (
+              <button
+                className="inline-flex items-center gap-1 rounded-lg border border-[hsl(var(--border))] px-2 py-1 text-xs text-[hsl(var(--muted-foreground))]"
+                onClick={() => setChatCollapsed(!chatCollapsed)}
+                type="button"
+              >
+                <MessageSquare className="h-3 w-3" />
+                {chatCollapsed ? "AI 辅助" : "收起对话"}
+              </button>
+            ) : null}
+            <button
+              className="inline-flex items-center gap-1 rounded-lg border border-[hsl(var(--border))] px-2 py-1 text-xs text-[hsl(var(--muted-foreground))]"
+              onClick={() => setShowHistory((current) => !current)}
+              type="button"
+            >
+              <Clock3 className="h-3 w-3" />
+              版本档案
+            </button>
+          </div>
         </div>
       </header>
 
-      <div className="min-h-0 flex-1 overflow-hidden p-4">
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {/* AI 对话面板 */}
+        {!chatCollapsed && sessionId ? (
+          <section className="flex h-full w-96 shrink-0 flex-col border-r border-[hsl(var(--border))] bg-[hsl(var(--card))]">
+            <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-3 py-2">
+              <span className="text-sm font-medium">AI 辅助</span>
+              <button
+                type="button"
+                className="rounded border px-2 py-1 text-xs hover:bg-[hsl(var(--muted))]"
+                onClick={() => setChatCollapsed(true)}
+              >
+                ×
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-hidden">
+              <CenterPanel />
+            </div>
+          </section>
+        ) : null}
+
+        {/* 编辑器主区域 */}
+        <div className="min-w-0 flex-1 overflow-hidden p-4">
         <div className="mb-3 flex flex-wrap items-center gap-2">
           <button
             className={`rounded-lg px-3 py-1.5 text-sm ${
@@ -350,11 +650,17 @@ function ProdSolutionEditor({
           <button
             className="rounded-lg border border-[hsl(var(--border))] px-3 py-1.5 text-sm"
             disabled={publishMutation.isPending || isPreview}
-            onClick={() => publishMutation.mutate()}
+            onClick={() => {
+              publishMutation.reset()
+              publishMutation.mutate()
+            }}
             type="button"
           >
             {publishMutation.isPending ? "发布中..." : "发布版本"}
           </button>
+          {publishMutation.isError ? (
+            <span className="text-xs text-red-500">{publishMutation.error.message}</span>
+          ) : null}
           <button
             className="rounded-lg border border-[hsl(var(--border))] px-3 py-1.5 text-sm"
             disabled={validateMutation.isPending || isPreview}
@@ -420,6 +726,7 @@ function ProdSolutionEditor({
         )}
       </div>
 
+      </div>
       {showHistory ? (
         <div className="absolute right-4 top-20 z-20 h-[calc(100%-6rem)] w-80 overflow-y-auto rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3 shadow-xl">
           <div className="mb-2 flex items-center justify-between">

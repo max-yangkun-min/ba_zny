@@ -1,8 +1,10 @@
-import { ClipboardList, GitBranch, GitFork, GitMerge, RefreshCw } from "lucide-react"
+import { ClipboardList, Flag, GitBranch, GitFork, GitMerge, Play, RefreshCw } from "lucide-react"
 import type { DragEvent } from "react"
 import { ALL_NODE_TYPES, NODE_TYPE_LABELS, type DagNodeType } from "./nodes"
 
 const ICONS: Record<DagNodeType, typeof ClipboardList> = {
+  start: Play,
+  end: Flag,
   task: ClipboardList,
   parallel: GitBranch,
   join: GitMerge,
@@ -11,6 +13,8 @@ const ICONS: Record<DagNodeType, typeof ClipboardList> = {
 }
 
 const COLORS: Record<DagNodeType, string> = {
+  start: "text-emerald-600",
+  end: "text-red-500",
   task: "text-blue-500",
   parallel: "text-green-600",
   join: "text-gray-500",

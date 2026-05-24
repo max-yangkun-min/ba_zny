@@ -182,6 +182,21 @@ function SimpleDagFlowEditorInner({ dag, editable, onChange }: SimpleDagFlowEdit
   const initial = useMemo(() => dslToFlow(dag), [dag])
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>(initial.nodes)
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>(initial.edges)
+
+  // dag prop 变化时同步更新内部 nodes/edges 状态（外部驱动，如 AI 写文件后同步）
+  const prevDagJsonRef = useRef(JSON.stringify(dag.steps))
+  const suppressOnChangeRef = useRef(false)
+  useEffect(() => {
+    const key = JSON.stringify(dag.steps)
+    if (key === prevDagJsonRef.current) return
+    prevDagJsonRef.current = key
+    const next = dslToFlow(dag)
+    suppressOnChangeRef.current = true
+    setNodes(next.nodes)
+    setEdges(next.edges)
+    // 延迟解除抑制，让 onNodesChange 触发的 useEffect 跳过
+    requestAnimationFrame(() => { suppressOnChangeRef.current = false })
+  }, [dag, setNodes, setEdges])
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
   const skipFirstEmitRef = useRef(true)
   const reactFlowInstance = useReactFlow()
@@ -197,7 +212,10 @@ function SimpleDagFlowEditorInner({ dag, editable, onChange }: SimpleDagFlowEdit
       skipFirstEmitRef.current = false
       return
     }
-    onChange(flowToDsl(nodes, edges))
+    if (suppressOnChangeRef.current) return
+    const dsl = flowToDsl(nodes, edges)
+    prevDagJsonRef.current = JSON.stringify(dsl.steps)
+    onChange(dsl)
   }, [editable, edges, nodes, onChange])
 
   const isConnectionValid = useCallback(
@@ -213,14 +231,16 @@ function SimpleDagFlowEditorInner({ dag, editable, onChange }: SimpleDagFlowEdit
       const inEdges = edges.filter((e) => e.target === connection.target)
 
       // 出边限制
-      const maxOut: Record<string, number> = { task: 1, parallel: 99, join: 1, if: 2, while: 1 }
+      const maxOut: Record<string, number> = { start: 1, end: 0, task: 1, parallel: 99, join: 1, if: 2, while: 1 }
       if (outEdges.length >= (maxOut[sourceType] ?? 1)) {
+        if (sourceType === "end") return "结束节点不能有出边"
         return `${NODE_TYPE_LABELS[sourceType]}节点最多 ${maxOut[sourceType]} 条出边`
       }
 
       // 入边限制
-      const maxIn: Record<string, number> = { task: 1, parallel: 1, join: 99, if: 1, while: 1 }
+      const maxIn: Record<string, number> = { start: 0, end: 99, task: 1, parallel: 1, join: 99, if: 1, while: 1 }
       if (inEdges.length >= (maxIn[targetType] ?? 1)) {
+        if (targetType === "start") return "开始节点不能有入边"
         return `${NODE_TYPE_LABELS[targetType]}节点最多 ${maxIn[targetType]} 条入边`
       }
 

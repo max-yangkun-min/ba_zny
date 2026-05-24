@@ -86,29 +86,38 @@ class ProdSolutionStore:
             ON prod_solution_dag(prod_solution_id, version DESC)
             """
         )
+        self._ensure_column(conn, "prod_solution", "session_id", "TEXT")
+        self._ensure_column(conn, "prod_solution", "ai_assist", "INTEGER NOT NULL DEFAULT 0")
         conn.commit()
+
+    @staticmethod
+    def _ensure_column(conn: sqlite3.Connection, table: str, name: str, definition: str) -> None:
+        cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        if name not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
 
     def list_prod_solutions(self) -> list[dict[str, Any]]:
         with self._connection() as conn:
             rows = conn.execute(
                 """
-                SELECT id, name, description, status, current_dag_version, created_by, created_at, updated_at
+                SELECT id, name, description, status, current_dag_version, created_by, created_at, updated_at,
+                       session_id, ai_assist
                 FROM prod_solution
                 ORDER BY updated_at DESC
                 """
             ).fetchall()
         return [self._row_to_prod_solution(row) for row in rows]
 
-    def create_prod_solution(self, *, name: str, description: str | None, user_id: str) -> dict[str, Any]:
+    def create_prod_solution(self, *, name: str, description: str | None, user_id: str, session_id: str | None = None, ai_assist: bool = False) -> dict[str, Any]:
         now = datetime.now(timezone.utc).isoformat()
         solution_id = f"ps_{uuid.uuid4().hex[:12]}"
         with self._connection() as conn:
             conn.execute(
                 """
-                INSERT INTO prod_solution (id, name, description, status, current_dag_version, created_by, created_at, updated_at)
-                VALUES (?, ?, ?, 'draft', 0, ?, ?, ?)
+                INSERT INTO prod_solution (id, name, description, status, current_dag_version, created_by, created_at, updated_at, session_id, ai_assist)
+                VALUES (?, ?, ?, 'draft', 0, ?, ?, ?, ?, ?)
                 """,
-                (solution_id, name.strip(), (description or "").strip() or None, user_id, now, now),
+                (solution_id, name.strip(), (description or "").strip() or None, user_id, now, now, session_id, 1 if ai_assist else 0),
             )
             conn.execute(
                 """
@@ -119,7 +128,11 @@ class ProdSolutionStore:
                 """,
                 (
                     solution_id,
-                    json.dumps([], ensure_ascii=False),
+                    json.dumps([
+                        {"id": "start", "type": "start", "name": "开始", "next": ["step1"]},
+                        {"id": "step1", "type": "task", "name": "步骤 1", "next": ["end"]},
+                        {"id": "end", "type": "end", "name": "结束"},
+                    ], ensure_ascii=False),
                     json.dumps([], ensure_ascii=False),
                     json.dumps({"x": 0, "y": 0, "zoom": 1}, ensure_ascii=False),
                     "初始化方案",
@@ -138,7 +151,8 @@ class ProdSolutionStore:
         with self._connection() as conn:
             row = conn.execute(
                 """
-                SELECT id, name, description, status, current_dag_version, created_by, created_at, updated_at
+                SELECT id, name, description, status, current_dag_version, created_by, created_at, updated_at,
+                       session_id, ai_assist
                 FROM prod_solution
                 WHERE id = ?
                 """,
@@ -464,6 +478,16 @@ class ProdSolutionStore:
             conn.commit()
         return self.get_dag_version(solution_id, next_version)
 
+    def update_session_id(self, solution_id: str, session_id: str) -> None:
+        with self._connection() as conn:
+            cursor = conn.execute(
+                "UPDATE prod_solution SET session_id = ?, updated_at = ? WHERE id = ?",
+                (session_id, datetime.now(timezone.utc).isoformat(), solution_id),
+            )
+            if cursor.rowcount == 0:
+                raise KeyError(solution_id)
+            conn.commit()
+
     def _row_to_prod_solution(self, row: sqlite3.Row | tuple[Any, ...]) -> dict[str, Any]:
         return {
             "id": str(row[0]),
@@ -474,6 +498,8 @@ class ProdSolutionStore:
             "created_by": str(row[5]),
             "created_at": str(row[6]),
             "updated_at": str(row[7]),
+            "session_id": str(row[8]) if len(row) > 8 and row[8] is not None else None,
+            "ai_assist": bool(row[9]) if len(row) > 9 else False,
         }
 
     def _validate_document(self, document: DagDocument) -> None:
@@ -494,7 +520,7 @@ class ProdSolutionStore:
 
         for step in document.steps:
             step_type = str(step.get("type", ""))
-            if step_type not in {"task", "parallel", "join", "if", "while"}:
+            if step_type not in {"start", "end", "task", "parallel", "join", "if", "while"}:
                 errors.append({"code": "invalid_type", "message": f"未知步骤类型: {step_type}"})
             # 检查 next 引用
             for ref_id in step.get("next", []):
