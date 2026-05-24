@@ -1070,7 +1070,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** Get Api Key */
+        get: operations["get_api_key_api_user_api_keys__key_id__get"];
         put?: never;
         post?: never;
         /** Delete Api Key */
@@ -2352,6 +2353,8 @@ export interface components {
             name: string;
             /** Masked */
             masked: string;
+            /** Plaintext */
+            plaintext: string | null;
             /**
              * Created At
              * Format: date-time
@@ -5416,6 +5419,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiKeyCreateResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_key_api_user_api_keys__key_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKeyPublic"];
                 };
             };
             /** @description Validation Error */

@@ -645,6 +645,7 @@ def create_session(body: CreateSessionRequest, user_id: str = Depends(get_curren
     except ValueError as exc:
         # engine 抛 ValueError 主要场景：primary_skill_id 不在 registry
         raise HTTPException(422, str(exc)) from exc
+
     return {"session_id": session_id}
 
 

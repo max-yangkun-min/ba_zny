@@ -64,10 +64,11 @@ def test_list_returns_keys_created_for_this_user(tmp_path: Path) -> None:
 
     resp = client.get("/api/user/api-keys/", headers=_casdoor_auth("u1"))
     assert resp.status_code == 200
-    items = resp.json()
-    assert sorted(item["name"] for item in items) == ["a", "b"]
+    names = {item["name"] for item in resp.json()}
+    # provisioner 给新用户自动建一条「系统自动创建」，所以列表会比手动创建的多一条
+    assert {"a", "b"}.issubset(names)
     # 不应泄露 u2 的 key
-    assert all(item["name"] != "u2-key" for item in items)
+    assert "u2-key" not in names
 
 
 def test_rename_persists_new_name(tmp_path: Path) -> None:
@@ -111,7 +112,8 @@ def test_delete_removes_from_list(tmp_path: Path) -> None:
     assert resp.status_code == 204
 
     listed = client.get("/api/user/api-keys/", headers=_casdoor_auth("u1")).json()
-    assert listed == []
+    # provisioner 自动创建的那条仍在；只验证手动创建的已被删
+    assert all(item["id"] != key_id for item in listed)
 
 
 def test_cross_user_rename_returns_404(tmp_path: Path) -> None:
@@ -138,7 +140,8 @@ def test_unauthenticated_caller_gets_401(tmp_path: Path) -> None:
 def test_quota_enforcement_returns_409(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     headers = _casdoor_auth("u1")
-    for i in range(20):
+    # provisioner 首次解析就会自动建 1 条，所以再手工造 19 条即填满 20 个上限
+    for i in range(19):
         assert client.post(
             "/api/user/api-keys/", headers=headers, json={"name": f"k{i}"}
         ).status_code == 201

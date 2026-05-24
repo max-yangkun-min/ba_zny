@@ -48,7 +48,7 @@ class ApiKeyQuotaExceeded(ApiKeyError):
 
 @dataclass(frozen=True)
 class ApiKeyRecord:
-    """对外暴露的 API key 元数据；不含 hash 也不含明文。"""
+    """对外暴露的 API key 元数据；不含 hash。"""
 
     id: str
     user_id: str
@@ -58,6 +58,7 @@ class ApiKeyRecord:
     created_at: datetime
     last_used_at: datetime | None
     revoked_at: datetime | None
+    plaintext: str | None = None
 
     @property
     def masked(self) -> str:
@@ -95,10 +96,15 @@ def _row_to_record(row: tuple) -> ApiKeyRecord:
         created_at=datetime.fromisoformat(str(row[5])),
         last_used_at=_parse_dt(row[6]),
         revoked_at=_parse_dt(row[7]),
+        plaintext=None if len(row) < 9 or row[8] is None else str(row[8]),
     )
 
 
-_RECORD_COLS = "id, user_id, name, key_prefix, key_suffix, created_at, last_used_at, revoked_at"
+_RECORD_COLS = (
+    "id, user_id, name, key_prefix, key_suffix, created_at, "
+    "last_used_at, revoked_at, plaintext"
+)
+AUTO_CREATED_KEY_NAME = "系统自动创建"
 
 
 class ApiKeyStore:
@@ -151,8 +157,8 @@ class ApiKeyStore:
                 """
                 INSERT INTO user_api_keys
                   (id, user_id, name, key_hash, key_prefix, key_suffix, created_at,
-                   last_used_at, revoked_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)
+                   last_used_at, revoked_at, plaintext)
+                VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)
                 """,
                 (
                     record_id,
@@ -162,6 +168,7 @@ class ApiKeyStore:
                     key_prefix,
                     key_suffix,
                     created_at.isoformat(),
+                    plaintext,
                 ),
             )
             conn.commit()
@@ -175,6 +182,7 @@ class ApiKeyStore:
             created_at=created_at,
             last_used_at=None,
             revoked_at=None,
+            plaintext=plaintext,
         )
         return record, plaintext
 
@@ -246,6 +254,42 @@ class ApiKeyStore:
                 (user_id,),
             ).fetchall()
         return [_row_to_record(row) for row in rows]
+
+    def get_active(self, user_id: str, key_id: str) -> ApiKeyRecord:
+        with self._connection() as conn:
+            row = conn.execute(
+                f"""
+                SELECT {_RECORD_COLS} FROM user_api_keys
+                WHERE id = ? AND user_id = ? AND revoked_at IS NULL
+                """,
+                (key_id, user_id),
+            ).fetchone()
+        if row is None:
+            raise ApiKeyNotFound(key_id)
+        return _row_to_record(row)
+
+    def first_active_plaintext(self, user_id: str) -> str | None:
+        with self._connection() as conn:
+            row = conn.execute(
+                """
+                SELECT plaintext FROM user_api_keys
+                WHERE user_id = ? AND revoked_at IS NULL AND plaintext IS NOT NULL
+                ORDER BY created_at ASC
+                LIMIT 1
+                """,
+                (user_id,),
+            ).fetchone()
+        if row is None or row[0] is None:
+            return None
+        return str(row[0])
+
+    def ensure_auto_created_key(self, user_id: str) -> tuple[ApiKeyRecord, str] | None:
+        # 按 plaintext 判断而非 list_active：存量用户可能有 hash-only 的旧 key
+        # （plaintext IS NULL），那些 key 无法注入沙盒（CLI 拿不到原文），必须为
+        # 他们兜底建一条有明文的 key，否则 BLADE_API_TOKEN 会一直缺失
+        if self.first_active_plaintext(user_id) is not None:
+            return None
+        return self.create(user_id, AUTO_CREATED_KEY_NAME)
 
     def lookup_by_plaintext(self, plaintext_key: str) -> ApiKeyRecord | None:
         """sha256 查表；未命中、不是本系统 key 或已撤销返回 None。"""

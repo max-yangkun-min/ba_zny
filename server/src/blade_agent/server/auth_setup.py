@@ -22,6 +22,7 @@ from blade_auth_client.fastapi.deps import (
 )
 from fastapi import HTTPException, Request, status
 
+from .api_keys import ApiKeyQuotaExceeded, ApiKeyStore
 from .auth import AuthenticatedUser, User, UserDB
 
 logger = logging.getLogger(__name__)
@@ -40,6 +41,7 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
 
     def __init__(self, user_db: UserDB) -> None:
         self._user_db = user_db
+        self._api_key_store = ApiKeyStore(user_db._db_path)
 
     async def provision_user(self, claims: CasdoorClaims) -> User:
         username = (
@@ -48,11 +50,23 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
             or claims.email
             or claims.sub
         )
-        return self._user_db.ensure_casdoor_user(
+        result = self._user_db.ensure_casdoor_user_with_result(
             claims.sub,
             username,
             claims.picture,
         )
+        if result.was_created:
+            try:
+                self._api_key_store.create(result.user.id, "系统自动创建")
+            except ApiKeyQuotaExceeded:
+                logger.warning("auto api key quota exceeded for new user %s", result.user.id)
+            except Exception:  # noqa: BLE001 — 自动建 token 是兜底功能，绝不能阻断登录
+                logger.warning(
+                    "auto api key creation failed for new user %s (non-fatal)",
+                    result.user.id,
+                    exc_info=True,
+                )
+        return result.user
 
 
 def init_auth(user_db: UserDB) -> None:

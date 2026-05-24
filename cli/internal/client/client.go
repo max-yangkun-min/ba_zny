@@ -1,0 +1,154 @@
+package client
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/go-resty/resty/v2"
+)
+
+const (
+	EnvAPIURL   = "BLADE_API_URL"
+	EnvAPIToken = "BLADE_API_TOKEN"
+)
+
+// ErrKind 把错误分类到固定退出码（main.go 的 ExitCodeFor 用）。
+type ErrKind int
+
+const (
+	ErrUnknown ErrKind = iota
+	ErrConfig          // 缺少 URL/Token：退出码 4
+	ErrAuth            // 401/403：退出码 4
+	ErrServer          // 5xx 或解析失败：退出码 5
+	ErrNetwork         // 连接失败/超时：退出码 6
+	ErrInput           // 4xx 业务报错：退出码 2
+)
+
+type Error struct {
+	Kind    ErrKind
+	Status  int
+	Message string
+}
+
+func (e *Error) Error() string { return e.Message }
+
+func newError(kind ErrKind, format string, args ...any) *Error {
+	return &Error{Kind: kind, Message: fmt.Sprintf(format, args...)}
+}
+
+// Client 是对 REST API 的薄封装。每次调用都从 env 重新读取，方便测试覆盖。
+type Client struct {
+	URL   string
+	Token string
+	rest  *resty.Client
+}
+
+func New() (*Client, error) {
+	url, token, err := readConfig(os.Getenv(EnvAPIURL), os.Getenv(EnvAPIToken))
+	if err != nil {
+		return nil, err
+	}
+	r := resty.New().
+		SetBaseURL(url).
+		SetHeader("Authorization", "Bearer "+token).
+		SetHeader("Accept", "application/json").
+		SetTimeout(30 * time.Second)
+	return &Client{URL: url, Token: token, rest: r}, nil
+}
+
+// NewWith 让 cobra 的 --api-url / --api-token flag 直接覆盖 env。
+func NewWith(url, token string) (*Client, error) {
+	url, token, err := readConfig(url, token)
+	if err != nil {
+		return nil, err
+	}
+	r := resty.New().
+		SetBaseURL(url).
+		SetHeader("Authorization", "Bearer "+token).
+		SetHeader("Accept", "application/json").
+		SetTimeout(30 * time.Second)
+	return &Client{URL: url, Token: token, rest: r}, nil
+}
+
+func readConfig(url, token string) (string, string, error) {
+	url = strings.TrimSpace(url)
+	token = strings.TrimSpace(token)
+	if url == "" {
+		url = strings.TrimSpace(os.Getenv(EnvAPIURL))
+	}
+	if token == "" {
+		token = strings.TrimSpace(os.Getenv(EnvAPIToken))
+	}
+	if url == "" {
+		return "", "", newError(ErrConfig,
+			"%s is not set; hint: 在会话内运行 blade 时由后端自动注入，本机使用可手动 export %s=http://127.0.0.1:8020",
+			EnvAPIURL, EnvAPIURL)
+	}
+	if token == "" {
+		return "", "", newError(ErrConfig,
+			"%s is not set; hint: 在 Web 控制台「个人 API Key」页面创建一个 token 后 export %s=sk-blade-...",
+			EnvAPIToken, EnvAPIToken)
+	}
+	return strings.TrimRight(url, "/"), token, nil
+}
+
+// Get 发起 GET 请求并把 JSON 反序列化到 out。
+func (c *Client) Get(path string, query map[string]string, out any) error {
+	req := c.rest.R().SetResult(out)
+	for k, v := range query {
+		if v != "" {
+			req.SetQueryParam(k, v)
+		}
+	}
+	resp, err := req.Get(path)
+	return c.handle(resp, err)
+}
+
+// Post 发起 POST 请求并把 JSON 反序列化到 out。
+func (c *Client) Post(path string, body any, out any) error {
+	req := c.rest.R().SetBody(body).SetHeader("Content-Type", "application/json")
+	if out != nil {
+		req.SetResult(out)
+	}
+	resp, err := req.Post(path)
+	return c.handle(resp, err)
+}
+
+func (c *Client) handle(resp *resty.Response, err error) error {
+	if err != nil {
+		return newError(ErrNetwork, "network: %v", err)
+	}
+	code := resp.StatusCode()
+	switch {
+	case code >= 200 && code < 300:
+		return nil
+	case code == 401 || code == 403:
+		return newError(ErrAuth, "auth failed (status %d): %s", code, snippet(resp.String()))
+	case code >= 400 && code < 500:
+		return newError(ErrInput, "request rejected (status %d): %s", code, snippet(resp.String()))
+	case code >= 500:
+		return newError(ErrServer, "server error (status %d): %s", code, snippet(resp.String()))
+	default:
+		return newError(ErrUnknown, "unexpected status %d: %s", code, snippet(resp.String()))
+	}
+}
+
+func snippet(body string) string {
+	body = strings.TrimSpace(body)
+	if len(body) > 400 {
+		return body[:400] + "..."
+	}
+	return body
+}
+
+// AsTypedError 解包成 *Error，用于 main.go 拿 Kind 决定退出码。
+func AsTypedError(err error) *Error {
+	var e *Error
+	if errors.As(err, &e) {
+		return e
+	}
+	return nil
+}

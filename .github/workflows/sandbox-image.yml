@@ -12,6 +12,9 @@ on:
     paths:
       - "docker/sandbox-images/**"
       - ".github/workflows/sandbox-image.yml"
+      # Blade CLI 源码会被 Dockerfile 的 multi-stage 编译并打入镜像，
+      # 改动它也得重建沙盒镜像。
+      - "cli/**"
   workflow_dispatch:
     inputs:
       version:
@@ -105,7 +108,8 @@ jobs:
       - name: Build sandbox image
         uses: docker/build-push-action@v6
         with:
-          context: docker/sandbox-images/default
+          # context 为仓库根，让 Dockerfile 能 COPY 同仓库的 cli/（Blade CLI）
+          context: .
           file: docker/sandbox-images/default/Dockerfile
           platforms: ${{ matrix.platform }}
           push: ${{ needs.prepare.outputs.should_push == 'true' }}

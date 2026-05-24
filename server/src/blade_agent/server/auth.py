@@ -34,6 +34,12 @@ class AuthenticatedUser:
     claims: dict[str, Any] | None = None
 
 
+@dataclass(frozen=True)
+class OAuthProvisionResult:
+    user: User
+    was_created: bool
+
+
 class UserDB:
     """SQLite-backed user store. Uses the same DB as sessions."""
 
@@ -152,10 +158,16 @@ class UserDB:
                 key_suffix   TEXT NOT NULL,
                 created_at   TEXT NOT NULL,
                 last_used_at TEXT,
-                revoked_at   TEXT
+                revoked_at   TEXT,
+                plaintext    TEXT
             )
             """
         )
+        try:
+            conn.execute("ALTER TABLE user_api_keys ADD COLUMN plaintext TEXT")
+        except sqlite3.OperationalError as exc:
+            if "duplicate column name" not in str(exc).lower():
+                raise
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_user_api_keys_user "
             "ON user_api_keys(user_id, revoked_at)"
@@ -391,6 +403,13 @@ class UserDB:
         )
 
     def find_or_create_oauth_user(self, provider: str, info: OAuthUserInfo) -> User:
+        return self.find_or_create_oauth_user_with_result(provider, info).user
+
+    def find_or_create_oauth_user_with_result(
+        self,
+        provider: str,
+        info: OAuthUserInfo,
+    ) -> OAuthProvisionResult:
         with self._connection() as conn:
             row = conn.execute(
                 """
@@ -417,7 +436,7 @@ class UserDB:
                     username=info.username,
                     avatar_url=info.avatar_url,
                 )
-                return synced or user
+                return OAuthProvisionResult(synced or user, False)
 
             preferred_user_id: str | None = None
             if provider == "casdoor" and self._get_by_id_with_conn(conn, info.provider_user_id) is None:
@@ -436,7 +455,7 @@ class UserDB:
                 username=info.username,
                 avatar_url=info.avatar_url,
             )
-            return synced or user
+            return OAuthProvisionResult(synced or user, True)
 
     def ensure_casdoor_user(
         self,
@@ -444,7 +463,15 @@ class UserDB:
         username: str,
         avatar_url: str | None = None,
     ) -> User:
-        return self.find_or_create_oauth_user(
+        return self.ensure_casdoor_user_with_result(casdoor_sub, username, avatar_url).user
+
+    def ensure_casdoor_user_with_result(
+        self,
+        casdoor_sub: str,
+        username: str,
+        avatar_url: str | None = None,
+    ) -> OAuthProvisionResult:
+        return self.find_or_create_oauth_user_with_result(
             "casdoor",
             OAuthUserInfo(
                 provider_user_id=casdoor_sub,

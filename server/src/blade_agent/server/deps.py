@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import os
 from pathlib import Path
 
 from fastapi import Request
 
 from blade_agent.host import Engine, EngineConfig
 from blade_agent.host.memory import Mem0Client
+from blade_agent.host.sandbox.docker_utils import rewrite_loopback_proxy
 from blade_agent.host.skills.source_paths import SkillSourceConfig
 from blade_agent.host.quick_scenarios import QuickScenarioStore
 from blade_agent.host.software_factory import ModuleBlueprint, SoftwareFactoryStore
@@ -18,6 +21,10 @@ from .api_key_middleware import LastUsedBuffer
 from .api_keys import ApiKeyStore
 from .auth import AuthenticatedUser, UserDB
 from .auth_setup import authenticate_request, init_auth
+
+logger = logging.getLogger(__name__)
+
+_DEFAULT_LOOPBACK_API_URL = "http://127.0.0.1:8020"
 
 _engine: Engine | None = None
 _user_db: UserDB | None = None
@@ -48,7 +55,11 @@ class RuntimeEnvStore:
 
 def _make_env_resolver(user_db: UserDB, runtime_store: RuntimeEnvStore, engine: Engine):
     """解析某次工具调用的用户环境变量。合并顺序（后者覆盖前者）：
-    global 桶 → <skill_id> 桶 → 会话 runtime_env。返回值不含宿主 os.environ。"""
+    global 桶 → <skill_id> 桶 → Blade CLI 注入 → 会话 runtime_env。
+
+    Blade CLI 的 BLADE_API_URL / BLADE_API_TOKEN 每次按当前用户即时算，不走
+    runtime_store。runtime_store 是 chat:send 级的临时存储（不带 runtime_env
+    的请求会清空它），把 CLI env 放进去会被清掉。返回值不含宿主 os.environ。"""
 
     def resolve(session_id: str, skill_id: str | None) -> dict[str, str]:
         merged: dict[str, str] = {}
@@ -57,6 +68,7 @@ def _make_env_resolver(user_db: UserDB, runtime_store: RuntimeEnvStore, engine: 
             merged.update(user_db.get_env_bucket(user_id, "global"))
             if skill_id:
                 merged.update(user_db.get_env_bucket(user_id, skill_id))
+            merged.update(compose_blade_cli_env(user_id))
         merged.update(runtime_store.get(session_id))
         return merged
 
@@ -185,6 +197,47 @@ def get_api_key_store() -> ApiKeyStore:
 def get_api_key_last_used_buffer() -> LastUsedBuffer:
     assert _api_key_last_used_buffer is not None, "ApiKey last_used buffer not initialized"
     return _api_key_last_used_buffer
+
+
+def compose_blade_cli_env(user_id: str) -> dict[str, str]:
+    """生成 Blade CLI 用的环境变量，写入 RuntimeEnvStore 后由沙盒透传。
+
+    URL 决策顺序：
+    1. ``BLADE_PUBLIC_API_URL`` 覆盖（生产反向代理场景）
+    2. 否则默认 ``http://127.0.0.1:8020``，沙盒启用时复用 docker_utils 的
+       loopback 改写（→ ``host.docker.internal``），使容器内可达宿主后端
+
+    Token 取该用户 ``created_at`` 最早且 ``plaintext IS NOT NULL`` 的活跃 key。
+    无可用 token 时只设 URL，由 CLI 自身报错给出修复指引。
+    """
+    env: dict[str, str] = {}
+
+    override = os.environ.get("BLADE_PUBLIC_API_URL", "").strip()
+    if override:
+        env["BLADE_API_URL"] = override
+    else:
+        base = _DEFAULT_LOOPBACK_API_URL
+        engine = _engine
+        sandbox_enabled = bool(engine and engine._config.sandbox_enabled)
+        env["BLADE_API_URL"] = rewrite_loopback_proxy(base) if sandbox_enabled else base
+
+    store = _api_key_store
+    if store is not None:
+        # 内聚兜底：拿不出明文 token 时立刻补建一条「系统自动创建」，避免存量用户
+        # （只有 hash-only key）首次启动会话时 BLADE_API_TOKEN 缺失
+        try:
+            store.ensure_auto_created_key(user_id)
+        except Exception:  # noqa: BLE001 — 兜底不能阻断工具解析
+            logger.warning("ensure_auto_created_key failed for user %s", user_id, exc_info=True)
+        token = store.first_active_plaintext(user_id)
+        if token:
+            env["BLADE_API_TOKEN"] = token
+        else:
+            logger.warning(
+                "blade cli env: no active plaintext token for user %s; skipping BLADE_API_TOKEN",
+                user_id,
+            )
+    return env
 
 
 async def get_current_auth(request: Request) -> AuthenticatedUser:

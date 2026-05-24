@@ -16,10 +16,27 @@
 # 构建期镜像源参数：默认走清华公共源,gpu23 self-hosted runner 上由
 # workflow 覆盖为宿主 LAN 内的 Nexus 代理。与 cicd/Dockerfile.release 保持一致。
 ARG PYTHON_IMAGE=python:3.12-slim
+ARG GOLANG_IMAGE=golang:1.22-alpine
 ARG APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
 ARG APT_HTTP_PROXY=
 ARG UV_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 ARG PYTHON_INDEX_TRUSTED_HOST=
+# 用 `|` 分隔代理，让任何错误（含网络/TLS/5xx）都 fallback 到 direct；
+# `,` 只在 404/410 才 fallback，goproxy.cn 一抖动构建就硬挂。
+ARG GOPROXY=https://goproxy.cn|direct
+
+# ---- Blade CLI 编译（独立 stage，cli/ 不变时整层缓存）-------------------
+# 注意：build context 必须是仓库根，docker/sandbox-images/default/ 之外的路径
+# 才能 COPY cli/。.github/workflows/sandbox-image.yml 与 scripts/build_sandbox_images.sh
+# 都已用 context=. + file=docker/sandbox-images/default/Dockerfile。
+FROM ${GOLANG_IMAGE} AS blade-cli-builder
+ARG GOPROXY
+ENV GOPROXY=${GOPROXY} CGO_ENABLED=0
+WORKDIR /src
+COPY cli/go.mod cli/go.sum ./
+RUN go mod download
+COPY cli/ ./
+RUN go build -trimpath -ldflags "-s -w" -o /out/blade .
 
 FROM ${PYTHON_IMAGE}
 
@@ -40,7 +57,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 # ---- 系统软件包 ----------------------------------------------------------
 # 一次装齐,接受 ttf-mscorefonts EULA。`grep -v` 过滤掉注释/空行。
-COPY apt-packages.txt /tmp/apt-packages.txt
+COPY docker/sandbox-images/default/apt-packages.txt /tmp/apt-packages.txt
 RUN --mount=type=cache,id=blade-sandbox-corefonts,target=/var/cache/msttcorefonts,sharing=locked \
     set -e; \
     step_start="$(date +%s)"; \
@@ -118,27 +135,27 @@ SH
 
 # ---- Python 依赖（按域分层,缓存友好）----------------------------------
 # 1) 科学计算（变化最少,放最前）
-COPY requirements-sci.txt /tmp/requirements-sci.txt
+COPY docker/sandbox-images/default/requirements-sci.txt /tmp/requirements-sci.txt
 RUN --mount=type=cache,id=blade-sandbox-pip,target=/root/.cache/pip,sharing=locked \
     pip-install-timed /tmp/requirements-sci.txt requirements-sci
 
 # 2) 办公文档
-COPY requirements-office.txt /tmp/requirements-office.txt
+COPY docker/sandbox-images/default/requirements-office.txt /tmp/requirements-office.txt
 RUN --mount=type=cache,id=blade-sandbox-pip,target=/root/.cache/pip,sharing=locked \
     pip-install-timed /tmp/requirements-office.txt requirements-office
 
 # 3) 影音 / 图像
-COPY requirements-media.txt /tmp/requirements-media.txt
+COPY docker/sandbox-images/default/requirements-media.txt /tmp/requirements-media.txt
 RUN --mount=type=cache,id=blade-sandbox-pip,target=/root/.cache/pip,sharing=locked \
     pip-install-timed /tmp/requirements-media.txt requirements-media
 
 # 4) Web 服务（中等变化频率）
-COPY requirements-web.txt /tmp/requirements-web.txt
+COPY docker/sandbox-images/default/requirements-web.txt /tmp/requirements-web.txt
 RUN --mount=type=cache,id=blade-sandbox-pip,target=/root/.cache/pip,sharing=locked \
     pip-install-timed /tmp/requirements-web.txt requirements-web
 
 # 5) AI / NLP / 向量库（变化最频繁,放最后）
-COPY requirements-ai.txt /tmp/requirements-ai.txt
+COPY docker/sandbox-images/default/requirements-ai.txt /tmp/requirements-ai.txt
 RUN --mount=type=cache,id=blade-sandbox-pip,target=/root/.cache/pip,sharing=locked \
     pip-install-timed /tmp/requirements-ai.txt requirements-ai
 
@@ -160,6 +177,9 @@ COPY AGENTS.md.tmpl /root/.blade/AGENTS.md
 COPY apt-packages.txt requirements-sci.txt requirements-office.txt \
      requirements-media.txt requirements-web.txt requirements-ai.txt \
      /opt/blade/sandbox-meta/
+
+# Blade CLI：从 blade-cli-builder stage 拷入，沙盒内直接 `blade memory ...`
+COPY --from=blade-cli-builder /out/blade /usr/local/bin/blade
 
 ENV HOME=/root
 

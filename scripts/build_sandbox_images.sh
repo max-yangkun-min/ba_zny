@@ -3,7 +3,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-IMAGES_DIR="$SCRIPT_DIR/../docker/sandbox-images"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+IMAGES_DIR="$REPO_ROOT/docker/sandbox-images"
 
 build_one() {
     local dir_name="$1"
@@ -16,7 +17,8 @@ build_one() {
     fi
 
     echo "==> Building $tag"
-    docker build -t "$tag" "$dir"
+    # context 用仓库根，让 Dockerfile 能 COPY cli/（Blade CLI）
+    docker build -t "$tag" -f "$dir/Dockerfile" "$REPO_ROOT"
     echo "    Done: $tag"
 }
 
