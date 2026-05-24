@@ -31,6 +31,7 @@ from .auth import PLATFORM_USER_ID, AuthenticatedUser, UserDB
 from .auth_setup import authenticate_request, init_auth
 from .scheduled_tasks import ScheduledTaskStore
 from .scheduler import SchedulerService
+from .prod_solution_store import ProdSolutionStore
 from .session_access import SessionAccessHostStore
 
 logger = logging.getLogger(__name__)
@@ -48,6 +49,7 @@ _scheduled_task_store: ScheduledTaskStore | None = None
 _scheduler: SchedulerService | None = None
 _sandbox_port_pool: SandboxPortPool | None = None
 _publish_service: PublishService | None = None
+_prod_solution_store: ProdSolutionStore | None = None
 _background_sessions: dict[str, asyncio.Task] = {}
 _runtime_env_store: "RuntimeEnvStore | None" = None
 _session_access_host_store: SessionAccessHostStore | None = None
@@ -111,6 +113,7 @@ def init_deps(
 ) -> None:
     global _engine, _user_db, _vibe_coding_store, _quick_scenario_store, _software_factory_store
     global _runtime_env_store, _session_access_host_store
+    global _prod_solution_store
     global _api_key_store, _api_key_last_used_buffer, _scheduled_task_store, _scheduler
     global _sandbox_port_pool, _publish_service
     config = EngineConfig()
@@ -134,6 +137,7 @@ def init_deps(
         workspace / ".sessions.db",
         module_blueprints=_software_factory_module_blueprints(engine),
     )
+    _prod_solution_store = ProdSolutionStore(workspace / ".sessions.db")
     _api_key_store = ApiKeyStore(workspace / ".sessions.db")
     _api_key_last_used_buffer = LastUsedBuffer()
     _scheduled_task_store = ScheduledTaskStore(workspace / ".sessions.db")
@@ -221,6 +225,11 @@ def get_quick_scenario_store() -> QuickScenarioStore:
 def get_software_factory_store() -> SoftwareFactoryStore:
     assert _software_factory_store is not None, "SoftwareFactoryStore not initialized"
     return _software_factory_store
+
+
+def get_prod_solution_store() -> ProdSolutionStore:
+    assert _prod_solution_store is not None, "ProdSolutionStore not initialized"
+    return _prod_solution_store
 
 
 def get_background_sessions() -> dict[str, asyncio.Task]:

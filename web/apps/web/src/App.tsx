@@ -34,6 +34,10 @@ const SkillsPage = lazyNamed(
   () => import("./components/studio/skills/SkillsPage"),
   "SkillsPage",
 )
+const ProdSolutionPage = lazyNamed(
+  () => import("./components/studio/prod-solution/ProdSolutionPage"),
+  "ProdSolutionPage",
+)
 const VibeCodingPage = lazyNamed(
   () => import("./components/studio/vibe-coding/VibeCodingPage"),
   "VibeCodingPage",
@@ -141,6 +145,8 @@ function MainApp() {
       <Route path="/memories" component={MemoriesPage} />
       <Route path="/apps" component={PublishedAppsPage} />
       <Route path="/studio/skill-editor" component={SkillsPage} />
+      <Route path="/studio/prod_solution/:prodSolutionId" component={ProdSolutionPage} />
+      <Route path="/studio/prod_solution" component={ProdSolutionPage} />
       <Route path="/studio/vibe-coding" component={VibeCodingPage} />
       <Route path="/ship-attack" component={ShipAttackPage} />
       <Route path="/skill_test" component={SkillTestPage} />

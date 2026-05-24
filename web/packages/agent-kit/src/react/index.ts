@@ -36,6 +36,14 @@ export type {
   PublishedAppStatus,
   UnpublishAppResponse,
 } from "./schemas/published-apps"
+export * as prodSolutionApi from "./api/prod-solution"
+export type {
+  DagPayload,
+  DagVersion,
+  DagVersionListItem,
+  DslStep,
+  ProdSolution,
+} from "./api/prod-solution"
 export * as sessionsApi from "./api/sessions"
 export * as userPreferencesApi from "./api/user-preferences"
 export * as solutionsApi from "./api/solutions"

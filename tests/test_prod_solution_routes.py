@@ -1,0 +1,140 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from blade_agent.server.auth import AuthenticatedUser
+from blade_agent.server.prod_solution_store import ProdSolutionStore
+from blade_agent.server.routes import prod_solution
+
+
+def _auth(user_id: str = "user-1") -> AuthenticatedUser:
+    return AuthenticatedUser(user_id=user_id, username=user_id, avatar_url=None)
+
+
+def _client(tmp_path: Path) -> TestClient:
+    db_path = tmp_path / ".sessions.db"
+    store = ProdSolutionStore(db_path)
+    app = FastAPI()
+    app.include_router(prod_solution.router)
+    app.dependency_overrides[prod_solution.get_current_auth] = lambda: _auth()
+    app.dependency_overrides[prod_solution.get_prod_solution_store] = lambda: store
+    return TestClient(app)
+
+
+def test_prod_solution_crud_and_dag_history(tmp_path: Path) -> None:
+    with _client(tmp_path) as client:
+        created = client.post(
+            "/api/prod_solution",
+            json={"name": "市场活动方案", "description": "用于活动执行"},
+        )
+        assert created.status_code == 200
+        body = created.json()
+        solution_id = body["id"]
+        assert body["current_dag_version"] == 1
+
+        listing = client.get("/api/prod_solution")
+        assert listing.status_code == 200
+        assert len(listing.json()["items"]) == 1
+
+        current_dag = client.get(f"/api/prod_solution/dag/{solution_id}")
+        assert current_dag.status_code == 200
+        assert current_dag.json()["version"] == 1
+
+        saved = client.put(
+            f"/api/prod_solution/dag/{solution_id}",
+            json={
+                "base_version": 1,
+                "dag": {
+                    "nodes": [
+                        {"id": "start", "type": "start", "title": "开始", "position": {"x": 0, "y": 0}},
+                        {"id": "task", "type": "task", "title": "审批", "position": {"x": 200, "y": 0}},
+                        {"id": "end", "type": "end", "title": "结束", "position": {"x": 400, "y": 0}},
+                    ],
+                    "edges": [
+                        {"id": "e1", "source": "start", "target": "task"},
+                        {"id": "e2", "source": "task", "target": "end"},
+                    ],
+                    "viewport": {"x": 0, "y": 0, "zoom": 1},
+                },
+                "message": "补充审批步骤",
+            },
+        )
+        assert saved.status_code == 200
+        assert saved.json()["version"] == 2
+
+        published = client.post(
+            f"/api/prod_solution/dag/{solution_id}/publish",
+            json={"version": 2, "message": "发布审批流程"},
+        )
+        assert published.status_code == 200
+        assert published.json()["version"] == 3
+        assert published.json()["is_published"] is True
+
+        versions = client.get(f"/api/prod_solution/dag/{solution_id}/versions")
+        assert versions.status_code == 200
+        assert [item["version"] for item in versions.json()["items"]] == [3, 2, 1]
+
+        v2 = client.get(f"/api/prod_solution/dag/{solution_id}/versions/2")
+        assert v2.status_code == 200
+        assert v2.json()["message"] == "补充审批步骤"
+
+        rollback = client.post(
+            f"/api/prod_solution/dag/{solution_id}/rollback",
+            json={"from_version": 2, "message": "回退到审批流程"},
+        )
+        assert rollback.status_code == 200
+        assert rollback.json()["version"] == 4
+        assert rollback.json()["change_type"] == "rollback"
+        assert rollback.json()["rollback_from_version"] == 2
+
+
+def test_save_dag_conflict_and_validate(tmp_path: Path) -> None:
+    with _client(tmp_path) as client:
+        created = client.post("/api/prod_solution", json={"name": "法务审查"})
+        solution_id = created.json()["id"]
+
+        conflict = client.put(
+            f"/api/prod_solution/dag/{solution_id}",
+            json={
+                "base_version": 999,
+                "dag": {
+                    "nodes": [
+                        {"id": "start", "type": "start", "title": "开始", "position": {"x": 0, "y": 0}},
+                        {"id": "end", "type": "end", "title": "结束", "position": {"x": 200, "y": 0}},
+                    ],
+                    "edges": [{"id": "e1", "source": "start", "target": "end"}],
+                    "viewport": {"x": 0, "y": 0, "zoom": 1},
+                },
+            },
+        )
+        assert conflict.status_code == 409
+
+        invalid = client.post(
+            f"/api/prod_solution/dag/{solution_id}/validate",
+            json={
+                "dag": {
+                    "nodes": [{"id": "n1", "type": "task", "title": "处理", "position": {"x": 0, "y": 0}}],
+                    "edges": [],
+                    "viewport": {"x": 0, "y": 0, "zoom": 1},
+                }
+            },
+        )
+        assert invalid.status_code == 200
+        assert invalid.json()["ok"] is False
+        assert len(invalid.json()["errors"]) >= 1
+
+
+def test_delete_prod_solution(tmp_path: Path) -> None:
+    with _client(tmp_path) as client:
+        created = client.post("/api/prod_solution", json={"name": "待删除方案"})
+        solution_id = created.json()["id"]
+
+        deleted = client.delete(f"/api/prod_solution/{solution_id}")
+        assert deleted.status_code == 200
+        assert deleted.json() == {"ok": True}
+
+        missing = client.get(f"/api/prod_solution/{solution_id}")
+        assert missing.status_code == 404

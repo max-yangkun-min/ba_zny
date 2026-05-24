@@ -50,6 +50,7 @@ from .routes import (
     memories,
     payload_logs,
     published_apps,
+    prod_solution,
     registry,
     scheduled_tasks,
     software_factory,
@@ -506,6 +507,7 @@ def create_app(
     app.include_router(memories.router)
     app.include_router(payload_logs.router)
     app.include_router(published_apps.router)
+    app.include_router(prod_solution.router)
     app.include_router(scenarios.router)
     app.include_router(software_factory.router)
     app.include_router(registry.router)
