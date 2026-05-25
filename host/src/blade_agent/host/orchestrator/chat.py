@@ -8,7 +8,7 @@ import logging
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -412,6 +412,7 @@ class ChatOrchestrator:
         compactor_factory: Callable[[str], Any] | None = None,
         compaction_enabled: bool = False,
         env_resolver: EnvResolver | None = None,
+        sandbox_agents_md_resolver: Callable[[str], Awaitable[str | None]] | None = None,
     ) -> None:
         self._llm = llm
         self._session_manager = session_manager
@@ -438,6 +439,7 @@ class ChatOrchestrator:
         self._compactor_factory = compactor_factory
         self._compaction_enabled = compaction_enabled
         self._env_resolver = env_resolver
+        self._sandbox_agents_md_resolver = sandbox_agents_md_resolver
         self._running_tasks: dict[str, asyncio.Task[ChatResult]] = {}
         self._compaction_tasks: dict[str, CompactionTaskState] = {}
         self._paused_root_dynamic_tools: dict[str, tuple[Any, ...]] = {}
@@ -660,6 +662,11 @@ class ChatOrchestrator:
         memory_enabled = bool(getattr(session_info, "memory_enabled", True))
         if memory_enabled and self._memory_store is not None:
             current_skill = detect_latest_skill_for_injection(llm_history)
+        sandbox_agents_md = (
+            await self._sandbox_agents_md_resolver(session_info.id)
+            if self._sandbox_agents_md_resolver is not None
+            else None
+        )
         prompt, injection_result = self._build_prompt(
             message=request.message,
             template=template,
@@ -674,6 +681,7 @@ class ChatOrchestrator:
             memory_enabled=memory_enabled,
             registry_token=request.registry_token,
             skill_tools_enabled=solution.skill_tools_enabled if solution is not None else True,
+            sandbox_agents_md=sandbox_agents_md,
         )
         llm_config = self._build_llm_config(request, mode=mode)
         chat_run_id = str(uuid.uuid4())
@@ -1129,6 +1137,7 @@ class ChatOrchestrator:
         memory_enabled: bool = True,
         registry_token: str | None = None,
         skill_tools_enabled: bool = True,
+        sandbox_agents_md: str | None = None,
     ) -> tuple[PromptBuildResult, InjectionResult | None]:
         memories_text = ""
         injection_result: InjectionResult | None = None
@@ -1188,6 +1197,7 @@ class ChatOrchestrator:
             sandbox_enabled=self._sandbox_enabled,
             compaction_enabled=self._compaction_enabled,
             available_env_keys=available_env_keys,
+            sandbox_agents_md=sandbox_agents_md,
         )
         return prompt, injection_result
 

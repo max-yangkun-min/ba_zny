@@ -170,6 +170,12 @@ class LocalSandboxProvider:
     def root(self) -> Path:
         return self._root
 
+    async def read_baked_agents_md(self) -> str | None:
+        return None
+
+    def cached_agents_md(self) -> str | None:
+        return None
+
     async def execute_command(
         self,
         command: str,

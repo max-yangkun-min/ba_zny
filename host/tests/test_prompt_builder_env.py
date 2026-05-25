@@ -18,6 +18,7 @@ def _build(
     *,
     network_online: bool = False,
     user_workspace: Path | None = None,
+    sandbox_agents_md: str | None = None,
 ) -> str:
     builder = PromptBuilder(network_online=network_online)
     return builder.build_prompt(
@@ -26,6 +27,7 @@ def _build(
         today=date(2026, 5, 24),
         cwd="/workspace",
         user_workspace=user_workspace,
+        sandbox_agents_md=sandbox_agents_md,
     ).system_prompt
 
 
@@ -69,6 +71,50 @@ def test_agents_md_home_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     assert '<agents-md source="home">' in prompt
     assert "HOME_AGENTS_BODY" in prompt
     assert '<agents-md source="workspace">' not in prompt
+
+
+def test_agents_md_sandbox_skips_home_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    (home / ".blade").mkdir(parents=True)
+    (home / ".blade" / "AGENTS.md").write_text("HOME_AGENTS_BODY", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+
+    prompt = _build(sandbox_agents_md="SANDBOX_AGENTS_BODY")
+    assert '<agents-md source="sandbox">' in prompt
+    assert "SANDBOX_AGENTS_BODY" in prompt
+    assert "HOME_AGENTS_BODY" not in prompt
+    assert '<agents-md source="home">' not in prompt
+
+
+def test_agents_md_none_falls_back_to_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    (home / ".blade").mkdir(parents=True)
+    (home / ".blade" / "AGENTS.md").write_text("HOME_AGENTS_BODY", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+
+    prompt = _build(sandbox_agents_md=None)
+    assert '<agents-md source="home">' in prompt
+    assert "HOME_AGENTS_BODY" in prompt
+
+
+def test_agents_md_workspace_is_appended_with_sandbox(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
+    workspace = tmp_path / "ws"
+    (workspace / ".blade").mkdir(parents=True)
+    (workspace / ".blade" / "AGENTS.md").write_text("WS_BODY", encoding="utf-8")
+
+    prompt = _build(user_workspace=workspace, sandbox_agents_md="SANDBOX_BODY")
+    sandbox_pos = prompt.find("SANDBOX_BODY")
+    ws_pos = prompt.find("WS_BODY")
+    assert '<agents-md source="sandbox">' in prompt
+    assert '<agents-md source="workspace">' in prompt
+    assert 0 <= sandbox_pos < ws_pos
 
 
 def test_agents_md_workspace_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -110,6 +110,7 @@ class PromptBuilder:
         sandbox_enabled: bool = False,
         compaction_enabled: bool = False,
         available_env_keys: Sequence[str] = (),
+        sandbox_agents_md: str | None = None,
     ) -> PromptBuildResult:
         role = solution.role(biz_role_id) if solution is not None and biz_role_id else None
         template_to_render = (
@@ -149,7 +150,10 @@ class PromptBuilder:
             _COMPACTION_ARCHIVE_HINT if compaction_enabled else None,
             memory,
             self._build_cwd_info(cwd, sandbox_enabled=sandbox_enabled),
-            self._build_agents_md(user_workspace=user_workspace),
+            self._build_agents_md(
+                user_workspace=user_workspace,
+                sandbox_agents_md=sandbox_agents_md,
+            ),
             self._build_runtime_context(network_online=self._network_online),
             self._build_env_keys_hint(available_env_keys),
             self._build_date_reminder(today),
@@ -341,11 +345,38 @@ class PromptBuilder:
         return PromptBuilder._build_cwd_info(cwd, sandbox_enabled=sandbox_enabled)
 
     @staticmethod
-    def _build_agents_md(*, user_workspace: Path | None) -> str:
-        candidates: list[tuple[str, Path]] = [("home", Path.home() / ".blade" / "AGENTS.md")]
+    def _build_agents_md(
+        *,
+        user_workspace: Path | None,
+        sandbox_agents_md: str | None = None,
+    ) -> str:
+        segments: list[str] = []
+        sandbox_content = sandbox_agents_md.strip() if sandbox_agents_md is not None else ""
+        if sandbox_content:
+            segments.append(
+                f'<agents-md source="sandbox">\n{sandbox_content}\n</agents-md>'
+            )
+        else:
+            candidates: list[tuple[str, Path]] = [("home", Path.home() / ".blade" / "AGENTS.md")]
+            for source, path in candidates:
+                try:
+                    if not path.is_file():
+                        continue
+                    content = path.read_text(encoding="utf-8").strip()
+                except OSError as exc:
+                    logger.warning("failed to read AGENTS.md at %s: %s", path, exc)
+                    continue
+                except UnicodeDecodeError as exc:
+                    logger.warning("AGENTS.md at %s is not valid utf-8: %s", path, exc)
+                    continue
+                if not content:
+                    continue
+                segments.append(
+                    f'<agents-md source="{source}">\n{content}\n</agents-md>'
+                )
+        candidates = []
         if user_workspace is not None:
             candidates.append(("workspace", Path(user_workspace) / ".blade" / "AGENTS.md"))
-        segments: list[str] = []
         for source, path in candidates:
             try:
                 if not path.is_file():
@@ -365,8 +396,15 @@ class PromptBuilder:
         return "\n\n".join(segments)
 
     @staticmethod
-    def build_agents_md(*, user_workspace: Path | None) -> str:
-        return PromptBuilder._build_agents_md(user_workspace=user_workspace)
+    def build_agents_md(
+        *,
+        user_workspace: Path | None,
+        sandbox_agents_md: str | None = None,
+    ) -> str:
+        return PromptBuilder._build_agents_md(
+            user_workspace=user_workspace,
+            sandbox_agents_md=sandbox_agents_md,
+        )
 
     @staticmethod
     def _build_runtime_context(*, network_online: bool) -> str:

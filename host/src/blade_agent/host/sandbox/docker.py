@@ -53,6 +53,7 @@ _to_thread = asyncio.to_thread
 WORKSPACE_MOUNT_PATH = "/workspace"
 SKILLS_MOUNT_PATH = "/opt/blade/skills"
 CONTAINER_HOME = "/root"
+BAKED_AGENTS_MD_PATH = "/root/.blade/AGENTS.md"
 LABEL_SESSION = "blade.session_id"
 LABEL_TYPE = "blade.sandbox_type"
 LABEL_LAST_ACTIVE = "blade.last_active"
@@ -152,6 +153,9 @@ class DockerSandboxProvider(DockerBackgroundMixin):
         self._last_known_background_status: dict[str, dict[str, Any] | None] = {}
         self._background_tasks: set[asyncio.Task[Any]] = set()
         self._docker_client: Any = None
+        self._cached_agents_md: str | None = None
+        self._agents_md_lock = asyncio.Lock()
+        self._agents_md_missing = False
 
     # ------------------------------------------------------------------
     # Docker client（延迟初始化）
@@ -187,7 +191,54 @@ class DockerSandboxProvider(DockerBackgroundMixin):
         return self._root
 
     async def read_file(self, path: str) -> str:
+        if path == BAKED_AGENTS_MD_PATH:
+            return await self._read_container_file(path)
         return await self._local.read_file(path)
+
+    async def read_baked_agents_md(self) -> str | None:
+        if self._cached_agents_md is not None:
+            return self._cached_agents_md
+        if self._agents_md_missing:
+            return None
+        async with self._agents_md_lock:
+            if self._cached_agents_md is not None:
+                return self._cached_agents_md
+            if self._agents_md_missing:
+                return None
+            try:
+                content = await self._read_container_file(BAKED_AGENTS_MD_PATH)
+            except FileNotFoundError:
+                self._agents_md_missing = True
+                return None
+            except Exception:
+                logger.warning("failed to read baked AGENTS.md from sandbox", exc_info=True)
+                return None
+            self._cached_agents_md = content
+            return self._cached_agents_md
+
+    async def _read_container_file(self, path: str) -> str:
+        result = await self.execute_command(
+            f"cat {shell_quote(path)}",
+            cwd=".",
+            timeout=5,
+        )
+        if result.exit_code == 0:
+            return result.output
+        logger.warning(
+            "failed to read file from sandbox: path=%s exit_code=%s output=%s",
+            path,
+            result.exit_code,
+            result.output.strip(),
+        )
+        # cat exits 1 when the file is absent or unreadable; treat as
+        # permanent. Other exit codes (124 timeout, 130 SIGINT, etc.) are
+        # likely transient — surface them as OSError so callers may retry.
+        if result.exit_code == 1:
+            raise FileNotFoundError(path)
+        raise OSError(f"cat exit_code={result.exit_code} for {path}")
+
+    def cached_agents_md(self) -> str | None:
+        return self._cached_agents_md
 
     async def write_file(self, path: str, content: str) -> None:
         await self._local.write_file(path, content)

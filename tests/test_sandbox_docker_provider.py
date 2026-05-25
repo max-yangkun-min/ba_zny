@@ -251,6 +251,128 @@ def test_background_paths_reject_path_traversal(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_read_baked_agents_md_returns_none_when_read_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user_workspace = tmp_path / "workspace" / "session-g" / "workspace"
+    user_workspace.mkdir(parents=True)
+    provider = DockerSandboxProvider(
+        root=user_workspace,
+        image="blade-sandbox:default",
+        session_id="session-g",
+        config=SandboxConfig(image="blade-sandbox:default"),
+    )
+
+    async def _boom(*args, **kwargs):
+        del args, kwargs
+        raise RuntimeError("read failed")
+
+    monkeypatch.setattr(provider, "execute_command", _boom)
+
+    assert await provider.read_baked_agents_md() is None
+    assert provider.cached_agents_md() is None
+    # transient failures should not poison subsequent retries
+    assert provider._agents_md_missing is False
+
+
+@pytest.mark.asyncio
+async def test_read_baked_agents_md_retries_after_cat_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user_workspace = tmp_path / "workspace" / "session-i" / "workspace"
+    user_workspace.mkdir(parents=True)
+    provider = DockerSandboxProvider(
+        root=user_workspace,
+        image="blade-sandbox:default",
+        session_id="session-i",
+        config=SandboxConfig(image="blade-sandbox:default"),
+    )
+
+    call_count = {"n": 0}
+
+    async def _cat(*args, **kwargs):
+        del args, kwargs
+        call_count["n"] += 1
+
+        class _Result:
+            output = ""
+            exit_code = 124 if call_count["n"] == 1 else 0
+
+        if call_count["n"] != 1:
+            _Result.output = "baked content"
+        return _Result()
+
+    monkeypatch.setattr(provider, "execute_command", _cat)
+
+    assert await provider.read_baked_agents_md() is None
+    assert provider._agents_md_missing is False
+    assert await provider.read_baked_agents_md() == "baked content"
+
+
+@pytest.mark.asyncio
+async def test_read_baked_agents_md_marks_missing_on_exit_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user_workspace = tmp_path / "workspace" / "session-j" / "workspace"
+    user_workspace.mkdir(parents=True)
+    provider = DockerSandboxProvider(
+        root=user_workspace,
+        image="blade-sandbox:default",
+        session_id="session-j",
+        config=SandboxConfig(image="blade-sandbox:default"),
+    )
+
+    async def _cat(*args, **kwargs):
+        del args, kwargs
+
+        class _Result:
+            output = "cat: /root/.blade/AGENTS.md: No such file"
+            exit_code = 1
+
+        return _Result()
+
+    monkeypatch.setattr(provider, "execute_command", _cat)
+
+    assert await provider.read_baked_agents_md() is None
+    assert provider._agents_md_missing is True
+
+
+@pytest.mark.asyncio
+async def test_read_baked_agents_md_retries_after_transient_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user_workspace = tmp_path / "workspace" / "session-h" / "workspace"
+    user_workspace.mkdir(parents=True)
+    provider = DockerSandboxProvider(
+        root=user_workspace,
+        image="blade-sandbox:default",
+        session_id="session-h",
+        config=SandboxConfig(image="blade-sandbox:default"),
+    )
+
+    call_count = {"n": 0}
+
+    async def _flaky(*args, **kwargs):
+        del args, kwargs
+        call_count["n"] += 1
+        if call_count["n"] == 1:
+            raise RuntimeError("transient docker hiccup")
+
+        class _Result:
+            exit_code = 0
+            output = "baked content"
+
+        return _Result()
+
+    monkeypatch.setattr(provider, "execute_command", _flaky)
+
+    assert await provider.read_baked_agents_md() is None
+    assert provider.cached_agents_md() is None
+    assert await provider.read_baked_agents_md() == "baked content"
+    assert provider.cached_agents_md() == "baked content"
+
+
+@pytest.mark.asyncio
 async def test_create_container_keeps_single_workspace_volume_when_skills_dir_exists(
     tmp_path: Path, monkeypatch
 ) -> None:

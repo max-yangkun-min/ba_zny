@@ -70,6 +70,12 @@ _SESSION_TITLE_SYSTEM_PROMPT_MULTI = (
 AUTO_TITLE_AFTER_USER_MESSAGES = 3
 
 
+def parse_network_online_env() -> bool:
+    """Parse BLADE_NETWORK_ONLINE; default False (offline)."""
+    raw = os.environ.get("BLADE_NETWORK_ONLINE", "").strip().lower()
+    return raw in {"true", "1", "yes"}
+
+
 def count_user_message_entries(entries: list[dict[str, Any]]) -> int:
     n = 0
     for entry in entries:

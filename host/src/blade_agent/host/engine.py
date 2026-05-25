@@ -30,6 +30,7 @@ from ._engine_helpers import (
     EngineHelperMixin,
     build_sandbox_config,
     maybe_generate_session_title,
+    parse_network_online_env,
     prepare_sandbox_skill_mount,
     spawn_fork_agent,
 )
@@ -77,12 +78,6 @@ from .tool_host import (
 from .tracing import create_tracing_provider
 
 logger = logging.getLogger(__name__)
-
-
-def _parse_network_online_env() -> bool:
-    """Parse BLADE_NETWORK_ONLINE; default False (offline)."""
-    raw = os.environ.get("BLADE_NETWORK_ONLINE", "").strip().lower()
-    return raw in {"true", "1", "yes"}
 
 
 class Engine(
@@ -212,7 +207,7 @@ class Engine(
         self._session_event_handlers: dict[str, EventHandler] = {}
         self._background_wakeup_tasks: dict[str, asyncio.Task[None]] = {}
         self._prompt_builder = prompt_builder or PromptBuilder(
-            network_online=_parse_network_online_env(),
+            network_online=parse_network_online_env(),
         )
         self._chat_orchestrator = chat_orchestrator or ChatOrchestrator(
             llm=self._llm,
@@ -243,6 +238,9 @@ class Engine(
             ),
             compaction_enabled=config.compaction_ratio > 0,
             env_resolver=self._resolve_tool_env,
+            sandbox_agents_md_resolver=getattr(
+                self._execution_runtime, "sandbox_agents_md_for_session", None
+            ),
         )
         self.chat = _ChatService(self)
         self._projection_builder_factory = lambda session_id: ProjectionBuilder(

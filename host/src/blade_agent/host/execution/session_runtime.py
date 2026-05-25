@@ -120,6 +120,16 @@ class SessionExecutionRuntime(ExecutionRuntime):
     def background_manager_for_session(self, session_id: str):
         return self.runtime_for_session(session_id).background_manager
 
+    async def sandbox_agents_md_for_session(self, session_id: str) -> str | None:
+        runtime = self._runtimes.get(session_id)
+        if runtime is None:
+            return None
+        provider = runtime.sandbox.provider
+        cached = provider.cached_agents_md()
+        if cached is not None:
+            return cached
+        return await provider.read_baked_agents_md()
+
     def drop_session(self, session_id: str) -> None:
         runtime = self._runtimes.pop(session_id, None)
         if runtime is None:
