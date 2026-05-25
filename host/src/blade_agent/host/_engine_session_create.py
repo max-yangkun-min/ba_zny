@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -200,17 +201,16 @@ class EngineSessionCreateMixin:
         runtime = self._execution_runtime
         workspace_dir = self._session_manager.sandbox_workspace_for_session(session_id)
         session = self._session_manager.index.get(session_id)
-        init_cwd: str | None = "."
-        if session is None or not getattr(session, "workspace_id", None):
-            init_cwd = None
+        init_cwd: str | None = None
+        if session is not None and getattr(session, "workspace_id", None):
+            init_cwd = str(self._session_manager.user_workspace(session_id))
 
         async def _run() -> None:
             # 持久 session 下 workspace_dir 是 user 级共享路径，落到 _runtime_for_path
             # 时无法从 path 反推 session_id（会主动 raise）。必须先 activate_session
             # 让 contextvar 提供真实 session_id。
-            from contextlib import nullcontext
             activate = getattr(runtime, "activate_session", None)
-            scope = activate(session_id) if callable(activate) else nullcontext()
+            scope = activate(session_id) if callable(activate) else contextlib.nullcontext()
             with scope:
                 await run_solution_init(
                     init_script=init_script,

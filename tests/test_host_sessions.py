@@ -427,6 +427,26 @@ def test_engine_create_session_rejects_solution_and_non_default_template(tmp_pat
         )
 
 
+def test_engine_solution_init_uses_real_workspace_cwd_for_workspace_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = _make_engine(tmp_path)
+    captured: dict[str, str | None] = {"cwd": None}
+
+    async def _fake_run_solution_init(**kwargs):
+        captured["cwd"] = kwargs.get("cwd")
+
+    monkeypatch.setattr(session_create_module, "run_solution_init", _fake_run_solution_init)
+    session_id = engine.create_session(
+        "skill editor",
+        solution_id=TemplateId.SKILL_EDITOR.value,
+        workspace_id="b5a456c8e838652bc14a1d9ef5aed90",
+    )
+    expected = str(engine.session_manager.user_workspace(session_id))
+    assert captured["cwd"] == expected
+    assert captured["cwd"] != "."
+
+
 def test_engine_create_session_rolls_back_when_solution_init_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
