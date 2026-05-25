@@ -42,6 +42,8 @@ export type {
   DagVersion,
   DagVersionListItem,
   DslStep,
+  MulticaAgent,
+  MulticaRuntime,
   ProdSolution,
 } from "./api/prod-solution"
 export * as sessionsApi from "./api/sessions"

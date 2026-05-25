@@ -14,6 +14,7 @@ import { ArrowLeft, Clock3, GitBranch, MessageSquare, Plus, Trash2, X } from "lu
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useLocation, useRoute } from "wouter"
 import { CenterPanel } from "../../layout/CenterPanel"
+import { StudioSharedSidebar } from "../StudioSharedSidebar"
 import { SimpleDagFlowEditor } from "./SimpleDagFlowEditor"
 
 const DAG_SPEC_CONTENT = `# DAG DSL 编写说明
@@ -53,8 +54,6 @@ const DAG_SPEC_CONTENT = `# DAG DSL 编写说明
 请将生成的 DAG 数据写入 /workspace/dag.json（纯 JSON 数组，不含其他包装）。
 `
 
-const TAB_ITEMS = ["方案", "智能体", "技能"] as const
-
 type EditorMode = "visual" | "text"
 
 function formatDateTime(value: string) {
@@ -80,10 +79,9 @@ function parseDagText(value: string): DagPayload["steps"] {
 }
 
 export function ProdSolutionPage() {
-  const [matched, params] = useRoute("/studio/prod_solution/:prodSolutionId")
-  const currentId = matched ? params?.prodSolutionId ?? null : null
+  const [matchedSolution, solutionParams] = useRoute("/studio/prod_solution/:prodSolutionId")
+  const currentId = matchedSolution ? solutionParams?.prodSolutionId ?? null : null
   const [, setLocation] = useLocation()
-  const [activeTab, setActiveTab] = useState<(typeof TAB_ITEMS)[number]>("方案")
   const queryClient = useQueryClient()
 
   const listQuery = useQuery({
@@ -123,49 +121,53 @@ export function ProdSolutionPage() {
 
   return (
     <div className="studio flex h-screen bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
-      <aside className="w-72 border-r border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.35)] p-4">
-        <div className="mb-5 text-xl font-semibold">方案工作区</div>
-        <div className="space-y-2">
-          {TAB_ITEMS.map((item) => (
-            <button
-              className={`w-full rounded-lg px-3 py-2 text-left text-sm font-medium transition ${
-                activeTab === item
-                  ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-sm"
-                  : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--card)/0.4)]"
-              }`}
-              key={item}
-              onClick={() => setActiveTab(item)}
-              type="button"
-            >
-              {item}
-            </button>
-          ))}
-        </div>
-      </aside>
+      <StudioSharedSidebar
+        activeKey="solution"
+        onGoSolution={() => setLocation("/studio/prod_solution/")}
+        onGoAgent={async () => {
+          const list = await queryClient.fetchQuery({
+            queryKey: ["prod-agents", "list", false],
+            queryFn: () => prodSolutionApi.listAgents(false),
+          })
+          const firstId = list[0]?.id
+          if (firstId) {
+            setLocation(`/studio/prod_agents/${firstId}`)
+            return
+          }
+          setLocation("/studio/prod_agents")
+        }}
+      />
 
-      <main className="flex-1 overflow-hidden">
-        {activeTab !== "方案" ? (
-          <div className="flex h-full items-center justify-center text-sm text-[hsl(var(--muted-foreground))]">
-            {activeTab}模块建设中
-          </div>
-        ) : currentSolution ? (
-          <ProdSolutionEditor
-            solution={currentSolution}
-            onBackToList={() => setLocation("/studio/prod_solution")}
-          />
-        ) : (
+      <main className="flex-1 overflow-hidden p-5">
+        <div className="h-full grid grid-cols-1 gap-4 lg:grid-cols-[minmax(260px,320px)_minmax(700px,1fr)]">
           <SolutionListPanel
             creating={createMutation.isPending}
             deleting={deleteMutation.isPending}
             loading={listQuery.isLoading}
+            selectedId={currentId}
             solutions={listQuery.data ?? []}
             onCreate={(request) => createMutation.mutate(request)}
             onDelete={(solutionId) => {
               deleteMutation.mutate(solutionId)
+              if (currentId === solutionId) {
+                setLocation("/studio/prod_solution/")
+              }
             }}
             onSelect={(solutionId) => setLocation(`/studio/prod_solution/${solutionId}`)}
           />
-        )}
+          <div className="min-h-0 overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
+            {currentSolution ? (
+              <ProdSolutionEditor
+                solution={currentSolution}
+                onBackToList={() => setLocation("/studio/prod_solution/")}
+              />
+            ) : (
+              <div className="flex h-full items-center justify-center text-sm text-[hsl(var(--muted-foreground))]">
+                请选择一个方案查看详情
+              </div>
+            )}
+          </div>
+        </div>
       </main>
     </div>
   )
@@ -179,11 +181,13 @@ function SolutionListPanel({
   onCreate,
   onDelete,
   onSelect,
+  selectedId,
 }: {
   solutions: ProdSolution[]
   loading: boolean
   creating: boolean
   deleting: boolean
+  selectedId: string | null
   onCreate: (request: { name: string; description?: string; ai_assist: boolean; files?: File[] }) => void
   onDelete: (solutionId: string) => void
   onSelect: (solutionId: string) => void
@@ -211,15 +215,14 @@ function SolutionListPanel({
   }
 
   return (
-    <section className="h-full overflow-y-auto p-5">
-      <div className="mx-auto max-w-5xl">
+    <section className="min-h-0 overflow-y-auto rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4">
+      <div>
         <div className="mb-4 flex items-center justify-between">
           <div>
-            <div className="text-xl font-semibold">方案列表</div>
-            <div className="mt-1 text-sm text-[hsl(var(--muted-foreground))]">选择一个方案进入流程编辑</div>
+            <div className="text-base font-semibold">方案列表</div>
           </div>
           <button
-            className="inline-flex items-center gap-2 rounded-lg border border-[hsl(var(--border))] px-3 py-1.5 text-sm"
+            className="inline-flex items-center gap-2 rounded bg-[hsl(var(--primary))] px-3 py-1.5 text-xs text-[hsl(var(--primary-foreground))]"
             disabled={creating}
             onClick={() => setShowDialog(true)}
             type="button"
@@ -236,10 +239,14 @@ function SolutionListPanel({
             还没有方案，点击"新建方案"开始。
           </div>
         ) : (
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          <div className="space-y-2">
             {solutions.map((solution) => (
               <div
-                className="relative rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3"
+                className={`relative rounded-lg border p-3 ${
+                  selectedId === solution.id
+                    ? "border-[hsl(var(--primary))] bg-[hsl(var(--muted)/0.35)]"
+                    : "border-[hsl(var(--border))] bg-[hsl(var(--card))]"
+                }`}
                 key={solution.id}
               >
                 <button

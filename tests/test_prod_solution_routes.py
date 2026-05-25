@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -138,3 +139,42 @@ def test_delete_prod_solution(tmp_path: Path) -> None:
 
         missing = client.get(f"/api/prod_solution/{solution_id}")
         assert missing.status_code == 404
+
+
+def test_multica_agent_routes(tmp_path: Path) -> None:
+    def fake_run_multica_json(args: list[str]):
+        if args[:2] == ["runtime", "list"]:
+            return [{"id": "rt_1", "name": "Python Runtime"}]
+        if args[:2] == ["agent", "list"]:
+            return [{"id": "ag_1", "name": "代码审查助手"}]
+        if args[:2] == ["agent", "get"]:
+            return {"id": args[2], "name": "代码审查助手", "runtime_id": "rt_1"}
+        if args[:2] == ["agent", "create"]:
+            return {"id": "ag_new", "name": "代码审查助手", "runtime_id": "rt_1"}
+        raise AssertionError(f"unexpected args: {args}")
+
+    with patch.object(prod_solution, "_run_multica_json", side_effect=fake_run_multica_json):
+        with _client(tmp_path) as client:
+            runtimes = client.get("/api/prod_solution/agents/runtimes")
+            assert runtimes.status_code == 200
+            assert runtimes.json()["items"][0]["id"] == "rt_1"
+
+            agents = client.get("/api/prod_solution/agents")
+            assert agents.status_code == 200
+            assert agents.json()["items"][0]["id"] == "ag_1"
+
+            detail = client.get("/api/prod_solution/agents/ag_1")
+            assert detail.status_code == 200
+            assert detail.json()["id"] == "ag_1"
+
+            created = client.post(
+                "/api/prod_solution/agents",
+                json={
+                    "name": "代码审查助手",
+                    "runtime_id": "rt_1",
+                    "instructions": "你是代码审查智能体",
+                    "visibility": "workspace",
+                },
+            )
+            assert created.status_code == 200
+            assert created.json()["id"] == "ag_new"
