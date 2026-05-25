@@ -402,7 +402,9 @@ function ProdSolutionEditor({
   // AI 辅助：自动发送初始提示词
   useEffect(() => {
     if (!sessionId || !solution.ai_assist) return
-    if (chatMessages && chatMessages.length > 0) return
+    // Wait for history to load; only auto-send when loaded and truly empty.
+    if (!chatMessages) return
+    if (chatMessages.length > 0) return
     const key = `dag-kickoff:${solution.id}`
     if (window.sessionStorage.getItem(key)) return
     window.sessionStorage.setItem(key, "1")
