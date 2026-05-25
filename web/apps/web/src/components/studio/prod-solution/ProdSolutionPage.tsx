@@ -3,14 +3,16 @@ import {
   type DagVersion,
   type DagVersionListItem,
   type ProdSolution,
+  getSocket,
   prodSolutionApi,
   sessionsApi,
-} from "@blade-hq/agent-kit"
+  useChatStore,
+  useSessionStore,
+} from "@blade-hq/agent-kit/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ArrowLeft, Clock3, GitBranch, MessageSquare, Plus, Trash2, X } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useLocation, useRoute } from "wouter"
-import { getSocket, useChatStore, useSessionStore } from "@blade-hq/agent-kit"
 import { CenterPanel } from "../../layout/CenterPanel"
 import { SimpleDagFlowEditor } from "./SimpleDagFlowEditor"
 
@@ -93,7 +95,7 @@ export function ProdSolutionPage() {
     mutationFn: async (request: { name: string; description?: string; ai_assist: boolean; files?: File[] }) => {
       const session = await sessionsApi.createSessionWithRequest({ intent: request.name })
       if (request.files && request.files.length > 0) {
-        await sessionsApi.uploadFiles(session.session_id, ".", request.files, "tmp")
+        await sessionsApi.uploadFiles(session.session_id, ".", request.files)
       }
       return prodSolutionApi.createProdSolution({
         name: request.name,
@@ -394,7 +396,7 @@ function ProdSolutionEditor({
   useEffect(() => {
     if (!sessionId || specWrittenRef.current) return
     specWrittenRef.current = true
-    void sessionsApi.writeFile(sessionId, "dag-spec.md", DAG_SPEC_CONTENT, "tmp")
+    void sessionsApi.writeFile(sessionId, "dag-spec.md", DAG_SPEC_CONTENT)
   }, [sessionId])
 
   // AI 辅助：自动发送初始提示词

@@ -14,7 +14,7 @@ import {
 import "@xyflow/react/dist/style.css"
 import type { DragEvent } from "react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import type { DagPayload, DslStep } from "@blade-hq/agent-kit"
+import type { DagPayload, DslStep } from "@blade-hq/agent-kit/react"
 import { nodeTypes, NODE_TYPE_LABELS, type DagNodeType } from "./nodes"
 import { NodeToolbar } from "./NodeToolbar"
 import { NodePropertyPanel } from "./NodePropertyPanel"
