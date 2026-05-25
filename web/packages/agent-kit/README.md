@@ -22,7 +22,10 @@ pnpm install
 ```ts
 import { BladeClient } from "@blade-hq/agent-kit/client"
 import { BladeClientProvider } from "@blade-hq/agent-kit/react"
+import "@blade-hq/agent-kit/style.css"
 ```
+
+如果使用 `@blade-hq/agent-kit/chat`、`@blade-hq/agent-kit/session` 等预制 React UI，应用入口必须导入 `@blade-hq/agent-kit/style.css`。只使用 `/client` 或 hooks 自行渲染 UI 时不需要导入这份样式。
 
 ## 认证
 

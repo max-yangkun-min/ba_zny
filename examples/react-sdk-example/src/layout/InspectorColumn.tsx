@@ -1,8 +1,8 @@
-import { apiFetch } from "@blade-hq/agent-kit/client"
-import { useBackgroundTasks, useSession } from "@blade-hq/agent-kit/react"
+import { useBackgroundTasks, useBladeClient, useSession } from "@blade-hq/agent-kit/react"
 import { useEffect, useState } from "react"
 
 export function InspectorColumn() {
+  const client = useBladeClient()
   const { activeSessionId, activeSession } = useSession()
   const { data: backgroundTasks, refetch } = useBackgroundTasks(activeSessionId)
   const [workspaceItems, setWorkspaceItems] = useState<string[]>([])
@@ -12,12 +12,13 @@ export function InspectorColumn() {
       setWorkspaceItems([])
       return
     }
-    void apiFetch<Array<{ path?: string; name?: string }>>(`/api/sessions/${activeSessionId}/ls/.`)
+    void client.sessions
+      .listDir(activeSessionId, ".")
       .then((data) => {
         setWorkspaceItems(data.map((item) => item.path ?? item.name ?? ""))
       })
       .catch(() => setWorkspaceItems([]))
-  }, [activeSessionId])
+  }, [activeSessionId, client])
 
   return (
     <aside className="flex min-h-0 flex-col gap-4 bg-[hsl(var(--card))] p-3 text-xs">

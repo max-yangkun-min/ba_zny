@@ -28,7 +28,7 @@ const packageJson = {
   types: "./dist/react/index.d.ts",
   exports: kitPackage.publishConfig.exports,
   files: ["dist", "README.md"],
-  sideEffects: false,
+  sideEffects: ["**/*.css"],
   publishConfig: {
     access: "public",
   },

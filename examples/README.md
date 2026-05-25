@@ -13,7 +13,7 @@
 
 | 类型 | 文件 / 目录 | 说明 |
 |------|-------------|------|
-| 前端 SDK | `blade-hq-agent-kit-0.1.0.tgz` | **唯一 NPM 对接包** |
+| 前端 SDK | `blade-hq-agent-kit-0.2.0.tgz` | **唯一 NPM 对接包** |
 | 后端 SDK | 仓库根目录 `dist/*.whl`（在 `agent-kit-python/` 下执行 `uv build` 生成） | Python REST 客户端 |
 | 示例 | 本 `examples/` 目录 | `react-sdk-example/`、`python/`、`embed/` |
 | 契约（可选） | `docs/specs/260508-agentkit/design.md` | REST / Socket 路径与事件表 |
@@ -42,7 +42,7 @@ pnpm --dir web run examples:pack
 
 ```text
 examples/react-sdk-example/vendor/
-  blade-hq-agent-kit-0.1.0.tgz
+  blade-hq-agent-kit-0.2.0.tgz
 ```
 
 脚本 [`scripts/examples-pack.mjs`](../scripts/examples-pack.mjs) 会：
@@ -100,7 +100,7 @@ pnpm --dir web run examples:dev
 
 ```text
 ┌──────────────────── 你的 React 业务站 ────────────────────┐
-│  AgentKitProvider（鉴权 + REST baseUrl + Socket 初始化）   │
+│  BladeClientProvider（鉴权 + REST baseUrl + Socket 初始化）│
 │  ├─ @blade-hq/agent-kit/client：轻量 REST client            │
 │  └─ @blade-hq/agent-kit/react：Provider + hooks             │
 └──────────────────────────┬──────────────────────────────┘
@@ -143,7 +143,7 @@ pnpm --dir web run examples:dev
 ```json
 {
   "dependencies": {
-    "@blade-hq/agent-kit": "file:./vendor/blade-hq-agent-kit-0.1.0.tgz",
+    "@blade-hq/agent-kit": "file:./vendor/blade-hq-agent-kit-0.2.0.tgz",
     "@tanstack/react-query": "^5.95.2",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
@@ -159,24 +159,26 @@ pnpm --dir web run examples:dev
 [`src/main.tsx`](react-sdk-example/src/main.tsx) 是整个对接的**锚点**：
 
 ```tsx
-import { AgentKitProvider } from "@blade-hq/agent-kit/react"
+import { BladeClientProvider, bootstrapBladeClient } from "@blade-hq/agent-kit/react"
 
 const baseUrl = import.meta.env.VITE_BACKEND_URL?.trim().replace(/\/$/, "") ?? ""
 // baseUrl 为空时，SDK 使用当前页面 origin（适合 dev 代理：前端 5930 → 后端 8020）
 
-const getAccessToken = useCallback(() => yourJwt, [])
-const getSocketToken = useCallback(() => yourJwt, [])
+const client = bootstrapBladeClient({
+  baseUrl,
+  token: () => yourJwt,
+})
 
-<AgentKitProvider baseUrl={baseUrl} auth={{ getAccessToken, getSocketToken }}>
+<BladeClientProvider client={client}>
   {children}
-</AgentKitProvider>
+</BladeClientProvider>
 ```
 
 要点：
 
-- **REST 与 Socket 共用** `getAccessToken` / `getSocketToken`（或仅传 `getAccessToken`）。
-- 未走全局登录 Cookie 时，**必须**通过 `auth` 注入；否则 REST 可能可用但 **Socket 不会连接**。
-- `AgentKitProvider` 内部会 `configureClient` + `initSocket`，应用根节点包一层即可。
+- **REST 与 Socket 共用** `token`。
+- 未走全局登录 Cookie 时，**必须**通过 `token` 注入；否则 REST 可能可用但 **Socket 不会连接**。
+- `bootstrapBladeClient` 会初始化客户端并绑定 stores，应用根节点再包一层 `BladeClientProvider` 即可。
 
 #### 步骤 3：加载会话列表
 
@@ -213,36 +215,37 @@ function ChatColumnActive({ sessionId }: { sessionId: string }) {
 ```
 
 - `useChat(sessionId)` 提供 `messages` / `send` / `stop` / `isStreaming`。
-- v1 不公开预制 `ChatView` / `SessionList` / `WorkspaceFilesPanel` 等 UI 组件；第三方应用应自行渲染业务 UI。
+- 如果使用 `ChatView` / `SessionList` / `WorkspaceFilesPanel` 等预制 React UI，应用入口需要导入 `@blade-hq/agent-kit/style.css`。
 
 #### 步骤 6：轻量 REST client
 
 Vue、Node.js 或不需要 React hooks 的场景可只使用 `@blade-hq/agent-kit/client`：
 
 ```ts
-import { apiFetch, configureClient } from "@blade-hq/agent-kit/client"
+import { BladeClient } from "@blade-hq/agent-kit/client"
 
-configureClient({
+const client = new BladeClient({
   baseUrl: "https://agent.example.com",
-  auth: { getAccessToken: () => yourJwt },
+  token: () => yourJwt,
 })
 
-const session = await apiFetch(`/api/sessions/${sessionId}`)
+const session = await client.sessions.getSession(sessionId)
 ```
 
-示例中的 `InspectorColumn.tsx` 使用 `apiFetch` 读取工作区文件列表。
+示例中的 `InspectorColumn.tsx` 使用 bootstrapped client 读取工作区文件列表。
 
 #### 步骤 7：样式
 
 1. `index.html` 根节点：`data-theme="light"`
-2. [`src/app.css`](react-sdk-example/src/app.css) 提供示例自己的 Tailwind 与主题变量
+2. 使用预制 React UI 时，在应用入口导入 `@blade-hq/agent-kit/style.css`
+3. [`src/app.css`](react-sdk-example/src/app.css) 提供示例自己的 Tailwind 与主题变量
 
 #### 前端公开子路径
 
 | 子路径 | 用途 |
 |--------|------|
-| `@blade-hq/agent-kit/client` | 轻量 REST client：`configureClient`、`apiFetch`、`apiFetchText`、`getAuthedUrl` |
-| `@blade-hq/agent-kit/react` | `AgentKitProvider`、`useSession`、`useChat`、`useSkills`、`useBackgroundTasks` |
+| `@blade-hq/agent-kit/client` | 轻量 REST client：`BladeClient` 与各资源方法 |
+| `@blade-hq/agent-kit/react` | `bootstrapBladeClient`、`BladeClientProvider`、`useSession`、`useChat`、`useSkills`、`useBackgroundTasks` |
 
 #### 前端常见坑
 
@@ -350,7 +353,7 @@ client.list_dir(session_id, ".")
 
 **前端（React）**
 
-- [ ] `AgentKitProvider` 注入 JWT，顶栏或调试工具显示 Socket **connected**
+- [ ] `bootstrapBladeClient` 注入 JWT，顶栏或调试工具显示 Socket **connected**
 - [ ] 能创建会话、切换会话、发送消息并看到**流式**回复
 - [ ] 工作区上传/列表、规划模式、回溯等按产品需要逐项验证（见 [`react-sdk-example/README.md`](react-sdk-example/README.md) 能力矩阵）
 

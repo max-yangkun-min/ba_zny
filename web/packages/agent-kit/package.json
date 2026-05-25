@@ -14,6 +14,7 @@
       "types": "./src/react/index.ts",
       "import": "./src/react/index.ts"
     },
+    "./style.css": "./src/react/style.css",
     "./chat": "./src/react/components/chat/index.ts",
     "./plan": "./src/react/components/plan/index.ts",
     "./session": "./src/react/components/session/index.ts",
@@ -35,6 +36,7 @@
         "types": "./dist/react/index.d.ts",
         "import": "./dist/react/index.js"
       },
+      "./style.css": "./dist/style.css",
       "./chat": "./dist/react/components/chat/index.js",
       "./plan": "./dist/react/components/plan/index.js",
       "./session": "./dist/react/components/session/index.js",
@@ -53,7 +55,8 @@
     "README.md"
   ],
   "scripts": {
-    "build": "tsup",
+    "build": "tsup && pnpm run build:css",
+    "build:css": "tailwindcss -i src/react/style.css -o dist/style.css --minify",
     "gen:types": "node scripts/gen-types.mjs",
     "gen:types:check": "node scripts/gen-types.mjs && git diff --exit-code src/client/types/",
     "typecheck": "tsc --noEmit",
@@ -111,6 +114,9 @@
     "json-schema-to-typescript": "^15.0.4",
     "openapi-typescript": "^7.10.1",
     "sonner": "^2.0.7",
+    "@tailwindcss/cli": "^4.0.0",
+    "@tailwindcss/typography": "^0.5.19",
+    "tailwindcss": "^4.0.0",
     "tsup": "^8.5.1",
     "typescript": "^5.7.0",
     "vitest": "^3.2.4"

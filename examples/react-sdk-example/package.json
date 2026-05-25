@@ -10,7 +10,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@blade-hq/agent-kit": "file:./vendor/blade-hq-agent-kit-0.1.0.tgz",
+    "@blade-hq/agent-kit": "file:./vendor/blade-hq-agent-kit-0.2.0.tgz",
     "@tanstack/react-query": "^5.95.2",
     "lucide-react": "^0.468.0",
     "react": "^19.0.0",

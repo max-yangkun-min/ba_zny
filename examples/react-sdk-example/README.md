@@ -25,10 +25,10 @@ pnpm dev
 
 | 能力 | SDK 入口 | 示例中的位置 |
 |------|----------|--------------|
-| 凭证 + Socket | `AgentKitProvider` | `src/main.tsx` |
+| 凭证 + Socket | `bootstrapBladeClient` + `BladeClientProvider` | `src/main.tsx` |
 | 会话列表/新建 | `useSession` | `SessionSidebar.tsx` |
 | 流式对话 | `useChat` | `ChatColumn.tsx` |
-| REST 调用 | `apiFetch` | `InspectorColumn.tsx` |
+| REST 调用 | `BladeClient` resource methods | `InspectorColumn.tsx` |
 | 后台任务 | `useBackgroundTasks` | `InspectorColumn.tsx` |
 
 ## 样式说明
