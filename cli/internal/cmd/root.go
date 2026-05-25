@@ -8,10 +8,10 @@ import (
 
 // 全局 flag 值，被子命令读取。
 var (
-	flagJSON    bool
-	flagJQ      string
-	flagAPIURL  string
-	flagAPITok  string
+	flagJSON   bool
+	flagJQ     string
+	flagAPIURL string
+	flagAPITok string
 )
 
 // NewRoot 构造 cobra root，注册所有子命令。
@@ -37,6 +37,7 @@ v1 范围：记忆机制（memory search/list/get/write）。
 	root.PersistentFlags().StringVar(&flagAPITok, "api-token", "", "API token（覆盖 BLADE_API_TOKEN）")
 
 	root.AddCommand(newMemoryCmd())
+	root.AddCommand(newSessionCmd())
 	root.AddCommand(newVersionCmd())
 	return root
 }

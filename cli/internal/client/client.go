@@ -3,6 +3,7 @@ package client
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -105,6 +106,29 @@ func (c *Client) Get(path string, query map[string]string, out any) error {
 	}
 	resp, err := req.Get(path)
 	return c.handle(resp, err)
+}
+
+// GetBinary 发起 GET 请求并返回原始字节流，供文件下载使用。
+func (c *Client) GetBinary(path string, query map[string]string) ([]byte, error) {
+	req := c.rest.R().SetDoNotParseResponse(true)
+	for k, v := range query {
+		if v != "" {
+			req.SetQueryParam(k, v)
+		}
+	}
+	resp, err := req.Get(path)
+	if err != nil {
+		return nil, c.handle(resp, err)
+	}
+	defer resp.RawBody().Close()
+	if handleErr := c.handle(resp, nil); handleErr != nil {
+		return nil, handleErr
+	}
+	body, readErr := io.ReadAll(resp.RawBody())
+	if readErr != nil {
+		return nil, newError(ErrNetwork, "read response body: %v", readErr)
+	}
+	return body, nil
 }
 
 // Post 发起 POST 请求并把 JSON 反序列化到 out。
