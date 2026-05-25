@@ -480,6 +480,23 @@ class UserDB:
             ),
         )
 
+    def get_casdoor_subject_for_user(self, user_id: str) -> str | None:
+        """Return the Casdoor subject currently bound to a local user."""
+        with self._connection() as conn:
+            row = conn.execute(
+                """
+                SELECT provider_user_id
+                FROM oauth_accounts
+                WHERE provider = 'casdoor' AND user_id = ?
+                ORDER BY id ASC
+                LIMIT 1
+                """,
+                (user_id,),
+            ).fetchone()
+        if row is None or row[0] is None:
+            return None
+        return str(row[0])
+
     def update_avatar(self, user_id: str, avatar_url: str | None) -> None:
         with self._connection() as conn:
             conn.execute(

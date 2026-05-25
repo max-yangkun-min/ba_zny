@@ -176,15 +176,21 @@ async def authenticate_request(
     """
     api_key_user: User | None = getattr(request.state, "api_key_user", None)
     if api_key_user is not None:
-        # API Key 认证通过后，需要一个 JWT 供 skill_registry 等下游服务认证。
-        # 三级 fallback：cookie JWT → mock mint → client_credentials
-        downstream_token = _resolve_downstream_token_for_api_key(request, api_key_user)
+        api_key_token = getattr(request.state, "api_key_token", "")
+        api_key_claims = getattr(request.state, "api_key_claims", None)
+        # v2 PAT 可被下游 Skill Registry 直接识别；legacy 本地 key 仍需换成
+        # 下游可验证的 JWT（cookie JWT → mock mint → client_credentials）。
+        downstream_token = (
+            api_key_token
+            if isinstance(api_key_token, str) and api_key_token
+            else _resolve_downstream_token_for_api_key(request, api_key_user)
+        )
         return AuthenticatedUser(
             user_id=api_key_user.id,
             username=api_key_user.username,
             avatar_url=api_key_user.avatar_url,
             token=downstream_token,
-            claims={"sub": api_key_user.id, "email": None},
+            claims=api_key_claims if isinstance(api_key_claims, dict) else {"sub": api_key_user.id, "email": None},
         )
 
     auth = get_auth()

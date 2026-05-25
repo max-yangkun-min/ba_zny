@@ -7,6 +7,7 @@ import pytest
 
 from blade_agent.server.api_keys import (
     KEY_PREFIX,
+    KEY_V2_PREFIX,
     MAX_KEYS_PER_USER,
     ApiKeyNotFound,
     ApiKeyQuotaExceeded,
@@ -50,6 +51,15 @@ def test_lookup_by_plaintext_hits_active_key(store: ApiKeyStore) -> None:
     found = store.lookup_by_plaintext(plaintext)
     assert found is not None
     assert found.user_id == "u1"
+
+
+def test_create_with_plaintext_accepts_v2_pat(store: ApiKeyStore) -> None:
+    plaintext = KEY_V2_PREFIX + "signed.payload"
+    record, returned = store.create_with_plaintext("u1", "v2", plaintext)
+
+    assert returned == plaintext
+    assert record.masked == f"{plaintext[:12]}...load"
+    assert store.lookup_by_plaintext(plaintext) is not None
 
 
 def test_lookup_returns_none_after_revoke(store: ApiKeyStore) -> None:

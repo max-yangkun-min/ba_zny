@@ -438,6 +438,65 @@ async def test_connect_accepts_casdoor_token(
 
 
 @pytest.mark.asyncio
+async def test_connect_rejects_revoked_v2_api_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+
+    token = "sk-blade-v2-signed"
+    fake_claims = SimpleNamespace(sub="user-1")
+    provisioned_user = SimpleNamespace(id="user-1", username="alice")
+    saved_sessions: list[tuple[str, dict[str, str]]] = []
+    verify_calls = 0
+    provision_calls = 0
+
+    async def _verify(received: str):
+        nonlocal verify_calls
+        verify_calls += 1
+        assert received == token
+        return fake_claims
+
+    async def _provision(claims):
+        nonlocal provision_calls
+        provision_calls += 1
+        assert claims is fake_claims
+        return provisioned_user
+
+    monkeypatch.setattr(
+        socketio_handlers,
+        "get_auth",
+        lambda: SimpleNamespace(
+            config=SimpleNamespace(cookie=SimpleNamespace(name="blade_token")),
+            verify=_verify,
+            provision=_provision,
+        ),
+    )
+    monkeypatch.setattr(
+        socketio_handlers,
+        "extract_socket_token",
+        lambda environ, auth, cookie_name: token,
+    )
+    monkeypatch.setattr(
+        socketio_handlers,
+        "get_api_key_store",
+        lambda: SimpleNamespace(lookup_by_plaintext=lambda plaintext: None),
+    )
+
+    async def fake_save_session(sid: str, session_data: dict[str, str]) -> None:
+        saved_sessions.append((sid, session_data))
+
+    sio.save_session = fake_save_session  # type: ignore[method-assign]
+
+    connected = await sio.handlers["/"]["connect"]("sid-v2", {}, {"token": token})
+
+    assert connected is False
+    assert saved_sessions == []
+    assert verify_calls == 0
+    assert provision_calls == 0
+
+
+@pytest.mark.asyncio
 async def test_chat_send_exits_planning_before_plain_executing_switch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

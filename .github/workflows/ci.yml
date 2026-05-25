@@ -129,9 +129,9 @@ jobs:
           WORKSPACE_PATH: ${{ runner.temp }}/blade-workspace
         run: |
           set -euo pipefail
-          uv sync
+          uv sync --frozen
           mkdir -p "$WORKSPACE_PATH"
-          uv run uvicorn blade_agent.server.app:create_app --factory --port 8020 >"${RUNNER_TEMP}/blade-backend.log" 2>&1 &
+          uv run --no-sync uvicorn blade_agent.server.app:create_app --factory --port 8020 >"${RUNNER_TEMP}/blade-backend.log" 2>&1 &
           for i in $(seq 1 30); do
             if curl -fsS http://localhost:8020/openapi.json -o /dev/null; then
               exit 0

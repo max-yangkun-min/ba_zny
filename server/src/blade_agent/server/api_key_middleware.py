@@ -4,11 +4,12 @@
 
 1. 仅对 ``/api/`` 前缀的请求生效；其他请求直接放行。
 2. 若 ``Authorization`` 头不是 ``Bearer sk-blade-`` 前缀，放行让 cookie 鉴权处理。
-3. 命中 key：把对应 :class:`User` 与 record 注入 ``request.state``；
+3. ``sk-blade-v2-*`` 走统一 auth layer；legacy ``sk-blade-*`` 走本地表。
+4. 命中 key：把对应 :class:`User` 与 record 注入 ``request.state``；
    :func:`auth_setup.authenticate_request` 看到 ``request.state.api_key_user`` 后直接返回，
    绕过 SDK 的 cookie/JWT 解析。
-4. 未命中或已撤销：直接返回 401，不调 ``call_next``。
-5. 请求结束后把 ``(key_id, now)`` 推入进程内 buffer，由后台协程批量 flush 到 SQLite。
+5. 未命中或已撤销：直接返回 401，不调 ``call_next``。
+6. 请求结束后把 ``(key_id, now)`` 推入进程内 buffer，由后台协程批量 flush 到 SQLite。
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoin
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from .api_keys import KEY_PREFIX, ApiKeyStore
+from .api_keys import KEY_PREFIX, KEY_V2_PREFIX, ApiKeyStore
 from .auth import UserDB
 
 logger = logging.getLogger(__name__)
@@ -128,6 +129,43 @@ class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
         token = _extract_bearer(header)
         if token is None or not token.startswith(KEY_PREFIX):
             return await call_next(request)
+
+        if token.startswith(KEY_V2_PREFIX):
+            record = self._store.lookup_by_plaintext(token)
+            if record is None:
+                if _is_revoked_attempt(self._store, token):
+                    return JSONResponse(
+                        status_code=401,
+                        content={"detail": "api key revoked"},
+                    )
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "invalid api key"},
+                )
+            try:
+                from .auth_setup import get_auth
+
+                claims = await get_auth().verify(token)
+                user = await get_auth().provision(claims)
+            except Exception:
+                logger.info("v2 api key auth failed", exc_info=True)
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "invalid api key"},
+                )
+            if getattr(user, "id", None) != record.user_id:
+                logger.warning("v2 api key user mismatch for key %s", record.id)
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "invalid api key"},
+                )
+            request.state.api_key_user = user
+            request.state.api_key_token = token
+            request.state.api_key_claims = {"sub": claims.sub, "email": claims.email}
+            request.state.api_key_record = record
+            response = await call_next(request)
+            self._buffer.push(record.id, datetime.now(timezone.utc))
+            return response
 
         record = self._store.lookup_by_plaintext(token)
         if record is None:

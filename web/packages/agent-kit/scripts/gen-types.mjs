@@ -56,7 +56,7 @@ function uniquifyOperationIds(openApiSchema) {
 async function generateSocketTypes() {
   const schemaText = execFileSync(
     "uv",
-    ["run", "python", "-m", "blade_agent.server.scripts.gen_socket_types"],
+    ["run", "--no-sync", "python", "-m", "blade_agent.server.scripts.gen_socket_types"],
     { cwd: repoRoot, encoding: "utf8" },
   )
   const schemas = JSON.parse(schemaText)

@@ -171,6 +171,9 @@ cookie:
   secure: false
   same_site: lax
 
+pat:
+  signing_secret: test-pat-signing-secret-32-bytes
+
 jwks_cache_ttl_seconds: 300
 """
 

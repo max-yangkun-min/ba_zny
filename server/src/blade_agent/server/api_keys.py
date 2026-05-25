@@ -21,6 +21,9 @@ from pathlib import Path
 KEY_PREFIX = "sk-blade-"
 """所有合法 key 的固定前缀。Bearer 不以此前缀开头时 middleware 应当放行给 cookie 鉴权。"""
 
+KEY_V2_PREFIX = "sk-blade-v2-"
+"""统一 auth layer 签发的 PAT 前缀。"""
+
 _RANDOM_BYTES = 24
 """``secrets.token_urlsafe(24)`` 输出 32 字符 base64url，~192 bit 熵。"""
 
@@ -131,13 +134,18 @@ class ApiKeyStore:
 
         ``plaintext`` 只在此处返回一次；调用方必须立刻交给前端，**不要写日志**。
         """
+        return self.create_with_plaintext(user_id, name, KEY_PREFIX + secrets.token_urlsafe(_RANDOM_BYTES))
+
+    def create_with_plaintext(self, user_id: str, name: str, plaintext: str) -> tuple[ApiKeyRecord, str]:
+        """保存已由统一身份层签发的 key，并返回 (record, plaintext)。"""
         cleaned = name.strip()
         if not cleaned:
             raise ValueError("name must not be empty")
         if len(cleaned) > 50:
             raise ValueError("name must not exceed 50 chars")
+        if not plaintext.startswith(KEY_PREFIX):
+            raise ValueError("plaintext key must start with sk-blade-")
 
-        plaintext = KEY_PREFIX + secrets.token_urlsafe(_RANDOM_BYTES)
         key_hash = _hash_key(plaintext)
         key_prefix = plaintext[:MASK_PREFIX_LEN]
         key_suffix = plaintext[-MASK_SUFFIX_LEN:]

@@ -17,16 +17,19 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from blade_auth_client import CasdoorClaims
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
 from blade_agent.server import deps
+from blade_agent.server.auth_setup import get_auth
 from blade_agent.server.api_keys import (
     ApiKeyNotFound,
     ApiKeyQuotaExceeded,
     ApiKeyRecord,
     ApiKeyStore,
 )
+from blade_agent.server.auth import AuthenticatedUser
 
 router = APIRouter(prefix="/api/user/api-keys", tags=["api-keys"])
 
@@ -92,13 +95,37 @@ def get_api_key(
 )
 def create_api_key(
     body: ApiKeyCreateRequest,
-    user_id: str = Depends(deps.get_current_user_id),
+    current_auth: AuthenticatedUser = Depends(deps.get_current_auth),
     store: ApiKeyStore = Depends(deps.get_api_key_store),
 ) -> ApiKeyCreateResponse:
     try:
-        record, plaintext = store.create(user_id, body.name)
+        auth = get_auth()
+        user_id = current_auth.user_id
+        user_db = deps.get_user_db()
+        user = user_db.get_by_id(user_id)
+        if user is None:
+            raise HTTPException(status_code=401, detail="Unauthorized")
+        casdoor_sub = user_db.get_casdoor_subject_for_user(user_id)
+        if current_auth.claims:
+            raw_sub = current_auth.claims.get("sub")
+            if isinstance(raw_sub, str) and raw_sub and raw_sub != user_id:
+                casdoor_sub = raw_sub
+        if not casdoor_sub:
+            raise HTTPException(
+                status_code=409,
+                detail="Casdoor account binding is required to issue a v2 API key",
+            )
+        claims = CasdoorClaims(
+            sub=casdoor_sub,
+            preferred_username=user.username,
+            picture=user.avatar_url,
+        )
+        plaintext = auth.issue_personal_access_token(claims, name=body.name)
+        record, plaintext = store.create_with_plaintext(user_id, body.name, plaintext)
     except ApiKeyQuotaExceeded as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     # 注意：plaintext 仅在响应体中返回一次，禁止打日志

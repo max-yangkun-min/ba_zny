@@ -25,6 +25,7 @@ from blade_agent.server.asr import AsrBridge, AsrCallbacks, build_asr_bridge
 from blade_agent.server.asr.factory import AsrProviderNotConfigured, resolve_asr_provider
 from blade_agent.host import ProjectionBuilder
 from blade_agent.server.api_keys import KEY_PREFIX as API_KEY_PREFIX
+from blade_agent.server.api_keys import KEY_V2_PREFIX as API_KEY_V2_PREFIX
 from blade_agent.server.auth_setup import extract_socket_token, get_auth
 from blade_agent.server.bridge import SocketBridge, shared_viewer_room
 from blade_agent.server.deps import (
@@ -479,12 +480,24 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         token = extract_socket_token(environ, auth, blade_auth.config.cookie.name)
         if token is None:
             return False
-        # sk-blade-* API key 不是 JWT，走 api_keys 表查询；其余按 OAuth JWT 验签。
-        # registry_token 留给下游 skill registry 调用（需要 OAuth/JWT），API key
-        # 不能直接当 Bearer 转发：一会泄露密钥到外部 registry，二会破坏 registry
-        # 鉴权（它不认 sk-blade 格式）。对齐 REST 路径 authenticate_request() 的行为，
-        # API key 鉴权时下游用空字符串。
-        if token.startswith(API_KEY_PREFIX):
+        # sk-blade-v2-* 是统一 auth layer PAT，可被下游 Skill Registry 识别；
+        # 旧 sk-blade-* 是 BA 本地 legacy key，只能在本服务内查表，不能透传。
+        if token.startswith(API_KEY_V2_PREFIX):
+            record = get_api_key_store().lookup_by_plaintext(token)
+            if record is None:
+                log.info("socketio connect rejected: v2 api key invalid or revoked")
+                return False
+            try:
+                claims = await blade_auth.verify(token)
+                auth_user = await blade_auth.provision(claims)
+            except Exception:
+                log.info("socketio connect rejected: v2 api key auth failed", exc_info=True)
+                return False
+            if getattr(auth_user, "id", None) != record.user_id:
+                log.warning("v2 api key %s user mismatch", record.id)
+                return False
+            registry_token = token
+        elif token.startswith(API_KEY_PREFIX):
             record = get_api_key_store().lookup_by_plaintext(token)
             if record is None:
                 log.info("socketio connect rejected: api key invalid or revoked")

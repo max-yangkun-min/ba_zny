@@ -4,6 +4,23 @@
  */
 
 export interface paths {
+    "/api/auth/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Me */
+        get: operations["me_api_auth_me_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/config": {
         parameters: {
             query?: never;
@@ -86,7 +103,7 @@ export interface paths {
          * Login Submit
          * @description mock 登录页提交。仅 ``mock + mock_login_page=true`` 时挂用。
          *
-         *     校验顺序：state → 用户名/密码命中 mock_user。命中走真 mint 路径。
+         *     校验顺序：state → 用户名/密码命中某个 mock user。命中走真 mint 路径。
          *     失败则重新拿 state 重渲染表单（让用户能重试，next 不丢）。
          */
         post: operations["login_submit_api_auth_login_post"];
@@ -162,23 +179,6 @@ export interface paths {
         };
         /** Providers */
         get: operations["providers_api_auth_providers_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/auth/me": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Me */
-        get: operations["me_api_auth_me_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3414,6 +3414,28 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    me_api_auth_me_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
     get_runtime_config_api_config_get: {
         parameters: {
             query?: never;
@@ -3656,28 +3678,6 @@ export interface operations {
         };
     };
     providers_api_auth_providers_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-        };
-    };
-    me_api_auth_me_get: {
         parameters: {
             query?: never;
             header?: never;

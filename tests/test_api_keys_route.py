@@ -195,6 +195,41 @@ def test_revoked_api_key_returns_401_with_revoked(tmp_path: Path) -> None:
     assert resp.json()["detail"] == "api key revoked"
 
 
+def test_revoked_v2_api_key_returns_401_with_revoked(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    created = client.post(
+        "/api/user/api-keys/",
+        headers=_casdoor_auth("u1"),
+        json={"name": "v2"},
+    ).json()
+    plaintext = created["plaintext"]
+    assert plaintext.startswith("sk-blade-v2-")
+
+    deps.get_api_key_store().revoke("u1", created["key"]["id"])
+
+    resp = client.get("/api/user/api-keys/", headers=_bearer(plaintext))
+    assert resp.status_code == 401
+    assert resp.json()["detail"] == "api key revoked"
+
+
+def test_legacy_api_key_can_create_usable_v2_key(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    _, legacy_key = _provision_user_and_key(client, "u1")
+
+    created = client.post(
+        "/api/user/api-keys/",
+        headers=_bearer(legacy_key),
+        json={"name": "v2-from-legacy"},
+    )
+    assert created.status_code == 201
+    plaintext = created.json()["plaintext"]
+    assert plaintext.startswith("sk-blade-v2-")
+
+    listed = client.get("/api/user/api-keys/", headers=_bearer(plaintext))
+    assert listed.status_code == 200
+    assert any(item["name"] == "v2-from-legacy" for item in listed.json())
+
+
 def test_bearer_api_key_takes_precedence_over_casdoor(tmp_path: Path) -> None:
     """同一个请求里 cookie 和 Bearer key 指向不同用户时，以 Bearer 为准。
 
