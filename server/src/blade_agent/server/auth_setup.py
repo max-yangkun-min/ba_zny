@@ -12,9 +12,13 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
+import time
 from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from typing import Any
+
+import httpx
 
 from blade_auth_client import AuthConfig, BladeAuth, CasdoorClaims, LazyProvisioner
 from blade_auth_client.fastapi.deps import (
@@ -172,11 +176,14 @@ async def authenticate_request(
     """
     api_key_user: User | None = getattr(request.state, "api_key_user", None)
     if api_key_user is not None:
+        # API Key 认证通过后，需要一个 JWT 供 skill_registry 等下游服务认证。
+        # 三级 fallback：cookie JWT → mock mint → client_credentials
+        downstream_token = _resolve_downstream_token_for_api_key(request, api_key_user)
         return AuthenticatedUser(
             user_id=api_key_user.id,
             username=api_key_user.username,
             avatar_url=api_key_user.avatar_url,
-            token="",
+            token=downstream_token,
             claims={"sub": api_key_user.id, "email": None},
         )
 
@@ -236,3 +243,112 @@ def extract_socket_token(environ: dict[str, Any], auth: Any | None, cookie_name:
 def _resolve_repo_root() -> Path:
     # server/src/blade_agent/server/auth_setup.py → repo root
     return Path(__file__).resolve().parents[4]
+
+
+# ── API Key → downstream JWT ────────────────────────
+
+_service_token_cache: dict[str, tuple[str, float]] = {}  # {cache_key: (token, expires_at)}
+_service_token_lock = threading.Lock()
+_SERVICE_TOKEN_MARGIN = 60  # 提前 60 秒刷新
+
+
+def _resolve_downstream_token_for_api_key(request: "Request", user: "User") -> str:
+    """为 API Key 认证的请求构造下游服务可用的 JWT。
+
+    三级 fallback：
+    1. cookie 里的 JWT（用户浏览器同时带了 cookie + API Key）
+    2. mock 模式：用 LocalCasdoor 铸 JWT
+    3. 生产 Casdoor：用 client_credentials 换 service JWT（缓存复用）
+    """
+    auth = get_auth()
+
+    # 1. 尝试从 cookie 取
+    cookie_name = auth.config.cookie.name
+    raw_cookie = request.cookies.get(cookie_name, "")
+    if raw_cookie:
+        return raw_cookie
+
+    # 2. mock 模式
+    local_casdoor = getattr(auth, "_local_casdoor", None)
+    if local_casdoor is not None:
+        return local_casdoor.mint_token()
+
+    # 3. 生产 Casdoor：client_credentials
+    return _get_service_token(auth.config)
+
+
+def _resolve_downstream_token_for_api_key_socket(
+    environ: dict[str, Any], user: "User",
+) -> str:
+    """Socket.IO 版本：从 HTTP_COOKIE 或 mock/client_credentials 获取 JWT。"""
+    auth = get_auth()
+
+    # 1. 尝试从 cookie 取
+    cookie_name = auth.config.cookie.name
+    raw_cookie_header = environ.get("HTTP_COOKIE", "")
+    if raw_cookie_header:
+        jar = SimpleCookie()
+        try:
+            jar.load(raw_cookie_header)
+            morsel = jar.get(cookie_name)
+            if morsel and morsel.value.strip():
+                return morsel.value.strip()
+        except CookieError:
+            pass
+
+    # 2. mock 模式
+    local_casdoor = getattr(auth, "_local_casdoor", None)
+    if local_casdoor is not None:
+        return local_casdoor.mint_token()
+
+    # 3. 生产 Casdoor: client_credentials
+    return _get_service_token(auth.config)
+
+
+def _get_service_token(config: "AuthConfig") -> str:
+    """用 client_credentials 向 Casdoor 换 service JWT，带缓存。"""
+    cache_key = config.oauth.client_id
+    now = time.time()
+
+    with _service_token_lock:
+        cached = _service_token_cache.get(cache_key)
+        if cached and cached[1] > now:
+            return cached[0]
+
+    # 缓存失效，请求新 token
+    try:
+        token, expires_in = _fetch_client_credentials_token(config)
+        expires_at = now + (expires_in or 3600) - _SERVICE_TOKEN_MARGIN
+        with _service_token_lock:
+            _service_token_cache[cache_key] = (token, expires_at)
+        return token
+    except Exception:
+        logger.warning("client_credentials token 获取失败", exc_info=True)
+        return ""
+
+
+def _fetch_client_credentials_token(config: "AuthConfig") -> tuple[str, int | None]:
+    """同步调用 Casdoor token endpoint，grant_type=client_credentials。"""
+    from blade_auth_client.casdoor.client import TOKEN_PATH
+
+    endpoint = config.oauth.internal_endpoint.rstrip("/")
+    resp = httpx.post(
+        f"{endpoint}{TOKEN_PATH}",
+        data={
+            "grant_type": "client_credentials",
+            "client_id": config.oauth.client_id,
+            "client_secret": config.oauth.client_secret,
+        },
+        timeout=10.0,
+    )
+    resp.raise_for_status()
+    payload = resp.json()
+    # Casdoor 可能包裹在 data 字段里
+    data = payload.get("data", payload) if isinstance(payload, dict) else payload
+    access_token = data.get("access_token", "")
+    expires_in = data.get("expires_in")
+    if isinstance(expires_in, str) and expires_in.isdigit():
+        expires_in = int(expires_in)
+    elif not isinstance(expires_in, int):
+        expires_in = None
+    return access_token, expires_in

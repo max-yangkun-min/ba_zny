@@ -382,6 +382,41 @@ def create_app(
         buffer=get_api_key_last_used_buffer(),
     )
 
+    # API Key → /me override: blade-auth-client 的 /me 只认 JWT/cookie，
+    # 不读 api_key_middleware 注入的 request.state.api_key_user。
+    # 在 SDK router 之前注册同路径，FastAPI 先匹配先生效。
+    @app.get("/api/auth/me")
+    async def api_key_me_override(request: Request):
+        from .auth import User as UserModel
+        api_key_user: UserModel | None = getattr(request.state, "api_key_user", None)
+        if api_key_user is not None:
+            is_admin = get_user_db().ensure_admin_from_env_or_bootstrap(api_key_user.id)
+            return {
+                "id": api_key_user.id,
+                "username": api_key_user.username,
+                "display_name": api_key_user.username,
+                "avatar_url": api_key_user.avatar_url,
+                "token": None,
+                "auth_type": "api_key",
+                "is_admin": is_admin,
+            }
+        # 非 API Key 请求 → 放行给后面的 SDK /me
+        from .auth_setup import authenticate_request
+        try:
+            auth_user = await authenticate_request(request, allow_query_token=True)
+            is_admin = get_user_db().ensure_admin_from_env_or_bootstrap(auth_user.user_id)
+            return {
+                "id": auth_user.user_id,
+                "username": auth_user.username,
+                "display_name": auth_user.username,
+                "avatar_url": auth_user.avatar_url,
+                "token": auth_user.token or None,
+                "auth_type": "casdoor",
+                "is_admin": is_admin,
+            }
+        except Exception:
+            return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
+
     # REST routes
     app.include_router(config.router)
     app.include_router(health.router)

@@ -493,7 +493,10 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             if auth_user is None:
                 log.warning("api key %s references missing user %s", record.id, record.user_id)
                 return False
-            registry_token = ""
+            # API Key 不能直接转发给 registry，需要换一个 JWT。
+            # 复用 REST 路径的三级 fallback：cookie → mock mint → client_credentials
+            from .auth_setup import _resolve_downstream_token_for_api_key_socket
+            registry_token = _resolve_downstream_token_for_api_key_socket(environ, auth_user)
         else:
             try:
                 claims = await blade_auth.verify(token)
