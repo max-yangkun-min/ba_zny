@@ -7,9 +7,11 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from auth_test_utils import get_current_auth_harness
+from blade_auth_client import CasdoorClaims
 from blade_agent.server import deps
 from blade_agent.server.api_key_middleware import flush_buffer_once
 from blade_agent.server.app import create_app
+from blade_agent.server.auth_setup import get_auth
 
 
 def _make_client(tmp_path: Path) -> TestClient:
@@ -103,7 +105,11 @@ def test_token_auth_and_runs(tmp_path: Path) -> None:
     assert client.get("/api/scheduled-tasks").status_code == 401
 
     client.get("/api/user/api-keys/", headers=_casdoor_auth("u1"))
-    _, plaintext = deps.get_api_key_store().create("u1", "scheduled-api")
+    plaintext = get_auth().issue_personal_access_token(
+        CasdoorClaims(sub="u1", preferred_username="user-u1"),
+        name="scheduled-api",
+    )
+    deps.get_api_key_store().create_with_plaintext("u1", "scheduled-api", plaintext)
     task = _create_task(client)
     deps.get_scheduled_task_store().create_run(
         task["id"],

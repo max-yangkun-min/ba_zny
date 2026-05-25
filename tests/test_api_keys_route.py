@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import base64
+import json
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
 from auth_test_utils import get_current_auth_harness
+from blade_auth_client import CasdoorClaims
 from blade_agent.server import deps
+from blade_agent.server.api_keys import KEY_PREFIX, KEY_V2_PREFIX
 from blade_agent.server.app import create_app
 from blade_agent.server.api_key_middleware import flush_buffer_once
+from blade_agent.server.auth_setup import get_auth
 
 
 def _make_client(tmp_path: Path) -> TestClient:
@@ -116,6 +121,16 @@ def test_delete_removes_from_list(tmp_path: Path) -> None:
     assert all(item["id"] != key_id for item in listed)
 
 
+def test_delete_rejects_last_api_key(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    listed = client.get("/api/user/api-keys/", headers=_casdoor_auth("u1")).json()
+    assert len(listed) == 1
+
+    resp = client.delete(f"/api/user/api-keys/{listed[0]['id']}", headers=_casdoor_auth("u1"))
+    assert resp.status_code == 409
+    assert "至少需要保留一个" in resp.json()["detail"]
+
+
 def test_cross_user_rename_returns_404(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     owner_key = client.post(
@@ -156,12 +171,152 @@ def test_quota_enforcement_returns_409(tmp_path: Path) -> None:
 
 
 def _provision_user_and_key(client: TestClient, user_id: str) -> tuple[str, str]:
-    """先用 casdoor 登录建用户，再用 store 直接造一个 key 返回 plaintext。"""
+    """先用 casdoor 登录建用户，再直接造一个 v2 key 返回 plaintext。"""
     # 触发 provisioner 把用户写入 users 表
     resp = client.get("/api/user/api-keys/", headers=_casdoor_auth(user_id))
     assert resp.status_code == 200
-    record, plaintext = deps.get_api_key_store().create(user_id, "test-key")
+    plaintext = get_auth().issue_personal_access_token(
+        CasdoorClaims(sub=user_id, preferred_username=f"user-{user_id}"),
+        name="test-key",
+    )
+    record, plaintext = deps.get_api_key_store().create_with_plaintext(
+        user_id,
+        "test-key",
+        plaintext,
+    )
     return record.id, plaintext
+
+
+def test_auto_created_api_key_uses_v2_pat(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+
+    resp = client.get("/api/user/api-keys/", headers=_casdoor_auth("u1"))
+    assert resp.status_code == 200
+
+    auto_key = next(item for item in resp.json() if item["name"] == "系统自动创建")
+    assert auto_key["plaintext"].startswith("sk-blade-v2-")
+
+
+def test_skill_store_stats_uses_user_v2_pat_not_cookie(tmp_path: Path, monkeypatch) -> None:
+    client = _make_client(tmp_path)
+    cookie_headers = _casdoor_auth("u1")
+
+    listed = client.get("/api/user/api-keys/", headers=cookie_headers)
+    assert listed.status_code == 200
+    auto_key = next(item for item in listed.json() if item["name"] == "系统自动创建")
+
+    captured: dict[str, str | None] = {}
+
+    def fake_stats(registry_token: str | None = None):
+        captured["token"] = registry_token
+        return {"remote_configured": True, "remote_connected": True, "installed_skill_count": 0}
+
+    monkeypatch.setattr(deps.get_engine(), "get_global_skill_stats", fake_stats)
+
+    resp = client.get("/api/skill-store/stats", headers=cookie_headers)
+    assert resp.status_code == 200
+    assert captured["token"] == auto_key["plaintext"]
+    assert captured["token"] != cookie_headers["Authorization"].removeprefix("Bearer ")
+
+
+def test_legacy_api_key_registry_request_migrates_to_v2_pat(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    client = _make_client(tmp_path)
+    assert client.get("/api/user/api-keys/", headers=_casdoor_auth("u1")).status_code == 200
+    store = deps.get_api_key_store()
+    with store._connection() as conn:
+        conn.execute(
+            "UPDATE user_api_keys SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
+            ("2026-05-25T00:00:00+00:00", "u1"),
+        )
+        conn.commit()
+    legacy_record, legacy_key = store.create_with_plaintext("u1", "legacy", f"{KEY_PREFIX}legacy-token")
+
+    captured: dict[str, str | None] = {}
+
+    def fake_stats(registry_token: str | None = None):
+        captured["token"] = registry_token
+        return {"remote_configured": True, "remote_connected": True, "installed_skill_count": 0}
+
+    monkeypatch.setattr(deps.get_engine(), "get_global_skill_stats", fake_stats)
+
+    resp = client.get("/api/skill-store/stats", headers=_bearer(legacy_key))
+    assert resp.status_code == 200
+    assert captured["token"] is not None
+    assert captured["token"].startswith("sk-blade-v2-")
+    assert store.get_by_id(legacy_record.id).revoked_at is not None  # type: ignore[union-attr]
+
+
+def test_blade_cli_env_backfills_v2_pat_for_hash_only_legacy_key(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    assert client.get("/api/user/api-keys/", headers=_casdoor_auth("u1")).status_code == 200
+    store = deps.get_api_key_store()
+    with store._connection() as conn:
+        conn.execute(
+            "UPDATE user_api_keys SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
+            ("2026-05-25T00:00:00+00:00", "u1"),
+        )
+        conn.execute(
+            """
+            INSERT INTO user_api_keys
+              (id, user_id, name, key_hash, key_prefix, key_suffix, created_at,
+               last_used_at, revoked_at, plaintext)
+            VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL)
+            """,
+            (
+                "legacy-hash-only",
+                "u1",
+                "legacy",
+                "hash-only",
+                KEY_PREFIX,
+                "only",
+                "2026-05-25T00:00:00+00:00",
+            ),
+        )
+        conn.commit()
+
+    env = deps.compose_blade_cli_env("u1")
+
+    assert env["BLADE_API_TOKEN"].startswith(KEY_V2_PREFIX)
+    assert store.get_by_id("legacy-hash-only").revoked_at is not None  # type: ignore[union-attr]
+
+
+def test_auto_registry_pat_uses_bound_casdoor_subject(tmp_path: Path) -> None:
+    _make_client(tmp_path)
+    user_db = deps.get_user_db()
+    user_db.create_oauth_user("placeholder", user_id="casdoor-sub")
+    user = user_db.ensure_casdoor_user("casdoor-sub", "bound-user")
+
+    token = deps.get_registry_pat_for_user(user.id)
+
+    assert token is not None
+    payload = token.removeprefix(KEY_V2_PREFIX).split(".")[1]
+    padded = payload + "=" * (-len(payload) % 4)
+    claims = json.loads(base64.urlsafe_b64decode(padded))
+    assert claims["sub"] == "casdoor-sub"
+    assert user.id != "casdoor-sub"
+
+
+def test_existing_legacy_api_key_is_replaced_with_v2_on_provision(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    assert client.get("/api/user/api-keys/", headers=_casdoor_auth("u1")).status_code == 200
+    store = deps.get_api_key_store()
+    with store._connection() as conn:
+        conn.execute(
+            "UPDATE user_api_keys SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
+            ("2026-05-25T00:00:00+00:00", "u1"),
+        )
+        conn.commit()
+    store.create_with_plaintext("u1", "legacy", f"{KEY_PREFIX}legacy-token")
+
+    resp = client.get("/api/user/api-keys/", headers=_casdoor_auth("u1"))
+    assert resp.status_code == 200
+    items = resp.json()
+    assert len(items) == 1
+    assert items[0]["name"] == "系统自动创建"
+    assert items[0]["plaintext"].startswith("sk-blade-v2-")
 
 
 def test_bearer_api_key_authenticates_user(tmp_path: Path) -> None:

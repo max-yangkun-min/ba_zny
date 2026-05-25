@@ -12,7 +12,12 @@ from blade_agent.host.skills import (
     install_partner_skill,
 )
 from blade_agent.server.auth import AuthenticatedUser
-from blade_agent.server.deps import get_current_auth, get_current_user_id, get_engine
+from blade_agent.server.deps import (
+    get_current_auth,
+    get_current_user_id,
+    get_engine,
+    get_registry_pat_for_user,
+)
 
 router = APIRouter(prefix="/api/skills", tags=["skills"])
 skill_store_router = APIRouter(prefix="/api/skill-store", tags=["skills"])
@@ -20,7 +25,7 @@ session_skills_router = APIRouter(prefix="/api/sessions", tags=["skills"])
 
 
 def _registry_token(auth: AuthenticatedUser) -> str | None:
-    return auth.token or None
+    return get_registry_pat_for_user(auth.user_id)
 
 
 @router.get("")

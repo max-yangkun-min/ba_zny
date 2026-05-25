@@ -11,7 +11,12 @@ from pydantic import BaseModel, Field
 
 from blade_agent.host.skills.registry_url import normalized_registry_url, registry_enabled
 from blade_agent.server.auth import AuthenticatedUser
-from blade_agent.server.deps import get_current_auth, get_current_user_id, get_engine
+from blade_agent.server.deps import (
+    get_current_auth,
+    get_current_user_id,
+    get_engine,
+    get_registry_pat_for_user,
+)
 
 from .sessions import _get_owned_session, _session_to_dict
 
@@ -43,9 +48,10 @@ class SkillDeleteResourceRequest(BaseModel):
 
 
 def _build_registry_auth_headers(auth_user: AuthenticatedUser) -> dict[str, str] | None:
-    if not auth_user.token:
+    token = get_registry_pat_for_user(auth_user.user_id)
+    if not token:
         return None
-    return {"Authorization": f"Bearer {auth_user.token}"}
+    return {"Authorization": f"Bearer {token}"}
 
 
 @router.get("/with-skill-data")
@@ -161,7 +167,7 @@ def skill_add_resource(
             body.model_dump(),
             skill_registry=engine.skill_registry,
             registry_url=registry_url,
-            registry_token=auth_user.token,
+            registry_token=get_registry_pat_for_user(auth_user.user_id),
             sandbox_path=sandbox,
         )
         if result["success"]:
@@ -384,7 +390,7 @@ def init_skill_from_registry(
         resolved = engine.skill_registry.resolve_skill(
             skill_id,
             sandbox / ".tmp_skills",
-            registry_token=auth_user.token,
+            registry_token=get_registry_pat_for_user(auth_user.user_id),
         )
         if not resolved:
             raise HTTPException(404, f"Skill '{skill_id}' not found")

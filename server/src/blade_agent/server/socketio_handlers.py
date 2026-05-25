@@ -32,6 +32,7 @@ from blade_agent.server.deps import (
     get_api_key_store,
     get_background_sessions,
     get_engine,
+    get_registry_pat_for_user,
     get_runtime_env_store,
     get_user_db,
     get_vibe_coding_store,
@@ -496,7 +497,6 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             if getattr(auth_user, "id", None) != record.user_id:
                 log.warning("v2 api key %s user mismatch", record.id)
                 return False
-            registry_token = token
         elif token.startswith(API_KEY_PREFIX):
             record = get_api_key_store().lookup_by_plaintext(token)
             if record is None:
@@ -506,10 +506,6 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             if auth_user is None:
                 log.warning("api key %s references missing user %s", record.id, record.user_id)
                 return False
-            # API Key 不能直接转发给 registry，需要换一个 JWT。
-            # 复用 REST 路径的三级 fallback：cookie → mock mint → client_credentials
-            from .auth_setup import _resolve_downstream_token_for_api_key_socket
-            registry_token = _resolve_downstream_token_for_api_key_socket(environ, auth_user)
         else:
             try:
                 claims = await blade_auth.verify(token)
@@ -519,11 +515,11 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 # 等价场景，不应抛到 socket 框架外产生噪声日志
                 log.info("socketio connect rejected: auth failed", exc_info=True)
                 return False
-            registry_token = token
         user_id = getattr(auth_user, "id", None) or getattr(auth_user, "user_id", None)
         username = getattr(auth_user, "username", None) or getattr(auth_user, "name", None)
         if not isinstance(user_id, str) or not isinstance(username, str):
             return False
+        registry_token = get_registry_pat_for_user(user_id)
         await sio.save_session(
             sid,
             {

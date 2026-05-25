@@ -26,13 +26,9 @@ from blade_agent.host.solutions import Solution, SolutionNotFound
 from blade_agent.host.file_tags import read_file_tags, set_file_tags
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.deps import (
-    get_current_auth,
-    get_current_user_id,
-    get_current_user_id_with_query_token,
-    get_engine,
-    get_runtime_env_store,
-    get_software_factory_store,
-    get_user_db,
+    get_current_auth, get_current_user_id, get_current_user_id_with_query_token,
+    get_engine, get_registry_pat_for_user, get_runtime_env_store,
+    get_software_factory_store, get_user_db,
 )
 from blade_agent.server.model_options import validate_allowed_model
 from blade_agent.server.routes._session_file_helpers import (
@@ -932,8 +928,7 @@ def get_skill_stats(
 ):
     engine = get_engine()
     _get_owned_session(engine, session_id, auth.user_id)
-    token = auth.token if auth.auth_type == "casdoor" else None
-    return engine.get_skill_stats(session_id, registry_token=token)
+    return engine.get_skill_stats(session_id, registry_token=get_registry_pat_for_user(auth.user_id))
 
 
 @router.get("/{session_id}/skills")

@@ -1,3 +1,4 @@
+import { BladeApiError } from "../rest"
 import type { BladeClient } from "../blade-client"
 
 export interface ApiKeyPublic {
@@ -33,6 +34,26 @@ export class ApiKeysResource {
   }
 
   async deleteApiKey(id: string): Promise<void> {
-    await this.client.json("DELETE", `/api/user/api-keys/${encodeURIComponent(id)}`)
+    try {
+      await this.client.json("DELETE", `/api/user/api-keys/${encodeURIComponent(id)}`)
+    } catch (err) {
+      if (err instanceof BladeApiError) {
+        const detail = await readErrorDetail(err.response)
+        if (detail) {
+          throw new Error(detail)
+        }
+      }
+      throw err
+    }
+  }
+}
+
+async function readErrorDetail(response: Response): Promise<string | null> {
+  try {
+    const data = await response.clone().json()
+    const detail = data?.detail
+    return typeof detail === "string" && detail.trim() ? detail : null
+  } catch {
+    return null
   }
 }

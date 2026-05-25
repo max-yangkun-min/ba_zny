@@ -135,6 +135,7 @@ export function ApiKeysPanel({ active }: ApiKeysPanelProps) {
 
   const keys: ApiKeyPublic[] = listQuery.data ?? []
   const isCreating = createMutation.isPending
+  const isLastKey = keys.length <= 1
 
   return (
     <div className="flex h-full flex-col">
@@ -178,10 +179,10 @@ export function ApiKeysPanel({ active }: ApiKeysPanelProps) {
                 />
                 <div className="space-y-0.5">
                   <div className="text-xs font-semibold text-[hsl(var(--foreground))]">
-                    已创建「{revealed.name}」，请立即复制完整 key
+                    已创建「{revealed.name}」
                   </div>
                   <div className="text-[11px] text-[hsl(var(--foreground))/0.75]">
-                    关闭后无法再次查看；丢失只能重新创建。
+                    完整 key 可在列表中再次查看，请妥善保管。
                   </div>
                 </div>
               </div>
@@ -287,25 +288,32 @@ export function ApiKeysPanel({ active }: ApiKeysPanelProps) {
             </div>
           </div>
         ) : (
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-[hsl(var(--border))] text-[10px] uppercase tracking-wide text-[hsl(var(--muted-foreground))]">
-                <th className="px-5 py-2 text-left font-medium">名称</th>
-                <th className="px-2 py-2 text-left font-medium">Key</th>
-                <th className="px-2 py-2 text-left font-medium">创建</th>
-                <th className="px-2 py-2 text-left font-medium">最近使用</th>
-                <th className="w-24 px-5 py-2 text-right font-medium">操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {keys.map((key) => {
-                const isEditing = editingId === key.id
-                const isConfirming = confirmDeleteId === key.id
-                return (
-                  <tr
-                    key={key.id}
-                    className="group border-b border-[hsl(var(--border))] last:border-b-0 hover:bg-[hsl(var(--accent))/0.3]"
-                  >
+          <>
+            {isLastKey && (
+              <div className="border-b border-[hsl(var(--border))] bg-[hsl(var(--accent))/0.35] px-5 py-2 text-xs text-[hsl(var(--muted-foreground))]">
+                这是当前唯一的 API key，系统需要保留至少一个 key 用于技能和沙箱访问。
+              </div>
+            )}
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-[hsl(var(--border))] text-[10px] uppercase tracking-wide text-[hsl(var(--muted-foreground))]">
+                  <th className="px-5 py-2 text-left font-medium">名称</th>
+                  <th className="px-2 py-2 text-left font-medium">Key</th>
+                  <th className="px-2 py-2 text-left font-medium">创建</th>
+                  <th className="px-2 py-2 text-left font-medium">最近使用</th>
+                  <th className="w-24 px-5 py-2 text-right font-medium">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {keys.map((key) => {
+                  const isEditing = editingId === key.id
+                  const isConfirming = confirmDeleteId === key.id
+                  const canDelete = !isLastKey
+                  return (
+                    <tr
+                      key={key.id}
+                      className="group border-b border-[hsl(var(--border))] last:border-b-0 hover:bg-[hsl(var(--accent))/0.3]"
+                    >
                     {isEditing ? (
                       <td colSpan={5} className="px-5 py-3">
                         <div className="flex items-center gap-2">
@@ -359,14 +367,20 @@ export function ApiKeysPanel({ active }: ApiKeysPanelProps) {
                               {key.masked}
                             </div>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => deleteMutation.mutate(key.id)}
-                            disabled={deleteMutation.isPending}
-                            className="shrink-0 whitespace-nowrap rounded-md bg-red-500/80 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-50"
-                          >
-                            确认撤销
-                          </button>
+                          {canDelete ? (
+                            <button
+                              type="button"
+                              onClick={() => deleteMutation.mutate(key.id)}
+                              disabled={deleteMutation.isPending}
+                              className="shrink-0 whitespace-nowrap rounded-md bg-red-500/80 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-50"
+                            >
+                              确认撤销
+                            </button>
+                          ) : (
+                            <div className="shrink-0 text-xs text-red-500">
+                              至少需要保留一个 API key
+                            </div>
+                          )}
                           <button
                             type="button"
                             onClick={() => setConfirmDeleteId(null)}
@@ -420,10 +434,17 @@ export function ApiKeysPanel({ active }: ApiKeysPanelProps) {
                             </button>
                             <button
                               type="button"
-                              onClick={() => setConfirmDeleteId(key.id)}
-                              className="rounded-md p-1.5 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-red-400"
+                              onClick={() => {
+                                if (canDelete) {
+                                  setConfirmDeleteId(key.id)
+                                } else {
+                                  toast.info("至少需要保留一个 API key")
+                                }
+                              }}
+                              disabled={!canDelete}
+                              className="rounded-md p-1.5 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-red-400 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-[hsl(var(--muted-foreground))]"
                               aria-label={`撤销 ${key.name}`}
-                              title="撤销"
+                              title={canDelete ? "撤销" : "至少需要保留一个 API key"}
                             >
                               <Trash2 size={12} />
                             </button>
@@ -431,11 +452,12 @@ export function ApiKeysPanel({ active }: ApiKeysPanelProps) {
                         </td>
                       </>
                     )}
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </>
         )}
       </div>
     </div>

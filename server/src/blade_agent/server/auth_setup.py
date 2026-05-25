@@ -14,6 +14,7 @@ import logging
 import os
 import threading
 import time
+import uuid
 from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,7 @@ from blade_auth_client import AuthConfig, BladeAuth, CasdoorClaims, LazyProvisio
 from blade_auth_client.fastapi.deps import (
     authenticate_request as sdk_authenticate_request,
 )
+from blade_auth_client.pat import PersonalAccessTokenManager
 from fastapi import HTTPException, Request, status
 
 from .api_keys import ApiKeyQuotaExceeded, ApiKeyStore
@@ -43,9 +45,11 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
     （欢迎邮件、审计日志）要放在 ``if binding is None:`` 分支里。
     """
 
-    def __init__(self, user_db: UserDB) -> None:
+    def __init__(self, user_db: UserDB, config: AuthConfig | None = None) -> None:
         self._user_db = user_db
         self._api_key_store = ApiKeyStore(user_db._db_path)
+        auth_config: AuthConfig = config if config is not None else load_auth_config()
+        self._pat = PersonalAccessTokenManager(auth_config)
 
     async def provision_user(self, claims: CasdoorClaims) -> User:
         username = (
@@ -59,9 +63,19 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
             username,
             claims.picture,
         )
-        if result.was_created:
+        has_v2_key = self._api_key_store.first_active_v2_plaintext(result.user.id) is not None
+        if result.was_created or not has_v2_key:
             try:
-                self._api_key_store.create(result.user.id, "系统自动创建")
+                plaintext = self._pat.issue(
+                    claims,
+                    name=f"系统自动创建-{uuid.uuid4().hex}",
+                )
+                self._api_key_store.create_with_plaintext(
+                    result.user.id,
+                    "系统自动创建",
+                    plaintext,
+                    revoke_legacy=True,
+                )
             except ApiKeyQuotaExceeded:
                 logger.warning("auto api key quota exceeded for new user %s", result.user.id)
             except Exception:  # noqa: BLE001 — 自动建 token 是兜底功能，绝不能阻断登录
@@ -69,6 +83,14 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
                     "auto api key creation failed for new user %s (non-fatal)",
                     result.user.id,
                     exc_info=True,
+                )
+        else:
+            revoked_legacy = self._api_key_store.revoke_legacy_active_keys(result.user.id)
+            if revoked_legacy:
+                logger.info(
+                    "revoked %d legacy api key(s) for user %s during provisioning",
+                    revoked_legacy,
+                    result.user.id,
                 )
         return result.user
 
@@ -85,9 +107,10 @@ def get_auth() -> BladeAuth[User]:
 
 
 def _build_auth(user_db: UserDB) -> BladeAuth[User]:
+    config = load_auth_config()
     return BladeAuth(
-        load_auth_config(),
-        provisioner=BladeAgentProvisioner(user_db),
+        config,
+        provisioner=BladeAgentProvisioner(user_db, config),
         me_serializer=_build_me_serializer(user_db),
     )
 

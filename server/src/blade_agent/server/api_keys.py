@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import hashlib
-import secrets
 import sqlite3
 import threading
 import uuid
@@ -24,9 +23,6 @@ KEY_PREFIX = "sk-blade-"
 KEY_V2_PREFIX = "sk-blade-v2-"
 """统一 auth layer 签发的 PAT 前缀。"""
 
-_RANDOM_BYTES = 24
-"""``secrets.token_urlsafe(24)`` 输出 32 字符 base64url，~192 bit 熵。"""
-
 MASK_PREFIX_LEN = 12
 """列表展示时保留的前缀字符数；包含 ``sk-blade-`` 共 12 字符。"""
 
@@ -34,7 +30,7 @@ MASK_SUFFIX_LEN = 4
 """列表展示时保留的尾部字符数。"""
 
 MAX_KEYS_PER_USER = 20
-"""单用户活跃 key 上限。超出后 :meth:`ApiKeyStore.create` 抛 :class:`ApiKeyQuotaExceeded`。"""
+"""单用户活跃 key 上限。超出后 ``create_with_plaintext`` 抛 :class:`ApiKeyQuotaExceeded`。"""
 
 
 class ApiKeyError(Exception):
@@ -47,6 +43,10 @@ class ApiKeyNotFound(ApiKeyError):
 
 class ApiKeyQuotaExceeded(ApiKeyError):
     """单用户活跃 key 数已达 :data:`MAX_KEYS_PER_USER`。"""
+
+
+class ApiKeyLastKeyError(ApiKeyError):
+    """不能撤销用户最后一个活跃 key。"""
 
 
 @dataclass(frozen=True)
@@ -129,14 +129,14 @@ class ApiKeyStore:
 
     # ---------- mutating ----------
 
-    def create(self, user_id: str, name: str) -> tuple[ApiKeyRecord, str]:
-        """生成新 key 并落库，返回 (record, plaintext)。
-
-        ``plaintext`` 只在此处返回一次；调用方必须立刻交给前端，**不要写日志**。
-        """
-        return self.create_with_plaintext(user_id, name, KEY_PREFIX + secrets.token_urlsafe(_RANDOM_BYTES))
-
-    def create_with_plaintext(self, user_id: str, name: str, plaintext: str) -> tuple[ApiKeyRecord, str]:
+    def create_with_plaintext(
+        self,
+        user_id: str,
+        name: str,
+        plaintext: str,
+        *,
+        revoke_legacy: bool = False,
+    ) -> tuple[ApiKeyRecord, str]:
         """保存已由统一身份层签发的 key，并返回 (record, plaintext)。"""
         cleaned = name.strip()
         if not cleaned:
@@ -153,6 +153,14 @@ class ApiKeyStore:
         created_at = _now()
 
         with self._lock, self._connection() as conn:
+            if revoke_legacy:
+                conn.execute(
+                    """
+                    UPDATE user_api_keys SET revoked_at = ?
+                    WHERE user_id = ? AND revoked_at IS NULL AND key_prefix != ?
+                    """,
+                    (created_at.isoformat(), user_id, KEY_V2_PREFIX),
+                )
             active = conn.execute(
                 "SELECT COUNT(*) FROM user_api_keys WHERE user_id = ? AND revoked_at IS NULL",
                 (user_id,),
@@ -194,6 +202,25 @@ class ApiKeyStore:
         )
         return record, plaintext
 
+    def revoke_legacy_active_keys(self, user_id: str) -> int:
+        """Revoke active legacy v1 keys for a user.
+
+        v2 PAT records always have ``key_prefix == KEY_V2_PREFIX`` because the
+        prefix length is exactly 12. Legacy ``sk-blade-*`` records and old
+        hash-only records use a different prefix, so this catches both.
+        """
+        now = _now().isoformat()
+        with self._lock, self._connection() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE user_api_keys SET revoked_at = ?
+                WHERE user_id = ? AND revoked_at IS NULL AND key_prefix != ?
+                """,
+                (now, user_id, KEY_V2_PREFIX),
+            )
+            conn.commit()
+            return int(cursor.rowcount)
+
     def rename(self, user_id: str, key_id: str, new_name: str) -> ApiKeyRecord:
         cleaned = new_name.strip()
         if not cleaned:
@@ -222,6 +249,21 @@ class ApiKeyStore:
     def revoke(self, user_id: str, key_id: str) -> None:
         now = _now().isoformat()
         with self._lock, self._connection() as conn:
+            active = conn.execute(
+                "SELECT COUNT(*) FROM user_api_keys WHERE user_id = ? AND revoked_at IS NULL",
+                (user_id,),
+            ).fetchone()
+            if active is None or int(active[0]) <= 1:
+                exists = conn.execute(
+                    """
+                    SELECT 1 FROM user_api_keys
+                    WHERE id = ? AND user_id = ? AND revoked_at IS NULL
+                    """,
+                    (key_id, user_id),
+                ).fetchone()
+                if exists is None:
+                    raise ApiKeyNotFound(key_id)
+                raise ApiKeyLastKeyError(key_id)
             cursor = conn.execute(
                 """
                 UPDATE user_api_keys SET revoked_at = ?
@@ -263,6 +305,14 @@ class ApiKeyStore:
             ).fetchall()
         return [_row_to_record(row) for row in rows]
 
+    def active_count(self, user_id: str) -> int:
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM user_api_keys WHERE user_id = ? AND revoked_at IS NULL",
+                (user_id,),
+            ).fetchone()
+        return 0 if row is None else int(row[0])
+
     def get_active(self, user_id: str, key_id: str) -> ApiKeyRecord:
         with self._connection() as conn:
             row = conn.execute(
@@ -291,13 +341,25 @@ class ApiKeyStore:
             return None
         return str(row[0])
 
-    def ensure_auto_created_key(self, user_id: str) -> tuple[ApiKeyRecord, str] | None:
-        # 按 plaintext 判断而非 list_active：存量用户可能有 hash-only 的旧 key
-        # （plaintext IS NULL），那些 key 无法注入沙盒（CLI 拿不到原文），必须为
-        # 他们兜底建一条有明文的 key，否则 BLADE_API_TOKEN 会一直缺失
-        if self.first_active_plaintext(user_id) is not None:
+    def first_active_v2_plaintext(self, user_id: str) -> str | None:
+        """Return the oldest active v2 PAT plaintext for a user."""
+        with self._connection() as conn:
+            row = conn.execute(
+                """
+                SELECT plaintext FROM user_api_keys
+                WHERE user_id = ?
+                  AND revoked_at IS NULL
+                  AND plaintext IS NOT NULL
+                  AND key_prefix = ?
+                ORDER BY created_at ASC
+                LIMIT 1
+                """,
+                (user_id, KEY_V2_PREFIX),
+            ).fetchone()
+        if row is None or row[0] is None:
             return None
-        return self.create(user_id, AUTO_CREATED_KEY_NAME)
+        token = str(row[0])
+        return token if token.startswith(KEY_V2_PREFIX) else None
 
     def lookup_by_plaintext(self, plaintext_key: str) -> ApiKeyRecord | None:
         """sha256 查表；未命中、不是本系统 key 或已撤销返回 None。"""

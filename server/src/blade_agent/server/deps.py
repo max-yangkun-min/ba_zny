@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import uuid
 from pathlib import Path
 
+from blade_auth_client import CasdoorClaims
 from fastapi import Request
 
 from blade_agent.host import Engine, EngineConfig
@@ -18,7 +20,7 @@ from blade_agent.host.software_factory import ModuleBlueprint, SoftwareFactorySt
 from blade_agent.host.vibe_coding import VibeCodingConfigStore
 
 from .api_key_middleware import LastUsedBuffer
-from .api_keys import ApiKeyStore
+from .api_keys import ApiKeyQuotaExceeded, ApiKeyStore
 from .auth import AuthenticatedUser, UserDB
 from .auth_setup import authenticate_request, init_auth
 from .scheduled_tasks import ScheduledTaskStore
@@ -229,21 +231,53 @@ def compose_blade_cli_env(user_id: str) -> dict[str, str]:
 
     store = _api_key_store
     if store is not None:
-        # 内聚兜底：拿不出明文 token 时立刻补建一条「系统自动创建」，避免存量用户
-        # （只有 hash-only key）首次启动会话时 BLADE_API_TOKEN 缺失
-        try:
-            store.ensure_auto_created_key(user_id)
-        except Exception:  # noqa: BLE001 — 兜底不能阻断工具解析
-            logger.warning("ensure_auto_created_key failed for user %s", user_id, exc_info=True)
-        token = store.first_active_plaintext(user_id)
+        token = store.first_active_v2_plaintext(user_id) or _issue_and_store_v2_pat(user_id)
         if token:
             env["BLADE_API_TOKEN"] = token
         else:
-            logger.warning(
-                "blade cli env: no active plaintext token for user %s; skipping BLADE_API_TOKEN",
-                user_id,
-            )
+            logger.warning("blade cli env: no active v2 token for user %s", user_id)
     return env
+
+
+def get_registry_pat_for_user(user_id: str) -> str | None:
+    """Return the user's active v2 PAT for BA-to-Skill-Registry calls."""
+    store = _api_key_store
+    if store is None:
+        return None
+    token = store.first_active_v2_plaintext(user_id)
+    if token:
+        return token
+    return _issue_and_store_v2_pat(user_id)
+
+
+def _issue_and_store_v2_pat(user_id: str) -> str | None:
+    store = _api_key_store
+    user_db = _user_db
+    if store is None or user_db is None:
+        return None
+    user = user_db.get_by_id(user_id)
+    if user is None:
+        logger.warning("auto v2 api key skipped for unknown user %s", user_id)
+        return None
+    casdoor_sub = user_db.get_casdoor_subject_for_user(user_id)
+    if not casdoor_sub:
+        logger.warning("auto v2 api key skipped: no casdoor binding for user %s", user_id)
+        return None
+
+    try:
+        from .auth_setup import get_auth
+
+        token = get_auth().issue_personal_access_token(
+            CasdoorClaims(sub=casdoor_sub, preferred_username=user.username),
+            name=f"系统自动创建-{uuid.uuid4().hex}",
+        )
+        store.create_with_plaintext(user.id, "系统自动创建", token, revoke_legacy=True)
+        return token
+    except ApiKeyQuotaExceeded:
+        logger.warning("auto api key quota exceeded for user %s", user_id)
+    except Exception:
+        logger.warning("auto v2 api key creation failed for user %s", user_id, exc_info=True)
+    return None
 
 
 def get_scheduled_task_store() -> ScheduledTaskStore:
