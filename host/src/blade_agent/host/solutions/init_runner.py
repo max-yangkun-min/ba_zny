@@ -31,6 +31,7 @@ async def run(
     workspace_dir: Path,
     solution_dir: Path,
     command_runner: CommandRunner,
+    cwd: str | None = None,
     timeout_seconds: int = 120,
 ) -> None:
     if not init_script.is_file():
@@ -54,7 +55,7 @@ async def run(
 
     result = await command_runner.run_command(
         f"bash {shlex.quote(command_path)}",
-        cwd=str(workspace_dir),
+        cwd=(cwd if cwd is not None else str(workspace_dir)),
         env={
             "WORKSPACE_DIR": ".",
             "SOLUTION_DIR": ".agent/solution",

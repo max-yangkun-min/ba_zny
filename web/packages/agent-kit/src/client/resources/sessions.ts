@@ -10,6 +10,7 @@ export interface CreateSessionRequest {
   solution_id?: string
   biz_role_id?: string | null
   primary_skill_id?: string | null
+  workspace_id?: string | null
   model?: string | null
   software_factory_id?: number | null
   memory_enabled?: boolean | null
@@ -137,6 +138,7 @@ function toCreateSessionPayload(request: CreateSessionRequest) {
     model: request.model ?? null,
     memory_enabled: request.memory_enabled ?? null,
     primary_skill_id: request.primary_skill_id ?? null,
+    workspace_id: request.workspace_id ?? null,
     software_factory_id: request.software_factory_id ?? null,
     env: request.env,
   }

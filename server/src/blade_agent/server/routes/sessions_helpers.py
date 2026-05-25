@@ -152,6 +152,7 @@ def _session_to_dict(
         "user_id": session.user_id if is_owner else None,
         "solution_id": getattr(session, "solution_id", None),
         "biz_role_id": getattr(session, "biz_role_id", None),
+        "workspace_id": getattr(session, "workspace_id", None),
         "template_id": session.template_id,
         "model": getattr(session, "model", None),
         "shared": session.shared,

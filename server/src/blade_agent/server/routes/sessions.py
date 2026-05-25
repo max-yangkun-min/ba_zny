@@ -38,6 +38,10 @@ from blade_agent.server.routes._session_file_helpers import (
     _to_sandbox_path,
     _validate_new_name,
 )
+from blade_agent.server.routes._session_workspace_helpers import (
+    link_session_workspace_to_group,
+    normalize_workspace_id,
+)
 from blade_agent.server.routes._session_import_export import (
     build_session_export_response,
     import_session_archive,
@@ -91,6 +95,7 @@ class CreateSessionRequest(BaseModel):
     memory_enabled: bool | None = None
     is_persistent: bool = False
     env: dict[str, str] | None = None
+    workspace_id: str | None = None
 
     @model_validator(mode="after")
     def validate_top_level_ids(self) -> CreateSessionRequest:
@@ -242,6 +247,7 @@ def create_session(body: CreateSessionRequest, user_id: str = Depends(get_curren
     try:
         solution_id = body.solution_id
         biz_role_id = body.biz_role_id
+        workspace_id = normalize_workspace_id(body.workspace_id)
         solution_registry = getattr(engine, "solution_registry", None)
         if solution_id and solution_registry is not None:
             solution = solution_registry.get(solution_id)
@@ -268,6 +274,7 @@ def create_session(body: CreateSessionRequest, user_id: str = Depends(get_curren
             "primary_skill_id": body.primary_skill_id,
             "is_persistent": body.is_persistent,
             "session_env": _validate_session_env(body.env) if body.env is not None else None,
+            "workspace_id": workspace_id,
         }
         memory_enabled = body.memory_enabled
         if memory_enabled is None:
@@ -278,6 +285,13 @@ def create_session(body: CreateSessionRequest, user_id: str = Depends(get_curren
             create_kwargs["biz_role_id"] = biz_role_id
         if template_id is not None:
             create_kwargs["template_id"] = template_id
+        if workspace_id is not None:
+
+            def _pre_workspace_hook(sid: str, workspace: Path) -> None:
+                del sid
+                link_session_workspace_to_group(workspace, workspace_id)
+
+            create_kwargs["pre_workspace_hook"] = _pre_workspace_hook
         pre_init_hooks = []
         allocated_port_session_id: str | None = None
 

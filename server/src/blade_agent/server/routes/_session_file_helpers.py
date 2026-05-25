@@ -11,6 +11,8 @@ from fastapi import HTTPException
 
 FILENAME_SUFFIX_PATTERN = re.compile(r"^(?P<base>.+?)_(?P<index>\d+)$")
 MAX_PATH_SUFFIX_ATTEMPTS = 10_000
+HIDDEN_WORKSPACE_DIR_NAMES = {"__pycache__"}
+HIDDEN_WORKSPACE_FILE_SUFFIXES = {".pyc", ".pyo"}
 
 
 def _path_exists(path: Path) -> bool:
@@ -159,3 +161,11 @@ def _validate_new_name(new_name: str) -> str:
     ):
         raise HTTPException(400, "Invalid new name")
     return normalized
+
+
+def _should_hide_workspace_entry(path: Path) -> bool:
+    if path.name.startswith("."):
+        return True
+    if path.name in HIDDEN_WORKSPACE_DIR_NAMES:
+        return True
+    return path.is_file() and path.suffix.lower() in HIDDEN_WORKSPACE_FILE_SUFFIXES

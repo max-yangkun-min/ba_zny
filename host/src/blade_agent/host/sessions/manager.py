@@ -223,6 +223,7 @@ class SessionManager:
         memory_enabled: bool = True,
         is_persistent: bool = False,
         session_env: dict[str, str] | None = None,
+        workspace_id: str | None = None,
     ) -> tuple[SessionInfo, JsonlHistoryStore]:
         self.heal_session_layout(session_id)
         info = self._index.create(
@@ -237,6 +238,7 @@ class SessionManager:
             memory_enabled=memory_enabled,
             is_persistent=is_persistent,
             session_env=session_env,
+            workspace_id=workspace_id,
         )
         history = self.history_store(session_id)
         history.create_header(
