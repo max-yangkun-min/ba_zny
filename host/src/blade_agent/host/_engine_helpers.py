@@ -264,6 +264,7 @@ def _memory_visible_message(message: dict[str, Any]) -> dict[str, Any]:
 
 
 def write_session_skill_sources_manifest(skill_root: Path, synced_from_sources: list[str]) -> None:
+    skill_root.mkdir(parents=True, exist_ok=True)
     manifest = {
         "version": 1,
         "synced_from_sources": synced_from_sources,
