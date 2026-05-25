@@ -30,6 +30,7 @@ from .deps import (
     get_api_key_last_used_buffer,
     get_api_key_store,
     get_engine,
+    get_scheduler,
     get_user_db,
     init_deps,
 )
@@ -43,6 +44,7 @@ from .routes import (
     licenses,
     memories,
     registry,
+    scheduled_tasks,
     software_factory,
     scenarios,
     sessions,
@@ -311,6 +313,8 @@ def create_app(
         sandbox_reap_task = asyncio.create_task(
             _run_sandbox_orphan_reaper(SANDBOX_ORPHAN_REAP_INTERVAL_SECONDS)
         )
+        scheduler = get_scheduler()
+        scheduler_task = asyncio.create_task(scheduler.run())
 
         try:
             yield
@@ -318,6 +322,12 @@ def create_app(
             sandbox_reap_task.cancel()
             try:
                 await sandbox_reap_task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+            await scheduler.shutdown()
+            scheduler_task.cancel()
+            try:
+                await scheduler_task
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
             flush_task.cancel()
@@ -382,6 +392,7 @@ def create_app(
     app.include_router(user_preferences.router)
     app.include_router(user_env.router)
     app.include_router(api_keys.router)
+    app.include_router(scheduled_tasks.router)
     app.include_router(solutions.router)
     app.include_router(solutions.admin_router)
     if share.is_public_sharing_enabled():

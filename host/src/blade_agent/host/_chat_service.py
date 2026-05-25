@@ -12,6 +12,8 @@ from blade_agent.core.events import EventHandler
 from .orchestrator import ChatResult
 
 if TYPE_CHECKING:
+    from blade_agent.core.protocols.tool_host import ToolApproval
+
     from .engine import Engine
 
 
@@ -33,6 +35,7 @@ class ChatService:
         event_handler: EventHandler | None = None,
         askuser_answer: dict[str, Any] | None = None,
         registry_token: str | None = None,
+        tool_approval_override: "ToolApproval | None" = None,
     ) -> ChatResult:
         return await self._engine._chat(
             session_id,
@@ -43,6 +46,7 @@ class ChatService:
             event_handler=event_handler,
             askuser_answer=askuser_answer,
             registry_token=registry_token,
+            tool_approval_override=tool_approval_override,
         )
 
     def emit_partner_skill_installed(

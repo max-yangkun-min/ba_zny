@@ -21,6 +21,8 @@ from .api_key_middleware import LastUsedBuffer
 from .api_keys import ApiKeyStore
 from .auth import AuthenticatedUser, UserDB
 from .auth_setup import authenticate_request, init_auth
+from .scheduled_tasks import ScheduledTaskStore
+from .scheduler import SchedulerService
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +35,8 @@ _quick_scenario_store: QuickScenarioStore | None = None
 _software_factory_store: SoftwareFactoryStore | None = None
 _api_key_store: ApiKeyStore | None = None
 _api_key_last_used_buffer: LastUsedBuffer | None = None
+_scheduled_task_store: ScheduledTaskStore | None = None
+_scheduler: SchedulerService | None = None
 _background_sessions: dict[str, asyncio.Task] = {}
 _runtime_env_store: "RuntimeEnvStore | None" = None
 
@@ -83,7 +87,7 @@ def init_deps(
 ) -> None:
     global _engine, _user_db, _vibe_coding_store, _quick_scenario_store, _software_factory_store
     global _runtime_env_store
-    global _api_key_store, _api_key_last_used_buffer
+    global _api_key_store, _api_key_last_used_buffer, _scheduled_task_store, _scheduler
     config = EngineConfig()
     engine = Engine(
         skill_source_paths=skill_config.source_paths,
@@ -105,6 +109,8 @@ def init_deps(
     )
     _api_key_store = ApiKeyStore(workspace / ".sessions.db")
     _api_key_last_used_buffer = LastUsedBuffer()
+    _scheduled_task_store = ScheduledTaskStore(workspace / ".sessions.db")
+    _scheduler = SchedulerService(store=_scheduled_task_store, engine=engine)
     init_auth(user_db)
     engine.set_env_resolver(_make_env_resolver(user_db, runtime_env_store, engine))
 
@@ -238,6 +244,16 @@ def compose_blade_cli_env(user_id: str) -> dict[str, str]:
                 user_id,
             )
     return env
+
+
+def get_scheduled_task_store() -> ScheduledTaskStore:
+    assert _scheduled_task_store is not None, "ScheduledTaskStore not initialized"
+    return _scheduled_task_store
+
+
+def get_scheduler() -> SchedulerService:
+    assert _scheduler is not None, "SchedulerService not initialized"
+    return _scheduler
 
 
 async def get_current_auth(request: Request) -> AuthenticatedUser:

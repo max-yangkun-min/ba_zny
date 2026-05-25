@@ -1,0 +1,278 @@
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from blade_agent.server.scheduled_tasks import ScheduledTaskStore
+from blade_agent.server.scheduler import AutoApproveToolApproval, SchedulerService
+
+
+class FakeEngine:
+    def __init__(
+        self,
+        *,
+        fail_chat: bool = False,
+        fail_create: bool = False,
+        chat_result: Any = None,
+        chat_started: asyncio.Event | None = None,
+        block_chat: asyncio.Event | None = None,
+    ) -> None:
+        self.fail_chat = fail_chat
+        self.fail_create = fail_create
+        self.chat_result = chat_result
+        self.chat_started = chat_started
+        self.block_chat = block_chat
+        self.created: list[dict[str, Any]] = []
+        self.chats: list[dict[str, Any]] = []
+
+    def create_session(
+        self,
+        intent: str = "",
+        *,
+        user_id: str | None = None,
+        model: str | None = None,
+    ) -> str:
+        if self.fail_create:
+            raise RuntimeError("create failed")
+        session_id = f"session-{len(self.created) + 1}"
+        self.created.append({"intent": intent, "user_id": user_id, "model": model})
+        return session_id
+
+    async def chat(self, session_id: str | None, message: str, **kwargs: Any) -> None:
+        if self.fail_chat:
+            raise RuntimeError("chat failed")
+        self.chats.append({"session_id": session_id, "message": message, **kwargs})
+        if self.chat_started is not None:
+            self.chat_started.set()
+        if self.block_chat is not None:
+            await self.block_chat.wait()
+        if self.chat_result is not None:
+            return self.chat_result
+        return SimpleNamespace(status="completed")
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> ScheduledTaskStore:
+    return ScheduledTaskStore(tmp_path / "store.sqlite")
+
+
+def _now() -> datetime:
+    return datetime(2026, 5, 22, 0, 0, tzinfo=timezone.utc)
+
+
+@pytest.mark.asyncio
+async def test_scheduler_triggers_session_chat_and_completes_run(
+    store: ScheduledTaskStore,
+) -> None:
+    engine = FakeEngine()
+    scheduler = SchedulerService(store=store, engine=engine)  # type: ignore[arg-type]
+    task = store.create(
+        "u1",
+        title="A",
+        prompt="run report",
+        cron="* * * * *",
+        skip_confirmations=True,
+        model="gpt-test",
+        now=_now(),
+    )
+
+    await scheduler.tick(datetime(2026, 5, 22, 0, 1, tzinfo=timezone.utc))
+    await scheduler.wait_for_runs()
+
+    runs = store.list_runs("u1", task.id)
+    assert [run.status for run in runs] == ["completed"]
+    assert engine.created == [
+        {"intent": "run report", "user_id": "u1", "model": "gpt-test"}
+    ]
+    assert engine.chats[0]["session_id"] == "session-1"
+    assert engine.chats[0]["message"] == "run report"
+    assert engine.chats[0]["event_handler"] is None
+    assert engine.chats[0]["model_override"] == "gpt-test"
+    assert isinstance(engine.chats[0]["tool_approval_override"], AutoApproveToolApproval)
+
+
+@pytest.mark.asyncio
+async def test_scheduler_skips_when_previous_run_is_still_running(
+    store: ScheduledTaskStore,
+) -> None:
+    engine = FakeEngine()
+    scheduler = SchedulerService(store=store, engine=engine)  # type: ignore[arg-type]
+    task = store.create("u1", title="A", prompt="run", cron="* * * * *", now=_now())
+    store.create_run(task.id, "u1", session_id="old-session", triggered_at=_now())
+
+    await scheduler.tick(datetime(2026, 5, 22, 0, 1, tzinfo=timezone.utc))
+    await scheduler.wait_for_runs()
+
+    runs = store.list_runs("u1", task.id)
+    assert [run.status for run in runs] == ["skipped", "running"]
+    assert engine.created == []
+    assert engine.chats == []
+
+
+@pytest.mark.asyncio
+async def test_scheduler_marks_chat_failure(
+    store: ScheduledTaskStore,
+) -> None:
+    engine = FakeEngine(fail_chat=True)
+    scheduler = SchedulerService(store=store, engine=engine)  # type: ignore[arg-type]
+    task = store.create("u1", title="A", prompt="run", cron="* * * * *", now=_now())
+
+    await scheduler.tick(datetime(2026, 5, 22, 0, 1, tzinfo=timezone.utc))
+    await scheduler.wait_for_runs()
+
+    runs = store.list_runs("u1", task.id)
+    assert [run.status for run in runs] == ["failed"]
+    assert runs[0].error == "chat failed"
+
+
+@pytest.mark.asyncio
+async def test_scheduler_marks_non_completed_chat_result_failed(
+    store: ScheduledTaskStore,
+) -> None:
+    engine = FakeEngine(
+        chat_result=SimpleNamespace(
+            status="paused",
+            finish_reason="approval_required",
+            pause_tool={"name": "Bash"},
+        )
+    )
+    scheduler = SchedulerService(store=store, engine=engine)  # type: ignore[arg-type]
+    task = store.create("u1", title="A", prompt="run", cron="* * * * *", now=_now())
+
+    await scheduler.tick(datetime(2026, 5, 22, 0, 1, tzinfo=timezone.utc))
+    await scheduler.wait_for_runs()
+
+    runs = store.list_runs("u1", task.id)
+    assert [run.status for run in runs] == ["failed"]
+    assert runs[0].error == "paused: tool approval required for Bash"
+
+
+@pytest.mark.asyncio
+async def test_scheduler_run_continues_after_tick_failure(
+    store: ScheduledTaskStore,
+) -> None:
+    scheduler = SchedulerService(
+        store=store,
+        engine=FakeEngine(),  # type: ignore[arg-type]
+        tick_seconds=0.01,
+    )
+    calls = 0
+
+    async def tick_failure_then_stop() -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("sqlite failed")
+        scheduler.stop()
+
+    scheduler.tick = tick_failure_then_stop  # type: ignore[method-assign]
+
+    await asyncio.wait_for(scheduler.run(), timeout=1)
+
+    assert calls == 2
+
+
+@pytest.mark.asyncio
+async def test_scheduler_tick_continues_after_start_failure(
+    store: ScheduledTaskStore,
+) -> None:
+    engine = FakeEngine()
+    scheduler = SchedulerService(store=store, engine=engine)  # type: ignore[arg-type]
+    first = store.create("u1", title="A", prompt="first", cron="* * * * *", now=_now())
+    second = store.create("u1", title="B", prompt="second", cron="* * * * *", now=_now())
+    started: list[str] = []
+
+    async def start_claimed(task: Any, triggered_at: datetime) -> None:
+        del triggered_at
+        started.append(task.id)
+        if task.id == first.id:
+            raise RuntimeError("create run failed")
+
+    scheduler._start_claimed = start_claimed  # type: ignore[method-assign]
+
+    await scheduler.tick(datetime(2026, 5, 22, 0, 1, tzinfo=timezone.utc))
+
+    assert started == [first.id, second.id]
+
+
+@pytest.mark.asyncio
+async def test_scheduler_startup_marks_stale_running_interrupted(
+    store: ScheduledTaskStore,
+) -> None:
+    task = store.create(
+        "u1",
+        title="A",
+        prompt="run",
+        cron="* * * * *",
+        enabled=False,
+        now=_now(),
+    )
+    store.create_run(task.id, "u1", session_id="old-session", triggered_at=_now())
+    scheduler = SchedulerService(
+        store=store,
+        engine=FakeEngine(),  # type: ignore[arg-type]
+        tick_seconds=3600,
+    )
+    service_task = asyncio.create_task(scheduler.run())
+
+    while store.get_run("u1", store.list_runs("u1", task.id)[0].id).status == "running":  # type: ignore[union-attr]
+        await asyncio.sleep(0)
+    scheduler.stop()
+    service_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await service_task
+
+    assert store.list_runs("u1", task.id)[0].status == "interrupted"
+
+
+@pytest.mark.asyncio
+async def test_scheduler_run_continues_after_startup_cleanup_failure(
+    store: ScheduledTaskStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chat_started = asyncio.Event()
+    engine = FakeEngine(chat_started=chat_started)
+    scheduler = SchedulerService(
+        store=store,
+        engine=engine,  # type: ignore[arg-type]
+        tick_seconds=3600,
+    )
+    task = store.create("u1", title="A", prompt="run", cron="* * * * *", now=_now())
+
+    def fail_startup_cleanup(_: datetime) -> int:
+        raise RuntimeError("sqlite failed")
+
+    monkeypatch.setattr(store, "mark_running_interrupted", fail_startup_cleanup)
+
+    service_task = asyncio.create_task(scheduler.run())
+    await asyncio.wait_for(chat_started.wait(), timeout=1)
+    scheduler.stop()
+    await asyncio.wait_for(service_task, timeout=1)
+    await scheduler.wait_for_runs()
+
+    runs = store.list_runs("u1", task.id)
+    assert [run.status for run in runs] == ["completed"]
+    assert engine.chats[0]["message"] == "run"
+
+
+@pytest.mark.asyncio
+async def test_scheduler_shutdown_cancels_active_runs(
+    store: ScheduledTaskStore,
+) -> None:
+    chat_started = asyncio.Event()
+    engine = FakeEngine(chat_started=chat_started, block_chat=asyncio.Event())
+    scheduler = SchedulerService(store=store, engine=engine)  # type: ignore[arg-type]
+    task = store.create("u1", title="A", prompt="run", cron="* * * * *", now=_now())
+
+    await scheduler.tick(datetime(2026, 5, 22, 0, 1, tzinfo=timezone.utc))
+    await chat_started.wait()
+    await scheduler.shutdown()
+
+    runs = store.list_runs("u1", task.id)
+    assert [run.status for run in runs] == ["interrupted"]
+    assert runs[0].error == "scheduler stopped"

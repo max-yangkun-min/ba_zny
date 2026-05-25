@@ -89,6 +89,7 @@ class ChatRequest:
     thinking_override: bool | None = None
     branch_tip: str | None = None
     registry_token: str | None = None
+    tool_approval_override: ToolApproval | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -898,7 +899,7 @@ class ChatOrchestrator:
                 ),
                 pause_on_tools=set(mode.pause_on_tools) or None,
                 max_turns=effective_max_turns,
-                tool_approval=self._tool_approval,
+                tool_approval=request.tool_approval_override or self._tool_approval,
                 hook_runner=hook_runner,
                 event_handler=handler,
                 on_entry=_record_interaction_message,

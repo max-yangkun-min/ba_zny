@@ -31,6 +31,7 @@ export * as sessionsApi from "./api/sessions"
 export * as userPreferencesApi from "./api/user-preferences"
 export * as solutionsApi from "./api/solutions"
 export * as scenariosApi from "./api/scenarios"
+export * as scheduledTasksApi from "./api/scheduled-tasks"
 export * as softwareFactoryApi from "./api/software-factory"
 export { uploadFiles } from "./api/sessions"
 export * as skillsApi from "./api/skills"
@@ -188,6 +189,20 @@ export type {
   SoftwareFactorySharedFile,
   SoftwareFactorySoftware,
 } from "./api/software-factory"
+export type {
+  ScheduledTaskCreatePayload,
+  ScheduledTaskUpdatePayload,
+} from "./api/scheduled-tasks"
+export {
+  ScheduledTask,
+  ScheduledTaskCalendarItem,
+  ScheduledTaskRun,
+} from "./schemas/scheduled-task"
+export type {
+  ScheduledTask as ScheduledTaskData,
+  ScheduledTaskCalendarItem as ScheduledTaskCalendarItemData,
+  ScheduledTaskRun as ScheduledTaskRunData,
+} from "./schemas/scheduled-task"
 export { Task, TaskStatus } from "./schemas/task"
 export type {
   GisGoal,

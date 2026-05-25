@@ -42,6 +42,10 @@ const PlanDevPage = lazyNamed(() => import("./pages/PlanDevPage"), "PlanDevPage"
 const SharePage = lazyNamed(() => import("./pages/SharePage"), "SharePage")
 const ShipAttackPage = lazyNamed(() => import("./pages/ShipAttackPage"), "ShipAttackPage")
 const SolutionsPage = lazyNamed(() => import("./pages/SolutionsPage"), "SolutionsPage")
+const ScheduledTasksPage = lazyNamed(
+  () => import("./pages/ScheduledTasksPage"),
+  "ScheduledTasksPage",
+)
 const SkillTestPage = lazyNamed(() => import("./pages/SkillTestPage"), "SkillTestPage")
 const EnvPage = lazyNamed(() => import("./pages/EnvPage"), "EnvPage")
 const SoftwareFactoryPage = lazyNamed(
@@ -151,6 +155,7 @@ function MainApp() {
       <Route path="/history/:sessionId" component={HistoryPage} />
       <Route path="/license" component={LicenseView} />
       <Route path="/solutions" component={SolutionsPage} />
+      <Route path="/scheduled" component={ScheduledTasksPage} />
       <Route path="/gis/:sessionId" component={GisSessionRoute} />
       <Route path="/gis" component={GisLandingRouteComponent} />
       <Route

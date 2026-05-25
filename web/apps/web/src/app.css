@@ -3,6 +3,8 @@
 @plugin "@tailwindcss/typography";
 @source "../../../packages/agent-kit/src";
 
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
 :root {
   --background: 0 0% 100%;
   --foreground: 0 0% 27%;
