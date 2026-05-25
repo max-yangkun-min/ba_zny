@@ -137,6 +137,7 @@ def build_factory_export_response(
             if session_info:
                 session_meta["template_id"] = session_info.template_id
                 session_meta["solution_id"] = session_info.solution_id
+                session_meta["biz_role_id"] = getattr(session_info, "biz_role_id", None)
             if session_info and session_info.template_id == TemplateId.VIBE_CODING:
                 vibe_config = get_vibe_coding_store().get(sid)
                 if vibe_config:
@@ -231,6 +232,14 @@ def _do_import(
         session_meta = _read_session_metadata(zf, session_prefix)
         template_id = session_meta.get("template_id")
         solution_id = session_meta.get("solution_id")
+        biz_role_id = session_meta.get("biz_role_id")
+        solution_id, biz_role_id = _normalize_solution_and_role_ids(
+            engine,
+            solution_id=solution_id,
+            biz_role_id=biz_role_id,
+        )
+        if solution_id and not biz_role_id:
+            biz_role_id = _infer_biz_role_id_from_session_setup(zf, session_prefix)
 
         effective_template = template_id or TemplateId.DEFAULT
         if solution_id:
@@ -241,6 +250,7 @@ def _do_import(
             user_id=user_id,
             template_id=effective_template,
             solution_id=solution_id if solution_id else None,
+            biz_role_id=biz_role_id if biz_role_id else None,
         )
         session_id_map[old_sid] = new_sid
 
@@ -319,6 +329,63 @@ def _read_session_metadata(zf: zipfile.ZipFile, prefix: str) -> dict[str, Any]:
         except Exception:
             pass
     return {}
+
+
+def _infer_biz_role_id_from_session_setup(zf: zipfile.ZipFile, prefix: str) -> str | None:
+    path = f"{prefix}.blade/session-setup.json"
+    if path not in zf.namelist():
+        return None
+    try:
+        payload = json.loads(zf.read(path).decode("utf-8"))
+    except Exception:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    value = payload.get("biz_role_id")
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return value or None
+
+
+def _normalize_solution_and_role_ids(
+    engine: Any,
+    *,
+    solution_id: Any,
+    biz_role_id: Any,
+) -> tuple[str | None, str | None]:
+    clean_solution_id = solution_id.strip() if isinstance(solution_id, str) and solution_id.strip() else None
+    clean_biz_role_id = biz_role_id.strip() if isinstance(biz_role_id, str) and biz_role_id.strip() else None
+    if clean_solution_id is None:
+        return None, clean_biz_role_id
+
+    solution_registry = getattr(
+        engine,
+        "solution_registry",
+        getattr(engine, "_solution_registry", None),
+    )
+    if solution_registry is None:
+        return clean_solution_id, clean_biz_role_id
+
+    if clean_solution_id in solution_registry:
+        return clean_solution_id, clean_biz_role_id
+
+    # 兼容历史导出：有些包把 solution_id 写成了 software_factory 的 issue_role。
+    for solution in solution_registry.list_all():
+        software_factory_data = (solution.data or {}).get("software_factory")
+        if not isinstance(software_factory_data, dict):
+            continue
+        issue_role = software_factory_data.get("issue_role")
+        if isinstance(issue_role, str) and issue_role.strip() == clean_solution_id:
+            resolved_role = clean_biz_role_id or clean_solution_id
+            return solution.id, resolved_role
+        for role in getattr(solution, "roles", ()) or ():
+            role_id = getattr(role, "id", None)
+            if isinstance(role_id, str) and role_id.strip() == clean_solution_id:
+                resolved_role = clean_biz_role_id or clean_solution_id
+                return solution.id, resolved_role
+
+    return clean_solution_id, clean_biz_role_id
 
 
 def _extract_subtree(
