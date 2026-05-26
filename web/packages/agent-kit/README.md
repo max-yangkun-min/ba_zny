@@ -31,6 +31,40 @@ import "@blade-hq/agent-kit/style.css"
 
 如果使用 `@blade-hq/agent-kit/chat`、`@blade-hq/agent-kit/session` 等预制 React UI，应用入口必须导入 `@blade-hq/agent-kit/style.css`。只使用 `/client` 或 hooks 自行渲染 UI 时不需要导入这份样式。
 
+## ChatView 自定义渲染
+
+`ChatView` 默认负责会话数据、Socket.IO 流式更新、历史加载、输入框、技能状态和滚动行为。第三方应用可以只改样式，也可以替换局部渲染。
+
+```tsx
+import { ChatView, type ToolRendererProps } from "@blade-hq/agent-kit/chat"
+
+function BashTool({ toolCall }: ToolRendererProps) {
+  return <pre>{toolCall.arguments}</pre>
+}
+
+<ChatView
+  sessionId={sessionId}
+  classNames={{
+    root: "bg-white text-slate-950",
+    messageListContent: "max-w-4xl",
+    userMessage: "text-right",
+    assistantText: "text-base leading-7",
+    chatInputRoot: "border-t",
+  }}
+  components={{
+    EmptyState: () => <div className="py-16 text-center">开始一个新任务</div>,
+    SkillStatusBar: ({ sessionId }) => <div>当前会话：{sessionId}</div>,
+  }}
+  renderers={{
+    tool: {
+      Bash: BashTool,
+    },
+  }}
+/>
+```
+
+如果需要完全自建聊天界面，可以直接使用 `useChat(sessionId)` 和 `skillsApi` / `useSkills()`。技能选择、`@skill` mention、会话技能状态等能力仍由现有 skills API 提供；`ChatView` 的 `components.SkillStatusBar` 可替换默认技能状态条，用来接入宿主自己的 Anthropic-style skills 入口或展示方式。
+
 ## 认证
 
 SDK 支持 cookie 会话和 Bearer Token 两种模式。

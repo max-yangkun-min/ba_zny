@@ -1,4 +1,4 @@
-export { ChatView } from "./ChatView"
+export { ChatView, type ChatViewProps } from "./ChatView"
 export { AttachmentPreviewDialog } from "./AttachmentPreviewDialog"
 export { ChatInput, type FileComposerAttachment } from "./ChatInput"
 export { FileSizeLimitDialog } from "./FileSizeLimitDialog"
@@ -17,3 +17,13 @@ export { ToolCallBlock } from "./ToolCallBlock"
 export { AskUserQuestionBlock } from "./AskUserQuestionBlock"
 export { WhatIfUserBubble } from "./WhatIfUserBubble"
 export { WhatIfQuoteProvider, useWhatIfQuoteContext } from "./whatif-quote-context"
+export type {
+  AssistantTurnComponentProps,
+  ChatViewClassNames,
+  ChatViewComponents,
+  ChatViewCustomization,
+  ChatViewRenderers,
+  SkillStatusBarComponentProps,
+  ToolCallComponentProps,
+  ToolRendererProps,
+} from "./customization"

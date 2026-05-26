@@ -33,7 +33,15 @@ import {
   X,
 } from "lucide-react"
 import { useQueryClient } from "@tanstack/react-query"
-import { useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from "react"
+import {
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentType,
+  type ReactNode,
+} from "react"
 import { createRoot } from "react-dom/client"
 import { toast } from "sonner"
 import { useTiptapVoiceInput } from "../../asr/use-tiptap-voice-input"
@@ -70,6 +78,7 @@ import {
 } from "./SkillCompletionMenu"
 import { FileSizeLimitDialog } from "./FileSizeLimitDialog"
 import { SkillStatusBar } from "./SkillStatusBar"
+import type { SkillStatusBarComponentProps } from "./customization"
 import {
   FileMention,
   type FileSuggestionItem,
@@ -128,6 +137,11 @@ interface Props {
   }
   /** Tailwind class for the inner max-width wrapper. Defaults to `max-w-3xl`. */
   maxWidthClassName?: string
+  className?: string
+  innerClassName?: string
+  SkillStatusBarComponent?: ComponentType<SkillStatusBarComponentProps>
+  skillStatusBarClassName?: string
+  skillStatusBarInnerClassName?: string
   onResyncSkills?: () => void
   isResyncingSkills?: boolean
 }
@@ -864,6 +878,11 @@ export function ChatInput({
   externalDraft,
   externalAttachments,
   maxWidthClassName = "max-w-3xl",
+  className,
+  innerClassName,
+  SkillStatusBarComponent = SkillStatusBar,
+  skillStatusBarClassName,
+  skillStatusBarInnerClassName,
   onResyncSkills,
   isResyncingSkills = false,
 }: Props) {
@@ -1626,8 +1645,8 @@ export function ChatInput({
 
   return (
     <>
-      <div className="bg-[hsl(var(--background))] px-5 py-3">
-        <div className={`mx-auto ${maxWidthClassName}`}>
+      <div className={`bg-[hsl(var(--background))] px-5 py-3 ${className ?? ""}`}>
+        <div className={`mx-auto ${maxWidthClassName} ${innerClassName ?? ""}`}>
           <div
             className="relative"
             onDragOver={(event) => {
@@ -1923,11 +1942,13 @@ export function ChatInput({
                     <div className="min-w-64 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-3 text-left text-[11px] leading-5 text-[hsl(var(--popover-foreground))] shadow-lg">
                       {activeSessionId ? (
                         <div className="mb-2 border-b border-[hsl(var(--border))] pb-2">
-                          <SkillStatusBar
+                          <SkillStatusBarComponent
                             sessionId={activeSessionId}
                             onResync={onResyncSkills}
                             isResyncing={isResyncingSkills}
                             vertical
+                            className={skillStatusBarClassName}
+                            innerClassName={skillStatusBarInnerClassName}
                           />
                         </div>
                       ) : null}

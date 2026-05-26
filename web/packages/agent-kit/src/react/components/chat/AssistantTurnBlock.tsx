@@ -20,6 +20,7 @@ import type { AskUserAnswerData } from "./AskUserQuestionBlock"
 import { MessageFileAttachmentList } from "./MessageFileAttachmentList"
 import { ResourceIframe } from "./ResourceIframe"
 import { ToolCallBlock } from "./ToolCallBlock"
+import type { ChatViewCustomization } from "./customization"
 import {
   extractToolFilePath,
   formatToolName,
@@ -36,6 +37,7 @@ interface Props {
   sessionStatus?: string
   level?: 1 | 2
   forceExpanded?: boolean
+  customization?: ChatViewCustomization
 }
 
 function getMessageText(message: ChatMessage) {
@@ -217,6 +219,7 @@ export function AssistantTurnBlock({
   sessionStatus,
   level = 1,
   forceExpanded = false,
+  customization,
 }: Props) {
   const messages = Array.isArray(rawMessages) ? rawMessages : []
   const allToolCalls = useMemo(() => messages.flatMap((m) => m.tool_calls ?? []), [messages])
@@ -259,7 +262,13 @@ export function AssistantTurnBlock({
   const memoryRefs = Array.isArray(messages[0]?.memory_refs) ? messages[0].memory_refs : []
 
   return (
-    <div className={cn("flex flex-col gap-3", level === 2 && "gap-2.5")}>
+    <div
+      className={cn(
+        "flex flex-col gap-3",
+        level === 2 && "gap-2.5",
+        customization?.classNames?.assistantTurn,
+      )}
+    >
       {memoryRefs.length > 0 && (
         <MemoryRefsHint refs={memoryRefs} />
       )}
@@ -294,6 +303,7 @@ export function AssistantTurnBlock({
             sessionStatus={sessionStatus}
             level={level}
             showToolDetails
+            customization={customization}
           />
         </div>
       ) : (
@@ -318,6 +328,7 @@ export function AssistantTurnBlock({
                 isStreaming={isStreaming && finalMessage === messages[messages.length - 1]}
                 sessionId={sessionId}
                 reasoning={finalMessage.reasoning}
+                className={customization?.classNames?.assistantText}
               />
             </div>
           ) : isStreaming ? (
@@ -339,6 +350,7 @@ function AssistantMessages({
   sessionStatus,
   level,
   showToolDetails,
+  customization,
 }: {
   messages: ChatMessage[]
   isStreaming: boolean
@@ -348,6 +360,7 @@ function AssistantMessages({
   sessionStatus?: string
   level: 1 | 2
   showToolDetails: boolean
+  customization?: ChatViewCustomization
 }) {
   return messages.map((message, index) =>
     isRenderableAssistantMessage(message, isStreaming && index === messages.length - 1)
@@ -387,6 +400,7 @@ function AssistantMessages({
                 isStreaming={isStreamingLastMessage}
                 sessionId={sessionId}
                 reasoning={contentReasoning}
+                className={customization?.classNames?.assistantText}
               />
 
               {hasToolCalls && showToolDetails && (
@@ -407,6 +421,7 @@ function AssistantMessages({
                           onAnswer={onAnswer}
                           turnBlocks={message.blocks}
                           level={level}
+                          customization={customization}
                         />
                       )
                     }
@@ -420,6 +435,21 @@ function AssistantMessages({
                         reasoning={toolCall.id === firstToolCallId ? toolReasoning : undefined}
                       />
                     ) : (
+                      customization?.components?.ToolCall ? (
+                        <customization.components.ToolCall
+                          key={toolCall.id}
+                          toolCall={toolCall}
+                          answerData={askAnswers?.[toolCall.id]}
+                          onAnswer={onAnswer}
+                          answered={sessionStatus !== "waiting_for_input"}
+                          sessionId={sessionId}
+                          sessionStatus={sessionStatus}
+                          level={level}
+                          turnBlocks={message.blocks}
+                          reasoning={toolCall.id === firstToolCallId ? toolReasoning : undefined}
+                          customization={customization}
+                        />
+                      ) : (
                       <ToolCallBlock
                         key={toolCall.id}
                         toolCall={toolCall}
@@ -431,7 +461,9 @@ function AssistantMessages({
                         level={level}
                         turnBlocks={message.blocks}
                         reasoning={toolCall.id === firstToolCallId ? toolReasoning : undefined}
+                        customization={customization}
                       />
+                      )
                     )
                   })}
                 </div>
@@ -491,6 +523,7 @@ function CompactToolGroupBlock({
   onAnswer,
   turnBlocks,
   level,
+  customization,
 }: {
   toolCalls: ToolCallInfo[]
   kind: "read_group" | "load_skill_group"
@@ -501,6 +534,7 @@ function CompactToolGroupBlock({
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
   turnBlocks?: NonNullable<ChatMessage["blocks"]>
   level: 1 | 2
+  customization?: ChatViewCustomization
 }) {
   const [expanded, setExpanded] = useState(false)
   const indentClass = level === 2 ? "ml-3" : "ml-4"
@@ -578,19 +612,36 @@ function CompactToolGroupBlock({
       </div>
       {expanded ? (
         <div className="mt-1 flex flex-col gap-1">
-          {toolCalls.map((toolCall) => (
-            <ToolCallBlock
-              key={toolCall.id}
-              toolCall={toolCall}
-              answerData={askAnswers?.[toolCall.id]}
-              onAnswer={onAnswer}
-              answered={sessionStatus !== "waiting_for_input"}
-              sessionId={sessionId}
-              sessionStatus={sessionStatus}
-              level={level}
-              turnBlocks={turnBlocks}
-            />
-          ))}
+          {toolCalls.map((toolCall) => {
+            const CustomToolCall = customization?.components?.ToolCall
+            return CustomToolCall ? (
+              <CustomToolCall
+                key={toolCall.id}
+                toolCall={toolCall}
+                answerData={askAnswers?.[toolCall.id]}
+                onAnswer={onAnswer}
+                answered={sessionStatus !== "waiting_for_input"}
+                sessionId={sessionId}
+                sessionStatus={sessionStatus}
+                level={level}
+                turnBlocks={turnBlocks}
+                customization={customization}
+              />
+            ) : (
+              <ToolCallBlock
+                key={toolCall.id}
+                toolCall={toolCall}
+                answerData={askAnswers?.[toolCall.id]}
+                onAnswer={onAnswer}
+                answered={sessionStatus !== "waiting_for_input"}
+                sessionId={sessionId}
+                sessionStatus={sessionStatus}
+                level={level}
+                turnBlocks={turnBlocks}
+                customization={customization}
+              />
+            )
+          })}
         </div>
       ) : null}
     </div>
@@ -602,11 +653,13 @@ function AssistantMessageContent({
   isStreaming,
   sessionId,
   reasoning,
+  className,
 }: {
   message: ChatMessage
   isStreaming: boolean
   sessionId: string
   reasoning?: string
+  className?: string
 }) {
   const fileParts = getFileParts(message.content)
   const imageParts = getImageParts(message.content)
@@ -644,6 +697,7 @@ function AssistantMessageContent({
           sessionId={sessionId}
           messageId={message.entry_id}
           reasoning={reasoning}
+          className={className}
         />
       ) : null}
       {!text && isStreaming && (
@@ -659,11 +713,13 @@ function AssistantText({
   sessionId,
   messageId,
   reasoning,
+  className,
 }: {
   text: string
   sessionId: string
   messageId?: string
   reasoning?: string
+  className?: string
 }) {
   const sendMessage = useCallback(
     async (content: string) => {
@@ -678,7 +734,7 @@ function AssistantText({
   )
 
   return (
-    <div className="text-[15px] leading-8 text-[hsl(var(--foreground))]">
+    <div className={cn("text-[15px] leading-8 text-[hsl(var(--foreground))]", className)}>
       <CardContext.Provider value={cardCtx}>
         <MarkdownContent
           mode="streaming"

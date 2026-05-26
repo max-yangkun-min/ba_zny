@@ -26,6 +26,7 @@ import {
   isUserMessage,
 } from "./UserMessageBubble"
 import { formatToolName } from "./display-utils"
+import type { ChatViewCustomization } from "./customization"
 
 type AssistantTurnRenderBlock = {
   type: "assistant_turn"
@@ -152,6 +153,7 @@ interface Props {
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
   sessionStatus?: string
   onConfirmPlan?: (action: "execute" | "revise", text?: string) => void
+  customization?: ChatViewCustomization
 }
 
 export function MessageList({
@@ -160,6 +162,7 @@ export function MessageList({
   onAnswer,
   sessionStatus,
   onConfirmPlan,
+  customization,
 }: Props) {
   const messages = Array.isArray(rawMessages) ? rawMessages : []
   const agentLoops = useChatStore((state) => state.agentLoops[sessionId])
@@ -358,7 +361,10 @@ export function MessageList({
   }, [])
 
   return (
-    <div ref={containerRef} className="relative min-h-0 flex-1">
+    <div
+      ref={containerRef}
+      className={`relative min-h-0 flex-1 ${customization?.classNames?.messageListRoot ?? ""}`}
+    >
       {turnNavItems.length > 1 ? (
         <TurnNavRail
           items={turnNavItems}
@@ -380,6 +386,7 @@ export function MessageList({
             sessionId={sessionId}
             sessionStatus={sessionStatus}
             stickyTurn={stickyTurn}
+            customization={customization}
           />
         </StickToBottom.Content>
         <ScrollToBottomButton />
@@ -400,6 +407,7 @@ function MessageListContent({
   sessionId,
   sessionStatus,
   stickyTurn,
+  customization,
 }: {
   askAnswers?: Record<string, AskUserAnswerData>
   hasInterruptedTurn: boolean
@@ -412,6 +420,7 @@ function MessageListContent({
   sessionId: string
   sessionStatus?: string
   stickyTurn: AssistantTurnRenderBlock | null
+  customization?: ChatViewCustomization
 }) {
   const { scrollToBottom } = useStickToBottomContext()
 
@@ -424,8 +433,8 @@ function MessageListContent({
   }, [lastTurnId, scrollToBottom])
 
   return (
-    <div className="mx-auto max-w-3xl">
-      <div className="min-w-0 flex flex-col gap-8">
+    <div className={`mx-auto max-w-3xl ${customization?.classNames?.messageListContent ?? ""}`}>
+      <div className={`min-w-0 flex flex-col gap-8 ${customization?.classNames?.messageListInner ?? ""}`}>
         {stickyTurn ? (
           <StickyStatusBar
             sessionId={sessionId}
@@ -437,20 +446,44 @@ function MessageListContent({
         ) : null}
 
         {renderBlocks.length === 0 ? (
-          <div className="flex flex-col items-center justify-center gap-3 py-24 text-[hsl(var(--muted-foreground))]">
-            <MessageSquare size={40} strokeWidth={1.5} />
-            <span className="text-base font-medium">开始对话</span>
-            <span className="text-sm opacity-60">在下方输入消息开始聊天</span>
-          </div>
+          customization?.components?.EmptyState ? (
+            <customization.components.EmptyState />
+          ) : (
+            <div className={`flex flex-col items-center justify-center gap-3 py-24 text-[hsl(var(--muted-foreground))] ${customization?.classNames?.emptyState ?? ""}`}>
+              <MessageSquare size={40} strokeWidth={1.5} />
+              <span className="text-base font-medium">开始对话</span>
+              <span className="text-sm opacity-60">在下方输入消息开始聊天</span>
+            </div>
+          )
         ) : (
           renderBlocks.map((block, blockIndex) => {
             if (block.type === "message") {
               return (
                 <div key={block.key} className="msg-animate">
                   {isUserMessage(block.message) ? (
-                    <UserMessageBubble message={block.message} />
+                    customization?.components?.UserMessage ? (
+                      <customization.components.UserMessage
+                        message={block.message}
+                        className={customization.classNames?.userMessage}
+                      />
+                    ) : (
+                      <UserMessageBubble
+                        message={block.message}
+                        className={customization?.classNames?.userMessage}
+                      />
+                    )
                   ) : isErrorMessage(block.message) ? (
-                    <ErrorMessageBlock message={block.message} />
+                    customization?.components?.ErrorMessage ? (
+                      <customization.components.ErrorMessage
+                        message={block.message}
+                        className={customization.classNames?.errorMessage}
+                      />
+                    ) : (
+                      <ErrorMessageBlock
+                        message={block.message}
+                        className={customization?.classNames?.errorMessage}
+                      />
+                    )
                   ) : null}
                 </div>
               )
@@ -485,6 +518,19 @@ function MessageListContent({
                     details={block.key}
                     resetKey={getMessagesRenderSignature(block.messages)}
                   >
+                    {customization?.components?.AssistantTurn ? (
+                      <customization.components.AssistantTurn
+                        turnKey={block.key}
+                        sessionId={sessionId}
+                        messages={block.messages}
+                        isStreaming={block.isStreaming}
+                        isLastTurn={block.anchorId === lastTurnId}
+                        askAnswers={askAnswers}
+                        onAnswer={onAnswer}
+                        sessionStatus={sessionStatus}
+                        customization={customization}
+                      />
+                    ) : (
                     <AssistantTurnBlock
                       turnKey={block.key}
                       sessionId={sessionId}
@@ -494,7 +540,9 @@ function MessageListContent({
                       askAnswers={askAnswers}
                       onAnswer={onAnswer}
                       sessionStatus={sessionStatus}
+                      customization={customization}
                     />
+                    )}
                   </RenderErrorBoundary>
                   {showPlanCard ? (
                     <RenderErrorBoundary

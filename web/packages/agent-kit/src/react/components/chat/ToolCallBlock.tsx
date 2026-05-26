@@ -26,6 +26,7 @@ import {
   getToolTone,
 } from "./display-utils"
 import { getRenderer } from "./tool-renderers/registry"
+import type { ChatViewCustomization } from "./customization"
 
 function FilePathLink({ filePath, sessionId }: { filePath: string; sessionId?: string }) {
   const activeSessionId = useSessionStore((s) => s.activeSessionId)
@@ -70,6 +71,7 @@ interface Props {
   level?: 1 | 2
   turnBlocks?: ContentBlock[]
   reasoning?: string
+  customization?: ChatViewCustomization
 }
 
 export function ToolCallBlock({
@@ -82,6 +84,7 @@ export function ToolCallBlock({
   level = 1,
   turnBlocks,
   reasoning,
+  customization,
 }: Props) {
   const [expanded, setExpanded] = useState(false)
   const activeSessionId = useSessionStore((s) => s.activeSessionId)
@@ -146,7 +149,7 @@ export function ToolCallBlock({
   const loadedSkillName = normalizedName === "LoadSkillTools" ? extractLoadedSkillName(toolCall) : null
   const tone = getToolTone(toolCall.status)
   const displayName = getToolDisplayLabel(toolCall)
-  const Renderer = getRenderer(normalizedName)
+  const Renderer = customization?.renderers?.tool?.[normalizedName] ?? getRenderer(normalizedName)
   const borderWidthClass = level === 2 ? "border-l-[2px]" : "border-l-[3px]"
   const indentClass = level === 2 ? "ml-3" : "ml-4"
   const toneClass =
@@ -179,7 +182,7 @@ export function ToolCallBlock({
           : "text-[hsl(var(--primary))]"
 
   return (
-    <div className={cn(indentClass, "text-xs")}>
+    <div className={cn(indentClass, "text-xs", customization?.classNames?.toolCall)}>
       <div className={cn(borderWidthClass, toneClass, "flex items-center gap-2 px-3 py-2")}>
         <button
           type="button"

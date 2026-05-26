@@ -6,8 +6,9 @@ import { useSessionStore } from "../../stores/session-store"
 import { ChatInput } from "./ChatInput"
 import { ConnectionBanner } from "./ConnectionBanner"
 import { MessageList } from "./MessageList"
+import type { ChatViewCustomization } from "./customization"
 
-interface ChatViewProps {
+export interface ChatViewProps extends ChatViewCustomization {
   sessionId: string
   renderAttachments?: () => ReactNode
   onBeforeSend?: (content: MessageContent) => MessageContent
@@ -25,6 +26,9 @@ export function ChatView({
   canShareSession = false,
   onResyncSkills,
   isResyncingSkills = false,
+  classNames,
+  components,
+  renderers,
 }: ChatViewProps) {
   const {
     messages,
@@ -51,10 +55,13 @@ export function ChatView({
     [send],
   )
 
+  const customization = { classNames, components, renderers }
+  const SkillStatus = components?.SkillStatusBar
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+    <div className={`flex min-h-0 flex-1 flex-col overflow-hidden ${classNames?.root ?? ""}`}>
       {isViewer && (
-        <div className="flex items-center justify-center gap-2 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] py-2 text-xs text-[hsl(var(--muted-foreground))]">
+        <div className={`flex items-center justify-center gap-2 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] py-2 text-xs text-[hsl(var(--muted-foreground))] ${classNames?.viewerBanner ?? ""}`}>
           <Eye size={14} />
           你正在查看分享的会话（只读）
         </div>
@@ -72,6 +79,7 @@ export function ChatView({
         }
         sessionStatus={sessionStatus}
         onConfirmPlan={isViewer ? undefined : onConfirmPlan}
+        customization={customization}
       />
       {!isViewer && (
         <ChatInput
@@ -86,6 +94,11 @@ export function ChatView({
           onBeforeSend={onBeforeSend}
           onCommand={onCommand}
           canShareSession={canShareSession}
+          className={classNames?.chatInputRoot}
+          innerClassName={classNames?.chatInputInner}
+          SkillStatusBarComponent={SkillStatus}
+          skillStatusBarClassName={classNames?.skillStatusBarRoot}
+          skillStatusBarInnerClassName={classNames?.skillStatusBarInner}
           onResyncSkills={onResyncSkills}
           isResyncingSkills={isResyncingSkills}
         />

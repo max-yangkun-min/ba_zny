@@ -5,6 +5,7 @@ import { dispatchPreview, isImageFilename } from "../../lib/preview-dispatch"
 import { parseWhatIfPrompt } from "../../lib/whatif-prompt"
 import type { ChatMessage } from "../../schemas/message"
 import { useSessionStore } from "../../stores/session-store"
+import { cn } from "../../lib/utils"
 import { MarkdownContent } from "../markdown/MarkdownContent"
 import { AttachmentPreviewDialog } from "./AttachmentPreviewDialog"
 import { ImageLightbox } from "./ImageLightbox"
@@ -27,6 +28,7 @@ export function isErrorMessage(message: ChatMessage): message is ErrorChatMessag
 
 interface UserMessageProps {
   message: UserChatMessage
+  className?: string
 }
 
 /**
@@ -46,7 +48,7 @@ function buildSessionFileUrl(sessionId: string, filePath: string): string {
   )
 }
 
-export function UserMessageBubble({ message }: UserMessageProps) {
+export function UserMessageBubble({ message, className }: UserMessageProps) {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const _textContent = getTextContent(message.content)
   const fileParts = getFileParts(message.content)
@@ -157,7 +159,7 @@ export function UserMessageBubble({ message }: UserMessageProps) {
   }
 
   return (
-    <div className="flex justify-end">
+    <div className={cn("flex justify-end", className)}>
       <div className="group flex max-w-[72%] flex-col items-end gap-3">
         {(imageParts.length > 0 || imageTextAttachments.length > 0) && (
           <div className="grid gap-2">
@@ -241,11 +243,17 @@ export function UserMessageBubble({ message }: UserMessageProps) {
   )
 }
 
-export function ErrorMessageBlock({ message }: { message: ErrorChatMessage }) {
+export function ErrorMessageBlock({
+  message,
+  className,
+}: {
+  message: ErrorChatMessage
+  className?: string
+}) {
   const text = getTextContent(message.content)
   const looksLikeModelUnavailable = /no source matches this model|404/i.test(text)
   return (
-    <div className="flex justify-center">
+    <div className={cn("flex justify-center", className)}>
       <div className="max-w-[85%] border-l-[3px] border-[hsl(var(--destructive))] px-4 py-1 text-sm leading-7 text-[hsl(var(--destructive))]">
         {text}
         {looksLikeModelUnavailable ? (

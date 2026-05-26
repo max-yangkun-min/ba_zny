@@ -88,11 +88,15 @@ export function SkillStatusBar({
   onResync,
   isResyncing = false,
   vertical = false,
+  className,
+  innerClassName,
 }: {
   sessionId: string
   onResync?: () => void
   isResyncing?: boolean
   vertical?: boolean
+  className?: string
+  innerClassName?: string
 }) {
   const { data: skillStats, error, loading } = useSkillStats(sessionId)
   const { data: sessionSkills = [] } = useQuery({
@@ -185,8 +189,8 @@ export function SkillStatusBar({
     : "flex flex-wrap items-center gap-2 text-[10px] text-[hsl(var(--muted-foreground))]"
 
   return (
-    <div className={containerClass}>
-      <div className={innerClass}>
+    <div className={cn(containerClass, className)}>
+      <div className={cn(innerClass, innerClassName)}>
         <div className={listClass}>
           {tokenSummary ? (
             <div className="flex items-center gap-2 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1">
