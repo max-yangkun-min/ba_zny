@@ -29,9 +29,13 @@ class AgentBizRoleRecord:
     init_script: str
     layout_type: str
     preview_urls: list[dict[str, str]]
-    runtime_id: str
+    runtime_provider: str
     visibility: str
     instructions: str
+    instantiated: bool
+    instantiated_agent_id: str | None
+    instantiated_at: str | None
+    instantiate_error: str | None
     created_at: str
     updated_at: str
 
@@ -80,14 +84,23 @@ class AgentBizRoleStore:
                 init_script TEXT NOT NULL DEFAULT '',
                 layout_type TEXT NOT NULL DEFAULT 'default',
                 preview_urls_json TEXT NOT NULL DEFAULT '[]',
-                runtime_id TEXT NOT NULL DEFAULT '',
+                runtime_provider TEXT NOT NULL DEFAULT '',
                 visibility TEXT NOT NULL DEFAULT 'workspace',
                 instructions TEXT NOT NULL DEFAULT '',
+                instantiated INTEGER NOT NULL DEFAULT 0,
+                instantiated_agent_id TEXT,
+                instantiated_at TEXT,
+                instantiate_error TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             )
             """
         )
+        self._ensure_column(conn, "agent_biz_role", "runtime_provider", "TEXT NOT NULL DEFAULT ''")
+        self._ensure_column(conn, "agent_biz_role", "instantiated", "INTEGER NOT NULL DEFAULT 0")
+        self._ensure_column(conn, "agent_biz_role", "instantiated_agent_id", "TEXT")
+        self._ensure_column(conn, "agent_biz_role", "instantiated_at", "TEXT")
+        self._ensure_column(conn, "agent_biz_role", "instantiate_error", "TEXT")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS agent_biz_role_solution (
@@ -105,6 +118,16 @@ class AgentBizRoleStore:
             "ON agent_biz_role(user_id, created_at DESC)"
         )
         conn.commit()
+
+    def _ensure_column(self, conn: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
+        columns = {
+            str(row[1]).strip()
+            for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
+            if len(row) > 1
+        }
+        if column in columns:
+            return
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
 
     def sync_builtin_solutions(self, items: list[dict[str, Any]]) -> int:
         now = datetime.now(timezone.utc).isoformat()
@@ -156,7 +179,7 @@ class AgentBizRoleStore:
         init_script: str,
         layout_type: str,
         preview_urls: list[dict[str, str]],
-        runtime_id: str,
+        runtime_provider: str,
         visibility: str,
         instructions: str,
     ) -> AgentBizRoleRecord:
@@ -170,8 +193,9 @@ class AgentBizRoleStore:
                     INSERT INTO agent_biz_role (
                         id, user_id, name, agent_id, solution_id, biz_role_id, agent_template, initial_mode,
                         skills_json, skills_data_json, skills_data_raw_json, init_script, layout_type,
-                        preview_urls_json, runtime_id, visibility, instructions, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        preview_urls_json, runtime_provider, visibility, instructions, instantiated,
+                        instantiated_agent_id, instantiated_at, instantiate_error, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         record_id, user_id, name, resolved_agent_id, solution_id, biz_role_id, agent_template,
@@ -179,11 +203,108 @@ class AgentBizRoleStore:
                         json.dumps(skills_data, ensure_ascii=False),
                         json.dumps(skills_data_raw, ensure_ascii=False),
                         init_script, layout_type, json.dumps(preview_urls, ensure_ascii=False),
-                        runtime_id, visibility, instructions, now, now,
+                        runtime_provider, visibility, instructions, 0, None, None, None, now, now,
                     ),
                 )
                 conn.commit()
         return self.get(record_id, user_id=user_id)
+
+    def set_instantiation_result(
+        self,
+        record_id: str,
+        *,
+        user_id: str,
+        instantiated: bool,
+        instantiated_agent_id: str | None,
+        instantiate_error: str | None,
+    ) -> AgentBizRoleRecord:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            with self._connection() as conn:
+                result = conn.execute(
+                    """
+                    UPDATE agent_biz_role
+                    SET instantiated = ?, instantiated_agent_id = ?, instantiated_at = ?, instantiate_error = ?,
+                        updated_at = ?
+                    WHERE id = ? AND user_id = ?
+                    """,
+                    (
+                        1 if instantiated else 0,
+                        (instantiated_agent_id or "").strip() or None,
+                        now if instantiated else None,
+                        (instantiate_error or "").strip() or None,
+                        now,
+                        record_id,
+                        user_id,
+                    ),
+                )
+                if result.rowcount == 0:
+                    raise KeyError(record_id)
+                conn.commit()
+        return self.get(record_id, user_id=user_id)
+
+    def update(
+        self,
+        record_id: str,
+        *,
+        user_id: str,
+        name: str,
+        solution_id: str,
+        biz_role_id: str,
+        agent_template: str,
+        initial_mode: str | None,
+        skills: list[str],
+        skills_data: dict[str, Any],
+        skills_data_raw: dict[str, str],
+        init_script: str,
+        layout_type: str,
+        preview_urls: list[dict[str, str]],
+        runtime_provider: str,
+    ) -> AgentBizRoleRecord:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            with self._connection() as conn:
+                result = conn.execute(
+                    """
+                    UPDATE agent_biz_role
+                    SET name = ?, solution_id = ?, biz_role_id = ?, agent_template = ?, initial_mode = ?,
+                        skills_json = ?, skills_data_json = ?, skills_data_raw_json = ?, init_script = ?,
+                        layout_type = ?, preview_urls_json = ?, runtime_provider = ?, updated_at = ?
+                    WHERE id = ? AND user_id = ?
+                    """,
+                    (
+                        name,
+                        solution_id,
+                        biz_role_id,
+                        agent_template,
+                        initial_mode,
+                        json.dumps(skills, ensure_ascii=False),
+                        json.dumps(skills_data, ensure_ascii=False),
+                        json.dumps(skills_data_raw, ensure_ascii=False),
+                        init_script,
+                        layout_type,
+                        json.dumps(preview_urls, ensure_ascii=False),
+                        runtime_provider,
+                        now,
+                        record_id,
+                        user_id,
+                    ),
+                )
+                if result.rowcount == 0:
+                    raise KeyError(record_id)
+                conn.commit()
+        return self.get(record_id, user_id=user_id)
+
+    def delete(self, record_id: str, *, user_id: str) -> None:
+        with self._lock:
+            with self._connection() as conn:
+                result = conn.execute(
+                    "DELETE FROM agent_biz_role WHERE id = ? AND user_id = ?",
+                    (record_id, user_id),
+                )
+                if result.rowcount == 0:
+                    raise KeyError(record_id)
+                conn.commit()
 
     def list_for_user(self, user_id: str) -> list[AgentBizRoleRecord]:
         with self._connection() as conn:
@@ -191,7 +312,8 @@ class AgentBizRoleStore:
                 """
                 SELECT id, user_id, name, agent_id, solution_id, biz_role_id, agent_template, initial_mode,
                        skills_json, skills_data_json, skills_data_raw_json, init_script, layout_type,
-                       preview_urls_json, runtime_id, visibility, instructions, created_at, updated_at
+                       preview_urls_json, runtime_provider, visibility, instructions, instantiated,
+                       instantiated_agent_id, instantiated_at, instantiate_error, created_at, updated_at
                 FROM agent_biz_role
                 WHERE user_id = ?
                 ORDER BY created_at DESC, id DESC
@@ -206,7 +328,8 @@ class AgentBizRoleStore:
                 """
                 SELECT id, user_id, name, agent_id, solution_id, biz_role_id, agent_template, initial_mode,
                        skills_json, skills_data_json, skills_data_raw_json, init_script, layout_type,
-                       preview_urls_json, runtime_id, visibility, instructions, created_at, updated_at
+                       preview_urls_json, runtime_provider, visibility, instructions, instantiated,
+                       instantiated_agent_id, instantiated_at, instantiate_error, created_at, updated_at
                 FROM agent_biz_role
                 WHERE id = ? AND user_id = ?
                 """,
@@ -264,10 +387,13 @@ class AgentBizRoleStore:
             init_script=str(row[11]),
             layout_type=str(row[12]),
             preview_urls=preview_urls,
-            runtime_id=str(row[14]),
+            runtime_provider=str(row[14]),
             visibility=str(row[15]),
             instructions=str(row[16]),
-            created_at=str(row[17]),
-            updated_at=str(row[18]),
+            instantiated=bool(int(row[17] or 0)),
+            instantiated_agent_id=str(row[18]) if row[18] is not None else None,
+            instantiated_at=str(row[19]) if row[19] is not None else None,
+            instantiate_error=str(row[20]) if row[20] is not None else None,
+            created_at=str(row[21]),
+            updated_at=str(row[22]),
         )
-

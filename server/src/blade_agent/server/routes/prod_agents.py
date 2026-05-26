@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+import json
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -36,9 +37,23 @@ class CreateAgentBizRoleRequest(BaseModel):
     init_script: str = Field(default="", max_length=200000)
     layout_type: str = Field(default="default", max_length=64)
     preview_urls: list[PreviewUrl] = Field(default_factory=list, max_length=200)
-    runtime_id: str = Field(default="", max_length=256)
-    visibility: str = Field(default="workspace", max_length=32)
+    runtime_provider: str = Field(default="", max_length=256)
+    visibility: str = Field(default="public", max_length=32)
     instructions: str = Field(default="", max_length=200000)
+
+
+class UpdateAgentBizRoleRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=128)
+    solution_id: str = Field(..., min_length=1, max_length=128)
+    biz_role_id: str = Field(..., min_length=1, max_length=128)
+    agent_template: str = Field(default="", max_length=200000)
+    initial_mode: str | None = Field(default=None, max_length=64)
+    skills: list[str] = Field(default_factory=list, max_length=200)
+    skills_data: dict[str, str] = Field(default_factory=dict)
+    init_script: str = Field(default="", max_length=200000)
+    layout_type: str = Field(default="default", max_length=64)
+    preview_urls: list[PreviewUrl] = Field(default_factory=list, max_length=200)
+    runtime_provider: str = Field(default="", max_length=256)
 
 
 def _normalize_skills(items: list[str]) -> list[str]:
@@ -94,7 +109,8 @@ def list_prod_agents(
 ):
     _sync_builtin_solutions()
     records = get_agent_biz_role_store().list_for_user(auth.user_id)
-    return {"items": [asdict(record) for record in records]}
+    payload = [asdict(record) for record in records]
+    return {"items": _align_with_multica_instances(payload)}
 
 
 @router.get("/catalog/solutions")
@@ -142,6 +158,68 @@ def _match_provider(runtime: dict[str, Any], provider_key: str) -> bool:
         if isinstance(item, str) and key in item.strip().lower():
             return True
     return False
+
+
+def _resolve_runtime_id(provider_key: str) -> str:
+    runtimes = _as_items(_run_multica_json(["runtime", "list", "--output", "json"]))
+    runtime = next((item for item in runtimes if _match_provider(item, provider_key)), None)
+    if runtime is None:
+        raise HTTPException(404, f"runtime provider not found: {provider_key}")
+    runtime_id = str(runtime.get("id") or "").strip()
+    if not runtime_id:
+        raise HTTPException(404, f"runtime id not found for provider: {provider_key}")
+    return runtime_id
+
+
+def _extract_custom_env(agent: dict[str, Any]) -> dict[str, str]:
+    raw = agent.get("custom_env") or agent.get("customEnv") or agent.get("env") or {}
+    if isinstance(raw, dict):
+        return {
+            str(key).strip(): str(value).strip()
+            for key, value in raw.items()
+            if str(key).strip()
+        }
+    if isinstance(raw, list):
+        out: dict[str, str] = {}
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            key = str(item.get("key") or item.get("name") or "").strip()
+            value = str(item.get("value") or "").strip()
+            if key:
+                out[key] = value
+        return out
+    return {}
+
+
+def _align_with_multica_instances(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if not items:
+        return items
+    try:
+        agents = _as_items(_run_multica_json(["agent", "list", "--output", "json"]))
+    except HTTPException:
+        return items
+    by_key: dict[tuple[str, str], dict[str, Any]] = {}
+    for agent in agents:
+        env = _extract_custom_env(agent)
+        solution_id = env.get("BLADEAI_SOLUTION_ID", "").strip()
+        biz_role_id = env.get("BLADEAI_BIZ_ROLE_ID", "").strip()
+        if not solution_id or not biz_role_id:
+            continue
+        by_key[(solution_id, biz_role_id)] = agent
+
+    aligned: list[dict[str, Any]] = []
+    for item in items:
+        solution_id = str(item.get("solution_id") or "").strip()
+        biz_role_id = str(item.get("biz_role_id") or "").strip()
+        matched = by_key.get((solution_id, biz_role_id))
+        if matched is not None:
+            item["instantiated"] = True
+            item["instantiated_agent_id"] = str(matched.get("id") or "").strip() or None
+            item["instantiated_agent"] = matched
+            item["instantiate_error"] = None
+        aligned.append(item)
+    return aligned
 
 
 @router.get("/{provider_key}")
@@ -215,8 +293,176 @@ def create_prod_agent(
         init_script=body.init_script.strip(),
         layout_type=body.layout_type.strip() or "default",
         preview_urls=_normalize_preview_urls(body.preview_urls),
-        runtime_id=body.runtime_id.strip(),
-        visibility=body.visibility.strip() or "workspace",
+        runtime_provider=body.runtime_provider.strip().lower(),
+        visibility="public",
         instructions=body.instructions.strip(),
     )
+    instantiate_error: str | None = None
+    instantiated_agent_id: str | None = None
+    try:
+        runtime_id = _resolve_runtime_id(body.runtime_provider.strip())
+        args = [
+            "agent",
+            "create",
+            "--name",
+            body.name.strip(),
+            "--runtime-id",
+            runtime_id,
+            "--visibility",
+            "public",
+            "--max-concurrent-tasks",
+            "3",
+            "--custom-env",
+            json.dumps(
+                {
+                    "BLADEAI_BIZ_ROLE_ID": body.biz_role_id.strip(),
+                    "BLADEAI_SOLUTION_ID": body.solution_id.strip(),
+                },
+                ensure_ascii=False,
+            ),
+            "--output",
+            "json",
+        ]
+        payload = _run_multica_json(args)
+        if isinstance(payload, dict):
+            instantiated_agent_id = str(payload.get("id") or "").strip() or None
+    except HTTPException as exc:
+        instantiate_error = str(exc.detail)
+
+    updated = get_agent_biz_role_store().set_instantiation_result(
+        record.id,
+        user_id=auth.user_id,
+        instantiated=bool(instantiated_agent_id),
+        instantiated_agent_id=instantiated_agent_id,
+        instantiate_error=instantiate_error,
+    )
+    result = asdict(updated)
+    if instantiate_error:
+        result["create_warning"] = "模板数据已保存，但实例化失败，可稍后在列表中重试实例化。"
+    return result
+
+
+@router.post("/{record_id}/instantiate")
+def instantiate_prod_agent(
+    record_id: str,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    try:
+        record = get_agent_biz_role_store().get(record_id, user_id=auth.user_id)
+    except KeyError as exc:
+        raise HTTPException(404, f"prod agent not found: {record_id}") from exc
+
+    instantiate_error: str | None = None
+    instantiated_agent_id: str | None = None
+    try:
+        runtime_id = _resolve_runtime_id(record.runtime_provider)
+        args = [
+            "agent",
+            "create",
+            "--name",
+            record.name,
+            "--runtime-id",
+            runtime_id,
+            "--visibility",
+            "public",
+            "--max-concurrent-tasks",
+            "3",
+            "--custom-env",
+            json.dumps(
+                {
+                    "BLADEAI_BIZ_ROLE_ID": record.biz_role_id,
+                    "BLADEAI_SOLUTION_ID": record.solution_id,
+                },
+                ensure_ascii=False,
+            ),
+            "--output",
+            "json",
+        ]
+        payload = _run_multica_json(args)
+        if isinstance(payload, dict):
+            instantiated_agent_id = str(payload.get("id") or "").strip() or None
+    except HTTPException as exc:
+        instantiate_error = str(exc.detail)
+
+    updated = get_agent_biz_role_store().set_instantiation_result(
+        record.id,
+        user_id=auth.user_id,
+        instantiated=bool(instantiated_agent_id),
+        instantiated_agent_id=instantiated_agent_id,
+        instantiate_error=instantiate_error,
+    )
+    result = asdict(updated)
+    if instantiate_error:
+        result["ok"] = False
+        result["message"] = instantiate_error
+    else:
+        result["ok"] = True
+    return result
+
+
+@router.patch("/{record_id}")
+def update_prod_agent(
+    record_id: str,
+    body: UpdateAgentBizRoleRequest,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    engine = get_engine()
+    registry_token = auth.token or None
+    normalized_skills = _normalize_skills(body.skills)
+    synced_skills_data: dict[str, Any] = {}
+    for skill_id in normalized_skills:
+        try:
+            skill = engine.get_skill(skill_id, registry_token=registry_token)
+        except Exception:
+            skill = None
+        if not skill:
+            continue
+        synced_skills_data[skill_id] = {
+            "name": skill.get("name"),
+            "description": skill.get("description"),
+            "preview_urls": skill.get("preview_urls") or skill.get("previewUrls") or skill.get("urls") or [],
+        }
+    try:
+        record = get_agent_biz_role_store().update(
+            record_id,
+            user_id=auth.user_id,
+            name=body.name.strip(),
+            solution_id=body.solution_id.strip(),
+            biz_role_id=body.biz_role_id.strip(),
+            agent_template=body.agent_template.strip(),
+            initial_mode=body.initial_mode.strip() if isinstance(body.initial_mode, str) else None,
+            skills=normalized_skills,
+            skills_data=synced_skills_data,
+            skills_data_raw={str(k): str(v) for k, v in body.skills_data.items()},
+            init_script=body.init_script.strip(),
+            layout_type=body.layout_type.strip() or "default",
+            preview_urls=_normalize_preview_urls(body.preview_urls),
+            runtime_provider=body.runtime_provider.strip().lower(),
+        )
+    except KeyError as exc:
+        raise HTTPException(404, f"prod agent not found: {record_id}") from exc
     return asdict(record)
+
+
+@router.delete("/{record_id}")
+def delete_prod_agent(
+    record_id: str,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+) -> dict[str, Any]:
+    try:
+        record = get_agent_biz_role_store().get(record_id, user_id=auth.user_id)
+    except KeyError as exc:
+        raise HTTPException(404, f"prod agent not found: {record_id}") from exc
+
+    archive_error: str | None = None
+    if record.instantiated_agent_id:
+        try:
+            _run_multica_json(["agent", "archive", record.instantiated_agent_id, "--output", "json"])
+        except HTTPException as exc:
+            archive_error = str(exc.detail)
+
+    if archive_error:
+        raise HTTPException(422, f"归档失败: {archive_error}")
+
+    get_agent_biz_role_store().delete(record_id, user_id=auth.user_id)
+    return {"ok": True}
