@@ -16,11 +16,35 @@ export function useSessionImport(options: { solutionId?: string | null } = {}) {
   const [previewFile, setPreviewFile] = useState<File | null>(null)
   const solutionId = options.solutionId ?? null
 
-  const handleImportFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0]
-    event.target.value = ""
-    if (!file) return
+  const importSessionFile = async (file: File) => {
+    const name = file.name.replace(/\.zip$/i, "")
+    return sessionsApi.importSession(file, name, solutionId)
+  }
 
+  const handleImportFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files ?? [])
+    event.target.value = ""
+    if (files.length === 0) return
+
+    if (files.length > 1) {
+      setImporting(true)
+      try {
+        const results = await Promise.allSettled(files.map((file) => importSessionFile(file)))
+        const failedCount = results.filter((result) => result.status === "rejected").length
+        const importedCount = results.length - failedCount
+        await queryClient.invalidateQueries({ queryKey: ["sessions"] })
+        if (failedCount > 0) {
+          toast.error(`已导入 ${importedCount} 个会话，${failedCount} 个导入失败`)
+        } else {
+          toast.success(`已导入 ${importedCount} 个会话`)
+        }
+      } finally {
+        setImporting(false)
+      }
+      return
+    }
+
+    const file = files[0]
     setPreviewing(true)
     try {
       const preview = await sessionsApi.previewImport(file)
@@ -37,8 +61,7 @@ export function useSessionImport(options: { solutionId?: string | null } = {}) {
     if (!previewFile) return
     setImporting(true)
     try {
-      const name = previewFile.name.replace(/\.zip$/i, "")
-      const { session_id: sessionId } = await sessionsApi.importSession(previewFile, name, solutionId)
+      const { session_id: sessionId } = await importSessionFile(previewFile)
       const session = await sessionsApi.getSession(sessionId)
       await queryClient.invalidateQueries({ queryKey: ["sessions"] })
       toast.success("会话导入成功")
@@ -58,6 +81,7 @@ export function useSessionImport(options: { solutionId?: string | null } = {}) {
         ref={importFileRef}
         type="file"
         accept=".zip"
+        multiple
         className="hidden"
         onChange={(event) => void handleImportFileChange(event)}
       />
