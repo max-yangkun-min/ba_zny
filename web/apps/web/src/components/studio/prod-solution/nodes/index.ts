@@ -11,7 +11,7 @@ export const NODE_TYPE_LABELS: Record<string, string> = {
   start: "开始",
   end: "结束",
   task: "任务",
-  parallel: "并行",
+  parallel: "分支",
   join: "收束",
   if: "条件",
   while: "循环",

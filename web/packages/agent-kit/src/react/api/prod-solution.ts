@@ -91,6 +91,7 @@ export interface ProdAgentRecord {
   id: string
   user_id: string
   name: string
+  icon: string
   agent_id: string
   solution_id: string
   biz_role_id: string
@@ -135,6 +136,20 @@ export async function createProdSolution(request: {
 }): Promise<ProdSolution> {
   return apiFetch<ProdSolution>("/api/prod_solution", {
     method: "POST",
+    body: JSON.stringify(request),
+  })
+}
+
+export async function updateProdSolution(
+  solutionId: string,
+  request: {
+    name?: string
+    description?: string | null
+    status?: string
+  },
+): Promise<ProdSolution> {
+  return apiFetch<ProdSolution>(`/api/prod_solution/${encodeURIComponent(solutionId)}`, {
+    method: "PATCH",
     body: JSON.stringify(request),
   })
 }
@@ -297,6 +312,7 @@ export async function listProdAgentCatalogSolutions(): Promise<ProdAgentCatalogS
 
 export async function createProdAgent(request: {
   name: string
+  icon?: string
   agent_id?: string | null
   solution_id: string
   biz_role_id: string
@@ -336,6 +352,7 @@ export async function updateProdAgent(
   recordId: string,
   request: {
     name: string
+    icon?: string
     solution_id: string
     biz_role_id: string
     agent_template: string

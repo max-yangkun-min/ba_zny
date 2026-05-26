@@ -18,6 +18,7 @@ class AgentBizRoleRecord:
     id: str
     user_id: str
     name: str
+    icon: str
     agent_id: str
     solution_id: str
     biz_role_id: str
@@ -73,6 +74,7 @@ class AgentBizRoleStore:
                 id TEXT PRIMARY KEY,
                 user_id TEXT NOT NULL,
                 name TEXT NOT NULL,
+                icon TEXT NOT NULL DEFAULT '',
                 agent_id TEXT NOT NULL,
                 solution_id TEXT NOT NULL,
                 biz_role_id TEXT NOT NULL,
@@ -97,6 +99,7 @@ class AgentBizRoleStore:
             """
         )
         self._ensure_column(conn, "agent_biz_role", "runtime_provider", "TEXT NOT NULL DEFAULT ''")
+        self._ensure_column(conn, "agent_biz_role", "icon", "TEXT NOT NULL DEFAULT ''")
         self._ensure_column(conn, "agent_biz_role", "instantiated", "INTEGER NOT NULL DEFAULT 0")
         self._ensure_column(conn, "agent_biz_role", "instantiated_agent_id", "TEXT")
         self._ensure_column(conn, "agent_biz_role", "instantiated_at", "TEXT")
@@ -168,6 +171,7 @@ class AgentBizRoleStore:
         *,
         user_id: str,
         name: str,
+        icon: str,
         agent_id: str | None,
         solution_id: str,
         biz_role_id: str,
@@ -191,14 +195,14 @@ class AgentBizRoleStore:
                 conn.execute(
                     """
                     INSERT INTO agent_biz_role (
-                        id, user_id, name, agent_id, solution_id, biz_role_id, agent_template, initial_mode,
+                        id, user_id, name, icon, agent_id, solution_id, biz_role_id, agent_template, initial_mode,
                         skills_json, skills_data_json, skills_data_raw_json, init_script, layout_type,
                         preview_urls_json, runtime_provider, visibility, instructions, instantiated,
                         instantiated_agent_id, instantiated_at, instantiate_error, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
-                        record_id, user_id, name, resolved_agent_id, solution_id, biz_role_id, agent_template,
+                        record_id, user_id, name, icon, resolved_agent_id, solution_id, biz_role_id, agent_template,
                         initial_mode, json.dumps(skills, ensure_ascii=False),
                         json.dumps(skills_data, ensure_ascii=False),
                         json.dumps(skills_data_raw, ensure_ascii=False),
@@ -249,6 +253,7 @@ class AgentBizRoleStore:
         *,
         user_id: str,
         name: str,
+        icon: str,
         solution_id: str,
         biz_role_id: str,
         agent_template: str,
@@ -267,13 +272,14 @@ class AgentBizRoleStore:
                 result = conn.execute(
                     """
                     UPDATE agent_biz_role
-                    SET name = ?, solution_id = ?, biz_role_id = ?, agent_template = ?, initial_mode = ?,
+                    SET name = ?, icon = ?, solution_id = ?, biz_role_id = ?, agent_template = ?, initial_mode = ?,
                         skills_json = ?, skills_data_json = ?, skills_data_raw_json = ?, init_script = ?,
                         layout_type = ?, preview_urls_json = ?, runtime_provider = ?, updated_at = ?
                     WHERE id = ? AND user_id = ?
                     """,
                     (
                         name,
+                        icon,
                         solution_id,
                         biz_role_id,
                         agent_template,
@@ -310,7 +316,7 @@ class AgentBizRoleStore:
         with self._connection() as conn:
             rows = conn.execute(
                 """
-                SELECT id, user_id, name, agent_id, solution_id, biz_role_id, agent_template, initial_mode,
+                SELECT id, user_id, name, icon, agent_id, solution_id, biz_role_id, agent_template, initial_mode,
                        skills_json, skills_data_json, skills_data_raw_json, init_script, layout_type,
                        preview_urls_json, runtime_provider, visibility, instructions, instantiated,
                        instantiated_agent_id, instantiated_at, instantiate_error, created_at, updated_at
@@ -326,7 +332,7 @@ class AgentBizRoleStore:
         with self._connection() as conn:
             row = conn.execute(
                 """
-                SELECT id, user_id, name, agent_id, solution_id, biz_role_id, agent_template, initial_mode,
+                SELECT id, user_id, name, icon, agent_id, solution_id, biz_role_id, agent_template, initial_mode,
                        skills_json, skills_data_json, skills_data_raw_json, init_script, layout_type,
                        preview_urls_json, runtime_provider, visibility, instructions, instantiated,
                        instantiated_agent_id, instantiated_at, instantiate_error, created_at, updated_at
@@ -359,7 +365,7 @@ class AgentBizRoleStore:
             return decoded if isinstance(decoded, dict) else {}
 
         preview_urls: list[dict[str, str]] = []
-        for item in _decode_list(row[13]):
+        for item in _decode_list(row[14]):
             if not isinstance(item, dict):
                 continue
             name = str(item.get("name") or "").strip()
@@ -367,33 +373,34 @@ class AgentBizRoleStore:
             if name and url:
                 preview_urls.append({"name": name, "url": url})
 
-        skills = [str(item).strip() for item in _decode_list(row[8]) if str(item).strip()]
+        skills = [str(item).strip() for item in _decode_list(row[9]) if str(item).strip()]
         skills_data_raw = {
             str(key): str(value)
-            for key, value in _decode_dict(row[10]).items()
+            for key, value in _decode_dict(row[11]).items()
         }
         return AgentBizRoleRecord(
             id=str(row[0]),
             user_id=str(row[1]),
             name=str(row[2]),
-            agent_id=str(row[3]),
-            solution_id=str(row[4]),
-            biz_role_id=str(row[5]),
-            agent_template=str(row[6]),
-            initial_mode=(str(row[7]) if row[7] is not None else None),
+            icon=str(row[3]),
+            agent_id=str(row[4]),
+            solution_id=str(row[5]),
+            biz_role_id=str(row[6]),
+            agent_template=str(row[7]),
+            initial_mode=(str(row[8]) if row[8] is not None else None),
             skills=skills,
-            skills_data=_decode_dict(row[9]),
+            skills_data=_decode_dict(row[10]),
             skills_data_raw=skills_data_raw,
-            init_script=str(row[11]),
-            layout_type=str(row[12]),
+            init_script=str(row[12]),
+            layout_type=str(row[13]),
             preview_urls=preview_urls,
-            runtime_provider=str(row[14]),
-            visibility=str(row[15]),
-            instructions=str(row[16]),
-            instantiated=bool(int(row[17] or 0)),
-            instantiated_agent_id=str(row[18]) if row[18] is not None else None,
-            instantiated_at=str(row[19]) if row[19] is not None else None,
-            instantiate_error=str(row[20]) if row[20] is not None else None,
-            created_at=str(row[21]),
-            updated_at=str(row[22]),
+            runtime_provider=str(row[15]),
+            visibility=str(row[16]),
+            instructions=str(row[17]),
+            instantiated=bool(int(row[18] or 0)),
+            instantiated_agent_id=str(row[19]) if row[19] is not None else None,
+            instantiated_at=str(row[20]) if row[20] is not None else None,
+            instantiate_error=str(row[21]) if row[21] is not None else None,
+            created_at=str(row[22]),
+            updated_at=str(row[23]),
         )

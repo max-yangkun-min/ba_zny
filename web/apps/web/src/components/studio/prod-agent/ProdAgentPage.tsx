@@ -5,7 +5,33 @@ import {
   skillsApi,
 } from "@blade-hq/agent-kit/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { ChevronDown, Trash2, X } from "lucide-react"
+import {
+  BookOpen,
+  Bot,
+  Briefcase,
+  Bug,
+  ChevronDown,
+  Code2,
+  Cpu,
+  Database,
+  FlaskConical,
+  Globe,
+  GraduationCap,
+  Hammer,
+  Lightbulb,
+  Megaphone,
+  Palette,
+  Plane,
+  Play,
+  Shield,
+  ShieldCheck,
+  Sparkles,
+  Stethoscope,
+  Trash2,
+  type LucideIcon,
+  Wrench,
+  X,
+} from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useLocation, useRoute } from "wouter"
 import { StudioSharedSidebar } from "../StudioSharedSidebar"
@@ -20,6 +46,30 @@ const DEFAULT_AGENT_TEMPLATE = `你是智能体
 ## 注意事项`
 
 type SkillInputMode = "external" | "raw"
+type CustomIconOption = { value: string; label: string; icon: LucideIcon }
+
+const CUSTOM_ICON_OPTIONS: CustomIconOption[] = [
+  { value: "sparkles", label: "通用", icon: Sparkles },
+  { value: "briefcase", label: "办公", icon: Briefcase },
+  { value: "shield-check", label: "合规", icon: ShieldCheck },
+  { value: "shield", label: "安全", icon: Shield },
+  { value: "database", label: "数据", icon: Database },
+  { value: "code-2", label: "开发", icon: Code2 },
+  { value: "cpu", label: "AI", icon: Cpu },
+  { value: "bot", label: "助手", icon: Bot },
+  { value: "bug", label: "排障", icon: Bug },
+  { value: "flask-conical", label: "实验", icon: FlaskConical },
+  { value: "stethoscope", label: "诊断", icon: Stethoscope },
+  { value: "globe", label: "信息", icon: Globe },
+  { value: "megaphone", label: "运营", icon: Megaphone },
+  { value: "graduation-cap", label: "学习", icon: GraduationCap },
+  { value: "book-open", label: "文档", icon: BookOpen },
+  { value: "lightbulb", label: "创意", icon: Lightbulb },
+  { value: "palette", label: "设计", icon: Palette },
+  { value: "plane", label: "出行", icon: Plane },
+  { value: "hammer", label: "工程", icon: Hammer },
+  { value: "wrench", label: "运维", icon: Wrench },
+]
 
 function prettyJson(value: unknown): string {
   return JSON.stringify(value, null, 2)
@@ -62,6 +112,8 @@ export function ProdAgentPage() {
 
   const queryClient = useQueryClient()
   const [name, setName] = useState("")
+  const [icon, setIcon] = useState("")
+  const [iconMenuOpen, setIconMenuOpen] = useState(false)
   const [runtimeProvider, setRuntimeProvider] = useState("bladeai")
   const [solutionId, setSolutionId] = useState("")
   const [bizRoleId, setBizRoleId] = useState("default")
@@ -87,6 +139,18 @@ export function ProdAgentPage() {
   const initScriptSectionRef = useRef<HTMLDivElement | null>(null)
   const skillsSectionRef = useRef<HTMLDivElement | null>(null)
   const previewSectionRef = useRef<HTMLDivElement | null>(null)
+  const iconMenuRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    function onPointerDown(event: MouseEvent) {
+      if (!iconMenuRef.current) return
+      if (!iconMenuRef.current.contains(event.target as Node)) {
+        setIconMenuOpen(false)
+      }
+    }
+    document.addEventListener("mousedown", onPointerDown)
+    return () => document.removeEventListener("mousedown", onPointerDown)
+  }, [])
 
   const catalogQuery = useQuery({
     queryKey: ["prod-agents", "catalog", "solutions"],
@@ -259,6 +323,7 @@ export function ProdAgentPage() {
         .filter((row) => row.name && row.url)
       return prodSolutionApi.createProdAgent({
         name: name.trim(),
+        icon: icon.trim(),
         agent_id: null,
         solution_id: solutionId,
         biz_role_id: bizRoleId || "default",
@@ -312,6 +377,7 @@ export function ProdAgentPage() {
         .filter((row) => row.name && row.url)
       return prodSolutionApi.updateProdAgent(recordId, {
         name: name.trim(),
+        icon: icon.trim(),
         solution_id: solutionId.trim(),
         biz_role_id: bizRoleId.trim() || "default",
         agent_template: agentTemplate,
@@ -400,7 +466,7 @@ export function ProdAgentPage() {
                   {bladeaiAgents.map((item) => (
                     <div
                       key={item.id}
-                      className={`w-full rounded border px-2 py-2 text-xs ${
+                      className={`group w-full rounded border px-2 py-2 text-xs ${
                         routeAgentId === item.id ? "border-[hsl(var(--primary))]" : ""
                       }`}
                     >
@@ -413,57 +479,50 @@ export function ProdAgentPage() {
                       >
                         <div className="flex items-center justify-between gap-2">
                           <div className="font-medium">{item.name}</div>
-                          <span
-                            className={`rounded px-1.5 py-0.5 text-[10px] ${
-                              item.instantiated
-                                ? "bg-emerald-100 text-emerald-700"
-                                : "bg-amber-100 text-amber-700"
-                            }`}
-                          >
-                            {item.instantiated ? "已实例化" : "未实例化"}
-                          </span>
+                          {item.instantiated ? (
+                            <span className="whitespace-nowrap rounded bg-emerald-100 px-1 py-0 text-[10px] text-emerald-700">
+                              在线
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              className="whitespace-nowrap rounded border border-[hsl(var(--border))] px-1.5 py-0 text-[10px]"
+                              disabled={instantiateMutation.isPending}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                instantiateMutation.mutate(item.id)
+                              }}
+                            >
+                              {instantiateMutation.isPending ? "连接中..." : "连接"}
+                            </button>
+                          )}
                         </div>
                         <div className="truncate text-[hsl(var(--muted-foreground))]">{item.id}</div>
                       </button>
-                      {!item.instantiated ? (
-                        <div className="mt-2 flex items-center justify-end gap-2">
-                          <button
-                            type="button"
-                            className="rounded border border-[hsl(var(--border))] px-2 py-1 text-[11px]"
-                            disabled={instantiateMutation.isPending}
-                            onClick={() => instantiateMutation.mutate(item.id)}
-                          >
-                            {instantiateMutation.isPending ? "实例化中..." : "实例化"}
-                          </button>
-                          <button
-                            type="button"
-                            className="inline-flex h-6 w-6 items-center justify-center rounded border border-[hsl(var(--border))]"
-                            disabled={deleteMutation.isPending}
-                            onClick={() => {
-                              if (!window.confirm(`确认删除智能体“${item.name}”？将同时归档实例。`)) return
-                              deleteMutation.mutate(item.id)
-                            }}
-                            aria-label="删除"
-                          >
-                            <Trash2 size={12} />
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="mt-2 flex items-center justify-end">
-                          <button
-                            type="button"
-                            className="inline-flex h-6 w-6 items-center justify-center rounded border border-[hsl(var(--border))]"
-                            disabled={deleteMutation.isPending}
-                            onClick={() => {
-                              if (!window.confirm(`确认删除智能体“${item.name}”？将同时归档实例。`)) return
-                              deleteMutation.mutate(item.id)
-                            }}
-                            aria-label="删除"
-                          >
-                            <Trash2 size={12} />
-                          </button>
-                        </div>
-                      )}
+                      <div className="mt-2 flex items-center justify-end" />
+                      <div className="mt-1 flex items-center justify-between opacity-0 transition-opacity group-hover:opacity-100">
+                        <button
+                          type="button"
+                          className="inline-flex h-6 w-6 items-center justify-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
+                          onClick={() => {}}
+                          title="开始"
+                        >
+                          <Play className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          className="inline-flex h-6 w-6 items-center justify-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
+                          disabled={deleteMutation.isPending}
+                          onClick={() => {
+                            if (!window.confirm(`确认删除智能体“${item.name}”？将同时归档实例。`)) return
+                            deleteMutation.mutate(item.id)
+                          }}
+                          aria-label="删除"
+                          title="删除"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                       {!item.instantiated && item.instantiate_error ? (
                         <div className="mt-1 text-[10px] text-amber-700">{item.instantiate_error}</div>
                       ) : null}
@@ -487,7 +546,7 @@ export function ProdAgentPage() {
                       }`}
                       onClick={() => setShowInstancePopover((prev) => !prev)}
                     >
-                      {selectedAgent.instantiated ? "已实例化" : "未实例化"}
+                      {selectedAgent.instantiated ? "在线" : "未连接"}
                     </button>
                     {showInstancePopover ? (
                       <div className="absolute left-0 top-6 z-20 w-[360px] rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-2 text-xs shadow-lg">
@@ -511,6 +570,7 @@ export function ProdAgentPage() {
                       onClick={() => {
                         if (!selectedAgent) return
                         setName(selectedAgent.name)
+                        setIcon(selectedAgent.icon || "")
                         setSolutionId(selectedAgent.solution_id)
                         setBizRoleId(selectedAgent.biz_role_id)
                         setRuntimeProvider(selectedAgent.runtime_provider || "bladeai")
@@ -679,9 +739,61 @@ export function ProdAgentPage() {
               <div className="max-h-[72vh] overflow-y-auto rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-3">
                 <div ref={basicSectionRef} className="grid scroll-mt-2 grid-cols-1 gap-3 lg:grid-cols-3">
                   <div className="lg:col-span-3 text-sm font-medium">基本</div>
-                  <div>
+                  <div className="lg:col-span-2" ref={iconMenuRef}>
                     <span className="mb-1 block text-xs text-[hsl(var(--muted-foreground))]">名称</span>
-                    <input className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]" value={name} onChange={(e) => setName(e.target.value)} placeholder="智能体名称" required />
+                    <div className="flex items-center gap-2">
+                      <div className="relative">
+                        <button
+                          type="button"
+                          className="inline-flex h-10 w-12 items-center justify-center rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))] text-[hsl(var(--foreground))]"
+                          onClick={() => setIconMenuOpen((open) => !open)}
+                          aria-label="选择图标"
+                        >
+                          {icon ? (
+                            (() => {
+                              const found = CUSTOM_ICON_OPTIONS.find((item) => item.value === icon)
+                              const Icon = found?.icon ?? Sparkles
+                              return <Icon size={16} />
+                            })()
+                          ) : (
+                            <span className="text-[10px] text-[hsl(var(--muted-foreground))]">无</span>
+                          )}
+                        </button>
+                        {iconMenuOpen ? (
+                          <div className="absolute left-0 top-full z-20 mt-2 w-[220px] grid grid-cols-5 gap-2 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-2.5 shadow-lg">
+                            <button
+                              type="button"
+                              className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-transparent text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))]"
+                              onClick={() => {
+                                setIcon("")
+                                setIconMenuOpen(false)
+                              }}
+                              title="无图标"
+                            >
+                              ×
+                            </button>
+                            {CUSTOM_ICON_OPTIONS.map((item) => {
+                              const Icon = item.icon
+                              return (
+                                <button
+                                  key={item.value}
+                                  type="button"
+                                  title={item.label}
+                                  className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-transparent text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))]"
+                                  onClick={() => {
+                                    setIcon(item.value)
+                                    setIconMenuOpen(false)
+                                  }}
+                                >
+                                  <Icon size={14} />
+                                </button>
+                              )
+                            })}
+                          </div>
+                        ) : null}
+                      </div>
+                      <input className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]" value={name} onChange={(e) => setName(e.target.value)} placeholder="智能体名称" required />
+                    </div>
                   </div>
                   <div>
                     <span className="mb-1 block text-xs text-[hsl(var(--muted-foreground))]">Solution</span>

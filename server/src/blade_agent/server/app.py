@@ -342,6 +342,15 @@ def create_app(
             )
             logger.warning("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!", exc_info=True)
 
+        try:
+            user_ids = get_user_db().list_user_ids()
+            for user_id in user_ids:
+                prod_agents._sync_builtin_prod_agents_for_user(user_id)
+            if user_ids:
+                logger.info("builtin prod agents sync finished for %d user(s)", len(user_ids))
+        except Exception:
+            logger.warning("builtin prod agents sync at startup failed (non-fatal)", exc_info=True)
+
         api_key_store = get_api_key_store()
         api_key_buffer = get_api_key_last_used_buffer()
         flush_task = asyncio.create_task(

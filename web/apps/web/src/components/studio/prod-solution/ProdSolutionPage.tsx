@@ -10,7 +10,7 @@ import {
   useSessionStore,
 } from "@blade-hq/agent-kit/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { CheckCheck, Clock3, GitBranch, MessageSquare, Plus, Rows3, Trash2, Undo2, X } from "lucide-react"
+import { CheckCheck, Clock3, GitBranch, MessageSquare, Pencil, Play, Plus, Rows3, Trash2, Undo2, X } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
 import { useLocation, useRoute } from "wouter"
@@ -119,15 +119,34 @@ export function ProdSolutionPage() {
     const items = listQuery.data ?? []
     return items.find((item) => item.id === currentId) ?? null
   }, [currentId, listQuery.data])
+  const [hasUnpublishedChanges, setHasUnpublishedChanges] = useState(false)
+  const confirmLeave = useCallback(() => {
+    if (!hasUnpublishedChanges) return true
+    return window.confirm("当前方案有未提交的改动，确认离开吗？")
+  }, [hasUnpublishedChanges])
+  const guardedSetLocation = useCallback((next: string) => {
+    if (!confirmLeave()) return
+    setLocation(next)
+  }, [confirmLeave, setLocation])
+
+  useEffect(() => {
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (!hasUnpublishedChanges) return
+      event.preventDefault()
+      event.returnValue = ""
+    }
+    window.addEventListener("beforeunload", onBeforeUnload)
+    return () => window.removeEventListener("beforeunload", onBeforeUnload)
+  }, [hasUnpublishedChanges])
 
   return (
     <div className="studio flex h-screen bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
       <StudioSharedSidebar
         activeKey="solution"
-        onGoSolution={() => setLocation("/studio/prod_solution/")}
-        onGoAgent={() => setLocation("/studio/prod_agents")}
-        onGoSkill={() => setLocation("/studio/prod_agents/skills")}
-        onGoDesign={() => setLocation("/studio/prod_agents/design")}
+        onGoSolution={() => guardedSetLocation("/studio/prod_solution/")}
+        onGoAgent={() => guardedSetLocation("/studio/prod_agents")}
+        onGoSkill={() => guardedSetLocation("/studio/prod_agents/skills")}
+        onGoDesign={() => guardedSetLocation("/studio/prod_agents/design")}
       />
 
       <main className="flex-1 overflow-hidden">
@@ -142,14 +161,14 @@ export function ProdSolutionPage() {
             onDelete={(solutionId) => {
               deleteMutation.mutate(solutionId)
               if (currentId === solutionId) {
-                setLocation("/studio/prod_solution/")
+                guardedSetLocation("/studio/prod_solution/")
               }
             }}
-            onSelect={(solutionId) => setLocation(`/studio/prod_solution/${solutionId}`)}
+            onSelect={(solutionId) => guardedSetLocation(`/studio/prod_solution/${solutionId}`)}
           />
           <div className="min-h-0 overflow-hidden border-l border-[hsl(var(--border))] bg-[hsl(var(--card))]">
             {currentSolution ? (
-              <ProdSolutionEditor solution={currentSolution} />
+              <ProdSolutionEditor solution={currentSolution} onUnpublishedChange={setHasUnpublishedChanges} />
             ) : (
               <div className="flex h-full items-center justify-center text-sm text-[hsl(var(--muted-foreground))]">
                 请选择一个方案查看详情
@@ -231,34 +250,41 @@ function SolutionListPanel({
           <div className="space-y-2">
             {solutions.map((solution) => (
               <div
-                className={`relative rounded-lg border p-3 ${
+                className={`group relative rounded-lg border p-3 ${
                   selectedId === solution.id
                     ? "border-[hsl(var(--primary))] bg-[hsl(var(--muted)/0.35)]"
                     : "border-[hsl(var(--border))] bg-[hsl(var(--card))]"
                 }`}
                 key={solution.id}
               >
-                <button
-                  className="absolute right-2 top-2 inline-flex h-6 w-6 items-center justify-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
-                  disabled={deleting}
-                  onClick={() => {
-                    if (!window.confirm(`确认删除方案「${solution.name}」吗？`)) return
-                    onDelete(solution.id)
-                  }}
-                  title="删除方案"
-                  type="button"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
                 <button className="block w-full text-left" onClick={() => onSelect(solution.id)} type="button">
-                  <div className="truncate pr-8 text-sm font-semibold">{solution.name}</div>
+                  <div className="truncate text-sm font-semibold">{solution.name}</div>
                   <div className="mt-1 line-clamp-2 text-xs text-[hsl(var(--muted-foreground))]">
                     {solution.description || "暂无说明"}
                   </div>
-                  <div className="mt-2 text-xs text-[hsl(var(--muted-foreground))]">
-                    最近更新：{formatDateTime(solution.updated_at)}
-                  </div>
                 </button>
+                <div className="mt-2 flex items-center justify-between opacity-0 transition-opacity group-hover:opacity-100">
+                  <button
+                    className="inline-flex h-6 w-6 items-center justify-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
+                    onClick={() => {}}
+                    title="开始"
+                    type="button"
+                  >
+                    <Play className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    className="inline-flex h-6 w-6 items-center justify-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
+                    disabled={deleting}
+                    onClick={() => {
+                      if (!window.confirm(`确认删除方案「${solution.name}」吗？`)) return
+                      onDelete(solution.id)
+                    }}
+                    title="删除方案"
+                    type="button"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
             ))}
           </div>
@@ -365,8 +391,10 @@ function SolutionListPanel({
 
 function ProdSolutionEditor({
   solution,
+  onUnpublishedChange,
 }: {
   solution: ProdSolution
+  onUnpublishedChange: (value: boolean) => void
 }) {
   const [activeTab, setActiveTab] = useState<"flow" | "collab">("flow")
   const [agentQuery, setAgentQuery] = useState("")
@@ -375,11 +403,15 @@ function ProdSolutionEditor({
   const [showHistory, setShowHistory] = useState(false)
   const [selectedVersion, setSelectedVersion] = useState<number | null>(null)
   const [draftDag, setDraftDag] = useState<DagPayload>({ steps: [], viewport: { x: 0, y: 0, zoom: 1 } })
+  const [draftInitialized, setDraftInitialized] = useState(false)
   const [draftText, setDraftText] = useState("")
   const [textError, setTextError] = useState<string | null>(null)
   const [chatCollapsed, setChatCollapsed] = useState(true)
   const [chatPanelMounted, setChatPanelMounted] = useState(false)
   const [chatPanelOpen, setChatPanelOpen] = useState(false)
+  const [showMetaDialog, setShowMetaDialog] = useState(false)
+  const [metaName, setMetaName] = useState(solution.name)
+  const [metaDescription, setMetaDescription] = useState(solution.description ?? "")
   const [chatPanelPosition, setChatPanelPosition] = useState<{ x: number; y: number } | null>(null)
   const chatPanelDragRef = useRef<{
     offsetX: number
@@ -415,7 +447,7 @@ function ProdSolutionEditor({
     window.sessionStorage.setItem(key, "1")
     const parts = [`请为方案「${solution.name}」设计流程。`]
     if (solution.description) parts.push(`描述：${solution.description}`)
-    parts.push("请根据 /tmp/dag-spec.md 中的规范生成 DAG，写入 /workspace/dag.json。")
+    parts.push("请根据 /workspace/dag-spec.md 中的规范生成 DAG，写入 /workspace/dag.json。")
     setChatCollapsed(false)
     getSocket().send(sessionId, parts.join("\n"))
   }, [sessionId, solution, chatMessages])
@@ -492,6 +524,20 @@ function ProdSolutionEditor({
   const flowSyncKey = isPreview
     ? `preview:${selectedVersion ?? "none"}`
     : `draft:${baseDag?.version ?? 0}`
+  const hasDraftDiff = useMemo(() => {
+    if (!draftInitialized) return false
+    if (!baseDag) return false
+    return JSON.stringify(draftDag.steps) !== JSON.stringify(baseDag.steps)
+  }, [baseDag, draftDag.steps, draftInitialized])
+  const hasUnpublished = hasDraftDiff
+  useEffect(() => {
+    onUnpublishedChange(hasUnpublished)
+    return () => onUnpublishedChange(false)
+  }, [hasUnpublished, onUnpublishedChange])
+
+  useEffect(() => {
+    setDraftInitialized(false)
+  }, [solution.id])
 
   useEffect(() => {
     if (!baseDag || selectedVersion !== null) {
@@ -505,6 +551,7 @@ function ProdSolutionEditor({
     setDraftText(prettyJson(nextDag.steps))
     prevDagFileRef.current = JSON.stringify(nextDag.steps)
     setTextError(null)
+    setDraftInitialized(true)
   }, [baseDag, selectedVersion])
 
   const lastUserEditRef = useRef(0)
@@ -605,6 +652,21 @@ function ProdSolutionEditor({
       void queryClient.invalidateQueries({ queryKey: ["prod-solution", solution.id, "agent-binding"] })
     },
   })
+  const updateMetaMutation = useMutation({
+    mutationFn: () =>
+      prodSolutionApi.updateProdSolution(solution.id, {
+        name: metaName.trim(),
+        description: metaDescription.trim() || null,
+      }),
+    onSuccess: () => {
+      setShowMetaDialog(false)
+      void queryClient.invalidateQueries({ queryKey: ["prod-solution", "list"] })
+    },
+  })
+  useEffect(() => {
+    setMetaName(solution.name)
+    setMetaDescription(solution.description ?? "")
+  }, [solution.id, solution.name, solution.description])
   const boundAgentIds = useMemo(
     () => new Set((bindingQuery.data ?? []).map((item) => item.prod_agent_id)),
     [bindingQuery.data],
@@ -671,7 +733,18 @@ function ProdSolutionEditor({
       <header className="border-b border-[hsl(var(--border))] px-4 py-2.5">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="text-base font-semibold">{solution.name}</div>
+            <div className="flex items-center gap-2">
+              <div className="text-base font-semibold">{solution.name}</div>
+              <button
+                type="button"
+                className="inline-flex h-6 w-6 items-center justify-center rounded border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
+                onClick={() => setShowMetaDialog(true)}
+                title="编辑方案信息"
+                aria-label="编辑方案信息"
+              >
+                <Pencil className="h-3.5 w-3.5" />
+              </button>
+            </div>
             <div className="inline-flex items-center rounded border border-[hsl(var(--border))] p-0.5 text-xs">
               <button
                 type="button"
@@ -994,6 +1067,58 @@ function ProdSolutionEditor({
                 </div>
               </div>
             ))}
+          </div>
+        </div>
+      ) : null}
+      {showMetaDialog ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 px-4">
+          <div className="w-full max-w-lg rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5">
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-medium">编辑方案信息</h2>
+              <button
+                type="button"
+                className="rounded-md p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
+                onClick={() => setShowMetaDialog(false)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="mt-4 space-y-3">
+              <div>
+                <span className="mb-1 block text-sm">方案名称</span>
+                <input
+                  className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]"
+                  value={metaName}
+                  onChange={(e) => setMetaName(e.target.value)}
+                />
+              </div>
+              <div>
+                <span className="mb-1 block text-sm">业务描述</span>
+                <textarea
+                  rows={3}
+                  className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]"
+                  value={metaDescription}
+                  onChange={(e) => setMetaDescription(e.target.value)}
+                />
+              </div>
+            </div>
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                className="rounded-md border border-[hsl(var(--border))] px-4 py-2 text-sm"
+                onClick={() => setShowMetaDialog(false)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="rounded-md bg-[hsl(var(--primary))] px-4 py-2 text-sm font-medium text-[hsl(var(--primary-foreground))] disabled:opacity-50"
+                disabled={!metaName.trim() || updateMetaMutation.isPending}
+                onClick={() => updateMetaMutation.mutate()}
+              >
+                {updateMetaMutation.isPending ? "保存中..." : "保存"}
+              </button>
+            </div>
           </div>
         </div>
       ) : null}
