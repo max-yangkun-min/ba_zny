@@ -102,9 +102,22 @@ export interface ProdAgentRecord {
   init_script: string
   layout_type: string
   preview_urls: ProdAgentPreviewUrl[]
-  runtime_id: string
+  runtime_provider: string
   visibility: string
   instructions: string
+  instantiated: boolean
+  instantiated_agent_id?: string | null
+  instantiated_at?: string | null
+  instantiate_error?: string | null
+  instantiated_agent?: Record<string, unknown>
+  create_warning?: string
+  created_at: string
+  updated_at: string
+}
+
+export interface ProdSolutionAgentBinding {
+  solution_id: string
+  prod_agent_id: string
   created_at: string
   updated_at: string
 }
@@ -137,6 +150,41 @@ export async function updateSessionId(solutionId: string, sessionId: string): Pr
     method: "PUT",
     body: JSON.stringify({ session_id: sessionId }),
   })
+}
+
+export async function getProdSolutionAgentBinding(
+  solutionId: string,
+): Promise<ProdSolutionAgentBinding[]> {
+  const payload = await apiFetch<{ items?: ProdSolutionAgentBinding[] }>(
+    `/api/prod_solution/${encodeURIComponent(solutionId)}/agent-binding`,
+  )
+  return Array.isArray(payload.items) ? payload.items : []
+}
+
+export async function setProdSolutionAgentBinding(
+  solutionId: string,
+  prodAgentId: string,
+): Promise<ProdSolutionAgentBinding> {
+  const payload = await apiFetch<{ item: ProdSolutionAgentBinding }>(
+    `/api/prod_solution/${encodeURIComponent(solutionId)}/agent-binding`,
+    {
+      method: "PUT",
+      body: JSON.stringify({ prod_agent_id: prodAgentId }),
+    },
+  )
+  return payload.item
+}
+
+export async function removeProdSolutionAgentBinding(
+  solutionId: string,
+  prodAgentId: string,
+): Promise<{ ok: boolean }> {
+  return apiFetch<{ ok: boolean }>(
+    `/api/prod_solution/${encodeURIComponent(solutionId)}/agent-binding?prod_agent_id=${encodeURIComponent(prodAgentId)}`,
+    {
+    method: "DELETE",
+    },
+  )
 }
 
 export async function getCurrentDag(solutionId: string): Promise<DagVersion> {
@@ -259,12 +307,49 @@ export async function createProdAgent(request: {
   init_script: string
   layout_type: string
   preview_urls: ProdAgentPreviewUrl[]
-  runtime_id: string
+  runtime_provider: string
   visibility: string
   instructions: string
 }): Promise<ProdAgentRecord> {
   return apiFetch<ProdAgentRecord>("/api/prod_agents", {
     method: "POST",
+    body: JSON.stringify(request),
+  })
+}
+
+export async function instantiateProdAgent(recordId: string): Promise<ProdAgentRecord & { ok?: boolean; message?: string }> {
+  return apiFetch<ProdAgentRecord & { ok?: boolean; message?: string }>(
+    `/api/prod_agents/${encodeURIComponent(recordId)}/instantiate`,
+    {
+      method: "POST",
+    },
+  )
+}
+
+export async function deleteProdAgent(recordId: string): Promise<{ ok: boolean }> {
+  return apiFetch<{ ok: boolean }>(`/api/prod_agents/${encodeURIComponent(recordId)}`, {
+    method: "DELETE",
+  })
+}
+
+export async function updateProdAgent(
+  recordId: string,
+  request: {
+    name: string
+    solution_id: string
+    biz_role_id: string
+    agent_template: string
+    initial_mode?: string | null
+    skills: string[]
+    skills_data: Record<string, string>
+    init_script: string
+    layout_type: string
+    preview_urls: ProdAgentPreviewUrl[]
+    runtime_provider: string
+  },
+): Promise<ProdAgentRecord> {
+  return apiFetch<ProdAgentRecord>(`/api/prod_agents/${encodeURIComponent(recordId)}`, {
+    method: "PATCH",
     body: JSON.stringify(request),
   })
 }

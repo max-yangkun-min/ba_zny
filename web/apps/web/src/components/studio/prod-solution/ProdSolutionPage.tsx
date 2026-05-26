@@ -10,8 +10,9 @@ import {
   useSessionStore,
 } from "@blade-hq/agent-kit/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { ArrowLeft, Clock3, GitBranch, MessageSquare, Plus, Trash2, X } from "lucide-react"
+import { CheckCheck, Clock3, GitBranch, MessageSquare, Plus, Rows3, Trash2, Undo2, X } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { toast } from "sonner"
 import { useLocation, useRoute } from "wouter"
 import { CenterPanel } from "../../layout/CenterPanel"
 import { StudioSharedSidebar } from "../StudioSharedSidebar"
@@ -124,11 +125,13 @@ export function ProdSolutionPage() {
       <StudioSharedSidebar
         activeKey="solution"
         onGoSolution={() => setLocation("/studio/prod_solution/")}
-        onGoAgent={() => setLocation("/studio/prod_agents/bladeai")}
+        onGoAgent={() => setLocation("/studio/prod_agents")}
+        onGoSkill={() => setLocation("/studio/prod_agents/skills")}
+        onGoDesign={() => setLocation("/studio/prod_agents/design")}
       />
 
-      <main className="flex-1 overflow-hidden p-5">
-        <div className="h-full grid grid-cols-1 gap-4 lg:grid-cols-[minmax(260px,320px)_minmax(700px,1fr)]">
+      <main className="flex-1 overflow-hidden">
+        <div className="h-full grid grid-cols-1 gap-0 lg:grid-cols-[minmax(220px,260px)_minmax(700px,1fr)]">
           <SolutionListPanel
             creating={createMutation.isPending}
             deleting={deleteMutation.isPending}
@@ -144,12 +147,9 @@ export function ProdSolutionPage() {
             }}
             onSelect={(solutionId) => setLocation(`/studio/prod_solution/${solutionId}`)}
           />
-          <div className="min-h-0 overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
+          <div className="min-h-0 overflow-hidden border-l border-[hsl(var(--border))] bg-[hsl(var(--card))]">
             {currentSolution ? (
-              <ProdSolutionEditor
-                solution={currentSolution}
-                onBackToList={() => setLocation("/studio/prod_solution/")}
-              />
+              <ProdSolutionEditor solution={currentSolution} />
             ) : (
               <div className="flex h-full items-center justify-center text-sm text-[hsl(var(--muted-foreground))]">
                 请选择一个方案查看详情
@@ -204,7 +204,7 @@ function SolutionListPanel({
   }
 
   return (
-    <section className="min-h-0 overflow-y-auto rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4">
+    <section className="min-h-0 overflow-y-auto bg-[hsl(var(--card))] p-4">
       <div>
         <div className="mb-4 flex items-center justify-between">
           <div>
@@ -365,11 +365,11 @@ function SolutionListPanel({
 
 function ProdSolutionEditor({
   solution,
-  onBackToList,
 }: {
   solution: ProdSolution
-  onBackToList: () => void
 }) {
+  const [activeTab, setActiveTab] = useState<"flow" | "collab">("flow")
+  const [agentQuery, setAgentQuery] = useState("")
   const queryClient = useQueryClient()
   const [mode, setMode] = useState<EditorMode>("visual")
   const [showHistory, setShowHistory] = useState(false)
@@ -378,6 +378,15 @@ function ProdSolutionEditor({
   const [draftText, setDraftText] = useState("")
   const [textError, setTextError] = useState<string | null>(null)
   const [chatCollapsed, setChatCollapsed] = useState(true)
+  const [chatPanelMounted, setChatPanelMounted] = useState(false)
+  const [chatPanelOpen, setChatPanelOpen] = useState(false)
+  const [chatPanelPosition, setChatPanelPosition] = useState<{ x: number; y: number } | null>(null)
+  const chatPanelDragRef = useRef<{
+    offsetX: number
+    offsetY: number
+    width: number
+    height: number
+  } | null>(null)
   const sessionId = solution.session_id ?? null
   const setActiveSession = useSessionStore((s) => s.setActiveSession)
 
@@ -410,6 +419,24 @@ function ProdSolutionEditor({
     setChatCollapsed(false)
     getSocket().send(sessionId, parts.join("\n"))
   }, [sessionId, solution, chatMessages])
+
+  useEffect(() => {
+    if (!sessionId) {
+      setChatPanelMounted(false)
+      setChatPanelOpen(false)
+      return
+    }
+    if (chatCollapsed) {
+      setChatPanelOpen(false)
+      const timer = window.setTimeout(() => {
+        setChatPanelMounted(false)
+      }, 220)
+      return () => window.clearTimeout(timer)
+    }
+    setChatPanelMounted(true)
+    const raf = window.requestAnimationFrame(() => setChatPanelOpen(true))
+    return () => window.cancelAnimationFrame(raf)
+  }, [chatCollapsed, sessionId])
 
   // 轮询读取工作区 dag.json → 同步到编辑器（与 factory 的 topics-list.json 同步机制一致）
   const isStreaming = useChatStore((s) => (sessionId ? (s.isStreaming[sessionId] ?? false) : false))
@@ -548,7 +575,50 @@ function ProdSolutionEditor({
 
   const validateMutation = useMutation({
     mutationFn: async () => prodSolutionApi.validateDag(solution.id, draftDag),
+    onSuccess: (result) => {
+      if (result.ok) {
+        toast.success("校验通过")
+      }
+    },
   })
+  const prodAgentListQuery = useQuery({
+    queryKey: ["prod-agents", "list", "solution-collab"],
+    queryFn: () => prodSolutionApi.listProdAgents(),
+    enabled: activeTab === "collab",
+  })
+  const bindingQuery = useQuery({
+    queryKey: ["prod-solution", solution.id, "agent-binding"],
+    queryFn: () => prodSolutionApi.getProdSolutionAgentBinding(solution.id),
+    enabled: activeTab === "collab",
+  })
+  const bindMutation = useMutation({
+    mutationFn: (prodAgentId: string) => prodSolutionApi.setProdSolutionAgentBinding(solution.id, prodAgentId),
+    onSuccess: () => {
+      toast.success("已关联智能体")
+      void queryClient.invalidateQueries({ queryKey: ["prod-solution", solution.id, "agent-binding"] })
+    },
+  })
+  const clearBindingMutation = useMutation({
+    mutationFn: (prodAgentId: string) => prodSolutionApi.removeProdSolutionAgentBinding(solution.id, prodAgentId),
+    onSuccess: () => {
+      toast.success("已取消关联")
+      void queryClient.invalidateQueries({ queryKey: ["prod-solution", solution.id, "agent-binding"] })
+    },
+  })
+  const boundAgentIds = useMemo(
+    () => new Set((bindingQuery.data ?? []).map((item) => item.prod_agent_id)),
+    [bindingQuery.data],
+  )
+  const suggestedAgents = useMemo(() => {
+    const q = agentQuery.trim().toLowerCase()
+    return (prodAgentListQuery.data ?? [])
+      .filter((agent) => !boundAgentIds.has(agent.id))
+      .filter((agent) => {
+        if (!q) return true
+        return agent.name.toLowerCase().includes(q) || agent.id.toLowerCase().includes(q)
+      })
+      .slice(0, 8)
+  }, [agentQuery, prodAgentListQuery.data, boundAgentIds])
 
   const applyTextToDag = () => {
     try {
@@ -561,135 +631,151 @@ function ProdSolutionEditor({
     }
   }
 
+  const startDragChatPanel = (event: React.MouseEvent<HTMLDivElement>) => {
+    event.preventDefault()
+    const panel = event.currentTarget.closest("[data-ai-chat-panel]") as HTMLDivElement | null
+    const rect = panel?.getBoundingClientRect()
+    if (!rect) return
+    chatPanelDragRef.current = {
+      offsetX: event.clientX - rect.left,
+      offsetY: event.clientY - rect.top,
+      width: rect.width,
+      height: rect.height,
+    }
+
+    const onMouseMove = (moveEvent: MouseEvent) => {
+      const drag = chatPanelDragRef.current
+      if (!drag) return
+      const nextX = moveEvent.clientX - drag.offsetX
+      const nextY = moveEvent.clientY - drag.offsetY
+      const maxX = Math.max(0, window.innerWidth - drag.width)
+      const maxY = Math.max(0, window.innerHeight - drag.height)
+      setChatPanelPosition({
+        x: Math.max(0, Math.min(maxX, nextX)),
+        y: Math.max(0, Math.min(maxY, nextY)),
+      })
+    }
+
+    const onMouseUp = () => {
+      chatPanelDragRef.current = null
+      window.removeEventListener("mousemove", onMouseMove)
+      window.removeEventListener("mouseup", onMouseUp)
+    }
+
+    window.addEventListener("mousemove", onMouseMove)
+    window.addEventListener("mouseup", onMouseUp)
+  }
+
   return (
     <div className="relative flex h-full flex-col">
-      <header className="border-b border-[hsl(var(--border))] p-4">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <button
-              className="mb-2 inline-flex items-center gap-1 text-xs text-[hsl(var(--muted-foreground))]"
-              onClick={onBackToList}
-              type="button"
-            >
-              <ArrowLeft className="h-3 w-3" />
-              返回方案列表
-            </button>
-            <div className="text-lg font-semibold">{solution.name}</div>
-            <div className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
-              当前状态：{solution.status} · 当前版本：{solution.current_dag_version}
+      <header className="border-b border-[hsl(var(--border))] px-4 py-2.5">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="text-base font-semibold">{solution.name}</div>
+            <div className="inline-flex items-center rounded border border-[hsl(var(--border))] p-0.5 text-xs">
+              <button
+                type="button"
+                className={`rounded px-2 py-1 ${
+                  activeTab === "flow"
+                    ? "bg-[hsl(var(--muted))] text-[hsl(var(--foreground))]"
+                    : "text-[hsl(var(--muted-foreground))]"
+                }`}
+                onClick={() => setActiveTab("flow")}
+              >
+                流程
+              </button>
+              <button
+                type="button"
+                className={`rounded px-2 py-1 ${
+                  activeTab === "collab"
+                    ? "bg-[hsl(var(--muted))] text-[hsl(var(--foreground))]"
+                    : "text-[hsl(var(--muted-foreground))]"
+                }`}
+                onClick={() => setActiveTab("collab")}
+              >
+                协作
+              </button>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {sessionId ? (
               <button
-                className="inline-flex items-center gap-1 rounded-lg border border-[hsl(var(--border))] px-2 py-1 text-xs text-[hsl(var(--muted-foreground))]"
+                className="inline-flex items-center gap-1 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2 py-1 text-xs"
                 onClick={() => setChatCollapsed(!chatCollapsed)}
                 type="button"
               >
                 <MessageSquare className="h-3 w-3" />
-                {chatCollapsed ? "AI 辅助" : "收起对话"}
+                AI
               </button>
             ) : null}
             <button
-              className="inline-flex items-center gap-1 rounded-lg border border-[hsl(var(--border))] px-2 py-1 text-xs text-[hsl(var(--muted-foreground))]"
+              className="inline-flex items-center gap-1 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2 py-1 text-xs"
+              onClick={() => setMode((current) => (current === "visual" ? "text" : "visual"))}
+              type="button"
+            >
+              <Rows3 className="h-3 w-3" />
+              图形/文本
+            </button>
+            <button
+              className="inline-flex items-center gap-1 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2 py-1 text-xs"
               onClick={() => setShowHistory((current) => !current)}
               type="button"
             >
               <Clock3 className="h-3 w-3" />
-              版本档案
+              历史
+            </button>
+            <button
+              className="inline-flex items-center gap-1 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2 py-1 text-xs"
+              disabled={publishMutation.isPending || isPreview}
+              onClick={() => {
+                publishMutation.reset()
+                publishMutation.mutate()
+              }}
+              type="button"
+            >
+              <GitBranch className="h-3 w-3" />
+              {publishMutation.isPending ? "发布中" : "发布"}
+            </button>
+            <button
+              className="inline-flex items-center gap-1 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2 py-1 text-xs"
+              disabled={validateMutation.isPending || isPreview}
+              onClick={() => validateMutation.mutate()}
+              type="button"
+            >
+              <CheckCheck className="h-3 w-3" />
+              校验
             </button>
           </div>
         </div>
       </header>
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* AI 对话面板 */}
-        {!chatCollapsed && sessionId ? (
-          <section className="flex h-full w-96 shrink-0 flex-col border-r border-[hsl(var(--border))] bg-[hsl(var(--card))]">
-            <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-3 py-2">
-              <span className="text-sm font-medium">AI 辅助</span>
-              <button
-                type="button"
-                className="rounded border px-2 py-1 text-xs hover:bg-[hsl(var(--muted))]"
-                onClick={() => setChatCollapsed(true)}
-              >
-                ×
-              </button>
-            </div>
-            <div className="min-h-0 flex-1 overflow-hidden">
-              <CenterPanel />
-            </div>
-          </section>
-        ) : null}
-
-        {/* 编辑器主区域 */}
-        <div className="min-w-0 flex-1 overflow-hidden p-4">
-        <div className="mb-3 flex flex-wrap items-center gap-2">
-          <button
-            className={`rounded-lg px-3 py-1.5 text-sm ${
-              mode === "visual"
-                ? "bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))]"
-                : "border border-[hsl(var(--border))]"
-            }`}
-            onClick={() => setMode("visual")}
-            type="button"
-          >
-            可视化编辑
-          </button>
-          <button
-            className={`rounded-lg px-3 py-1.5 text-sm ${
-              mode === "text"
-                ? "bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))]"
-                : "border border-[hsl(var(--border))]"
-            }`}
-            onClick={() => setMode("text")}
-            type="button"
-          >
-            文本编辑
-          </button>
-          <button
-            className="rounded-lg border border-[hsl(var(--border))] px-3 py-1.5 text-sm"
-            disabled={publishMutation.isPending || isPreview}
-            onClick={() => {
-              publishMutation.reset()
-              publishMutation.mutate()
-            }}
-            type="button"
-          >
-            {publishMutation.isPending ? "发布中..." : "发布版本"}
-          </button>
-          {publishMutation.isError ? (
-            <span className="text-xs text-red-500">{publishMutation.error.message}</span>
-          ) : null}
-          <button
-            className="rounded-lg border border-[hsl(var(--border))] px-3 py-1.5 text-sm"
-            disabled={validateMutation.isPending || isPreview}
-            onClick={() => validateMutation.mutate()}
-            type="button"
-          >
-            校验流程
-          </button>
-          {isPreview ? (
+        <div className="relative min-w-0 flex flex-1 flex-col overflow-hidden">
+        {activeTab === "flow" ? (
+          <>
+        {isPreview ? (
+          <div className="pointer-events-auto absolute left-3 top-2 z-20 flex items-center gap-2 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2 py-1 text-xs text-[hsl(var(--muted-foreground))]">
+            <span>当前在预览 v{selectedVersion}</span>
             <button
-              className="rounded-lg border border-[hsl(var(--border))] px-3 py-1.5 text-sm"
+              className="inline-flex h-6 w-6 items-center justify-center rounded border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
               onClick={() => setSelectedVersion(null)}
               type="button"
+              aria-label="退出预览"
+              title="退出预览"
             >
-              返回当前版本
+              <Undo2 className="h-3.5 w-3.5" />
             </button>
-          ) : null}
-        </div>
+          </div>
+        ) : null}
 
-        {validateMutation.data ? (
+        {validateMutation.data && !validateMutation.data.ok ? (
           <div className="mb-3 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2 text-xs">
-            {validateMutation.data.ok
-              ? "校验通过"
-              : `校验失败：${validateMutation.data.errors.map((item) => item.message).join("；")}`}
+            {`校验失败：${validateMutation.data.errors.map((item) => item.message).join("；")}`}
           </div>
         ) : null}
 
         {mode === "visual" ? (
-          <div className="h-[calc(100vh-240px)] overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
+          <div className="min-h-0 flex-1 overflow-hidden bg-[hsl(var(--card))]">
             {!effectiveDag ? (
               <div className="flex h-full items-center justify-center text-sm text-[hsl(var(--muted-foreground))]">加载中...</div>
             ) : (
@@ -705,9 +791,9 @@ function ProdSolutionEditor({
             )}
           </div>
         ) : (
-          <div>
+          <div className="min-h-0 flex flex-1 flex-col">
             <textarea
-              className="h-[calc(100vh-290px)] w-full resize-none rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3 font-mono text-xs leading-5"
+              className="min-h-0 flex-1 w-full resize-none bg-[hsl(var(--card))] p-3 font-mono text-xs leading-5"
               onChange={(event) => setDraftText(event.target.value)}
               value={draftText}
             />
@@ -724,9 +810,119 @@ function ProdSolutionEditor({
             </div>
           </div>
         )}
+        {publishMutation.isError ? (
+          <div className="mt-2 text-xs text-red-500">{publishMutation.error.message}</div>
+        ) : null}
+          </>
+        ) : (
+          <div className="min-h-0 flex-1 overflow-hidden">
+            <div className="flex h-full flex-col bg-[hsl(var(--card))] p-4">
+              <div className="text-sm font-medium">智能体关联</div>
+              <div className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
+                选择一个智能体并绑定到当前方案。
+              </div>
+              <div className="mt-4 flex max-w-[560px] items-center gap-2">
+                <input
+                  className="min-w-0 flex-1 rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm"
+                  placeholder="输入智能体名称或ID筛选并添加"
+                  value={agentQuery}
+                  onChange={(event) => setAgentQuery(event.target.value)}
+                  disabled={prodAgentListQuery.isLoading || bindMutation.isPending}
+                />
+              </div>
+              <div className="mt-2 max-w-[560px] rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-2">
+                {suggestedAgents.length > 0 ? (
+                  <div className="flex flex-wrap gap-2">
+                    {suggestedAgents.map((agent) => (
+                      <button
+                        key={agent.id}
+                        type="button"
+                        className="rounded border border-[hsl(var(--border))] px-2 py-1 text-xs hover:bg-[hsl(var(--muted))]"
+                        onClick={() => {
+                          if (!agent.instantiated) {
+                            const go = window.confirm("该智能体尚未实例化，是否继续关联？")
+                            if (!go) return
+                          }
+                          bindMutation.mutate(agent.id)
+                        }}
+                      >
+                        {agent.name}（{agent.id}）
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="text-xs text-[hsl(var(--muted-foreground))]">无可添加智能体</div>
+                )}
+              </div>
+              {prodAgentListQuery.isError ? (
+                <div className="mt-2 text-xs text-red-500">{prodAgentListQuery.error.message}</div>
+              ) : null}
+              {bindingQuery.isError ? (
+                <div className="mt-2 text-xs text-red-500">{bindingQuery.error.message}</div>
+              ) : null}
+              <div className="mt-3 flex max-w-[560px] flex-wrap gap-2">
+                {(bindingQuery.data ?? []).length > 0 ? (
+                  (bindingQuery.data ?? []).map((binding) => {
+                    const agent = (prodAgentListQuery.data ?? []).find((item) => item.id === binding.prod_agent_id)
+                    return (
+                      <div
+                        key={binding.prod_agent_id}
+                        className="inline-flex items-center gap-2 border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-2 py-1 text-xs"
+                      >
+                        <span className="max-w-[220px] truncate">{agent?.name ?? binding.prod_agent_id}</span>
+                        <button
+                          type="button"
+                          className="inline-flex h-4 w-4 items-center justify-center border border-[hsl(var(--border))] text-[10px] hover:bg-[hsl(var(--card))]"
+                          onClick={() => clearBindingMutation.mutate(binding.prod_agent_id)}
+                          aria-label={`移除 ${binding.prod_agent_id}`}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    )
+                  })
+                ) : (
+                  <div className="text-xs text-[hsl(var(--muted-foreground))]">当前未关联智能体</div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       </div>
+      <footer className="border-t border-[hsl(var(--border))] px-4 py-2 text-xs text-[hsl(var(--muted-foreground))]">
+        当前状态：{solution.status} · 当前版本：{solution.current_dag_version}
+      </footer>
+      {chatPanelMounted && sessionId ? (
+        <section
+          data-ai-chat-panel
+          className={`fixed bottom-3 right-3 z-30 flex h-[min(72vh,640px)] w-[420px] max-w-[calc(100vw-24px)] flex-col rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3 shadow-2xl transition-all duration-200 ease-out ${
+            chatPanelOpen
+              ? "translate-y-0 scale-100 opacity-100"
+              : "translate-y-4 scale-95 opacity-0"
+          }`}
+          style={chatPanelPosition ? { left: chatPanelPosition.x, top: chatPanelPosition.y } : undefined}
+        >
+          <div
+            className="flex cursor-move items-center justify-between border-b border-[hsl(var(--border))] pb-2 select-none"
+            onMouseDown={startDragChatPanel}
+            title="按住拖动"
+          >
+            <span className="text-sm font-medium">AI 辅助</span>
+            <button
+              type="button"
+              className="rounded border px-2 py-1 text-xs hover:bg-[hsl(var(--muted))]"
+              onClick={() => setChatCollapsed(true)}
+            >
+              ×
+            </button>
+          </div>
+          <div className="mt-2 min-h-0 flex-1 overflow-hidden">
+            <CenterPanel />
+          </div>
+        </section>
+      ) : null}
       {showHistory ? (
         <div className="absolute right-4 top-20 z-20 h-[calc(100%-6rem)] w-80 overflow-y-auto rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3 shadow-xl">
           <div className="mb-2 flex items-center justify-between">
@@ -759,29 +955,31 @@ function ProdSolutionEditor({
                   <div className="mt-1 text-[11px] text-[hsl(var(--muted-foreground))]">{formatDateTime(item.created_at)}</div>
                 </button>
                 <div className="mt-2 flex gap-2">
-                  <button
-                    className="inline-flex items-center gap-1 rounded border border-[hsl(var(--border))] px-2 py-1 text-[11px]"
-                    onClick={() => {
-                      if (!window.confirm("恢复将覆盖当前未提交的编辑内容，确认恢复？")) return
-                      const preview = queryClient.getQueryData<DagVersion>(
-                        ["prod-solution", "dag", solution.id, "version", item.version],
-                      )
-                      if (preview) {
-                        setDraftDag({ steps: preview.steps, viewport: preview.viewport })
-                        setDraftText(prettyJson(preview.steps))
-                      } else {
-                        prodSolutionApi.getDagVersion(solution.id, item.version).then((v) => {
-                          setDraftDag({ steps: v.steps, viewport: v.viewport })
-                          setDraftText(prettyJson(v.steps))
-                        })
-                      }
-                      setSelectedVersion(null)
-                    }}
-                    type="button"
-                  >
-                    <GitBranch className="h-3 w-3" />
-                    恢复
-                  </button>
+                  {selectedVersion === item.version ? (
+                    <button
+                      className="inline-flex items-center gap-1 rounded border border-[hsl(var(--border))] px-2 py-1 text-[11px]"
+                      onClick={() => {
+                        if (!window.confirm("恢复将覆盖当前未提交的编辑内容，确认恢复？")) return
+                        const preview = queryClient.getQueryData<DagVersion>(
+                          ["prod-solution", "dag", solution.id, "version", item.version],
+                        )
+                        if (preview) {
+                          setDraftDag({ steps: preview.steps, viewport: preview.viewport })
+                          setDraftText(prettyJson(preview.steps))
+                        } else {
+                          prodSolutionApi.getDagVersion(solution.id, item.version).then((v) => {
+                            setDraftDag({ steps: v.steps, viewport: v.viewport })
+                            setDraftText(prettyJson(v.steps))
+                          })
+                        }
+                        setSelectedVersion(null)
+                      }}
+                      type="button"
+                    >
+                      <GitBranch className="h-3 w-3" />
+                      恢复此版本
+                    </button>
+                  ) : null}
                   <button
                     className="inline-flex items-center gap-1 rounded border border-red-200 px-2 py-1 text-[11px] text-red-500 hover:bg-red-50"
                     onClick={() => {

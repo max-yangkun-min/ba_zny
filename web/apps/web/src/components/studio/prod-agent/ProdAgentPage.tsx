@@ -1,15 +1,15 @@
 import {
   type MulticaRuntime,
-  type ProdAgentCatalogSolution,
   type ProdAgentRecord,
   prodSolutionApi,
   skillsApi,
 } from "@blade-hq/agent-kit/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { X } from "lucide-react"
+import { ChevronDown, Trash2, X } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useLocation, useRoute } from "wouter"
 import { StudioSharedSidebar } from "../StudioSharedSidebar"
+import { SkillsPage } from "../skills/SkillsPage"
 
 const DEFAULT_AGENT_TEMPLATE = `你是智能体
 
@@ -56,14 +56,15 @@ function normalizeSkillSearchResults(
 
 export function ProdAgentPage() {
   const [matched, params] = useRoute("/studio/prod_agents/:agentId")
-  const routeAgentId = matched ? params?.agentId ?? "bladeai" : "bladeai"
+  const routeAgentId = matched ? params?.agentId ?? "" : ""
+  const isVirtualPanelRoute = routeAgentId === "skills" || routeAgentId === "design"
   const [, setLocation] = useLocation()
 
   const queryClient = useQueryClient()
-  const [name, setName] = useState("代码审查助手")
+  const [name, setName] = useState("")
   const [runtimeProvider, setRuntimeProvider] = useState("bladeai")
   const [solutionId, setSolutionId] = useState("")
-  const [bizRoleId, setBizRoleId] = useState("")
+  const [bizRoleId, setBizRoleId] = useState("default")
   const [agentTemplate, setAgentTemplate] = useState(DEFAULT_AGENT_TEMPLATE)
   const [initialMode, setInitialMode] = useState("executing")
   const [skillInputMode, setSkillInputMode] = useState<SkillInputMode>("external")
@@ -77,7 +78,10 @@ export function ProdAgentPage() {
   const [layoutType, setLayoutType] = useState("default")
   const [previewRows, setPreviewRows] = useState<Array<{ name: string; url: string }>>([{ name: "", url: "" }])
   const [showCreateDialog, setShowCreateDialog] = useState(false)
-  const [includeArchived, setIncludeArchived] = useState(false)
+  const [editingRecordId, setEditingRecordId] = useState<string | null>(null)
+  const [showInstancePopover, setShowInstancePopover] = useState(false)
+  const [activePanel, setActivePanel] = useState<"agent" | "skill" | "design">("agent")
+  const [showSolutionOptions, setShowSolutionOptions] = useState(false)
   const basicSectionRef = useRef<HTMLDivElement | null>(null)
   const templateSectionRef = useRef<HTMLDivElement | null>(null)
   const initScriptSectionRef = useRef<HTMLDivElement | null>(null)
@@ -93,11 +97,11 @@ export function ProdAgentPage() {
     queryFn: () => prodSolutionApi.listAgentRuntimes(),
   })
   const agentListQuery = useQuery({
-    queryKey: ["prod-agents", "list", includeArchived],
+    queryKey: ["prod-agents", "list"],
     queryFn: () => prodSolutionApi.listProdAgents(),
   })
   const agentDetailQuery = useQuery({
-    enabled: routeAgentId.trim().length > 0,
+    enabled: routeAgentId.trim().length > 0 && !isVirtualPanelRoute,
     queryKey: ["prod-agents", "detail", routeAgentId],
     queryFn: () => prodSolutionApi.getProdAgent(routeAgentId),
   })
@@ -128,46 +132,38 @@ export function ProdAgentPage() {
       }) ?? null
     )
   }, [runtimeQuery.data, runtimeProvider])
-  const bladeaiRuntimeIdSet = useMemo(
-    () => new Set((runtimeQuery.data ?? [])
-      .filter((item) => {
-        const candidates = [item.provider, item.provider_name, item.name]
-        return candidates.some(
-          (val) => typeof val === "string" && val.trim().toLowerCase().includes("bladeai"),
-        )
-      })
-      .map((item) => item.id)),
-    [runtimeQuery.data],
-  )
+  const solutionOptions = useMemo(() => catalogQuery.data ?? [], [catalogQuery.data])
   const bladeaiAgents = useMemo<ProdAgentRecord[]>(() => {
     const all = agentListQuery.data ?? []
-    return all.filter((item) => {
-      const runtime = item.runtime_id ?? ""
-      return bladeaiRuntimeIdSet.has(runtime)
-    })
-  }, [agentListQuery.data, bladeaiRuntimeIdSet])
-
-  const selectedSolution = useMemo<ProdAgentCatalogSolution | null>(() => {
-    const all = catalogQuery.data ?? []
-    return all.find((item) => item.id === solutionId) ?? null
-  }, [catalogQuery.data, solutionId])
-
+    return all.filter((item) => (item.runtime_provider ?? "").toLowerCase().includes("bladeai"))
+  }, [agentListQuery.data])
+  const selectedAgent = useMemo(
+    () => bladeaiAgents.find((item) => item.id === routeAgentId) ?? null,
+    [bladeaiAgents, routeAgentId],
+  )
   useEffect(() => {
-    if (!solutionId && catalogQuery.data && catalogQuery.data.length > 0) {
-      const first = catalogQuery.data[0]
-      setSolutionId(first.id)
+    if (routeAgentId === "skills") {
+      setActivePanel("skill")
+      return
+    }
+    if (routeAgentId === "design") {
+      setActivePanel("design")
+      return
+    }
+    setActivePanel("agent")
+  }, [routeAgentId])
+
+  const isEditMode = editingRecordId !== null
+
+  function handleSolutionChange(next: string) {
+    setSolutionId(next)
+    const found = (catalogQuery.data ?? []).find((item) => item.id === next)
+    if (found) {
       setLayoutType("default")
-      setInitialMode(first.initial_mode || "executing")
-      setBizRoleId(first.roles[0]?.id ?? "default")
+      setInitialMode(found.initial_mode || "executing")
+      return
     }
-  }, [solutionId, catalogQuery.data])
-
-  useEffect(() => {
-    if (!selectedSolution) return
-    if (!selectedSolution.roles.some((role) => role.id === bizRoleId)) {
-      setBizRoleId(selectedSolution.roles[0]?.id ?? "default")
-    }
-  }, [selectedSolution, bizRoleId])
+  }
 
   useEffect(() => {
     const query = skillQuery.trim()
@@ -249,9 +245,6 @@ export function ProdAgentPage() {
 
   const createMutation = useMutation({
     mutationFn: () => {
-      if (!selectedRuntime?.id) {
-        throw new Error(`未找到 runtime_provider=${runtimeProvider} 对应的 runtime_id`)
-      }
       const normalizedRawRows = rawSkillRows
         .map((row) => ({ name: row.name.trim(), content: row.content }))
         .filter((row) => row.name)
@@ -276,15 +269,65 @@ export function ProdAgentPage() {
         init_script: initScript,
         layout_type: layoutType || "default",
         preview_urls: previewUrls,
-        runtime_id: selectedRuntime.id,
-        visibility: "workspace",
+        runtime_provider: runtimeProvider.trim().toLowerCase(),
+        visibility: "public",
         instructions: "",
       })
     },
     onSuccess: (created) => {
       void queryClient.invalidateQueries({ queryKey: ["prod-agents", "list"] })
+      if (created.create_warning) {
+        window.alert(created.create_warning)
+      }
       setShowCreateDialog(false)
-      setLocation("/studio/prod_agents/bladeai")
+      setLocation("/studio/prod_agents")
+    },
+  })
+  const instantiateMutation = useMutation({
+    mutationFn: (recordId: string) => prodSolutionApi.instantiateProdAgent(recordId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["prod-agents", "list"] })
+    },
+  })
+  const deleteMutation = useMutation({
+    mutationFn: (recordId: string) => prodSolutionApi.deleteProdAgent(recordId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["prod-agents", "list"] })
+      if (routeAgentId) {
+        setLocation("/studio/prod_agents")
+      }
+    },
+  })
+  const updateMutation = useMutation({
+    mutationFn: (recordId: string) => {
+      const normalizedRawRows = rawSkillRows
+        .map((row) => ({ name: row.name.trim(), content: row.content }))
+        .filter((row) => row.name)
+      const skills = skillInputMode === "external" ? selectedSkills : normalizedRawRows.map((row) => row.name)
+      const skillsDataRaw: Record<string, string> = skillInputMode === "external"
+        ? {}
+        : Object.fromEntries(normalizedRawRows.map((row) => [row.name, row.content]))
+      const previewUrls = previewRows
+        .map((row) => ({ name: row.name.trim(), url: row.url.trim() }))
+        .filter((row) => row.name && row.url)
+      return prodSolutionApi.updateProdAgent(recordId, {
+        name: name.trim(),
+        solution_id: solutionId.trim(),
+        biz_role_id: bizRoleId.trim() || "default",
+        agent_template: agentTemplate,
+        initial_mode: initialMode || null,
+        skills,
+        skills_data: skillsDataRaw,
+        init_script: initScript,
+        layout_type: layoutType || "default",
+        preview_urls: previewUrls,
+        runtime_provider: runtimeProvider.trim().toLowerCase(),
+      })
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["prod-agents", "list"] })
+      setShowCreateDialog(false)
+      setEditingRecordId(null)
     },
   })
 
@@ -302,74 +345,290 @@ export function ProdAgentPage() {
   return (
     <div className="studio flex h-screen bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
       <StudioSharedSidebar
-        activeKey="agent"
+        activeKey={activePanel}
         onGoSolution={() => setLocation("/studio/prod_solution/")}
-        onGoAgent={() => setLocation("/studio/prod_agents/bladeai")}
+        onGoAgent={() => {
+          setActivePanel("agent")
+          setLocation("/studio/prod_agents")
+        }}
+        onGoSkill={() => {
+          setActivePanel("skill")
+          setLocation("/studio/prod_agents/skills")
+        }}
+        onGoDesign={() => {
+          setActivePanel("design")
+          setLocation("/studio/prod_agents/design")
+        }}
       />
-      <section className="flex-1 overflow-hidden p-5 shadow-xl">
-        <div className="h-full grid grid-cols-1 gap-4 lg:grid-cols-[minmax(220px,280px)_minmax(600px,1fr)]">
-          <div className="min-h-0 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4">
-            <div className="mb-3 flex items-center justify-between">
-              <div className="text-sm font-medium">智能体列表</div>
-              <button
-                type="button"
-                className="rounded bg-[hsl(var(--primary))] px-3 py-1.5 text-xs text-[hsl(var(--primary-foreground))]"
-                onClick={() => setShowCreateDialog(true)}
-              >
-                创建智能体
-              </button>
+      <section className="flex-1 overflow-hidden shadow-xl">
+        {activePanel === "skill" ? (
+          <div className="h-full">
+            <div className="min-h-0 overflow-auto border-l border-[hsl(var(--border))] bg-[hsl(var(--card))]">
+              <SkillsPage />
             </div>
-            <label className="mb-2 flex items-center gap-2 text-xs text-[hsl(var(--muted-foreground))]">
-              <input type="checkbox" checked={includeArchived} onChange={(e) => setIncludeArchived(e.target.checked)} />
-              包含归档
-            </label>
-            {agentListQuery.isLoading ? (
-              <div className="text-xs text-[hsl(var(--muted-foreground))]">加载中...</div>
-            ) : agentListQuery.isError ? (
-              <div className="text-xs text-red-500">{agentListQuery.error.message}</div>
-            ) : bladeaiAgents.length === 0 ? (
-              <div className="text-xs text-[hsl(var(--muted-foreground))]">暂无 bladeai 运行时智能体</div>
-            ) : (
-              <div className="max-h-full overflow-y-auto space-y-2 pr-1">
-                {bladeaiAgents.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={`w-full rounded border px-2 py-2 text-left text-xs hover:bg-[hsl(var(--muted)/0.4)] ${
-                      routeAgentId === "bladeai" ? "border-[hsl(var(--primary))]" : ""
-                    }`}
-                    onClick={() => setLocation("/studio/prod_agents/bladeai")}
-                  >
-                    <div className="font-medium">{item.name}</div>
-                    <div className="truncate text-[hsl(var(--muted-foreground))]">{item.id}</div>
-                  </button>
-                ))}
+          </div>
+        ) : activePanel === "design" ? (
+          <div className="h-full">
+            <div className="flex min-h-0 items-center justify-center border-l border-dashed border-[hsl(var(--border))] bg-[hsl(var(--card))] p-6 text-sm text-[hsl(var(--muted-foreground))]">
+              设计页签暂未开放
+            </div>
+          </div>
+        ) : (
+          <div className="h-full grid grid-cols-1 gap-0 lg:grid-cols-[minmax(200px,240px)_minmax(600px,1fr)]">
+            <div className="min-h-0 bg-[hsl(var(--card))] p-4">
+              <div className="mb-3 flex items-center justify-between">
+                <div className="text-sm font-medium">智能体列表</div>
+                <button
+                  type="button"
+                  className="rounded bg-[hsl(var(--primary))] px-3 py-1.5 text-xs text-[hsl(var(--primary-foreground))]"
+                  onClick={() => {
+                    setEditingRecordId(null)
+                    setShowCreateDialog(true)
+                  }}
+                >
+                  创建智能体
+                </button>
               </div>
-            )}
-          </div>
-
-          <div className="min-h-0 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4">
-            <div className="mb-2 text-sm font-medium">智能体详情</div>
-            {agentDetailQuery.isLoading ? (
-              <div className="text-xs text-[hsl(var(--muted-foreground))]">加载中...</div>
-            ) : agentDetailQuery.isError ? (
-              <div className="text-xs text-red-500">{agentDetailQuery.error.message}</div>
-            ) : agentDetailQuery.data ? (
-              <pre className="max-h-full overflow-auto rounded bg-[hsl(var(--muted)/0.35)] p-3 text-xs">
-                {prettyJson(agentDetailQuery.data)}
-              </pre>
+              {agentListQuery.isLoading ? (
+                <div className="text-xs text-[hsl(var(--muted-foreground))]">加载中...</div>
+              ) : agentListQuery.isError ? (
+                <div className="text-xs text-red-500">{agentListQuery.error.message}</div>
+              ) : bladeaiAgents.length === 0 ? (
+                <div className="text-xs text-[hsl(var(--muted-foreground))]">暂无 bladeai 运行时智能体</div>
+              ) : (
+                <div className="max-h-full overflow-y-auto space-y-2 pr-1">
+                  {bladeaiAgents.map((item) => (
+                    <div
+                      key={item.id}
+                      className={`w-full rounded border px-2 py-2 text-xs ${
+                        routeAgentId === item.id ? "border-[hsl(var(--primary))]" : ""
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        className="w-full text-left hover:bg-[hsl(var(--muted)/0.2)]"
+                        onClick={() => {
+                          setLocation(`/studio/prod_agents/${item.id}`)
+                        }}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="font-medium">{item.name}</div>
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] ${
+                              item.instantiated
+                                ? "bg-emerald-100 text-emerald-700"
+                                : "bg-amber-100 text-amber-700"
+                            }`}
+                          >
+                            {item.instantiated ? "已实例化" : "未实例化"}
+                          </span>
+                        </div>
+                        <div className="truncate text-[hsl(var(--muted-foreground))]">{item.id}</div>
+                      </button>
+                      {!item.instantiated ? (
+                        <div className="mt-2 flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            className="rounded border border-[hsl(var(--border))] px-2 py-1 text-[11px]"
+                            disabled={instantiateMutation.isPending}
+                            onClick={() => instantiateMutation.mutate(item.id)}
+                          >
+                            {instantiateMutation.isPending ? "实例化中..." : "实例化"}
+                          </button>
+                          <button
+                            type="button"
+                            className="inline-flex h-6 w-6 items-center justify-center rounded border border-[hsl(var(--border))]"
+                            disabled={deleteMutation.isPending}
+                            onClick={() => {
+                              if (!window.confirm(`确认删除智能体“${item.name}”？将同时归档实例。`)) return
+                              deleteMutation.mutate(item.id)
+                            }}
+                            aria-label="删除"
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="mt-2 flex items-center justify-end">
+                          <button
+                            type="button"
+                            className="inline-flex h-6 w-6 items-center justify-center rounded border border-[hsl(var(--border))]"
+                            disabled={deleteMutation.isPending}
+                            onClick={() => {
+                              if (!window.confirm(`确认删除智能体“${item.name}”？将同时归档实例。`)) return
+                              deleteMutation.mutate(item.id)
+                            }}
+                            aria-label="删除"
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      )}
+                      {!item.instantiated && item.instantiate_error ? (
+                        <div className="mt-1 text-[10px] text-amber-700">{item.instantiate_error}</div>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+            {selectedAgent ? (
+            <div className="min-h-0 border-l border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4">
+              <div className="mb-2 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <div className="text-sm font-medium">智能体详情</div>
+                  <div className="relative">
+                    <button
+                      type="button"
+                      className={`rounded px-1.5 py-0.5 text-[10px] ${
+                        selectedAgent.instantiated
+                          ? "bg-emerald-100 text-emerald-700"
+                          : "bg-amber-100 text-amber-700"
+                      }`}
+                      onClick={() => setShowInstancePopover((prev) => !prev)}
+                    >
+                      {selectedAgent.instantiated ? "已实例化" : "未实例化"}
+                    </button>
+                    {showInstancePopover ? (
+                      <div className="absolute left-0 top-6 z-20 w-[360px] rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-2 text-xs shadow-lg">
+                        <pre className="max-h-56 overflow-auto whitespace-pre-wrap">
+                          {prettyJson({
+                            instantiated: selectedAgent.instantiated,
+                            instantiated_agent_id: selectedAgent.instantiated_agent_id,
+                            instantiated_at: selectedAgent.instantiated_at,
+                            instantiate_error: selectedAgent.instantiate_error,
+                            instance: selectedAgent.instantiated_agent ?? null,
+                          })}
+                        </pre>
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      className="rounded-md border border-[hsl(var(--border))] px-2 py-1 text-xs"
+                      onClick={() => {
+                        if (!selectedAgent) return
+                        setName(selectedAgent.name)
+                        setSolutionId(selectedAgent.solution_id)
+                        setBizRoleId(selectedAgent.biz_role_id)
+                        setRuntimeProvider(selectedAgent.runtime_provider || "bladeai")
+                        setInitialMode(selectedAgent.initial_mode || "executing")
+                        setLayoutType(selectedAgent.layout_type || "default")
+                        setAgentTemplate(selectedAgent.agent_template || DEFAULT_AGENT_TEMPLATE)
+                        setInitScript(selectedAgent.init_script || "")
+                        setPreviewRows(
+                          selectedAgent.preview_urls.length > 0
+                            ? selectedAgent.preview_urls.map((item) => ({ name: item.name, url: item.url }))
+                            : [{ name: "", url: "" }],
+                        )
+                        if (selectedAgent.skills_data_raw && Object.keys(selectedAgent.skills_data_raw).length > 0) {
+                          setSkillInputMode("raw")
+                          setRawSkillRows(
+                            Object.entries(selectedAgent.skills_data_raw).map(([k, v]) => ({ name: k, content: v })),
+                          )
+                          setEditingRawSkillIndex(null)
+                        } else {
+                          setSkillInputMode("external")
+                          setSelectedSkills(selectedAgent.skills ?? [])
+                          setRawSkillRows([{ name: "", content: "" }])
+                          setEditingRawSkillIndex(null)
+                        }
+                        setEditingRecordId(selectedAgent.id)
+                        setShowCreateDialog(true)
+                      }}
+                  >
+                    编辑
+                  </button>
+                </div>
+              </div>
+              <div className="max-h-full space-y-3 overflow-auto rounded bg-[hsl(var(--muted)/0.2)] p-3">
+                  <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+                    <div>
+                      <div className="mb-1 text-xs text-[hsl(var(--muted-foreground))]">名称</div>
+                      <div className="rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm">{selectedAgent.name}</div>
+                    </div>
+                    <div>
+                      <div className="mb-1 text-xs text-[hsl(var(--muted-foreground))]">Solution</div>
+                      <div className="rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm break-all">{selectedAgent.solution_id}</div>
+                    </div>
+                    <div>
+                      <div className="mb-1 text-xs text-[hsl(var(--muted-foreground))]">BizRole</div>
+                      <div className="rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm break-all">{selectedAgent.biz_role_id}</div>
+                    </div>
+                    <div>
+                      <div className="mb-1 text-xs text-[hsl(var(--muted-foreground))]">运行时提供方（provider）</div>
+                      <div className="rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm">{selectedAgent.runtime_provider}</div>
+                    </div>
+                    <div>
+                      <div className="mb-1 text-xs text-[hsl(var(--muted-foreground))]">初始模式（initial_mode）</div>
+                      <div className="rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm">{selectedAgent.initial_mode ?? ""}</div>
+                    </div>
+                    <div>
+                      <div className="mb-1 text-xs text-[hsl(var(--muted-foreground))]">布局类型（layout_type）</div>
+                      <div className="rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm">{selectedAgent.layout_type}</div>
+                    </div>
+                  </div>
+                  <div>
+                    <div className="mb-1 text-sm font-medium">智能体模板</div>
+                    <textarea className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm font-mono" rows={6} value={selectedAgent.agent_template} readOnly />
+                  </div>
+                  <div>
+                    <div className="mb-2 flex items-center justify-between">
+                      <div className="text-sm font-medium">技能</div>
+                      <div className="text-xs text-[hsl(var(--muted-foreground))]">
+                        {selectedAgent.skills_data_raw && Object.keys(selectedAgent.skills_data_raw).length > 0 ? "内嵌" : "外部引用"}
+                      </div>
+                    </div>
+                    {selectedAgent.skills_data_raw && Object.keys(selectedAgent.skills_data_raw).length > 0 ? (
+                      <div className="space-y-2">
+                        {Object.entries(selectedAgent.skills_data_raw).map(([key, value]) => (
+                          <div key={key} className="rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-2">
+                            <div className="text-xs font-medium">{key}</div>
+                            <div className="mt-1 whitespace-pre-wrap text-xs text-[hsl(var(--muted-foreground))]">{value}</div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="flex min-h-10 flex-wrap gap-2 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-2">
+                        {selectedAgent.skills.length > 0 ? selectedAgent.skills.map((skillId) => (
+                          <span key={skillId} className="inline-flex items-center rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--accent))] px-2 py-1 text-xs">
+                            {skillId}
+                          </span>
+                        )) : <span className="text-xs text-[hsl(var(--muted-foreground))]">暂无技能</span>}
+                      </div>
+                    )}
+                  </div>
+                  <div>
+                    <div className="mb-1 text-sm font-medium">初始化脚本</div>
+                    <textarea className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm font-mono" rows={4} value={selectedAgent.init_script} readOnly />
+                  </div>
+                  <div>
+                    <div className="mb-1 text-sm font-medium">预览地址</div>
+                    <div className="space-y-2">
+                      {selectedAgent.preview_urls.length > 0 ? selectedAgent.preview_urls.map((item) => (
+                        <div key={`${item.name}__${item.url}`} className="rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-2 text-xs">
+                          <div className="font-medium">{item.name}</div>
+                          <div className="mt-1 truncate text-[hsl(var(--muted-foreground))]">{item.url}</div>
+                        </div>
+                      )) : <div className="text-xs text-[hsl(var(--muted-foreground))]">暂无预览地址</div>}
+                    </div>
+                  </div>
+                </div>
+            </div>
             ) : (
-              <div className="text-xs text-[hsl(var(--muted-foreground))]">请选择一个智能体查看详情。</div>
+              <div className="min-h-0 border-l border-[hsl(var(--border))] bg-[hsl(var(--card))]" />
             )}
           </div>
-        </div>
+        )}
       </section>
 
       {showCreateDialog ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 px-4">
           <div className="w-full max-w-6xl rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 shadow-xl">
             <div className="flex items-center justify-between">
-              <h2 className="text-lg font-medium">创建智能体（初版）</h2>
+              <h2 className="text-lg font-medium">{isEditMode ? "编辑智能体" : "创建智能体（初版）"}</h2>
               <button
                 type="button"
                 className="rounded-md p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
@@ -383,23 +642,36 @@ export function ProdAgentPage() {
                 <div className="space-y-0 text-sm">
                   <button type="button" className="block w-full py-2 text-left hover:text-[hsl(var(--primary))]" onClick={() => scrollToSection("basic")}>基本</button>
                   <div className="border-t border-[hsl(var(--border))]" />
-                  <button type="button" className="block w-full py-2 text-left hover:text-[hsl(var(--primary))]" onClick={() => scrollToSection("template")}>agent_template</button>
+                  <button type="button" className="block w-full py-2 text-left hover:text-[hsl(var(--primary))]" onClick={() => scrollToSection("template")}>智能体模板</button>
                   <div className="border-t border-[hsl(var(--border))]" />
-                  <button type="button" className="block w-full py-2 text-left hover:text-[hsl(var(--primary))]" onClick={() => scrollToSection("skills")}>skills</button>
+                  <button type="button" className="block w-full py-2 text-left hover:text-[hsl(var(--primary))]" onClick={() => scrollToSection("skills")}>技能</button>
                   <div className="border-t border-[hsl(var(--border))]" />
-                  <button type="button" className="block w-full py-2 text-left hover:text-[hsl(var(--primary))]" onClick={() => scrollToSection("init_script")}>init_script</button>
+                  <button type="button" className="block w-full py-2 text-left hover:text-[hsl(var(--primary))]" onClick={() => scrollToSection("init_script")}>初始化脚本</button>
                   <div className="border-t border-[hsl(var(--border))]" />
-                  <button type="button" className="block w-full py-2 text-left hover:text-[hsl(var(--primary))]" onClick={() => scrollToSection("preview")}>额外预览地址</button>
+                  <button type="button" className="block w-full py-2 text-left hover:text-[hsl(var(--primary))]" onClick={() => scrollToSection("preview")}>预览地址</button>
                 </div>
                 <div className="mt-6 space-y-2">
                   <button type="button" className="w-full rounded-md border border-[hsl(var(--border))] px-3 py-2 text-sm" onClick={() => setShowCreateDialog(false)}>取消</button>
                   <button
                     type="button"
                     className="w-full rounded-md bg-[hsl(var(--primary))] px-3 py-2 text-sm text-[hsl(var(--primary-foreground))] disabled:opacity-50"
-                    disabled={createMutation.isPending || !name.trim() || !solutionId.trim() || !selectedRuntime?.id}
-                    onClick={() => createMutation.mutate()}
+                    disabled={
+                      (isEditMode ? updateMutation.isPending : createMutation.isPending)
+                      || !name.trim()
+                      || !solutionId.trim()
+                      || !runtimeProvider.trim()
+                    }
+                    onClick={() => {
+                      if (isEditMode && editingRecordId) {
+                        updateMutation.mutate(editingRecordId)
+                        return
+                      }
+                      createMutation.mutate()
+                    }}
                   >
-                    {createMutation.isPending ? "创建中..." : "确认创建"}
+                    {isEditMode
+                      ? (updateMutation.isPending ? "保存中..." : "保存修改")
+                      : (createMutation.isPending ? "创建中..." : "确认创建")}
                   </button>
                 </div>
               </aside>
@@ -409,35 +681,59 @@ export function ProdAgentPage() {
                   <div className="lg:col-span-3 text-sm font-medium">基本</div>
                   <div>
                     <span className="mb-1 block text-xs text-[hsl(var(--muted-foreground))]">名称</span>
-                    <input className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]" value={name} onChange={(e) => setName(e.target.value)} />
+                    <input className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]" value={name} onChange={(e) => setName(e.target.value)} placeholder="智能体名称" required />
                   </div>
                   <div>
                     <span className="mb-1 block text-xs text-[hsl(var(--muted-foreground))]">Solution</span>
-                    <select className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]" value={solutionId} onChange={(e) => {
-                      const next = e.target.value
-                      setSolutionId(next)
-                      const found = (catalogQuery.data ?? []).find((item) => item.id === next)
-                      if (found) {
-                        setLayoutType("default")
-                        setInitialMode(found.initial_mode || "executing")
-                        setBizRoleId(found.roles[0]?.id ?? "default")
-                      }
-                    }}>
-                      {(catalogQuery.data ?? []).map((item) => (
-                        <option key={item.id} value={item.id}>{item.name} ({item.id})</option>
-                      ))}
-                    </select>
+                    <div className="relative">
+                      <input
+                        className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 pr-9 text-sm outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]"
+                        value={solutionId}
+                        onChange={(e) => handleSolutionChange(e.target.value.trim())}
+                        placeholder="请输入 solution_id"
+                        onFocus={() => setShowSolutionOptions(false)}
+                      />
+                      <button
+                        type="button"
+                        className="absolute right-1 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
+                        onClick={() => setShowSolutionOptions((prev) => !prev)}
+                        aria-label="选择已有方案"
+                      >
+                        <ChevronDown size={14} />
+                      </button>
+                      {showSolutionOptions ? (
+                        <div className="absolute left-0 right-0 top-10 z-20 max-h-44 overflow-auto rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-lg">
+                          {solutionOptions.map((item) => (
+                            <button
+                              key={item.id}
+                              type="button"
+                              className="flex w-full items-center justify-between px-3 py-2 text-left text-sm hover:bg-[hsl(var(--accent))]"
+                              onClick={() => {
+                                handleSolutionChange(item.id)
+                                setShowSolutionOptions(false)
+                              }}
+                            >
+                              <span className="truncate">{item.name}</span>
+                              <span className="ml-2 truncate text-xs text-[hsl(var(--muted-foreground))]">
+                                {item.id}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
                   </div>
                   <div>
                     <span className="mb-1 block text-xs text-[hsl(var(--muted-foreground))]">BizRole</span>
-                    <select className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]" value={bizRoleId} onChange={(e) => setBizRoleId(e.target.value)}>
-                      {(selectedSolution?.roles ?? []).map((role) => (
-                        <option key={role.id} value={role.id}>{role.name} ({role.id})</option>
-                      ))}
-                    </select>
+                    <input
+                      className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]"
+                      value={bizRoleId}
+                      onChange={(e) => setBizRoleId(e.target.value)}
+                      placeholder="default"
+                    />
                   </div>
                   <div>
-                    <span className="mb-1 block text-xs text-[hsl(var(--muted-foreground))]">runtime_provider</span>
+                    <span className="mb-1 block text-xs text-[hsl(var(--muted-foreground))]">运行时提供方（runtime_provider）</span>
                     <select className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]" value={runtimeProvider} onChange={(e) => setRuntimeProvider(e.target.value)}>
                       {runtimeProviderOptions.length > 0 ? (
                         runtimeProviderOptions.map((provider) => (
@@ -452,7 +748,7 @@ export function ProdAgentPage() {
                     </div>
                   </div>
                   <div>
-                    <span className="mb-1 block text-xs text-[hsl(var(--muted-foreground))]">initial_mode</span>
+                    <span className="mb-1 block text-xs text-[hsl(var(--muted-foreground))]">初始模式（initial_mode）</span>
                     <select
                       className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]"
                       value={initialMode}
@@ -462,7 +758,7 @@ export function ProdAgentPage() {
                     </select>
                   </div>
                   <div>
-                    <span className="mb-1 block text-xs text-[hsl(var(--muted-foreground))]">layout_type</span>
+                    <span className="mb-1 block text-xs text-[hsl(var(--muted-foreground))]">布局类型（layout_type）</span>
                     <select
                       className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]"
                       value={layoutType}
@@ -474,56 +770,78 @@ export function ProdAgentPage() {
                 </div>
 
                 <div ref={templateSectionRef} className="mt-4 scroll-mt-2 space-y-2">
-                  <div className="text-sm font-medium">agent_template</div>
+                  <div className="text-sm font-medium">智能体模板</div>
                   <div>
-                    <span className="mb-1 block text-xs text-[hsl(var(--muted-foreground))]">agent_template (agent.md.j2)</span>
                     <textarea className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm font-mono outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]" rows={6} value={agentTemplate} onChange={(e) => setAgentTemplate(e.target.value)} />
                   </div>
                 </div>
 
                 <div ref={skillsSectionRef} className="mt-4 scroll-mt-2">
-                  <div className="mb-2 text-sm font-medium">skills</div>
-                  <div className="mb-2 flex gap-2">
-                    <button
-                      type="button"
-                      className={`rounded-md px-2.5 py-1 text-xs ${
-                        skillInputMode === "external"
-                          ? "bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))]"
-                          : "border border-[hsl(var(--border))]"
-                      }`}
-                      onClick={() => setSkillInputMode("external")}
-                    >
-                      外部引用
-                    </button>
-                    <button
-                      type="button"
-                      className={`rounded-md px-2.5 py-1 text-xs ${
-                        skillInputMode === "raw"
-                          ? "bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))]"
-                          : "border border-[hsl(var(--border))]"
-                      }`}
-                      onClick={() => setSkillInputMode("raw")}
-                    >
-                      原文
-                    </button>
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <div className="text-sm font-medium">技能</div>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        className={`rounded-md px-2.5 py-1 text-xs ${
+                          skillInputMode === "external"
+                            ? "bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))]"
+                            : "border border-[hsl(var(--border))]"
+                        }`}
+                        onClick={() => setSkillInputMode("external")}
+                      >
+                        外部引用
+                      </button>
+                      <button
+                        type="button"
+                        className={`rounded-md px-2.5 py-1 text-xs ${
+                          skillInputMode === "raw"
+                            ? "bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))]"
+                            : "border border-[hsl(var(--border))]"
+                        }`}
+                        onClick={() => setSkillInputMode("raw")}
+                      >
+                        内嵌
+                      </button>
+                    </div>
                   </div>
                   {skillInputMode === "external" ? (
-                    <>
-                      <input
-                        className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]"
-                        placeholder="搜索 skill（例如 sf_module）"
-                        value={skillQuery}
-                        onChange={(e) => setSkillQuery(e.target.value)}
-                        onKeyDown={(event) => {
-                          if (event.key !== "Enter") return
-                          event.preventDefault()
-                          if (skillOptions.length > 0) {
-                            addSkill(skillOptions[0]?.skillId ?? "")
-                            return
-                          }
-                          addSkill(skillQuery)
-                        }}
-                      />
+                    <div className="relative">
+                      <div className="flex min-h-10 flex-wrap items-center gap-2 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-2">
+                        {selectedSkills.map((skillId) => (
+                          <span
+                            key={skillId}
+                            className="inline-flex items-center gap-1 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--accent))] px-2 py-1 text-xs text-[hsl(var(--foreground))]"
+                          >
+                            <span>{skillId}</span>
+                            <button
+                              type="button"
+                              className="rounded-full p-0.5 hover:bg-[hsl(var(--background))]"
+                              onClick={() => removeSkill(skillId)}
+                              aria-label={`移除 ${skillId}`}
+                            >
+                              <X size={12} aria-hidden="true" />
+                            </button>
+                          </span>
+                        ))}
+                        <input
+                          className="h-8 min-w-[220px] flex-1 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2.5 text-sm outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]"
+                          placeholder={selectedSkills.length === 0 ? "搜索 skill（例如 sf_module）" : "继续输入搜索并添加"}
+                          value={skillQuery}
+                          onChange={(e) => setSkillQuery(e.target.value)}
+                          onKeyDown={(event) => {
+                            if (event.key !== "Enter") return
+                            event.preventDefault()
+                            if (skillOptions.length > 0) {
+                              addSkill(skillOptions[0]?.skillId ?? "")
+                              return
+                            }
+                            addSkill(skillQuery)
+                          }}
+                        />
+                      </div>
+                      {selectedSkills.length === 0 ? (
+                        <div className="mt-2 text-xs text-[hsl(var(--muted-foreground))]">暂无已选技能</div>
+                      ) : null}
                       <div className="relative">
                         {(skillSearchLoading || skillOptions.length > 0) && (
                           <div className="absolute left-0 right-0 top-1 z-20 max-h-40 overflow-auto rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-lg">
@@ -549,105 +867,63 @@ export function ProdAgentPage() {
                           </div>
                         )}
                       </div>
-                      <div className="mt-2 flex min-h-10 flex-wrap gap-2 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-2">
-                        {selectedSkills.length === 0 ? (
-                          <span className="text-xs text-[hsl(var(--muted-foreground))]">暂无已选技能</span>
-                        ) : (
-                          selectedSkills.map((skillId) => (
-                            <span
-                              key={skillId}
-                              className="inline-flex items-center gap-1 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--accent))] px-2 py-1 text-xs text-[hsl(var(--foreground))]"
-                            >
-                              <span>{skillId}</span>
-                              <button
-                                type="button"
-                                className="rounded-full p-0.5 hover:bg-[hsl(var(--background))]"
-                                onClick={() => removeSkill(skillId)}
-                                aria-label={`移除 ${skillId}`}
-                              >
-                                <X size={12} aria-hidden="true" />
-                              </button>
-                            </span>
-                          ))
-                        )}
-                        </div>
-                    </>
+                    </div>
                   ) : (
                     <div className="rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-2 space-y-2">
-                      <div className="flex justify-end">
+                      <div className="flex min-h-10 flex-wrap items-center gap-2">
+                        {rawSkillRows
+                          .map((row, index) => ({ row, index }))
+                          .filter(({ row }) => row.name.trim() || row.content.trim())
+                          .map(({ row, index }) => (
+                            <button
+                              key={`${index}-raw-skill-chip`}
+                              type="button"
+                              className={`inline-flex items-center gap-1 rounded-full border px-2 py-1 text-xs ${
+                                editingRawSkillIndex === index
+                                  ? "border-[hsl(var(--primary))] bg-[hsl(var(--accent))] text-[hsl(var(--foreground))]"
+                                  : "border-[hsl(var(--border))] bg-[hsl(var(--accent))] text-[hsl(var(--foreground))]"
+                              }`}
+                              onClick={() => setEditingRawSkillIndex(index)}
+                            >
+                              <span>{row.name.trim() || `skill-${index + 1}`}</span>
+                            </button>
+                          ))}
+                        {rawSkillRows.every((row) => !row.name.trim() && !row.content.trim()) ? (
+                          <span className="text-xs text-[hsl(var(--muted-foreground))]">暂无原文技能</span>
+                        ) : null}
                         <button
                           type="button"
-                          className="rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1 text-xs"
-                          onClick={addRawSkillRow}
+                          className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] text-sm"
+                          onClick={() => {
+                            addRawSkillRow()
+                            setEditingRawSkillIndex(rawSkillRows.length)
+                          }}
+                          aria-label="添加 Skill"
                         >
-                          添加 Skill
+                          +
                         </button>
                       </div>
-                      {rawSkillRows.map((row, index) => {
-                        const expanded = editingRawSkillIndex === index
-                        return (
-                          <div key={`${index}-raw-skill`} className="rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-2">
-                            <button
-                              type="button"
-                              className="w-full text-left"
-                              onClick={() => setEditingRawSkillIndex(expanded ? null : index)}
-                            >
-                              <div className="text-sm font-medium">{row.name.trim() || `skill-${index + 1}`}</div>
-                              <div className="mt-1 truncate text-xs text-[hsl(var(--muted-foreground))]">
-                                {row.content.trim() || "（空内容）"}
-                              </div>
-                            </button>
-                            {expanded ? (
-                              <div className="mt-2 space-y-2">
-                                <input
-                                  className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]"
-                                  placeholder="skill name"
-                                  value={row.name}
-                                  onChange={(e) => setRawSkillField(index, "name", e.target.value)}
-                                />
-                                <textarea
-                                  className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm font-mono outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]"
-                                  rows={4}
-                                  placeholder="skill content"
-                                  value={row.content}
-                                  onChange={(e) => setRawSkillField(index, "content", e.target.value)}
-                                />
-                                <div className="flex justify-end">
-                                  <button
-                                    type="button"
-                                    className="rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1 text-xs"
-                                    onClick={() => removeRawSkillRow(index)}
-                                  >
-                                    删除
-                                  </button>
-                                </div>
-                              </div>
-                            ) : null}
-                          </div>
-                        )
-                      })}
                     </div>
                   )}
                 </div>
 
                 <div ref={initScriptSectionRef} className="mt-4 scroll-mt-2 space-y-2">
-                  <div className="text-sm font-medium">init_script</div>
+                  <div className="text-sm font-medium">初始化脚本</div>
                   <div>
-                    <span className="mb-1 block text-xs text-[hsl(var(--muted-foreground))]">init_script</span>
                     <textarea className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm font-mono outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]" rows={4} value={initScript} onChange={(e) => setInitScript(e.target.value)} />
                   </div>
                 </div>
 
                 <div ref={previewSectionRef} className="mt-4 scroll-mt-2">
-                  <div className="mb-2 text-sm font-medium">额外预览地址</div>
-                  <div className="mb-1 flex items-center justify-between">
-                    <span className="text-xs text-[hsl(var(--muted-foreground))]">预览地址</span>
+                  <div className="mb-2 flex items-center justify-between">
+                    <div className="text-sm font-medium">预览地址</div>
                     <button
                       type="button"
-                      className="rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2.5 py-1.5 text-xs"
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] text-sm"
                       onClick={addPreviewRow}
+                      aria-label="新增地址"
                     >
-                      新增地址
+                      +
                     </button>
                   </div>
                   <div className="rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-2 space-y-2">
@@ -682,6 +958,53 @@ export function ProdAgentPage() {
                 {createMutation.isError ? (
                   <div className="mt-3 text-xs text-red-500">{createMutation.error.message}</div>
                 ) : null}
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+      {showCreateDialog && editingRawSkillIndex !== null && rawSkillRows[editingRawSkillIndex] ? (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/45 px-4">
+          <div className="w-full max-w-2xl rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 shadow-xl">
+            <div className="mb-3 flex items-center justify-between">
+              <div className="text-sm font-medium">编辑原文技能</div>
+              <button
+                type="button"
+                className="rounded-md p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
+                onClick={() => setEditingRawSkillIndex(null)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="space-y-2">
+              <input
+                className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]"
+                placeholder="skill name"
+                value={rawSkillRows[editingRawSkillIndex]?.name ?? ""}
+                onChange={(e) => setRawSkillField(editingRawSkillIndex, "name", e.target.value)}
+              />
+              <textarea
+                className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm font-mono outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]"
+                rows={10}
+                placeholder="skill content"
+                value={rawSkillRows[editingRawSkillIndex]?.content ?? ""}
+                onChange={(e) => setRawSkillField(editingRawSkillIndex, "content", e.target.value)}
+              />
+              <div className="flex justify-between">
+                <button
+                  type="button"
+                  className="rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-1.5 text-xs"
+                  onClick={() => removeRawSkillRow(editingRawSkillIndex)}
+                >
+                  删除
+                </button>
+                <button
+                  type="button"
+                  className="rounded-md bg-[hsl(var(--primary))] px-3 py-1.5 text-xs text-[hsl(var(--primary-foreground))]"
+                  onClick={() => setEditingRawSkillIndex(null)}
+                >
+                  完成
+                </button>
               </div>
             </div>
           </div>

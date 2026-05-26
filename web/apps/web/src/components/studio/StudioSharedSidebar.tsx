@@ -2,17 +2,21 @@ export function StudioSharedSidebar({
   activeKey,
   onGoSolution,
   onGoAgent,
+  onGoSkill,
+  onGoDesign,
 }: {
-  activeKey: "solution" | "agent"
+  activeKey: "solution" | "agent" | "skill" | "design"
   onGoSolution: () => void
   onGoAgent: () => void
+  onGoSkill?: () => void
+  onGoDesign?: () => void
 }) {
   return (
-    <aside className="w-72 border-r border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.35)] p-4">
-      <div className="mb-5 text-xl font-semibold">方案工作区</div>
+    <aside className="w-56 border-r border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.35)]">
+      <div className="mb-5 pl-4 pt-5 text-xl font-semibold">方案工作区</div>
       <div className="space-y-2">
         <button
-          className={`w-full rounded-lg px-3 py-2 text-left text-sm font-medium transition ${
+          className={`w-full px-3 py-2 text-left text-sm font-medium transition ${
             activeKey === "solution"
               ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-sm"
               : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--card)/0.4)]"
@@ -23,7 +27,7 @@ export function StudioSharedSidebar({
           方案
         </button>
         <button
-          className={`w-full rounded-lg px-3 py-2 text-left text-sm font-medium transition ${
+          className={`w-full px-3 py-2 text-left text-sm font-medium transition ${
             activeKey === "agent"
               ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-sm"
               : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--card)/0.4)]"
@@ -33,8 +37,33 @@ export function StudioSharedSidebar({
         >
           智能体
         </button>
+        {onGoSkill ? (
+          <button
+            className={`w-full px-3 py-2 text-left text-sm font-medium transition ${
+              activeKey === "skill"
+                ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-sm"
+                : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--card)/0.4)]"
+            }`}
+            onClick={onGoSkill}
+            type="button"
+          >
+            技能
+          </button>
+        ) : null}
+        {onGoDesign ? (
+          <button
+            className={`w-full px-3 py-2 text-left text-sm font-medium transition ${
+              activeKey === "design"
+                ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-sm"
+                : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--card)/0.4)]"
+            }`}
+            onClick={onGoDesign}
+            type="button"
+          >
+            设计
+          </button>
+        ) : null}
       </div>
     </aside>
   )
 }
-

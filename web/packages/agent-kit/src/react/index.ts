@@ -47,6 +47,7 @@ export type {
   ProdAgentCatalogSolution,
   ProdAgentRecord,
   ProdAgentPreviewUrl,
+  ProdSolutionAgentBinding,
   ProdSolution,
 } from "./api/prod-solution"
 export * as sessionsApi from "./api/sessions"

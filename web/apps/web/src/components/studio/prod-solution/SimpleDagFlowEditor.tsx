@@ -330,18 +330,6 @@ function SimpleDagFlowEditorInner({ dag, editable, onChange }: SimpleDagFlowEdit
     <div className="flex h-full w-full">
       <NodeToolbar editable={editable} />
       <div className="relative flex-1">
-        {editable && (
-          <div className="absolute right-3 top-3 z-10 flex gap-2">
-            <button
-              className="rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2 py-1 text-xs hover:bg-[hsl(var(--muted))]"
-              disabled={!editable}
-              onClick={removeSelectedAction}
-              type="button"
-            >
-              删除选中
-            </button>
-          </div>
-        )}
         <ReactFlow
           nodes={nodes}
           edges={edges}
@@ -366,7 +354,9 @@ function SimpleDagFlowEditorInner({ dag, editable, onChange }: SimpleDagFlowEdit
       {selectedNode && (
         <NodePropertyPanel
           node={selectedNode}
+          editable={editable}
           onUpdate={handleNodeUpdate}
+          onDelete={() => removeSelectedAction()}
           onClose={() => setSelectedNodeId(null)}
         />
       )}

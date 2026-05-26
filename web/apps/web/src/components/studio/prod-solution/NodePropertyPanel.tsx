@@ -4,11 +4,19 @@ import { NODE_TYPE_LABELS } from "./nodes"
 
 interface NodePropertyPanelProps {
   node: Node | null
+  editable?: boolean
   onUpdate: (id: string, data: Record<string, unknown>) => void
+  onDelete?: (id: string) => void
   onClose: () => void
 }
 
-export function NodePropertyPanel({ node, onUpdate, onClose }: NodePropertyPanelProps) {
+export function NodePropertyPanel({
+  node,
+  editable = false,
+  onUpdate,
+  onDelete,
+  onClose,
+}: NodePropertyPanelProps) {
   if (!node) return null
 
   const nodeType = node.type ?? "task"
@@ -59,6 +67,15 @@ export function NodePropertyPanel({ node, onUpdate, onClose }: NodePropertyPanel
             />
           </FieldGroup>
         )}
+        {editable && onDelete ? (
+          <button
+            type="button"
+            onClick={() => onDelete(node.id)}
+            className="mt-2 rounded-md border border-red-200 bg-red-50 px-2 py-1.5 text-xs text-red-600 hover:bg-red-100"
+          >
+            删除当前节点
+          </button>
+        ) : null}
       </div>
     </div>
   )
