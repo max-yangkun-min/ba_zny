@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import Any
 
-import socketio
+import socketio  # type: ignore[import-untyped]
 
 from .errors import BladeChatError
 from .events import ChatEnd, Event, SystemError, TurnEnd, TurnPatch, TurnStart
@@ -168,6 +168,7 @@ class EventSubscription:
         self._closed = False
         self._started = False
         self._finished = False
+        self._iterator: AsyncIterator[Event] | None = None
         # 仅当我们被 server 明确拒绝（收到 system:error）时为 True。close 时
         # 用它判断是否需要发 chat:stop：未被拒绝 = server 可能已起后台任务
         # （含 chat:send 已被接受但 turn:start 还没回的竞态窗口），需要 stop；
@@ -183,8 +184,13 @@ class EventSubscription:
     async def __aexit__(self, *exc: object) -> None:
         await self.close(send_stop=False)
 
-    def __aiter__(self) -> AsyncIterator[Event]:
-        return self._iterate()
+    def __aiter__(self) -> EventSubscription:
+        return self
+
+    async def __anext__(self) -> Event:
+        if self._iterator is None:
+            self._iterator = self._iterate()
+        return await self._iterator.__anext__()
 
     async def close(self, *, send_stop: bool = True) -> None:
         if self._closed:

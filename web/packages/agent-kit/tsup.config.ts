@@ -17,7 +17,7 @@ export default defineConfig({
   dts: true,
   format: ["esm"],
   sourcemap: true,
-  splitting: false,
+  splitting: true,
   target: "es2022",
   external: ["react", "react-dom", "@tanstack/react-query"],
 })

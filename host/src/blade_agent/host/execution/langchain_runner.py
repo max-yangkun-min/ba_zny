@@ -43,9 +43,9 @@ def _clear_common_modules() -> None:
         del sys.modules[module_name]
 
 
-def _skill_import_dirs(pkg_dir: Path) -> list[Path]:
-    dirs = [pkg_dir.parent, pkg_dir]
-    scripts_dir = pkg_dir / "scripts"
+def _skill_import_dirs(skill_dir: Path) -> list[Path]:
+    dirs = [skill_dir.parent, skill_dir]
+    scripts_dir = skill_dir / "scripts"
     if scripts_dir.exists() and scripts_dir.is_dir():
         dirs.append(scripts_dir)
     return dirs
@@ -68,33 +68,42 @@ def _module_slug(value: str) -> str:
     return slug or "skill"
 
 
+def _skill_dir_from_tools_entry(tools_entry: Path) -> Path:
+    if tools_entry.name == "__init__.py" and tools_entry.parent.name == "tools":
+        return tools_entry.parent.parent
+    return tools_entry.parent
+
+
 def _load_langchain_tools(
     tools_py: Path,
     skill_dir_name: str,
     pkg_prefix: str = "_skill_pkg_",
 ) -> list[Any]:
-    """Import tools.py and return LangChain tool objects."""
-    pkg_dir = tools_py.parent
-    pkg_hash = hashlib.sha1(str(pkg_dir.resolve()).encode("utf-8")).hexdigest()[:12]
+    """Import a skill tool entry and return LangChain tool objects."""
+    skill_dir = _skill_dir_from_tools_entry(tools_py)
+    pkg_hash = hashlib.sha1(str(skill_dir.resolve()).encode("utf-8")).hexdigest()[:12]
     pkg_name = f"{pkg_prefix}{_module_slug(skill_dir_name)}_{pkg_hash}"
 
-    _clear_conflicting_modules(pkg_dir)
+    _clear_conflicting_modules(skill_dir)
 
     if pkg_name not in sys.modules:
         pkg_mod = types.ModuleType(pkg_name)
-        pkg_mod.__path__ = [str(pkg_dir)]
+        pkg_mod.__path__ = [str(skill_dir)]
         pkg_mod.__package__ = pkg_name
         sys.modules[pkg_name] = pkg_mod
 
-    _ensure_dirs_on_path(_skill_import_dirs(pkg_dir))
+    _ensure_dirs_on_path(_skill_import_dirs(skill_dir))
 
     module_name = f"{pkg_name}.tools"
-    spec = importlib.util.spec_from_file_location(module_name, tools_py)
+    spec_kwargs: dict[str, Any] = {}
+    if tools_py.name == "__init__.py":
+        spec_kwargs["submodule_search_locations"] = [str(tools_py.parent)]
+    spec = importlib.util.spec_from_file_location(module_name, tools_py, **spec_kwargs)
     if spec is None or spec.loader is None:
         raise ImportError(f"Failed to create import spec for {tools_py}")
 
     mod = importlib.util.module_from_spec(spec)
-    mod.__package__ = pkg_name
+    mod.__package__ = module_name if tools_py.name == "__init__.py" else pkg_name
     sys.modules[module_name] = mod
 
     try:
@@ -226,11 +235,14 @@ async def _run(request: dict[str, Any]) -> dict[str, Any]:
     tool_path = Path(tool_path_raw).resolve()
     if not tool_path.exists():
         raise FileNotFoundError(f"Tool file not found: {tool_path}")
-    if tool_path.name != "tools.py":
-        raise ValueError(f"Tool path must point to tools.py: {tool_path}")
+    if tool_path.name != "tools.py" and not (
+        tool_path.name == "__init__.py" and tool_path.parent.name == "tools"
+    ):
+        raise ValueError(f"Tool path must point to tools.py or tools/__init__.py: {tool_path}")
 
-    skill_dir_name = tool_path.parent.name
-    with _skill_import_scope(tool_path.parent):
+    skill_dir = _skill_dir_from_tools_entry(tool_path)
+    skill_dir_name = skill_dir.name
+    with _skill_import_scope(skill_dir):
         tools = _load_langchain_tools(tool_path, skill_dir_name)
         if action == "describe":
             tool_defs: list[dict[str, Any]] = []

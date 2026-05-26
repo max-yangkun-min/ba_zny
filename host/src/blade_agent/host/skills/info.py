@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 import yaml
 
-from .loader import langchain_tool_parameters_schema, load_langchain_tools
+from .loader import find_tools_py, langchain_tool_parameters_schema, load_langchain_tools
 from .registry_url import normalized_registry_url, registry_enabled
 
 if TYPE_CHECKING:
@@ -223,8 +223,8 @@ def get_skill_info(skill_path: str | Path) -> dict[str, Any]:
 
 
 def _load_tools_by_skill(skill_data_path: Path) -> list[dict[str, Any]]:
-    tools_py = skill_data_path / "tools.py"
-    if not tools_py.exists():
+    tools_py = find_tools_py([skill_data_path.parent], skill_data_path.name)
+    if tools_py is None:
         return []
 
     skill_dir_name = (

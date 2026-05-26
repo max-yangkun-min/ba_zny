@@ -283,6 +283,20 @@ def test_blade_cli_env_backfills_v2_pat_for_hash_only_legacy_key(tmp_path: Path)
     assert store.get_by_id("legacy-hash-only").revoked_at is not None  # type: ignore[union-attr]
 
 
+def test_blade_cli_env_bypasses_proxy_for_host_docker_internal(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    _make_client(tmp_path)
+    monkeypatch.setenv("BLADE_PUBLIC_API_URL", "http://host.docker.internal:8020")
+    monkeypatch.setenv("NO_PROXY", "localhost,127.0.0.1")
+
+    env = deps.compose_blade_cli_env("u1")
+
+    assert env["NO_PROXY"] == "localhost,127.0.0.1,host.docker.internal"
+    assert env["no_proxy"] == env["NO_PROXY"]
+
+
 def test_auto_registry_pat_uses_bound_casdoor_subject(tmp_path: Path) -> None:
     _make_client(tmp_path)
     user_db = deps.get_user_db()

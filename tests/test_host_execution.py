@@ -55,6 +55,32 @@ def add(a: int, b: int) -> int:
 
 
 @pytest.mark.asyncio
+async def test_local_execution_runtime_runs_package_style_skill_tool(tmp_path: Path) -> None:
+    runtime = LocalExecutionRuntime(tmp_path)
+    skill_dir = tmp_path / make_skill_disk_path("demo", "skill")
+    tools_dir = skill_dir / "tools"
+    tools_dir.mkdir(parents=True)
+    (tools_dir / "__init__.py").write_text(
+        """
+from langchain_core.tools import tool
+
+
+@tool
+def add(a: int, b: int) -> int:
+    \"\"\"Add two integers.\"\"\"
+    return a + b
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+
+    result = await runtime.run_skill_tool(skill_dir, "add", {"a": 7, "b": 8})
+
+    assert result.is_error is False
+    assert result.output == "15"
+
+
+@pytest.mark.asyncio
 async def test_local_execution_runtime_rejects_background_cwd_outside_workspace(
     tmp_path: Path,
 ) -> None:
@@ -359,6 +385,19 @@ async def test_run_skill_tool_docker_container_tool_path_builtin(tmp_path: Path)
 
     container_path = runtime._container_tool_path(skill_dir)
     assert container_path == "/opt/blade/skills/my/skill/tools.py"
+
+
+@pytest.mark.asyncio
+async def test_run_skill_tool_docker_container_tool_path_package_entry(tmp_path: Path) -> None:
+    provider = FakeDockerProvider(tmp_path)
+    runtime = LocalExecutionRuntime(tmp_path, provider=provider)
+    skill_dir = tmp_path / make_skill_disk_path("my", "skill")
+    (skill_dir / "tools").mkdir(parents=True)
+    (skill_dir / "tools" / "__init__.py").write_text("__all__ = []\n", encoding="utf-8")
+
+    container_path = runtime._container_tool_path(skill_dir)
+
+    assert container_path == "/opt/blade/skills/my/skill/tools/__init__.py"
 
 
 @pytest.mark.asyncio

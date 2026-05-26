@@ -63,7 +63,16 @@ def find_tools_py(search_dirs: list[Path], skill_dir_name: str) -> Path | None:
         candidate = base / skill_dir_name / "tools.py"
         if candidate.exists():
             return candidate
+        package_candidate = base / skill_dir_name / "tools" / "__init__.py"
+        if package_candidate.exists():
+            return package_candidate
     return None
+
+
+def _skill_dir_from_tools_entry(tools_entry: Path) -> Path:
+    if tools_entry.name == "__init__.py" and tools_entry.parent.name == "tools":
+        return tools_entry.parent.parent
+    return tools_entry.parent
 
 
 def _clear_conflicting_modules(pkg_dir: Path) -> None:
@@ -87,26 +96,29 @@ def load_langchain_tools(
     skill_dir_name: str,
     pkg_prefix: str = "_skill_pkg_",
 ) -> list[Any]:
-    pkg_dir = tools_py.parent
-    pkg_hash = hashlib.sha1(str(pkg_dir.resolve()).encode("utf-8")).hexdigest()[:12]
+    skill_dir = _skill_dir_from_tools_entry(tools_py)
+    pkg_hash = hashlib.sha1(str(skill_dir.resolve()).encode("utf-8")).hexdigest()[:12]
     pkg_name = f"{pkg_prefix}{_module_slug(skill_dir_name)}_{pkg_hash}"
 
-    with skill_import_scope(pkg_dir):
-        _clear_conflicting_modules(pkg_dir)
+    with skill_import_scope(skill_dir):
+        _clear_conflicting_modules(skill_dir)
 
         if pkg_name not in sys.modules:
             pkg_mod = types.ModuleType(pkg_name)
-            pkg_mod.__path__ = [str(pkg_dir)]
+            pkg_mod.__path__ = [str(skill_dir)]
             pkg_mod.__package__ = pkg_name
             sys.modules[pkg_name] = pkg_mod
 
         module_name = f"{pkg_name}.tools"
-        spec = importlib.util.spec_from_file_location(module_name, tools_py)
+        spec_kwargs: dict[str, Any] = {}
+        if tools_py.name == "__init__.py":
+            spec_kwargs["submodule_search_locations"] = [str(tools_py.parent)]
+        spec = importlib.util.spec_from_file_location(module_name, tools_py, **spec_kwargs)
         if spec is None or spec.loader is None:
             raise ImportError(f"Failed to create import spec for {tools_py}")
 
         mod = importlib.util.module_from_spec(spec)
-        mod.__package__ = pkg_name
+        mod.__package__ = module_name if tools_py.name == "__init__.py" else pkg_name
         sys.modules[module_name] = mod
         try:
             spec.loader.exec_module(mod)
@@ -215,7 +227,7 @@ class ToolLoader:
         defs: list[ToolDef] = []
         for lc_tool in load_langchain_tools(tools_py, skill_dir_name):
             self._lc_registry[lc_tool.name] = lc_tool
-            self._tool_skill_dirs[lc_tool.name] = tools_py.parent
+            self._tool_skill_dirs[lc_tool.name] = _skill_dir_from_tools_entry(tools_py)
             metadata = getattr(lc_tool, "metadata", None) or {}
             defs.append(
                 ToolDef(

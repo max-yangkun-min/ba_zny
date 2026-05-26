@@ -16,6 +16,7 @@ from blade_agent.core.runtime.types import (ToolCallContext, ToolResult,
 
 from ..memory import MemoryInjectionCoordinator, MemoryStore
 from ..skills import SkillMeta, SkillRegistry, canonical_to_disk
+from ..skills.loader import find_tools_py
 from ._dynamic_skill_tool import (
     _LoadedSkillToolProvider,
     _augment_parameters_with_display_name,
@@ -259,7 +260,7 @@ class SkillToolProvider:
                 "content": content,
             }
             skill_dir = Path(meta.md_path).parent
-            if (skill_dir / "tools.py").exists():
+            if find_tools_py([skill_dir.parent], skill_dir.name) is not None:
                 payload["has_tools"] = True
                 payload["tools_hint"] = (
                     f"本技能包含工具，推荐先调用 "

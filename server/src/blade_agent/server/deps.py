@@ -236,7 +236,19 @@ def compose_blade_cli_env(user_id: str) -> dict[str, str]:
             env["BLADE_API_TOKEN"] = token
         else:
             logger.warning("blade cli env: no active v2 token for user %s", user_id)
+    if "host.docker.internal" in env.get("BLADE_API_URL", ""):
+        no_proxy = _append_no_proxy(os.environ.get("NO_PROXY") or os.environ.get("no_proxy"))
+        env["NO_PROXY"] = no_proxy
+        env["no_proxy"] = no_proxy
     return env
+
+
+def _append_no_proxy(current: str | None) -> str:
+    entries = [item.strip() for item in (current or "").split(",") if item.strip()]
+    for item in ("host.docker.internal", "localhost", "127.0.0.1"):
+        if item not in entries:
+            entries.append(item)
+    return ",".join(entries)
 
 
 def get_registry_pat_for_user(user_id: str) -> str | None:

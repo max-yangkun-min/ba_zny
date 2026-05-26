@@ -225,7 +225,7 @@ class LocalExecutionRuntime(ExecutionRuntime):
         injections: dict[str, Any] | None = None,
         env: Mapping[str, str] | None = None,
     ) -> ToolResult:
-        tool_path = skill_dir / "tools.py"
+        tool_path = self._host_tool_path(skill_dir)
         if not tool_path.exists():
             display_tool_path = str(tool_path)
             if self._is_docker_mode:
@@ -290,7 +290,7 @@ class LocalExecutionRuntime(ExecutionRuntime):
         request_path, result_path = self._write_request(
             session_dir=session_dir,
             skill_dir=skill_dir,
-            tool_path=str(skill_dir / "tools.py"),
+            tool_path=str(self._host_tool_path(skill_dir)),
             tool_name=tool_name,
             arguments=arguments,
             injections=injections,
@@ -422,13 +422,24 @@ class LocalExecutionRuntime(ExecutionRuntime):
         return "builtin", f"{SKILLS_MOUNT_PATH}/{skill_dir.parent.name}/{skill_dir.name}"
 
     def container_tool_path(self, skill_dir: Path) -> str:
-        """根据 skill 来源返回容器可见的 tools.py 路径。"""
+        """根据 skill 来源返回容器可见的工具入口路径。"""
         _, container_skill_dir = self.container_skill_location(skill_dir)
+        if (skill_dir / "tools.py").exists():
+            return f"{container_skill_dir}/tools.py"
+        if (skill_dir / "tools" / "__init__.py").exists():
+            return f"{container_skill_dir}/tools/__init__.py"
         return f"{container_skill_dir}/tools.py"
 
     def _container_tool_path(self, skill_dir: Path) -> str:
         """兼容旧调用点，转发到公开 helper。"""
         return self.container_tool_path(skill_dir)
+
+    def _host_tool_path(self, skill_dir: Path) -> Path:
+        if (skill_dir / "tools.py").exists():
+            return skill_dir / "tools.py"
+        if (skill_dir / "tools" / "__init__.py").exists():
+            return skill_dir / "tools" / "__init__.py"
+        return skill_dir / "tools.py"
 
     def _write_request(
         self,

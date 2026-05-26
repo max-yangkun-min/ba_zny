@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import Any, cast
 from urllib.parse import quote
 
 from ._rest import RestClient
@@ -43,7 +43,10 @@ class BladeAgentClient:
         await self._rest.close()
 
     async def health(self) -> dict[str, Any]:
-        return await self._rest.get_json("/api/health")
+        payload = await self._rest.get_json("/api/health")
+        if not isinstance(payload, dict):
+            raise TypeError(f"unexpected health response: {type(payload).__name__}")
+        return payload
 
     async def list_sessions(
         self,
@@ -140,9 +143,9 @@ class BladeAgentClient:
         message: str | list[dict[str, Any]],
         **opts: Any,
     ) -> AsyncIterator[Event]:
-        payload: ChatSendPayload = {"session_id": session_id, "message": message}
+        payload: dict[str, Any] = {"session_id": session_id, "message": message}
         payload.update(opts)
-        return self._socket.chat(session_id, payload)
+        return self._socket.chat(session_id, cast(ChatSendPayload, payload))
 
     def subscribe(self, session_id: str) -> EventSubscription:
         return self._socket.subscribe(session_id)

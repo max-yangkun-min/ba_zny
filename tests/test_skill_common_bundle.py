@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from blade_agent.host.skills import SkillRegistry
-from blade_agent.host.skills.loader import load_langchain_tools
+from blade_agent.host.skills.loader import find_tools_py, load_langchain_tools
 from tests._helpers import make_skill_disk_path
 
 
@@ -164,3 +164,31 @@ def test_common_python_imports_are_isolated_between_orgs(tmp_path: Path) -> None
         assert "_common.marker" not in sys.modules
     finally:
         _clear_common_modules()
+
+
+def test_package_style_tools_entry_is_supported(tmp_path: Path) -> None:
+    skill_root = tmp_path / "skills"
+    skill = _write_skill(skill_root, "orgA", "package_tool_skill")
+    tools_pkg = skill / "tools"
+    tools_pkg.mkdir()
+    (tools_pkg / "__init__.py").write_text(
+        "from .basic import package_echo\n",
+        encoding="utf-8",
+    )
+    (tools_pkg / "basic.py").write_text(
+        "from langchain_core.tools import tool\n\n"
+        '@tool("package_echo")\n'
+        "def package_echo() -> str:\n"
+        '    """Return a value from a package-style tool module."""\n'
+        '    return "ok"\n',
+        encoding="utf-8",
+    )
+
+    tools_entry = find_tools_py([skill_root / "orgA"], "package_tool_skill")
+
+    assert tools_entry == tools_pkg / "__init__.py"
+    tool = next(
+        item for item in load_langchain_tools(tools_entry, skill.name)
+        if item.name == "package_echo"
+    )
+    assert tool.invoke({}) == "ok"

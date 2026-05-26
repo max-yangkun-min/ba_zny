@@ -17,7 +17,11 @@ SDK 通过两个子包暴露能力：
 pnpm install
 ```
 
-第三方项目未来发布后可安装同一个包，并按需要选择子包入口：
+第三方项目可安装发布包，并按需要选择子包入口：
+
+```bash
+npm install @blade-hq/agent-kit @tanstack/react-query react react-dom sonner
+```
 
 ```ts
 import { BladeClient } from "@blade-hq/agent-kit/client"
