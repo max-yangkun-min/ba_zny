@@ -1,7 +1,7 @@
 ARG PYTHON_IMAGE=python:3.12-slim
 ARG DOCKER_CLI_IMAGE=docker:27-cli
 
-FROM ${PYTHON_IMAGE} AS python-build
+FROM ${PYTHON_IMAGE} AS python-base
 
 # 多架构构建时 amd64/arm64 并行执行，缓存挂载 id 按架构区分，避免抢同一把锁
 ARG TARGETARCH
@@ -45,19 +45,17 @@ COPY tui/pyproject.toml tui/pyproject.toml
 RUN --mount=type=cache,id=blade-agent-uv-cache-${TARGETARCH},target=/root/.cache/uv,sharing=locked \
     uv sync --frozen --no-dev --no-install-workspace
 
-COPY coding_templates ./coding_templates
-COPY core ./core
-COPY host ./host
-COPY server ./server
-COPY tui ./tui
 
-RUN --mount=type=cache,id=blade-agent-uv-cache-${TARGETARCH},target=/root/.cache/uv,sharing=locked \
-    uv sync --frozen --no-dev
+FROM python-base AS tokenizer-data
+
+ARG TARGETARCH
+
+COPY host/src/blade_agent/host/tokenize host/src/blade_agent/host/tokenize
 
 # 预热 tokenizer 资源：构建期下载并固化到镜像，避免运行时首次请求再联网下载。
-# 当前固定覆盖 4 个模型目录：qwen3.5 / glm4.5 / glm5 / minimax-m2
+# 该 stage 只依赖 tokenizer 代码/模板；普通业务代码变动不会打掉下载缓存。
 RUN --mount=type=cache,id=blade-agent-uv-cache-${TARGETARCH},target=/root/.cache/uv,sharing=locked \
-    .venv/bin/python - <<'PY'
+    PYTHONPATH=/app/host/src .venv/bin/python - <<'PY'
 from blade_agent.host.tokenize.client import TokenizerClient, TokenizerClientConfig
 
 models = ("qwen3.5", "glm4.5", "glm5", "minimax-m2")
@@ -67,13 +65,33 @@ for model in models:
 PY
 
 
+FROM python-base AS python-build
+
+ARG TARGETARCH
+
+COPY coding_templates ./coding_templates
+COPY core ./core
+COPY host ./host
+COPY server ./server
+COPY tui ./tui
+COPY --from=tokenizer-data /app/host/src/blade_agent/host/tokenize/data \
+    /app/host/src/blade_agent/host/tokenize/data
+
+RUN --mount=type=cache,id=blade-agent-uv-cache-${TARGETARCH},target=/root/.cache/uv,sharing=locked \
+    uv sync --frozen --no-dev
+
+
 # ── 可选加密阶段：PyArmor 混淆 core + host ──
-FROM python-build AS python-final
+FROM python-build AS python-pyarmor-base
+
+RUN pip install pyarmor-cli -q
+
+
+FROM python-pyarmor-base AS python-final
 
 ARG ENCRYPT=false
 
 RUN if [ "$ENCRYPT" = "true" ]; then \
-    pip install pyarmor-cli -q && \
     SITE_PKG=$(.venv/bin/python -c "import site; print(site.getsitepackages()[0])") && \
     pyarmor gen -r --exclude '**/langchain_runner.py' core/src/blade_agent/core host/src/blade_agent/host && \
     cp -rf dist/core/* core/src/blade_agent/core/ && \
