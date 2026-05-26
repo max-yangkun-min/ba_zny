@@ -44,6 +44,9 @@ export type {
   DslStep,
   MulticaAgent,
   MulticaRuntime,
+  ProdAgentCatalogSolution,
+  ProdAgentRecord,
+  ProdAgentPreviewUrl,
   ProdSolution,
 } from "./api/prod-solution"
 export * as sessionsApi from "./api/sessions"

@@ -68,6 +68,47 @@ export interface MulticaAgent {
   [key: string]: unknown
 }
 
+export interface ProdAgentPreviewUrl {
+  name: string
+  url: string
+}
+
+export interface ProdAgentCatalogRole {
+  id: string
+  name: string
+  description?: string
+}
+
+export interface ProdAgentCatalogSolution {
+  id: string
+  name: string
+  layout_type: string
+  initial_mode?: string | null
+  roles: ProdAgentCatalogRole[]
+}
+
+export interface ProdAgentRecord {
+  id: string
+  user_id: string
+  name: string
+  agent_id: string
+  solution_id: string
+  biz_role_id: string
+  agent_template: string
+  initial_mode?: string | null
+  skills: string[]
+  skills_data: Record<string, unknown>
+  skills_data_raw: Record<string, string>
+  init_script: string
+  layout_type: string
+  preview_urls: ProdAgentPreviewUrl[]
+  runtime_id: string
+  visibility: string
+  instructions: string
+  created_at: string
+  updated_at: string
+}
+
 export async function listProdSolutions(): Promise<ProdSolution[]> {
   const payload = await apiFetch<{ items?: ProdSolution[] }>("/api/prod_solution")
   return Array.isArray(payload.items) ? payload.items : []
@@ -187,6 +228,42 @@ export async function createAgent(request: {
   visibility?: string
 }): Promise<MulticaAgent> {
   return apiFetch<MulticaAgent>("/api/prod_solution/agents", {
+    method: "POST",
+    body: JSON.stringify(request),
+  })
+}
+
+export async function listProdAgents(): Promise<ProdAgentRecord[]> {
+  const payload = await apiFetch<{ items?: ProdAgentRecord[] }>("/api/prod_agents")
+  return Array.isArray(payload.items) ? payload.items : []
+}
+
+export async function getProdAgent(providerKey: string): Promise<Record<string, unknown>> {
+  return apiFetch<Record<string, unknown>>(`/api/prod_agents/${encodeURIComponent(providerKey)}`)
+}
+
+export async function listProdAgentCatalogSolutions(): Promise<ProdAgentCatalogSolution[]> {
+  const payload = await apiFetch<{ items?: ProdAgentCatalogSolution[] }>("/api/prod_agents/catalog/solutions")
+  return Array.isArray(payload.items) ? payload.items : []
+}
+
+export async function createProdAgent(request: {
+  name: string
+  agent_id?: string | null
+  solution_id: string
+  biz_role_id: string
+  agent_template: string
+  initial_mode?: string | null
+  skills: string[]
+  skills_data: Record<string, string>
+  init_script: string
+  layout_type: string
+  preview_urls: ProdAgentPreviewUrl[]
+  runtime_id: string
+  visibility: string
+  instructions: string
+}): Promise<ProdAgentRecord> {
+  return apiFetch<ProdAgentRecord>("/api/prod_agents", {
     method: "POST",
     body: JSON.stringify(request),
   })

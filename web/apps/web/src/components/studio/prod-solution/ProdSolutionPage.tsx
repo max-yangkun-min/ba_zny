@@ -124,18 +124,7 @@ export function ProdSolutionPage() {
       <StudioSharedSidebar
         activeKey="solution"
         onGoSolution={() => setLocation("/studio/prod_solution/")}
-        onGoAgent={async () => {
-          const list = await queryClient.fetchQuery({
-            queryKey: ["prod-agents", "list", false],
-            queryFn: () => prodSolutionApi.listAgents(false),
-          })
-          const firstId = list[0]?.id
-          if (firstId) {
-            setLocation(`/studio/prod_agents/${firstId}`)
-            return
-          }
-          setLocation("/studio/prod_agents")
-        }}
+        onGoAgent={() => setLocation("/studio/prod_agents/bladeai")}
       />
 
       <main className="flex-1 overflow-hidden p-5">

@@ -13,6 +13,7 @@ from fastapi import Request
 
 from blade_agent.host import Engine, EngineConfig
 from blade_agent.host._engine_helpers import build_sandbox_config
+from blade_agent.host.agent_biz_role import AgentBizRoleStore
 from blade_agent.host.deploy import DeployManager
 from blade_agent.host.sessions import PayloadLogStore
 from blade_agent.host.memory import Mem0Client
@@ -50,6 +51,7 @@ _scheduler: SchedulerService | None = None
 _sandbox_port_pool: SandboxPortPool | None = None
 _publish_service: PublishService | None = None
 _prod_solution_store: ProdSolutionStore | None = None
+_agent_biz_role_store: AgentBizRoleStore | None = None
 _background_sessions: dict[str, asyncio.Task] = {}
 _runtime_env_store: "RuntimeEnvStore | None" = None
 _session_access_host_store: SessionAccessHostStore | None = None
@@ -116,6 +118,7 @@ def init_deps(
     global _prod_solution_store
     global _api_key_store, _api_key_last_used_buffer, _scheduled_task_store, _scheduler
     global _sandbox_port_pool, _publish_service
+    global _agent_biz_role_store
     config = EngineConfig()
     engine = Engine(
         skill_source_paths=skill_config.source_paths,
@@ -138,6 +141,7 @@ def init_deps(
         module_blueprints=_software_factory_module_blueprints(engine),
     )
     _prod_solution_store = ProdSolutionStore(workspace / ".sessions.db")
+    _agent_biz_role_store = AgentBizRoleStore(workspace / ".sessions.db")
     _api_key_store = ApiKeyStore(workspace / ".sessions.db")
     _api_key_last_used_buffer = LastUsedBuffer()
     _scheduled_task_store = ScheduledTaskStore(workspace / ".sessions.db")
@@ -230,6 +234,11 @@ def get_software_factory_store() -> SoftwareFactoryStore:
 def get_prod_solution_store() -> ProdSolutionStore:
     assert _prod_solution_store is not None, "ProdSolutionStore not initialized"
     return _prod_solution_store
+
+
+def get_agent_biz_role_store() -> AgentBizRoleStore:
+    assert _agent_biz_role_store is not None, "AgentBizRoleStore not initialized"
+    return _agent_biz_role_store
 
 
 def get_background_sessions() -> dict[str, asyncio.Task]:
