@@ -26,7 +26,7 @@ def _solution_to_manifest_subset(solution: Solution, roles: list[Any] | None = N
         "layout_type": solution.layout_type,
         "initial_message": solution.initial_message,
         "data": solution.data,
-        "roles": [_role_to_dict(role) for role in visible_roles],
+        "roles": [_role_to_dict(solution, role) for role in visible_roles],
     }
 
 
@@ -62,7 +62,7 @@ def list_solution_biz_roles(
     return {
         "solution_id": solution.id,
         "user_id": target_user_id,
-        "items": [_role_to_dict(role) for role in roles],
+        "items": [_role_to_dict(solution, role) for role in roles],
     }
 
 
@@ -95,12 +95,28 @@ def _get_solution(solution_id: str) -> Solution:
         raise HTTPException(404, str(exc)) from exc
 
 
-def _role_to_dict(role: Any) -> dict[str, str]:
+def _role_to_dict(solution: Solution, role: Any) -> dict[str, Any]:
     return {
         "id": role.id,
         "name": role.name,
         "description": getattr(role, "description", ""),
+        "version": getattr(role, "version", ""),
+        "layout_type": _effective_role_layout_type(solution, role),
+        "initial_message": _effective_role_initial_message(solution, role),
     }
+
+
+def _effective_role_layout_type(solution: Solution, role: Any) -> str:
+    if hasattr(solution, "effective_layout_type"):
+        return solution.effective_layout_type(role.id)
+    return getattr(role, "layout_type", None) or solution.layout_type or "default"
+
+
+def _effective_role_initial_message(solution: Solution, role: Any) -> str | None:
+    if hasattr(solution, "effective_initial_message"):
+        return solution.effective_initial_message(role.id)
+    role_message = getattr(role, "initial_message", None)
+    return role_message if role_message is not None else getattr(solution, "initial_message", None)
 
 
 def _available_roles_for_user(user_id: str, solution: Solution) -> list[Any]:

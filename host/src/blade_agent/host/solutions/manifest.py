@@ -71,7 +71,9 @@ def _parse_manifest(raw: Mapping[str, Any], manifest_path: Path) -> SolutionMani
         manifest_path,
         default=True,
     )
-    roles = _parse_roles(raw.get("roles"), manifest_path)
+    roles = _parse_roles(raw.get("roles"), manifest_path, manifest_version=manifest_version)
+    if manifest_version >= 3 and not roles:
+        raise SolutionLoadError(f"{manifest_path} field roles is required for manifest_version 3")
     data = _optional_mapping(raw.get("data"), "data", manifest_path)
     return SolutionManifest(
         id=str(raw["id"]).strip(),
@@ -94,16 +96,23 @@ def _manifest_version(value: object, manifest_path: Path) -> int:
         return 1
     if not isinstance(value, int) or isinstance(value, bool):
         raise SolutionLoadError(f"{manifest_path} field manifest_version must be an integer")
-    if value not in (1, 2):
+    if value not in (1, 2, 3):
         raise SolutionLoadError(f"{manifest_path} has unsupported manifest_version={value!r}")
     return value
 
 
-def _parse_roles(value: object, manifest_path: Path) -> tuple[BizRoleManifest, ...]:
+def _parse_roles(
+    value: object,
+    manifest_path: Path,
+    *,
+    manifest_version: int,
+) -> tuple[BizRoleManifest, ...]:
     if value is None:
         return ()
     if not isinstance(value, list):
         raise SolutionLoadError(f"{manifest_path} field roles must be a list")
+    if manifest_version >= 3:
+        return _parse_v3_role_refs(value, manifest_path)
     roles: list[BizRoleManifest] = []
     seen: set[str] = set()
     for index, item in enumerate(value):
@@ -132,6 +141,72 @@ def _parse_roles(value: object, manifest_path: Path) -> tuple[BizRoleManifest, .
             )
         )
     return tuple(roles)
+
+
+def load_role_manifest(role_dir: Path) -> BizRoleManifest:
+    manifest_path = role_dir / "role.yaml"
+    if not manifest_path.is_file():
+        raise SolutionLoadError(f"role directory {role_dir} is missing required file: role.yaml")
+    try:
+        raw = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise SolutionLoadError(f"failed to parse {manifest_path}: {exc}") from exc
+    if not isinstance(raw, Mapping):
+        raise SolutionLoadError(f"{manifest_path} must contain a mapping")
+    return _parse_role_manifest(raw, manifest_path)
+
+
+def _parse_v3_role_refs(
+    value: list[object],
+    manifest_path: Path,
+) -> tuple[BizRoleManifest, ...]:
+    roles: list[BizRoleManifest] = []
+    seen: set[str] = set()
+    for index, item in enumerate(value):
+        if not isinstance(item, str) or not item.strip():
+            raise SolutionLoadError(
+                f"{manifest_path} roles[{index}] must be a role id string for manifest_version 3"
+            )
+        role_id = item.strip()
+        if role_id in seen:
+            raise SolutionLoadError(f"{manifest_path} has duplicate role id {role_id!r}")
+        seen.add(role_id)
+        roles.append(BizRoleManifest(id=role_id, name="", private_skills_enabled=False))
+    return tuple(roles)
+
+
+def _parse_role_manifest(raw: Mapping[str, Any], manifest_path: Path) -> BizRoleManifest:
+    missing = [key for key in ("id", "name", "version") if not _non_empty_str(raw.get(key))]
+    if missing:
+        raise SolutionLoadError(
+            f"{manifest_path} missing required field(s): {', '.join(missing)}"
+        )
+    if "skills" in raw:
+        raise SolutionLoadError(f"{manifest_path} must use local_skills, not skills")
+    layout_type = _optional_str(raw.get("layout_type"), "layout_type", manifest_path)
+    if layout_type is not None and layout_type not in ALLOWED_LAYOUT_TYPES:
+        raise SolutionLoadError(
+            f"{manifest_path} has unsupported layout_type={layout_type!r}; "
+            f"expected one of {sorted(ALLOWED_LAYOUT_TYPES)}"
+        )
+    initial_mode = _optional_str(raw.get("initial_mode"), "initial_mode", manifest_path)
+    if initial_mode is not None and initial_mode not in ALLOWED_INITIAL_MODES:
+        raise SolutionLoadError(
+            f"{manifest_path} has unsupported initial_mode={initial_mode!r}; "
+            f"expected one of {sorted(ALLOWED_INITIAL_MODES)}"
+        )
+    return BizRoleManifest(
+        id=str(raw["id"]).strip(),
+        name=str(raw["name"]).strip(),
+        version=str(raw["version"]).strip(),
+        description=_optional_str(raw.get("description"), "description", manifest_path) or "",
+        layout_type=layout_type,
+        initial_mode=initial_mode,
+        initial_message=_optional_str(raw.get("initial_message"), "initial_message", manifest_path),
+        local_skills=_string_tuple(raw.get("local_skills"), "local_skills", manifest_path),
+        imported_skills=_string_tuple(raw.get("imported_skills"), "imported_skills", manifest_path),
+        private_skills_enabled=False,
+    )
 
 
 def _non_empty_str(value: object) -> bool:

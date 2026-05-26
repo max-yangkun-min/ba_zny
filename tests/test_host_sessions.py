@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-import blade_agent.host.engine as engine_module
+import blade_agent.host._engine_session_create as session_create_module
 from blade_agent.host import Engine, EngineConfig
 from blade_agent.host.sessions import SessionIndex, TemplateId
 from blade_agent.host.sessions.templates import coerce_template_id, template_prefix_from_legacy
@@ -433,7 +433,7 @@ def test_engine_create_session_rolls_back_when_solution_init_fails(
     engine = _make_engine(tmp_path)
     session_id = "skill-editor-fail"
 
-    monkeypatch.setattr(engine_module, "short_session_id", lambda: session_id)
+    monkeypatch.setattr(session_create_module, "short_session_id", lambda: session_id)
 
     def _raise_on_init(*_args, **_kwargs) -> None:
         raise RuntimeError("boom")

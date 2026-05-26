@@ -1,0 +1,9 @@
+id: sf_prd
+name: PRD 需求设计师
+version: 0.3.0
+description: 以产品经理视角梳理功能需求与业务流程
+layout_type: default
+initial_mode: executing
+local_skills:
+  - builtin/sf_prd_guide
+imported_skills: []

@@ -39,6 +39,7 @@ Session 后续按 SessionSetup 运行
 - **D-04 SessionSetup 是快照**：创建 Session 时从选中 BizRole 的 RoleSetup 解析生成 SessionSetup 快照；Session 后续不实时追随 BizRole 目录变化。
 - **D-05 一个 Session 只能绑定一个 BizRole**：用户创建 Session 时只能选择一个 BizRole；一个用户可以在不同 Session 中选择不同 BizRole。
 - **D-06 Solution manifest 升级为 v2**：新增 `manifest_version` 字段。未声明 `manifest_version` 的旧 manifest 按 v1 解析；显式声明 `manifest_version: 2` 时支持 BizRole。
+- **D-06a v3 后续升级**：`docs/specs/260526-solution-role-manifest-v3/` 已将 BizRole 运行配置迁移到 `roles/<role_id>/role.yaml`；v2 继续兼容读取但不再作为新增配置目标。
 - **D-07 旧 Solution 映射为 default BizRole**：v1 Solution 或 v2 中未声明 BizRole 的 Solution 自动兼容为单个隐式 `default` BizRole，RoleSetup 来源为 Solution 根目录。
 - **D-08 admin 本地治理**：admin 身份存 blade-agent 本地数据库，不依赖 Casdoor role。环境变量命中优先；没有环境变量且系统没有 admin 时，首个成功登录用户成为 admin；admin 可以提升其他用户为 admin。
 - **D-09 用户角色池按 Solution 配置**：admin 可以显式配置某个用户在指定 Solution 下可选的 BizRole 白名单。

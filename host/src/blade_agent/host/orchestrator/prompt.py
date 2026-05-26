@@ -113,6 +113,9 @@ class PromptBuilder:
         sandbox_agents_md: str | None = None,
     ) -> PromptBuildResult:
         role = solution.role(biz_role_id) if solution is not None and biz_role_id else None
+        solution_version = role.version if role is not None and role.version else (
+            solution.version if solution is not None else ""
+        )
         template_to_render = (
             role.compiled_template
             if role is not None and role.compiled_template is not None
@@ -129,7 +132,7 @@ class PromptBuilder:
                     session_id=session_id or "",
                     solution_id=solution.id,
                     solution_name=solution.name,
-                    solution_version=solution.version,
+                    solution_version=solution_version,
                     mode_id=mode.id.value,
                     mode_name=mode.title,
                 ),

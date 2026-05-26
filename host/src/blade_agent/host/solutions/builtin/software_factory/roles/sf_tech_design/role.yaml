@@ -1,0 +1,9 @@
+id: sf_tech_design
+name: 技术设计师
+version: 0.3.0
+description: 基于需求产出功能实现与数据结构设计
+layout_type: default
+initial_mode: executing
+local_skills:
+  - builtin/sf_tech_design_guide
+imported_skills: []

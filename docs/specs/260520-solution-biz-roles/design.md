@@ -67,6 +67,11 @@ admin 表是 blade-agent 本地数据，不依赖 Casdoor role。
 
 ## 2. Solution 目录协议扩展
 
+> 更新：`docs/specs/260526-solution-role-manifest-v3/` 已将 BizRole 运行配置升级为
+> `manifest_version: 3`。v3 中 `solution.yaml.roles` 只保留 role id 列表，
+> 每个 BizRole 的版本、layout、初始消息、prompt、init 和技能引用由
+> `roles/<role_id>/role.yaml` 与同目录文件承载；v2 仅作为历史兼容读取。
+
 ### 2.1 多 BizRole Solution
 
 建议 manifest 表达：

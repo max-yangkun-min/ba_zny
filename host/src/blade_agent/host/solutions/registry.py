@@ -6,7 +6,7 @@ import importlib.resources as resources
 from pathlib import Path
 from typing import Any
 
-from .manifest import SolutionLoadError, load_manifest
+from .manifest import SolutionLoadError, load_manifest, load_role_manifest
 from .model import BizRole, Solution
 from .prompt_renderer import compile_template
 from .skill_sync import _iter_skill_dirs
@@ -72,7 +72,11 @@ class SolutionRegistry:
                 f"{solution_dir / 'solution.yaml'} id {manifest.id!r} must match directory name"
             )
         _validate_imported_skills(manifest.imported_skills, skill_registry)
-        _validate_skill_collisions(solution_dir, manifest.imported_skills)
+        roles = _load_roles(solution_dir, manifest.roles, manifest_version=manifest.manifest_version)
+        for role in roles:
+            _validate_imported_skills(role.imported_skills, skill_registry)
+        _validate_local_skill_refs(solution_dir, roles, manifest_version=manifest.manifest_version)
+        _validate_skill_collisions(solution_dir, manifest.imported_skills, roles)
 
         prompt_path = solution_dir / "AGENTS.md.j2"
         prompt_source = prompt_path.read_text(encoding="utf-8") if prompt_path.is_file() else ""
@@ -80,7 +84,6 @@ class SolutionRegistry:
             prompt_source,
             name=str(prompt_path),
         )
-        roles = _load_roles(solution_dir, manifest.roles)
         return Solution(
             id=manifest.id,
             name=manifest.name,
@@ -98,7 +101,12 @@ class SolutionRegistry:
         )
 
 
-def _load_roles(solution_dir: Path, role_manifests: tuple[Any, ...]) -> tuple[BizRole, ...]:
+def _load_roles(
+    solution_dir: Path,
+    role_manifests: tuple[Any, ...],
+    *,
+    manifest_version: int,
+) -> tuple[BizRole, ...]:
     if not role_manifests:
         prompt_path = solution_dir / "AGENTS.md.j2"
         prompt_source = prompt_path.read_text(encoding="utf-8") if prompt_path.is_file() else ""
@@ -106,6 +114,7 @@ def _load_roles(solution_dir: Path, role_manifests: tuple[Any, ...]) -> tuple[Bi
             BizRole(
                 id="default",
                 name="默认角色",
+                version="",
                 setup_dir=solution_dir.resolve(),
                 compiled_template=compile_template(prompt_source, name=str(prompt_path)),
             ),
@@ -119,13 +128,28 @@ def _load_roles(solution_dir: Path, role_manifests: tuple[Any, ...]) -> tuple[Bi
                 f"{solution_dir / 'solution.yaml'} role {role_manifest.id!r} "
                 f"requires directory roles/{role_manifest.id}"
             )
+        if manifest_version >= 3:
+            loaded_manifest = load_role_manifest(setup_dir)
+            if loaded_manifest.id != role_manifest.id:
+                raise SolutionLoadError(
+                    f"{setup_dir / 'role.yaml'} id {loaded_manifest.id!r} "
+                    f"must match roles entry {role_manifest.id!r}"
+                )
+            role_manifest = loaded_manifest
         prompt_path = setup_dir / "AGENTS.md.j2"
         prompt_source = prompt_path.read_text(encoding="utf-8") if prompt_path.is_file() else ""
         roles.append(
             BizRole(
                 id=role_manifest.id,
                 name=role_manifest.name,
+                version=role_manifest.version,
                 description=role_manifest.description,
+                layout_type=role_manifest.layout_type,
+                initial_mode=role_manifest.initial_mode,
+                initial_message=role_manifest.initial_message,
+                local_skills=role_manifest.local_skills,
+                imported_skills=role_manifest.imported_skills,
+                private_skills_enabled=role_manifest.private_skills_enabled,
                 setup_dir=setup_dir,
                 compiled_template=compile_template(prompt_source, name=str(prompt_path)),
             )
@@ -152,14 +176,51 @@ def _validate_imported_skills(imported_skills: tuple[str, ...], skill_registry: 
         raise SolutionLoadError("skill_registry must provide has() or get()")
 
 
-def _validate_skill_collisions(solution_dir: Path, imported_skills: tuple[str, ...]) -> None:
-    seen: set[str] = set()
-    private_root = solution_dir / "skills"
-    if private_root.is_dir():
-        for skill_dir in _iter_skill_dirs(private_root):
-            _add_skill_name(skill_dir.relative_to(private_root).as_posix(), seen, solution_dir)
-    for skill_id in imported_skills:
-        _add_skill_name(skill_id, seen, solution_dir)
+def _validate_local_skill_refs(
+    solution_dir: Path,
+    roles: tuple[BizRole, ...],
+    *,
+    manifest_version: int,
+) -> None:
+    for role in roles:
+        if manifest_version >= 3 and (role.setup_dir / "skills").exists():
+            raise SolutionLoadError(
+                f"{role.setup_dir / 'skills'} is not supported in manifest_version 3; "
+                "move skills to solution/skills and reference them with local_skills"
+            )
+        for skill_id in role.local_skills:
+            _validate_relative_skill_id(skill_id, solution_dir / "roles" / role.id / "role.yaml")
+            if not (solution_dir / "skills" / skill_id / "SKILL.md").is_file():
+                raise SolutionLoadError(
+                    f"{solution_dir / 'roles' / role.id / 'role.yaml'} local_skills: "
+                    f"{skill_id} not found in solution skills"
+                )
+
+
+def _validate_relative_skill_id(skill_id: str, source: Path) -> None:
+    path = Path(skill_id)
+    if path.is_absolute() or ".." in path.parts:
+        raise SolutionLoadError(f"{source} local_skills contains invalid skill id {skill_id!r}")
+
+
+def _validate_skill_collisions(
+    solution_dir: Path,
+    imported_skills: tuple[str, ...],
+    roles: tuple[BizRole, ...],
+) -> None:
+    for role in roles:
+        role_seen: set[str] = set()
+        if role.private_skills_enabled:
+            private_root = role.setup_dir / "skills"
+            if private_root.is_dir():
+                for skill_dir in _iter_skill_dirs(private_root):
+                    _add_skill_name(skill_dir.relative_to(private_root).as_posix(), role_seen, solution_dir)
+        for skill_id in imported_skills:
+            _add_skill_name(skill_id, role_seen, solution_dir)
+        for skill_id in role.local_skills:
+            _add_skill_name(skill_id, role_seen, solution_dir)
+        for skill_id in role.imported_skills:
+            _add_skill_name(skill_id, role_seen, solution_dir)
 
 
 def _add_skill_name(name: str, seen: set[str], solution_dir: Path) -> None:

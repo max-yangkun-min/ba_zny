@@ -109,9 +109,12 @@ class EngineSessionCreateMixin:
                     session_manager=self._session_manager,
                     skill_registry=self._skill_registry,
                 )
+            solution_initial_mode = (
+                solution.effective_initial_mode(resolved_biz_role_id) if solution is not None else None
+            )
             default_mode = (
-                ModeId(str(solution.initial_mode))
-                if solution is not None and solution.initial_mode
+                ModeId(str(solution_initial_mode))
+                if solution_initial_mode
                 else (template.default_mode if template is not None else ModeId.EXECUTING)
             )
             if default_mode != ModeId.EXECUTING:
@@ -163,7 +166,11 @@ class EngineSessionCreateMixin:
                 "solution_id": solution.id,
                 "biz_role_id": role.id,
                 "biz_role_name": role.name,
+                "biz_role_version": role.version,
                 "role_setup_dir": str(role.setup_dir),
+                "layout_type": solution.effective_layout_type(role.id),
+                "initial_mode": solution.effective_initial_mode(role.id),
+                "initial_message": solution.effective_initial_message(role.id),
                 "prompt_source": (
                     prompt_path.read_text(encoding="utf-8") if prompt_path.is_file() else ""
                 ),

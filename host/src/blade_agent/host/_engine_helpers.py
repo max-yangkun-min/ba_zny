@@ -103,7 +103,15 @@ def _apply_session_setup_snapshot(session_manager: Any, session_id: str, solutio
     role = BizRole(
         id=biz_role_id,
         name=str(snapshot.get("biz_role_name") or biz_role_id),
+        version=str(snapshot.get("biz_role_version") or ""),
         setup_dir=setup_dir,
+        layout_type=str(snapshot.get("layout_type")) if isinstance(snapshot.get("layout_type"), str) else None,
+        initial_mode=str(snapshot.get("initial_mode")) if isinstance(snapshot.get("initial_mode"), str) else None,
+        initial_message=(
+            str(snapshot.get("initial_message"))
+            if isinstance(snapshot.get("initial_message"), str)
+            else None
+        ),
         compiled_template=compile_template(
             prompt_source,
             name=f"session:{session_id}:setup",

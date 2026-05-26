@@ -14,7 +14,14 @@ class BizRole:
     id: str
     name: str
     setup_dir: Path
+    version: str = ""
     description: str = ""
+    layout_type: str | None = None
+    initial_mode: str | None = None
+    initial_message: str | None = None
+    local_skills: tuple[str, ...] = ()
+    imported_skills: tuple[str, ...] = ()
+    private_skills_enabled: bool = True
     compiled_template: jinja2.Template | None = None
 
 
@@ -22,7 +29,14 @@ class BizRole:
 class BizRoleManifest:
     id: str
     name: str
+    version: str = ""
     description: str = ""
+    layout_type: str | None = None
+    initial_mode: str | None = None
+    initial_message: str | None = None
+    local_skills: tuple[str, ...] = ()
+    imported_skills: tuple[str, ...] = ()
+    private_skills_enabled: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,13 +61,31 @@ class Solution:
             return BizRole(
                 id="default",
                 name="默认角色",
+                version=self.version,
                 setup_dir=self.source_dir,
+                layout_type=self.layout_type,
+                initial_mode=self.initial_mode,
+                initial_message=self.initial_message,
+                local_skills=(),
+                imported_skills=self.imported_skills,
                 compiled_template=self.compiled_template,
             )
         for role in self.roles:
             if role.id == resolved_id:
                 return role
         raise KeyError(resolved_id)
+
+    def effective_layout_type(self, biz_role_id: str | None) -> str:
+        role = self.role(biz_role_id)
+        return role.layout_type or self.layout_type or "default"
+
+    def effective_initial_mode(self, biz_role_id: str | None) -> str | None:
+        role = self.role(biz_role_id)
+        return role.initial_mode or self.initial_mode
+
+    def effective_initial_message(self, biz_role_id: str | None) -> str | None:
+        role = self.role(biz_role_id)
+        return role.initial_message if role.initial_message is not None else self.initial_message
 
 
 @dataclass(frozen=True, slots=True)

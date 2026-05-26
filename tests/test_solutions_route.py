@@ -130,7 +130,14 @@ def test_list_solutions_filters_roles_by_current_user(monkeypatch) -> None:
 
     assert response.status_code == 200
     assert response.json()["items"][0]["roles"] == [
-        {"id": "frontend", "name": "前端开发", "description": ""}
+        {
+            "id": "frontend",
+            "name": "前端开发",
+            "description": "",
+            "version": "",
+            "layout_type": "default",
+            "initial_message": None,
+        }
     ]
 
 

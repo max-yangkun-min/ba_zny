@@ -101,8 +101,11 @@ HIDDEN_WORKSPACE_FILE_SUFFIXES = {".pyc", ".pyo"}
 USER_UPLOAD_FILE_TAG = "用户上传"
 
 
-def _solution_to_manifest_subset(solution: Solution, user_id: str) -> dict[str, Any]:
-    roles = list(getattr(solution, "roles", ()))
+def _solution_to_manifest_subset(solution: Solution, user_id: str, selected_biz_role_id: str | None = None) -> dict[str, Any]:
+    all_roles = list(getattr(solution, "roles", ()))
+    selected_role = next((role for role in all_roles if role.id == selected_biz_role_id), None)
+    selected_initial_message = getattr(selected_role, "initial_message", None)
+    roles = all_roles
     whitelist = get_user_db().get_biz_role_whitelist(user_id, solution.id)
     if whitelist is not None:
         allowed = set(whitelist)
@@ -112,14 +115,19 @@ def _solution_to_manifest_subset(solution: Solution, user_id: str) -> dict[str, 
         "name": solution.name,
         "version": solution.version,
         "description": solution.description,
-        "layout_type": solution.layout_type,
-        "initial_message": solution.initial_message,
+        "layout_type": getattr(selected_role, "layout_type", None) or solution.layout_type or "default",
+        "initial_message": selected_initial_message if selected_initial_message is not None else solution.initial_message,
         "data": getattr(solution, "data", None),
         "roles": [
             {
                 "id": role.id,
                 "name": role.name,
                 "description": role.description,
+                "version": getattr(role, "version", ""),
+                "layout_type": getattr(role, "layout_type", None) or solution.layout_type or "default",
+                "initial_message": getattr(role, "initial_message", None)
+                if getattr(role, "initial_message", None) is not None
+                else solution.initial_message,
             }
             for role in roles
         ],
@@ -130,15 +138,15 @@ def _session_solution_subset(engine, session: SessionInfo, user_id: str) -> dict
     solution_id = getattr(session, "solution_id", None)
     if not solution_id:
         return None
-    solution_registry = getattr(
-        engine,
-        "solution_registry",
-        getattr(engine, "_solution_registry", None),
-    )
+    solution_registry = getattr(engine, "solution_registry", getattr(engine, "_solution_registry", None))
     if solution_registry is None:
         raise HTTPException(500, "Solution registry is not available")
     try:
-        return _solution_to_manifest_subset(solution_registry.get(solution_id), user_id)
+        return _solution_to_manifest_subset(
+            solution_registry.get(solution_id),
+            user_id,
+            getattr(session, "biz_role_id", None),
+        )
     except SolutionNotFound as exc:
         raise HTTPException(422, str(exc)) from exc
 
@@ -159,10 +167,7 @@ def _session_to_dict(session: SessionInfo, viewer_user_id: str | None = None) ->
         "model": getattr(session, "model", None),
         "shared": session.shared,
         "memory_enabled": bool(getattr(session, "memory_enabled", True)),
-        # v2：列表视图里轻量字段就够了，snapshot 只在 session detail 里附加
         "primary_skill_id": getattr(session, "primary_skill_id", None),
-        # ship-attack v2：用户手动新建 session 首次触发 skill 时写入（见
-        # engine.set_bound_skill）。历史 session / 非 ship-attack session 为 null。
         "bound_skill_id": getattr(session, "bound_skill_id", None),
         "replay_state": getattr(session, "replay_state", None),
         "is_pinned": bool(getattr(session, "is_pinned", False)),

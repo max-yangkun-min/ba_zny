@@ -72,6 +72,7 @@ SessionManager.create_session
   ├─ 3. solutions.skill_sync.sync_solution_skills(workspace, solution, skill_registry)
   │      把 builtin/skill_editor/skills/<id>/ + manifest.imported_skills 拷到
   │      <session>/workspace/.agent/skills/<skill_id>/
+  │      v3 中按 BizRole role.yaml 的 local_skills/imported_skills 选择性拷贝
   ├─ 4. solutions.init_runner.run() 若存在 init/run.sh
   │      env: WORKSPACE_DIR=<workspace>, SOLUTION_DIR=<source_dir>  cwd=workspace  timeout=120s
   └─ 5. 返回 SessionInfo（含 solution_id）

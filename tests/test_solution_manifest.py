@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from blade_agent.host.solutions import SolutionLoadError, load_manifest
+from blade_agent.host.solutions import SolutionLoadError, SolutionRegistry, load_manifest
 
 
 def _write_manifest(solution_dir: Path, extra: str = "") -> None:
@@ -47,3 +47,106 @@ def test_solution_manifest_rejects_non_boolean_skill_tools_enabled(tmp_path: Pat
 
     with pytest.raises(SolutionLoadError, match="skill_tools_enabled must be a boolean"):
         load_manifest(solution_dir)
+
+
+def test_solution_manifest_v3_requires_role_refs(tmp_path: Path) -> None:
+    solution_dir = tmp_path / "demo"
+    _write_manifest(solution_dir, "\n".join(["manifest_version: 3", "roles: []"]))
+
+    with pytest.raises(SolutionLoadError, match="roles is required"):
+        load_manifest(solution_dir)
+
+
+def test_solution_registry_loads_v3_role_yaml_and_local_skills(tmp_path: Path) -> None:
+    solution_dir = tmp_path / "demo"
+    (solution_dir / "roles" / "writer").mkdir(parents=True)
+    (solution_dir / "skills" / "draft").mkdir(parents=True)
+    (solution_dir / "skills" / "draft" / "SKILL.md").write_text(
+        "---\nname: draft\ndescription: 写草稿\n---\n",
+        encoding="utf-8",
+    )
+    (solution_dir / "solution.yaml").write_text(
+        "\n".join(
+            [
+                "id: demo",
+                "name: 演示方案",
+                "manifest_version: 3",
+                "version: 0.1.0",
+                "layout_type: default",
+                "roles:",
+                "  - writer",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (solution_dir / "roles" / "writer" / "role.yaml").write_text(
+        "\n".join(
+            [
+                "id: writer",
+                "name: 写作者",
+                "version: 0.2.0",
+                "description: 负责写作",
+                "layout_type: skill-editor",
+                "initial_mode: planning",
+                "initial_message: 请开始写作。",
+                "local_skills:",
+                "  - draft",
+                "imported_skills: []",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    registry = SolutionRegistry()
+    registry.scan(tmp_path, skill_registry=None)
+
+    solution = registry.get("demo")
+    role = solution.role("writer")
+    assert role.version == "0.2.0"
+    assert role.layout_type == "skill-editor"
+    assert role.initial_mode == "planning"
+    assert role.initial_message == "请开始写作。"
+    assert role.local_skills == ("draft",)
+    assert solution.effective_layout_type("writer") == "skill-editor"
+
+
+def test_solution_registry_rejects_v3_role_private_skills(tmp_path: Path) -> None:
+    solution_dir = tmp_path / "demo"
+    role_dir = solution_dir / "roles" / "writer"
+    (role_dir / "skills" / "draft").mkdir(parents=True)
+    (role_dir / "skills" / "draft" / "SKILL.md").write_text(
+        "---\nname: draft\ndescription: 写草稿\n---\n",
+        encoding="utf-8",
+    )
+    (solution_dir / "solution.yaml").write_text(
+        "\n".join(
+            [
+                "id: demo",
+                "name: 演示方案",
+                "manifest_version: 3",
+                "version: 0.1.0",
+                "layout_type: default",
+                "roles:",
+                "  - writer",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (role_dir / "role.yaml").write_text(
+        "\n".join(
+            [
+                "id: writer",
+                "name: 写作者",
+                "version: 0.2.0",
+                "local_skills: []",
+                "imported_skills: []",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    registry = SolutionRegistry()
+    registry.scan(tmp_path, skill_registry=None)
+
+    with pytest.raises(KeyError, match="not supported in manifest_version 3"):
+        registry.get("demo")

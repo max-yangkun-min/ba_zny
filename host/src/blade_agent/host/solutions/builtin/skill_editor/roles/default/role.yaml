@@ -1,0 +1,10 @@
+id: default
+name: 默认角色
+version: 0.1.0
+description: 编辑与发布 skill
+layout_type: skill-editor
+initial_mode: executing
+initial_message: 请开始引导我创建一个 skill。
+local_skills:
+  - builtin/skill_editor_guide
+imported_skills: []

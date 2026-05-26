@@ -39,7 +39,13 @@ class _FakeSolutionRegistry:
             layout_type="default",
             initial_message=None,
             roles=(
-                SimpleNamespace(id="frontend", name="前端开发", description=""),
+                SimpleNamespace(
+                    id="frontend",
+                    name="前端开发",
+                    description="",
+                    layout_type="skill-editor",
+                    initial_message="前端开场",
+                ),
                 SimpleNamespace(id="pm", name="产品经理", description=""),
             ),
         )
@@ -67,6 +73,7 @@ def _session(**overrides):
         plan_summary=None,
         user_id="user-1",
         solution_id="skill_editor",
+        biz_role_id="frontend",
         template_id=None,
         shared=False,
         primary_skill_id=None,
@@ -105,12 +112,26 @@ def test_get_session_returns_solution_manifest_subset(monkeypatch) -> None:
         "name": "Default",
         "version": "0.1.0",
         "description": "Default solution",
-        "layout_type": "default",
-        "initial_message": None,
+        "layout_type": "skill-editor",
+        "initial_message": "前端开场",
         "data": None,
         "roles": [
-            {"id": "frontend", "name": "前端开发", "description": ""},
-            {"id": "pm", "name": "产品经理", "description": ""},
+            {
+                "id": "frontend",
+                "name": "前端开发",
+                "description": "",
+                "version": "",
+                "layout_type": "skill-editor",
+                "initial_message": "前端开场",
+            },
+            {
+                "id": "pm",
+                "name": "产品经理",
+                "description": "",
+                "version": "",
+                "layout_type": "default",
+                "initial_message": None,
+            },
         ],
     }
     assert payload["session_setup"]["biz_role_id"] == "frontend"
@@ -141,7 +162,14 @@ def test_get_shared_session_filters_solution_roles_for_viewer(monkeypatch) -> No
 
     assert response.status_code == 200
     assert response.json()["solution"]["roles"] == [
-        {"id": "frontend", "name": "前端开发", "description": ""}
+        {
+            "id": "frontend",
+            "name": "前端开发",
+            "description": "",
+            "version": "",
+            "layout_type": "skill-editor",
+            "initial_message": "前端开场",
+        }
     ]
 
 

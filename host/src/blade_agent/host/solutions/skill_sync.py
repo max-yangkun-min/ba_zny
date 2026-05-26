@@ -25,22 +25,51 @@ def sync_solution_skills(
     seen: set[str] = set()
     role = solution.role(biz_role_id)
     private_root = role.setup_dir / "skills"
-    if private_root.is_dir():
+    if role.private_skills_enabled and private_root.is_dir():
         for skill_dir in _iter_skill_dirs(private_root):
             rel_name = skill_dir.relative_to(private_root).as_posix()
             _check_collision(rel_name, seen, source="private")
             _copy_skill_dir(skill_dir, target_root / rel_name, target_root, rel_name)
             seen.add(rel_name)
 
+    local_root = solution.source_dir / "skills"
+    for local_id in role.local_skills:
+        _check_collision(local_id, seen, source="local")
+        _copy_skill_dir(local_root / local_id, target_root / local_id, target_root, local_id)
+        seen.add(local_id)
+
     for imported_id in solution.imported_skills:
-        meta = _resolve_imported_skill(skill_registry, imported_id, target_root)
-        source_dir = getattr(meta, "source_dir", None)
-        if source_dir is None:
-            raise SolutionLoadError(f"imported_skills: {imported_id} has no source_dir")
-        dir_name = canonical_to_disk(imported_id)
-        _check_collision(dir_name, seen, source="imported")
-        _copy_skill_dir(Path(source_dir), target_root / dir_name, target_root, dir_name)
-        seen.add(dir_name)
+        _copy_imported_skill(
+            skill_registry=skill_registry,
+            imported_id=imported_id,
+            target_root=target_root,
+            seen=seen,
+        )
+
+    for imported_id in role.imported_skills:
+        _copy_imported_skill(
+            skill_registry=skill_registry,
+            imported_id=imported_id,
+            target_root=target_root,
+            seen=seen,
+        )
+
+
+def _copy_imported_skill(
+    *,
+    skill_registry: Any,
+    imported_id: str,
+    target_root: Path,
+    seen: set[str],
+) -> None:
+    meta = _resolve_imported_skill(skill_registry, imported_id, target_root)
+    source_dir = getattr(meta, "source_dir", None)
+    if source_dir is None:
+        raise SolutionLoadError(f"imported_skills: {imported_id} has no source_dir")
+    dir_name = canonical_to_disk(imported_id)
+    _check_collision(dir_name, seen, source="imported")
+    _copy_skill_dir(Path(source_dir), target_root / dir_name, target_root, dir_name)
+    seen.add(dir_name)
 
 
 def _iter_skill_dirs(root: Path) -> list[Path]:
