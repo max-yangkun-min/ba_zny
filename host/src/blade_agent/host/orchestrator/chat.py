@@ -510,6 +510,7 @@ class ChatOrchestrator:
         resolved_id = resolved.id
         template: SessionTemplate | None = None
         solution: Solution | None = None
+        prompt_biz_role_id: str | None = getattr(session_info, "biz_role_id", None)
         if resolved_kind == "solution":
             if self._solution_registry is None:
                 if resolved_id == TemplateId.DEFAULT.value:
@@ -525,6 +526,13 @@ class ChatOrchestrator:
                 if resolved_id == TemplateId.DEFAULT.value
                 else TEMPLATES[TemplateId(resolved_id)]
             )
+            virtual_solution, virtual_biz_role_id = self._build_virtual_solution_from_session_setup_snapshot(
+                request.session_id
+            )
+            if virtual_solution is not None:
+                solution = virtual_solution
+                if virtual_biz_role_id:
+                    prompt_biz_role_id = virtual_biz_role_id
         mode_manager: ModeManager = self._session_manager.mode_manager
         mode_id = mode_manager.get_mode(
             history_store,
@@ -630,7 +638,7 @@ class ChatOrchestrator:
             message=request.message,
             template=template,
             solution=solution,
-            biz_role_id=getattr(session_info, "biz_role_id", None),
+            biz_role_id=prompt_biz_role_id,
             session_id=session_info.id,
             mode=mode,
             session_user_id=session_info.user_id,
@@ -1211,6 +1219,43 @@ class ChatOrchestrator:
             output_schema=output_schema,
         )
         return prompt, injection_result
+
+    def _build_virtual_solution_from_session_setup_snapshot(
+        self,
+        session_id: str,
+    ) -> tuple[Solution | None, str | None]:
+        snapshot = self._session_manager.read_session_setup_snapshot(session_id)
+        if not isinstance(snapshot, dict):
+            return None, None
+        prompt_source = snapshot.get("prompt_source")
+        if not isinstance(prompt_source, str) or not prompt_source.strip():
+            return None, None
+        if not bool(snapshot.get("virtual_solution")):
+            return None, None
+        solution_id = str(snapshot.get("solution_id") or "prod_agent").strip() or "prod_agent"
+        biz_role_id = str(snapshot.get("biz_role_id") or "default").strip() or "default"
+        biz_role_name = str(snapshot.get("biz_role_name") or biz_role_id).strip() or biz_role_id
+        setup_dir_value = snapshot.get("role_setup_dir")
+        setup_dir = Path(setup_dir_value) if isinstance(setup_dir_value, str) else Path(".")
+        role = BizRole(
+            id=biz_role_id,
+            name=biz_role_name,
+            setup_dir=setup_dir,
+            compiled_template=compile_template(
+                prompt_source,
+                name=f"session:{session_id}:virtual-setup",
+            ),
+        )
+        solution = Solution(
+            id=solution_id,
+            name=solution_id,
+            version="prod-agent",
+            layout_type="default",
+            source_dir=setup_dir,
+            compiled_template=role.compiled_template,
+            roles=(role,),
+        )
+        return solution, biz_role_id
 
     def _apply_session_setup_snapshot(self, session_id: str, solution: Solution) -> Solution:
         snapshot = self._session_manager.read_session_setup_snapshot(session_id)

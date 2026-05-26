@@ -348,6 +348,17 @@ export async function deleteProdAgent(recordId: string): Promise<{ ok: boolean }
   })
 }
 
+export async function startProdAgentSession(
+  recordId: string,
+): Promise<{ session_id: string; route_solution_id: string }> {
+  return apiFetch<{ session_id: string; route_solution_id: string }>(
+    `/api/prod_agents/${encodeURIComponent(recordId)}/start-session`,
+    {
+      method: "POST",
+    },
+  )
+}
+
 export async function updateProdAgent(
   recordId: string,
   request: {

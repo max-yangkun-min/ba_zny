@@ -354,6 +354,13 @@ export function ProdAgentPage() {
       void queryClient.invalidateQueries({ queryKey: ["prod-agents", "list"] })
     },
   })
+  const startSessionMutation = useMutation({
+    mutationFn: (recordId: string) => prodSolutionApi.startProdAgentSession(recordId),
+    onSuccess: (result) => {
+      const target = `/sol/${encodeURIComponent(result.route_solution_id)}/sess/${encodeURIComponent(result.session_id)}`
+      window.open(target, "_blank")
+    },
+  })
   const deleteMutation = useMutation({
     mutationFn: (recordId: string) => prodSolutionApi.deleteProdAgent(recordId),
     onSuccess: () => {
@@ -504,8 +511,9 @@ export function ProdAgentPage() {
                         <button
                           type="button"
                           className="inline-flex h-6 w-6 items-center justify-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
-                          onClick={() => {}}
+                          onClick={() => startSessionMutation.mutate(item.id)}
                           title="开始"
+                          disabled={startSessionMutation.isPending}
                         >
                           <Play className="h-3.5 w-3.5" />
                         </button>
