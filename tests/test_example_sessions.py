@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,6 +12,7 @@ from fastapi.testclient import TestClient
 from auth_test_utils import get_current_auth_harness
 from blade_agent.host.example_sessions import (
     EXAMPLES_IMPORTED_AT_KEY,
+    _import_locks,
     ensure_user_examples_imported,
     parse_example_paths,
 )
@@ -215,6 +217,56 @@ def test_imported_example_falls_back_to_filename_when_intent_missing(tmp_path: P
 
     assert engine.renamed == [("s1", "deploy-q2-demo")]
     assert engine.session.intent == "deploy-q2-demo"
+
+
+def test_concurrent_calls_import_examples_once(tmp_path: Path) -> None:
+    example_zip = tmp_path / "example.zip"
+    example_zip.write_text("zip content", encoding="utf-8")
+    user_db = _FakeUserDb()
+    engine = _FakeEngine("业务分析")
+    first_import_started = threading.Event()
+    release_first_import = threading.Event()
+    imported_paths: list[Path] = []
+
+    def import_session_zip(_engine, path, *, user_id, name=None):
+        imported_paths.append(path)
+        first_import_started.set()
+        release_first_import.wait(timeout=5)
+        return {"session_id": f"s{len(imported_paths)}"}
+
+    first = threading.Thread(
+        target=ensure_user_examples_imported,
+        kwargs={
+            "user_id": "u1",
+            "engine": engine,
+            "user_db": user_db,
+            "env_value": str(example_zip),
+            "import_session_zip": import_session_zip,
+        },
+    )
+    second = threading.Thread(
+        target=ensure_user_examples_imported,
+        kwargs={
+            "user_id": "u1",
+            "engine": engine,
+            "user_db": user_db,
+            "env_value": str(example_zip),
+            "import_session_zip": import_session_zip,
+        },
+    )
+
+    first.start()
+    assert first_import_started.wait(timeout=5)
+    second.start()
+    release_first_import.set()
+    first.join(timeout=5)
+    second.join(timeout=5)
+
+    assert not first.is_alive()
+    assert not second.is_alive()
+    assert imported_paths == [example_zip]
+    assert user_db.get_preference("u1", EXAMPLES_IMPORTED_AT_KEY)
+    assert "u1" not in _import_locks
 
 
 def test_http_import_route_behavior_unchanged(tmp_path: Path, monkeypatch) -> None:
