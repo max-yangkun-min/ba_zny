@@ -1,8 +1,10 @@
 import { apiFetch, useSessionStore } from "@blade-hq/agent-kit/react"
+import { useQueryClient } from "@tanstack/react-query"
 import { useEffect, useState } from "react"
 
 export function SkillTestPanel() {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
+  const queryClient = useQueryClient()
   const [testSessionId, setTestSessionId] = useState<string | null>(null)
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -25,6 +27,7 @@ export function SkillTestPanel() {
         )) as { skill_test_session_id?: string }
 
         let currentTestSessionId = skillInfo.skill_test_session_id
+        let wasJustCreated = false
 
         // If test session doesn't exist, create one
         if (!currentTestSessionId) {
@@ -33,9 +36,19 @@ export function SkillTestPanel() {
             { method: "POST", body: JSON.stringify({}) }
           )) as { test_session_id: string }
           currentTestSessionId = createResponse.test_session_id
+          wasJustCreated = true
         }
 
         setTestSessionId(currentTestSessionId)
+
+        // 让左侧工作区面板拿到 skill_test_session_id 后渲染出
+        // "SKILL 测试工作区" tab。仅在新建时才需要 invalidate，
+        // 复用现有 session 时左面板的 skill-info 查询已经包含它。
+        if (wasJustCreated) {
+          queryClient.invalidateQueries({
+            queryKey: ["sessions", activeSessionId, "skill-info"],
+          })
+        }
       } catch (err) {
         setError(err instanceof Error ? err.message : "Failed to open test environment")
         console.error("Error opening test environment:", err)
@@ -45,7 +58,7 @@ export function SkillTestPanel() {
     }
 
     initializeTestSession()
-  }, [activeSessionId])
+  }, [activeSessionId, queryClient])
 
   if (!activeSessionId) {
     return (

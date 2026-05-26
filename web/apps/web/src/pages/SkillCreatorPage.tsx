@@ -21,7 +21,7 @@ import {
   useCoEditStore,
 } from "@agent/collab-editor"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { ChevronDown, ChevronRight, Search, Database, BookOpen, Wrench, Bot, Check, Plus, Minus, X, Upload } from "lucide-react"
+import { ChevronDown, ChevronRight, Search, Database, BookOpen, Wrench, Bot, Check, Plus, Minus, X, Upload, FlaskConical, Hammer } from "lucide-react"
 import {
   useCallback,
   useEffect,
@@ -40,6 +40,7 @@ import { GlobalHeader } from "../components/layout/GlobalHeader"
 import { SkillCreatorPanel } from "../components/layout/SkillCreatorPanel"
 import { CenterPanel } from "../components/layout/CenterPanel"
 import { WorkspaceFilesPanel } from "../components/workspace/WorkspaceFilesPanel"
+import { useSkillCreatorStore } from "../stores/skill-creator-store"
 
 type ResourceCategoryKey = "database" | "knowledge" | "tools" | "agent" | "env"
 
@@ -450,9 +451,25 @@ function SkillCreatorLeftPanel({
     queryKey: ["sessions", sessionId, "skill-info"],
     queryFn: async () => {
       const response = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/skill-info`)
-      return response as { resources?: SkillInfoResources } | null
+      return response as {
+        resources?: SkillInfoResources
+        skill_test_session_id?: string | null
+      } | null
     },
   })
+
+  const skillTestSessionId = skillInfo?.skill_test_session_id ?? null
+  const activeWorkspaceTab = useSkillCreatorStore((s) => s.activeWorkspaceTab)
+  const setActiveWorkspaceTab = useSkillCreatorStore((s) => s.setActiveWorkspaceTab)
+  // 切换 skill session 时，把工作区 tab 重置为 "skill"，避免上一会话遗留的
+  // "test" 选择直接套到新会话上、默认进入测试工作区。
+  useEffect(() => {
+    setActiveWorkspaceTab("skill")
+  }, [sessionId, setActiveWorkspaceTab])
+  const effectiveWorkspaceTab: "skill" | "test" =
+    skillTestSessionId && activeWorkspaceTab === "test" ? "test" : "skill"
+  const workspaceSessionId =
+    effectiveWorkspaceTab === "test" && skillTestSessionId ? skillTestSessionId : sessionId
 
   // Build a set of added resource IDs for quick lookup
   const addedResourceIds = useMemo(() => {
@@ -612,9 +629,37 @@ function SkillCreatorLeftPanel({
         skillName={skillName}
       />
       <div className="flex min-h-0 flex-1 flex-col">
+        {skillTestSessionId ? (
+          <div className="flex shrink-0 items-center gap-1 border-b border-[hsl(var(--border))] px-3 py-2">
+            <button
+              type="button"
+              onClick={() => setActiveWorkspaceTab("skill")}
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                effectiveWorkspaceTab === "skill"
+                  ? "bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))]"
+                  : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+              }`}
+            >
+              <Hammer size={12} />
+              技能定义
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveWorkspaceTab("test")}
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                effectiveWorkspaceTab === "test"
+                  ? "bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))]"
+                  : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+              }`}
+            >
+              <FlaskConical size={12} />
+              SKILL 测试
+            </button>
+          </div>
+        ) : null}
         <WorkspaceFilesPanel
-          key={sessionId}
-          sessionId={sessionId}
+          key={workspaceSessionId}
+          sessionId={workspaceSessionId}
           enableEditor
           className="min-h-0 flex-1 border-b px-3 py-3"
           treeContainerClassName="min-h-0 flex-1 overflow-y-auto"

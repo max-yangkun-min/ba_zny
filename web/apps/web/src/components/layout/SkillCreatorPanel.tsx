@@ -1,5 +1,6 @@
 import {
   type ActiveRightTab,
+  apiFetch,
   getSocket,
   type ResourceBase,
   useCheckSkillFile,
@@ -8,6 +9,7 @@ import {
   useUiStore,
 } from "@blade-hq/agent-kit/react"
 import { extractLatestPlanMessages, type SkillCatalogItem } from "@blade-hq/agent-kit/plan"
+import { useQuery } from "@tanstack/react-query"
 import { FileText, GitBranch, PanelRightOpen, TestTube2 } from "lucide-react"
 import type { ComponentType } from "react"
 import { Suspense, lazy, useCallback, useEffect, useMemo } from "react"
@@ -86,7 +88,25 @@ export function SkillCreatorPanel() {
   const detailPanelOpen = useSkillCreatorStore((state) => state.detailPanelOpen)
   const setSelectedResource = useSkillCreatorStore((state) => state.setSelectedResource)
   const setDetailPanelOpen = useSkillCreatorStore((state) => state.setDetailPanelOpen)
+  const activeWorkspaceTab = useSkillCreatorStore((state) => state.activeWorkspaceTab)
   const { exists: hasSkillTest } = useCheckSkillFile(activeSessionId)
+
+  // 复用左面板的 skill-info 查询缓存，拿到 SKILL 测试 session id。
+  // 当左面板切到 "SKILL 测试" tab 时，TextEditor 也跟着切到测试 session
+  // 的工作区，文件点击预览才能正确显示。
+  const { data: skillInfo } = useQuery({
+    queryKey: ["sessions", activeSessionId, "skill-info"],
+    queryFn: async () => {
+      const response = await apiFetch(
+        `/api/sessions/${encodeURIComponent(activeSessionId!)}/skill-info`,
+      )
+      return response as { skill_test_session_id?: string | null } | null
+    },
+    enabled: !!activeSessionId,
+  })
+  const skillTestSessionId = skillInfo?.skill_test_session_id ?? null
+  const workspaceSessionId =
+    activeWorkspaceTab === "test" && skillTestSessionId ? skillTestSessionId : activeSessionId
 
   // Check if there are planning messages to decide whether to show the "规划" tab
   const messages = useChatStore(
@@ -122,9 +142,9 @@ export function SkillCreatorPanel() {
     <div className="flex h-full min-h-0 flex-col bg-[hsl(var(--background))]">
       <TabBar tabs={tabs} tab={effectiveTab} setTab={setTab} />
       <div className="min-h-0 flex-1">
-        {effectiveTab === "text-editor" ? activeSessionId ? (
+        {effectiveTab === "text-editor" ? workspaceSessionId ? (
           <Suspense fallback={<PanelLoading label="加载编辑器中..." />}>
-            <TextEditor sessionId={activeSessionId} />
+            <TextEditor sessionId={workspaceSessionId} />
           </Suspense>
         ) : (
           <EmptyState
