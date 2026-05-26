@@ -17,6 +17,11 @@ from pydantic import BaseModel
 from .oauth.models import OAuthUserInfo
 
 
+# 哨兵 user_id：平台级环境变量桶的归属（所有真实 user_id 为 UUID，不会撞）。
+# 平台桶在合并优先级中位于最低，能被用户 global / skill 桶 / runtime_env 等覆盖。
+PLATFORM_USER_ID = "__platform__"
+
+
 class User(BaseModel):
     id: str
     username: str

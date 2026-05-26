@@ -35,6 +35,7 @@ from .deps import (
     init_deps,
 )
 from .routes import (
+    admin_env,
     api_keys,
     config,
     env,
@@ -426,6 +427,8 @@ def create_app(
     app.include_router(sessions.router)
     app.include_router(user_preferences.router)
     app.include_router(user_env.router)
+    app.include_router(admin_env.router)
+    app.include_router(admin_env.readonly_router)
     app.include_router(api_keys.router)
     app.include_router(scheduled_tasks.router)
     app.include_router(solutions.router)

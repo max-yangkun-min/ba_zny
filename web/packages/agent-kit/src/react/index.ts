@@ -7,6 +7,8 @@ export type { BladeClientProviderProps } from "./provider"
 export * as apiKeysApi from "./api/api-keys"
 export type { ApiKeyCreateResponse, ApiKeyPublic } from "./api/api-keys"
 export * as authApi from "./api/auth"
+export * as envBucketsApi from "./api/env-buckets"
+export type { EnvBucket, PlatformEnvBucket } from "./api/env-buckets"
 // API
 export {
   apiFetch,
@@ -35,6 +37,7 @@ export * as scheduledTasksApi from "./api/scheduled-tasks"
 export * as softwareFactoryApi from "./api/software-factory"
 export { uploadFiles } from "./api/sessions"
 export * as skillsApi from "./api/skills"
+export type { GlobalSkillStats, InstalledRegistrySkill } from "./api/skills"
 export * from "./api/registry"
 export {
   agentSocket,

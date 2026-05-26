@@ -1,6 +1,7 @@
 import { BladeApiError, type BladeFetchInit, type HttpMethod } from "./rest"
 import { ApiKeysResource } from "./resources/api-keys"
 import { AuthResource } from "./resources/auth"
+import { EnvBucketsResource } from "./resources/env-buckets"
 import { GisResource } from "./resources/gis"
 import { LicensesResource } from "./resources/licenses"
 import { MemoriesResource } from "./resources/memories"
@@ -32,6 +33,7 @@ export class BladeClient {
   readonly options: BladeClientOptions
   readonly apiKeys: ApiKeysResource
   readonly auth: AuthResource
+  readonly envBuckets: EnvBucketsResource
   readonly gis: GisResource
   readonly licenses: LicensesResource
   readonly memories: MemoriesResource
@@ -52,6 +54,7 @@ export class BladeClient {
     }
     this.apiKeys = new ApiKeysResource(this)
     this.auth = new AuthResource(this)
+    this.envBuckets = new EnvBucketsResource(this)
     this.gis = new GisResource(this)
     this.licenses = new LicensesResource(this)
     this.memories = new MemoriesResource(this)

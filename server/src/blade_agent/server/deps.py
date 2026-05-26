@@ -21,7 +21,7 @@ from blade_agent.host.vibe_coding import VibeCodingConfigStore
 
 from .api_key_middleware import LastUsedBuffer
 from .api_keys import ApiKeyQuotaExceeded, ApiKeyStore
-from .auth import AuthenticatedUser, UserDB
+from .auth import PLATFORM_USER_ID, AuthenticatedUser, UserDB
 from .auth_setup import authenticate_request, init_auth
 from .scheduled_tasks import ScheduledTaskStore
 from .scheduler import SchedulerService
@@ -61,14 +61,18 @@ class RuntimeEnvStore:
 
 def _make_env_resolver(user_db: UserDB, runtime_store: RuntimeEnvStore, engine: Engine):
     """解析某次工具调用的用户环境变量。合并顺序（后者覆盖前者）：
-    global 桶 → <skill_id> 桶 → Blade CLI 注入 → 会话 runtime_env。
+    平台 global 桶 → 用户 global 桶 → 用户 <skill_id> 桶 → Blade CLI 注入 → 会话 runtime_env。
 
-    Blade CLI 的 BLADE_API_URL / BLADE_API_TOKEN 每次按当前用户即时算，不走
-    runtime_store。runtime_store 是 chat:send 级的临时存储（不带 runtime_env
-    的请求会清空它），把 CLI env 放进去会被清掉。返回值不含宿主 os.environ。"""
+    平台桶由 admin 通过 /api/admin/env/global 配置，对所有用户生效；同名 key
+    会被用户级配置覆盖（"默认值"语义）。Blade CLI 的 BLADE_API_URL /
+    BLADE_API_TOKEN 每次按当前用户即时算，不走 runtime_store。runtime_store
+    是 chat:send 级的临时存储（不带 runtime_env 的请求会清空它），把 CLI env
+    放进去会被清掉。返回值不含宿主 os.environ。"""
 
     def resolve(session_id: str, skill_id: str | None) -> dict[str, str]:
         merged: dict[str, str] = {}
+        # 平台桶：所有用户共享，优先级最低，可被任何用户级配置覆盖
+        merged.update(user_db.get_env_bucket(PLATFORM_USER_ID, "global"))
         user_id = engine._resolve_session_user_id(session_id)
         if user_id:
             merged.update(user_db.get_env_bucket(user_id, "global"))

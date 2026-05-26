@@ -4,6 +4,8 @@ export type * from "../../client/resources/skills"
 
 const r = (): SkillsResource => getClient().skills
 export const listSkills = (...args: Parameters<SkillsResource["listSkills"]>) => r().listSkills(...args)
+export const listInstalledRegistrySkills = (...args: Parameters<SkillsResource["listInstalledRegistrySkills"]>) =>
+  r().listInstalledRegistrySkills(...args)
 export const listSessionSkills = (...args: Parameters<SkillsResource["listSessionSkills"]>) => r().listSessionSkills(...args)
 export const resyncSkills = (...args: Parameters<SkillsResource["resyncSkills"]>) => r().resyncSkills(...args)
 export const searchSkills = (...args: Parameters<SkillsResource["searchSkills"]>) => r().searchSkills(...args)

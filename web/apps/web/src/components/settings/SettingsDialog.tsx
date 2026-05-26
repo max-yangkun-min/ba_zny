@@ -4,10 +4,13 @@ import {
   userPreferencesApi,
   useSessionStore,
 } from "@blade-hq/agent-kit/react"
-import { KeyRound, Settings, X } from "lucide-react"
+import { KeyRound, Settings, Variable, X } from "lucide-react"
 import { useEffect, useState } from "react"
 
 import { ApiKeysPanel } from "./ApiKeysPanel"
+import { EnvBucketsPanel } from "./EnvBucketsPanel"
+
+export type SettingsTab = "general" | "api-keys" | "env-buckets"
 
 interface SettingsDialogProps {
   open: boolean
@@ -15,8 +18,6 @@ interface SettingsDialogProps {
   sessionId?: string | null
   sessionMemoryEnabled?: boolean | null
 }
-
-type SettingsTab = "general" | "api-keys"
 
 export function SettingsDialog({
   open,
@@ -118,10 +119,16 @@ export function SettingsDialog({
               active={tab === "api-keys"}
               onClick={() => setTab("api-keys")}
             />
+            <TabButton
+              icon={<Variable size={13} />}
+              label="环境变量"
+              active={tab === "env-buckets"}
+              onClick={() => setTab("env-buckets")}
+            />
           </nav>
 
           <div className="flex flex-1 flex-col overflow-hidden">
-            {tab === "general" ? (
+            {tab === "general" && (
               <GeneralPanel
                 backendUrlDraft={backendUrlDraft}
                 setBackendUrlDraft={setBackendUrlDraft}
@@ -141,9 +148,9 @@ export function SettingsDialog({
                   if (!isSavingConfig) onOpenChange(false)
                 }}
               />
-            ) : (
-              <ApiKeysPanel active={tab === "api-keys"} />
             )}
+            {tab === "api-keys" && <ApiKeysPanel active={tab === "api-keys"} />}
+            {tab === "env-buckets" && <EnvBucketsPanel active={tab === "env-buckets"} />}
           </div>
         </div>
       </div>

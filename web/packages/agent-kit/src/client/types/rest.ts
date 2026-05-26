@@ -1045,6 +1045,49 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/env/global": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Platform Env Global */
+        get: operations["read_platform_env_global_api_admin_env_global_get"];
+        /** Write Platform Env Global */
+        put: operations["write_platform_env_global_api_admin_env_global_put"];
+        post?: never;
+        /** Delete Platform Env Global */
+        delete: operations["delete_platform_env_global_api_admin_env_global_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/env/platform": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Platform Env For User
+         * @description 所有登录用户可读的平台 env 视图。
+         *
+         *     Why: 普通用户在「我的」面板上方需要看到平台默认值，才能理解自己同名 key 的
+         *     覆盖关系。值是明文——沙盒里用户本来就能 ``echo $X`` 读到，藏不住；admin 在
+         *     写入时已经被警告"所有用户可读"。
+         */
+        get: operations["read_platform_env_for_user_api_env_platform_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/user/api-keys/": {
         parameters: {
             query?: never;
@@ -1320,6 +1363,26 @@ export interface paths {
          * @description Search skills by query using semantic search.
          */
         get: operations["search_skills_api_skills_search_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/installed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Installed Skills
+         * @description 列出当前用户在远程 registry 已安装的所有 skill（透传 /api/me/skills）。
+         */
+        get: operations["list_installed_skills_api_skills_installed_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2853,6 +2916,13 @@ export interface components {
             /** Pinned */
             pinned: boolean;
         };
+        /** PlatformEnvBucket */
+        PlatformEnvBucket: {
+            /** Env */
+            env: {
+                [key: string]: string;
+            };
+        };
         /** PreviewUrl */
         PreviewUrl: {
             /** Name */
@@ -3064,6 +3134,13 @@ export interface components {
         };
         /** SetEnvBucketRequest */
         SetEnvBucketRequest: {
+            /** Env */
+            env: {
+                [key: string]: string;
+            };
+        };
+        /** SetPlatformEnvBucketRequest */
+        SetPlatformEnvBucketRequest: {
             /** Env */
             env: {
                 [key: string]: string;
@@ -5595,6 +5672,101 @@ export interface operations {
             };
         };
     };
+    read_platform_env_global_api_admin_env_global_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlatformEnvBucket"];
+                };
+            };
+        };
+    };
+    write_platform_env_global_api_admin_env_global_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetPlatformEnvBucketRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlatformEnvBucket"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_platform_env_global_api_admin_env_global_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: string;
+                    };
+                };
+            };
+        };
+    };
+    read_platform_env_for_user_api_env_platform_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlatformEnvBucket"];
+                };
+            };
+        };
+    };
     list_api_keys_api_user_api_keys__get: {
         parameters: {
             query?: never;
@@ -6309,6 +6481,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_installed_skills_api_skills_installed_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
         };

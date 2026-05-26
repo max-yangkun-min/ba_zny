@@ -8,11 +8,29 @@ export interface GlobalSkillStats {
   installed_skill_count: number
 }
 
+// 远程 registry 已安装 skill 的最小字段集。
+// 后端原样透传 registry 的 /api/me/skills 响应里的 skills 数组。
+export interface InstalledRegistrySkill {
+  id: string
+  name: string
+  description?: string | null
+  is_installed?: boolean
+  is_preset?: boolean
+  preinstalled?: boolean
+  org_display_name?: string | null
+  // True 表示该 skill 自带 tools.py（代码型）。旧版 bh 不返回此字段时为 undefined。
+  has_tools?: boolean
+}
+
 export class SkillsResource {
   constructor(private client: BladeClient) {}
 
   listSkills(init?: RequestInit): Promise<SkillSummary[]> {
     return this.client.jsonFromInit("/api/skills", init)
+  }
+
+  listInstalledRegistrySkills(init?: RequestInit): Promise<InstalledRegistrySkill[]> {
+    return this.client.jsonFromInit("/api/skills/installed", init)
   }
 
   listSessionSkills(sessionId: string, init?: RequestInit): Promise<SkillSummary[]> {

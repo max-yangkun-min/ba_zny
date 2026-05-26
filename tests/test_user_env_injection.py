@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from blade_agent.host.tool_host import BashToolProvider
-from blade_agent.server.auth import UserDB
+from blade_agent.server.auth import PLATFORM_USER_ID, UserDB
 from blade_agent.server.deps import RuntimeEnvStore
 
 from _tool_providers_helpers import FakeCommandRunner, _context
@@ -66,7 +66,10 @@ def test_env_resolver_merge_precedence(tmp_path: Path) -> None:
     resolve = _make_env_resolver(db, store, _Engine())
 
     bash_scope = resolve("s1", None)
-    assert bash_scope == {"SHARED": "runtime", "DB_HOST": "h", "SEAT_IP": "1.2.3.4"}
+    # compose_blade_cli_env 会额外注入 BLADE_API_URL，断言用户配置部分即可
+    assert bash_scope["SHARED"] == "runtime"
+    assert bash_scope["DB_HOST"] == "h"
+    assert bash_scope["SEAT_IP"] == "1.2.3.4"
 
     skill_scope = resolve("s1", "notion")
     assert skill_scope["SHARED"] == "runtime"
@@ -87,6 +90,56 @@ def test_env_resolver_unknown_user_degrades_to_runtime_env(tmp_path: Path) -> No
 
     resolve = _make_env_resolver(db, store, _Engine())
     assert resolve("s1", "notion") == {"SEAT_IP": "1.2.3.4"}
+
+
+def test_env_resolver_platform_bucket_lowest_priority(tmp_path: Path) -> None:
+    """平台 global 桶在最低优先级，被用户 global / skill / runtime_env 依次覆盖。"""
+    db = _user_db(tmp_path)
+    db.set_env_bucket(
+        PLATFORM_USER_ID, "global", {"SHARED": "platform", "PLATFORM_ONLY": "yes"}
+    )
+    db.set_env_bucket("u1", "global", {"SHARED": "user", "USER_GLOBAL": "ug"})
+    db.set_env_bucket("u1", "notion", {"SHARED": "skill", "SKILL_KEY": "sk"})
+    store = RuntimeEnvStore()
+    store.set("s1", {"SHARED": "runtime", "SEAT_IP": "1.2.3.4"})
+
+    class _Engine:
+        def _resolve_session_user_id(self, session_id: str) -> str:
+            return "u1"
+
+    from blade_agent.server.deps import _make_env_resolver
+
+    resolve = _make_env_resolver(db, store, _Engine())
+
+    bash_scope = resolve("s1", None)
+    # runtime > user.global > platform.global
+    assert bash_scope["SHARED"] == "runtime"
+    assert bash_scope["PLATFORM_ONLY"] == "yes"
+    assert bash_scope["USER_GLOBAL"] == "ug"
+    assert bash_scope["SEAT_IP"] == "1.2.3.4"
+
+    skill_scope = resolve("s1", "notion")
+    # runtime > user.skill > user.global > platform.global
+    assert skill_scope["SHARED"] == "runtime"
+    assert skill_scope["PLATFORM_ONLY"] == "yes"
+    assert skill_scope["USER_GLOBAL"] == "ug"
+    assert skill_scope["SKILL_KEY"] == "sk"
+
+
+def test_env_resolver_platform_bucket_applies_to_unknown_user(tmp_path: Path) -> None:
+    """会话无 user_id（如未登录场景）时，平台桶仍生效。"""
+    db = _user_db(tmp_path)
+    db.set_env_bucket(PLATFORM_USER_ID, "global", {"PLATFORM_KEY": "pv"})
+    store = RuntimeEnvStore()
+
+    class _Engine:
+        def _resolve_session_user_id(self, session_id: str) -> None:
+            return None
+
+    from blade_agent.server.deps import _make_env_resolver
+
+    resolve = _make_env_resolver(db, store, _Engine())
+    assert resolve("s1", None) == {"PLATFORM_KEY": "pv"}
 
 
 @pytest.mark.asyncio

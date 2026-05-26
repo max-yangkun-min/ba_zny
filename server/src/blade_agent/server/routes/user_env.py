@@ -68,7 +68,7 @@ def list_env_buckets(
     return [EnvBucket(bucket=name, env=env) for name, env in buckets.items()]
 
 
-@router.get("/{bucket}")
+@router.get("/{bucket:path}")
 def get_env_bucket(
     bucket: str,
     user_id: str = Depends(deps.get_current_user_id),
@@ -77,7 +77,7 @@ def get_env_bucket(
     return EnvBucket(bucket=bucket, env=user_db.get_env_bucket(user_id, bucket))
 
 
-@router.put("/{bucket}")
+@router.put("/{bucket:path}")
 def set_env_bucket(
     bucket: str,
     body: SetEnvBucketRequest,
@@ -89,7 +89,7 @@ def set_env_bucket(
     return EnvBucket(bucket=bucket, env=body.env)
 
 
-@router.delete("/{bucket}")
+@router.delete("/{bucket:path}")
 def delete_env_bucket(
     bucket: str,
     user_id: str = Depends(deps.get_current_user_id),
