@@ -669,6 +669,33 @@ class SkillRegistry:
             logger.warning("count_installed_skills failed: %s %s", type(exc).__name__, exc)
             return False, 0
 
+    def list_installed_skills(self, token: str | None) -> list[dict[str, object]]:
+        """列出当前用户在远程 registry 已安装的所有 skill。
+
+        透传 token 给 registry 的 ``/api/me/skills``，原样返回 skills 数组。
+        未配置 registry / 缺少 token / 远程拒绝时返回空列表。
+        """
+        if not registry_enabled(self._registry_url) or not token:
+            return []
+        try:
+            response = httpx.get(
+                f"{self._registry_url}/api/me/skills",
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=5,
+                verify=get_ssl_verify(),
+            )
+            response.raise_for_status()
+            data = response.json()
+            if not isinstance(data, dict):
+                return []
+            skills = data.get("skills")
+            if not isinstance(skills, list):
+                return []
+            return [item for item in skills if isinstance(item, dict)]
+        except Exception as exc:
+            logger.warning("list_installed_skills failed: %s %s", type(exc).__name__, exc)
+            return []
+
     def list_remote_scenario_resources(
         self,
         token: str | None,

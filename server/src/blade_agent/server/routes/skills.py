@@ -46,6 +46,13 @@ def search_skills(
     return {"results": results}
 
 
+@router.get("/installed")
+def list_installed_skills(auth: AuthenticatedUser = Depends(get_current_auth)):
+    """列出当前用户在远程 registry 已安装的所有 skill（透传 /api/me/skills）。"""
+    engine = get_engine()
+    return engine.skill_registry.list_installed_skills(_registry_token(auth))
+
+
 @router.get("/scenario-resources")
 def list_scenario_resources_from_bladehub(
     limit: int = Query(500, ge=1, le=2000, description="Maximum number of scenario resources"),
