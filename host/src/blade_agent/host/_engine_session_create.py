@@ -35,6 +35,7 @@ class EngineSessionCreateMixin:
         is_persistent: bool = False,
         session_env: dict[str, str] | None = None,
         workspace_id: str | None = None,
+        disable_tools: tuple[str, ...] | list[str] | None = None,
         pre_workspace_hook: Callable[[str, Path], None] | None = None,
         pre_init_hook: Callable[[str, Path], None] | None = None,
     ) -> str:
@@ -87,6 +88,7 @@ class EngineSessionCreateMixin:
             is_persistent=is_persistent,
             session_env=session_env,
             workspace_id=workspace_id,
+            disable_tools=disable_tools,
         )
         if pre_workspace_hook is not None:
             pre_workspace_hook(session_id, self._session_manager.user_workspace(session_id))

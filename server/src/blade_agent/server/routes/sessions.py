@@ -96,6 +96,7 @@ class CreateSessionRequest(BaseModel):
     is_persistent: bool = False
     env: dict[str, str] | None = None
     workspace_id: str | None = None
+    disable_tools: list[str] | None = None
 
     @model_validator(mode="after")
     def validate_top_level_ids(self) -> CreateSessionRequest:
@@ -275,6 +276,7 @@ def create_session(body: CreateSessionRequest, user_id: str = Depends(get_curren
             "is_persistent": body.is_persistent,
             "session_env": _validate_session_env(body.env) if body.env is not None else None,
             "workspace_id": workspace_id,
+            "disable_tools": body.disable_tools,
         }
         memory_enabled = body.memory_enabled
         if memory_enabled is None:

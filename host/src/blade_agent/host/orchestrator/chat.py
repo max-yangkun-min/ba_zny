@@ -578,6 +578,7 @@ class ChatOrchestrator:
             self._tool_registry,
             effective_tool_filter,
             skill_tools_enabled=solution.skill_tools_enabled if solution is not None else True,
+            disable_tools=getattr(session_info, "disable_tools", ()),
         )
         mode_registry = narrow_mode_registry_to_session_mcp(
             mode_registry,

@@ -12,6 +12,7 @@ def build_mode_tool_registry(
     *,
     skill_tools_enabled: bool = True,
     expose_skill_search: bool | None = None,
+    disable_tools: tuple[str, ...] | list[str] | None = None,
 ) -> MutableLoopToolRegistry:
     include_names = tool_filter.include_names
     exclude_names = set(tool_filter.exclude_names)
@@ -23,6 +24,13 @@ def build_mode_tool_registry(
         )
     elif expose_skill_search is False:
         exclude_names.add("skill:SearchSkills")
+    for item in disable_tools or ():
+        text = str(item).strip()
+        if not text:
+            continue
+        exclude_names.add(text)
+        if ":" not in text:
+            exclude_names.add(f"builtin:{text}")
     if include_names is None:
         if not exclude_names:
             return MutableLoopToolRegistry(registry)

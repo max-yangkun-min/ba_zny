@@ -15,6 +15,7 @@ export interface CreateSessionRequest {
   software_factory_id?: number | null
   memory_enabled?: boolean | null
   env?: Record<string, string>
+  disable_tools?: string[] | null
 }
 
 export interface CheckpointNode {
@@ -141,6 +142,7 @@ function toCreateSessionPayload(request: CreateSessionRequest) {
     workspace_id: request.workspace_id ?? null,
     software_factory_id: request.software_factory_id ?? null,
     env: request.env,
+    disable_tools: request.disable_tools ?? null,
   }
 }
 

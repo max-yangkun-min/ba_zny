@@ -69,6 +69,7 @@ class SessionInfo:
     is_persistent: bool = False
     session_env: dict[str, str] | None = None
     workspace_id: str | None = None
+    disable_tools: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,7 +89,7 @@ class SessionIndex:
         "id, intent, status, created_at, updated_at, plan_summary, user_id, "
         "solution_id, biz_role_id, template_id, model, shared, primary_skill_id, bound_skill_id, "
         "replay_state, is_pinned, pinned_at, is_example, memory_enabled, "
-        "is_persistent, session_env, workspace_id"
+        "is_persistent, session_env, workspace_id, disable_tools_json"
     )
 
     def __init__(
@@ -154,6 +155,7 @@ class SessionIndex:
         self._ensure_column("is_persistent", "INTEGER DEFAULT 0")
         self._ensure_column("session_env", "TEXT")
         self._ensure_column("workspace_id", "TEXT")
+        self._ensure_column("disable_tools_json", "TEXT NOT NULL DEFAULT '[]'")
         self._ensure_share_schema()
         self._migrate_entry_type_to_template_id()
         self._backfill_entry_type_from_template_id()
@@ -232,6 +234,7 @@ class SessionIndex:
         is_persistent: bool = False,
         session_env: dict[str, str] | None = None,
         workspace_id: str | None = None,
+        disable_tools: tuple[str, ...] | list[str] | None = None,
     ) -> SessionInfo:
         now = _now()
         now_str = now.isoformat()
@@ -249,6 +252,10 @@ class SessionIndex:
         if biz_role_id and not solution_id:
             raise ValueError("biz_role_id requires solution_id")
         workspace_id = _clean_optional(workspace_id)
+        disable_tools_json = json.dumps(
+            [str(item).strip() for item in (disable_tools or []) if str(item).strip()],
+            ensure_ascii=False,
+        )
         legacy_entry_type = legacy_entry_type_from_template_id(template_id)
         serialized_session_env = _dump_session_env(session_env)
         with self._lock:
@@ -256,8 +263,8 @@ class SessionIndex:
                 "INSERT INTO sessions "
                 "(id, intent, status, created_at, updated_at, user_id, "
                 "solution_id, biz_role_id, template_id, model, entry_type, primary_skill_id, "
-                "memory_enabled, is_persistent, session_env, workspace_id) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "memory_enabled, is_persistent, session_env, workspace_id, disable_tools_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     session_id,
                     intent,
@@ -275,6 +282,7 @@ class SessionIndex:
                     int(is_persistent),
                     serialized_session_env,
                     workspace_id,
+                    disable_tools_json,
                 ),
             )
             self._conn.commit()
@@ -294,6 +302,11 @@ class SessionIndex:
             is_persistent=is_persistent,
             session_env=dict(session_env or {}),
             workspace_id=workspace_id,
+            disable_tools=tuple(
+                str(item).strip()
+                for item in (disable_tools or [])
+                if str(item).strip()
+            ),
         )
 
     def update_session_env(self, session_id: str, session_env: dict[str, str]) -> SessionInfo | None:
@@ -720,6 +733,7 @@ class SessionIndex:
             is_persistent,
             session_env,
             workspace_id,
+            disable_tools_json,
         ) = row
         session_id = str(sid)
         clean_solution_id = _clean_optional(None if solution_id is None else str(solution_id))
@@ -774,7 +788,24 @@ class SessionIndex:
             is_persistent=bool(is_persistent) if is_persistent is not None else False,
             session_env=_load_session_env(session_env),
             workspace_id=None if workspace_id is None else str(workspace_id),
+            disable_tools=tuple(
+                item
+                for item in _load_string_list_json(disable_tools_json)
+                if item.strip()
+            ),
         )
+
+
+def _load_string_list_json(value: object) -> list[str]:
+    if value in (None, ""):
+        return []
+    try:
+        data = json.loads(str(value))
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(data, list):
+        return []
+    return [str(item) for item in data if isinstance(item, (str, int, float))]
 
     @staticmethod
     def _row_to_share(row: tuple[object, ...]) -> SessionShareInfo:
