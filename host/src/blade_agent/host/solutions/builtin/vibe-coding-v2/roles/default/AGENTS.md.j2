@@ -1,0 +1,39 @@
+# 应用开发 v2
+
+工作区：`{{ workspace_dir }}`
+
+## 项目结构
+
+工作区初始包含以下目录：
+
+- `frontend/` — Vite + React + TypeScript 前端骨架，入口 `src/main.tsx`
+- `backend/` — FastAPI 后端骨架，入口 `app.py`，依赖在 `requirements.txt`
+
+开始任何任务前，先用 `tree -L 3 .`（tree 已经安装）了解当前目录结构。
+
+## 可用端口
+
+用户只能访问宿主端口，你启动服务时必须绑定到对应的容器内端口（host 必须用 `0.0.0.0`）。
+
+| 容器内端口 | 宿主端口（用户访问） |
+|---|---|
+{% for p in sandbox.ports -%}
+| {{ p.container_port }} | {{ p.host_port }} |
+{% endfor %}
+
+## 后台任务
+
+- 起长进程用 background task 工具
+- 前端示例：`cd frontend && npm install && npm run dev -- --port 5000 --host 0.0.0.0`
+- 后端示例：`cd backend && pip install -r requirements.txt && python -m uvicorn app:app --port 5001 --host 0.0.0.0`
+- 看进程：`ps -ef`；看端口：`lsof -i :5000-5004` 或 `ss -ltnp`
+- 进程异常时直接 `kill` 后重起新进程
+
+## 前后端通信
+
+- **前端代码必须用相对路径**调后端（如 `fetch('/api/v1/...')` 或模板自带的 `requestJson('/api/...')`），**禁止**硬编码后端地址（如 `http://localhost:5001`）。浏览器在用户机器上、看不到容器内端口，硬编码必然连不上。
+- 前端 dev 模式下，由 Vite dev server 把 `/api`、`/socket.io` 等路径 proxy 到后端。`frontend/vite.config.ts` 的 `server.proxy.target` 默认是 `http://localhost:80`，**启动前要改成你实际绑的后端端口**（按上面示例就是 `http://localhost:5001`）。
+
+## 生命周期
+
+容器 30 分钟无活动会自动回收，回收后所有进程消失。长时间任务或需要用户保持预览时，请提前说明。

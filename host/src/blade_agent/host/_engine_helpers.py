@@ -19,16 +19,12 @@ import yaml
 
 from blade_agent.core.events import EventHandler, emit
 from blade_agent.core.protocols.llm import LLMClient as LLMClientProtocol
-from blade_agent.core.protocols.tracing import TracingProvider
-from blade_agent.core.runtime.loop import agent_loop
-from blade_agent.core.runtime.types import LLMRequestConfig, ToolCallContext, ToolResult
+from blade_agent.core.runtime.types import LLMRequestConfig
 from blade_agent.core.tracing import build_trace_headers, extract_trace_context
 
-from .fork_pause import ChildPauseState, build_child_pause_entry
+from .fork_pause import ChildPauseState
 from .projections import ProjectionBuilder
 from .memory import (
-    MemoryInjectionCoordinator,
-    MemoryStore,
     _MULTI_SKILL,
     detect_skill_from_messages,
     has_explicit_memory_request,
@@ -40,13 +36,9 @@ from .orchestrator.chat_history import (
     _emit_and_persist_tool_ui,
     normalize_runtime_entry_in_place,
 )
-from .orchestrator.prompt import DEFAULT_BASE_PROMPT
-from .paths import to_display_cwd
 from .sandbox import SandboxConfig
-from .sessions import TEMPLATES, TemplateId
-from .sessions.templates import DEFAULT_TEMPLATE
 from .sessions.compaction.token_budget import estimate_tokens
-from .solutions import BizRole, Solution, compile_template, resolve_for_db
+from .solutions import BizRole, Solution, compile_template
 from .skills.registry import copy_skill_common
 
 logger = logging.getLogger(__name__)
@@ -448,292 +440,6 @@ async def maybe_generate_session_title(
     return title or fallback_title
 
 
-async def spawn_fork_agent(
-    *,
-    request: Any,
-    session_manager: Any,
-    skill_registry: Any,
-    solution_registry: Any | None = None,
-    prompt_builder: Any,
-    llm: LLMClientProtocol,
-    event_handler: EventHandler | None,
-    sandbox_enabled: bool = False,
-    tracing_provider: TracingProvider | None = None,
-    memory_store: MemoryStore | None = None,
-    on_entry: Callable[[str, dict[str, Any]], None] | None = None,
-    on_child_pause: Callable[[ChildPauseState], None] | None = None,
-    tool_registry_token: str | None = None,
-) -> ToolResult:
-    """Run a fork agent loop — extracted from Engine for file-size reasons."""
-    if request.tool_registry is None:
-        return ToolResult(output="fork tool registry is not available", is_error=True)
-
-    session_id = request.context.session_id
-    session_info = session_manager.index.get(session_id)
-    if session_info is None:
-        return ToolResult(output="session not found", is_error=True)
-
-    loop_name = f"agent:{uuid.uuid4().hex[:8]}"
-    session_config = session_manager.get_session_config(session_id)
-    # 持久 session 在容器里的 cwd 必须与运行期 root resolver 保持一致，
-    # 否则 sandbox runtime 会拒绝 cwd outside root。
-    user_workspace = session_manager.sandbox_workspace_for_session(session_id)
-    llm_history = session_manager.context_builder(session_id).build_llm_context()
-
-    resolved = resolve_for_db(
-        solution_id=getattr(session_info, "solution_id", None),
-        template_id=getattr(session_info, "template_id", None),
-    )
-    resolved_kind = resolved.kind
-    resolved_id = resolved.id
-    template = None
-    solution = None
-    if resolved_kind == "solution":
-        if solution_registry is None:
-            if resolved_id != TemplateId.DEFAULT.value:
-                return ToolResult(output="solution registry is not available", is_error=True)
-            template = DEFAULT_TEMPLATE
-        else:
-            solution = solution_registry.get(resolved_id)
-            solution = _apply_session_setup_snapshot(session_manager, session_id, solution)
-    else:
-        template = (
-            DEFAULT_TEMPLATE
-            if resolved_id == TemplateId.DEFAULT.value
-            else TEMPLATES[TemplateId(resolved_id)]
-        )
-
-    skill_layer = None
-    if request.skill_id:
-        if resolved_kind == "solution":
-            meta = _find_session_skill(
-                skill_registry,
-                session_manager.sandbox_skill_root(session_id),
-                request.skill_id,
-            )
-            if meta is None:
-                return ToolResult(output=f"skill '{request.skill_id}' is not available in this solution", is_error=True)
-            skill_body = Path(meta.md_path).read_text(encoding="utf-8")
-        else:
-            try:
-                skill_body = skill_registry.get_body(request.skill_id)
-            except Exception:
-                skill_body = ""
-        skill_layer = f"<skill-context>\n{skill_body}\n</skill-context>" if skill_body else None
-
-    # Inject memories for child agent via Coordinator
-    memories_text = ""
-    if memory_store is not None:
-        coordinator = MemoryInjectionCoordinator(memory_store)
-        mem_result = coordinator.inject(
-            user_id=session_info.user_id,
-            skill_name=request.skill_id or None,
-        )
-        memories_text = mem_result["text"]
-        if mem_result["injected"]:
-            logger.info(
-                "[Memory:注入] fork skill=%s 注入 %d 条记忆（技能 %d + 通用 %d）",
-                request.skill_id, len(mem_result["injected"]),
-                len(mem_result["skill_memories"]), len(mem_result["general_memories"]),
-            )
-
-    prompt = prompt_builder.build_prompt(
-        template=template,
-        solution=solution,
-        biz_role_id=getattr(session_info, "biz_role_id", None),
-        session_id=session_id,
-        user_id=getattr(session_info, "user_id", None),
-        mode=session_manager.mode_manager.get_spec(request.context.mode),
-        base_prompt=DEFAULT_BASE_PROMPT,
-        tools=request.tool_registry.list_tools(),
-        memory=memories_text,
-        cwd=to_display_cwd(user_workspace, sandbox_enabled=sandbox_enabled),
-        user_workspace=user_workspace,
-        sandbox_enabled=sandbox_enabled,
-    )
-    system_prompt = prompt.system_prompt
-    if skill_layer:
-        system_prompt = "\n\n".join(part for part in (system_prompt, skill_layer) if part)
-    user_prompt = request.prompt
-    prompt_prefix_parts = [item for item in prompt.user_message_injections if item]
-    prompt_prefix_parts.append(_CHILD_AGENT_ASKUSER_INSTRUCTION)
-    prefix = "\n\n".join(item for item in prompt_prefix_parts if item)
-    if prefix:
-        user_prompt = f"{prefix}\n\n{request.prompt}"
-
-    handler = request.context.event_handler or event_handler
-    ok = True
-    error: str | None = None
-    _, parent_chat_run_id, _ = extract_trace_context(request.context.trace_context)
-    child_trace_context = (
-        build_trace_headers(session_id, parent_chat_run_id, loop_name)
-        if parent_chat_run_id
-        else None
-    )
-    # 评测可观测性：fork 子 agent 是独立 agent 实例（agent_id = loop_name）
-    # 父 agent_id 取自 request.context.loop_name；call_role 仍是 "main"（在 fork 视角它就是 main）。
-    from .eval_headers import agent_id_from_loop_name, merge_eval_headers
-    child_agent_id = agent_id_from_loop_name(loop_name)
-    parent_agent_id = agent_id_from_loop_name(getattr(request.context, "loop_name", None))
-    eval_extra = merge_eval_headers(
-        child_trace_context,
-        session_id,
-        agent_id=child_agent_id,
-        parent_agent_id=parent_agent_id,
-        agent_kind="fork",
-        call_role="main",
-    )
-    llm_config = LLMRequestConfig(
-        model=session_config.model,
-        enable_thinking=session_config.enable_thinking,
-        extra_headers=eval_extra,
-    )
-    turn_id_factory = build_loop_turn_id_factory(loop_name)
-    emit(
-        handler,
-        "agent:start",
-        session_id,
-        loop_name=loop_name,
-        skill_id=request.skill_id,
-        description=request.description,
-        prompt=request.prompt,
-        parent_fork_tool_call_id=str(request.parent_tool_call_id or ""),
-    )
-    try:
-        result = await agent_loop(
-            llm=llm,
-            llm_config=llm_config,
-            system_prompt=system_prompt,
-            history=[*llm_history, {"role": "user", "content": user_prompt}],
-            get_tool_specs=request.tool_registry.to_llm_schema,
-            call_tool=request.tool_registry.call_tool,
-            resolve_tool_name=request.tool_registry.resolve_from_llm,
-            context=ToolCallContext(
-                session_id=session_id,
-                loop_name=loop_name,
-                cwd=str(user_workspace),
-                max_turns=request.max_turns,
-                trace_context=child_trace_context,
-                event_handler=handler,
-                mode=request.context.mode,
-                tool_registry=request.tool_registry,
-                turn_id_factory=turn_id_factory,
-                drain_background_tasks=request.context.drain_background_tasks,
-                on_background_task_completed=request.context.on_background_task_completed,
-            ),
-            pause_on_tools={"builtin:AskUserQuestion"},
-            max_turns=request.max_turns,
-            event_handler=handler,
-            on_entry=(
-                lambda entry: on_entry(
-                    loop_name,
-                    _with_parent_fork_tool_call_id(entry, request.parent_tool_call_id),
-                )
-            )
-            if on_entry is not None
-            else None,
-            plan_progress_tracker=request.plan_progress_tracker,
-            tracing_provider=tracing_provider,
-        )
-        if result.finish_reason == "paused" and result.pause_tool is not None:
-            child_pause_tool = dict(result.pause_tool)
-            child_pause_tool_call_id = str(child_pause_tool.get("tool_call_id") or "")
-            child_pause_entry = build_child_pause_entry(
-                parent_loop_name=request.context.loop_name,
-                parent_tool_call_id=str(request.parent_tool_call_id or ""),
-                child_loop_name=loop_name,
-                description=request.description,
-                pause_tool_data=child_pause_tool,
-            )
-            if request.context.persist_entry is not None:
-                request.context.persist_entry(request.context.loop_name, child_pause_entry)
-            else:
-                history_store = session_manager.history_store(session_id)
-                history_store.append(child_pause_entry)
-            if child_pause_tool_call_id and on_child_pause is not None:
-                dynamic_entries: tuple[Any, ...] = ()
-                dynamic_snapshot = getattr(
-                    request.tool_registry,
-                    "dynamic_tool_entries",
-                    None,
-                )
-                if callable(dynamic_snapshot):
-                    dynamic_entries = tuple(dynamic_snapshot())
-                on_child_pause(
-                    ChildPauseState(
-                        session_id=session_id,
-                        child_loop_name=loop_name,
-                        child_pause_tool_call_id=child_pause_tool_call_id,
-                        parent_loop_name=request.context.loop_name,
-                        parent_tool_call_id=str(request.parent_tool_call_id or ""),
-                        description=request.description,
-                        skill_id=request.skill_id,
-                        system_prompt=system_prompt,
-                        tool_registry_token=tool_registry_token,
-                        llm_config=llm_config,
-                        mode=request.context.mode,
-                        cwd=str(user_workspace),
-                        max_turns_remaining=max(request.max_turns - result.turns_used, 0),
-                        parent_trace_context=(
-                            dict(request.context.trace_context)
-                            if request.context.trace_context is not None
-                            else None
-                        ),
-                        initial_user_prompt=request.prompt,
-                        parent_llm_history_snapshot=[dict(message) for message in llm_history],
-                        pause_tool=child_pause_tool,
-                        runtime_tool_names=frozenset(request.tool_registry.list_runtime_names()),
-                        dynamic_tool_entries=dynamic_entries,
-                        include_providers=request.include_providers,
-                        exclude_tools=request.exclude_tools,
-                    )
-                )
-            pause_payload = {
-                **child_pause_tool,
-                "parent_fork_tool_call_id": str(request.parent_tool_call_id or ""),
-                "source_loop": {
-                    "name": loop_name,
-                    "description": request.description,
-                },
-            }
-            emit(
-                handler,
-                "loop:child_pause",
-                session_id,
-                loop_name=loop_name,
-                child_loop_name=loop_name,
-                child_pause_tool_call_id=child_pause_tool_call_id,
-                parent_loop_name=request.context.loop_name,
-                parent_fork_tool_call_id=str(request.parent_tool_call_id or ""),
-                description=request.description,
-                pause_tool_data=pause_payload,
-            )
-            return ToolResult(
-                output=result.output,
-                metadata={"finish_reason": result.finish_reason},
-                pause=pause_payload,
-            )
-        metadata: dict[str, Any] | None = None
-        if result.finish_reason != "completed":
-            metadata = {"finish_reason": result.finish_reason}
-        return ToolResult(output=result.output, metadata=metadata)
-    except Exception as exc:
-        ok = False
-        error = str(exc)
-        return ToolResult(output=error, is_error=True)
-    finally:
-        emit(
-            handler,
-            "agent:end",
-            session_id,
-            loop_name=loop_name,
-            skill_id=request.skill_id,
-            description=request.description,
-            parent_fork_tool_call_id=str(request.parent_tool_call_id or ""),
-            ok=ok,
-            error=error,
-        )
-
 
 class EngineHelperMixin:
     def get_session_sandbox(self, session_id: str) -> Path:
@@ -1128,3 +834,8 @@ class EngineHelperMixin:
             tasks=tasks,
         )
         return {"summary_length": len(summary), "task_count": len(tasks)}
+
+
+# Re-export spawn_fork_agent so existing callers still find it here.
+# 实际定义在 _engine_fork_helper.py，拆分是为了让本文件不超过 PyArmor 试用版限制。
+from ._engine_fork_helper import spawn_fork_agent  # noqa: E402,F401

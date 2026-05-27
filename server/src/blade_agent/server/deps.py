@@ -19,6 +19,7 @@ from blade_agent.host.skills.source_paths import SkillSourceConfig
 from blade_agent.host.quick_scenarios import QuickScenarioStore
 from blade_agent.host.software_factory import ModuleBlueprint, SoftwareFactoryStore
 from blade_agent.host.vibe_coding import VibeCodingConfigStore
+from blade_agent.services.sandbox_port_pool import SandboxPortPool
 
 from .api_key_middleware import LastUsedBuffer
 from .api_keys import ApiKeyQuotaExceeded, ApiKeyStore
@@ -40,6 +41,7 @@ _api_key_store: ApiKeyStore | None = None
 _api_key_last_used_buffer: LastUsedBuffer | None = None
 _scheduled_task_store: ScheduledTaskStore | None = None
 _scheduler: SchedulerService | None = None
+_sandbox_port_pool: SandboxPortPool | None = None
 _background_sessions: dict[str, asyncio.Task] = {}
 _runtime_env_store: "RuntimeEnvStore | None" = None
 
@@ -95,6 +97,7 @@ def init_deps(
     global _engine, _user_db, _vibe_coding_store, _quick_scenario_store, _software_factory_store
     global _runtime_env_store
     global _api_key_store, _api_key_last_used_buffer, _scheduled_task_store, _scheduler
+    global _sandbox_port_pool
     config = EngineConfig()
     engine = Engine(
         skill_source_paths=skill_config.source_paths,
@@ -118,6 +121,7 @@ def init_deps(
     _api_key_last_used_buffer = LastUsedBuffer()
     _scheduled_task_store = ScheduledTaskStore(workspace / ".sessions.db")
     _scheduler = SchedulerService(store=_scheduled_task_store, engine=engine)
+    _sandbox_port_pool = SandboxPortPool(workspace / ".sessions.db")
     init_auth(user_db)
     engine.set_env_resolver(_make_env_resolver(user_db, runtime_env_store, engine))
 
@@ -210,6 +214,11 @@ def get_api_key_store() -> ApiKeyStore:
 def get_api_key_last_used_buffer() -> LastUsedBuffer:
     assert _api_key_last_used_buffer is not None, "ApiKey last_used buffer not initialized"
     return _api_key_last_used_buffer
+
+
+def get_sandbox_port_pool() -> SandboxPortPool:
+    assert _sandbox_port_pool is not None, "SandboxPortPool not initialized"
+    return _sandbox_port_pool
 
 
 def compose_blade_cli_env(user_id: str) -> dict[str, str]:

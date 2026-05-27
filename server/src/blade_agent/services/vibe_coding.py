@@ -15,8 +15,6 @@ from urllib.parse import urlparse
 from docker.client import DockerClient as _DockerSDKClient
 from docker.errors import DockerException, ImageNotFound
 from docker.models.containers import Container as _Container
-from python_on_whales import DockerClient
-from python_on_whales.exceptions import DockerException as ComposeException
 
 from blade_agent.host.vibe_coding import VibeCodingConfig, VibeCodingSettings
 from blade_agent.host.vibe_coding.store import VibeCodingConfigStore
@@ -209,30 +207,64 @@ def run_compose(
     compose_file: str = COMPOSE_FILE,
     timeout: int = 60,
 ) -> dict[str, Any]:
+    import subprocess
+
     compose_path = session_dir / compose_file
     if not compose_path.is_file():
         raise FileNotFoundError(f"Compose file not found: {compose_path}")
-    compose_client = DockerClient(compose_files=[str(compose_path)])
+    if not args:
+        raise ValueError("Unsupported compose command: (none)")
+    sub: str = args[0]
+    if sub == "up":
+        cmd = ["docker", "compose", "--file", str(compose_path), "up", "--detach"]
+    elif sub == "down":
+        cmd = ["docker", "compose", "--file", str(compose_path), "down"]
+    else:
+        raise ValueError(f"Unsupported compose command: {sub}")
     t0 = time.monotonic()
-    try:
-        if args and args[0] == "up":
-            compose_client.compose.up(detach="-d" in args)
-        elif args and args[0] == "down":
-            compose_client.compose.down()
-        else:
-            raise ValueError(f"Unsupported compose command: {args[0] if args else '(none)'}")
-        elapsed = time.monotonic() - t0
-        logger.info("compose %s finished in %.2fs", " ".join(args), elapsed)
-        return {"returncode": 0, "stdout": "", "stderr": "", "elapsed": round(elapsed, 3)}
-    except ComposeException as exc:
-        elapsed = time.monotonic() - t0
-        logger.warning("compose %s failed after %.2fs: %s", " ".join(args), elapsed, exc)
-        raise RuntimeError(str(exc)) from exc
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    elapsed = time.monotonic() - t0
+    if proc.returncode != 0:
+        stderr = (proc.stderr or "").strip()
+        stdout = (proc.stdout or "").strip()
+        logger.warning(
+            "compose %s failed after %.2fs (exit=%s): %s",
+            " ".join(args),
+            elapsed,
+            proc.returncode,
+            stderr or stdout,
+        )
+        detail = stderr or stdout or "未捕获到输出"
+        if "manifest unknown" in detail or "not found" in detail.lower():
+            raise RuntimeError(f"Docker 镜像拉取失败，请确认镜像存在并已配置好仓库凭证：{detail}")
+        if "Cannot connect to the Docker daemon" in detail:
+            raise RuntimeError(_friendly_docker_error(Exception(detail)))
+        raise RuntimeError(f"docker compose {sub} 执行失败：{detail}")
+    logger.info("compose %s finished in %.2fs", " ".join(args), elapsed)
+    return {
+        "returncode": 0,
+        "stdout": proc.stdout or "",
+        "stderr": proc.stderr or "",
+        "elapsed": round(elapsed, 3),
+    }
 
 
 # ---------------------------------------------------------------------------
 # Docker helpers
 # ---------------------------------------------------------------------------
+
+
+def _friendly_docker_error(exc: Exception) -> str:
+    """将 Docker 连接失败等错误翻译为面向用户的中文提示。"""
+    msg = str(exc)
+    if (
+        "FileNotFoundError" in msg
+        or "Cannot connect to the Docker daemon" in msg
+        or "Connection aborted" in msg
+        or "ConnectionRefusedError" in msg
+    ):
+        return "无法连接到 Docker，请确认 Docker（如 OrbStack / Docker Desktop）已启动后重试。"
+    return f"Docker 调用失败：{msg}"
 
 
 def container_running(container_name: str) -> tuple[bool, list[dict[str, int]]]:
@@ -259,7 +291,7 @@ def container_running(container_name: str) -> tuple[bool, list[dict[str, int]]]:
                         ports.append({"host_port": host_port, "container_port": container_port})
         return True, ports
     except DockerException as exc:
-        raise RuntimeError(f"Docker error: {exc}") from exc
+        raise RuntimeError(_friendly_docker_error(exc)) from exc
 
 
 def image_exists(image: str) -> bool:
@@ -269,8 +301,8 @@ def image_exists(image: str) -> bool:
         return True
     except ImageNotFound:
         return False
-    except DockerException:
-        return False
+    except DockerException as exc:
+        raise RuntimeError(_friendly_docker_error(exc)) from exc
 
 
 # ---------------------------------------------------------------------------

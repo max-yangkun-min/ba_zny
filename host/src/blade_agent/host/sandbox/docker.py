@@ -8,7 +8,7 @@ import math
 import os
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping
@@ -101,6 +101,43 @@ def _build_container_name(session_id: str, sandbox_type: str) -> str:
     return name[:253]
 
 
+def _normalize_port_bindings(
+    port_bindings: Sequence[Any] | Mapping[int, int] | None,
+) -> tuple[tuple[int, int], ...]:
+    """Normalize ``(host_port, container_port)`` pairs for docker-py ports."""
+    if not port_bindings:
+        return ()
+    items = port_bindings.items() if isinstance(port_bindings, Mapping) else port_bindings
+    normalized: list[tuple[int, int]] = []
+    for item in items:
+        if isinstance(item, tuple | list) and len(item) == 2:
+            host_port, container_port = item
+        else:
+            host_port = getattr(item, "host_port")
+            container_port = getattr(item, "container_port")
+        host = int(host_port)
+        container = int(container_port)
+        if host <= 0 or container <= 0:
+            raise ValueError("port bindings must use positive ports")
+        normalized.append((host, container))
+    return tuple(sorted(normalized, key=lambda item: (item[1], item[0])))
+
+
+async def _call_reap_callback(
+    callback: Callable[[str], int | None | Awaitable[int | None]] | None,
+    session_id: str,
+) -> None:
+    if callback is None:
+        return
+    try:
+        result = callback(session_id)
+        if hasattr(result, "__await__"):
+            await result
+    except Exception:
+        logger.warning("orphan 回收后释放 session 资源失败: session=%s", session_id, exc_info=True)
+
+
+
 @dataclass
 class SandboxConfig:
     """Docker 沙盒配置。"""
@@ -150,6 +187,7 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin):
         config: SandboxConfig | None = None,
         user_id: str | None = None,
         is_persistent: bool = False,
+        port_bindings: Sequence[Any] | Mapping[int, int] | None = None,
     ) -> None:
         if is_persistent and not user_id:
             raise ValueError("user_id is required for persistent Docker sandbox")
@@ -170,6 +208,7 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin):
         self._config = config or SandboxConfig(image=image)
         self._user_id = user_id
         self._is_persistent = is_persistent
+        self._port_bindings = _normalize_port_bindings(port_bindings)
         self._id = f"docker-{uuid.uuid4().hex[:12]}"
 
         # 文件 I/O 委托
@@ -428,7 +467,10 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin):
                     if entry[2] != sandbox_type
                 }
 
-            container = await self._create_container(sandbox_type)
+            container = await self._create_container(
+                sandbox_type,
+                port_bindings=self._port_bindings,
+            )
             self._containers[sandbox_type] = container
 
             # 容器代际变化检测 → 清除旧依赖缓存
@@ -509,7 +551,10 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin):
 
         client = self._get_client()
         try:
-            return await self._create_container(sandbox_type)
+            return await self._create_container(
+                sandbox_type,
+                port_bindings=self._port_bindings,
+            )
         except SandboxCreateError as exc:
             cause = exc.__cause__
             if isinstance(cause, docker.errors.APIError) and "Conflict" in str(cause):
@@ -518,6 +563,8 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin):
 
     async def _create_container(
         self, sandbox_type: str,
+        *,
+        port_bindings: Sequence[tuple[int, int]] = (),
     ) -> docker.models.containers.Container:
         """创建一个新的 Docker 容器。"""
         import docker.errors
@@ -612,6 +659,11 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin):
         }
         if self._storage_quota_supported(client):
             run_kwargs["storage_opt"] = {"size": storage_size}
+        if port_bindings:
+            run_kwargs["ports"] = {
+                f"{container_port}/tcp": host_port
+                for host_port, container_port in port_bindings
+            }
         try:
             container = await _to_thread(
                 client.containers.run,
@@ -685,9 +737,9 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin):
             for k, v in info.get("DriverStatus", []) or []
         }
         backing_fs = status.get("backing filesystem", "")
-        supported = driver == "overlay2" and (
-            "xfs" in backing_fs or "btrfs" in backing_fs
-        )
+        # Docker 文档：--storage-opt size 仅支持 overlay2-over-xfs（pquota 挂载）。
+        # btrfs 看似可行但实际 daemon 会拒绝，OrbStack/macOS 上典型为 btrfs，必须排除。
+        supported = driver == "overlay2" and "xfs" in backing_fs
         if not supported:
             logger.warning(
                 "当前 Docker storage driver 不支持容器磁盘配额，跳过 storage_opt: driver=%s backing_fs=%s",
@@ -959,9 +1011,32 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin):
         *,
         timeout_sec: int = 1800,
         grace_period_sec: int = 300,
+        on_reap: Callable[[str], int | None | Awaitable[int | None]] | None = None,
     ) -> None:
         await _reap_orphans(
             timeout_sec=timeout_sec,
             grace_period_sec=grace_period_sec,
             read_last_active_func=read_last_active,
+            on_reap=on_reap,
         )
+
+    @staticmethod
+    async def list_alive_session_ids() -> set[str]:
+        """Return session ids that still have a blade sandbox container."""
+        import docker
+
+        try:
+            client = docker.from_env()
+            containers = await _to_thread(
+                client.containers.list,
+                filters={"label": LABEL_SESSION},
+                all=True,
+            )
+        except Exception as exc:
+            logger.warning("sandbox session 扫描失败: %s", exc)
+            return set()
+        return {
+            str(container.labels.get(LABEL_SESSION))
+            for container in containers
+            if container.labels.get(LABEL_SESSION)
+        }

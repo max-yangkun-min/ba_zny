@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Awaitable, Callable
 
 from ._docker_persistent import (
     LABEL_PERSISTENT,
@@ -20,11 +21,26 @@ LABEL_SESSION = "blade.session_id"
 LABEL_TYPE = "blade.sandbox_type"
 
 
+async def _call_on_reap(
+    on_reap: Callable[[str], int | None | Awaitable[int | None]] | None,
+    session_id: str,
+) -> None:
+    if on_reap is None or not session_id or session_id == "?":
+        return
+    try:
+        result = on_reap(session_id)
+        if hasattr(result, "__await__"):
+            await result
+    except Exception:
+        logger.warning("orphan 回收后释放 session 资源失败: session=%s", session_id, exc_info=True)
+
+
 async def reap_orphans(
     *,
     timeout_sec: int = 1800,
     grace_period_sec: int = 300,
     read_last_active_func=read_last_active,
+    on_reap: Callable[[str], int | None | Awaitable[int | None]] | None = None,
 ) -> None:
     """扫描并回收无主 blade 容器。
 
@@ -103,6 +119,7 @@ async def reap_orphans(
                 continue
 
             await asyncio.to_thread(container.remove, force=True)
+            await _call_on_reap(on_reap, sid)
             reaped += 1
             logger.info(
                 "已回收无主容器: id=%s, session=%s, type=%s, idle=%.0fs",

@@ -57,7 +57,7 @@ from ..sessions.templates import DEFAULT_TEMPLATE
 from ..sessions.modes import ToolFilter
 from ..skills import SkillRegistry
 
-from ..solutions import BizRole, Solution, SolutionRegistry, compile_template, resolve_for_db
+from ..solutions import BizRole, PortMapping, Solution, SolutionRegistry, compile_template, resolve_for_db
 from ..tool_host import MutableLoopToolRegistry, ToolConflictError, ToolRegistry, ensure_mcp_providers_for_session_skills
 from ..tool_host.mcp import discover_mcp_provider_names_for_session_skills, narrow_mode_registry_to_session_mcp
 from .chat_compaction import (
@@ -1170,6 +1170,15 @@ class ChatOrchestrator:
                 available_env_keys = list(self._env_resolver(session_id, None).keys())
             except Exception:
                 logger.warning("env resolver failed while building prompt", exc_info=True)
+        read_sandbox_ports = getattr(self._session_manager, "read_sandbox_ports", None)
+        raw_sandbox_ports = read_sandbox_ports(session_id) if read_sandbox_ports else []
+        sandbox_ports = tuple(
+            PortMapping(
+                container_port=int(port["container_port"]),
+                host_port=int(port["host_port"]),
+            )
+            for port in raw_sandbox_ports
+        )
         prompt = self._prompt_builder.build_prompt(
             template=template,
             solution=solution,
@@ -1188,6 +1197,7 @@ class ChatOrchestrator:
             compaction_enabled=self._compaction_enabled,
             available_env_keys=available_env_keys,
             sandbox_agents_md=sandbox_agents_md,
+            sandbox_ports=sandbox_ports,
         )
         return prompt, injection_result
 

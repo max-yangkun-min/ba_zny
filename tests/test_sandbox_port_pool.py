@@ -1,0 +1,123 @@
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from blade_agent.services.sandbox_port_pool import (
+    SandboxPortPool,
+    SandboxPortPoolExhausted,
+)
+
+
+def _pool(tmp_path: Path, *, host_start: int = 30000, host_end: int = 30009) -> SandboxPortPool:
+    return SandboxPortPool(
+        tmp_path / "sessions.db",
+        host_port_start=host_start,
+        host_port_end=host_end,
+    )
+
+
+def _active_rows(db_path: Path) -> list[tuple[int, str, int]]:
+    conn = sqlite3.connect(str(db_path))
+    try:
+        return [
+            (int(row[0]), str(row[1]), int(row[2]))
+            for row in conn.execute(
+                """
+                SELECT host_port, session_id, container_port
+                FROM sandbox_port_pool
+                WHERE session_id IS NOT NULL
+                ORDER BY host_port
+                """
+            ).fetchall()
+        ]
+    finally:
+        conn.close()
+
+
+def test_initializes_full_configured_pool(tmp_path: Path) -> None:
+    db_path = tmp_path / "sessions.db"
+
+    _pool(tmp_path, host_start=30000, host_end=30004)
+
+    conn = sqlite3.connect(str(db_path))
+    try:
+        count = conn.execute("SELECT COUNT(*) FROM sandbox_port_pool").fetchone()
+    finally:
+        conn.close()
+    assert count == (5,)
+
+
+def test_allocate_assigns_host_ports_and_fixed_container_ports(tmp_path: Path) -> None:
+    pool = _pool(tmp_path)
+
+    bindings = pool.allocate("session-a", count=5)
+
+    assert [(b.host_port, b.container_port) for b in bindings] == [
+        (30000, 5000),
+        (30001, 5001),
+        (30002, 5002),
+        (30003, 5003),
+        (30004, 5004),
+    ]
+
+
+def test_release_returns_ports_to_pool(tmp_path: Path) -> None:
+    db_path = tmp_path / "sessions.db"
+    pool = _pool(tmp_path)
+    pool.allocate("session-a", count=5)
+
+    released = pool.release("session-a")
+
+    assert released == 5
+    assert _active_rows(db_path) == []
+    assert [(b.host_port, b.container_port) for b in pool.allocate("session-b", count=5)] == [
+        (30000, 5000),
+        (30001, 5001),
+        (30002, 5002),
+        (30003, 5003),
+        (30004, 5004),
+    ]
+
+
+def test_repeated_allocate_for_same_session_is_idempotent(tmp_path: Path) -> None:
+    db_path = tmp_path / "sessions.db"
+    pool = _pool(tmp_path)
+
+    first = pool.allocate("session-a", count=5)
+    second = pool.allocate("session-a", count=5)
+
+    assert second == first
+    assert _active_rows(db_path) == [
+        (30000, "session-a", 5000),
+        (30001, "session-a", 5001),
+        (30002, "session-a", 5002),
+        (30003, "session-a", 5003),
+        (30004, "session-a", 5004),
+    ]
+
+
+def test_allocate_raises_when_pool_is_exhausted(tmp_path: Path) -> None:
+    pool = _pool(tmp_path, host_start=30000, host_end=30004)
+    pool.allocate("session-a", count=5)
+
+    with pytest.raises(SandboxPortPoolExhausted):
+        pool.allocate("session-b", count=1)
+
+
+def test_reconcile_releases_stale_sessions(tmp_path: Path) -> None:
+    db_path = tmp_path / "sessions.db"
+    pool = _pool(tmp_path)
+    pool.allocate("alive", count=3)
+    pool.allocate("stale", count=2)
+
+    released = pool.reconcile({"alive"})
+
+    assert released == 2
+    assert _active_rows(db_path) == [
+        (30000, "alive", 5000),
+        (30001, "alive", 5001),
+        (30002, "alive", 5002),
+    ]

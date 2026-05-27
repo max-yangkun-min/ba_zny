@@ -4,12 +4,38 @@ export class BladeApiError extends Error {
   readonly statusText: string
 
   constructor(response: Response, message?: string) {
-    super(message ?? `Blade API request failed with ${response.status} ${response.statusText}`)
+    super(message ?? `请求失败（${response.status} ${response.statusText}）`)
     this.name = "BladeApiError"
     this.response = response
     this.status = response.status
     this.statusText = response.statusText
   }
+}
+
+/**
+ * 从 FastAPI 风格的错误响应中提取 detail 字段，作为用户可读的中文错误文案。
+ * 失败时返回 undefined，调用方会回退到默认提示。
+ */
+export async function extractErrorDetail(response: Response): Promise<string | undefined> {
+  try {
+    const cloned = response.clone()
+    const contentType = cloned.headers.get("content-type") ?? ""
+    if (contentType.includes("application/json")) {
+      const data = (await cloned.json()) as { detail?: unknown }
+      const detail = data?.detail
+      if (typeof detail === "string" && detail.trim()) return detail
+      if (Array.isArray(detail) && detail.length > 0) {
+        const first = detail[0] as { msg?: unknown }
+        if (first && typeof first.msg === "string") return first.msg
+      }
+    } else {
+      const text = (await cloned.text()).trim()
+      if (text) return text
+    }
+  } catch {
+    // 读取失败时忽略，使用默认提示
+  }
+  return undefined
 }
 
 export type HttpMethod = "DELETE" | "GET" | "PATCH" | "POST" | "PUT" | (string & {})

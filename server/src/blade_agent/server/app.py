@@ -32,6 +32,7 @@ from .deps import (
     get_api_key_store,
     get_engine,
     get_payload_log_store,
+    get_sandbox_port_pool,
     get_scheduler,
     get_user_db,
     init_deps,
@@ -190,7 +191,7 @@ async def _run_sandbox_orphan_reaper(interval_seconds: float) -> None:
     while True:
         await asyncio.sleep(interval_seconds)
         try:
-            await get_engine().reap_sandbox_orphans()
+            await get_engine().reap_sandbox_orphans(on_reap=get_sandbox_port_pool().release)
         except Exception:
             logger.debug("periodic orphan reap failed (non-fatal)", exc_info=True)
 
@@ -293,10 +294,24 @@ def create_app(
     async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         import asyncio
 
+        port_pool = get_sandbox_port_pool()
         try:
-            await get_engine().reap_sandbox_orphans()
+            await get_engine().reap_sandbox_orphans(on_reap=port_pool.release)
         except Exception:
             logger.debug("orphan reap at startup failed (non-fatal)", exc_info=True)
+        try:
+            alive_session_ids = await get_engine().list_sandbox_session_ids()
+            # 把"已分配端口但容器尚未启动"的 session 也视为存活：
+            # 用户可能刚创建 session 还没发消息（无容器），重启不应误回收它的端口。
+            session_manager = get_engine().session_manager
+            for sid in port_pool.allocated_session_ids():
+                if session_manager.read_sandbox_ports(sid):
+                    alive_session_ids.add(sid)
+            released = port_pool.reconcile(alive_session_ids)
+            if released:
+                logger.info("sandbox port pool reconciled: released %d stale ports", released)
+        except Exception:
+            logger.debug("sandbox port pool reconcile failed (non-fatal)", exc_info=True)
         try:
             warmup = get_engine().warmup_tokenizer_assets()
             logger.info("tokenizer warmup finished: model_dir=%s", warmup.get("model"))

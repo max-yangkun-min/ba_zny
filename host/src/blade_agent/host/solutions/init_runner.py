@@ -45,7 +45,11 @@ async def run(
         staged_solution_dir,
         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
     )
-    staged_init_script = staged_solution_dir / "init" / init_script.name
+    try:
+        init_relative_path = init_script.relative_to(solution_dir)
+    except ValueError:
+        init_relative_path = Path("init") / init_script.name
+    staged_init_script = staged_solution_dir / init_relative_path
     command_path = staged_init_script.relative_to(workspace_dir).as_posix()
 
     result = await command_runner.run_command(

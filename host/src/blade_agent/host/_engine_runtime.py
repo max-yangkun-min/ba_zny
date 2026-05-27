@@ -107,6 +107,14 @@ class EngineRuntimeMixin:
         if not self._config.sandbox_enabled:
             return None
         session = self._session_manager.index.get(session_id) if session_id else None
+        sandbox_ports = (
+            [
+                (int(port["host_port"]), int(port["container_port"]))
+                for port in self._session_manager.read_sandbox_ports(session_id)
+            ]
+            if session_id
+            else []
+        )
         return DockerSandboxProvider(
             root or self._workspace,
             bg_logs_dir=self._session_manager.bg_logs_dir(session_id) if session_id else None,
@@ -117,6 +125,7 @@ class EngineRuntimeMixin:
             config=build_sandbox_config(self._config),
             user_id=session.user_id if session is not None else None,
             is_persistent=session.is_persistent if session is not None else False,
+            port_bindings=sandbox_ports,
         )
 
     async def _spawn_fork_agent(self, request: ForkRequest) -> ToolResult:

@@ -46,6 +46,10 @@ const VibeCodingPreviewPanel = lazyNamed(
   () => import("./VibeCodingPreviewPanel"),
   "VibeCodingPreviewPanel",
 )
+const AccessUrlPanel = lazyNamed(
+  () => import("../studio/vibe-coding-v2/AccessUrlPanel"),
+  "AccessUrlPanel",
+)
 
 function TabBar({
   tabs,
@@ -239,7 +243,11 @@ export function RightPanel() {
   const templateId = useSessionStore(
     (state) => state.sessions.find((s) => s.id === activeSessionId)?.template_id,
   )
+  const solutionId = useSessionStore(
+    (state) => state.sessions.find((s) => s.id === activeSessionId)?.solution_id,
+  )
   const isVibeCoding = templateId === "vibe_coding"
+  const isVibeCodingV2 = solutionId === "vibe-coding-v2"
   const [showDeployModal, setShowDeployModal] = useState(false)
   const [deploying, setDeploying] = useState(false)
   const [deployBumpMode, setDeployBumpMode] = useState<DeployBumpMode>("patch")
@@ -311,6 +319,7 @@ export function RightPanel() {
     !hasPlan &&
     !hasSkillTest &&
     !isVibeCoding &&
+    !isVibeCodingV2 &&
     artifacts.length === 0
   // Refetch skill file status when streaming completes
   useEffect(() => {
@@ -334,8 +343,11 @@ export function RightPanel() {
       result.push(["vibe-service", "服务管理"])
       result.push(["vibe-preview", "测试预览"])
     }
+    if (isVibeCodingV2) {
+      result.push(["vibe-access", "访问地址"])
+    }
     return result
-  }, [hasPlan, hasSkillTest, isVibeCoding])
+  }, [hasPlan, hasSkillTest, isVibeCoding, isVibeCodingV2])
 
   // Fall back to "preview" if current tab is no longer valid
   const effectiveTab = useMemo(() => {
@@ -379,6 +391,10 @@ export function RightPanel() {
         ) : effectiveTab === "vibe-preview" && activeSessionId ? (
           <Suspense fallback={<PanelLoading label="加载测试预览中..." />}>
             <VibeCodingPreviewPanel sessionId={activeSessionId} />
+          </Suspense>
+        ) : effectiveTab === "vibe-access" && activeSessionId ? (
+          <Suspense fallback={<PanelLoading label="加载访问地址中..." />}>
+            <AccessUrlPanel sessionId={activeSessionId} />
           </Suspense>
         ) : activeSessionId ? (
           <PlanPanel sessionId={activeSessionId} />

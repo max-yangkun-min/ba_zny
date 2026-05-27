@@ -247,6 +247,46 @@ class SessionManager:
     def _session_setup_snapshot_path(self, session_id: str) -> Path:
         return self.blade_meta_dir(session_id) / "session-setup.json"
 
+    def _sandbox_ports_path(self, session_id: str) -> Path:
+        return self.blade_meta_dir(session_id) / "sandbox-ports.json"
+
+    def write_sandbox_ports(self, session_id: str, ports: list[dict[str, int]]) -> None:
+        import json as _json
+
+        normalized: list[dict[str, int]] = []
+        for item in ports:
+            normalized.append(
+                {
+                    "container_port": int(item["container_port"]),
+                    "host_port": int(item["host_port"]),
+                }
+            )
+        path = self._sandbox_ports_path(session_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(_json.dumps(normalized, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def read_sandbox_ports(self, session_id: str) -> list[dict[str, int]]:
+        import json as _json
+
+        path = self._sandbox_ports_path(session_id)
+        if not path.exists():
+            return []
+        try:
+            loaded = _json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        if not isinstance(loaded, list):
+            return []
+        ports: list[dict[str, int]] = []
+        for item in loaded:
+            if not isinstance(item, dict):
+                continue
+            host_port = item.get("host_port")
+            container_port = item.get("container_port")
+            if isinstance(host_port, int) and isinstance(container_port, int):
+                ports.append({"host_port": host_port, "container_port": container_port})
+        return ports
+
     def write_session_setup_snapshot(
         self,
         session_id: str,

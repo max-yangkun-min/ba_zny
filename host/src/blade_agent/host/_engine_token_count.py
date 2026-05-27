@@ -141,6 +141,15 @@ class EngineTokenCountMixin:
         # 与运行期 cwd 一致：持久会话使用 user 级共享 workspace。
         session_dir = self._session_manager.sandbox_workspace_for_session(session_id)
         session_skills = self._skill_registry.get_session_skills(session_dir)
+        read_sandbox_ports = getattr(self._session_manager, "read_sandbox_ports", None)
+        raw_sandbox_ports = read_sandbox_ports(session_id) if read_sandbox_ports else []
+        sandbox_ports = tuple(
+            {
+                "container_port": int(port["container_port"]),
+                "host_port": int(port["host_port"]),
+            }
+            for port in raw_sandbox_ports
+        )
         prompt = self._prompt_builder.build_prompt(
             template=template,
             solution=solution,
@@ -158,6 +167,7 @@ class EngineTokenCountMixin:
             user_workspace=Path(session_dir),
             sandbox_enabled=self._config.sandbox_enabled,
             compaction_enabled=self._config.compaction_ratio > 0,
+            sandbox_ports=sandbox_ports,
         )
         session_config = self._session_manager.get_session_config(session_id)
         return (

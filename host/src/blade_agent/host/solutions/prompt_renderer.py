@@ -17,6 +17,12 @@ _ENV = jinja2.Environment(
 
 
 @dataclass(frozen=True, slots=True)
+class PortMapping:
+    container_port: int
+    host_port: int
+
+
+@dataclass(frozen=True, slots=True)
 class SolutionRenderContext:
     workspace_dir: str
     current_date: str
@@ -28,6 +34,7 @@ class SolutionRenderContext:
     solution_version: str = ""
     mode_id: str = ""
     mode_name: str = ""
+    sandbox_ports: tuple[PortMapping, ...] = ()
 
     def as_mapping(self) -> dict[str, Any]:
         return {
@@ -41,6 +48,15 @@ class SolutionRenderContext:
                 "version": self.solution_version,
             },
             "mode": {"id": self.mode_id, "name": self.mode_name},
+            "sandbox": {
+                "ports": [
+                    {
+                        "container_port": port.container_port,
+                        "host_port": port.host_port,
+                    }
+                    for port in self.sandbox_ports
+                ],
+            },
         }
 
 

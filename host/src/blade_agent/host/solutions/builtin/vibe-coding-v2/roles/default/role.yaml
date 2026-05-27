@@ -1,0 +1,8 @@
+id: default
+name: 应用开发助手
+version: 0.1.0
+description: 帮助用户开发、启动和调试 Web 应用
+layout_type: default
+initial_mode: executing
+local_skills: []
+imported_skills: []

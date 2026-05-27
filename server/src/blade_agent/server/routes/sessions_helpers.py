@@ -1,0 +1,478 @@
+"""Helpers for session routes."""
+
+from __future__ import annotations
+
+import logging
+import os
+import shutil
+import stat
+from pathlib import Path
+from typing import Any
+
+from fastapi import HTTPException
+
+from blade_agent.host.sessions import SessionInfo
+from blade_agent.host.solutions import Solution, SolutionNotFound
+from blade_agent.server.deps import get_engine, get_sandbox_port_pool, get_user_db
+
+MAX_UPLOAD_FILE_SIZE = 1000 * 1024 * 1024
+EXCEL_EXTENSIONS = {".xlsx", ".xls", ".xlsm", ".xlsb"}
+EXCEL_MIME_TYPES = {
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.ms-excel",
+    "application/vnd.ms-excel.sheet.macroEnabled.12",
+    "application/vnd.ms-excel.sheet.binary.macroEnabled.12",
+}
+PRESENTATION_EXTENSIONS = {".ppt", ".pptx", ".pptm"}
+PRESENTATION_MIME_TYPES = {
+    "application/vnd.ms-powerpoint",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "application/vnd.ms-powerpoint.presentation.macroEnabled.12",
+    "application/vnd.ms-powerpoint.presentation.macroenabled.12",
+}
+# 视频/音频按扩展名兜底：mimetypes 在不同系统对 .mkv/.flac 等格式识别不全，
+# 这里显式映射，确保它们走 FileResponse（支持 HTTP Range 流式播放）而非被读进内存。
+MEDIA_MIME_BY_EXTENSION = {
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".ogv": "video/ogg",
+    ".mov": "video/quicktime",
+    ".m4v": "video/x-m4v",
+    ".mkv": "video/x-matroska",
+    ".avi": "video/x-msvideo",
+    ".wmv": "video/x-ms-wmv",
+    ".flv": "video/x-flv",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".oga": "audio/ogg",
+    ".flac": "audio/flac",
+    ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
+}
+MAX_DOWNLOAD_DIR_FILES = 10_000
+MAX_DOWNLOAD_DIR_SIZE = 512 * 1024 * 1024
+DIRECTORY_OPEN_FLAGS = os.O_RDONLY
+if hasattr(os, "O_DIRECTORY"):
+    DIRECTORY_OPEN_FLAGS |= os.O_DIRECTORY
+if hasattr(os, "O_NOFOLLOW"):
+    DIRECTORY_OPEN_FLAGS |= os.O_NOFOLLOW
+HIDDEN_WORKSPACE_DIR_NAMES = {"__pycache__"}
+HIDDEN_WORKSPACE_FILE_SUFFIXES = {".pyc", ".pyo"}
+USER_UPLOAD_FILE_TAG = "用户上传"
+SHARE_EXCLUDED_NAMES: set[str] = {
+    "__pycache__",
+    "node_modules",
+    ".git",
+    ".venv",
+    ".env",
+    ".tox",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".next",
+    ".nuxt",
+    "dist",
+    "build",
+    ".DS_Store",
+    "Thumbs.db",
+}
+
+log = logging.getLogger(__name__)
+
+
+def _solution_to_manifest_subset(
+    solution: Solution,
+    user_id: str,
+    selected_biz_role_id: str | None = None,
+) -> dict[str, Any]:
+    all_roles = list(getattr(solution, "roles", ()))
+    selected_role = next((role for role in all_roles if role.id == selected_biz_role_id), None)
+    selected_initial_message = getattr(selected_role, "initial_message", None)
+    roles = all_roles
+    whitelist = get_user_db().get_biz_role_whitelist(user_id, solution.id)
+    if whitelist is not None:
+        allowed = set(whitelist)
+        roles = [role for role in roles if role.id in allowed]
+    return {
+        "id": solution.id,
+        "name": solution.name,
+        "version": solution.version,
+        "description": solution.description,
+        "layout_type": getattr(selected_role, "layout_type", None) or solution.layout_type or "default",
+        "initial_message": selected_initial_message if selected_initial_message is not None else solution.initial_message,
+        "data": getattr(solution, "data", None),
+        "roles": [
+            {
+                "id": role.id,
+                "name": role.name,
+                "description": role.description,
+                "version": getattr(role, "version", ""),
+                "layout_type": getattr(role, "layout_type", None) or solution.layout_type or "default",
+                "initial_message": getattr(role, "initial_message", None)
+                if getattr(role, "initial_message", None) is not None
+                else solution.initial_message,
+            }
+            for role in roles
+        ],
+    }
+
+
+def _session_solution_subset(engine, session: SessionInfo, user_id: str) -> dict[str, str | None] | None:
+    solution_id = getattr(session, "solution_id", None)
+    if not solution_id:
+        return None
+    solution_registry = getattr(engine, "solution_registry", getattr(engine, "_solution_registry", None))
+    if solution_registry is None:
+        raise HTTPException(500, "Solution registry is not available")
+    try:
+        return _solution_to_manifest_subset(
+            solution_registry.get(solution_id),
+            user_id,
+            getattr(session, "biz_role_id", None),
+        )
+    except SolutionNotFound as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+def _session_to_dict(session: SessionInfo, viewer_user_id: str | None = None) -> dict[str, Any]:
+    is_owner = viewer_user_id is None or session.user_id == viewer_user_id
+    d = {
+        "id": session.id,
+        "intent": session.intent,
+        "status": session.status.value,
+        "created_at": session.created_at,
+        "updated_at": session.updated_at,
+        "plan_summary": session.plan_summary,
+        "user_id": session.user_id if is_owner else None,
+        "solution_id": getattr(session, "solution_id", None),
+        "biz_role_id": getattr(session, "biz_role_id", None),
+        "template_id": session.template_id,
+        "model": getattr(session, "model", None),
+        "shared": session.shared,
+        "memory_enabled": bool(getattr(session, "memory_enabled", True)),
+        "is_persistent": bool(getattr(session, "is_persistent", False)),
+        "primary_skill_id": getattr(session, "primary_skill_id", None),
+        "bound_skill_id": getattr(session, "bound_skill_id", None),
+        "replay_state": getattr(session, "replay_state", None),
+        "is_pinned": bool(getattr(session, "is_pinned", False)),
+        "pinned_at": getattr(session, "pinned_at", None),
+        "is_example": bool(getattr(session, "is_example", False)),
+    }
+    if viewer_user_id is not None:
+        d["viewer_role"] = "owner" if is_owner else "viewer"
+    ports = _sandbox_ports_for_session(session.id)
+    if ports:
+        d["ports"] = ports
+    return d
+
+
+def _sandbox_ports_for_session(session_id: str) -> list[dict[str, int]]:
+    try:
+        bindings = get_sandbox_port_pool().list_by_session(session_id)
+    except AssertionError:
+        return []
+    return [
+        {
+            "container_port": binding.container_port,
+            "host_port": binding.host_port,
+        }
+        for binding in bindings
+    ]
+
+
+def _search_hit_to_dict(hit, viewer_user_id: str | None = None) -> dict[str, Any]:
+    """搜索结果项：在 SessionInfo 序列化基础上附加 ``match`` 字段。
+
+    ``match.snippet`` 仅在 field='content' 时非空；前端用它在会话项下方
+    渲染 "…关键词…" 的命中预览。
+    """
+    payload = _session_to_dict(hit.info, viewer_user_id)
+    snippet = hit.match.snippet
+    payload["match"] = {
+        "field": hit.match.field,
+        "snippet": None if snippet is None else {"role": snippet.role, "text": snippet.text},
+    }
+    return payload
+
+
+def _safe_unlink_file(path: Path) -> None:
+    """Safely remove a file that may have been partially written."""
+    try:
+        if path.exists() or path.is_symlink():
+            path.unlink()
+    except Exception:
+        return
+
+
+def _should_hide_workspace_entry(path: Path) -> bool:
+    if path.name.startswith("."):
+        return True
+    if path.name in HIDDEN_WORKSPACE_DIR_NAMES:
+        return True
+    return path.is_file() and path.suffix.lower() in HIDDEN_WORKSPACE_FILE_SUFFIXES
+
+
+def _get_session_or_404(engine, session_id: str):
+    session = engine.get_session(session_id)
+    if not session:
+        raise HTTPException(404, "Session not found")
+    return session
+
+
+def _get_owned_session(engine, session_id: str, user_id: str):
+    session = _get_session_or_404(engine, session_id)
+    if getattr(session, "user_id", None) != user_id:
+        raise HTTPException(403, "Access denied")
+    return session
+
+
+def _get_readable_session(engine, session_id: str, user_id: str):
+    session = _get_session_or_404(engine, session_id)
+    if session.user_id == user_id or session.shared:
+        return session
+    raise HTTPException(403, "Access denied")
+
+
+def _get_session_turns(engine, session_id: str):
+    return engine.get_messages(session_id)
+
+
+def _require_session_sandbox(session_id: str, user_id: str) -> Path:
+    engine = get_engine()
+    session = _get_readable_session(engine, session_id, user_id)
+    if bool(getattr(session, "is_persistent", False)) and session.user_id != user_id:
+        raise HTTPException(403, "Access denied")  # 持久会话已禁止分享，防御性兜底
+    engine.session_manager.assert_modern_layout(session_id)
+    return engine.session_manager.sandbox_workspace_for_session(session_id).resolve()
+
+
+def _delete_tree_entry(parent_fd: int, name: str) -> None:
+    for _attempt in range(3):
+        try:
+            entry_stat = os.lstat(name, dir_fd=parent_fd)
+        except FileNotFoundError:
+            return
+
+        if stat.S_ISDIR(entry_stat.st_mode):
+            try:
+                child_fd = os.open(name, DIRECTORY_OPEN_FLAGS, dir_fd=parent_fd)
+            except FileNotFoundError:
+                return
+            except OSError:
+                continue
+            try:
+                for child_name in os.listdir(child_fd):
+                    _delete_tree_entry(child_fd, child_name)
+            finally:
+                os.close(child_fd)
+            try:
+                os.rmdir(name, dir_fd=parent_fd)
+                return
+            except FileNotFoundError:
+                return
+            except OSError:
+                continue
+
+        try:
+            os.unlink(name, dir_fd=parent_fd)
+            return
+        except FileNotFoundError:
+            return
+        except IsADirectoryError:
+            continue
+        except OSError:
+            continue
+
+    raise HTTPException(409, f"Failed to delete path: {name}")
+
+
+def _safe_delete_tree(path: Path) -> None:
+    try:
+        root_fd = os.open(path, DIRECTORY_OPEN_FLAGS)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, "File not found") from exc
+    except NotADirectoryError as exc:
+        raise HTTPException(400, "File is not a directory") from exc
+    try:
+        for child_name in os.listdir(root_fd):
+            _delete_tree_entry(root_fd, child_name)
+    finally:
+        os.close(root_fd)
+    path.rmdir()
+
+
+def _sync_skill_resource_index(sandbox: Path, *paths: Path) -> None:
+    """If any of `paths` lives under `<sandbox>/skill_data/resource/`, rebuild
+    that directory's README.md and the managed block in SKILL.md.
+
+    Called from the file-browser mutation endpoints (delete / rename / copy
+    target / write) so that hand-editing or deleting a resource JSON file
+    keeps the auto-generated docs in sync, matching the behaviour of the
+    `skill-add-resource` / `skill-delete-resource` API paths.
+    """
+    try:
+        from blade_agent.host.skills.info import _generate_readme
+    except Exception as exc:  # pragma: no cover - defensive
+        log.debug("Skill resource index helper unavailable: %s", exc)
+        return
+
+    sandbox_resolved = sandbox.resolve()
+    skill_data_root = sandbox_resolved / "skill_data"
+    resource_root = skill_data_root / "resource"
+    seen: set[Path] = set()
+    for p in paths:
+        try:
+            resolved_path = p.resolve(strict=False)
+        except OSError:
+            continue
+        # Resource index lives in resource_root; nested paths (e.g. a
+        # subdirectory) still imply the resource list might have changed.
+        if resource_root not in resolved_path.parents and resolved_path != resource_root:
+            continue
+        if resource_root in seen:
+            continue
+        seen.add(resource_root)
+        # If skill_data itself is gone there's nothing left to rewrite. But if
+        # only resource/ has been removed we still need to run _generate_readme
+        # so it clears the managed block in SKILL.md (otherwise the prompt keeps
+        # advertising resources that no longer exist).
+        if not skill_data_root.is_dir():
+            continue
+        try:
+            _generate_readme(resource_root)
+        except Exception as exc:
+            log.warning("Failed to sync skill resource index: %s", exc)
+
+
+def _collect_directory_files(root: Path) -> list[tuple[Path, Path]]:
+    files: list[tuple[Path, Path]] = []
+    pending: list[tuple[Path, Path]] = [(root, Path())]
+    total_files = 0
+    total_size = 0
+
+    while pending:
+        current_dir, relative_dir = pending.pop()
+        try:
+            with os.scandir(current_dir) as iterator:
+                entries = sorted(iterator, key=lambda entry: entry.name)
+        except OSError as exc:
+            raise HTTPException(500, "Failed to scan directory") from exc
+
+        for entry in entries:
+            relative_path = relative_dir / entry.name
+            if entry.is_symlink():
+                raise HTTPException(400, "Symbolic links are not supported")
+            if entry.is_dir(follow_symlinks=False):
+                pending.append((Path(entry.path), relative_path))
+                continue
+            if not entry.is_file(follow_symlinks=False):
+                raise HTTPException(400, "Unsupported file type")
+
+            try:
+                entry_stat = entry.stat(follow_symlinks=False)
+            except OSError as exc:
+                raise HTTPException(500, "Failed to read file metadata") from exc
+
+            total_files += 1
+            total_size += entry_stat.st_size
+            if total_files > MAX_DOWNLOAD_DIR_FILES or total_size > MAX_DOWNLOAD_DIR_SIZE:
+                raise HTTPException(413, "Directory is too large to download")
+
+            files.append((Path(entry.path), relative_path))
+
+    return files
+
+
+def _safe_copy_tree(source: Path, target: Path) -> None:
+    target.mkdir(parents=True, exist_ok=False)
+    try:
+        with os.scandir(source) as iterator:
+            entries = sorted(iterator, key=lambda entry: entry.name)
+    except OSError as exc:
+        _safe_delete_tree(target)
+        raise HTTPException(500, "Failed to scan directory") from exc
+
+    try:
+        for entry in entries:
+            source_path = Path(entry.path)
+            target_path = target / entry.name
+            if entry.is_symlink():
+                raise HTTPException(400, "Symbolic links are not supported")
+            if entry.is_dir(follow_symlinks=False):
+                _safe_copy_tree(source_path, target_path)
+                continue
+            if not entry.is_file(follow_symlinks=False):
+                raise HTTPException(400, "Unsupported file type")
+            shutil.copy2(source_path, target_path)
+    except HTTPException:
+        _safe_delete_tree(target)
+        raise
+    except Exception as exc:
+        _safe_delete_tree(target)
+        raise HTTPException(500, "Failed to copy file") from exc
+
+
+def _fallback_system_prompt_tokens(nodes: list[dict[str, Any]]) -> int:
+    if not nodes:
+        return 0
+    node_ids = {str(node.get("id")) for node in nodes if node.get("id")}
+    roots = [node for node in nodes if not node.get("parent_id") or str(node.get("parent_id")) not in node_ids]
+
+    def _prompt_tokens(node: dict[str, Any]) -> int:
+        usage = node.get("usage")
+        if not isinstance(usage, dict):
+            return 0
+        value = usage.get("prompt_tokens")
+        return value if isinstance(value, int) and value > 0 else 0
+
+    root_prompts = [_prompt_tokens(node) for node in roots]
+    root_candidates = [value for value in root_prompts if value > 0]
+    if root_candidates:
+        return min(root_candidates)
+
+    all_prompts = [_prompt_tokens(node) for node in nodes]
+    all_candidates = [value for value in all_prompts if value > 0]
+    return min(all_candidates) if all_candidates else 0
+
+
+def _fallback_history_token_breakdown(nodes: list[dict[str, Any]]) -> dict[str, int]:
+    """Fallback for split token fields in history response.
+
+    When accurate decomposition is unavailable, keep consistency by assigning
+    the whole baseline to `system_prompt_tokens` and `tools_tokens` to 0.
+    """
+    return {
+        "system_prompt_tokens": _fallback_system_prompt_tokens(nodes),
+        "tools_tokens": 0,
+    }
+
+
+def _reject_symlink_path(path: Path) -> None:
+    if path.is_symlink():
+        raise HTTPException(400, "Symbolic links are not supported")
+
+
+def _reject_sandbox_root_operation(path: Path, sandbox: Path) -> None:
+    if path == sandbox:
+        raise HTTPException(400, "cannot operate on sandbox root")
+
+
+def _is_share_excluded(name: str) -> bool:
+    """判断文件/目录名是否应在共享时排除。"""
+    return name.startswith(".") or name in SHARE_EXCLUDED_NAMES
+
+
+def _share_copy_tree(source: Path, target: Path) -> None:
+    """递归复制目录到共享区，跳过排除项。"""
+    target.mkdir(parents=True, exist_ok=True)
+    for item in sorted(source.iterdir(), key=lambda p: p.name):
+        if _is_share_excluded(item.name):
+            continue
+        if item.is_symlink():
+            continue
+        dst = target / item.name
+        if item.is_dir():
+            _share_copy_tree(item, dst)
+        elif item.is_file():
+            shutil.copy2(item, dst, follow_symlinks=False)

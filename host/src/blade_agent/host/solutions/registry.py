@@ -80,6 +80,14 @@ class SolutionRegistry:
 
         prompt_path = solution_dir / "AGENTS.md.j2"
         prompt_source = prompt_path.read_text(encoding="utf-8") if prompt_path.is_file() else ""
+        default_role = roles[0] if len(roles) == 1 and roles[0].id == "default" else None
+        if not prompt_source and default_role is not None and default_role.compiled_template is not None:
+            role_prompt_path = default_role.setup_dir / "AGENTS.md.j2"
+            prompt_source = (
+                role_prompt_path.read_text(encoding="utf-8")
+                if role_prompt_path.is_file()
+                else ""
+            )
         compiled_template = compile_template(
             prompt_source,
             name=str(prompt_path),
@@ -90,8 +98,12 @@ class SolutionRegistry:
             version=manifest.version,
             layout_type=manifest.layout_type,
             description=manifest.description,
-            initial_mode=manifest.initial_mode,
-            initial_message=manifest.initial_message,
+            initial_mode=manifest.initial_mode or (
+                default_role.initial_mode if default_role is not None else None
+            ),
+            initial_message=manifest.initial_message or (
+                default_role.initial_message if default_role is not None else None
+            ),
             imported_skills=manifest.imported_skills,
             skill_tools_enabled=manifest.skill_tools_enabled,
             roles=roles,

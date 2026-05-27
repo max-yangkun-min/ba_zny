@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -698,7 +698,11 @@ class Engine(
     def list_resumable_sessions(self) -> list[SessionInfo]:
         return self._session_manager.index.list_resumable()
 
-    async def reap_sandbox_orphans(self) -> None:
+    async def reap_sandbox_orphans(
+        self,
+        *,
+        on_reap: Callable[[str], int | None | Awaitable[int | None]] | None = None,
+    ) -> None:
         if not self._config.sandbox_enabled:
             return
         cfg = build_sandbox_config(self._config)
@@ -706,6 +710,7 @@ class Engine(
             await DockerSandboxProvider.reap_orphans(
                 timeout_sec=cfg.session_cleanup_timeout_sec,
                 grace_period_sec=cfg.orphan_grace_period_sec,
+                on_reap=on_reap,
             )
         except Exception:
             logger.warning("orphan reap 失败 (non-fatal)", exc_info=True)
@@ -732,6 +737,11 @@ class Engine(
                     error_msg=f"Failed to remove persistent workspace dir for {user_id}: {exc}",
                 )
         return result
+
+    async def list_sandbox_session_ids(self) -> set[str]:
+        if not self._config.sandbox_enabled:
+            return set()
+        return await DockerSandboxProvider.list_alive_session_ids()
 
     def take_pending_session_title(self, session_id: str) -> dict[str, Any] | None:
         return self._pending_session_titles.pop(session_id, None)

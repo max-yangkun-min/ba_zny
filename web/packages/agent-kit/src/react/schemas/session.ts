@@ -27,6 +27,11 @@ export interface ReplayState {
   autonomous_reason?: string | null
 }
 
+export interface SessionPortMapping {
+  container_port: number
+  host_port: number
+}
+
 /**
  * 列表搜索时单条会话的命中信息。
  * - field='title'：关键词出现在 intent 里，snippet 为 null（标题本身就在 UI 上）
@@ -61,9 +66,13 @@ export const SessionInfo = type({
   "is_pinned?": "boolean",
   "pinned_at?": "string | null",
   "is_example?": "boolean",
+  "ports?": "unknown",
   "match?": "unknown",
 })
-export type SessionInfo = Omit<typeof SessionInfo.infer, "template_id" | "solution" | "match"> & {
+export type SessionInfo = Omit<
+  typeof SessionInfo.infer,
+  "template_id" | "solution" | "ports" | "match"
+> & {
   shared?: boolean
   memory_enabled?: boolean
   is_persistent?: boolean
@@ -79,6 +88,7 @@ export type SessionInfo = Omit<typeof SessionInfo.infer, "template_id" | "soluti
   is_pinned?: boolean
   pinned_at?: string | null
   is_example?: boolean
+  ports?: SessionPortMapping[]
   /** 仅在带 q 搜索的列表响应中出现；普通列表里此字段缺省。 */
   match?: SessionSearchMatch | null
 }

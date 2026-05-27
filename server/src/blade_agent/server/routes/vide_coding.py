@@ -315,14 +315,17 @@ def start_session_service(session_id: str, user_id: str = Depends(get_current_us
     config = _get_config_or_404(session_id)
     tmpl_cfg = svc.get_template_config(config.coding_template)
     image = tmpl_cfg["image"]
-    if not svc.image_exists(image):
-        raise HTTPException(500, f"测试沙盒 {image} 不存在")
     try:
+        if not svc.image_exists(image):
+            raise HTTPException(
+                503,
+                f"本地未找到沙盒镜像 {image}，请先拉取后重试：docker pull {image}",
+            )
         result = svc.run_compose(session_dir, "up", "-d")
     except FileNotFoundError as exc:
         raise HTTPException(404, str(exc)) from exc
     except RuntimeError as exc:
-        raise HTTPException(500, str(exc)) from exc
+        raise HTTPException(503, str(exc)) from exc
     return {"ok": True, "details": result["stdout"]}
 
 

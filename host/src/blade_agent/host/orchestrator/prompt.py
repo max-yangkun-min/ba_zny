@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, Sequence
 from blade_agent.core.runtime.types import ToolSpec
 from blade_agent.host.sessions.modes import ModeSpec
 from blade_agent.host.sessions.templates import SessionTemplate
-from blade_agent.host.solutions import Solution, SolutionRenderContext, render
+from blade_agent.host.solutions import PortMapping, Solution, SolutionRenderContext, render
 from blade_agent.host.tool_host.registry import llm_visible_tool_name
 
 if TYPE_CHECKING:
@@ -111,6 +111,7 @@ class PromptBuilder:
         compaction_enabled: bool = False,
         available_env_keys: Sequence[str] = (),
         sandbox_agents_md: str | None = None,
+        sandbox_ports: Sequence[PortMapping | dict[str, int]] = (),
     ) -> PromptBuildResult:
         role = solution.role(biz_role_id) if solution is not None and biz_role_id else None
         solution_version = role.version if role is not None and role.version else (
@@ -125,7 +126,11 @@ class PromptBuilder:
             render(
                 template_to_render,
                 SolutionRenderContext(
-                    workspace_dir=str(user_workspace or cwd or ""),
+                    workspace_dir=(
+                        "/workspace"
+                        if sandbox_enabled
+                        else str(user_workspace or cwd or "")
+                    ),
                     current_date=(today or date.today()).isoformat(),
                     user_email=user_id or "",
                     user_name="",
@@ -135,6 +140,7 @@ class PromptBuilder:
                     solution_version=solution_version,
                     mode_id=mode.id.value,
                     mode_name=mode.title,
+                    sandbox_ports=self._normalize_sandbox_ports(sandbox_ports),
                 ),
             )
             if solution is not None and template_to_render is not None
@@ -175,6 +181,23 @@ class PromptBuilder:
 
     def compose(self, **kwargs: Any) -> PromptBuildResult:
         return self.build_prompt(**kwargs)
+
+    @staticmethod
+    def _normalize_sandbox_ports(
+        ports: Sequence[PortMapping | dict[str, int]],
+    ) -> tuple[PortMapping, ...]:
+        normalized: list[PortMapping] = []
+        for port in ports:
+            if isinstance(port, PortMapping):
+                normalized.append(port)
+            else:
+                normalized.append(
+                    PortMapping(
+                        container_port=int(port["container_port"]),
+                        host_port=int(port["host_port"]),
+                    )
+                )
+        return tuple(normalized)
 
     @staticmethod
     def _join_parts(*parts: str | None) -> str:

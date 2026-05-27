@@ -1,4 +1,4 @@
-import { BladeApiError, type BladeFetchInit, type HttpMethod } from "./rest"
+import { BladeApiError, type BladeFetchInit, type HttpMethod, extractErrorDetail } from "./rest"
 import { ApiKeysResource } from "./resources/api-keys"
 import { AuthResource } from "./resources/auth"
 import { EnvBucketsResource } from "./resources/env-buckets"
@@ -186,7 +186,8 @@ export class BladeClient {
     }
 
     if (init.expectOk !== false && !response.ok) {
-      throw new BladeApiError(response)
+      const detail = await extractErrorDetail(response)
+      throw new BladeApiError(response, detail)
     }
     return response
   }
