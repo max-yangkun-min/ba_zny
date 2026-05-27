@@ -84,6 +84,8 @@ jobs:
 
       - name: Build web dist
         working-directory: web
+        env:
+          VITE_APP_VERSION: ${{ needs.prepare.outputs.release_tag }}
         run: |
           pnpm install --frozen-lockfile
           pnpm --filter @agent/web build

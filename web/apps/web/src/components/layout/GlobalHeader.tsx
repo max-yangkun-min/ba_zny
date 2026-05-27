@@ -16,6 +16,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
 import { Link } from "wouter"
 import { HeaderActions } from "./HeaderActions"
+import { VersionBadge } from "./VersionBadge"
 
 function getConnectionMeta(
   status: "connecting" | "connected" | "disconnected",
@@ -665,6 +666,7 @@ export function GlobalHeader() {
           >
             <img src={effectiveTheme === "dark" ? "/images/logo-dark.png" : "/images/logo.png"} alt="Blade AI" className="h-7" />
           </Link>
+          <VersionBadge />
         </div>
 
         <div className="flex min-w-0 items-center gap-2 px-4">

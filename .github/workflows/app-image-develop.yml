@@ -148,6 +148,7 @@ jobs:
           docker buildx build \
             --platform '${{ needs.prepare.outputs.platforms }}' \
             --build-arg ENCRYPT=false \
+            --build-arg VITE_APP_VERSION='${{ needs.prepare.outputs.main_tag }}' \
             --build-arg APT_MIRROR="${apt_mirror}" \
             --build-arg UV_INDEX_URL="${uv_index_url}" \
             --build-arg PYTHON_INDEX_TRUSTED_HOST="${python_index_trusted_host}" \

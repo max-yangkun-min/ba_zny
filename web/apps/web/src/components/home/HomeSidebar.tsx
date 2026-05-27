@@ -12,6 +12,7 @@ import { Loader2, LogOut, Pin, Search, Upload } from "lucide-react"
 import { useDeferredValue, useEffect, useMemo, useState } from "react"
 import { useInView } from "react-intersection-observer"
 import { Link, useLocation } from "wouter"
+import { VersionBadge } from "../layout/VersionBadge"
 import { filterSessionsForList, groupSessionsByTime } from "../session/session-list-utils"
 import { useSessionImport } from "../session/useSessionImport"
 import { HomeSessionItem } from "./HomeSessionItem"
@@ -138,7 +139,7 @@ export function HomeSidebar() {
 
   return (
     <aside className="flex h-full w-full flex-col border-r border-sidebar-border bg-sidebar-bg px-4 py-5">
-      <div className="flex items-center pb-4">
+      <div className="flex items-center gap-2 pb-4">
         <Link href="/chat" className="flex items-center gap-2.5">
           <img
             src={effectiveTheme === "dark" ? "/images/logo-dark.png" : "/images/logo.png"}
@@ -146,6 +147,7 @@ export function HomeSidebar() {
             className="h-14"
           />
         </Link>
+        <VersionBadge />
       </div>
 
       <section className="group/history flex min-h-0 flex-1 flex-col border-t border-sidebar-border pt-6">
