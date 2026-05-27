@@ -82,11 +82,13 @@ export function App() {
         active = false
       }
     }
-    void hydrateFromCookie().finally(() => {
-      if (active) {
-        setBootstrapped(true)
-      }
-    })
+    void hydrateFromCookie()
+      .then(() => useConfigStore.getState().hydratePersistentDefault())
+      .finally(() => {
+        if (active) {
+          setBootstrapped(true)
+        }
+      })
     return () => {
       active = false
     }

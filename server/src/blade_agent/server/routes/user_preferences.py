@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from blade_agent.server import deps
 from blade_agent.server.auth import UserDB
 
-router = APIRouter(prefix="/api/user/preferences", tags=["user-preferences"])
+router = APIRouter(tags=["user-preferences"])
+
+PERSISTENT_DEFAULT_KEY = "sandbox.persistent_default"
 
 
 class UserPreferenceValue(BaseModel):
@@ -19,7 +21,13 @@ class SetUserPreferenceRequest(BaseModel):
     value: str
 
 
-@router.get("/{key}")
+class ResetComputerResponse(BaseModel):
+    removed_containers: int
+    removed_volume: bool
+    cleared_memo: int
+
+
+@router.get("/api/user/preferences/{key}")
 def get_user_preference(
     key: str,
     user_id: str = Depends(deps.get_current_user_id),
@@ -28,7 +36,7 @@ def get_user_preference(
     return UserPreferenceValue(value=user_db.get_preference(user_id, key))
 
 
-@router.put("/{key}")
+@router.put("/api/user/preferences/{key}")
 def set_user_preference(
     key: str,
     body: SetUserPreferenceRequest,
@@ -37,3 +45,38 @@ def set_user_preference(
 ) -> UserPreferenceValue:
     user_db.set_preference(user_id, key, body.value)
     return UserPreferenceValue(value=body.value)
+
+
+@router.get("/api/users/me/preferences/sandbox.persistent_default")
+def get_persistent_default_preference(
+    user_id: str = Depends(deps.get_current_user_id),
+    user_db: UserDB = Depends(deps.get_user_db),
+) -> UserPreferenceValue:
+    value = user_db.get_preference(user_id, PERSISTENT_DEFAULT_KEY)
+    return UserPreferenceValue(value=value if value in {"true", "false"} else "false")
+
+
+@router.put("/api/users/me/preferences/sandbox.persistent_default")
+def set_persistent_default_preference(
+    body: SetUserPreferenceRequest,
+    user_id: str = Depends(deps.get_current_user_id),
+    user_db: UserDB = Depends(deps.get_user_db),
+) -> UserPreferenceValue:
+    value = "true" if body.value == "true" else "false"
+    user_db.set_preference(user_id, PERSISTENT_DEFAULT_KEY, value)
+    return UserPreferenceValue(value=value)
+
+
+@router.post("/api/users/me/reset-computer")
+async def reset_my_computer(
+    user_id: str = Depends(deps.get_current_user_id),
+    engine=Depends(deps.get_engine),
+) -> ResetComputerResponse:
+    result = await engine.reset_user_computer(user_id)
+    if not result.success:
+        raise HTTPException(409, result.error_msg or "Reset computer failed")
+    return ResetComputerResponse(
+        removed_containers=result.removed_containers,
+        removed_volume=result.removed_volume,
+        cleared_memo=result.cleared_memo,
+    )

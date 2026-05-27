@@ -31,10 +31,13 @@ class EngineSessionCreateMixin:
         biz_role_id: str | None = None,
         primary_skill_id: str | None = None,
         memory_enabled: bool = True,
+        is_persistent: bool = False,
         pre_init_hook: Callable[[str, Path], None] | None = None,
     ) -> str:
         if solution_id is not None and template_id not in (None, TemplateId.DEFAULT, TemplateId.DEFAULT.value, ""):
             raise ValueError("solution_id and template_id are mutually exclusive")
+        if is_persistent and not user_id:
+            raise ValueError("user_id is required for persistent sessions")
         uses_default_template = template_id in (None, TemplateId.DEFAULT, TemplateId.DEFAULT.value, "")
         template_id_value = None if solution_id is not None or uses_default_template else str(template_id)
         if primary_skill_id is not None and solution_id is None and uses_default_template:
@@ -77,15 +80,19 @@ class EngineSessionCreateMixin:
             template_id=template.id.value if template is not None else None,
             primary_skill_id=primary_skill_id,
             memory_enabled=memory_enabled,
+            is_persistent=is_persistent,
         )
-        user_workspace = self._session_manager.user_workspace(session_id)
+        # 持久 session 容器挂的是 user 级共享 workspace，初始化文件必须写到同一路径，
+        # 否则容器内 /workspace 看不到 skills / solution snapshot。
+        user_workspace = self._session_manager.sandbox_workspace_for_session(session_id)
+        skill_manifest_dir = user_workspace / ".agent" / "skills"
         history = self._session_manager.history_store(session_id)
         try:
             synced_from_sources: list[str] = []
             if solution is None:
                 sync_builtin_skills(user_workspace)
                 synced_from_sources = sync_session_skills(user_workspace, self._skill_registry)
-            write_session_skill_sources_manifest(self._session_manager.skill_root(session_id), synced_from_sources)
+            write_session_skill_sources_manifest(skill_manifest_dir, synced_from_sources)
             if pre_init_hook is not None:
                 pre_init_hook(session_id, user_workspace)
             if solution is not None:
@@ -182,12 +189,26 @@ class EngineSessionCreateMixin:
         init_script = role.setup_dir / "init" / "run.sh"
         if not init_script.is_file():
             return
-        coro = run_solution_init(
-            init_script=init_script,
-            workspace_dir=self._session_manager.user_workspace(session_id),
-            solution_dir=role.setup_dir,
-            command_runner=self._execution_runtime,
-        )
+
+        runtime = self._execution_runtime
+        workspace_dir = self._session_manager.sandbox_workspace_for_session(session_id)
+
+        async def _run() -> None:
+            # 持久 session 下 workspace_dir 是 user 级共享路径，落到 _runtime_for_path
+            # 时无法从 path 反推 session_id（会主动 raise）。必须先 activate_session
+            # 让 contextvar 提供真实 session_id。
+            from contextlib import nullcontext
+            activate = getattr(runtime, "activate_session", None)
+            scope = activate(session_id) if callable(activate) else nullcontext()
+            with scope:
+                await run_solution_init(
+                    init_script=init_script,
+                    workspace_dir=workspace_dir,
+                    solution_dir=role.setup_dir,
+                    command_runner=runtime,
+                )
+
+        coro = _run()
         try:
             asyncio.get_running_loop()
         except RuntimeError:

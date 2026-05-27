@@ -421,7 +421,7 @@ async def upload_software_factory_documents(
             await upload.close()
 
     # 同步 factory .share 到 issue session workspace
-    session_workspace = engine.session_manager.user_workspace(issue_session_id)
+    session_workspace = engine.session_manager.sandbox_workspace_for_session(issue_session_id)
     store.sync_share_to_session(software_id, session_workspace)
 
     return {"uploaded": uploaded, "failed": failed}
@@ -473,7 +473,7 @@ def sync_software_factory_share(
 
     for sid in session_ids:
         try:
-            workspace = engine.session_manager.user_workspace(sid)
+            workspace = engine.session_manager.sandbox_workspace_for_session(sid)
             store.sync_share_to_session(software_id, workspace)
             synced_sessions.append(sid)
         except Exception:
@@ -507,7 +507,7 @@ def bind_software_factory_topic_module_session(
     if record is None:
         raise HTTPException(404, "Software project or topic module not found")
     try:
-        session_workspace = engine.session_manager.user_workspace(body.session_id.strip())
+        session_workspace = engine.session_manager.sandbox_workspace_for_session(body.session_id.strip())
         store.ensure_session_share_link(software_id, session_workspace)
     except ValueError as exc:
         code = str(exc)
@@ -671,7 +671,7 @@ def create_software_factory_shared_file(
         raise HTTPException(400, "Invalid shared file request") from exc
 
     # 将 session workspace 中的文件复制到 factory .share
-    session_workspace = engine.session_manager.user_workspace(session_id)
+    session_workspace = engine.session_manager.sandbox_workspace_for_session(session_id)
     src_file = (session_workspace / file_path).resolve()
     if not str(src_file).startswith(str(session_workspace.resolve())):
         raise HTTPException(400, "file_path escapes session workspace")
@@ -852,7 +852,7 @@ def start_coding(
         )
 
     # ---- 同步 .share + 任务包到 docs/ ----
-    session_workspace = engine.session_manager.user_workspace(session_id)
+    session_workspace = engine.session_manager.sandbox_workspace_for_session(session_id)
     store.sync_share_to_session(software_id, session_workspace)
 
     docs_dir = session_workspace / "docs"

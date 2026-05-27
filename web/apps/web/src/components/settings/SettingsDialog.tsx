@@ -4,8 +4,9 @@ import {
   userPreferencesApi,
   useSessionStore,
 } from "@blade-hq/agent-kit/react"
-import { KeyRound, Settings, Variable, X } from "lucide-react"
+import { KeyRound, Loader2, MonitorX, Settings, Variable, X } from "lucide-react"
 import { useEffect, useState } from "react"
+import { toast } from "sonner"
 
 import { ApiKeysPanel } from "./ApiKeysPanel"
 import { EnvBucketsPanel } from "./EnvBucketsPanel"
@@ -36,6 +37,8 @@ export function SettingsDialog({
   const [memoryDefaultEnabled, setMemoryDefaultEnabled] = useState(true)
   const [currentSessionMemoryEnabled, setCurrentSessionMemoryEnabled] = useState(true)
   const [isSavingConfig, setIsSavingConfig] = useState(false)
+  const [resetConfirmOpen, setResetConfirmOpen] = useState(false)
+  const [resettingComputer, setResettingComputer] = useState(false)
 
   useEffect(() => {
     if (!open) return
@@ -70,6 +73,20 @@ export function SettingsDialog({
       onOpenChange(false)
     } finally {
       setIsSavingConfig(false)
+    }
+  }
+
+  const handleResetComputer = async () => {
+    if (resettingComputer) return
+    setResettingComputer(true)
+    try {
+      await userPreferencesApi.resetComputer()
+      toast.success("我的电脑已重置")
+      setResetConfirmOpen(false)
+    } catch (error) {
+      toast.error(await getResetComputerErrorMessage(error))
+    } finally {
+      setResettingComputer(false)
     }
   }
 
@@ -141,8 +158,10 @@ export function SettingsDialog({
                 sessionId={sessionId ?? null}
                 isSavingConfig={isSavingConfig}
                 configLoading={configLoading}
+                resettingComputer={resettingComputer}
                 onSave={() => void handleSaveConfig()}
                 onCancel={() => onOpenChange(false)}
+                onRequestResetComputer={() => setResetConfirmOpen(true)}
                 onEnterPressed={() => void handleSaveConfig()}
                 onEscPressed={() => {
                   if (!isSavingConfig) onOpenChange(false)
@@ -152,6 +171,89 @@ export function SettingsDialog({
             {tab === "api-keys" && <ApiKeysPanel active={tab === "api-keys"} />}
             {tab === "env-buckets" && <EnvBucketsPanel active={tab === "env-buckets"} />}
           </div>
+        </div>
+      </div>
+      {resetConfirmOpen ? (
+        <ResetComputerConfirmDialog
+          resetting={resettingComputer}
+          onCancel={() => {
+            if (!resettingComputer) setResetConfirmOpen(false)
+          }}
+          onConfirm={() => void handleResetComputer()}
+        />
+      ) : null}
+    </div>
+  )
+}
+
+async function getResetComputerErrorMessage(error: unknown): Promise<string> {
+  if (
+    error instanceof Error &&
+    "response" in error &&
+    typeof (error as { response?: Response }).response?.clone === "function"
+  ) {
+    const response = (error as { response: Response }).response
+    try {
+      const payload = (await response.clone().json()) as { detail?: unknown; message?: unknown }
+      const detail = typeof payload.detail === "string" ? payload.detail : null
+      const message = typeof payload.message === "string" ? payload.message : null
+      return detail ?? message ?? error.message
+    } catch {
+      return error.message
+    }
+  }
+  return error instanceof Error ? error.message : "重置失败"
+}
+
+function ResetComputerConfirmDialog({
+  resetting,
+  onCancel,
+  onConfirm,
+}: {
+  resetting: boolean
+  onCancel: () => void
+  onConfirm: () => void
+}) {
+  return (
+    <div
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/45 p-4"
+      onClick={onCancel}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") onCancel()
+      }}
+    >
+      <div
+        className="w-full max-w-md rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-2xl"
+        onClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => event.stopPropagation()}
+      >
+        <div className="flex items-center gap-2 border-b border-[hsl(var(--border))] px-5 py-4">
+          <MonitorX size={16} className="text-[hsl(var(--destructive))]" />
+          <h3 className="text-sm font-semibold text-[hsl(var(--foreground))]">
+            重置我的电脑
+          </h3>
+        </div>
+        <div className="px-5 py-4 text-sm leading-6 text-[hsl(var(--foreground))]">
+          重置后，"我的电脑"里所有装过的工具、登录状态、个人文件都会清空，无法恢复。确定重置吗？
+        </div>
+        <div className="flex justify-end gap-2 border-t border-[hsl(var(--border))] px-5 py-4">
+          <button
+            type="button"
+            onClick={onCancel}
+            disabled={resetting}
+            className="rounded-md px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:opacity-50"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            disabled={resetting}
+            className="inline-flex items-center gap-1.5 rounded-md bg-[hsl(var(--destructive))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--destructive-foreground))] transition-colors hover:opacity-90 disabled:opacity-50"
+          >
+            {resetting ? <Loader2 size={13} className="animate-spin" /> : null}
+            确认重置
+          </button>
         </div>
       </div>
     </div>
@@ -197,8 +299,10 @@ interface GeneralPanelProps {
   sessionId: string | null
   isSavingConfig: boolean
   configLoading: boolean
+  resettingComputer: boolean
   onSave: () => void
   onCancel: () => void
+  onRequestResetComputer: () => void
   onEnterPressed: () => void
   onEscPressed: () => void
 }
@@ -216,8 +320,10 @@ function GeneralPanel(props: GeneralPanelProps) {
     sessionId,
     isSavingConfig,
     configLoading,
+    resettingComputer,
     onSave,
     onCancel,
+    onRequestResetComputer,
     onEnterPressed,
     onEscPressed,
   } = props
@@ -306,6 +412,22 @@ function GeneralPanel(props: GeneralPanelProps) {
             />
           </label>
         )}
+        <div className="flex items-center justify-between gap-3 rounded-lg border border-[hsl(var(--destructive))/0.35] bg-[hsl(var(--card))] px-3 py-2">
+          <div className="min-w-0">
+            <div className="text-sm text-[hsl(var(--foreground))]">重置我的电脑</div>
+            <div className="mt-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
+              清空已装工具、登录状态和个人文件。
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onRequestResetComputer}
+            disabled={configLoading || isSavingConfig || resettingComputer}
+            className="shrink-0 rounded-md border border-[hsl(var(--destructive))/0.45] px-3 py-1.5 text-xs font-medium text-[hsl(var(--destructive))] transition-colors hover:bg-[hsl(var(--destructive))/0.08] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            重置
+          </button>
+        </div>
       </div>
 
       <div className="flex shrink-0 items-center justify-end gap-2 border-t border-[hsl(var(--border))] px-5 py-3">

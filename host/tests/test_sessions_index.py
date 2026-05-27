@@ -1,0 +1,62 @@
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+from blade_agent.host.sessions.index import SessionIndex
+
+
+def test_create_and_read_is_persistent(tmp_path: Path) -> None:
+    index = SessionIndex(tmp_path)
+
+    temporary = index.create("temp-session", "temporary")
+    persistent = index.create("persistent-session", "persistent", is_persistent=True)
+
+    assert temporary.is_persistent is False
+    assert persistent.is_persistent is True
+    assert index.get("temp-session").is_persistent is False  # type: ignore[union-attr]
+    assert index.get("persistent-session").is_persistent is True  # type: ignore[union-attr]
+    assert [session.is_persistent for session in index.list()] == [True, False]
+
+
+def test_existing_table_is_altered_with_is_persistent(tmp_path: Path) -> None:
+    conn = sqlite3.connect(tmp_path / ".sessions.db")
+    conn.execute(
+        """
+        CREATE TABLE sessions (
+            id TEXT PRIMARY KEY,
+            intent TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'created',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            plan_summary TEXT
+        )
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO sessions (id, intent, status, created_at, updated_at, plan_summary)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (
+            "legacy-session",
+            "legacy intent",
+            "created",
+            "2026-05-27T00:00:00+00:00",
+            "2026-05-27T00:00:00+00:00",
+            None,
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+    index = SessionIndex(tmp_path)
+    columns = {
+        row[1]
+        for row in index._conn.execute("PRAGMA table_info(sessions)").fetchall()
+    }
+
+    assert "is_persistent" in columns
+    legacy = index.get("legacy-session")
+    assert legacy is not None
+    assert legacy.is_persistent is False

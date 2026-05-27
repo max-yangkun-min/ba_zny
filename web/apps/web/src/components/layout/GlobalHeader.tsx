@@ -676,6 +676,11 @@ export function GlobalHeader() {
               规划模式
             </span>
           )}
+          {activeSessionId && session?.is_persistent ? (
+            <span className="inline-flex h-8 shrink-0 items-center rounded-full border border-[hsl(var(--primary))/0.35] bg-[hsl(var(--primary))/0.12] px-3 font-mono text-[11px] text-[hsl(var(--primary))]">
+              我的电脑
+            </span>
+          ) : null}
           {editingTitle ? (
             <input
               ref={titleInputRef}

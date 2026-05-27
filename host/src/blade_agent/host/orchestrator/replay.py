@@ -398,7 +398,7 @@ async def _execute_recorded_tools(
                 context=ToolCallContext(
                     session_id=session_id,
                     loop_name="root",
-                    cwd=str(session_manager.user_workspace(session_id)),
+                    cwd=str(session_manager.sandbox_workspace_for_session(session_id)),
                     tool_call_id=tool_call_id,
                     event_handler=event_handler,
                     tool_registry=tool_registry,

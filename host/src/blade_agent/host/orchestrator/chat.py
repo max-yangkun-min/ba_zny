@@ -536,7 +536,10 @@ class ChatOrchestrator:
         handler = event_handler or self._event_handler
         history_store = self._session_manager.history_store(request.session_id)
         context_builder = ContextBuilder(history_store)
-        user_workspace = self._session_manager.user_workspace(request.session_id)
+        # 持久 session 时容器挂的是 user 级共享 workspace，tool 的 cwd 必须用同一 resolver；
+        # 否则 BashToolProvider 解析出来的默认 cwd 在 sandbox runtime root 外面，
+        # 第一条 Bash/BgBash 命令会被 sandbox 拒绝。
+        user_workspace = self._session_manager.sandbox_workspace_for_session(request.session_id)
         resolved = resolve_for_db(
             solution_id=getattr(session_info, "solution_id", None),
             template_id=getattr(session_info, "template_id", None),

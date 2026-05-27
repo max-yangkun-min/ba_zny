@@ -167,6 +167,7 @@ def _session_to_dict(session: SessionInfo, viewer_user_id: str | None = None) ->
         "model": getattr(session, "model", None),
         "shared": session.shared,
         "memory_enabled": bool(getattr(session, "memory_enabled", True)),
+        "is_persistent": bool(getattr(session, "is_persistent", False)),
         "primary_skill_id": getattr(session, "primary_skill_id", None),
         "bound_skill_id": getattr(session, "bound_skill_id", None),
         "replay_state": getattr(session, "replay_state", None),
@@ -217,9 +218,11 @@ def _should_hide_workspace_entry(path: Path) -> bool:
 
 def _require_session_sandbox(session_id: str, user_id: str) -> Path:
     engine = get_engine()
-    _get_readable_session(engine, session_id, user_id)
+    session = _get_readable_session(engine, session_id, user_id)
+    if bool(getattr(session, "is_persistent", False)) and session.user_id != user_id:
+        raise HTTPException(403, "Access denied")  # 持久会话已禁止分享，防御性兜底
     engine.session_manager.assert_modern_layout(session_id)
-    return engine.session_manager.user_workspace(session_id).resolve()
+    return engine.session_manager.sandbox_workspace_for_session(session_id).resolve()
 
 
 def _delete_tree_entry(parent_fd: int, name: str) -> None:
@@ -281,14 +284,7 @@ log = logging.getLogger(__name__)
 
 
 def _sync_skill_resource_index(sandbox: Path, *paths: Path) -> None:
-    """If any of `paths` lives under `<sandbox>/skill_data/resource/`, rebuild
-    that directory's README.md and the managed block in SKILL.md.
-
-    Called from the file-browser mutation endpoints (delete / rename / copy
-    target / write) so that hand-editing or deleting a resource JSON file
-    keeps the auto-generated docs in sync, matching the behaviour of the
-    `skill-add-resource` / `skill-delete-resource` API paths.
-    """
+    """Rebuild README.md / SKILL.md managed block when a skill_data/resource/ file changes."""
     try:
         from blade_agent.host.skills.info import _generate_readme
     except Exception as exc:  # pragma: no cover - defensive
@@ -400,6 +396,7 @@ class CreateSessionRequest(BaseModel):
     model: str | None = None
     software_factory_id: int | None = None
     memory_enabled: bool | None = None
+    is_persistent: bool = False
 
     @model_validator(mode="after")
     def validate_top_level_ids(self) -> CreateSessionRequest:
@@ -623,6 +620,7 @@ def create_session(body: CreateSessionRequest, user_id: str = Depends(get_curren
             "model": body.model,
             "solution_id": solution_id,
             "primary_skill_id": body.primary_skill_id,
+            "is_persistent": body.is_persistent,
         }
         memory_enabled = body.memory_enabled
         if memory_enabled is None:
@@ -902,7 +900,9 @@ def update_sharing(
     user_id: str = Depends(get_current_user_id),
 ):
     engine = get_engine()
-    _get_owned_session(engine, session_id, user_id)
+    session = _get_owned_session(engine, session_id, user_id)
+    if body.shared and bool(getattr(session, "is_persistent", False)):
+        raise HTTPException(400, "持久会话不支持分享")
     engine.update_session_shared(session_id, body.shared)
     return {"shared": body.shared}
 

@@ -1,0 +1,344 @@
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+import blade_agent.host.sandbox.docker as docker_sandbox
+from blade_agent.host.sandbox.docker import (
+    LABEL_PERSISTENT,
+    LABEL_TYPE,
+    LABEL_USER_ID,
+    DockerSandboxProvider,
+    SandboxConfig,
+    reset_user_computer,
+)
+
+
+@pytest.fixture(autouse=True)
+def clear_persistent_state() -> None:
+    docker_sandbox._persistent_container_locks.clear()
+    docker_sandbox._persistent_deps_installed.clear()
+
+
+class NotFound(Exception):
+    pass
+
+
+class APIError(Exception):
+    pass
+
+
+class FakeContainer:
+    def __init__(self, *, name: str = "blade-user-user-1-default", status: str = "running") -> None:
+        self.name = name
+        self.id = f"{name}-id"
+        self.short_id = f"{name[:12]}-short"
+        self.status = status
+        self.labels: dict[str, str] = {}
+        self.image = SimpleNamespace(attrs={"RepoDigests": ["image@sha256:test"]}, id="image-id")
+        self.client = SimpleNamespace(api=Mock())
+        self.remove = Mock()
+        self.start = Mock(side_effect=self._start)
+        self.stop = Mock(side_effect=self._stop)
+        self.reload = Mock()
+        self.update = Mock(side_effect=self._update)
+
+    def _start(self) -> None:
+        self.status = "running"
+
+    def _stop(self, timeout: int = 10) -> None:
+        self.status = "exited"
+
+    def _update(self, *, labels: dict[str, str]) -> None:
+        self.labels = dict(labels)
+
+
+class FakeContainers:
+    def __init__(self) -> None:
+        self.by_name: dict[str, FakeContainer] = {}
+        self.run = Mock(side_effect=self._run)
+        self.get = Mock(side_effect=self._get)
+        self.list = Mock(return_value=[])
+        self.run_calls: list[dict[str, object]] = []
+
+    def _run(self, **kwargs: object) -> FakeContainer:
+        self.run_calls.append(kwargs)
+        container = FakeContainer(name=str(kwargs["name"]))
+        container.labels = dict(kwargs["labels"])  # type: ignore[arg-type]
+        self.by_name[container.name] = container
+        return container
+
+    def _get(self, name: str) -> FakeContainer:
+        try:
+            return self.by_name[name]
+        except KeyError as exc:
+            raise NotFound(name) from exc
+
+
+class FakeDockerClient:
+    def __init__(self) -> None:
+        self.containers = FakeContainers()
+        self.volumes = SimpleNamespace(get=Mock(side_effect=NotFound))
+
+    def info(self) -> dict[str, object]:
+        return {
+            "Driver": "overlay2",
+            "DriverStatus": [("Backing Filesystem", "xfs")],
+        }
+
+
+def patch_docker_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    import docker.errors
+
+    monkeypatch.setattr(docker.errors, "NotFound", NotFound)
+    monkeypatch.setattr(docker.errors, "APIError", APIError)
+
+
+def provider(tmp_path: Path, client: FakeDockerClient, **kwargs: object) -> DockerSandboxProvider:
+    p = DockerSandboxProvider(
+        tmp_path,
+        session_id="session-1",
+        user_id="user-1",
+        is_persistent=True,
+        config=SandboxConfig(),
+        **kwargs,
+    )
+    p._docker_client = client
+    return p
+
+
+def test_persistent_create_uses_stable_name_labels_volume_and_limits(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    patch_docker_errors(monkeypatch)
+    client = FakeDockerClient()
+    p = provider(tmp_path, client)
+
+    container = asyncio.run(p._ensure_container("default"))
+
+    assert container.name == "blade-user-user-1-default"
+    run_kwargs = client.containers.run_calls[0]
+    assert run_kwargs["name"] == "blade-user-user-1-default"
+    assert run_kwargs["mem_limit"] == "1g"
+    assert run_kwargs["cpu_shares"] == 1024
+    assert run_kwargs["pids_limit"] == 512
+    assert run_kwargs["storage_opt"] == {"size": "8G"}
+    assert run_kwargs["volumes"]["blade-home-user-1"] == {"bind": "/root", "mode": "rw"}  # type: ignore[index]
+    labels = run_kwargs["labels"]
+    assert labels[LABEL_PERSISTENT] == "true"  # type: ignore[index]
+    assert labels[LABEL_USER_ID] == "user-1"  # type: ignore[index]
+    assert labels[LABEL_TYPE] == "default"  # type: ignore[index]
+
+
+def test_persistent_reuses_stopped_container(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    patch_docker_errors(monkeypatch)
+    client = FakeDockerClient()
+    existing = FakeContainer(status="exited")
+    existing.labels = {LABEL_PERSISTENT: "true"}
+    client.containers.by_name[existing.name] = existing
+
+    container = asyncio.run(provider(tmp_path, client)._ensure_container("default"))
+
+    assert container is existing
+    existing.start.assert_called_once()
+    client.containers.run.assert_not_called()
+
+
+def test_persistent_stop_releases_lease_without_removing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    patch_docker_errors(monkeypatch)
+    client = FakeDockerClient()
+    p = provider(tmp_path, client)
+    container = asyncio.run(p._ensure_container("default"))
+
+    asyncio.run(p.stop())
+
+    container.remove.assert_not_called()
+    container.stop.assert_not_called()
+
+
+def test_persistent_conflict_retries_get(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    patch_docker_errors(monkeypatch)
+    client = FakeDockerClient()
+    existing = FakeContainer()
+
+    def run_conflict(**kwargs: object) -> FakeContainer:
+        client.containers.by_name[existing.name] = existing
+        raise APIError("Conflict. name already in use")
+
+    client.containers.run.side_effect = run_conflict
+
+    container = asyncio.run(provider(tmp_path, client)._ensure_container("default"))
+
+    assert container is existing
+    assert client.containers.run.call_count == 1
+
+
+def test_temp_mode_keeps_session_name_and_limits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    patch_docker_errors(monkeypatch)
+    client = FakeDockerClient()
+    p = DockerSandboxProvider(
+        tmp_path,
+        session_id="session-1",
+        config=SandboxConfig(),
+    )
+    p._docker_client = client
+
+    asyncio.run(p._ensure_container("default"))
+
+    run_kwargs = client.containers.run_calls[0]
+    assert str(run_kwargs["name"]).startswith("blade-session-1-default-")
+    assert run_kwargs["mem_limit"] == "768m"
+    assert run_kwargs["cpu_shares"] == 512
+    assert run_kwargs["storage_opt"] == {"size": "5G"}
+    assert "blade-home-" not in run_kwargs["volumes"]  # type: ignore[operator]
+
+
+def test_reap_stops_idle_persistent_and_removes_temp(monkeypatch: pytest.MonkeyPatch) -> None:
+    patch_docker_errors(monkeypatch)
+    persistent = FakeContainer(name="blade-user-user-1-default")
+    persistent.labels = {LABEL_PERSISTENT: "true", LABEL_USER_ID: "user-1", LABEL_TYPE: "default"}
+    temp = FakeContainer(name="blade-session-1-default-abc")
+    temp.labels = {LABEL_PERSISTENT: "false"}
+    client = FakeDockerClient()
+    client.containers.list.return_value = [persistent, temp]
+
+    import docker
+
+    monkeypatch.setattr(docker, "from_env", lambda: client)
+    monkeypatch.setattr(
+        "blade_agent.host.sandbox.docker.read_last_active",
+        Mock(side_effect=[
+            asyncio.sleep(0, result=1.0),  # persistent first check (outside lock)
+            asyncio.sleep(0, result=1.0),  # persistent re-check (inside lock)
+            asyncio.sleep(0, result=1.0),  # temp
+        ]),
+    )
+    monkeypatch.setattr("blade_agent.host.sandbox.docker.time.time", lambda: 4000.0)
+
+    asyncio.run(DockerSandboxProvider.reap_orphans(timeout_sec=1800, grace_period_sec=300))
+
+    persistent.stop.assert_called_once_with(timeout=10)
+    persistent.remove.assert_not_called()
+    temp.remove.assert_called_once_with(force=True)
+
+
+def test_reap_keeps_persistent_when_heartbeat_recent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """心跳新鲜的持久容器不被停（替代旧的 lease-based 测试）。"""
+    patch_docker_errors(monkeypatch)
+    active = FakeContainer(name="blade-user-user-1-default")
+    active.labels = {LABEL_PERSISTENT: "true", LABEL_USER_ID: "user-1", LABEL_TYPE: "default"}
+    client = FakeDockerClient()
+    client.containers.list.return_value = [active]
+
+    import docker
+
+    monkeypatch.setattr(docker, "from_env", lambda: client)
+    # last_active 接近 now → idle < timeout → 跳过
+    monkeypatch.setattr(
+        "blade_agent.host.sandbox.docker.read_last_active",
+        Mock(return_value=asyncio.sleep(0, result=3999.0)),
+    )
+    monkeypatch.setattr("blade_agent.host.sandbox.docker.time.time", lambda: 4000.0)
+
+    asyncio.run(DockerSandboxProvider.reap_orphans(timeout_sec=1800, grace_period_sec=300))
+
+    active.stop.assert_not_called()
+    active.remove.assert_not_called()
+
+
+def test_reset_user_computer_removes_label_and_volume_containers_before_volume(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    patch_docker_errors(monkeypatch)
+    label_container = FakeContainer(name="by-label")
+    volume_container = FakeContainer(name="by-volume")
+    volume = SimpleNamespace(remove=Mock())
+    client = FakeDockerClient()
+
+    def list_containers(*, all: bool, filters: dict[str, object]) -> list[FakeContainer]:
+        assert all is True
+        if "volume" in filters:
+            return [volume_container]
+        return [label_container]
+
+    client.containers.list.side_effect = list_containers
+    client.volumes.get = Mock(return_value=volume)
+
+    result = asyncio.run(reset_user_computer("user-1", client))
+
+    assert result.success is True
+    assert result.removed_containers == 2
+    assert result.removed_volume is True
+    label_container.remove.assert_called_once_with(force=True)
+    volume_container.remove.assert_called_once_with(force=True)
+    volume.remove.assert_called_once_with(force=True)
+
+
+def test_persistent_deps_memo_is_shared_by_user_scope(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    patch_docker_errors(monkeypatch)
+    client = FakeDockerClient()
+    first = provider(tmp_path / "first", client)
+    second = provider(tmp_path / "second", client)
+    first._pip_install = AsyncMock()  # type: ignore[method-assign]
+    second._pip_install = AsyncMock()  # type: ignore[method-assign]
+
+    asyncio.run(first.install_requirements(cache_key="deps-v1", inline_packages=["pytest"]))
+    asyncio.run(second.install_requirements(cache_key="deps-v1", inline_packages=["pytest"]))
+
+    first._pip_install.assert_awaited_once()
+    second._pip_install.assert_not_awaited()
+
+
+def test_reset_user_computer_clears_persistent_deps_memo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    patch_docker_errors(monkeypatch)
+    user1_container = FakeContainer(name="blade-user-user-1-default")
+    user1_container.id = "cid-user-1"
+    client = FakeDockerClient()
+    client.containers.list.return_value = [user1_container]
+    docker_sandbox._persistent_deps_installed.update(
+        {
+            ("cid-user-1", "image", "default", "deps-v1"),
+            ("cid-user-2", "image", "default", "deps-v1"),
+        }
+    )
+
+    result = asyncio.run(reset_user_computer("user-1", client))
+
+    assert result.success is True
+    assert result.cleared_memo == 1
+    assert ("cid-user-1", "image", "default", "deps-v1") not in docker_sandbox._persistent_deps_installed
+    assert ("cid-user-2", "image", "default", "deps-v1") in docker_sandbox._persistent_deps_installed
+
+
+def test_reset_user_computer_stops_before_volume_when_container_remove_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    patch_docker_errors(monkeypatch)
+    broken = FakeContainer(name="broken")
+    broken.remove.side_effect = RuntimeError("boom")
+    volume = SimpleNamespace(remove=Mock())
+    client = FakeDockerClient()
+    client.containers.list.return_value = [broken]
+    client.volumes.get = Mock(return_value=volume)
+
+    result = asyncio.run(reset_user_computer("user-1", client))
+
+    assert result.success is False
+    assert result.failed_container == "broken"
+    volume.remove.assert_not_called()

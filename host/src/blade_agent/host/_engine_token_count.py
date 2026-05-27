@@ -138,7 +138,8 @@ class EngineTokenCountMixin:
 
         mode_id = self._session_manager.get_mode(session_id)
         mode = self._session_manager.mode_manager.get_spec(mode_id)
-        session_dir = self._session_manager.user_workspace(session_id)
+        # 与运行期 cwd 一致：持久会话使用 user 级共享 workspace。
+        session_dir = self._session_manager.sandbox_workspace_for_session(session_id)
         session_skills = self._skill_registry.get_session_skills(session_dir)
         prompt = self._prompt_builder.build_prompt(
             template=template,

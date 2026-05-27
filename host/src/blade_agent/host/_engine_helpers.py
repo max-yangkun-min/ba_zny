@@ -189,6 +189,13 @@ def build_sandbox_config(host_config: Any) -> SandboxConfig:
         image=host_config.sandbox_image,
         local_registry=host_config.sandbox_local_registry,
         max_pipe_capture_bytes=host_config.sandbox_max_pipe_capture_bytes,
+        temp_mem_limit=getattr(host_config, "sandbox_temp_mem_limit", "768m"),
+        temp_cpu_shares=getattr(host_config, "sandbox_temp_cpu_shares", 512),
+        temp_storage_size=getattr(host_config, "sandbox_temp_storage_size", "5G"),
+        persistent_mem_limit=getattr(host_config, "sandbox_persistent_mem_limit", "1g"),
+        persistent_cpu_shares=getattr(host_config, "sandbox_persistent_cpu_shares", 1024),
+        persistent_storage_size=getattr(host_config, "sandbox_persistent_storage_size", "8G"),
+        pids_limit=getattr(host_config, "sandbox_pids_limit", 512),
     )
 
 
@@ -468,7 +475,9 @@ async def spawn_fork_agent(
 
     loop_name = f"agent:{uuid.uuid4().hex[:8]}"
     session_config = session_manager.get_session_config(session_id)
-    user_workspace = session_manager.user_workspace(session_id)
+    # 持久 session 在容器里的 cwd 必须与运行期 root resolver 保持一致，
+    # 否则 sandbox runtime 会拒绝 cwd outside root。
+    user_workspace = session_manager.sandbox_workspace_for_session(session_id)
     llm_history = session_manager.context_builder(session_id).build_llm_context()
 
     resolved = resolve_for_db(
@@ -499,7 +508,7 @@ async def spawn_fork_agent(
         if resolved_kind == "solution":
             meta = _find_session_skill(
                 skill_registry,
-                session_manager.skill_root(session_id),
+                session_manager.sandbox_skill_root(session_id),
                 request.skill_id,
             )
             if meta is None:
@@ -728,7 +737,7 @@ async def spawn_fork_agent(
 
 class EngineHelperMixin:
     def get_session_sandbox(self, session_id: str) -> Path:
-        return self._session_manager.user_workspace(session_id)
+        return self._session_manager.sandbox_workspace_for_session(session_id)
 
     def _get_existing_modern_session(self, session_id: str):
         session = self.get_session(session_id)
@@ -785,7 +794,7 @@ class EngineHelperMixin:
         session = self._get_existing_modern_session(session_id)
         if getattr(session, "solution_id", None):
             return {"copied": 0, "removed": 0, "preserved": 0}
-        skill_root = self._session_manager.skill_root(session_id)
+        skill_root = self._session_manager.sandbox_skill_root(session_id)
         skill_root.parent.mkdir(parents=True, exist_ok=True)
 
         synced_from_sources = read_session_skill_sources_manifest(skill_root)
@@ -1075,7 +1084,7 @@ class EngineHelperMixin:
         history: Any,
         event_handler: EventHandler | None = None,
     ) -> dict[str, Any]:
-        session_dir = self._session_manager.user_workspace(session_id)
+        session_dir = self._session_manager.sandbox_workspace_for_session(session_id)
         self._remember_session_event_handler(session_id, event_handler)
         plan_path = session_dir / "PLAN.yaml"
         plan_yaml = (

@@ -1,0 +1,210 @@
+"""Runtime, sandbox, and tool provider helpers for Engine."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+from pathlib import Path
+from typing import Any
+
+from blade_agent.core.events import EventHandler
+from blade_agent.core.protocols.execution import CommandRunner, FileSystem, SkillRunner
+from blade_agent.core.runtime.types import ToolResult
+
+from ._engine_helpers import build_sandbox_config, spawn_fork_agent
+from .sandbox import DockerSandboxProvider, SandboxProvider
+from .tool_host import (
+    BashToolProvider,
+    BuiltinToolProvider,
+    FileToolProvider,
+    ForkRequest,
+    ForkToolProvider,
+    JinaWebFetchProvider,
+    SearchToolProvider,
+    SkillToolProvider,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class EngineRuntimeMixin:
+    def _register_builtin_providers(self, runtime: Any) -> None:
+        self._tool_registry.register(
+            BuiltinToolProvider(
+                enable_html_render_tool=self._config.enable_html_render_tool,
+            )
+        )
+        if isinstance(runtime, CommandRunner):
+            self._tool_registry.register(
+                BashToolProvider(
+                    runtime,
+                    on_bg_complete=self._on_background_task_completed,
+                    sandbox_enabled=self._config.sandbox_enabled,
+                    env_resolver=self._resolve_tool_env,
+                )
+            )
+        if isinstance(runtime, FileSystem):
+            self._tool_registry.register(
+                FileToolProvider(
+                    runtime,
+                    sandbox_enabled=self._config.sandbox_enabled,
+                    tool_result_image_mode=self._config.tool_result_image_mode,
+                ),
+            )
+        if isinstance(runtime, SkillRunner):
+            sandbox_resolver = None
+            if hasattr(runtime, "runtime_for_session"):
+
+                def sandbox_resolver(sid: str, _rt: Any = runtime) -> Any:
+                    return _rt.runtime_for_session(sid)
+
+            self._tool_registry.register(
+                SkillToolProvider(
+                    self._skill_registry,
+                    runtime,
+                    runtime_resolver=sandbox_resolver,
+                    session_workspace_resolver=self._session_manager.sandbox_workspace_for_session,
+                    session_skill_root_resolver=self._session_manager.sandbox_skill_root,
+                    memory_store=self._memory_store,
+                    user_id_resolver=self._resolve_session_user_id,
+                    memory_enabled_resolver=self._is_session_memory_enabled,
+                    registry_token_resolver=self._resolve_session_registry_token,
+                    session_only_resolver=self._is_solution_session,
+                    on_first_skill_use=self._maybe_bind_first_skill,
+                    env_resolver=self._resolve_tool_env,
+                )
+            )
+        self._tool_registry.register(
+            ForkToolProvider(
+                self._spawn_fork_agent,
+                tool_registry=self._tool_registry,
+                get_plan_tracker=self._get_plan_tracker,
+            )
+        )
+        brave_key = os.environ.get("BRAVE_SEARCH_API_KEY")
+        if brave_key:
+            self._tool_registry.register(
+                SearchToolProvider(
+                    api_key=brave_key,
+                    base_url=os.environ.get("BRAVE_SEARCH_BASE_URL", "https://api.search.brave.com"),
+                )
+            )
+        jina_key = os.environ.get("JINA_API_KEY", "").strip()
+        if jina_key:
+            jina_base_url = os.environ.get("JINA_BASE_URL", "").strip()
+            kwargs: dict[str, Any] = {"api_key": jina_key}
+            if jina_base_url:
+                kwargs["base_url"] = jina_base_url
+            self._tool_registry.register(JinaWebFetchProvider(**kwargs))
+
+    def _create_sandbox_provider(
+        self,
+        *,
+        root: Path | None = None,
+        session_id: str = "",
+    ) -> SandboxProvider | None:
+        if not self._config.sandbox_enabled:
+            return None
+        session = self._session_manager.index.get(session_id) if session_id else None
+        return DockerSandboxProvider(
+            root or self._workspace,
+            bg_logs_dir=self._session_manager.bg_logs_dir(session_id) if session_id else None,
+            skills_root=self._sandbox_skills_root,
+            image=self._config.sandbox_image,
+            event_handler=self._event_handler,
+            session_id=session_id,
+            config=build_sandbox_config(self._config),
+            user_id=session.user_id if session is not None else None,
+            is_persistent=session.is_persistent if session is not None else False,
+        )
+
+    async def _spawn_fork_agent(self, request: ForkRequest) -> ToolResult:
+        return await spawn_fork_agent(
+            request=request,
+            session_manager=self._session_manager,
+            skill_registry=self._skill_registry,
+            solution_registry=self._solution_registry,
+            prompt_builder=self._prompt_builder,
+            llm=self._llm,
+            event_handler=self._event_handler,
+            sandbox_enabled=self._config.sandbox_enabled,
+            tracing_provider=self._tracing_provider,
+            memory_store=self._memory_store,
+            on_entry=lambda loop_name, entry: (
+                request.context.persist_entry(loop_name, entry)
+                if request.context.persist_entry is not None
+                else self._record_fork_entry(
+                    request.context.session_id,
+                    loop_name,
+                    entry,
+                )
+            ),
+            on_child_pause=self._set_fork_pause_state,
+            tool_registry_token=self._resolve_session_registry_token(request.context.session_id),
+        )
+
+    def _event_handler_for_session(self, session_id: str) -> EventHandler | None:
+        return self._session_event_handlers.get(session_id, self._event_handler)
+
+    def _has_running_chat(self, session_id: str) -> bool:
+        task = self._chat_orchestrator.running_tasks.get(session_id)
+        return task is not None and not task.done()
+
+    def _build_background_completion_message(self, status: dict[str, Any]) -> str:
+        task_id = str(status.get("id") or status.get("task_id") or "").strip() or "unknown"
+        state = str(status.get("status") or "").strip() or "done"
+        exit_code = status.get("exit_code")
+        description = str(status.get("description") or "").strip()
+        command = str(status.get("command") or "").strip()
+        summary = description or command or task_id
+        exit_suffix = f"，退出码 {exit_code}" if exit_code is not None else ""
+        return (
+            "<system-notification>"
+            f"后台任务 {task_id} 已完成，状态 {state}{exit_suffix}。"
+            f"任务：{summary}"
+            "</system-notification>"
+        )
+
+    def _on_background_task_completed(self, session_id: str, status: dict[str, Any]) -> None:
+        if self.get_session(session_id) is None:
+            return
+        if self._has_running_chat(session_id):
+            return
+        existing = self._background_wakeup_tasks.get(session_id)
+        if existing is not None and not existing.done():
+            return
+
+        async def _wake() -> None:
+            try:
+                if self.get_session(session_id) is None or self._has_running_chat(session_id):
+                    return
+                await self.chat(
+                    session_id,
+                    self._build_background_completion_message(status),
+                    event_handler=self._event_handler_for_session(session_id),
+                )
+                pending_title = self.take_pending_session_title(session_id)
+                pending_memory = self.take_pending_memory_extraction(session_id, force=True)
+                await self.finalize_pending_session_title(session_id, pending_title)
+                await self.finalize_pending_memory_extraction(session_id, pending_memory)
+            except RuntimeError as exc:
+                if "already running" not in str(exc):
+                    logger.exception(
+                        "Failed to resume chat after background completion for session %s",
+                        session_id,
+                    )
+            except Exception:
+                logger.exception(
+                    "Failed to resume chat after background completion for session %s",
+                    session_id,
+                )
+
+        task = asyncio.create_task(_wake(), name=f"bg-wakeup:{session_id}")
+        self._background_wakeup_tasks[session_id] = task
+
+        def _cleanup(done_task: asyncio.Task[None]) -> None:
+            if self._background_wakeup_tasks.get(session_id) is done_task:
+                self._background_wakeup_tasks.pop(session_id, None)
+
+        task.add_done_callback(_cleanup)

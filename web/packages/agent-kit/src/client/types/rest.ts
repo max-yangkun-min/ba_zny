@@ -1009,6 +1009,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/users/me/preferences/sandbox.persistent_default": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Persistent Default Preference */
+        get: operations["get_persistent_default_preference_api_users_me_preferences_sandbox_persistent_default_get"];
+        /** Set Persistent Default Preference */
+        put: operations["set_persistent_default_preference_api_users_me_preferences_sandbox_persistent_default_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/users/me/reset-computer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reset My Computer */
+        post: operations["reset_my_computer_api_users_me_reset_computer_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/user/env-buckets": {
         parameters: {
             query?: never;
@@ -2704,6 +2739,11 @@ export interface components {
             software_factory_id?: number | null;
             /** Memory Enabled */
             memory_enabled?: boolean | null;
+            /**
+             * Is Persistent
+             * @default false
+             */
+            is_persistent: boolean;
         };
         /** CreateSoftwareFactorySharedFileRequest */
         CreateSoftwareFactorySharedFileRequest: {
@@ -2954,6 +2994,15 @@ export interface components {
             topics?: {
                 [key: string]: string;
             }[];
+        };
+        /** ResetComputerResponse */
+        ResetComputerResponse: {
+            /** Removed Containers */
+            removed_containers: number;
+            /** Removed Volume */
+            removed_volume: boolean;
+            /** Cleared Memo */
+            cleared_memo: number;
         };
         /** RewindRequest */
         RewindRequest: {
@@ -5566,6 +5615,79 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_persistent_default_preference_api_users_me_preferences_sandbox_persistent_default_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserPreferenceValue"];
+                };
+            };
+        };
+    };
+    set_persistent_default_preference_api_users_me_preferences_sandbox_persistent_default_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetUserPreferenceRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserPreferenceValue"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reset_my_computer_api_users_me_reset_computer_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResetComputerResponse"];
                 };
             };
         };

@@ -35,6 +35,7 @@ import {
   ArrowUp,
   CircleHelp,
   Code2,
+  Computer,
   FolderUp,
   Lightbulb,
   Mic,
@@ -44,9 +45,11 @@ import {
   Sparkles,
   X,
 } from "lucide-react"
+import * as Tooltip from "@radix-ui/react-tooltip"
 import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { toast } from "sonner"
+import { useConfigStore } from "../../stores/config-store"
 
 interface HomeInputProps {
   onSend: (
@@ -211,6 +214,8 @@ export function HomeInput({
   const { isLoading: isModelLoading } = useModelConfig()
   const { setPreferredModel } = usePreferredModel()
   const { resolvedModel: selectedModel } = useResolvedModel()
+  const persistentDefault = useConfigStore((state) => state.persistentDefault)
+  const setPersistentDefault = useConfigStore((state) => state.setPersistentDefault)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
   const actionMenuRef = useRef<HTMLDetailsElement>(null)
@@ -498,6 +503,10 @@ export function HomeInput({
   const handleMicDisabledClick = () =>
     toast.info("语音输入功能未开启，请在后端 .env 配置 ASR_API_KEY")
 
+  const handlePersistentDefaultToggle = () => {
+    void setPersistentDefault(!persistentDefault)
+  }
+
   const handleSend = async () => {
     if (isSubmitting || isModelLoading) {
       return
@@ -701,18 +710,76 @@ export function HomeInput({
           </div>
 
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              aria-label="查看输入提示"
-              className="group/help relative flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-lg text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
-            >
-              <CircleHelp size={14} aria-hidden="true" />
-              <span className="pointer-events-none absolute bottom-full right-0 z-30 mb-2 hidden min-w-40 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] px-3 py-2 text-left text-[11px] leading-5 text-[hsl(var(--popover-foreground))] shadow-lg group-hover/help:block group-focus/help:block">
-                Enter 发送
-                <br />/ 调用技能
-                <br />@ 引用文件
-              </span>
-            </button>
+            <Tooltip.Provider delayDuration={150}>
+              <Tooltip.Root>
+                <Tooltip.Trigger asChild>
+                  <button
+                    type="button"
+                    onClick={handlePersistentDefaultToggle}
+                    disabled={isSubmitting}
+                    aria-pressed={persistentDefault}
+                    style={
+                      persistentDefault
+                        ? {
+                            backgroundColor: "#A855F7",
+                            borderColor: "#A855F7",
+                            color: "#ffffff",
+                            boxShadow: "0 0 0 3px rgba(168,85,247,0.18)",
+                          }
+                        : undefined
+                    }
+                    className={`flex h-[34px] shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                      persistentDefault
+                        ? "[&_svg]:text-white hover:opacity-90"
+                        : "border-[hsl(var(--border))] bg-transparent text-[hsl(var(--muted-foreground))] hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))]"
+                    }`}
+                  >
+                    <Computer size={14} aria-hidden="true" />
+                    <span>我的电脑</span>
+                  </button>
+                </Tooltip.Trigger>
+                <Tooltip.Portal>
+                  <Tooltip.Content
+                    side="top"
+                    align="end"
+                    sideOffset={8}
+                    className="z-50 max-w-[300px] rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] px-3 py-2 text-left text-[11px] leading-5 text-[hsl(var(--popover-foreground))] shadow-lg"
+                  >
+                    <div className="font-medium">我的电脑（持久会话）</div>
+                    <div>装过的工具和登录信息会保留，下次回来直接用。适合：长期项目、需要登录账号的服务。</div>
+                    <div className="mt-2 font-medium">临时对话（默认）</div>
+                    <div>每次都是干净环境，结束自动清理。适合：一次性任务、敏感信息处理。</div>
+                    <Tooltip.Arrow className="fill-[hsl(var(--popover))]" />
+                  </Tooltip.Content>
+                </Tooltip.Portal>
+              </Tooltip.Root>
+            </Tooltip.Provider>
+            <Tooltip.Provider delayDuration={150}>
+              <Tooltip.Root>
+                <Tooltip.Trigger asChild>
+                  <button
+                    type="button"
+                    aria-label="查看输入提示"
+                    className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-lg text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
+                  >
+                    <CircleHelp size={14} aria-hidden="true" />
+                  </button>
+                </Tooltip.Trigger>
+                <Tooltip.Portal>
+                  <Tooltip.Content
+                    side="top"
+                    align="end"
+                    sideOffset={8}
+                    className="z-50 min-w-40 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] px-3 py-2 text-left text-[11px] leading-5 text-[hsl(var(--popover-foreground))] shadow-lg"
+                  >
+                    Enter 发送
+                    <br />/ 调用技能
+                    <br />@ 引用文件
+                    <Tooltip.Arrow className="fill-[hsl(var(--popover))]" />
+                  </Tooltip.Content>
+                </Tooltip.Portal>
+              </Tooltip.Root>
+            </Tooltip.Provider>
             <button
               type="button"
               onClick={asrEnabled ? voice.toggle : handleMicDisabledClick}

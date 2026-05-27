@@ -80,7 +80,11 @@ export function CenterPanel({
         onBeforeSend={onBeforeSend}
         onResyncSkills={() => void resync()}
         isResyncingSkills={isResyncing}
-        canShareSession={publicSharingEnabled && activeSession?.viewer_role !== "viewer"}
+        canShareSession={
+          publicSharingEnabled
+          && activeSession?.viewer_role !== "viewer"
+          && !activeSession?.is_persistent
+        }
         onCommand={(commandId) => {
           if (commandId === "resync") {
             void resync()

@@ -80,6 +80,52 @@ class SessionManager:
     def user_workspace(self, session_id: str) -> Path:
         return self.session_root(session_id) / "workspace"
 
+    def persistent_user_workspace(self, user_id: str) -> Path:
+        """持久会话共享的 user 级 workspace —— 模拟"我的电脑"统一文件存储。
+
+        与 session 维度的 user_workspace() 互不重叠：路径前缀 persistent-* 不会
+        与 session_id（uuid 形式）冲突。
+
+        转换 user_id 为安全字符的规则必须与 _build_user_home_volume_name /
+        _build_persistent_container_name 完全一致。否则两个不同的 user_id 经过
+        Docker name 规则（只允许 [a-zA-Z0-9_.-]）转换后可能映射到同一个容器/卷名，
+        但 workspace 目录因为转换规则更宽松而保持不同 —— 这样一个用户的"重置我的
+        电脑"会清掉另一个用户共享的容器/卷，但他自己的 workspace 文件却还在，
+        造成状态错乱。
+        """
+        from ..sandbox._docker_persistent import _sanitize_container_name_part
+
+        sanitized = _sanitize_container_name_part(user_id, "anon")
+        return self._workspace / f"persistent-{sanitized}" / "workspace"
+
+    def purge_persistent_user_workspace(self, user_id: str) -> bool:
+        """删除该用户的持久 workspace 目录。供"重置我的电脑"调用。
+
+        返回 True 表示目录存在并被删；False 表示目录本来就不存在。
+        删除失败抛 OSError，由调用方决定如何上报。
+        """
+        # persistent_user_workspace 返回 <root>/persistent-{sanitized}/workspace，
+        # 这里要删的是上一层目录（含 .agent/ 等内部状态）。
+        root = self.persistent_user_workspace(user_id).parent
+        if not root.exists():
+            return False
+        import shutil
+        shutil.rmtree(root)
+        return True
+
+    def sandbox_workspace_for_session(self, session_id: str) -> Path:
+        """根据 session 是否持久返回 sandbox / file API 实际使用的 workspace root。
+
+        持久会话使用 user 级共享路径，避免复用容器时 /workspace 挂载点指向旧
+        session 目录、导致命令和 file API 操作不同步。
+        """
+        session = self._index.get(session_id) if session_id else None
+        if session is not None and session.is_persistent and session.user_id:
+            path = self.persistent_user_workspace(session.user_id)
+            path.mkdir(parents=True, exist_ok=True)
+            return path
+        return self.user_workspace(session_id)
+
     def agent_meta_dir(self, session_id: str) -> Path:
         return self.user_workspace(session_id) / ".agent"
 
@@ -88,6 +134,14 @@ class SessionManager:
 
     def skill_root(self, session_id: str) -> Path:
         return self.agent_meta_dir(session_id) / "skills"
+
+    def sandbox_skill_root(self, session_id: str) -> Path:
+        """容器内 /workspace/.agent/skills 对应的 host 路径。
+
+        持久 session 时返回 user 级共享 workspace 的 .agent/skills（与
+        sandbox_workspace_for_session 一致）；临时 session 时与 skill_root 相同。
+        """
+        return self.sandbox_workspace_for_session(session_id) / ".agent" / "skills"
 
     def artifacts_dir(self, session_id: str) -> Path:
         return self.agent_meta_dir(session_id) / "artifacts"
@@ -167,6 +221,7 @@ class SessionManager:
         template_id: str | None = None,
         primary_skill_id: str | None = None,
         memory_enabled: bool = True,
+        is_persistent: bool = False,
     ) -> tuple[SessionInfo, JsonlHistoryStore]:
         self.heal_session_layout(session_id)
         info = self._index.create(
@@ -179,6 +234,7 @@ class SessionManager:
             model=model or self._default_model or None,
             primary_skill_id=primary_skill_id,
             memory_enabled=memory_enabled,
+            is_persistent=is_persistent,
         )
         history = self.history_store(session_id)
         history.create_header(

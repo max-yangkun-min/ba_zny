@@ -96,7 +96,7 @@ class EngineSkillMixin:
         registry_token: str | None = None,
     ) -> dict[str, Any]:
         session_skills = self._skill_registry.get_session_skills(
-            self._session_manager.skill_root(session_id)
+            self._session_manager.sandbox_skill_root(session_id)
         )
         remote_connected, installed_skill_count = self._skill_registry.count_installed_skills(
             registry_token
@@ -120,7 +120,7 @@ class EngineSkillMixin:
         }
 
     def list_session_skills(self, session_id: str) -> list[dict[str, Any]]:
-        session_dir = self._session_manager.skill_root(session_id)
+        session_dir = self._session_manager.sandbox_skill_root(session_id)
         return [
             self._skill_summary(meta)
             for meta in self._skill_registry.get_session_skills(session_dir)
@@ -136,7 +136,7 @@ class EngineSkillMixin:
             return False
 
         history_dir = self._session_manager.history_dir(session_id)
-        skills_dir = self._session_manager.skill_root(session_id)
+        skills_dir = self._session_manager.sandbox_skill_root(session_id)
 
         if history_dir.exists():
             shutil.rmtree(history_dir)
@@ -158,7 +158,7 @@ class EngineSkillMixin:
         if source_session_id is None:
             return True
 
-        source_skill_dir = self._session_manager.user_workspace(source_session_id) / "skill_data"
+        source_skill_dir = self._session_manager.sandbox_workspace_for_session(source_session_id) / "skill_data"
         skill_md = source_skill_dir / "SKILL.md"
         if not source_skill_dir.is_dir() or not skill_md.is_file():
             return False

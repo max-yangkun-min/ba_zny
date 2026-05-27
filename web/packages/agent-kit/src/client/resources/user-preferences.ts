@@ -18,4 +18,24 @@ export class UserPreferencesResource {
       { value },
     )
   }
+
+  async getPersistentDefault(): Promise<boolean> {
+    const response = await this.client.json<{ value: string | null }>(
+      "GET",
+      "/api/users/me/preferences/sandbox.persistent_default",
+    )
+    return response.value === "true"
+  }
+
+  async setPersistentDefault(value: boolean): Promise<void> {
+    await this.client.json<{ value: string }>(
+      "PUT",
+      "/api/users/me/preferences/sandbox.persistent_default",
+      { value: value ? "true" : "false" },
+    )
+  }
+
+  async resetComputer(): Promise<void> {
+    await this.client.json("POST", "/api/users/me/reset-computer", {})
+  }
 }

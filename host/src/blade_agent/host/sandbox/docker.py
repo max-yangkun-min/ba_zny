@@ -6,7 +6,6 @@ import asyncio
 import logging
 import math
 import os
-import re
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -16,6 +15,20 @@ from typing import TYPE_CHECKING, Any, Mapping
 
 from blade_agent.core.protocols.execution import ExecuteResult, LsEntry
 
+from ._docker_persistent import (
+    LABEL_PERSISTENT,
+    LABEL_USER_ID,
+    ResetResult,
+    _build_persistent_container_name,
+    _build_user_home_volume_name,
+    _persistent_container_locks,
+    _persistent_deps_installed,
+    _persistent_lock_key,
+    _sanitize_container_name_part,
+    reset_user_computer,
+)
+from ._docker_deps import DockerDepsMixin
+from ._docker_reaper import reap_orphans as _reap_orphans
 from .docker_bg import (
     BACKGROUND_MOUNT_PATH,
     SUPERVISOR_CONTAINER_PATH,
@@ -50,6 +63,18 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 _to_thread = asyncio.to_thread
 
+__all__ = [
+    "DockerSandboxProvider",
+    "ResetResult",
+    "SandboxCommError",
+    "SandboxConfig",
+    "SandboxCreateError",
+    "SandboxError",
+    "_persistent_deps_installed",
+    "read_last_active",
+    "reset_user_computer",
+]
+
 WORKSPACE_MOUNT_PATH = "/workspace"
 SKILLS_MOUNT_PATH = "/opt/blade/skills"
 CONTAINER_HOME = "/root"
@@ -59,9 +84,6 @@ LABEL_TYPE = "blade.sandbox_type"
 LABEL_LAST_ACTIVE = "blade.last_active"
 HEARTBEAT_FILE = "/tmp/.blade_last_active"
 
-# Docker 容器名只允许 [a-zA-Z0-9_.-]，且首字符必须是 [a-zA-Z0-9]。
-_CONTAINER_NAME_SAFE = re.compile(r"[^a-zA-Z0-9_.-]+")
-
 
 def _build_container_name(session_id: str, sandbox_type: str) -> str:
     """生成 docker ps 一眼能定位的容器名：blade-{session}-{type}-{short}。
@@ -70,13 +92,14 @@ def _build_container_name(session_id: str, sandbox_type: str) -> str:
     `docker ps --filter "name=blade-<session>-"` 精确锁到目标会话。
     """
     short = uuid.uuid4().hex[:6]
-    sanitized_session = _CONTAINER_NAME_SAFE.sub("-", session_id).strip("-") or "anon"
-    sanitized_type = _CONTAINER_NAME_SAFE.sub("-", sandbox_type).strip("-") or "default"
+    sanitized_session = _sanitize_container_name_part(session_id, "anon")
+    sanitized_type = _sanitize_container_name_part(sandbox_type, "default")
     name = f"blade-{sanitized_session}-{sanitized_type}-{short}"
     if not name[:1].isalnum():
         name = f"b-{name}"
     # docker name 上限 253，session_id 理论上不会超，截断兜底防御
     return name[:253]
+
 
 @dataclass
 class SandboxConfig:
@@ -86,6 +109,13 @@ class SandboxConfig:
     session_cleanup_timeout_sec: int = 1800
     orphan_grace_period_sec: int = 300
     local_registry: bool = False
+    temp_mem_limit: str = "768m"
+    temp_cpu_shares: int = 512
+    temp_storage_size: str = "5G"
+    persistent_mem_limit: str = "1g"
+    persistent_cpu_shares: int = 1024
+    persistent_storage_size: str = "8G"
+    pids_limit: int = 512
     #: 本地嵌套 LocalSandboxProvider 每条 PIPE 原始捕获字节上限（与 SANDBOX_MAX_PIPE_CAPTURE_BYTES 对齐）。
     max_pipe_capture_bytes: int = DEFAULT_MAX_PIPE_CAPTURE_BYTES
     env_passthrough_prefixes: list[str] = field(default_factory=lambda: [
@@ -102,7 +132,7 @@ class SandboxCreateError(SandboxError):
 class SandboxCommError(SandboxError):
     """Docker daemon 通信失败。"""
 
-class DockerSandboxProvider(DockerBackgroundMixin):
+class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin):
     """Docker 容器沙盒 provider。"""
 
     CONTAINER_SESSION_DIR: str = WORKSPACE_MOUNT_PATH
@@ -118,7 +148,11 @@ class DockerSandboxProvider(DockerBackgroundMixin):
         session_id: str = "",
         max_output_bytes: int = 100 * 1024,
         config: SandboxConfig | None = None,
+        user_id: str | None = None,
+        is_persistent: bool = False,
     ) -> None:
+        if is_persistent and not user_id:
+            raise ValueError("user_id is required for persistent Docker sandbox")
         self._root = root.resolve()
         self._root.mkdir(parents=True, exist_ok=True)
         self._session_root = self._root.parent
@@ -134,6 +168,8 @@ class DockerSandboxProvider(DockerBackgroundMixin):
         self._session_id = session_id or f"session-{uuid.uuid4().hex[:12]}"
         self._max_output_bytes = max_output_bytes
         self._config = config or SandboxConfig(image=image)
+        self._user_id = user_id
+        self._is_persistent = is_persistent
         self._id = f"docker-{uuid.uuid4().hex[:12]}"
 
         # 文件 I/O 委托
@@ -309,6 +345,15 @@ class DockerSandboxProvider(DockerBackgroundMixin):
         for sandbox_type in list(self._containers):
             container = self._containers[sandbox_type]
             try:
+                if self._is_persistent:
+                    # 持久容器不 stop / 不 rm —— 只是当前 provider 实例不再持有引用。
+                    # reap_orphans 根据心跳 idle > timeout 决定何时 stop；reset_user_computer 决定何时 rm。
+                    await self._persist_heartbeat(container)
+                    del self._containers[sandbox_type]
+                    self._container_ids.pop(sandbox_type, None)
+                    self._container_locks.pop(sandbox_type, None)
+                    self._image_digests.pop(sandbox_type, None)
+                    continue
                 await _to_thread(container.remove, force=True)
                 logger.info(
                     "已停止容器: id=%s, session=%s, type=%s",
@@ -337,6 +382,9 @@ class DockerSandboxProvider(DockerBackgroundMixin):
         self, sandbox_type: str = "default",
     ) -> docker.models.containers.Container:
         """获取或创建指定类型的容器。per-type asyncio.Lock 保护。"""
+        if self._is_persistent:
+            return await self._ensure_persistent_container(sandbox_type)
+
         lock = self._container_locks.setdefault(sandbox_type, asyncio.Lock())
         async with lock:
             container = self._containers.get(sandbox_type)
@@ -405,6 +453,69 @@ class DockerSandboxProvider(DockerBackgroundMixin):
             )
             return container
 
+    async def _ensure_persistent_container(
+        self, sandbox_type: str,
+    ) -> docker.models.containers.Container:
+        assert self._user_id is not None
+        import docker.errors
+
+        name = self._build_container_name(sandbox_type)
+        lock = _persistent_container_locks.setdefault(_persistent_lock_key(self._user_id, sandbox_type), asyncio.Lock())
+        async with lock:
+            container = self._containers.get(sandbox_type)
+            if container is not None and await self._is_healthy(container):
+                return container
+
+            client = self._get_client()
+            try:
+                container = await _to_thread(client.containers.get, name)
+                if container.status != "running":
+                    await _to_thread(container.start)
+                    await _to_thread(container.reload)
+            except docker.errors.NotFound:
+                container = await self._create_persistent_container_with_retry(sandbox_type, name)
+
+            self._containers[sandbox_type] = container
+            container_id: str = container.id or container.short_id or ""
+            self._container_ids[sandbox_type] = container_id
+            self._cache_image_digest(sandbox_type, container)
+            # ensure 时刷一次心跳，让 reap 看到真实活跃时间。
+            await self._persist_heartbeat(container)
+
+            from blade_agent.core.events import emit
+
+            emit(
+                self.event_handler,
+                "sandbox:created",
+                self._session_id,
+                container_id=container.short_id,
+                sandbox_type=sandbox_type,
+                image=self._image,
+            )
+            return container
+
+    async def _create_persistent_container_with_retry(
+        self,
+        sandbox_type: str,
+        name: str,
+    ) -> docker.models.containers.Container:
+        """创建持久容器；遇到 name Conflict（并发竞态）时回退到 get(name) 复用。
+
+        Docker name conflict 表示同名容器已存在（多 server 实例 / 进程重启同时
+        ensure 时的常见竞态），此时直接 get 一定能拿到刚刚被另一方创建的实例。
+        其他错误（image not found、daemon error 等）直接上抛。
+        """
+        import docker.errors
+
+        client = self._get_client()
+        try:
+            return await self._create_container(sandbox_type)
+        except SandboxCreateError as exc:
+            cause = exc.__cause__
+            if isinstance(cause, docker.errors.APIError) and "Conflict" in str(cause):
+                return await _to_thread(client.containers.get, name)
+            raise
+
     async def _create_container(
         self, sandbox_type: str,
     ) -> docker.models.containers.Container:
@@ -468,12 +579,19 @@ class DockerSandboxProvider(DockerBackgroundMixin):
             except ValueError as exc:
                 raise SandboxCreateError(str(exc)) from exc
             volumes[skills_str] = {"bind": SKILLS_MOUNT_PATH, "mode": "ro"}
+        if self._is_persistent:
+            assert self._user_id is not None
+            volumes[_build_user_home_volume_name(self._user_id)] = {
+                "bind": CONTAINER_HOME,
+                "mode": "rw",
+            }
 
         env = self._collect_env()
+        mem_limit, cpu_shares, storage_size = self._resource_limits()
         run_kwargs: dict[str, Any] = {
             "image": image,
             "detach": True,
-            "name": _build_container_name(self._session_id, sandbox_type),
+            "name": self._build_container_name(sandbox_type),
             "user": self._resolve_container_user(),
             "volumes": volumes,
             "working_dir": WORKSPACE_MOUNT_PATH,
@@ -482,11 +600,18 @@ class DockerSandboxProvider(DockerBackgroundMixin):
                 LABEL_SESSION: self._session_id,
                 LABEL_TYPE: sandbox_type,
                 LABEL_LAST_ACTIVE: str(time.time()),
+                LABEL_PERSISTENT: "true" if self._is_persistent else "false",
+                LABEL_USER_ID: self._user_id or "",
             },
             "command": "sleep infinity",
             "network_mode": "bridge",
             "extra_hosts": {HOST_GATEWAY_ALIAS: "host-gateway"},
+            "mem_limit": mem_limit,
+            "cpu_shares": cpu_shares,
+            "pids_limit": self._config.pids_limit,
         }
+        if self._storage_quota_supported(client):
+            run_kwargs["storage_opt"] = {"size": storage_size}
         try:
             container = await _to_thread(
                 client.containers.run,
@@ -521,18 +646,67 @@ class DockerSandboxProvider(DockerBackgroundMixin):
             ) from exc
 
         # 缓存镜像 digest，用于依赖安装缓存失效
-        try:
-            img = container.image
-            digests = getattr(img, "attrs", {}).get("RepoDigests", [])
-            self._image_digests[sandbox_type] = digests[0] if digests else img.id
-        except Exception:
-            self._image_digests[sandbox_type] = ""
+        self._cache_image_digest(sandbox_type, container)
 
         logger.info(
             "容器已创建: id=%s, session=%s, type=%s, image=%s",
             container.short_id, self._session_id, sandbox_type, image,
         )
         return container
+
+    def _build_container_name(self, sandbox_type: str) -> str:
+        if self._is_persistent:
+            assert self._user_id is not None
+            return _build_persistent_container_name(self._user_id, sandbox_type)
+        return _build_container_name(self._session_id, sandbox_type)
+
+    def _resource_limits(self) -> tuple[str, int, str]:
+        if self._is_persistent:
+            return (
+                self._config.persistent_mem_limit,
+                self._config.persistent_cpu_shares,
+                self._config.persistent_storage_size,
+            )
+        return (
+            self._config.temp_mem_limit,
+            self._config.temp_cpu_shares,
+            self._config.temp_storage_size,
+        )
+
+    def _storage_quota_supported(self, client: Any) -> bool:
+        try:
+            info = client.info()
+        except Exception:
+            logger.warning("无法读取 Docker info，跳过容器磁盘配额")
+            return False
+        driver = str(info.get("Driver") or "").lower()
+        status = {
+            str(k).lower(): str(v).lower()
+            for k, v in info.get("DriverStatus", []) or []
+        }
+        backing_fs = status.get("backing filesystem", "")
+        supported = driver == "overlay2" and (
+            "xfs" in backing_fs or "btrfs" in backing_fs
+        )
+        if not supported:
+            logger.warning(
+                "当前 Docker storage driver 不支持容器磁盘配额，跳过 storage_opt: driver=%s backing_fs=%s",
+                driver,
+                backing_fs or "?",
+            )
+        return supported
+
+    def _cache_image_digest(
+        self,
+        sandbox_type: str,
+        container: docker.models.containers.Container,
+    ) -> None:
+        try:
+            img = container.image
+            digests = getattr(img, "attrs", {}).get("RepoDigests", [])
+            self._image_digests[sandbox_type] = digests[0] if digests else img.id
+        except Exception:
+            self._image_digests[sandbox_type] = ""
 
     def _collect_env(self) -> dict[str, str]:
         env = collect_container_env(
@@ -773,114 +947,8 @@ class DockerSandboxProvider(DockerBackgroundMixin):
         except Exception:
             logger.debug("写入心跳文件失败: container=%s", container.short_id)
 
-# ------------------------------------------------------------------
-    # DepsInstallProvider
-    # ------------------------------------------------------------------
-
-    # 依赖安装时清除的代理变量，避免容器继承的宿主代理干扰 pip
-    _CLEAN_INSTALL_ENV: dict[str, str] = {
-        "HTTP_PROXY": "",
-        "HTTPS_PROXY": "",
-        "ALL_PROXY": "",
-        "http_proxy": "",
-        "https_proxy": "",
-        "all_proxy": "",
-    }
-
-    async def install_requirements(
-        self,
-        *,
-        cache_key: str,
-        sandbox_type: str = "default",
-        requirements_path: str | None = None,
-        pyproject_path: str | None = None,
-        inline_packages: list[str] | None = None,
-    ) -> None:
-        """在容器中安装 Python 依赖（DepsInstallProvider 实现）。
-
-        使用 (container_id, image_digest, sandbox_type, cache_key) 四元组做
-        安装记忆。同一容器+同一镜像+同一 cache_key 不重复安装。
-        容器重建或镜像更新后缓存自动失效。
-        """
-        container = await self._ensure_container(sandbox_type)
-        container_id: str = container.id or container.short_id or ""
-        image_digest = self._image_digests.get(sandbox_type, "")
-
-        memo_key = (container_id, image_digest, sandbox_type, cache_key)
-        if memo_key in self._deps_installed:
-            logger.debug(
-                "跳过依赖安装 (已缓存): cache_key=%s, sandbox_type=%s",
-                cache_key, sandbox_type,
-            )
-            return
-
-        if requirements_path:
-            await self._pip_install(
-                container, "-r", requirements_path,
-            )
-
-        if pyproject_path:
-            # pyproject.toml 可能在只读挂载上，复制到可写临时目录后安装
-            project_dir = pyproject_path.rsplit("/", 1)[0] if "/" in pyproject_path else "."
-            tmp_dir = f"/tmp/_blade_deps_{uuid.uuid4().hex[:8]}"
-            copy_cmd = f"cp -r {shell_quote(project_dir)} {tmp_dir}"
-            await self._exec_in_container(container, copy_cmd)
-            await self._pip_install(container, tmp_dir)
-
-        if inline_packages:
-            for pkg in inline_packages:
-                await self._pip_install(container, pkg)
-
-        self._deps_installed.add(memo_key)
-        logger.info(
-            "依赖安装完成: cache_key=%s, sandbox_type=%s, container=%s",
-            cache_key, sandbox_type, container.short_id,
-        )
-
-    async def _pip_install(
-        self,
-        container: docker.models.containers.Container,
-        *args: str,
-    ) -> None:
-        """在容器中执行 pip install，清除代理环境变量。"""
-        quoted_args = " ".join(shell_quote(a) for a in args)
-        cmd = f"pip install --no-cache-dir {quoted_args}"
-
-        exit_code: int | None = None
-        output_parts: list[str] = []
-
-        async for chunk in self._exec_stream_internal(
-            container, cmd,
-            workdir=WORKSPACE_MOUNT_PATH,
-            timeout=300,
-            env=self._CLEAN_INSTALL_ENV,
-        ):
-            if chunk.kind in ("stdout", "stderr"):
-                output_parts.append(chunk.data)
-            elif chunk.kind == "end":
-                exit_code = chunk.exit_code
-
-        if exit_code != 0:
-            output = "".join(output_parts).strip()
-            raise SandboxError(
-                f"pip install {quoted_args} 失败 (exit {exit_code}): {output[-500:]}"
-            )
-
-    async def _exec_in_container(
-        self,
-        container: docker.models.containers.Container,
-        command: str,
-    ) -> None:
-        """在容器中执行简单命令（无截断、无事件）。"""
-        async for chunk in self._exec_stream_internal(
-            container, command,
-            workdir=WORKSPACE_MOUNT_PATH,
-            timeout=60,
-        ):
-            if chunk.kind == "end" and chunk.exit_code != 0:
-                raise SandboxError(
-                    f"容器命令失败 (exit {chunk.exit_code}): {command}"
-                )
+    def _sandbox_error(self, message: str) -> SandboxError:
+        return SandboxError(message)
 
     # ------------------------------------------------------------------
     # 孤儿容器回收
@@ -892,62 +960,8 @@ class DockerSandboxProvider(DockerBackgroundMixin):
         timeout_sec: int = 1800,
         grace_period_sec: int = 300,
     ) -> None:
-        """扫描并回收无主 blade 容器。
-
-        按 ``blade.session_id`` label 扫描所有容器，分层判断最后活跃时间：
-        1. 容器内心跳文件（反映实际使用时间）
-        2. label 时间戳（创建时写入）
-        3. running 容器在保护窗口内视为活跃（刚创建还没写心跳）
-        4. 超过 timeout_sec 的无主容器回收
-        """
-        import docker
-        import docker.errors
-
-        try:
-            client = docker.from_env()
-            containers = await _to_thread(
-                client.containers.list,
-                filters={"label": LABEL_SESSION},
-                all=True,
-            )
-        except Exception as exc:
-            logger.warning("orphan 扫描失败: %s", exc)
-            return
-
-        now = time.time()
-        reaped = 0
-        skipped = 0
-
-        for container in containers:
-            last_active = await read_last_active(
-                container, grace_period_sec=grace_period_sec,
-            )
-            if last_active is None:
-                # 瞬态错误，跳过此容器
-                skipped += 1
-                continue
-
-            idle_sec = now - last_active
-            if idle_sec < timeout_sec:
-                skipped += 1
-                continue
-
-            sid = container.labels.get(LABEL_SESSION, "?")
-            stype = container.labels.get(LABEL_TYPE, "?")
-            try:
-                await _to_thread(container.remove, force=True)
-                reaped += 1
-                logger.info(
-                    "已回收无主容器: id=%s, session=%s, type=%s, idle=%.0fs",
-                    container.short_id, sid, stype, idle_sec,
-                )
-            except Exception as exc:
-                logger.warning(
-                    "回收容器 %s 失败: %s", container.short_id, exc,
-                )
-
-        if reaped or skipped:
-            logger.info(
-                "orphan 扫描完成: 回收 %d 个, 跳过 %d 个",
-                reaped, skipped,
-            )
+        await _reap_orphans(
+            timeout_sec=timeout_sec,
+            grace_period_sec=grace_period_sec,
+            read_last_active_func=read_last_active,
+        )

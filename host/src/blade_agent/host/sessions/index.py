@@ -66,6 +66,7 @@ class SessionInfo:
     pinned_at: datetime | None = None
     is_example: bool = False
     memory_enabled: bool = True
+    is_persistent: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,7 +85,7 @@ class SessionIndex:
     _SELECT_COLUMNS = (
         "id, intent, status, created_at, updated_at, plan_summary, user_id, "
         "solution_id, biz_role_id, template_id, model, shared, primary_skill_id, bound_skill_id, "
-        "replay_state, is_pinned, pinned_at, is_example, memory_enabled"
+        "replay_state, is_pinned, pinned_at, is_example, memory_enabled, is_persistent"
     )
 
     def __init__(
@@ -147,6 +148,7 @@ class SessionIndex:
         self._ensure_column("pinned_at", "TEXT")
         self._ensure_column("is_example", "INTEGER NOT NULL DEFAULT 0")
         self._ensure_column("memory_enabled", "INTEGER NOT NULL DEFAULT 1")
+        self._ensure_column("is_persistent", "INTEGER DEFAULT 0")
         self._ensure_share_schema()
         self._migrate_entry_type_to_template_id()
         self._backfill_entry_type_from_template_id()
@@ -222,6 +224,7 @@ class SessionIndex:
         model: str | None = None,
         primary_skill_id: str | None = None,
         memory_enabled: bool = True,
+        is_persistent: bool = False,
     ) -> SessionInfo:
         now = _now()
         now_str = now.isoformat()
@@ -243,8 +246,9 @@ class SessionIndex:
             self._conn.execute(
                 "INSERT INTO sessions "
                 "(id, intent, status, created_at, updated_at, user_id, "
-                "solution_id, biz_role_id, template_id, model, entry_type, primary_skill_id, memory_enabled) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "solution_id, biz_role_id, template_id, model, entry_type, primary_skill_id, "
+                "memory_enabled, is_persistent) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     session_id,
                     intent,
@@ -259,6 +263,7 @@ class SessionIndex:
                     legacy_entry_type,
                     primary_skill_id,
                     int(memory_enabled),
+                    int(is_persistent),
                 ),
             )
             self._conn.commit()
@@ -275,6 +280,7 @@ class SessionIndex:
             model=model,
             primary_skill_id=primary_skill_id,
             memory_enabled=memory_enabled,
+            is_persistent=is_persistent,
         )
 
     def update_replay_state(
@@ -514,6 +520,21 @@ class SessionIndex:
             ).fetchall()
         return [self._row_to_info(row) for row in rows]
 
+    def list_active_persistent(self, user_id: str) -> list[SessionInfo]:
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT {self._SELECT_COLUMNS} FROM sessions "
+                "WHERE user_id=? AND is_persistent=1 AND status IN (?, ?, ?) "
+                "ORDER BY updated_at DESC",
+                (
+                    user_id,
+                    SessionStatus.CREATED.value,
+                    SessionStatus.RUNNING.value,
+                    SessionStatus.WAITING_FOR_INPUT.value,
+                ),
+            ).fetchall()
+        return [self._row_to_info(row) for row in rows]
+
     def find_stale_unpinned(self, cutoff: datetime) -> list[str]:
         with self._lock:
             rows = self._conn.execute(
@@ -672,6 +693,7 @@ class SessionIndex:
             pinned_at,
             is_example,
             memory_enabled,
+            is_persistent,
         ) = row
         session_id = str(sid)
         clean_solution_id = _clean_optional(None if solution_id is None else str(solution_id))
@@ -723,6 +745,7 @@ class SessionIndex:
             ),
             is_example=bool(is_example) if is_example is not None else False,
             memory_enabled=bool(memory_enabled) if memory_enabled is not None else True,
+            is_persistent=bool(is_persistent) if is_persistent is not None else False,
         )
 
     @staticmethod

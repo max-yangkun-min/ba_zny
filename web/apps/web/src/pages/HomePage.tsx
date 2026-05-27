@@ -1,5 +1,6 @@
 import {
   buildMessageContent,
+  apiFetch,
   getSocket,
   sessionsApi,
   type QuickScenario,
@@ -15,6 +16,24 @@ import { HomeContent } from "../components/home/HomeContent"
 import type { HomeAttachment } from "../components/home/HomeInput"
 import { HomeSidebar } from "../components/home/HomeSidebar"
 import { HeaderActions } from "../components/layout/HeaderActions"
+import { useConfigStore } from "../stores/config-store"
+
+interface InternalCreateSessionRequest {
+  intent: string
+  model: string | null
+  is_persistent: boolean
+}
+
+interface CreateSessionResponse {
+  session_id: string
+}
+
+function createBladeFrontendSession(request: InternalCreateSessionRequest) {
+  return apiFetch<CreateSessionResponse>("/api/sessions", {
+    method: "POST",
+    body: JSON.stringify(request),
+  })
+}
 
 export function HomePage() {
   const clearActiveSession = useSessionStore((state) => state.clearActiveSession)
@@ -23,6 +42,7 @@ export function HomePage() {
   const setMode = useSessionStore((state) => state.setMode)
   const user = useAuthStore((state) => state.user)
   const logout = useAuthStore((state) => state.logout)
+  const persistentDefault = useConfigStore((state) => state.persistentDefault)
   const [, navigate] = useLocation()
 
   useEffect(() => {
@@ -87,11 +107,22 @@ export function HomePage() {
           mode,
         )
       } else {
-        const result = await sessionsApi.createSessionWithRequest({ intent, model })
+        const result = await createBladeFrontendSession({
+          intent,
+          model,
+          is_persistent: persistentDefault,
+        })
         sessionId = result.session_id
         const now = new Date().toISOString()
         registerCreatedSession(
-          { id: sessionId, intent, status: "created", created_at: now, updated_at: now },
+          {
+            id: sessionId,
+            intent,
+            status: "created",
+            created_at: now,
+            updated_at: now,
+            is_persistent: persistentDefault,
+          },
           mode,
         )
       }

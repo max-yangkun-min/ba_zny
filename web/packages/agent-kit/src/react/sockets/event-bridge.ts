@@ -73,6 +73,8 @@ type BackgroundCompletedEvent = {
   session_id?: string
 }
 
+const OOM_MESSAGE = "沙盒内存使用超出限制，已自动重启。如果经常触发，可以联系管理员调整额度。"
+
 function extractSkillIdForAnalytics(message: MessageContent): string | undefined {
   const text = getTextContent(message)
   const tagMatch = text.match(/<skill>([^<]+)<\/skill>/)
@@ -191,7 +193,7 @@ function notifyWorkspaceFilesChanged(sessionId: string, filePath?: string) {
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null
+  return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
 function extractModeFromBlocks(blocks: ContentBlock[]): string | null {
@@ -202,6 +204,45 @@ function extractModeFromBlocks(blocks: ContentBlock[]): string | null {
   if (blocks.some((block) => block.type === "planning_enter")) return "planning"
   if (blocks.some((block) => block.type === "planning_exit")) return "executing"
   return null
+}
+
+function parseJsonRecord(value: unknown): Record<string, unknown> | null {
+  if (isRecord(value)) return value
+  if (typeof value !== "string") return null
+  try {
+    const parsed = JSON.parse(value)
+    return isRecord(parsed) ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+// ASCII keywords use \b; the Chinese keyword 退出码 cannot rely on \b (CJK
+// chars are non-word in the JS regex engine), so 137 is anchored with (?!\d)
+// on both ends to avoid false positives on numbers like 1370.
+const OOM_KEYWORDS_RE = /(?:\b(?:exit_code|ExitedWith|exited with)|退出码)\D*(?<!\d)137(?!\d)/i
+
+function isOomText(value: unknown): boolean {
+  return typeof value === "string" && OOM_KEYWORDS_RE.test(value)
+}
+
+function isOomResult(value: unknown): boolean {
+  if (Array.isArray(value)) {
+    return value.some((part) => isOomResult(part))
+  }
+  if (typeof value === "object" && value !== null) {
+    const record = value as Record<string, unknown>
+    if (record.exit_code === 137) return true
+    if (typeof record.text === "string" && isOomText(record.text)) return true
+    if (typeof record.content === "string" && isOomText(record.content)) return true
+    return false
+  }
+  if (typeof value === "string") {
+    const parsed = parseJsonRecord(value)
+    if (parsed?.exit_code === 137) return true
+    return isOomText(value)
+  }
+  return false
 }
 
 function normalizeSocketUrl(backendUrl: string) {
@@ -319,6 +360,7 @@ export class AgentSocket {
   private readonly previewArtifactsByToolCall = new Map<string, string>()
   private readonly pendingReplayMessages = new Map<string, MessageContent>()
   private readonly pendingReplayModes = new Map<string, string | undefined>()
+  private readonly oomNotifiedKeys = new Set<string>()
 
   constructor(private client: BladeClient) {
     this.socket = client.socket()
@@ -463,15 +505,16 @@ export class AgentSocket {
     s.on("system:error", (data: { message: string; session_id?: string }) => {
       const sessionId = this._resolveSessionId(data)
       if (sessionId) {
+        const message = isOomText(data.message) ? OOM_MESSAGE : data.message
         useSessionStore.getState().updateSessionStatus(sessionId, "failed")
         useChatStore.getState().markFailed(sessionId)
-        useChatStore.getState().addErrorMessage(sessionId, data.message)
+        useChatStore.getState().addErrorMessage(sessionId, message)
         useChatStore.getState().setStreaming(sessionId, false)
         useRuntimeStore.getState().addEvent(sessionId, {
           type: "system:error",
           title: "Runtime error",
           status: "error",
-          detail: data.message,
+          detail: message,
         })
       }
     })
@@ -705,6 +748,10 @@ export class AgentSocket {
 
   private _applyProjectionSideEffects(sessionId: string, turn: TurnProjection) {
     for (const block of turn.blocks) {
+      if (block.type === "tool_result" && isOomResult(block.content)) {
+        this._notifySandboxOom(sessionId, block.tool_call_id ?? turn.id)
+      }
+
       if (block.type === "tool_bridge" && isToolBridgeContent(block.content)) {
         if (block.content.action === "gis.goals.updated" && isGisGoalListPayload(block.content.payload)) {
           useGisStore.getState().setGoals(sessionId, block.content.payload.goals as never[])
@@ -785,6 +832,27 @@ export class AgentSocket {
       }
       this._applySystemNotification(sessionId, turn.loop_id, block.content as SystemNotification)
     }
+
+    for (const toolCall of turn.tool_calls) {
+      if (toolCall.status === "done" || toolCall.status === "error") {
+        if (isOomResult(toolCall.result)) {
+          this._notifySandboxOom(sessionId, toolCall.id)
+        }
+      }
+    }
+  }
+
+  private _notifySandboxOom(sessionId: string, key: string) {
+    const dedupeKey = `${sessionId}:${key}`
+    if (this.oomNotifiedKeys.has(dedupeKey)) return
+    this.oomNotifiedKeys.add(dedupeKey)
+    useChatStore.getState().addErrorMessage(sessionId, OOM_MESSAGE)
+    useRuntimeStore.getState().addEvent(sessionId, {
+      type: "sandbox:oom",
+      title: "沙盒内存超限",
+      status: "error",
+      detail: OOM_MESSAGE,
+    })
   }
 
   private _applySystemNotification(

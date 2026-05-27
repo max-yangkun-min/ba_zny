@@ -150,7 +150,7 @@ class WhatIfRerunService:
         Non-fatal: logs and continues on any rename failure so a partial
         rename doesn't block the rerun itself.
         """
-        workspace = self._session_manager.user_workspace(session_id)
+        workspace = self._session_manager.sandbox_workspace_for_session(session_id)
         if not workspace.is_dir():
             return []
         ts = int(time.time())

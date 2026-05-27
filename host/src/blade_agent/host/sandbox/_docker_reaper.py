@@ -1,0 +1,120 @@
+"""Docker sandbox orphan reaping."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+
+from ._docker_persistent import (
+    LABEL_PERSISTENT,
+    LABEL_USER_ID,
+    _persistent_container_locks,
+    _persistent_lock_key,
+)
+from .docker_bg import read_last_active
+
+logger = logging.getLogger(__name__)
+
+LABEL_SESSION = "blade.session_id"
+LABEL_TYPE = "blade.sandbox_type"
+
+
+async def reap_orphans(
+    *,
+    timeout_sec: int = 1800,
+    grace_period_sec: int = 300,
+    read_last_active_func=read_last_active,
+) -> None:
+    """扫描并回收无主 blade 容器。
+
+    判定基于容器心跳文件（_persist_heartbeat 在 ensure / 命令执行时刷新）的
+    `last_active` 时间戳：idle > timeout_sec 即视为可回收。
+
+    - 临时容器：直接 `remove(force=True)`
+    - 持久容器（label blade.persistent=true）：仅 `stop`，保留容器层与
+      named volume 供下次唤醒；只有显式 `reset_user_computer()` 才会真正删除
+    """
+    import docker
+    import docker.errors
+
+    try:
+        client = docker.from_env()
+        containers = await asyncio.to_thread(
+            client.containers.list,
+            filters={"label": LABEL_SESSION},
+            all=True,
+        )
+    except Exception as exc:
+        logger.warning("orphan 扫描失败: %s", exc)
+        return
+
+    now = time.time()
+    reaped = 0
+    skipped = 0
+
+    for container in containers:
+        last_active = await read_last_active_func(
+            container, grace_period_sec=grace_period_sec,
+        )
+        if last_active is None:
+            skipped += 1
+            continue
+
+        idle_sec = now - last_active
+        if idle_sec < timeout_sec:
+            skipped += 1
+            continue
+
+        sid = container.labels.get(LABEL_SESSION, "?")
+        stype = container.labels.get(LABEL_TYPE, "?")
+        persistent = container.labels.get(LABEL_PERSISTENT) == "true"
+        try:
+            if persistent:
+                user_id = container.labels.get(LABEL_USER_ID) or ""
+                if user_id:
+                    lock_key = _persistent_lock_key(user_id, stype)
+                    lock = _persistent_container_locks.setdefault(lock_key, asyncio.Lock())
+                    async with lock:
+                        # 拿到锁后重新读取心跳，避免 ensure 在锁外刚刚更新过。
+                        try:
+                            await asyncio.to_thread(container.reload)
+                        except docker.errors.NotFound:
+                            skipped += 1
+                            continue
+                        last_active = await read_last_active_func(
+                            container, grace_period_sec=grace_period_sec,
+                        )
+                        if last_active is None or now - last_active < timeout_sec:
+                            skipped += 1
+                            continue
+                        if container.status == "running":
+                            await asyncio.to_thread(container.stop, timeout=10)
+                            reaped += 1
+                            logger.info(
+                                "已停止空闲持久容器: id=%s, session=%s, type=%s, idle=%.0fs",
+                                container.short_id, sid, stype, now - last_active,
+                            )
+                        else:
+                            skipped += 1
+                        continue
+                # 缺 user_id 时无法拿锁，保守跳过避免误停。
+                skipped += 1
+                continue
+
+            await asyncio.to_thread(container.remove, force=True)
+            reaped += 1
+            logger.info(
+                "已回收无主容器: id=%s, session=%s, type=%s, idle=%.0fs",
+                container.short_id, sid, stype, idle_sec,
+            )
+        except Exception as exc:
+            logger.warning(
+                "回收容器 %s 失败: %s", container.short_id, exc,
+            )
+
+    if reaped or skipped:
+        logger.info(
+            "orphan 扫描完成: 回收 %d 个, 跳过 %d 个",
+            reaped, skipped,
+        )

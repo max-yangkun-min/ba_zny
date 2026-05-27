@@ -1,0 +1,76 @@
+"""持久会话 workspace 路由测试。"""
+
+from pathlib import Path
+
+from blade_agent.host.sessions.manager import SessionManager
+
+
+def test_temp_session_uses_session_scoped_workspace(tmp_path: Path) -> None:
+    mgr = SessionManager(tmp_path)
+    mgr.index.create(
+        session_id="sess-a",
+        intent="",
+        user_id="user-1",
+        is_persistent=False,
+    )
+
+    workspace = mgr.sandbox_workspace_for_session("sess-a")
+    assert workspace == tmp_path / "sess-a" / "workspace"
+
+
+def test_persistent_session_uses_user_shared_workspace(tmp_path: Path) -> None:
+    mgr = SessionManager(tmp_path)
+    mgr.index.create(
+        session_id="sess-b",
+        intent="",
+        user_id="user-1",
+        is_persistent=True,
+    )
+    mgr.index.create(
+        session_id="sess-c",
+        intent="",
+        user_id="user-1",
+        is_persistent=True,
+    )
+
+    workspace_b = mgr.sandbox_workspace_for_session("sess-b")
+    workspace_c = mgr.sandbox_workspace_for_session("sess-c")
+    assert workspace_b == workspace_c
+    assert workspace_b == tmp_path / "persistent-user-1" / "workspace"
+    assert workspace_b.exists()
+
+
+def test_purge_persistent_user_workspace_removes_dir(tmp_path: Path) -> None:
+    mgr = SessionManager(tmp_path)
+    mgr.index.create(
+        session_id="sess-e",
+        intent="",
+        user_id="user-1",
+        is_persistent=True,
+    )
+    workspace = mgr.sandbox_workspace_for_session("sess-e")
+    (workspace / "private.txt").write_text("secret")
+
+    purged = mgr.purge_persistent_user_workspace("user-1")
+
+    assert purged is True
+    assert not workspace.exists()
+    assert not (tmp_path / "persistent-user-1").exists()
+
+
+def test_purge_persistent_user_workspace_noop_when_absent(tmp_path: Path) -> None:
+    mgr = SessionManager(tmp_path)
+    assert mgr.purge_persistent_user_workspace("user-unknown") is False
+
+
+def test_persistent_session_without_user_id_falls_back_to_session_scope(tmp_path: Path) -> None:
+    mgr = SessionManager(tmp_path)
+    mgr.index.create(
+        session_id="sess-d",
+        intent="",
+        user_id=None,
+        is_persistent=True,
+    )
+
+    workspace = mgr.sandbox_workspace_for_session("sess-d")
+    assert workspace == tmp_path / "sess-d" / "workspace"

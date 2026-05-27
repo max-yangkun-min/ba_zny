@@ -176,6 +176,14 @@ class SessionExecutionRuntime(ExecutionRuntime):
         session_id = relative.parts[0]
         if not session_id:
             raise ValueError("failed to resolve session_id from path")
+        if session_id.startswith("persistent-"):
+            # 持久 session 的 workspace 是 user 级共享路径，第一段是 persistent-{user_id}
+            # 而不是真实 session_id。这里强行报错，强制调用方使用 activate_session()。
+            raise ValueError(
+                "cannot resolve session_id from a persistent workspace path "
+                f"'{path}'; the caller must use activate_session() to provide "
+                "the real session_id"
+            )
         return session_id
 
     def _runtime_for_path(self, path: str) -> LocalExecutionRuntime:
