@@ -12,6 +12,7 @@ from blade_auth_client import CasdoorClaims
 from fastapi import Request
 
 from blade_agent.host import Engine, EngineConfig
+from blade_agent.host.sessions import PayloadLogStore
 from blade_agent.host.memory import Mem0Client
 from blade_agent.host.sandbox.docker_utils import rewrite_loopback_proxy
 from blade_agent.host.skills.source_paths import SkillSourceConfig
@@ -304,6 +305,13 @@ def get_scheduled_task_store() -> ScheduledTaskStore:
 def get_scheduler() -> SchedulerService:
     assert _scheduler is not None, "SchedulerService not initialized"
     return _scheduler
+
+
+def get_payload_log_store() -> PayloadLogStore:
+    engine = get_engine()
+    store = getattr(engine, "_payload_log_store", None)
+    assert store is not None, "PayloadLogStore not initialized"
+    return store
 
 
 async def get_current_auth(request: Request) -> AuthenticatedUser:

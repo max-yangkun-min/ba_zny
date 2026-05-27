@@ -63,7 +63,12 @@ export interface PreviewTarget {
   revision?: number
 }
 
-export type ActiveRightTab = "situation" | "preview" | "skill-test" | "vibe-service" | "vibe-preview"
+export type ActiveRightTab =
+  | "situation"
+  | "preview"
+  | "skill-test"
+  | "vibe-service"
+  | "vibe-preview"
 
 interface UpsertArtifactOptions {
   reveal?: boolean

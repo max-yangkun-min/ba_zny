@@ -106,6 +106,25 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: 
       return
     }
 
+    const handleDebugShortcut = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "d") {
+        return
+      }
+      event.preventDefault()
+      window.open(`/debug/${activeSessionId}`, "_blank", "noopener")
+    }
+
+    window.addEventListener("keydown", handleDebugShortcut)
+    return () => {
+      window.removeEventListener("keydown", handleDebugShortcut)
+    }
+  }, [activeSessionId, isReady, sessionId])
+
+  useEffect(() => {
+    if (!isReady || activeSessionId !== sessionId) {
+      return
+    }
+
     const consumeBridgePayload = (storageKey: string) => {
       const raw = localStorage.getItem(storageKey)
       if (!raw) {

@@ -5,7 +5,16 @@ import {
   useRuntimeFeaturesStore,
   useUiStore,
 } from "@blade-hq/agent-kit/react"
-import { BookMarked, CalendarClock, ChevronDown, LogOut, Moon, Settings, Sun, X } from "lucide-react"
+import {
+  BookMarked,
+  CalendarClock,
+  ChevronDown,
+  LogOut,
+  Moon,
+  Settings,
+  Sun,
+  X,
+} from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { useLocation } from "wouter"
 
@@ -64,7 +73,7 @@ export function HeaderActions({
 
   return (
     <>
-      <div ref={menuRef} className={cn("relative", className)}>
+      <div ref={menuRef} className={cn("relative flex items-center gap-2", className)}>
         <button
           type="button"
           onClick={() => setMenuOpen((current) => !current)}

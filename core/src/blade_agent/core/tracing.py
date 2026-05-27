@@ -92,12 +92,20 @@ class TracingLLMClient:
         outbound_headers = strip_trace_headers(existing_headers)
         outbound_headers.update(strip_trace_headers(provider_headers))
 
-        if outbound_headers:
+        inner_wants_trace_headers = bool(
+            getattr(self._inner, "_preserve_trace_headers", False)
+        )
+        inner_headers = outbound_headers
+        if inner_wants_trace_headers:
+            inner_headers = dict(outbound_headers)
+            inner_headers.update(existing_headers)
+
+        if inner_headers:
             if config is None:
-                config = LLMRequestConfig(extra_headers=outbound_headers)
+                config = LLMRequestConfig(extra_headers=inner_headers)
             else:
-                config = config.with_extra_headers(outbound_headers)
-        elif config is not None and existing_headers != outbound_headers:
+                config = config.with_extra_headers(inner_headers)
+        elif config is not None and existing_headers != inner_headers:
             config = config.with_extra_headers(None)
 
         model = (config.model if config is not None else None) or self._inner.default_model

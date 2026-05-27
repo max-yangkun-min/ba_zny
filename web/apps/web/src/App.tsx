@@ -22,6 +22,7 @@ const ChatRouteBridge = lazyNamed(
   "ChatRouteBridge",
 )
 const ChatDevPage = lazyNamed(() => import("./pages/ChatDevPage"), "ChatDevPage")
+const DebugLogPage = lazyNamed(() => import("./pages/DebugLogPage"), "DebugLogPage")
 const EmbedView = lazyNamed(() => import("./pages/EmbedView"), "EmbedView")
 const GisSessionRouteComponent = lazyNamed(() => import("./pages/GisPage"), "GisSessionRoute")
 const GisLandingRouteComponent = lazyNamed(() => import("./pages/GisPage"), "GisLandingRoute")
@@ -156,6 +157,7 @@ function MainApp() {
       <Route path="/license" component={LicenseView} />
       <Route path="/solutions" component={SolutionsPage} />
       <Route path="/scheduled" component={ScheduledTasksPage} />
+      <Route path="/debug/:sessionId" component={DebugLogPage} />
       <Route path="/gis/:sessionId" component={GisSessionRoute} />
       <Route path="/gis" component={GisLandingRouteComponent} />
       <Route

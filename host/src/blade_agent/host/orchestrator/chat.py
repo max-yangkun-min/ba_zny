@@ -713,12 +713,13 @@ class ChatOrchestrator:
                 chat_run_id=chat_run_id,
                 turn_id=first_turn_id,
             )
-        tracing_headers: dict[str, str] | None = None
-        if self._tracing_provider is not None:
-            tracing_headers = build_trace_headers(request.session_id, chat_run_id, "root")
-            existing_headers = dict(llm_config.extra_headers or {})
-            existing_headers.update(tracing_headers)
-            llm_config = llm_config.with_extra_headers(existing_headers)
+        # trace headers 始终注入：PayloadLoggingLLMClient（无论是否启用 tracing
+        # provider）都靠 X-Trace-Session-Id 提取 session_id 来落盘 debug log。
+        # 装饰器链内部会把 trace header 在 outbound 时 strip 掉，不会泄漏到 LLM provider。
+        tracing_headers = build_trace_headers(request.session_id, chat_run_id, "root")
+        existing_headers = dict(llm_config.extra_headers or {})
+        existing_headers.update(tracing_headers)
+        llm_config = llm_config.with_extra_headers(existing_headers)
 
         # 评测可观测性：主 agent (agent_id=main) 的主对话调用（详见 host/eval_headers.py）
         from ..eval_headers import ROOT_AGENT_ID, merge_eval_headers

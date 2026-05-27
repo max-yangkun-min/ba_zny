@@ -43,7 +43,7 @@ from ._engine_skills import EngineSkillMixin
 from .execution import SessionExecutionRuntime
 from .fork_pause import ChildPauseState
 from .fork_resume import ForkResumeMixin
-from .llm import EngineConfig, OpenAICompatLLMClient
+from .llm import EngineConfig, OpenAICompatLLMClient, PayloadLoggingLLMClient
 from .memory import (
     LexicalMemoryService,
     Mem0Client,
@@ -61,7 +61,7 @@ from .orchestrator import (
 )
 from .projections import ProjectionBuilder
 from .sandbox import DockerSandboxProvider, SandboxProvider
-from .sessions import ModeId, SessionInfo, SessionManager
+from .sessions import ModeId, PayloadLogStore, SessionInfo, SessionManager
 from .solutions import SolutionRegistry
 from .skills import SkillRegistry
 from .tool_host import (
@@ -122,7 +122,9 @@ class Engine(
         self._profile = profile
         self._session_manager = session_manager or SessionManager(self._workspace, default_model=profile.model)
         cleanup_orphan_archive_tmp_dirs(self._session_manager.workspace)
+        self._payload_log_store = PayloadLogStore.for_workspace(self._workspace)
         self._llm = llm_client or OpenAICompatLLMClient(profile)
+        self._llm = PayloadLoggingLLMClient(self._llm, self._payload_log_store)
         tracing_provider = create_tracing_provider()
         if tracing_provider is not None:
             self._llm = TracingLLMClient(self._llm, tracing_provider)

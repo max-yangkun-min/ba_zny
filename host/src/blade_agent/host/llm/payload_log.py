@@ -1,0 +1,137 @@
+"""LLM client decorator that records business payload logs."""
+
+from __future__ import annotations
+
+import logging
+import time
+import uuid
+from collections.abc import Callable
+from datetime import datetime, timezone
+from typing import Any
+
+from blade_agent.core.protocols.llm import LLMClient
+from blade_agent.core.runtime.types import LLMRequestConfig
+from blade_agent.core.tracing import extract_trace_context, strip_trace_headers
+
+from ..sessions.payload_log_store import (
+    PayloadLogStore,
+    PayloadRecord,
+    PayloadResponseSummary,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class PayloadLoggingLLMClient:
+    _preserve_trace_headers = True
+
+    def __init__(self, inner: LLMClient, store: PayloadLogStore) -> None:
+        self._inner = inner
+        self._store = store
+
+    @property
+    def default_model(self) -> str:
+        return self._inner.default_model
+
+    def prepare_history(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        config: LLMRequestConfig | None = None,
+    ) -> list[dict[str, Any]]:
+        return self._inner.prepare_history(messages, config=config)
+
+    async def complete(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        config: LLMRequestConfig | None = None,
+        on_delta: Callable[[Any], None] | None = None,
+        on_reasoning_delta: Callable[[str], None] | None = None,
+        on_tool_call_created: Callable[[Any], None] | None = None,
+    ) -> dict[str, Any]:
+        headers = config.extra_headers if config is not None else None
+        session_id, chat_run_id, _ = extract_trace_context(headers)
+        inner_config = config
+        stripped_headers = strip_trace_headers(headers)
+        if config is None:
+            inner_config = LLMRequestConfig(extra_headers=stripped_headers) if stripped_headers else None
+        elif stripped_headers != (headers or {}):
+            inner_config = config.with_extra_headers(stripped_headers or None)
+        record_id = uuid.uuid4().hex
+        started = time.monotonic()
+        should_log = bool(session_id)
+        if should_log:
+            model = (config.model if config is not None else None) or self._inner.default_model
+            logged_messages = self._inner.prepare_history(messages, config=inner_config)
+            record = PayloadRecord(
+                id=record_id,
+                session_id=session_id,
+                chat_run_id=chat_run_id or None,
+                model=model,
+                request_body={
+                    "model": model,
+                    "messages": logged_messages,
+                    "tools": tools or [],
+                },
+                started_at=datetime.now(timezone.utc).isoformat(),
+            )
+            try:
+                await self._store.enqueue(record)
+            except Exception:
+                logger.warning("payload log enqueue failed", exc_info=True)
+
+        try:
+            response = await self._inner.complete(
+                messages,
+                tools=tools,
+                config=inner_config,
+                on_delta=on_delta,
+                on_reasoning_delta=on_reasoning_delta,
+                on_tool_call_created=on_tool_call_created,
+            )
+        except Exception as exc:
+            if should_log:
+                await self._record_response(
+                    session_id,
+                    record_id,
+                    None,
+                    int((time.monotonic() - started) * 1000),
+                    str(exc),
+                )
+            raise
+
+        if should_log:
+            summary = PayloadResponseSummary(
+                finish_reason=response.get("_finish_reason"),
+                usage=response.get("_usage") if isinstance(response.get("_usage"), dict) else None,
+                content_len=len(str(response.get("content") or "")),
+            )
+            await self._record_response(
+                session_id,
+                record_id,
+                summary,
+                int((time.monotonic() - started) * 1000),
+                None,
+            )
+        return response
+
+    async def _record_response(
+        self,
+        session_id: str,
+        record_id: str,
+        summary: PayloadResponseSummary | None,
+        duration_ms: int,
+        error: str | None,
+    ) -> None:
+        try:
+            await self._store.enqueue_response(
+                session_id,
+                record_id,
+                summary,
+                duration_ms,
+                error,
+            )
+        except Exception:
+            logger.warning("payload log response enqueue failed", exc_info=True)

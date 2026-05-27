@@ -20,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
 from blade_agent.host.sessions import LegacySessionLayoutError
+from blade_agent.host.sessions.payload_cleanup import cleanup_loop
 from blade_agent.host.memory import Mem0Client
 from blade_agent.host.skills.source_paths import resolve_skill_source_paths
 from blade_agent.host.tool_host._document_reader_config import describe_document_reader_config
@@ -30,6 +31,7 @@ from .deps import (
     get_api_key_last_used_buffer,
     get_api_key_store,
     get_engine,
+    get_payload_log_store,
     get_scheduler,
     get_user_db,
     init_deps,
@@ -44,6 +46,7 @@ from .routes import (
     health,
     licenses,
     memories,
+    payload_logs,
     registry,
     scheduled_tasks,
     software_factory,
@@ -316,10 +319,25 @@ def create_app(
         )
         scheduler = get_scheduler()
         scheduler_task = asyncio.create_task(scheduler.run())
+        payload_cleanup_task = asyncio.create_task(
+            cleanup_loop(
+                get_payload_log_store(),
+                get_engine()._session_manager.index,
+            )
+        )
 
         try:
             yield
         finally:
+            payload_cleanup_task.cancel()
+            try:
+                await payload_cleanup_task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+            try:
+                await get_payload_log_store().aclose()
+            except Exception:
+                logger.debug("payload log store close failed", exc_info=True)
             sandbox_reap_task.cancel()
             try:
                 await sandbox_reap_task
@@ -439,6 +457,7 @@ def create_app(
     app.include_router(skills.skill_store_router)
     app.include_router(skills.session_skills_router)
     app.include_router(memories.router)
+    app.include_router(payload_logs.router)
     app.include_router(scenarios.router)
     app.include_router(software_factory.router)
     app.include_router(registry.router)

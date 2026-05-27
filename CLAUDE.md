@@ -116,6 +116,7 @@ web  (React 19 + Vite, pnpm monorepo)
 - **Zustand selector 禁止在组件中返回新对象/数组**：`useStore((s) => ({ a: s.a, b: s.b }))` 每次渲染创建新引用 → 无限重渲染。必须拆成多个原子 selector `useStore((s) => s.a)` + `useStore((s) => s.b)`，或使用 `useShallow` wrapper
 - `/plan-dev` 页面是 Plan UI 的独立开发调试页面，不要删除，方便未来迭代和 debug
 - **流式/历史一致性**: WebSocket 流式输出与 REST 历史加载必须产生相同的事件序列和渲染结果（唯一例外：流式时 LLM token 逐字到达，历史加载时合并为完整消息）。新增前端事件路径时，必须同时验证流式和历史两个通道
+- **「调试日志」功能（路由 `/debug/:sessionId`）是内部调试工具**：相关 REST client / schemas 必须放在 `web/apps/web/src/` 内部，**禁止**加到 `web/packages/agent-kit/` SDK 包，避免泄露到第三方接入方。后端 endpoint 同样不对外宣传。
 - **术语边界**: `rewind` 指历史回溯/检查点恢复，`replay` 指按历史会话回放，两者不是同一个功能。
 - `mode_change` 事件格式固定为 `{kind: "mode_change", data: {from: "...", to: "..."}}`
 - `entry_type` 已废弃，统一改用 `template_id`

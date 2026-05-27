@@ -514,6 +514,14 @@ class SessionIndex:
             ).fetchall()
         return [self._row_to_info(row) for row in rows]
 
+    def find_stale_unpinned(self, cutoff: datetime) -> list[str]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id FROM sessions WHERE is_pinned=0 AND updated_at < ?",
+                (cutoff.isoformat(),),
+            ).fetchall()
+        return [str(row[0]) for row in rows]
+
     def update_shared(self, session_id: str, shared: bool) -> None:
         with self._lock:
             self._conn.execute(
