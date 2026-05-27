@@ -1,4 +1,4 @@
-"""Partner skill installer for session-local skills."""
+"""Session-local skill upload helpers."""
 
 from __future__ import annotations
 
@@ -12,55 +12,61 @@ from pydantic import BaseModel
 _NAME_RE = re.compile(r"^[a-z0-9-]+/[a-z0-9-]+$")
 
 
-class PartnerSkillValidationError(ValueError):
-    """Raised when a partner skill payload cannot be installed safely."""
+class SessionSkillUploadError(ValueError):
+    """Raised when a session skill upload payload cannot be written safely."""
 
 
-class PartnerSkillFile(BaseModel):
+class SessionSkillFile(BaseModel):
     path: str
     content: str
 
 
-class PartnerSkillInstallRequest(BaseModel):
+class SessionSkillUploadRequest(BaseModel):
     name: str
-    files: list[PartnerSkillFile]
+    files: list[SessionSkillFile]
 
 
-class PartnerSkillInstallResult(BaseModel):
+class SessionSkillUploadResult(BaseModel):
     name: str
     skill_dir: str
     file_count: int
     overwritten: bool
 
 
+PartnerSkillValidationError = SessionSkillUploadError
+PartnerSkillFile = SessionSkillFile
+PartnerSkillInstallRequest = SessionSkillUploadRequest
+PartnerSkillInstallResult = SessionSkillUploadResult
+
+
 def _validate_name(name: str) -> None:
     if not _NAME_RE.fullmatch(name):
-        raise PartnerSkillValidationError("Skill name must match ^[a-z0-9-]+/[a-z0-9-]+$")
+        raise SessionSkillUploadError("Skill name must match ^[a-z0-9-]+/[a-z0-9-]+$")
 
 
 def _normalize_relative_path(raw_path: str) -> Path:
     normalized = raw_path.replace("\\", "/").strip()
     if not normalized:
-        raise PartnerSkillValidationError("Skill file path cannot be empty")
+        raise SessionSkillUploadError("Skill file path cannot be empty")
 
     posix_path = PurePosixPath(normalized)
     if posix_path.is_absolute() or PureWindowsPath(normalized).is_absolute():
-        raise PartnerSkillValidationError("Skill file path must be relative")
+        raise SessionSkillUploadError("Skill file path must be relative")
 
     safe_parts = [part for part in posix_path.parts if part not in {"", "."}]
     if not safe_parts or any(part == ".." for part in safe_parts):
-        raise PartnerSkillValidationError("Skill file path cannot contain '..'")
+        raise SessionSkillUploadError("Skill file path cannot contain '..'")
 
     return Path(*safe_parts)
 
 
-def _validate_files(files: list[PartnerSkillFile]) -> list[tuple[PartnerSkillFile, Path]]:
+def _validate_files(files: list[SessionSkillFile]) -> list[tuple[SessionSkillFile, Path]]:
     if not files:
-        raise PartnerSkillValidationError("Skill files cannot be empty")
+        raise SessionSkillUploadError("Skill files cannot be empty")
 
     normalized_files = [(skill_file, _normalize_relative_path(skill_file.path)) for skill_file in files]
     if not any(path == Path("SKILL.md") for _, path in normalized_files):
-        raise PartnerSkillValidationError("Skill files must include SKILL.md")
+        raise SessionSkillUploadError("Skill files must include SKILL.md")
 
     return normalized_files
 
@@ -82,9 +88,9 @@ def _ensure_directory_path(target_dir: Path, relative_path: Path) -> Path:
         current = current / part
         if current.exists() or current.is_symlink():
             if current.is_symlink():
-                raise PartnerSkillValidationError(f"Skill file path points to a symlink: {relative_path.as_posix()}")
+                raise SessionSkillUploadError(f"Skill file path points to a symlink: {relative_path.as_posix()}")
             if not current.is_dir():
-                raise PartnerSkillValidationError(
+                raise SessionSkillUploadError(
                     f"Skill file parent is not a directory: {relative_path.as_posix()}"
                 )
         else:
@@ -96,17 +102,17 @@ def _ensure_within_target(target_dir: Path, path: Path, *, detail_path: Path) ->
     try:
         path.resolve().relative_to(target_dir.resolve())
     except ValueError as exc:
-        raise PartnerSkillValidationError(
+        raise SessionSkillUploadError(
             f"Skill file path escapes target directory: {detail_path.as_posix()}"
         ) from exc
 
 
-def install_partner_skill(
+def upload_session_skill(
     session_workspace: Path,
-    req: PartnerSkillInstallRequest,
-) -> PartnerSkillInstallResult:
-    """原子性安装：先写入 `{name}.incoming.{pid}` 临时目录，全部成功后再替换
-    已有 target。任何中途失败都不会破坏既有 skill。"""
+    req: SessionSkillUploadRequest,
+) -> SessionSkillUploadResult:
+    """原子性上传：先写入 `{name}.incoming.{pid}` 临时目录，全部成功后再替换
+    已有 target。任何中途失败都不会破坏既有 session skill。"""
     _validate_name(req.name)
     normalized_files = _validate_files(req.files)
     org_name, skill_name = req.name.split("/", 1)
@@ -125,7 +131,7 @@ def install_partner_skill(
             destination = _ensure_directory_path(staging, relative_path)
             _ensure_within_target(staging, destination.parent, detail_path=relative_path)
             if destination.exists() or destination.is_symlink():
-                raise PartnerSkillValidationError(
+                raise SessionSkillUploadError(
                     f"Skill file path conflicts with an existing entry: {relative_path.as_posix()}"
                 )
             destination.write_text(skill_file.content, encoding="utf-8")
@@ -138,9 +144,12 @@ def install_partner_skill(
         _remove_existing_target(staging)
         raise
 
-    return PartnerSkillInstallResult(
+    return SessionSkillUploadResult(
         name=req.name,
         skill_dir=str(target),
         file_count=len(normalized_files),
         overwritten=overwritten,
     )
+
+
+install_partner_skill = upload_session_skill

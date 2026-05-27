@@ -1,6 +1,31 @@
 # Blade Agent 嵌入集成指南
 
-本指南配合 [`host-demo.html`](host-demo.html) 使用，面向合作伙伴开发者。
+本指南配合当前目录的 React 示例使用，面向合作伙伴开发者。旧版 iframe 单文件示例仍保留在 [`host-demo.html`](host-demo.html)，用于对照 postMessage 嵌入方案。
+
+## 运行 React SDK 示例
+
+```bash
+cd examples/embed
+pnpm install
+cp .env.example .env
+# 首次打开页面时输入 Blade Agent Token；示例会保存到 localStorage
+pnpm dev
+```
+
+示例使用：
+
+- `@blade-hq/agent-kit/client` 创建 session、向指定 session 上传临时 skill
+- `@blade-hq/agent-kit/react` 提供 `BladeClientProvider` 和 SDK store
+- `@blade-hq/agent-kit/chat` 渲染完整 `ChatView`
+- `useGisStore` 接收 SDK 内部处理后的 `map.*` bridge command
+
+## 当前示例暴露的 SDK 观察点
+
+- 完整 `ChatView` 可以直接嵌入第三方 React 页面，但宿主必须提供可收缩容器，否则消息区和输入框高度会异常。
+- `map.*` bridge command 会被 SDK 内部归入 `useGisStore`，不会继续 `postMessage` 给 parent；React 宿主可直接从 `useGisStore` 消费。
+- session skill 上传应走 `client.skills.uploadSessionSkill(sessionId, payload)`，skill name 必须符合 `org/skill-name` 格式。
+- 当前 SDK React 组件源码依赖 `use-stick-to-bottom`，示例需要显式安装；后续可以评估是否把它纳入 SDK 依赖声明。
+- 直接引入完整 `ChatView` 会带入 markdown、Mermaid、Shiki 等大体积能力；后续可以评估懒加载或更轻量的 headless 入口。
 
 内容覆盖：
 
@@ -98,7 +123,7 @@ iframeWindow.postMessage(
 | `addContext` | `{ label: string, content: string }` | 在用户输入框上方加一个「上下文 pill」，用户下一次发送时会被一起带给智能体 |
 | `appendInput` | `{ text: string }` | 往当前输入框追加文本（用户尚可继续修改） |
 | `sendMessage` | `{}` | 触发发送当前输入框的消息。**需要一次真实用户手势** |
-| `installSkill` | `{ name, files: [{path, content}] }` | 把一个预先写好的 skill 文本内容注入当前会话的 `.agent/skills/` 目录，详见 §6 |
+| `uploadSessionSkill` | `{ name, files: [{path, content}] }` | 把一组 skill 文件临时上传到当前 session，详见 §6 |
 
 **典型用法**：地图选区完成 → `addContext` 塞入选中对象 id 列表 → `appendInput` 写入"请处理这些"的自然语言指令，用户确认后发送。
 
@@ -243,17 +268,18 @@ def open_crm_record(record_id: str) -> str:
 
 ---
 
-## 6. `installSkill` · 推送技能
+## 6. `uploadSessionSkill` · 上传 session skill
 
-合作伙伴预先写好一个 skill（SKILL.md + 可选 tools.py / scripts/），运行时通过 postMessage 注入当前会话：
+合作伙伴预先写好一个 skill（`SKILL.md` + 可选 `tools.py` / `scripts/`），运行时上传到指定 session。
+它不是安装全局技能，也不走 skill registry；上传后的 skill 只在这个 session 内可见。
 
 ```js
 iframeWindow.postMessage({
   __bladeBridge: true,
   direction: "host-to-agent",
-  action: "installSkill",
+  action: "uploadSessionSkill",
   payload: {
-    name: "org____skill-name",
+    name: "org/skill-name",
     files: [
       { path: "SKILL.md", content: "---\nname: 技能名\n---\n# 正文..." },
       { path: "tools.py", content: "from langchain_core.tools import tool\n@tool\ndef foo(x: str) -> str: ..." },
@@ -264,28 +290,28 @@ iframeWindow.postMessage({
 
 ### 规则
 
-- `name` **必须**匹配 `^[a-z0-9-]+____[a-z0-9-]+$`（`组织____技能` 的形式，带 4 个下划线），天然做组织命名空间隔离
+- `name` **必须**匹配 `^[a-z0-9-]+/[a-z0-9-]+$`（`组织/技能` 的形式）
 - `files` 必须包含一条 `path === "SKILL.md"`
 - 所有 `files[].path` 为 skill 目录下的相对路径，禁止绝对路径、`..`、指向符号链接
 - 同一次请求内**路径不能互相冲突**（比如不能既有 `a` 又有 `a/b.txt`）——会返回 422
 - 同名 skill **原子替换**：先写入 staging 目录、全部成功后再一次性替换旧目录；**中途任何失败都会完整保留既有 skill**
 - 写盘位置：当前会话的 `.agent/skills/<name>/` 下，下一轮 LLM 调用即可见
 
-### 信封强约束（仅对 `installSkill`）
+### 信封强约束（仅对 `uploadSessionSkill`）
 
-因为 `installSkill` 会写入可执行代码（`tools.py`），权限高于 addContext / appendInput / sendMessage，listener 在安装分支前做**额外两项检查**：
+因为 `uploadSessionSkill` 会写入可执行代码（`tools.py`），权限高于 `addContext` / `appendInput` / `sendMessage`，listener 在上传分支前做**额外两项检查**：
 
 1. 必须是规范 `__bladeBridge` 信封（**拒绝 legacy `__resourceBridge`**）
 2. 必须显式带 `direction: "host-to-agent"`
 
-不满足则静默丢弃并 `console.warn`。其他三个入站动作保持原有白名单语义不变。
+不满足则丢弃并 `console.warn`。旧动作名 `installSkill` 仍兼容，但新集成应使用 `uploadSessionSkill`。
 
 ### 触发方向
 
 | 来源 | 场景 |
 |---|---|
-| 外部 host → iframe | 合作伙伴页面按钮一键下发一套专属技能 |
-| `_meta.ui` 卡片 → parent | 对话里展示的卡片（比如"选择模板"界面）让用户点选后推送对应的 skill |
+| 外部 host → iframe | 合作伙伴页面按钮一键上传一套 session skill |
+| `_meta.ui` 卡片 → parent | 对话里展示的卡片（比如"选择模板"界面）让用户点选后上传对应的 skill |
 
 两种来源使用**完全相同**的 envelope，由同一个 listener 处理。
 
@@ -314,7 +340,7 @@ iframeWindow.postMessage({
 
 **常见模式**：
 - 卡片里放一个表单 → 提交后 `addContext` + `sendMessage`
-- 卡片里放候选列表 → 用户点击后 `installSkill` 推送对应能力
+- 卡片里放候选列表 → 用户点击后 `uploadSessionSkill` 上传对应 skill
 - 卡片里按钮触发外部跳转 → 同时 `appendInput` 告知智能体"我打开了 X 页面"
 
 ---
@@ -324,7 +350,7 @@ iframeWindow.postMessage({
 ```
 用户操作                  通道        envelope
 ─────────────────────────────────────────────────────────────
-点"加载地图操控技能"     A: host→a   installSkill {name, files}
+点"加载地图操控技能"     A: host→a   uploadSessionSkill {name, files}
 在地图上框选城市          A: host→a   addContext {label, content}
                          A: host→a   appendInput {text:"请高亮..."}
 (用户手动按发送)
@@ -340,10 +366,10 @@ highlight_cities 返回值   B: a→host  map.highlight {cityIds}
 
 ## 9. 安全边界
 
-- `_meta.bridge` 的外发白名单（`installSkill` / `addContext` / `appendInput` / `sendMessage`）**不校验 origin**：默认信任合作伙伴。生产环境如需收紧，可在 Blade Agent 前端加入 `event.origin` 白名单
-- `installSkill` 允许 `tools.py`（即可执行 Python 代码）——合作伙伴需自己为 skill 源码的安全性负责
+- `_meta.bridge` 的外发白名单（`uploadSessionSkill` / `addContext` / `appendInput` / `sendMessage`）**不校验 origin**：默认信任合作伙伴。生产环境如需收紧，可在 Blade Agent 前端加入 `event.origin` 白名单
+- `uploadSessionSkill` 允许 `tools.py`（即可执行 Python 代码）——合作伙伴需自己为 skill 源码的安全性负责
 - `_meta.ui.resourceHTML` 走 iframe `srcdoc` 渲染，浏览器默认沙箱；`resourceUri` 是跨源 iframe，一般不受 blade-agent 主页 DOM 影响
-- 所有写盘路径强校验：`name` 必须形如 `org____name`，`files[].path` 禁 `..`/绝对路径/符号链接
+- 所有写盘路径强校验：`name` 必须形如 `org/name`，`files[].path` 禁 `..`/绝对路径/符号链接
 
 ---
 
@@ -351,6 +377,6 @@ highlight_cities 返回值   B: a→host  map.highlight {cityIds}
 
 - 宿主侧：`examples/embed/host-demo.html`（Leaflet 地图 + 框选 + `_meta.bridge` 监听）
 - 协议详细说明：`docs/embed-bridge-protocol.md`
-- Skill 注入 API：`POST /api/sessions/{session_id}/skills/install`（前端 `parent-bridge.ts` 收到 `installSkill` 后自动调用）
+- Session skill 上传 API：`POST /api/sessions/{session_id}/skills:upload`（前端 `parent-bridge.ts` 收到 `uploadSessionSkill` 后自动调用）
 
 遇到问题把 envelope 和网络请求贴过来，我们一起排查。

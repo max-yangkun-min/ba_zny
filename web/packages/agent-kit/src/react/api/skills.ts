@@ -12,4 +12,5 @@ export const searchSkills = (...args: Parameters<SkillsResource["searchSkills"]>
 export const getSkillStats = (...args: Parameters<SkillsResource["getSkillStats"]>) => r().getSkillStats(...args)
 export const getGlobalSkillStats = (...args: Parameters<SkillsResource["getGlobalSkillStats"]>) => r().getGlobalSkillStats(...args)
 export const getSkill = (...args: Parameters<SkillsResource["getSkill"]>) => r().getSkill(...args)
+export const uploadSessionSkill = (...args: Parameters<SkillsResource["uploadSessionSkill"]>) => r().uploadSessionSkill(...args)
 export const installPartnerSkill = (...args: Parameters<SkillsResource["installPartnerSkill"]>) => r().installPartnerSkill(...args)

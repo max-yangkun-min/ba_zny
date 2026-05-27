@@ -1,6 +1,6 @@
-import { installPartnerSkill } from "../api/partner-skill"
+import { uploadSessionSkill } from "../api/partner-skill"
 import { tapBridgeEvent } from "../devtools/bridge-devtools/tap"
-import { parsePartnerSkillInstallPayload } from "../schemas/partner-skill"
+import { parseSessionSkillUploadPayload } from "../schemas/partner-skill"
 import { resourceBridgeDispatch, type ResourceBridgeAction } from "./resource-bridge"
 
 interface QueryClientLike {
@@ -140,7 +140,8 @@ export function attachHostBridgeListener(getState: () => HostBridgeStateSnapshot
 
     switch (envelope.action) {
       case "installSkill":
-        // installSkill 属于高权限操作（会把可执行代码写入会话 skills 目录），
+      case "uploadSessionSkill":
+        // uploadSessionSkill 属于高权限操作（会把可执行代码写入会话 skills 目录），
         // 收紧信任边界：只接受带 direction=host-to-agent 的 __bladeBridge 信封。
         // 这样一来：
         //  - 外部 host 页面通过标准 envelope 推送 → 允许
@@ -148,26 +149,26 @@ export function attachHostBridgeListener(getState: () => HostBridgeStateSnapshot
         //  - 任何 legacy __resourceBridge 或缺失 direction 的消息 → 拒绝
         if (!envelope.canonical || envelope.direction !== "host-to-agent") {
           tap(
-            "installSkill rejected: requires __bladeBridge envelope with direction=host-to-agent",
+            "uploadSessionSkill rejected: requires __bladeBridge envelope with direction=host-to-agent",
             true,
           )
           console.warn(
-            "[parent-bridge] installSkill rejected: requires __bladeBridge envelope with direction=host-to-agent",
+            "[parent-bridge] uploadSessionSkill rejected: requires __bladeBridge envelope with direction=host-to-agent",
           )
           return
         }
         tap(undefined, false)
         try {
-          const payload = parsePartnerSkillInstallPayload(envelope.payload)
-          void installPartnerSkill(sessionId, payload)
+          const payload = parseSessionSkillUploadPayload(envelope.payload)
+          void uploadSessionSkill(sessionId, payload)
             .then(() => {
               invalidateSkillStats(sessionId)
             })
             .catch((error) => {
-              console.warn("[parent-bridge] installSkill request failed", error)
+              console.warn("[parent-bridge] uploadSessionSkill request failed", error)
             })
         } catch (error) {
-          console.warn("[parent-bridge] invalid installSkill payload", error)
+          console.warn("[parent-bridge] invalid uploadSessionSkill payload", error)
         }
         return
       default:

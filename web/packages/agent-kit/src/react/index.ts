@@ -168,12 +168,20 @@ export {
   PartnerSkillInstallPayload,
   PartnerSkillInstallResult,
   PartnerSkillName,
+  SessionSkillFile,
+  SessionSkillName,
+  SessionSkillUploadPayload,
+  SessionSkillUploadResult,
 } from "./schemas/partner-skill"
 export type {
   PartnerSkillFile as PartnerSkillFileData,
   PartnerSkillInstallPayload as PartnerSkillInstallPayloadData,
   PartnerSkillInstallResult as PartnerSkillInstallResultData,
   PartnerSkillName as PartnerSkillNameData,
+  SessionSkillFile as SessionSkillFileData,
+  SessionSkillName as SessionSkillNameData,
+  SessionSkillUploadPayload as SessionSkillUploadPayloadData,
+  SessionSkillUploadResult as SessionSkillUploadResultData,
 } from "./schemas/partner-skill"
 export { skillDisplayName } from "./schemas/skill"
 export type {

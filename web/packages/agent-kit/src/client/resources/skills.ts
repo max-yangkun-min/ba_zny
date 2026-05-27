@@ -1,4 +1,9 @@
-import type { PartnerSkillInstallPayload, PartnerSkillInstallResult } from "../../react/schemas/partner-skill"
+import type {
+  PartnerSkillInstallPayload,
+  PartnerSkillInstallResult,
+  SessionSkillUploadPayload,
+  SessionSkillUploadResult,
+} from "../../react/schemas/partner-skill"
 import type { SkillDetail, SkillSearchResult, SkillStats, SkillSummary } from "../../react/schemas/skill"
 import type { BladeClient } from "../blade-client"
 
@@ -68,15 +73,23 @@ export class SkillsResource {
     return this.client.jsonFromInit(`/api/skills/${encodeURIComponent(skillName)}`, init)
   }
 
+  uploadSessionSkill(
+    sessionId: string,
+    payload: SessionSkillUploadPayload,
+    init?: RequestInit,
+  ): Promise<SessionSkillUploadResult> {
+    return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/skills:upload`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+      ...init,
+    })
+  }
+
   installPartnerSkill(
     sessionId: string,
     payload: PartnerSkillInstallPayload,
     init?: RequestInit,
   ): Promise<PartnerSkillInstallResult> {
-    return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/skills/install`, {
-      method: "POST",
-      body: JSON.stringify(payload),
-      ...init,
-    })
+    return this.uploadSessionSkill(sessionId, payload, init)
   }
 }

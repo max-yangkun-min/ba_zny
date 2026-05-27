@@ -1,2 +1,7 @@
-export { installPartnerSkill } from "./skills"
-export type { PartnerSkillInstallPayload, PartnerSkillInstallResult } from "../schemas/partner-skill"
+export { installPartnerSkill, uploadSessionSkill } from "./skills"
+export type {
+  PartnerSkillInstallPayload,
+  PartnerSkillInstallResult,
+  SessionSkillUploadPayload,
+  SessionSkillUploadResult,
+} from "../schemas/partner-skill"

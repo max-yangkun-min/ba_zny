@@ -1442,6 +1442,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sessions/{session_id}/skills:upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Upload Session Skill */
+        post: operations["upload_session_skill_api_sessions__session_id__skills_upload_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sessions/{session_id}/skills/install": {
         parameters: {
             query?: never;
@@ -2886,31 +2903,6 @@ export interface components {
              */
             models: components["schemas"]["ModelOption"][];
         };
-        /** PartnerSkillFile */
-        PartnerSkillFile: {
-            /** Path */
-            path: string;
-            /** Content */
-            content: string;
-        };
-        /** PartnerSkillInstallRequest */
-        PartnerSkillInstallRequest: {
-            /** Name */
-            name: string;
-            /** Files */
-            files: components["schemas"]["PartnerSkillFile"][];
-        };
-        /** PartnerSkillInstallResult */
-        PartnerSkillInstallResult: {
-            /** Name */
-            name: string;
-            /** Skill Dir */
-            skill_dir: string;
-            /** File Count */
-            file_count: number;
-            /** Overwritten */
-            overwritten: boolean;
-        };
         /** PinSessionRequest */
         PinSessionRequest: {
             /** Pinned */
@@ -3131,6 +3123,31 @@ export interface components {
         SessionMemoryRequest: {
             /** Memory Enabled */
             memory_enabled: boolean;
+        };
+        /** SessionSkillFile */
+        SessionSkillFile: {
+            /** Path */
+            path: string;
+            /** Content */
+            content: string;
+        };
+        /** SessionSkillUploadRequest */
+        SessionSkillUploadRequest: {
+            /** Name */
+            name: string;
+            /** Files */
+            files: components["schemas"]["SessionSkillFile"][];
+        };
+        /** SessionSkillUploadResult */
+        SessionSkillUploadResult: {
+            /** Name */
+            name: string;
+            /** Skill Dir */
+            skill_dir: string;
+            /** File Count */
+            file_count: number;
+            /** Overwritten */
+            overwritten: boolean;
         };
         /** SetEnvBucketRequest */
         SetEnvBucketRequest: {
@@ -6588,6 +6605,41 @@ export interface operations {
             };
         };
     };
+    upload_session_skill_api_sessions__session_id__skills_upload_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionSkillUploadRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionSkillUploadResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     install_skill_api_sessions__session_id__skills_install_post: {
         parameters: {
             query?: never;
@@ -6599,7 +6651,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["PartnerSkillInstallRequest"];
+                "application/json": components["schemas"]["SessionSkillUploadRequest"];
             };
         };
         responses: {
@@ -6609,7 +6661,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PartnerSkillInstallResult"];
+                    "application/json": components["schemas"]["SessionSkillUploadResult"];
                 };
             };
             /** @description Validation Error */

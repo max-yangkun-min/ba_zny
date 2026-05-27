@@ -8,8 +8,10 @@ from blade_agent.host import Engine
 from blade_agent.host.skills import (
     PartnerSkillInstallRequest,
     PartnerSkillInstallResult,
-    PartnerSkillValidationError,
-    install_partner_skill,
+    SessionSkillUploadError,
+    SessionSkillUploadRequest,
+    SessionSkillUploadResult,
+    upload_session_skill as write_session_skill,
 )
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.deps import (
@@ -84,6 +86,45 @@ def get_skill(
     return skill
 
 
+def _upload_session_skill(
+    session_id: str,
+    body: SessionSkillUploadRequest,
+    user_id: str,
+    engine: Engine,
+):
+    """Upload a session-local skill without going through the registry."""
+    session = engine.get_session(session_id)
+    if session is None:
+        raise HTTPException(404, "Session not found")
+    if session.user_id != user_id:
+        raise HTTPException(403, "Access denied")
+
+    try:
+        result = write_session_skill(engine.get_session_sandbox(session_id), body)
+    except SessionSkillUploadError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+    engine.chat.emit_partner_skill_installed(
+        session_id,
+        name=result.name,
+        file_count=result.file_count,
+    )
+    return result
+
+
+@session_skills_router.post(
+    "/{session_id}/skills:upload",
+    response_model=SessionSkillUploadResult,
+)
+def upload_session_skill(
+    session_id: str,
+    body: SessionSkillUploadRequest,
+    user_id: str = Depends(get_current_user_id),
+    engine: Engine = Depends(get_engine),
+):
+    return _upload_session_skill(session_id, body, user_id, engine)
+
+
 @session_skills_router.post(
     "/{session_id}/skills/install",
     response_model=PartnerSkillInstallResult,
@@ -94,23 +135,7 @@ def install_skill(
     user_id: str = Depends(get_current_user_id),
     engine: Engine = Depends(get_engine),
 ):
-    session = engine.get_session(session_id)
-    if session is None:
-        raise HTTPException(404, "Session not found")
-    if session.user_id != user_id:
-        raise HTTPException(403, "Access denied")
-
-    try:
-        result = install_partner_skill(engine.get_session_sandbox(session_id), body)
-    except PartnerSkillValidationError as exc:
-        raise HTTPException(422, str(exc)) from exc
-
-    engine.chat.emit_partner_skill_installed(
-        session_id,
-        name=result.name,
-        file_count=result.file_count,
-    )
-    return result
+    return _upload_session_skill(session_id, body, user_id, engine)
 
 
 @session_skills_router.post("/{session_id}/skills:resync")

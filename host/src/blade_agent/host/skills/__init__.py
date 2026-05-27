@@ -15,7 +15,12 @@ from .installer import (
     PartnerSkillInstallRequest,
     PartnerSkillInstallResult,
     PartnerSkillValidationError,
+    SessionSkillFile,
+    SessionSkillUploadError,
+    SessionSkillUploadRequest,
+    SessionSkillUploadResult,
     install_partner_skill,
+    upload_session_skill,
 )
 from .loader import ToolDef, ToolLoader
 from .registry import (
@@ -53,4 +58,9 @@ __all__ = [
     "ToolDef",
     "ToolLoader",
     "install_partner_skill",
+    "SessionSkillFile",
+    "SessionSkillUploadError",
+    "SessionSkillUploadRequest",
+    "SessionSkillUploadResult",
+    "upload_session_skill",
 ]
