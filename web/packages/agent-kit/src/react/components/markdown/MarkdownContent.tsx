@@ -12,8 +12,14 @@ import { type ExtraProps, Streamdown } from "streamdown"
 import { getAuthedUrl } from "../../api/client"
 import { cn, copyToClipboard } from "../../lib/utils"
 import { CardCodeBlock } from "../card/CardCodeBlock"
+import { ExternalLinkDialog } from "./ExternalLinkDialog"
 
 type StreamdownProps = ComponentProps<typeof Streamdown>
+
+const LINK_SAFETY_CONFIG: NonNullable<StreamdownProps["linkSafety"]> = {
+  enabled: true,
+  renderModal: (props) => <ExternalLinkDialog {...props} />,
+}
 
 const STREAMDOWN_PLUGINS = { mermaid } satisfies NonNullable<StreamdownProps["plugins"]>
 
@@ -154,6 +160,7 @@ export function MarkdownContent({
   return (
     <Streamdown
       {...props}
+      linkSafety={LINK_SAFETY_CONFIG}
       mode={mode ?? "static"}
       allowedTags={{
         ...(allowedTags ?? {}),
