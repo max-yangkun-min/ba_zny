@@ -22,9 +22,10 @@ from blade_agent.host.skills.source_paths import SkillSourceConfig
 from blade_agent.host.quick_scenarios import QuickScenarioStore
 from blade_agent.host.software_factory import ModuleBlueprint, SoftwareFactoryStore
 from blade_agent.host.vibe_coding import VibeCodingConfigStore
-from blade_agent.services.sandbox_port_pool import SandboxPortPool
 from blade_agent.services.app_publish import PublishService
 from blade_agent.services.blade_os_client import BladeOsClient
+from blade_agent.services.multica import AgentPlatformService
+from blade_agent.services.sandbox_port_pool import SandboxPortPool
 
 from .api_key_middleware import LastUsedBuffer
 from .api_keys import ApiKeyQuotaExceeded, ApiKeyStore
@@ -52,6 +53,7 @@ _sandbox_port_pool: SandboxPortPool | None = None
 _publish_service: PublishService | None = None
 _prod_solution_store: ProdSolutionStore | None = None
 _agent_biz_role_store: AgentBizRoleStore | None = None
+_agent_platform_service: AgentPlatformService | None = None
 _background_sessions: dict[str, asyncio.Task] = {}
 _runtime_env_store: "RuntimeEnvStore | None" = None
 _session_access_host_store: SessionAccessHostStore | None = None
@@ -119,6 +121,7 @@ def init_deps(
     global _api_key_store, _api_key_last_used_buffer, _scheduled_task_store, _scheduler
     global _sandbox_port_pool, _publish_service
     global _agent_biz_role_store
+    global _agent_platform_service
     config = EngineConfig()
     engine = Engine(
         skill_source_paths=skill_config.source_paths,
@@ -142,6 +145,7 @@ def init_deps(
     )
     _prod_solution_store = ProdSolutionStore(workspace / ".sessions.db")
     _agent_biz_role_store = AgentBizRoleStore(workspace / ".sessions.db")
+    _agent_platform_service = AgentPlatformService(workspace / ".sessions.db")
     _api_key_store = ApiKeyStore(workspace / ".sessions.db")
     _api_key_last_used_buffer = LastUsedBuffer()
     _scheduled_task_store = ScheduledTaskStore(workspace / ".sessions.db")
@@ -239,6 +243,16 @@ def get_prod_solution_store() -> ProdSolutionStore:
 def get_agent_biz_role_store() -> AgentBizRoleStore:
     assert _agent_biz_role_store is not None, "AgentBizRoleStore not initialized"
     return _agent_biz_role_store
+
+
+def get_agent_platform_service() -> AgentPlatformService:
+    assert _agent_platform_service is not None, "AgentPlatformService not initialized"
+    return _agent_platform_service
+
+
+def get_multica_service() -> AgentPlatformService:
+    # Backward-compatible alias for existing callers.
+    return get_agent_platform_service()
 
 
 def get_background_sessions() -> dict[str, asyncio.Task]:

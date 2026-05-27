@@ -3,43 +3,16 @@
 from __future__ import annotations
 
 import json
-import shutil
-import subprocess
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from blade_agent.server.auth import AuthenticatedUser
-from blade_agent.server.deps import get_current_auth, get_prod_solution_store
+from blade_agent.server.deps import get_agent_platform_service, get_current_auth, get_prod_solution_store
 from blade_agent.server.prod_solution_store import DagDocument, ProdSolutionStore
 
 router = APIRouter(prefix="/api/prod_solution", tags=["prod-solution"])
-
-
-def _run_multica_json(args: list[str]) -> Any:
-    if shutil.which("multica") is None:
-        raise HTTPException(500, "multica CLI 不可用，请先安装并确保在 PATH 中")
-    proc = subprocess.run(
-        ["multica", *args],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=30,
-    )
-    stdout = (proc.stdout or "").strip()
-    stderr = (proc.stderr or "").strip()
-    if proc.returncode != 0:
-        detail = stderr or stdout or f"multica 命令执行失败 (exit={proc.returncode})"
-        if "workspace_id" in detail or "server_url" in detail:
-            detail = f"{detail}；请先执行 multica setup 或 multica login"
-        raise HTTPException(422, detail)
-    if not stdout:
-        return {}
-    try:
-        return json.loads(stdout)
-    except json.JSONDecodeError as exc:
-        raise HTTPException(502, f"multica 输出不是合法 JSON: {stdout[:400]}") from exc
 
 
 class CreateProdSolutionRequest(BaseModel):
@@ -108,8 +81,8 @@ def create_prod_solution(
 
 
 @router.get("/agents/runtimes")
-def list_multica_runtimes() -> dict[str, Any]:
-    payload = _run_multica_json(["runtime", "list", "--output", "json"])
+def list_agent_runtimes() -> dict[str, Any]:
+    payload = get_agent_platform_service().run_command_json(["runtime", "list", "--output", "json"])
     items = payload if isinstance(payload, list) else payload.get("items", payload)
     if not isinstance(items, list):
         items = []
@@ -117,7 +90,7 @@ def list_multica_runtimes() -> dict[str, Any]:
 
 
 @router.post("/agents")
-def create_multica_agent(body: CreateProdAgentRequest) -> dict[str, Any]:
+def create_agent_instance(body: CreateProdAgentRequest) -> dict[str, Any]:
     args = [
         "agent",
         "create",
@@ -132,16 +105,16 @@ def create_multica_agent(body: CreateProdAgentRequest) -> dict[str, Any]:
     ]
     if body.instructions and body.instructions.strip():
         args.extend(["--instructions", body.instructions.strip()])
-    payload = _run_multica_json(args)
+    payload = get_agent_platform_service().run_command_json(args)
     return payload if isinstance(payload, dict) else {"data": payload}
 
 
 @router.get("/agents")
-def list_multica_agents(include_archived: bool = False) -> dict[str, Any]:
+def list_agent_instances(include_archived: bool = False) -> dict[str, Any]:
     args = ["agent", "list", "--output", "json"]
     if include_archived:
         args.append("--include-archived")
-    payload = _run_multica_json(args)
+    payload = get_agent_platform_service().run_command_json(args)
     items = payload if isinstance(payload, list) else payload.get("items", payload)
     if not isinstance(items, list):
         items = []
@@ -149,8 +122,8 @@ def list_multica_agents(include_archived: bool = False) -> dict[str, Any]:
 
 
 @router.get("/agents/{agent_id}")
-def get_multica_agent(agent_id: str) -> dict[str, Any]:
-    payload = _run_multica_json(["agent", "get", agent_id, "--output", "json"])
+def get_agent_instance(agent_id: str) -> dict[str, Any]:
+    payload = get_agent_platform_service().run_command_json(["agent", "get", agent_id, "--output", "json"])
     return payload if isinstance(payload, dict) else {"data": payload}
 
 

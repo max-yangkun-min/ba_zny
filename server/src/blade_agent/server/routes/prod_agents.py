@@ -16,11 +16,11 @@ from pydantic import BaseModel, Field
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.deps import (
     get_agent_biz_role_store,
+    get_agent_platform_service,
     get_current_auth,
     get_current_user_id,
     get_engine,
 )
-from blade_agent.server.routes.prod_solution import _run_multica_json
 from blade_agent.host.sessions import TemplateId
 from blade_agent.host.skills.registry import canonical_to_disk
 from blade_agent.host.solutions import SolutionNotFound
@@ -178,6 +178,7 @@ def _sync_builtin_prod_agents_for_user(user_id: str) -> int:
             store.create(
                 user_id=user_id,
                 name=f"{solution.name}-{role_name}",
+                icon="briefcase",
                 agent_id=None,
                 solution_id=solution.id,
                 biz_role_id=biz_role_id,
@@ -205,7 +206,7 @@ def list_prod_agents(
     _sync_builtin_prod_agents_for_user(auth.user_id)
     records = get_agent_biz_role_store().list_for_user(auth.user_id)
     payload = [asdict(record) for record in records]
-    return {"items": _align_with_multica_instances(payload)}
+    return {"items": _align_with_agent_instances(payload)}
 
 
 @router.get("/catalog/solutions")
@@ -256,7 +257,7 @@ def _match_provider(runtime: dict[str, Any], provider_key: str) -> bool:
 
 
 def _resolve_runtime_id(provider_key: str) -> str:
-    runtimes = _as_items(_run_multica_json(["runtime", "list", "--output", "json"]))
+    runtimes = _as_items(get_agent_platform_service().run_command_json(["runtime", "list", "--output", "json"]))
     runtime = next((item for item in runtimes if _match_provider(item, provider_key)), None)
     if runtime is None:
         raise HTTPException(404, f"runtime provider not found: {provider_key}")
@@ -287,11 +288,13 @@ def _extract_custom_env(agent: dict[str, Any]) -> dict[str, str]:
     return {}
 
 
-def _align_with_multica_instances(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _align_with_agent_instances(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if not items:
         return items
     try:
-        agents = _as_items(_run_multica_json(["agent", "list", "--output", "json"]))
+        agents = _as_items(
+            get_agent_platform_service().run_command_json(["agent", "list", "--output", "json"])
+        )
     except HTTPException:
         return items
     by_key: dict[tuple[str, str], dict[str, Any]] = {}
@@ -477,7 +480,9 @@ def get_prod_agent(
             raise HTTPException(404, f"prod agent not found: {provider_key}") from exc
         return asdict(record)
 
-    runtimes = _as_items(_run_multica_json(["runtime", "list", "--output", "json"]))
+    runtimes = _as_items(
+        get_agent_platform_service().run_command_json(["runtime", "list", "--output", "json"])
+    )
     runtime = next((item for item in runtimes if _match_provider(item, provider_key)), None)
     if runtime is None:
         raise HTTPException(404, f"runtime provider not found: {provider_key}")
@@ -485,7 +490,9 @@ def get_prod_agent(
     if not runtime_id:
         raise HTTPException(404, f"runtime id not found for provider: {provider_key}")
 
-    agents = _as_items(_run_multica_json(["agent", "list", "--include-archived", "--output", "json"]))
+    agents = _as_items(
+        get_agent_platform_service().run_command_json(["agent", "list", "--include-archived", "--output", "json"])
+    )
     matched_agents = [
         item for item in agents
         if str(item.get("runtime_id") or item.get("runtimeId") or "").strip() == runtime_id
@@ -566,7 +573,7 @@ def create_prod_agent(
             "--output",
             "json",
         ]
-        payload = _run_multica_json(args)
+        payload = get_agent_platform_service().run_command_json(args)
         if isinstance(payload, dict):
             instantiated_agent_id = str(payload.get("id") or "").strip() or None
     except HTTPException as exc:
@@ -621,7 +628,7 @@ def instantiate_prod_agent(
             "--output",
             "json",
         ]
-        payload = _run_multica_json(args)
+        payload = get_agent_platform_service().run_command_json(args)
         if isinstance(payload, dict):
             instantiated_agent_id = str(payload.get("id") or "").strip() or None
     except HTTPException as exc:
@@ -701,7 +708,9 @@ def delete_prod_agent(
     archive_error: str | None = None
     if record.instantiated_agent_id:
         try:
-            _run_multica_json(["agent", "archive", record.instantiated_agent_id, "--output", "json"])
+            get_agent_platform_service().run_command_json(
+                ["agent", "archive", record.instantiated_agent_id, "--output", "json"]
+            )
         except HTTPException as exc:
             archive_error = str(exc.detail)
 
