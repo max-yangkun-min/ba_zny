@@ -31,6 +31,12 @@ export interface CollabEditorProps {
   headerStatus?: ReactNode
   /** 预览模式下解析 Markdown 资源地址（如图片） */
   resolvePreviewAssetUrl?: (assetUrl: string, filePath: string) => string
+  /** 预览模式下渲染代码类文件；未提供时使用纯文本预览 */
+  renderCodePreview?: (input: {
+    content: string
+    filePath: string
+    placeholder: string
+  }) => ReactNode
 }
 
 export interface EditorToolbarProps {

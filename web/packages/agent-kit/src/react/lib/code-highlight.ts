@@ -50,6 +50,29 @@ const LANGUAGE_ALIASES: Record<string, SupportedCodeLanguage> = {
   zsh: "bash",
 }
 
+const FILE_EXTENSION_ALIASES: Record<string, SupportedCodeLanguage> = {
+  ".bash": "bash",
+  ".css": "css",
+  ".go": "go",
+  ".htm": "html",
+  ".html": "html",
+  ".js": "javascript",
+  ".json": "json",
+  ".jsonc": "json",
+  ".jsx": "jsx",
+  ".md": "markdown",
+  ".mdx": "markdown",
+  ".py": "python",
+  ".rs": "rust",
+  ".scss": "css",
+  ".sh": "bash",
+  ".ts": "typescript",
+  ".tsx": "tsx",
+  ".yaml": "yaml",
+  ".yml": "yaml",
+  ".zsh": "bash",
+}
+
 type CodeHighlighter = {
   codeToHtml: (
     code: string,
@@ -70,6 +93,15 @@ export function normalizeCodeLanguage(language?: string | null): SupportedCodeLa
   if (!language) return null
 
   return LANGUAGE_ALIASES[language.trim().toLowerCase()] ?? null
+}
+
+export function getCodeLanguageFromFilename(filePath?: string | null): SupportedCodeLanguage | null {
+  if (!filePath) return null
+
+  const dotIndex = filePath.lastIndexOf(".")
+  if (dotIndex < 0) return null
+
+  return FILE_EXTENSION_ALIASES[filePath.slice(dotIndex).toLowerCase()] ?? null
 }
 
 export function useHighlightedCodeHtml(code: string, language?: string | null) {

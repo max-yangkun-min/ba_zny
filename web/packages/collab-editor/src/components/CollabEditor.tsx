@@ -71,6 +71,7 @@ interface PreviewPaneProps {
   filePath: string
   placeholder: string
   resolvePreviewAssetUrl?: (assetUrl: string, filePath: string) => string
+  renderCodePreview?: CollabEditorProps["renderCodePreview"]
 }
 
 function PreviewPane({
@@ -79,6 +80,7 @@ function PreviewPane({
   filePath,
   placeholder,
   resolvePreviewAssetUrl,
+  renderCodePreview,
 }: PreviewPaneProps) {
   const hasContent = content.length > 0
   const { frontmatter, body } = useMemo(() => splitFrontmatter(content), [content])
@@ -105,9 +107,11 @@ function PreviewPane({
             ) : null}
           </>
         ) : (
-          <pre className={`${VIEWER_CONTENT_CLASS_NAME} whitespace-pre-wrap break-words font-mono text-[13px] leading-6`}>
-            {content}
-          </pre>
+          renderCodePreview?.({ content, filePath, placeholder }) ?? (
+            <pre className={`${VIEWER_CONTENT_CLASS_NAME} whitespace-pre-wrap break-words font-mono text-[13px] leading-6`}>
+              {content}
+            </pre>
+          )
         )
       ) : (
         <div className="flex min-h-full items-start p-4 text-sm text-[hsl(var(--muted-foreground))]">
@@ -279,6 +283,7 @@ export function CollabEditor({
   headerActions,
   headerStatus,
   resolvePreviewAssetUrl,
+  renderCodePreview,
 }: CollabEditorProps) {
   const markdownFile = useMemo(() => isMarkdownFile(filePath), [filePath])
   const contentSize = useMemo(() => getContentSize(content), [content])
@@ -362,6 +367,7 @@ export function CollabEditor({
           filePath={filePath}
           placeholder={placeholder}
           resolvePreviewAssetUrl={resolvePreviewAssetUrl}
+          renderCodePreview={renderCodePreview}
         />
       ) : effectiveMode === "source" ? (
         <SourceEditorPane

@@ -1,26 +1,8 @@
-import { useHighlightedCodeHtml } from "../../../lib/code-highlight"
+import {
+  getCodeLanguageFromFilename,
+  useHighlightedCodeHtml,
+} from "../../../lib/code-highlight"
 import { cn } from "../../../lib/utils"
-
-const EXT_TO_LANG: Record<string, string> = {
-  ".bash": "bash",
-  ".css": "css",
-  ".go": "go",
-  ".htm": "html",
-  ".html": "html",
-  ".js": "javascript",
-  ".json": "json",
-  ".jsx": "jsx",
-  ".md": "markdown",
-  ".py": "python",
-  ".rs": "rust",
-  ".scss": "css",
-  ".sh": "bash",
-  ".ts": "typescript",
-  ".tsx": "tsx",
-  ".yaml": "yaml",
-  ".yml": "yaml",
-  ".zsh": "bash",
-}
 
 /**
  * 从工具结果中提取纯文本。如果 result 是多模态 list 则提取 text parts；
@@ -106,10 +88,7 @@ export function getFileName(filePath?: string | null): string {
 }
 
 export function getCodeLanguage(filePath?: string | null): string | null {
-  if (!filePath) return null
-  const dotIndex = filePath.lastIndexOf(".")
-  if (dotIndex < 0) return null
-  return EXT_TO_LANG[filePath.slice(dotIndex).toLowerCase()] ?? null
+  return getCodeLanguageFromFilename(filePath)
 }
 
 export function formatBytes(size?: number | null): string | null {

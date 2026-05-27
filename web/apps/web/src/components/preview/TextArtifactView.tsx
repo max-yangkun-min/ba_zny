@@ -1,9 +1,11 @@
 import { CollabEditor, SelectionQuoteButton, type QuotePayload } from "@agent/collab-editor"
 import {
   apiFetch,
+  getCodeLanguageFromFilename,
   getAuthedUrl,
   type PreviewTarget,
   useSessionStore,
+  useHighlightedCodeHtml,
   useUiBridgeStore,
   useUiStore,
 } from "@blade-hq/agent-kit/react"
@@ -106,6 +108,47 @@ function resolveMarkdownAssetUrl(rawSrc: string, filePath: string, sessionId: st
 
 function getFileName(target: PreviewTarget, filePath: string) {
   return target.title?.trim() || filePath.split("/").pop() || filePath
+}
+
+function CodeArtifactPreview({
+  content,
+  filePath,
+  placeholder,
+}: {
+  content: string
+  filePath: string
+  placeholder: string
+}) {
+  const language = getCodeLanguageFromFilename(filePath)
+  const { highlightedHtml } = useHighlightedCodeHtml(content, language)
+
+  if (!content.trim()) {
+    return (
+      <div className="flex min-h-full items-start p-4 text-sm text-[hsl(var(--muted-foreground))]">
+        {placeholder}
+      </div>
+    )
+  }
+
+  return (
+    <pre
+      className={[
+        "min-h-full overflow-auto bg-[hsl(var(--background))] p-4 font-mono text-[13px]",
+        "leading-6 text-[hsl(var(--foreground))]",
+        language ? "whitespace-pre" : "whitespace-pre-wrap break-words",
+      ].join(" ")}
+    >
+      {highlightedHtml ? (
+        <code
+          className="shiki block font-mono"
+          // biome-ignore lint/security/noDangerouslySetInnerHtml: syntax highlighting output is generated locally
+          dangerouslySetInnerHTML={{ __html: highlightedHtml }}
+        />
+      ) : (
+        <code className="font-mono">{content}</code>
+      )}
+    </pre>
+  )
 }
 
 export function TextArtifactView({ target, state, onStateChange }: TextArtifactViewProps) {
@@ -356,6 +399,7 @@ export function TextArtifactView({ target, state, onStateChange }: TextArtifactV
         resolvePreviewAssetUrl={(assetUrl, previewFilePath) =>
           resolveMarkdownAssetUrl(assetUrl, previewFilePath, activeSessionId)
         }
+        renderCodePreview={(input) => <CodeArtifactPreview {...input} />}
         onQuote={handleQuoteSelection}
         onBaselineNormalized={handleBaselineNormalized}
         headerStatus={headerStatus}

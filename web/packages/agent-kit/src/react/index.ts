@@ -97,7 +97,11 @@ export {
   splitFilesBySize,
 } from "./lib/attachment-upload"
 export type { OversizedFileInfo } from "./lib/attachment-upload"
-export { normalizeCodeLanguage, useHighlightedCodeHtml } from "./lib/code-highlight"
+export {
+  getCodeLanguageFromFilename,
+  normalizeCodeLanguage,
+  useHighlightedCodeHtml,
+} from "./lib/code-highlight"
 export {
   attachHostBridgeListener,
   isInsideIframe,
