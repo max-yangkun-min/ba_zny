@@ -123,9 +123,59 @@ export interface ProdSolutionAgentBinding {
   updated_at: string
 }
 
+export interface ProdUser {
+  sub: string
+  email?: string
+  name?: string
+  preferred_username?: string
+  picture?: string | null
+}
+
+export interface ProdUserTokenStatus {
+  sub: string
+  email: string
+  ok: boolean
+  changed: boolean
+  message: string
+}
+
+export interface UserWorkspace {
+  id: string
+  name?: string
+  slug?: string
+  role?: string
+  [key: string]: unknown
+}
+
 export async function listProdSolutions(): Promise<ProdSolution[]> {
   const payload = await apiFetch<{ items?: ProdSolution[] }>("/api/prod_solution")
   return Array.isArray(payload.items) ? payload.items : []
+}
+
+export async function listProdUsers(): Promise<ProdUser[]> {
+  const payload = await apiFetch<{ items?: ProdUser[] }>("/api/prod_users")
+  return Array.isArray(payload.items) ? payload.items : []
+}
+
+export async function checkProdUserTokenStatus(users: ProdUser[]): Promise<ProdUserTokenStatus[]> {
+  const payload = await apiFetch<{ items?: ProdUserTokenStatus[] }>("/api/prod_users/token-status", {
+    method: "POST",
+    body: JSON.stringify({ users }),
+  })
+  return Array.isArray(payload.items) ? payload.items : []
+}
+
+export async function listUserWorkspaces(email: string): Promise<UserWorkspace[]> {
+  const payload = await apiFetch<{ items?: UserWorkspace[] }>(
+    `/api/prod_users/workspaces?email=${encodeURIComponent(email)}`,
+  )
+  return Array.isArray(payload.items) ? payload.items : []
+}
+
+export async function getUserWorkspace(email: string, workspaceId: string): Promise<Record<string, unknown>> {
+  return apiFetch<Record<string, unknown>>(
+    `/api/prod_users/workspaces/${encodeURIComponent(workspaceId)}?email=${encodeURIComponent(email)}`,
+  )
 }
 
 export async function createProdSolution(request: {

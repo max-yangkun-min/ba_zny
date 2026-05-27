@@ -47,6 +47,9 @@ export type {
   ProdAgentCatalogSolution,
   ProdAgentRecord,
   ProdAgentPreviewUrl,
+  ProdUser,
+  ProdUserTokenStatus,
+  UserWorkspace,
   ProdSolutionAgentBinding,
   ProdSolution,
 } from "./api/prod-solution"
