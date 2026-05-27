@@ -20,6 +20,7 @@ import {
   useInputHistory,
   useModelConfig,
   usePreferredModel,
+  useResolvedModel,
   type QuickScenario,
 } from "@blade-hq/agent-kit/react"
 import Placeholder from "@tiptap/extension-placeholder"
@@ -43,7 +44,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react"
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react"
+import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { toast } from "sonner"
 
@@ -207,8 +208,9 @@ export function HomeInput({
   const [oversizedFiles, setOversizedFiles] = useState<OversizedFileInfo[]>([])
   const [isPlanningMode, setIsPlanningMode] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
-  const { models: availableModels, defaultModel, isLoading: isModelLoading } = useModelConfig()
-  const { preferredModel, setPreferredModel } = usePreferredModel()
+  const { isLoading: isModelLoading } = useModelConfig()
+  const { setPreferredModel } = usePreferredModel()
+  const { resolvedModel: selectedModel } = useResolvedModel()
   const fileInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
   const actionMenuRef = useRef<HTMLDetailsElement>(null)
@@ -217,13 +219,6 @@ export function HomeInput({
   const draft = value ?? uncontrolledValue
   const [editorText, setEditorText] = useState(draft)
   const inputHistory = useInputHistory("home")
-  const selectedModel = useMemo(() => {
-    if (preferredModel && availableModels.some((model) => model.id === preferredModel)) {
-      return preferredModel
-    }
-    return defaultModel
-  }, [availableModels, defaultModel, preferredModel])
-
   const syncValue = (nextValue: string) => {
     setEditorText(nextValue)
     if (!isControlled) {

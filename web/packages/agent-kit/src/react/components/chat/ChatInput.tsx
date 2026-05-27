@@ -53,7 +53,8 @@ import { getAuthedUrl } from "../../api/client"
 import { getSessionTurns, listSessions, uploadFiles, writeFile } from "../../api/sessions"
 import { listSessionSkills, searchSkills } from "../../api/skills"
 import { useInputHistory } from "../../hooks/use-input-history"
-import { useModelConfig, usePreferredModel } from "../../hooks/use-model-preferences"
+import { usePreferredModel } from "../../hooks/use-model-preferences"
+import { useResolvedModel } from "../../hooks/use-resolved-model"
 import {
   ATTACHMENT_SIZE_LIMIT_BYTES,
   splitFilesBySize,
@@ -958,7 +959,6 @@ export function ChatInput({
   const [isEditorFocused, setIsEditorFocused] = useState(false)
   const [oversizedFiles, setOversizedFiles] = useState<OversizedFileInfo[]>([])
   const [selectedModel, setSelectedModel] = useState("")
-  const { defaultModel } = useModelConfig()
   const { setPreferredModel } = usePreferredModel()
   const queryClient = useQueryClient()
   const actionMenuRef = useRef<HTMLDetailsElement>(null)
@@ -983,9 +983,10 @@ export function ChatInput({
   const draftAppends = useUiBridgeStore((state) =>
     activeSessionId ? state.draftAppends[activeSessionId] : undefined,
   )
+  const { resolvedModel } = useResolvedModel(activeSessionModel)
   useEffect(() => {
-    setSelectedModel(activeSessionModel || defaultModel)
-  }, [activeSessionModel, defaultModel])
+    setSelectedModel(resolvedModel)
+  }, [resolvedModel])
   const sendRequests = useUiBridgeStore((state) =>
     activeSessionId ? state.sendRequests[activeSessionId] : undefined,
   )

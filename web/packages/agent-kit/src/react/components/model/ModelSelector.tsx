@@ -48,7 +48,9 @@ export function ModelSelector({
   const defaultLabel = models.find((model) => model.id === defaultModel)?.label
   const label = isLoading
     ? "正在加载模型..."
-    : selectedLabel || defaultLabel || value.trim() || defaultModel || "未连接到模型"
+    : models.length === 0
+      ? "无可用模型"
+      : selectedLabel || defaultLabel || value.trim() || "未连接到模型"
   const dropdownPosition =
     placement === "top" ? "bottom-[calc(100%+8px)]" : "top-[calc(100%+8px)]"
 
