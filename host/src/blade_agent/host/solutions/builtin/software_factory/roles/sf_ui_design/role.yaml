@@ -5,5 +5,5 @@ description: 根据需求和参考资料产出 UI 设计方案
 layout_type: default
 initial_mode: executing
 local_skills:
-  - builtin/sf_ui_design_guide
+  - sf_ui_design_guide
 imported_skills: []

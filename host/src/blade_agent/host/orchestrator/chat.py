@@ -53,7 +53,7 @@ from ..sessions import (
     TEMPLATES,
     TemplateId,
 )
-from ..sessions.templates import DEFAULT_TEMPLATE, SKILL_EDITOR_TEMPLATE
+from ..sessions.templates import DEFAULT_TEMPLATE
 from ..sessions.modes import ToolFilter
 from ..skills import SkillRegistry
 
@@ -112,15 +112,10 @@ class ChatResult:
 def _build_mode_tool_registry(
     registry: ToolRegistry,
     tool_filter: ToolFilter,
-    extra_tools: frozenset[str],
     *,
     skill_tools_enabled: bool = True,
     expose_skill_search: bool | None = None,
 ) -> MutableLoopToolRegistry:
-    template_scoped_tools = frozenset().union(
-        *(template.extra_tools for template in TEMPLATES.values()),
-        SKILL_EDITOR_TEMPLATE.extra_tools,
-    )
     include_names = tool_filter.include_names
     exclude_names = set(tool_filter.exclude_names)
     if not skill_tools_enabled:
@@ -132,13 +127,11 @@ def _build_mode_tool_registry(
     elif expose_skill_search is False:
         exclude_names.add("skill:SearchSkills")
     if include_names is None:
-        exclude_names.update(template_scoped_tools - set(extra_tools))
         if not exclude_names:
             return MutableLoopToolRegistry(registry)
         return MutableLoopToolRegistry(registry.subset(exclude_tools=exclude_names))
 
     allowed = set(include_names)
-    allowed.update(extra_tools)
     exclude = set(registry.list_runtime_names()) - allowed
     exclude.update(exclude_names)
     return MutableLoopToolRegistry(registry.subset(exclude_tools=exclude or None))
@@ -552,28 +545,21 @@ class ChatOrchestrator:
         resolved_id = resolved.id
         template: SessionTemplate | None = None
         solution: Solution | None = None
-        extra_tools: frozenset[str] = frozenset()
         if resolved_kind == "solution":
             if self._solution_registry is None:
                 if resolved_id == TemplateId.DEFAULT.value:
                     template = DEFAULT_TEMPLATE
-                elif resolved_id == TemplateId.SKILL_EDITOR.value:
-                    template = SKILL_EDITOR_TEMPLATE
-                    extra_tools = template.extra_tools
                 else:
                     raise ValueError("solution registry is not configured")
             else:
                 solution = self._solution_registry.get(resolved_id)
                 solution = self._apply_session_setup_snapshot(request.session_id, solution)
-                if solution.id == TemplateId.SKILL_EDITOR.value:
-                    extra_tools = SKILL_EDITOR_TEMPLATE.extra_tools
         else:
             template = (
                 DEFAULT_TEMPLATE
                 if resolved_id == TemplateId.DEFAULT.value
                 else TEMPLATES[TemplateId(resolved_id)]
             )
-            extra_tools = template.extra_tools
         mode_manager: ModeManager = self._session_manager.mode_manager
         mode_id = mode_manager.get_mode(
             history_store,
@@ -612,7 +598,6 @@ class ChatOrchestrator:
         mode_registry = _build_mode_tool_registry(
             self._tool_registry,
             mode.tool_filter,
-            extra_tools,
             skill_tools_enabled=solution.skill_tools_enabled if solution is not None else True,
         )
         mode_registry = narrow_mode_registry_to_session_mcp(

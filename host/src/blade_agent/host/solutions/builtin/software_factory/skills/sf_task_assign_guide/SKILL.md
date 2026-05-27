@@ -1,5 +1,5 @@
 ---
-name: builtin/sf_task_assign_guide
+name: sf_task_assign_guide
 description: "将需求拆分为1-3个可执行任务包的标准流程"
 summary: "任务包拆分与落盘"
 ---

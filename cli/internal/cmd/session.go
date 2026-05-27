@@ -80,10 +80,122 @@ func newSessionCmd() *cobra.Command {
 	}
 	c.AddCommand(newSessionListCmd())
 	c.AddCommand(newSessionSearchCmd())
+	c.AddCommand(newSessionHistoryCmd())
 	c.AddCommand(newSessionFilesCmd())
 	c.AddCommand(newSessionFindFileCmd())
 	c.AddCommand(newSessionCopyFileCmd())
 	return c
+}
+
+type historyToolCall struct {
+	ID       string `json:"id"`
+	Function struct {
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	} `json:"function"`
+}
+
+type historyNode struct {
+	ID         string            `json:"id"`
+	Kind       string            `json:"kind"`
+	Role       string            `json:"role"`
+	Timestamp  string            `json:"timestamp"`
+	Preview    string            `json:"preview"`
+	Content    any               `json:"content"`
+	ToolCalls  []historyToolCall `json:"tool_calls"`
+	ToolCallID string            `json:"tool_call_id,omitempty"`
+}
+
+type sessionHistoryResp struct {
+	SessionID string        `json:"session_id"`
+	Intent    string        `json:"intent,omitempty"`
+	Nodes     []historyNode `json:"nodes"`
+}
+
+func newSessionHistoryCmd() *cobra.Command {
+	var maxMessages int
+	c := &cobra.Command{
+		Use:   "history <session-id>",
+		Short: "读取指定会话的对话历史",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if maxMessages < 0 {
+				return fmt.Errorf("--max 不能为负数")
+			}
+			cli, err := newClient()
+			if err != nil {
+				return err
+			}
+			var resp sessionHistoryResp
+			if err := cli.Get("/api/sessions/"+pathEscape(args[0])+"/history", nil, &resp); err != nil {
+				return err
+			}
+			resp.SessionID = args[0]
+			if maxMessages > 0 && len(resp.Nodes) > maxMessages {
+				resp.Nodes = resp.Nodes[len(resp.Nodes)-maxMessages:]
+			}
+			return format.Render(os.Stdout, currentFormatOptions(), resp, renderSessionHistory)
+		},
+	}
+	c.Flags().IntVar(&maxMessages, "max", 50, "返回最近 N 条消息，0 表示不限制")
+	return c
+}
+
+func renderSessionHistory(data any) string {
+	resp, ok := data.(sessionHistoryResp)
+	if !ok {
+		return fmt.Sprintf("%v\n", data)
+	}
+	if len(resp.Nodes) == 0 {
+		return "no history found\n"
+	}
+	var b strings.Builder
+	for _, node := range resp.Nodes {
+		ts := node.Timestamp
+		if t, err := time.Parse(time.RFC3339, ts); err == nil {
+			ts = t.Format("2006-01-02 15:04:05")
+		}
+		header := node.Role
+		if header == "" {
+			header = node.Kind
+		}
+		fmt.Fprintf(&b, "[%s @ %s]\n", header, ts)
+		content := stringifyContent(node.Content)
+		if strings.TrimSpace(content) != "" {
+			b.WriteString(content)
+			if !strings.HasSuffix(content, "\n") {
+				b.WriteString("\n")
+			}
+		}
+		for _, tc := range node.ToolCalls {
+			fmt.Fprintf(&b, "  -> %s(%s)\n", tc.Function.Name, oneLine(tc.Function.Arguments, 200))
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+func stringifyContent(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return x
+	case []any:
+		var parts []string
+		for _, item := range x {
+			if m, ok := item.(map[string]any); ok {
+				if text, ok := m["text"].(string); ok {
+					parts = append(parts, text)
+					continue
+				}
+			}
+			parts = append(parts, fmt.Sprintf("%v", item))
+		}
+		return strings.Join(parts, "\n")
+	default:
+		return fmt.Sprintf("%v", v)
+	}
 }
 
 func newSessionListCmd() *cobra.Command {

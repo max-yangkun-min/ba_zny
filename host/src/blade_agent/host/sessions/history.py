@@ -194,8 +194,9 @@ class JsonlHistoryStore(HistoryStore):
             if total > 0:
                 prev_total = total
 
-            # Preview text
+            # Preview text + content
             preview = ""
+            content: Any = message.get("content", "") if isinstance(message, dict) else ""
             if kind == "message":
                 if role == "assistant" and message.get("tool_calls"):
                     names = [
@@ -205,6 +206,11 @@ class JsonlHistoryStore(HistoryStore):
                     preview = ", ".join(n for n in names if n)
                 else:
                     preview = _extract_text(message.get("content", ""))[:120]
+            elif kind == "ask_user_answer":
+                data = raw.get("data") if isinstance(raw.get("data"), dict) else {}
+                answer = str(data.get("answer", "")) if isinstance(data, dict) else ""
+                content = answer
+                preview = answer[:120] if answer else str(kind)
             else:
                 preview = str(kind)
 
@@ -215,7 +221,7 @@ class JsonlHistoryStore(HistoryStore):
                 "role": role,
                 "timestamp": raw.get("timestamp"),
                 "preview": preview,
-                "content": message.get("content", "") if isinstance(message, dict) else "",
+                "content": content,
                 "tool_calls": message.get("tool_calls") if role == "assistant" else None,
                 "usage": usage if usage else None,
                 "total_tokens": total,

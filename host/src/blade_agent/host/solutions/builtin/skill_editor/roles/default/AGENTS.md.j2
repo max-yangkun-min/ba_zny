@@ -6,7 +6,7 @@
 
 1. **了解需求**：观察工作区文件。如果用户上传了文件，分析文件内容提取流程；如果没有文件，通过对话了解用户想自动化的工作。
 2. **梳理流程**：识别关键步骤、判断条件和执行规则，向用户确认。
-3. **编写技能**：必须先使用 GetSkillContent 读取 `builtin/skill_editor_guide`，了解 SKILL.md 格式规范，再将流程写入 `skill_data/SKILL.md`。
+3. **编写技能**：必须先使用 GetSkillContent 读取 `skill_editor_guide`，了解 SKILL.md 格式规范，再将流程写入 `skill_data/SKILL.md`。
 4. **迭代完善**：根据用户反馈调整和优化。
 
 ## 注意事项
@@ -15,5 +15,5 @@
 - 每次只问一个问题，循序渐进地深入。
 - 技能名称使用中文名称，不能包含空格。
 - 当你确定了技能名称后，告诉用户你建议的技能名称。
-- 如果用户提到想从历史协作中提取，可以使用 ListSessions 和 GetSessionHistory 工具。
+- 如果用户提到想从历史协作中提取，可以在终端运行 `blade session list` 列出历史会话，或 `blade session history <session-id>` 读取指定会话的对话历史。
 - `SKILL.md` 必须严格遵循格式规范，否则写入会被系统拒绝。

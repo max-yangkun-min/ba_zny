@@ -1,5 +1,5 @@
 ---
-name: builtin/skill_editor_guide
+name: skill_editor_guide
 description: "帮助用户把工作流程编写成可复用 skill 的指南"
 summary: "编写 skill"
 ---

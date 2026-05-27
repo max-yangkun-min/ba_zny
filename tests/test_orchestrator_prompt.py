@@ -6,7 +6,8 @@ from types import SimpleNamespace
 
 from blade_agent.core.runtime.types import ToolSpec
 from blade_agent.host.orchestrator import PromptBuilder
-from blade_agent.host.sessions import MODES, TEMPLATES, ModeId, TemplateId
+from blade_agent.host.sessions import MODES, ModeId
+from blade_agent.host.sessions.templates import SessionTemplate, TemplateId
 
 
 def test_prompt_builder_builds_prompt_in_fixed_order() -> None:
@@ -22,8 +23,13 @@ def test_prompt_builder_builds_prompt_in_fixed_order() -> None:
         description="远程技能",
         md_path=Path("/tmp/remote-skill/SKILL.md"),
     )
+    template = SessionTemplate(
+        id=TemplateId.DEFAULT,
+        title="测试模板",
+        prompt="测试模板提示词",
+    )
     result = builder.build_prompt(
-        template=TEMPLATES[TemplateId.SKILL_EDITOR],
+        template=template,
         mode=MODES[ModeId.PLANNING],
         base_prompt="base",
         tools=[
@@ -42,7 +48,7 @@ def test_prompt_builder_builds_prompt_in_fixed_order() -> None:
 
     expected_system_parts = [
         "base",
-        TEMPLATES[TemplateId.SKILL_EDITOR].prompt.strip(),
+        template.prompt.strip(),
         MODES[ModeId.PLANNING].prompt.strip(),
         PromptBuilder.build_tool_guidance([
             ToolSpec(
@@ -129,13 +135,6 @@ def test_planning_mode_constraint_references_read_file() -> None:
     assert "GetSkillContent" in constraint
     assert "AskUserQuestion" in constraint
     assert "ExitPlanMode" in constraint
-
-
-def test_skill_editor_guidance_mentions_session_tools() -> None:
-    guidance = TEMPLATES[TemplateId.SKILL_EDITOR].prompt
-
-    assert "ListSessions" in guidance
-    assert "GetSessionHistory" in guidance
 
 
 def test_build_cwd_info_without_sandbox_uses_host_path() -> None:

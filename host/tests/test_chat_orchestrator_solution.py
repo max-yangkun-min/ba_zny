@@ -20,17 +20,15 @@ class FakeRegistry:
         return self
 
 
-def test_solution_path_hides_search_skills_and_extra_tools_are_empty() -> None:
+def test_solution_path_hides_search_skills() -> None:
     registry = FakeRegistry()
 
     result = _build_mode_tool_registry(
         registry,  # type: ignore[arg-type]
         ToolFilter(),
-        frozenset(),
         expose_skill_search=False,
     )
 
     assert result is not None
     assert registry.exclude_tools is not None
     assert "skill:SearchSkills" in registry.exclude_tools
-    assert "template:ExtraTool" not in registry.exclude_tools

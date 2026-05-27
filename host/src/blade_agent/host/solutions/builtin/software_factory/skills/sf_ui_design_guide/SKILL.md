@@ -1,5 +1,5 @@
 ---
-name: builtin/sf_ui_design_guide
+name: sf_ui_design_guide
 description: "根据需求与UI参考，针对指定模块产出独立HTML页面形式的界面设计方案"
 summary: "UI 设计方案输出"
 ---

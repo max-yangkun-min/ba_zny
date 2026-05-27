@@ -1,5 +1,5 @@
 ---
-name: builtin/sf_tech_design_guide
+name: sf_tech_design_guide
 description: "仅根据需求输出功能实现与数据结构设计"
 summary: "技术设计方案输出"
 ---

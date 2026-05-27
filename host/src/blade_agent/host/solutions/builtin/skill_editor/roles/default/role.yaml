@@ -6,5 +6,5 @@ layout_type: skill-editor
 initial_mode: executing
 initial_message: 请开始引导我创建一个 skill。
 local_skills:
-  - builtin/skill_editor_guide
+  - skill_editor_guide
 imported_skills: []

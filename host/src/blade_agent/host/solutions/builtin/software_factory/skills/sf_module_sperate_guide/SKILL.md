@@ -1,5 +1,5 @@
 ---
-name: builtin/sf_module_sperate_guide
+name: sf_module_sperate_guide
 description: "理解软件需求并从功能模块角度拆分为1-12个业务模块"
 summary: "软件功能模块拆分"
 ---

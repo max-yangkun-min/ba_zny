@@ -29,6 +29,5 @@ class SessionTemplate:
     title: str
     default_mode: ModeId = ModeId.EXECUTING
     skill_ids: tuple[str, ...] = ()
-    extra_tools: frozenset[str] = frozenset()
     prompt: str = ""
     init_session: Callable[[Path], None] | None = None

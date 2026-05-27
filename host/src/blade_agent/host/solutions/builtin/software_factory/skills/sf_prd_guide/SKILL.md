@@ -1,5 +1,5 @@
 ---
-name: builtin/sf_prd_guide
+name: sf_prd_guide
 description: "以产品经理视角进行系统需求分析、模块拆分与PRD文档输出"
 summary: "PRD 需求设计"
 ---

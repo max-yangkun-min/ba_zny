@@ -240,6 +240,12 @@ class _RecordingToolRegistry:
     def resolve_from_llm(self, name: str) -> str | None:
         return self.scoped.resolve_from_llm(name)
 
+    def get_tool_spec(self, runtime_name: str) -> ToolSpec | None:
+        for tool in self.list_tools():
+            if tool.name == runtime_name:
+                return tool
+        return None
+
     def subset(
         self,
         *,
@@ -268,19 +274,11 @@ def test_build_mode_tool_registry_accepts_legacy_expose_skill_search_kwarg() -> 
     _build_mode_tool_registry(
         registry,
         ToolFilter(),
-        frozenset(),
         expose_skill_search=False,
     )
 
     assert registry.subset_calls == [
-        (
-            None,
-            {
-                "builtin:GetSessionHistory",
-                "builtin:ListSessions",
-                "skill:SearchSkills",
-            },
-        )
+        (None, {"skill:SearchSkills"}),
     ]
 
 
@@ -443,12 +441,7 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
     assert result.output == "final-output"
     assert result.status == "completed"
     assert result.model == "override-model"
-    assert tool_registry.subset_calls == [
-        (
-            None,
-            {"builtin:ListSessions", "builtin:GetSessionHistory"},
-        )
-    ]
+    assert tool_registry.subset_calls == []
     assert session_manager.index.status_updates == [
         ("session-1", SessionStatus.RUNNING),
         ("session-1", SessionStatus.COMPLETED),
@@ -577,39 +570,6 @@ async def test_chat_orchestrator_injects_tracing_headers_and_callbacks(
 
 
 @pytest.mark.asyncio
-async def test_chat_orchestrator_preserves_template_extra_tools(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
-        return AgentLoopResult(output="ok", turns_used=1)
-
-    monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
-
-    session_manager = _RecordingSessionManager(tmp_path)
-    session_manager.index._session_info.template_id = (
-        TemplateId.SKILL_EDITOR.value
-    )
-    prompt_builder = _RecordingPromptBuilder()
-    orchestrator = ChatOrchestrator(
-        llm=_StubLLM(),
-        session_manager=session_manager,
-        tool_registry=_RecordingToolRegistry(),
-        prompt_builder=prompt_builder,
-        skill_registry=_RecordingSkillRegistry(),
-        memory_store=_RecordingMemoryStore(),
-    )
-
-    await orchestrator.chat(ChatRequest(session_id="session-1", message="hello"))
-
-    assert orchestrator._tool_registry.subset_calls == []
-    assert (
-        prompt_builder.build_calls[0]["template"].id
-        == TemplateId.SKILL_EDITOR
-    )
-
-
-@pytest.mark.asyncio
 async def test_chat_orchestrator_can_disable_solution_skill_tools(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -651,8 +611,6 @@ async def test_chat_orchestrator_can_disable_solution_skill_tools(
         (
             None,
             {
-                "builtin:GetSessionHistory",
-                "builtin:ListSessions",
                 "skill:GetSkillContent",
                 "skill:LoadSkillTools",
                 "skill:RunSkillTool",

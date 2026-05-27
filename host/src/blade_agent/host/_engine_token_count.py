@@ -9,7 +9,7 @@ from .orchestrator.chat import _build_mode_tool_registry
 from .orchestrator.prompt import DEFAULT_BASE_PROMPT
 from .paths import to_display_cwd
 from .sessions import TEMPLATES, TemplateId
-from .sessions.templates import DEFAULT_TEMPLATE, SKILL_EDITOR_TEMPLATE
+from .sessions.templates import DEFAULT_TEMPLATE
 from .solutions import resolve_for_db
 from .tokenize.client import TokenizerClient, TokenizerClientConfig
 
@@ -133,8 +133,6 @@ class EngineTokenCountMixin:
         else:
             if resolved.id == TemplateId.DEFAULT.value:
                 template = DEFAULT_TEMPLATE
-            elif resolved.id == TemplateId.SKILL_EDITOR.value:
-                template = SKILL_EDITOR_TEMPLATE
             else:
                 template = TEMPLATES[TemplateId(resolved.id)]
 
@@ -204,32 +202,16 @@ class EngineTokenCountMixin:
         resolved_kind = resolved.kind
         resolved_id = resolved.id
 
-        extra_tools: frozenset[str] = frozenset()
         skill_tools_enabled = True
-        if resolved_kind == "solution":
-            if self._solution_registry is None:
-                if resolved_id == TemplateId.SKILL_EDITOR.value:
-                    extra_tools = SKILL_EDITOR_TEMPLATE.extra_tools
-            else:
-                solution = self._solution_registry.get(resolved_id)
-                skill_tools_enabled = solution.skill_tools_enabled
-                if solution.id == TemplateId.SKILL_EDITOR.value:
-                    extra_tools = SKILL_EDITOR_TEMPLATE.extra_tools
-        else:
-            if resolved_id == TemplateId.DEFAULT.value:
-                template = DEFAULT_TEMPLATE
-            elif resolved_id == TemplateId.SKILL_EDITOR.value:
-                template = SKILL_EDITOR_TEMPLATE
-            else:
-                template = TEMPLATES[TemplateId(resolved_id)]
-            extra_tools = template.extra_tools
+        if resolved_kind == "solution" and self._solution_registry is not None:
+            solution = self._solution_registry.get(resolved_id)
+            skill_tools_enabled = solution.skill_tools_enabled
 
         mode_id = self._session_manager.get_mode(session_id)
         mode = self._session_manager.mode_manager.get_spec(mode_id)
         mode_registry = _build_mode_tool_registry(
             self._tool_registry,
             mode.tool_filter,
-            extra_tools,
             skill_tools_enabled=skill_tools_enabled,
         )
         return mode_registry.to_llm_schema()

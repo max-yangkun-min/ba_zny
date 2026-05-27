@@ -752,7 +752,6 @@ class Engine(
     def _register_builtin_providers(self, runtime: Any) -> None:
         self._tool_registry.register(
             BuiltinToolProvider(
-                self._session_manager,
                 enable_html_render_tool=self._config.enable_html_render_tool,
             )
         )
