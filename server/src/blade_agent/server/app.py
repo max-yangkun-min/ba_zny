@@ -439,10 +439,18 @@ def create_app(
         try:
             auth_user = await authenticate_request(request, allow_query_token=True)
             is_admin = get_user_db().ensure_admin_from_env_or_bootstrap(auth_user.user_id)
+            # display_name 取 OIDC name claim（Casdoor displayName=真实姓名）；
+            # 飞书登录时 username 是 open_id (on_xxx)，不能直接当展示名。
+            claims = getattr(request.state, "blade_auth_claims", None)
+            display_name = (
+                getattr(claims, "name", None)
+                or getattr(claims, "preferred_username", None)
+                or auth_user.username
+            )
             return {
                 "id": auth_user.user_id,
                 "username": auth_user.username,
-                "display_name": auth_user.username,
+                "display_name": display_name,
                 "avatar_url": auth_user.avatar_url,
                 "token": auth_user.token or None,
                 "auth_type": "casdoor",
