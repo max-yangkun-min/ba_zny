@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 import sqlite3
+import socket
 import threading
 import time
 
@@ -102,12 +103,21 @@ class SandboxPortPool:
         self,
         session_id: str,
         count: int = DEFAULT_ALLOCATION_COUNT,
+        unavailable_host_ports: set[int] | None = None,
     ) -> list[PortBinding]:
         session_id = session_id.strip()
         if not session_id:
             raise ValueError("session_id is required")
         if count < 1:
             raise ValueError("count must be greater than zero")
+        unavailable = (
+            unavailable_host_ports
+            if unavailable_host_ports is not None
+            else _detect_unavailable_host_ports(
+                self._host_port_start,
+                self._host_port_end,
+            )
+        )
 
         with self._connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -121,26 +131,28 @@ class SandboxPortPool:
                 conn.commit()
                 return existing
 
-            rows = conn.execute(
-                """
-                SELECT host_port
-                FROM sandbox_port_pool
-                WHERE session_id IS NULL
-                ORDER BY host_port
-                LIMIT ?
-                """,
-                (count,),
-            ).fetchall()
-            if len(rows) < count:
+            candidates = [
+                int(row[0])
+                for row in conn.execute(
+                    """
+                    SELECT host_port
+                    FROM sandbox_port_pool
+                    WHERE session_id IS NULL
+                    ORDER BY host_port
+                    """
+                ).fetchall()
+                if int(row[0]) not in unavailable
+            ]
+            ports = _first_contiguous_block(candidates, count)
+            if ports is None:
                 conn.rollback()
                 raise SandboxPortPoolExhausted(
-                    f"端口池已耗尽，无法为会话分配 {count} 个端口"
+                    f"端口池已耗尽，无法为会话分配连续 {count} 个端口"
                 )
 
             now = time.time()
             bindings: list[PortBinding] = []
-            for index, row in enumerate(rows):
-                host_port = int(row[0])
+            for index, host_port in enumerate(ports):
                 container_port = self._container_port_start + index
                 conn.execute(
                     """
@@ -240,3 +252,45 @@ class SandboxPortPool:
             (session_id,),
         ).fetchall()
         return [PortBinding(int(row[0]), int(row[1])) for row in rows]
+
+
+def _detect_unavailable_host_ports(start: int, end: int) -> set[int]:
+    unavailable: set[int] = set()
+    check_ipv6 = _ipv6_loopback_available()
+    for port in range(start, end + 1):
+        if not _can_bind_port(port, socket.AF_INET) or (
+            check_ipv6 and not _can_bind_port(port, socket.AF_INET6)
+        ):
+            unavailable.add(port)
+    return unavailable
+
+
+def _ipv6_loopback_available() -> bool:
+    return socket.has_ipv6 and _can_bind_port(0, socket.AF_INET6)
+
+
+def _first_contiguous_block(ports: list[int], count: int) -> list[int] | None:
+    if count < 1:
+        return None
+    run: list[int] = []
+    previous: int | None = None
+    for port in ports:
+        if previous is None or port == previous + 1:
+            run.append(port)
+        else:
+            run = [port]
+        if len(run) == count:
+            return run
+        previous = port
+    return None
+
+
+def _can_bind_port(port: int, family: socket.AddressFamily) -> bool:
+    host = "0.0.0.0" if family == socket.AF_INET else "::"
+    try:
+        with socket.socket(family, socket.SOCK_STREAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind((host, port))
+    except OSError:
+        return False
+    return True
